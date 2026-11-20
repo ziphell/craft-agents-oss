@@ -115,8 +115,17 @@ export interface DraftComposerProps {
   onClose?: () => void
   /** `float` is the board's overlay; `pane` is the library's detail column. */
   variant?: 'float' | 'pane'
-  /** The card's current screen rectangle, so the floating composer stays beside it. */
-  anchor?: { x: number; y: number; w: number; h: number } | null
+  /**
+   * The card's current screen rectangle, so the floating composer stays beside it — and the board's
+   * own rectangle, which is the only room it may occupy.
+   */
+  anchor?: {
+    x: number
+    y: number
+    w: number
+    h: number
+    board?: { x: number; y: number; w: number; h: number }
+  } | null
 }
 
 export function DraftComposer({
@@ -325,38 +334,59 @@ export function DraftComposer({
       : 'flex flex-col'
 
   /**
-   * Beside the card, not at the bottom of the window.
+   * Beside the card, not at the bottom of the window — and not outside the panel either.
    *
    * The composer used to sit in a fixed strip under the board, so a card near the top of a zoomed
    * canvas and the form writing it looked like two unrelated things. Given the card's rectangle the
    * form takes the room to its right, or to its left, or below it — whichever exists.
+   *
+   * "Whichever exists" used to mean whichever exists in the **window**, which let a 720 px form
+   * cover the session list and the conversation whenever the side panel was its normal width.
+   * The board is the room: in a narrow panel the form becomes a sheet that fills it, and at any
+   * width it stays inside it.
    */
   const frameStyle: React.CSSProperties | undefined =
     variant === 'float' && anchor
       ? (() => {
-          const width = Math.min(720, window.innerWidth - 32)
-          const right = anchor.x + anchor.w + 12
-          const leftOfCard = anchor.x - width - 12
-          const fitsRight = right + width <= window.innerWidth - 12
-          const fitsLeft = leftOfCard >= 12
-          const left = fitsRight
-            ? right
-            : fitsLeft
-              ? leftOfCard
-              : Math.max(12, Math.min(anchor.x, window.innerWidth - width - 12))
-          const side = fitsRight || fitsLeft
-          const top = side
-            ? Math.max(12, Math.min(anchor.y, window.innerHeight - 300))
-            : Math.max(12, Math.min(anchor.y + anchor.h + 12, window.innerHeight - 300))
-          return {
+          const gap = 12
+          const pad = 8
+          const room = anchor.board ?? {
+            x: 0,
+            y: 0,
+            w: window.innerWidth,
+            h: window.innerHeight,
+          }
+          const width = Math.min(720, Math.max(260, room.w - pad * 2))
+          const fits = (left: number) =>
+            left >= room.x + pad && left + width <= room.x + room.w - pad
+          const clampX = (left: number) =>
+            Math.max(room.x + pad, Math.min(left, room.x + room.w - width - pad))
+          // Keep the top of the form on screen; its own max-height decides the rest.
+          const clampY = (top: number) =>
+            Math.max(room.y + pad, Math.min(top, room.y + room.h - 240))
+
+          const place = (atLeft: number, atTop: number): React.CSSProperties => ({
             position: 'fixed',
-            left,
-            top,
+            left: atLeft,
+            top: atTop,
             width,
             bottom: 'auto',
             transform: 'none',
-            maxHeight: 'calc(100vh - 24px)',
-          }
+            // Tailwind's `-translate-x-1/2` is the standalone `translate` property, which
+            // `transform: none` does not cancel: without this the form is placed at `left` and
+            // then slid half its width to the left anyway — off the panel it was just clamped to.
+            translate: 'none',
+            maxHeight: Math.max(220, room.h - pad * 2),
+          })
+
+          const right = anchor.x + anchor.w + gap
+          const left = anchor.x - width - gap
+          const below = anchor.y + anchor.h + gap
+
+          if (fits(right)) return place(right, clampY(anchor.y))
+          if (fits(left)) return place(left, clampY(anchor.y))
+          if (below <= room.y + room.h - 240) return place(clampX(anchor.x), below)
+          return place(clampX(anchor.x), clampY(anchor.y))
         })()
       : undefined
 

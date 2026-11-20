@@ -62,8 +62,19 @@ export const BrowserTabBadge = forwardRef<HTMLButtonElement, BrowserTabBadgeProp
         While the agent drives this window, an accent light travels around the
         badge's edge — the "it is working here" cue now lives in the top bar,
         where the window is, instead of over the composer's controls.
+
+        Two parts, and they answer different questions. The halo is the state —
+        the badge is lit, so the window is being driven — and it is static, so it
+        never competes with the light. The orbit is the only thing that moves: a
+        single arc going round the lit edge. An arc alone on a 1px line at this
+        size was a smudge nobody would notice, which is why the halo is there.
       */}
-      {instance.agentControlActive && <span aria-hidden className="browser-badge-orbit" />}
+      {instance.agentControlActive && (
+        <>
+          <span aria-hidden className="browser-badge-halo" />
+          <span aria-hidden className="browser-badge-orbit" />
+        </>
+      )}
       <span className={`shrink-0 flex items-center justify-center ${isDarkThemeColor ? 'h-3.5 w-3.5' : 'h-3 w-3'}`}>
         {instance.isLoading ? (
           <Spinner className="text-[9px] leading-none" />

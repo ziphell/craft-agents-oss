@@ -47,6 +47,7 @@ import {
   clamp,
   screenToWorld,
   wheelStaysInside,
+  wireEnds,
   wireMidpoint,
   wirePath,
   type Viewport,
@@ -99,9 +100,18 @@ export interface AssetBoardProps {
   onCreateDraft: (kind: DraftKind, center: { x: number; y: number }) => void
   /** Where the board is looking now, so a menu outside it can place a new card in view. */
   onViewCenterChange?: (center: { x: number; y: number }) => void
-  /** Where the selected draft card sits on screen, so its composer can float beside it. */
+  /**
+   * Where the selected draft card sits on screen, so its composer can float beside it — and where
+   * the board is, because "beside the card" must never mean "outside the panel".
+   */
   onSelectedDraftAnchorChange?: (
-    anchor: { x: number; y: number; w: number; h: number } | null,
+    anchor: {
+      x: number
+      y: number
+      w: number
+      h: number
+      board: { x: number; y: number; w: number; h: number }
+    } | null,
   ) => void
   /** The canvas selection, so the grid can show the same cards as checked. */
   onSelectionChange?: (assetPaths: string[]) => void
@@ -143,6 +153,14 @@ const GAP = 28
 const MAX_ROW_WIDTH = 1600
 const MIN_W = 160
 const MIN_H = 100
+
+/**
+ * Radius of where a wire meets a card, in screen px.
+ *
+ * Shared by the wire's endpoint bead and the card's link dot: they are one mark on the edge, so a
+ * card that already has a reference must not show two circles a few pixels apart.
+ */
+const WIRE_DOT_RADIUS = 4
 
 /** One set of limits for every zoom door: wheel, buttons, keyboard. */
 const MIN_SCALE = 0.15
@@ -425,17 +443,17 @@ function AssetCard({
   const { t } = useTranslation()
   const running = transcribing?.path === asset.path ? transcribing.format : null
   const busy = transcribing !== null
+  /** The link dot, sized in world px so it stays put on screen. */
+  const handleSize = Math.max(14, 18 / scale)
 
   return (
+    // Two boxes: the outer one is the card's place on the board and owns the gestures, the inner
+    // one is the card itself and clips its content. The link dot is a child of the outer box, so it
+    // can sit *outside* the card — a dot half-sunk in the card's own border is what made a selected
+    // card look like it had a pimple.
     <div
       data-asset-path={asset.path}
-      className={cn(
-        'group absolute flex flex-col overflow-hidden rounded-xl border bg-background shadow-minimal transition-shadow',
-        selected ? 'border-primary/70 shadow-strong ring-2 ring-primary/20' : 'border-border/60 hover:border-border',
-        connectTarget && 'border-primary ring-2 ring-primary/50',
-        connectBlocked && 'border-destructive ring-2 ring-destructive/40',
-        active && 'cursor-grabbing',
-      )}
+      className={cn('group absolute', active && 'cursor-grabbing')}
       style={{
         left: rect.x,
         top: rect.y,
@@ -450,6 +468,14 @@ function AssetCard({
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
     >
+      <div
+        className={cn(
+          'flex h-full w-full flex-col overflow-hidden rounded-xl border bg-background shadow-minimal transition-shadow',
+          selected ? 'border-primary/70 shadow-strong ring-2 ring-primary/20' : 'border-border/60 hover:border-border',
+          connectTarget && 'border-primary ring-2 ring-primary/50',
+          connectBlocked && 'border-destructive ring-2 ring-destructive/40',
+        )}
+      >
       <div className="flex h-9 shrink-0 cursor-grab items-center gap-2 border-b border-border/50 px-3 active:cursor-grabbing">
         <span className="min-w-0 flex-1 truncate text-xs font-medium" title={asset.name}>
           {asset.name}
@@ -565,8 +591,17 @@ function AssetCard({
           <KindFace asset={asset} />
         )}
       </div>
+      </div>
 
-      {/* Link out: drag this dot to a draft to add this asset as its reference. */}
+      {/*
+        Link out: drag this dot to a draft to add this asset as its reference.
+
+        One dot, not two. Its centre sits exactly on the wire's own endpoint bead, so a card that
+        already has a reference shows a single bead where the line meets it — and a card without one
+        grows that same bead on hover. Quietly grey until the pointer is on it; accent only while it
+        is actually being used. The hit area is `handleSize` square and invisible, so the dot can
+        stay small enough to look like part of the edge.
+      */}
       <div
         data-no-drag
         onPointerDown={onConnectStart}
@@ -574,21 +609,29 @@ function AssetCard({
         onPointerUp={onConnectEnd}
         onPointerCancel={onConnectEnd}
         onClick={(event) => event.stopPropagation()}
-        style={{ width: Math.max(14, 18 / scale), height: Math.max(14, 18 / scale) }}
+        style={{
+          width: handleSize,
+          height: handleSize,
+          // Centre on the wire's bead: `wireEnds` puts it `DOT_RADIUS` outside the border.
+          right: -(handleSize / 2 + WIRE_DOT_RADIUS / scale),
+        }}
         className={cn(
-          'absolute right-1 top-1/2 z-10 flex -translate-y-1/2 cursor-crosshair items-center justify-center rounded-full border border-primary/60 bg-background shadow-minimal transition-opacity',
+          'group/handle absolute top-1/2 z-10 flex -translate-y-1/2 cursor-crosshair items-center justify-center transition-opacity',
           // A selected card keeps its handle out: hover is hard to aim at while the pointer is
           // already busy, and a selection is exactly when a link is likely.
           selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
         )}
       >
-        <span className="h-1 w-1 rounded-full bg-primary/70" />
+        <span
+          className="rounded-full bg-foreground/35 transition-all duration-150 group-hover/handle:scale-125 group-hover/handle:bg-accent"
+          style={{ width: (WIRE_DOT_RADIUS * 2) / scale, height: (WIRE_DOT_RADIUS * 2) / scale }}
+        />
       </div>
 
       <div
         data-no-drag
         className="absolute bottom-0 right-0 cursor-nwse-resize"
-        style={{ width: Math.max(14, 18 / scale), height: Math.max(14, 18 / scale) }}
+        style={{ width: handleSize, height: handleSize }}
         onPointerDown={onResizeStart}
         onPointerMove={onResizeMove}
         onPointerUp={onResizeUp}
@@ -643,13 +686,11 @@ function DraftCard({
   onConnectEnd: (event: React.PointerEvent<HTMLDivElement>) => void
 }) {
   const Icon = DRAFT_ICON[draft.kind]
+  /** The link dot, sized in world px so it stays put on screen. */
+  const handleSize = Math.max(14, 18 / scale)
   return (
     <div
-      className={cn(
-        'group absolute flex flex-col overflow-hidden rounded-xl border-2 border-dashed bg-background/85 shadow-minimal',
-        selected ? 'border-primary/70' : 'border-border/70',
-        connectTarget && 'border-primary bg-primary/[0.04]',
-      )}
+      className="group absolute"
       style={{ left: draft.x, top: draft.y, width: draft.w, height: draft.h, zIndex: draft.z }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -657,7 +698,28 @@ function DraftCard({
       onPointerCancel={onPointerUp}
       onClick={onClick}
     >
-      {/* Link in: drag a media card's dot onto this side to attach it as a reference. */}
+      <div
+        className={cn(
+          'flex h-full w-full flex-col overflow-hidden rounded-xl border-2 border-dashed bg-background/85 shadow-minimal',
+          selected ? 'border-primary/70' : 'border-border/70',
+          connectTarget && 'border-primary bg-primary/[0.04]',
+        )}
+      >
+        <div className="flex h-9 shrink-0 items-center gap-2 border-b border-dashed border-border/50 px-3">
+          <Icon className="h-3.5 w-3.5 text-foreground/50" />
+          <span className="min-w-0 flex-1 truncate text-xs">{draft.prompt.trim() || label}</span>
+        </div>
+        <div className="flex min-h-0 flex-1 items-center justify-center">
+          {draft.generating ? (
+            <Loader2 className="h-5 w-5 animate-spin text-foreground/30" />
+          ) : (
+            <Icon className="h-7 w-7 text-foreground/20" />
+          )}
+        </div>
+      </div>
+
+      {/* Link in: drag a media card's dot onto this side to attach it as a reference. Outside the
+          card, like the dot it is meant to meet. */}
       <div
         data-no-drag
         onPointerDown={onConnectStart}
@@ -665,24 +727,20 @@ function DraftCard({
         onPointerUp={onConnectEnd}
         onPointerCancel={onConnectEnd}
         onClick={(event) => event.stopPropagation()}
-        style={{ width: Math.max(14, 18 / scale), height: Math.max(14, 18 / scale) }}
+        style={{
+          width: handleSize,
+          height: handleSize,
+          left: -(handleSize / 2 + WIRE_DOT_RADIUS / scale),
+        }}
         className={cn(
-          'absolute left-1 top-1/2 z-10 flex -translate-y-1/2 cursor-crosshair items-center justify-center rounded-full border border-primary/60 bg-background shadow-minimal transition-opacity',
+          'group/handle absolute top-1/2 z-10 flex -translate-y-1/2 cursor-crosshair items-center justify-center transition-opacity',
           selected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
         )}
       >
-        <span className="h-1 w-1 rounded-full bg-primary/70" />
-      </div>
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-dashed border-border/50 px-3">
-        <Icon className="h-3.5 w-3.5 text-foreground/50" />
-        <span className="min-w-0 flex-1 truncate text-xs">{draft.prompt.trim() || label}</span>
-      </div>
-      <div className="flex min-h-0 flex-1 items-center justify-center">
-        {draft.generating ? (
-          <Loader2 className="h-5 w-5 animate-spin text-foreground/30" />
-        ) : (
-          <Icon className="h-7 w-7 text-foreground/20" />
-        )}
+        <span
+          className="rounded-full bg-foreground/35 transition-all duration-150 group-hover/handle:scale-125 group-hover/handle:bg-accent"
+          style={{ width: (WIRE_DOT_RADIUS * 2) / scale, height: (WIRE_DOT_RADIUS * 2) / scale }}
+        />
       </div>
     </div>
   )
@@ -805,7 +863,16 @@ export function AssetBoard({
   const [matchCursor, setMatchCursor] = React.useState(-1)
   const searchInputRef = React.useRef<HTMLInputElement>(null)
   /** The draft wire the pointer has rested on; its disconnect button replaces the index badge. */
-  const [edgeHint, setEdgeHint] = React.useState<string | null>(null)
+  /**
+   * The armed disconnect button on a wire: which wire, and where the pointer is on it.
+   *
+   * It used to sit on the wire's midpoint. On a long curve that is rarely where you are looking —
+   * the button appeared somewhere else on the line and the click went to the wrong place in your
+   * head. It now hangs where the pointer is, and follows it along the wire.
+   */
+  const [edgeHint, setEdgeHint] = React.useState<{ key: string; x: number; y: number } | null>(null)
+  /** The newest pointer position over a wire, so the timer can arm where the pointer actually is. */
+  const edgePointRef = React.useRef<{ key: string; x: number; y: number } | null>(null)
   const edgeHintTimerRef = React.useRef<number | null>(null)
   const edgeHideTimerRef = React.useRef<number | null>(null)
 
@@ -1043,10 +1110,15 @@ export function AssetBoard({
       y: rect.top + viewport.y + draft.y * viewport.scale,
       w: draft.w * viewport.scale,
       h: draft.h * viewport.scale,
+      board: { x: rect.left, y: rect.top, w: rect.width, h: rect.height },
     })
   }, [
     active,
     boardMeasured,
+    // Resizing the panel moves the board's own rect, so the anchor has to be said again even
+    // when the transform did not change.
+    boardSize.height,
+    boardSize.width,
     drafts,
     onSelectedDraftAnchorChange,
     selectedDraftId,
@@ -1296,16 +1368,33 @@ export function AssetBoard({
    * removed a reference. Waiting for the pointer makes the action deliberate, and a click on the
    * line (for touch, which has no hover) only reveals the button.
    */
-  const armEdgeHint = (key: string) => {
+  /** A pointer position in canvas coordinates, for the wire the pointer is on. */
+  const edgePointAt = (key: string, clientX: number, clientY: number) => {
+    const board = boardRef.current
+    if (!board) return { key, x: 0, y: 0 }
+    const point = screenToWorld(clientX, clientY, viewport, board.getBoundingClientRect())
+    return { key, x: point.x, y: point.y }
+  }
+
+  const armEdgeHint = (key: string, clientX: number, clientY: number) => {
     if (edgeHideTimerRef.current !== null) {
       window.clearTimeout(edgeHideTimerRef.current)
       edgeHideTimerRef.current = null
     }
+    edgePointRef.current = edgePointAt(key, clientX, clientY)
     if (edgeHintTimerRef.current !== null) window.clearTimeout(edgeHintTimerRef.current)
     edgeHintTimerRef.current = window.setTimeout(() => {
       edgeHintTimerRef.current = null
-      setEdgeHint(key)
+      const point = edgePointRef.current
+      setEdgeHint(point && point.key === key ? point : null)
     }, 400)
+  }
+
+  /** Keep the button under the pointer once it is out, without re-arming the wait. */
+  const moveEdgeHint = (key: string, clientX: number, clientY: number) => {
+    const point = edgePointAt(key, clientX, clientY)
+    edgePointRef.current = point
+    setEdgeHint((current) => (current && current.key === key ? point : current))
   }
 
   const disarmEdgeHint = () => {
@@ -2746,6 +2835,14 @@ export function AssetBoard({
           className="absolute left-0 top-0 origin-top-left"
           style={{ transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.scale})` }}
         >
+
+          {/*
+            The wires are drawn **under** the cards: a board is cards with provenance behind them,
+            not a diagram with lines over the faces. Two things keep that legible — each end is a
+            small dot just outside the border (a card can no longer half-cover it), and the rubber
+            band of a link being dragged has a layer of its own above, because you drag it across
+            cards.
+          */}
           <svg
             className="pointer-events-none absolute left-0 top-0 overflow-visible"
             width={1}
@@ -2757,18 +2854,52 @@ export function AssetBoard({
               const to = displayRects[edge.to] ?? draftRects[edge.to]
               if (!from || !to) return null
               const middle = wireMidpoint(from, to)
+              const ends = wireEnds(from, to)
               // Only a draft's line is a choice the person can undo; provenance is read from disk.
               const draftEdge = drafts.some((draft) => draft.id === edge.to)
-              // The badge is a screen-sized button, so its radius has to undo the board's zoom.
+              // Badges and endpoint dots are screen-sized furniture: their radius has to undo the
+              // board's zoom, or they are pinpricks at 15% and blobs at 200%.
               const hintRadius = 10 / viewport.scale
-              const hintArmed = draftEdge && edgeHint === edge.key
+              const badgeRadius = 9 / viewport.scale
+              const dotRadius = WIRE_DOT_RADIUS / viewport.scale
+              // The wire layer sits under the cards, so a dot centred on the border would be half
+              // painted over by the card it belongs to. Pushed out by its own radius it becomes a
+              // bead resting against the edge — and the line still runs *into* the card behind it.
+              const hint = edgeHint?.key === edge.key ? edgeHint : null
+              const hintArmed = draftEdge && hint !== null
+              /** Where the armed button sits: the pointer, or the midpoint while it is still a badge. */
+              const hintAt = hint ?? middle
               return (
                 <g key={edge.key}>
                   <path
                     d={wirePath(from, to)}
                     fill="none"
-                    stroke="var(--border)"
-                    strokeWidth={1.5}
+                    stroke="var(--foreground)"
+                    strokeOpacity={hintArmed ? 0.85 : 0.42}
+                    strokeWidth={1.6}
+                    strokeLinecap="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  {/* Where the line meets a card. Without these the wire just fades into the
+                      border at an arbitrary angle and looks cut off. */}
+                  <circle
+                    cx={ends.from.x + ends.from.nx * dotRadius}
+                    cy={ends.from.y + ends.from.ny * dotRadius}
+                    r={dotRadius}
+                    fill="var(--background)"
+                    stroke="var(--foreground)"
+                    strokeOpacity={0.6}
+                    strokeWidth={1.2}
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  <circle
+                    cx={ends.to.x + ends.to.nx * dotRadius}
+                    cy={ends.to.y + ends.to.ny * dotRadius}
+                    r={dotRadius}
+                    fill="var(--background)"
+                    stroke="var(--foreground)"
+                    strokeOpacity={0.6}
+                    strokeWidth={1.2}
                     vectorEffect="non-scaling-stroke"
                   />
                   {draftEdge && onDisconnectDraftAsset ? (
@@ -2776,17 +2907,19 @@ export function AssetBoard({
                       d={wirePath(from, to)}
                       fill="none"
                       stroke="transparent"
-                      strokeWidth={16}
+                      strokeWidth={12}
                       vectorEffect="non-scaling-stroke"
                       className="pointer-events-auto cursor-pointer"
-                      onPointerEnter={() => armEdgeHint(edge.key)}
+                      onPointerEnter={(event) => armEdgeHint(edge.key, event.clientX, event.clientY)}
+                      onPointerMove={(event) => moveEdgeHint(edge.key, event.clientX, event.clientY)}
                       onPointerLeave={leaveEdgeHint}
                       // A plain click only reveals the button: cutting a reference on one click was
                       // too easy to do by accident.
                       onClick={(event) => {
                         event.stopPropagation()
                         keepEdgeHint()
-                        setEdgeHint(edge.key)
+                        // Touch has no hover: a tap puts the button where the finger was.
+                        setEdgeHint(edgePointAt(edge.key, event.clientX, event.clientY))
                       }}
                     >
                       <title>{t('library.disconnect')}</title>
@@ -2806,17 +2939,17 @@ export function AssetBoard({
                     >
                       <title>{t('library.disconnect')}</title>
                       <circle
-                        cx={middle.x}
-                        cy={middle.y}
+                        cx={hintAt.x}
+                        cy={hintAt.y}
                         r={hintRadius}
                         fill="var(--background)"
-                        stroke="var(--primary)"
+                        stroke="var(--accent)"
                         strokeWidth={1.5}
                         vectorEffect="non-scaling-stroke"
                       />
                       <path
-                        d={`M ${middle.x - hintRadius * 0.35} ${middle.y - hintRadius * 0.35} L ${middle.x + hintRadius * 0.35} ${middle.y + hintRadius * 0.35} M ${middle.x + hintRadius * 0.35} ${middle.y - hintRadius * 0.35} L ${middle.x - hintRadius * 0.35} ${middle.y + hintRadius * 0.35}`}
-                        stroke="var(--primary)"
+                        d={`M ${hintAt.x - hintRadius * 0.35} ${hintAt.y - hintRadius * 0.35} L ${hintAt.x + hintRadius * 0.35} ${hintAt.y + hintRadius * 0.35} M ${hintAt.x + hintRadius * 0.35} ${hintAt.y - hintRadius * 0.35} L ${hintAt.x - hintRadius * 0.35} ${hintAt.y + hintRadius * 0.35}`}
+                        stroke="var(--accent)"
                         strokeWidth={1.75}
                         strokeLinecap="round"
                         vectorEffect="non-scaling-stroke"
@@ -2827,9 +2960,10 @@ export function AssetBoard({
                       <circle
                         cx={middle.x}
                         cy={middle.y}
-                        r={8}
+                        r={badgeRadius}
                         fill="var(--background)"
                         stroke="var(--border)"
+                        strokeWidth={1}
                         vectorEffect="non-scaling-stroke"
                       />
                       <text
@@ -2837,8 +2971,9 @@ export function AssetBoard({
                         y={middle.y}
                         textAnchor="middle"
                         dominantBaseline="central"
-                        fontSize={9}
+                        fontSize={11 / viewport.scale}
                         fill="var(--foreground)"
+                        fillOpacity={0.75}
                       >
                         {edge.label}
                       </text>
@@ -2848,24 +2983,7 @@ export function AssetBoard({
               )
             })}
 
-            {connection ? (
-              <g>
-                <path
-                  d={wirePath(
-                    { x: connection.from.x, y: connection.from.y, w: 0, h: 0 },
-                    { x: connection.to.x, y: connection.to.y, w: 0, h: 0 },
-                  )}
-                  fill="none"
-                  stroke="var(--primary)"
-                  strokeWidth={2}
-                  strokeDasharray="6 4"
-                  vectorEffect="non-scaling-stroke"
-                />
-                <circle cx={connection.to.x} cy={connection.to.y} r={4} fill="var(--primary)" />
-              </g>
-            ) : null}
           </svg>
-
           {assets.map((asset) => {
             const live = displayRects[asset.path]
             if (!live) return null
@@ -2950,6 +3068,30 @@ export function AssetBoard({
             />
           ))}
 
+          {/* The link being dragged is the one thing that must stay visible over the cards. */}
+          {connection ? (
+            <svg
+              className="pointer-events-none absolute left-0 top-0 overflow-visible"
+              width={1}
+              height={1}
+              aria-hidden="true"
+            >
+              <g>
+                <path
+                  d={wirePath(
+                    { x: connection.from.x, y: connection.from.y, w: 0, h: 0 },
+                    { x: connection.to.x, y: connection.to.y, w: 0, h: 0 },
+                  )}
+                  fill="none"
+                  stroke="var(--accent)"
+                  strokeWidth={2}
+                  strokeDasharray="6 4"
+                  vectorEffect="non-scaling-stroke"
+                />
+                <circle cx={connection.to.x} cy={connection.to.y} r={4} fill="var(--accent)" />
+              </g>
+            </svg>
+          ) : null}
           {/* The search outlines sit above the cards: a hit near the top of a stack must still be
               visible, and an outline is not a place to click. */}
           {searchMatches.length > 0 ? (
@@ -2970,7 +3112,7 @@ export function AssetBoard({
                     height={match.rect.h + 10}
                     rx={14}
                     fill="none"
-                    stroke="var(--primary)"
+                    stroke="var(--accent)"
                     strokeWidth={current ? 2.5 : 1.5}
                     strokeDasharray={current ? undefined : '5 4'}
                     opacity={current ? 1 : 0.4}

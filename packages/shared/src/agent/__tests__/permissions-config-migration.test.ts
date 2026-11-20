@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { setBundledAssetsRoot } from '../../utils/paths';
 
 const originalCwd = process.cwd();
 const originalConfigDir = process.env.CRAFT_CONFIG_DIR;
@@ -10,6 +11,10 @@ afterEach(() => {
   process.chdir(originalCwd);
   if (originalConfigDir === undefined) delete process.env.CRAFT_CONFIG_DIR;
   else process.env.CRAFT_CONFIG_DIR = originalConfigDir;
+  // The bundle root is process-global, and the office suites pin it to `apps/electron` for their
+  // own fixtures. Hand it back to that dev layout instead of to this test's temp dir, so a file
+  // that runs later is not pointed at a directory this test has deleted.
+  setBundledAssetsRoot(join(originalCwd, 'apps', 'electron'));
 });
 
 describe('ensureDefaultPermissions migration', () => {
@@ -57,6 +62,9 @@ describe('ensureDefaultPermissions migration', () => {
 
     process.env.CRAFT_CONFIG_DIR = tempConfig;
     process.chdir(tempRoot);
+    // Pin the bundle root at this fixture. Without it, the process-global root another suite
+    // left behind would answer with the repo's own permissions bundle.
+    setBundledAssetsRoot(tempRoot);
 
     const mod = await import(`../permissions-config.ts?case=${Date.now()}`);
     mod.ensureDefaultPermissions();

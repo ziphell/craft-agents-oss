@@ -351,12 +351,16 @@ export function AssetLibrary({
   const [boardMounted, setBoardMounted] = React.useState(false)
   /** Where the board is looking, so the library's "generate" menu can place a card in view. */
   const boardCenterRef = React.useRef<{ x: number; y: number } | null>(null)
-  /** Where the selected draft card sits on screen, so its composer floats beside it. */
+  /**
+   * Where the selected draft card sits on screen, and where the board is — the composer floats
+   * beside the card but never outside the panel that owns it.
+   */
   const [draftAnchor, setDraftAnchor] = React.useState<{
     x: number
     y: number
     w: number
     h: number
+    board?: { x: number; y: number; w: number; h: number }
   } | null>(null)
   /** A running multi-file upload the person asked to stop. */
   const uploadCancelRef = React.useRef(false)

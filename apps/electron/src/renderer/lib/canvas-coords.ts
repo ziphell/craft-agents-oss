@@ -55,25 +55,77 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
-/** Cubic bezier path from source node's right midpoint to target node's left midpoint. */
-export function wirePath(a: LiveBox, b: LiveBox): string {
-  const x1 = a.x + a.w
-  const y1 = a.y + a.h / 2
-  const x2 = b.x
-  const y2 = b.y + b.h / 2
-  const bend = Math.max(Math.abs(x2 - x1) * 0.5, 50)
-  return `M ${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2} ${y2}`
+/**
+ * One end of a wire: the point on a card's border, and the direction out of the card.
+ *
+ * `nx`/`ny` is a unit normal, so a control point is "this far out along the normal" — which is
+ * what makes a curve leave its card perpendicular instead of sliding across the face.
+ */
+export interface WireEnd {
+  x: number
+  y: number
+  nx: number
+  ny: number
 }
 
-/** Cubic bezier midpoint (for label placement). */
-export function wireMidpoint(a: LiveBox, b: LiveBox): { x: number; y: number } {
-  const x1 = a.x + a.w
-  const y1 = a.y + a.h / 2
-  const x2 = b.x
-  const y2 = b.y + b.h / 2
+/**
+ * The two ends of a wire: **out of the source's right edge, into the target's left edge**.
+ *
+ * The relation has a direction — a file is an output, a draft is something that consumes inputs —
+ * so the ports do not move to face each other. An output is always on the right, an input always
+ * on the left, the way a node graph is drawn; a wire whose target sits to the left therefore
+ * loops back around, which is the honest picture of "this card is a source for that one".
+ *
+ * `nx`/`ny` is a unit normal, so the control points leave along the port's own axis instead of
+ * sliding across the card's face.
+ */
+export function wireEnds(a: LiveBox, b: LiveBox): { from: WireEnd; to: WireEnd } {
   return {
-    x: (x1 + 3 * x1 + 3 * x2 + x2) / 8,
-    y: (y1 + y2) / 2,
+    from: { x: a.x + a.w, y: a.y + a.h / 2, nx: 1, ny: 0 },
+    to: { x: b.x, y: b.y + b.h / 2, nx: -1, ny: 0 },
+  }
+}
+
+/**
+ * The bend of a wire: room to leave the output and come back into the input.
+ *
+ * Forwards, the bend is half the run — the usual reading of a graph edge. Backwards (a draft that
+ * sits to the left of the file feeding it) the wire has to turn around, and a bend keyed to the
+ * horizontal span would throw both turns outside the panel: the line would leave the picture on
+ * one side and come back from the other with nothing in between. There it is keyed to the vertical
+ * gap instead, so the turn stays close and the whole loop is visible.
+ */
+function wireBend(from: WireEnd, to: WireEnd): number {
+  const spanX = Math.abs(to.x - from.x)
+  const spanY = Math.abs(to.y - from.y)
+  if (to.x < from.x) return clamp(spanY * 0.35 + 40, 40, 120)
+  return clamp(spanX * 0.5 + spanY * 0.2, 28, 260)
+}
+
+/** Everything the path, the label and the endpoint dots need, computed once. */
+export function wireCurve(a: LiveBox, b: LiveBox) {
+  const { from, to } = wireEnds(a, b)
+  const bend = wireBend(from, to)
+  return {
+    from,
+    to,
+    c1: { x: from.x + from.nx * bend, y: from.y + from.ny * bend },
+    c2: { x: to.x + to.nx * bend, y: to.y + to.ny * bend },
+  }
+}
+
+/** Cubic bezier path between two cards, out of one facing side and into the other. */
+export function wirePath(a: LiveBox, b: LiveBox): string {
+  const { from, to, c1, c2 } = wireCurve(a, b)
+  return `M ${from.x} ${from.y} C ${c1.x} ${c1.y}, ${c2.x} ${c2.y}, ${to.x} ${to.y}`
+}
+
+/** The point at t=0.5 on that same curve — where the reference badge sits. */
+export function wireMidpoint(a: LiveBox, b: LiveBox): { x: number; y: number } {
+  const { from, to, c1, c2 } = wireCurve(a, b)
+  return {
+    x: (from.x + 3 * c1.x + 3 * c2.x + to.x) / 8,
+    y: (from.y + 3 * c1.y + 3 * c2.y + to.y) / 8,
   }
 }
 

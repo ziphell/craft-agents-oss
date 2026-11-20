@@ -1154,7 +1154,21 @@ html.dark[data-scenic] .fullscreen-overlay-background {
 /* Browser badge orbit — an accent light travelling around the top bar's browser
    badge while the agent drives that window. Drawn as a 1px ring (masked conic
    gradient) so the badge keeps its own background, radius and theme colour. The
-   gradient's start angle is what moves, which is why it is registered. */
+   gradient's start angle is what moves, which is why it is registered.
+
+   One light, not a ring with a bright spot on it. The gradient used to be lit at
+   30% all the way round with a brighter arc laid over that, which is two things
+   at once on a 1px line: a steady purple outline for the whole badge, and a second,
+   faster thing travelling through it. A quarter of the circle is lit here and the
+   rest is nothing, which is what makes it read as one light going round.
+
+   It is 1.5px, not 1: on a 108×26 chip with a 1px line the lit part of the ring was
+   a smudge on one edge — visible only if you already knew to look. The wider line
+   over the badge's own edge is the same idea, with enough weight to be seen.
+
+   Its period is the title's (2.2s): the badge carries both, and two loops that do
+   not divide into each other drift in and out of step forever, which is what made
+   the badge look unsettled rather than working. */
 @property --browser-badge-orbit-angle {
   syntax: '<angle>';
   inherits: false;
@@ -1165,17 +1179,36 @@ html.dark[data-scenic] .fullscreen-overlay-background {
   to { --browser-badge-orbit-angle: 360deg; }
 }
 
-.browser-badge-orbit {
+/* The glow the working badge sits in — accent, static, drawn only outside the badge's own edge so
+   the pill keeps its face and its text at full contrast. It is what makes the badge read as lit
+   from across the window; the arc below is the part that says something is happening in it. */
+.browser-badge-halo {
   position: absolute;
   inset: 0;
   border-radius: inherit;
-  padding: 1px;
+  box-shadow:
+    0 0 9px 1px color-mix(in oklab, var(--accent) 34%, transparent),
+    0 0 22px 3px color-mix(in oklab, var(--accent) 18%, transparent);
+  pointer-events: none;
+}
+
+.browser-badge-orbit {
+  position: absolute;
+  /* Outside the button's box, over the 1px its `shadow-minimal` ring already draws, so the arc and
+     the ring are one line. Drawn inside instead, they were two: a purple one moving, a white one
+     fixed, 1px apart along the same curve — which reads as a doubled outline, not as a light. */
+  inset: -1.5px;
+  border-radius: inherit;
+  padding: 1.5px;
   background: conic-gradient(
     from var(--browser-badge-orbit-angle),
-    color-mix(in oklab, var(--accent) 30%, transparent) 0deg,
-    var(--accent) 45deg,
-    color-mix(in oklab, var(--accent) 30%, transparent) 110deg,
-    color-mix(in oklab, var(--accent) 30%, transparent) 360deg
+    transparent 0deg,
+    color-mix(in oklab, var(--accent) 50%, transparent) 18deg,
+    var(--accent) 36deg,
+    var(--accent) 90deg,
+    color-mix(in oklab, var(--accent) 50%, transparent) 106deg,
+    transparent 128deg,
+    transparent 360deg
   );
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
@@ -1183,10 +1216,12 @@ html.dark[data-scenic] .fullscreen-overlay-background {
   -webkit-mask-composite: xor;
   mask-composite: exclude;
   pointer-events: none;
-  animation: browser-badge-orbit-spin 2.4s linear infinite;
+  animation: browser-badge-orbit-spin 2.2s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* Still: the badge keeps an accent outline that means "working", rather than an
+     animated hint at it. */
   .browser-badge-orbit {
     animation: none;
     background: var(--accent);
@@ -1214,43 +1249,62 @@ html.dark[data-scenic] .fullscreen-overlay-background {
   50% { opacity: 0.5; }
 }
 
-/* Tab title shimmer — an accent highlight sweeping through the text while an agent works on the tab.
+/* Tab title shimmer — a light travelling through the title while an agent works on the tab.
    Painted as a second copy of the title over the real one: the base text stays opaque, so a
    truncated title keeps its ellipsis, and the gradient only adds light where it passes.
-   One pass a second, with the highlight travelling well past both ends of the text — the pause
-   between passes is what reads as breathing — and a half-second opacity pulse on top of it. */
-@keyframes tab-title-sweep {
-  0%   { background-position: 200% 0; }
-  100% { background-position: -100% 0; }
-}
 
-@keyframes tab-title-breathe {
-  0%, 100% { opacity: 0.55; }
-  50%      { opacity: 1; }
+   The shape is open-webui's (`src/app.css`, `.shimmer`): the title is not lit and then left
+   alone — while an agent holds the tab it settles into a dimmer ink, and a narrow band travels
+   through that ink once per cycle. The band is the ink weaker again, not a colour: it is the
+   title's own foreground mixed toward the surface, so it lands paler than the label in a light
+   theme and deeper than it in a dark one, and one rule reads as a highlight in both. An
+   accent-tinted pass turned the title purple, which read as a badge stuck on the row rather than
+   as light moving across it.
+
+   One rhythm. A single cycle, in and out through the same easing, at a pace the eye can follow. A
+   pass per second with a half-second opacity pulse laid over it ran two rhythms at each other,
+   neither landing where the other did, and that is what read as a fault light blinking. */
+@keyframes tab-title-sweep {
+  0%   { background-position: 100% 0; }
+  100% { background-position: 0% 0; }
 }
 
 .tab-title-shimmer {
+  /* The ink a working tab settles into, and the band that travels through it — the app's own
+     solid-mix tokens, 60% toward the surface and 40% for the band. Both are opaque on purpose:
+     the real title is still underneath, and a translucent copy would let its darker ink through.
+     The step between them is small on purpose (about 0.16 of lightness in both themes, the same
+     step open-webui's `.shimmer` takes): a wider one reads as letters blinking out rather than
+     as light passing over them, and a dimmer ink makes the title look disabled rather than busy. */
+  --tab-title-ink: var(--foreground-60);
+  --tab-title-band: var(--foreground-40);
+
   background-image: linear-gradient(
-    100deg,
-    transparent 30%,
-    var(--accent) 50%,
-    transparent 70%
+    110deg,
+    var(--tab-title-ink) 0 41%,
+    var(--tab-title-band) 50%,
+    var(--tab-title-ink) 59% 100%
   );
-  background-size: 260% 100%;
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
   background-clip: text;
   -webkit-background-clip: text;
   color: transparent;
   -webkit-text-fill-color: transparent;
-  animation:
-    tab-title-sweep 1s linear infinite,
-    tab-title-breathe 0.5s ease-in-out infinite;
+  /* Hug the words, so the band crosses the title rather than the empty box beside it. */
+  width: fit-content;
+  /* 100% → 0% walks the band from the left edge to the right one, and because the image is twice
+     the title's width with its offsets counted from `element - image`, the gradient covers the
+     title at every instant of the cycle — the copy never blinks out to show the base title. */
+  animation: tab-title-sweep 2.2s cubic-bezier(0.5, 0, 0.5, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* No motion, but the state still has to read: the label sits in the dimmed ink, unlit. */
   .tab-title-shimmer {
     animation: none;
     background-image: none;
-    -webkit-text-fill-color: var(--accent);
+    -webkit-text-fill-color: var(--tab-title-ink);
   }
 }
 
