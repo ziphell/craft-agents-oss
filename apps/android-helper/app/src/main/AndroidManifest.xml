@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.craftagent.helper">
+
+    <uses-sdk
+        android:minSdkVersion="24"
+        android:targetSdkVersion="35" />
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application
+        android:allowBackup="false"
+        android:label="@string/app_name"
+        android:supportsRtl="true">
+
+        <service
+            android:name=".CraftAccessibilityService"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service_config" />
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Craft remote control: reads the screen and types text" />
+        </service>
+
+        <!-- Session token drop: only a sender holding DUMP can deliver this broadcast,
+             so no ordinary app on the device can set a token of its own and then talk to
+             the loopback server.
+
+             DUMP rather than WRITE_SECURE_SETTINGS: both are shell/system-only, but
+             vendor ROMs (MIUI / HyperOS) strip WRITE_SECURE_SETTINGS from the adb shell
+             user, which silently dropped the broadcast and left every attach answering
+             401 "no session token has been pushed". DUMP is what `dumpsys` needs, so a
+             ROM that gives the shell anything at all gives it this. -->
+        <receiver
+            android:name=".TokenReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.craftagent.helper.SET_TOKEN" />
+            </intent-filter>
+        </receiver>
+
+    </application>
+
+</manifest>

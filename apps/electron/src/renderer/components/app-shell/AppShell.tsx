@@ -81,6 +81,7 @@ import { PanelStackContainer } from "./PanelStackContainer"
 import { BotWorkbenchDock } from "./bot/BotWorkbenchDock"
 import { botWorkbenchOpenAtom } from "@/atoms/bot-workbench"
 import { RemoteBrowserPanel } from "../browser/RemoteBrowserPanel"
+import { RemoteAndroidPanel } from "../device/RemoteAndroidPanel"
 import { CompactSessionListFilter } from "./CompactSessionListFilter"
 import type { ChatDisplayHandle } from "./ChatDisplay"
 import { LeftSidebar } from "./LeftSidebar"
@@ -99,6 +100,7 @@ import { chromeFocusRequestAtom } from '@/atoms/chrome-focus'
 import type { Session, Workspace, FileAttachment, PermissionRequest, LoadedSource, LoadedSkill, PermissionMode, SourceFilter, AutomationFilter, BrowserInstanceInfo } from "../../../shared/types"
 import { sessionMetaMapAtom, sendToWorkspaceAtom, type SessionMeta } from "@/atoms/sessions"
 import { filterInstancesForWorkspace, openBrowserViewAtom } from "@/atoms/browser-pane"
+import { openAndroidViewAtom } from "@/atoms/android-pane"
 import { DEFAULT_BROWSER_PROFILE_ID } from "@/atoms/browser-profiles"
 import { windowIsRemoteAtom, windowServerScopeAtom } from "@/atoms/window-mode"
 import { sourcesAtom } from "@/atoms/sources"
@@ -646,6 +648,7 @@ function AppShellContent({
   /** The webui is a thin client too — there is no local browser window to raise. */
   const usesServerBrowser = isRemoteWindow || isWebUI
   const openBrowserView = useSetAtom(openBrowserViewAtom)
+  const openAndroidView = useSetAtom(openAndroidViewAtom)
 
   // Navigate the focused panel to a session.
   // If the session is already open in another panel, focus that panel instead.
@@ -2694,12 +2697,16 @@ function AppShellContent({
           onToggleFocusMode={() => setIsSidebarAndNavigatorHidden(prev => !prev)}
           onAddSessionPanel={() => handleNewChat(true)}
           onAddBrowserPanel={(profileId) => { void handleOpenBrowser(profileId) }}
+          onOpenAndroidPane={() => openAndroidView()}
           onAddTabToConversation={handleAddTabToConversation}
           isCompact={isAutoCompact}
         />
 
         {/* The remote window's view of its server's browser — nothing in a local window. */}
         <RemoteBrowserPanel />
+
+        {/* The phone attached to this machine, as a pane. */}
+        <RemoteAndroidPanel />
 
       {/* === OUTER LAYOUT: Unified Panel Stack | Right Sidebar === */}
       <div

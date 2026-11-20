@@ -42,6 +42,8 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.tools.SET_BROWSER_TOOL_ENABLED,
   RPC_CHANNELS.tools.GET_COMPUTER_USE_ENABLED,
   RPC_CHANNELS.tools.SET_COMPUTER_USE_ENABLED,
+  RPC_CHANNELS.tools.GET_ANDROID_USE_ENABLED,
+  RPC_CHANNELS.tools.SET_ANDROID_USE_ENABLED,
   RPC_CHANNELS.tools.GET_WEB_SEARCH_PROVIDER,
   RPC_CHANNELS.tools.SET_WEB_SEARCH_PROVIDER,
   RPC_CHANNELS.tools.GET_WEB_SEARCH_ENABLED,
@@ -446,6 +448,16 @@ export function registerSettingsHandlers(
   server.handle(RPC_CHANNELS.tools.GET_COMPUTER_USE_ENABLED, async () => {
     const { getComputerUseEnabled } = await import('@craft-agent/shared/config/storage')
     return getComputerUseEnabled()
+  })
+
+  server.handle(RPC_CHANNELS.tools.GET_ANDROID_USE_ENABLED, async () => {
+    const { getAndroidUseEnabled } = await import('@craft-agent/shared/config/storage')
+    return getAndroidUseEnabled()
+  })
+
+  server.handle(RPC_CHANNELS.tools.SET_ANDROID_USE_ENABLED, async (_ctx, enabled: boolean) => {
+    const { setAndroidUseEnabled } = await import('@craft-agent/shared/config/storage')
+    setAndroidUseEnabled(enabled)
   })
 
   server.handle(RPC_CHANNELS.tools.SET_COMPUTER_USE_ENABLED, async (_ctx, enabled: boolean) => {

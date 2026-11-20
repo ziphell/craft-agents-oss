@@ -103,6 +103,25 @@ mac:
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
   extraResources:
+    # adb for this platform only (8-19 MB): a machine without platform-tools can still reach a
+    # phone. A machine that already has adb keeps using its own — a newer client would restart
+    # the person's running server and take their editor's device connection with it.
+    - from: resources/bin/darwin
+      to: bin/darwin
+    # The pinned scrcpy server (3.3.3, 90 KB). The phone cannot host it: scrcpy's CleanUp deletes
+    # it after every session, so the android pane pushes this copy on each start.
+    - from: resources/scrcpy-server
+      to: scrcpy-server
+    # The accessibility helper (33 KB). Non-ASCII text is typed by this app's node action; the
+    # desktop cannot do it over adb. Bundled so a phone without it can be offered one, not so it
+    # can be installed silently — installing is the person's decision on the phone.
+    - from: resources/accessibility-helper.apk
+      to: accessibility-helper.apk
+    # The APK's own version stamp (written by `bun run android:helper:build`). The app reads it to
+    # decide whether the phone's copy is old enough to replace — without it, an upgrade could only
+    # be guessed at, and a stale helper is a pane that silently loses Chinese.
+    - from: resources/accessibility-helper.json
+      to: accessibility-helper.json
     # Thin core SDK (sdk.mjs + types). ~4 MB — present on every platform.
     # Sourced from the hoisted ROOT node_modules; apps/electron has no own
     # node_modules in this monorepo (that's why the packaged app previously
@@ -206,6 +225,23 @@ win:
   # extraResources avoids this by copying before the collector runs.
   # See: https://github.com/electron-userland/electron-builder/issues/8250
   extraResources:
+    # adb for this platform only (8-19 MB): see the macOS block for why the app carries its own.
+    - from: resources/bin/win32-x64
+      to: bin/win32-x64
+    # The pinned scrcpy server (3.3.3, 90 KB). The phone cannot host it: scrcpy's CleanUp deletes
+    # it after every session, so the android pane pushes this copy on each start.
+    - from: resources/scrcpy-server
+      to: scrcpy-server
+    # The accessibility helper (33 KB). Non-ASCII text is typed by this app's node action; the
+    # desktop cannot do it over adb. Bundled so a phone without it can be offered one, not so it
+    # can be installed silently — installing is the person's decision on the phone.
+    - from: resources/accessibility-helper.apk
+      to: accessibility-helper.apk
+    # The APK's own version stamp (written by `bun run android:helper:build`). The app reads it to
+    # decide whether the phone's copy is old enough to replace — without it, an upgrade could only
+    # be guessed at, and a stale helper is a pane that silently loses Chinese.
+    - from: resources/accessibility-helper.json
+      to: accessibility-helper.json
     # SDK core from root node_modules (monorepo hoisting — no node_modules in apps/electron/)
     - from: ../../node_modules/@anthropic-ai/claude-agent-sdk
       to: app/node_modules/@anthropic-ai/claude-agent-sdk
@@ -286,6 +322,23 @@ linux:
         - x64
   artifactName: "Craft-Agents-${arch}.${ext}"
   extraResources:
+    # adb for this platform only (8-19 MB): see the macOS block for why the app carries its own.
+    - from: resources/bin/linux-x64
+      to: bin/linux-x64
+    # The pinned scrcpy server (3.3.3, 90 KB). The phone cannot host it: scrcpy's CleanUp deletes
+    # it after every session, so the android pane pushes this copy on each start.
+    - from: resources/scrcpy-server
+      to: scrcpy-server
+    # The accessibility helper (33 KB). Non-ASCII text is typed by this app's node action; the
+    # desktop cannot do it over adb. Bundled so a phone without it can be offered one, not so it
+    # can be installed silently — installing is the person's decision on the phone.
+    - from: resources/accessibility-helper.apk
+      to: accessibility-helper.apk
+    # The APK's own version stamp (written by `bun run android:helper:build`). The app reads it to
+    # decide whether the phone's copy is old enough to replace — without it, an upgrade could only
+    # be guessed at, and a stale helper is a pane that silently loses Chinese.
+    - from: resources/accessibility-helper.json
+      to: accessibility-helper.json
     - from: node_modules/@anthropic-ai/claude-agent-sdk
       to: app/node_modules/@anthropic-ai/claude-agent-sdk
     - from: node_modules/@anthropic-ai/claude-agent-sdk-binary

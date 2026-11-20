@@ -64,6 +64,8 @@ interface TopBarProps {
    * choosing which window to bring up — and opening it when it does not exist yet.
    */
   onAddBrowserPanel: (profileId?: string) => void
+  /** Open the phone attached to this machine, as a pane. */
+  onOpenAndroidPane: () => void
   /** Hand one of a browser window's tabs to a conversation, as a composer chip. */
   onAddTabToConversation?: (tab: TabRef) => void
   /** When true, hides controls that don't apply in compact/mobile layout */
@@ -93,6 +95,7 @@ export function TopBar({
   onToggleFocusMode,
   onAddSessionPanel,
   onAddBrowserPanel,
+  onOpenAndroidPane,
   onAddTabToConversation,
   isCompact,
 }: TopBarProps) {
@@ -257,6 +260,20 @@ export function TopBar({
             viewerOnly={usesServerBrowser}
           />
         </div>
+
+        {/* The phone attached to this machine, as a pane. */}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <TopBarButton
+              onClick={onOpenAndroidPane}
+              aria-label={t('androidPane.open', '手机')}
+              className="h-7 w-7 rounded-lg"
+            >
+              <Icons.Smartphone className="h-4 w-4 text-foreground/70" strokeWidth={1.5} />
+            </TopBarButton>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{t('androidPane.open', '手机')}</TooltipContent>
+        </Tooltip>
 
         {/* New conversation in the panel. */}
         <Tooltip>

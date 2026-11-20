@@ -104,7 +104,7 @@ import type { PermissionRemember } from './core/permission-remember.ts';
 import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mode.ts';
 import { dirtyDocuments } from '../office/open-documents.ts';
 import { getRtkPath } from './core/rtk-detector.ts';
-import { getRtkEnabled, getRtkExcludeCommands, getBrowserToolEnabled, getComputerUseEnabled } from '../config/storage.ts';
+import { getRtkEnabled, getRtkExcludeCommands, getBrowserToolEnabled, getComputerUseEnabled, getAndroidUseEnabled } from '../config/storage.ts';
 import { getBrowserHostState, getRecordingHostState } from './browser-host-state.ts';
 
 /** How long a document that would not save is left alone before it is asked again. */
@@ -116,7 +116,8 @@ import { extractWorkspaceSlug } from '../utils/workspace.ts';
 
 // LLM tool types
 import { LLM_QUERY_TIMEOUT_MS, type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
-import { executeComputerToolCommand } from './computer-commands.ts';
+import { executeComputerToolCommand } from './computer-commands.ts'
+import { executeAndroidToolCommand } from './android-commands.ts';
 import { executeBrowserToolCommand } from './browser-commands.ts';
 import type { BrowserCommandImage } from './command-cli.ts';
 import { executeRecordingToolCommand } from './recording-commands.ts';
@@ -151,6 +152,7 @@ export const PI_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'pdf_tool',
   'convert_tool',
   'computer_tool',
+  'android_tool',
 ]);
 
 /**
@@ -828,6 +830,10 @@ export class PiAgent extends BaseAgent {
     // same proxy or the two backends would offer different tools for the same settings.
     if (!getComputerUseEnabled()) {
       sessionToolDefs = sessionToolDefs.filter(d => d.name !== 'mcp__session__computer_tool');
+    }
+    // Its own switch, not the desktop's: one can be on while the other is off.
+    if (!getAndroidUseEnabled()) {
+      sessionToolDefs = sessionToolDefs.filter(d => d.name !== 'mcp__session__android_tool');
     }
 
     // A hub with no browser of its own has no Chromium to decode with either — unless it staged
@@ -2110,6 +2116,33 @@ export class PiAgent extends BaseAgent {
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error)
           return { content: `computer_tool failed: ${msg}`, isError: true }
+        }
+      }
+
+      // The phone door: this machine's own hardware over USB. Same shape as the desktop door —
+      // its own command table, its own switch — because "which machine" is a different question.
+      if (toolName === 'android_tool') {
+        if (!getAndroidUseEnabled()) {
+          return { content: 'The phone door is turned off in Settings → App → Tools → Android device.', isError: true }
+        }
+        const getFns = getSessionScopedToolCallbacks(this._sessionId)?.getAndroidPaneFns
+        if (!getFns) {
+          return { content: 'The phone door is not available on this host.', isError: true }
+        }
+        try {
+          const fns = await getFns()
+          if (!fns) {
+            return { content: 'No Android device is attached to this machine.', isError: true }
+          }
+          const result = await executeAndroidToolCommand({
+            command: (args.command as string | string[]) ?? '',
+            fns,
+            workspaceRootPath: this.config.workspace.rootPath,
+          })
+          return { content: this.withCommandImages(result.output, result), isError: false }
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error)
+          return { content: `android_tool failed: ${msg}`, isError: true }
         }
       }
 

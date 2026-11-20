@@ -1,0 +1,79 @@
+/**
+ * What `android_tool` needs from the host.
+ *
+ * The tool layer is transport-agnostic (it may run inside the Pi subprocess or beside the Claude
+ * agent), so it never touches the pane manager itself — it asks for these functions, which the
+ * Electron main process supplies. Same shape as `computer-pane.ts`, for the same reason.
+ *
+ * Element tokens (`e3`) are minted by `snapshot` and belong to it: the phone has no node ids of
+ * its own, and a token from an older read would point at whatever moved into that place.
+ */
+
+export interface AndroidElement {
+  /** `e1`, `e2` … valid until the next snapshot. */
+  ref: string
+  role: string
+  text: string
+  /**
+   * `[left, top, right, bottom]` in 1× logical pixels (dp) — the same space a screenshot and a
+   * tap use, so a coordinate read off the picture lands on this element without arithmetic.
+   */
+  bounds: [number, number, number, number]
+  clickable: boolean
+  editable: boolean
+}
+
+export interface AndroidPaneStatusFns {
+  serial: string | null
+  model: string | null
+  /** Screen size in 1× logical pixels (dp). */
+  width: number | null
+  height: number | null
+  /** The same display in device pixels, for display only. */
+  physicalWidth: number | null
+  physicalHeight: number | null
+  /** Effective dpi (160 = 1×). */
+  density: number | null
+  /** Whether non-ASCII text can be typed (the accessibility helper is set up). */
+  helperReady: boolean
+  /** Why the device is not usable, or `null`. */
+  problem: string | null
+  /** Whether a capture is running for this session right now. */
+  capturing: boolean
+}
+
+export interface AndroidSnapshot {
+  width: number
+  height: number
+  elements: AndroidElement[]
+  /** Fraction of the tree that was kept, so a reader knows when it is looking at an excerpt. */
+  truncated: boolean
+}
+
+export interface AndroidScreenshotResult {
+  /** Written where `--out` asked; the reply names this instead of carrying pixels. */
+  path?: string
+  /** Inline pixels, shaped like every other door's so the reply builder takes it unchanged. */
+  image?: { data: string; mimeType: 'image/png' | 'image/jpeg'; sizeBytes: number }
+  width: number
+  height: number
+}
+
+export interface AndroidPaneFns {
+  status: () => Promise<AndroidPaneStatusFns>
+  /** Reads the current screen; mints a new set of element tokens. */
+  snapshot: (options: { query?: string }) => Promise<AndroidSnapshot>
+  screenshot: (options: { out?: string; workspaceRootPath?: string }) => Promise<AndroidScreenshotResult>
+  /** `ref` from the latest snapshot, or absolute 1× logical pixels. Answers what it acted on. */
+  tap: (target: { ref: string } | { x: number; y: number }) => Promise<string>
+  swipe: (
+    from: { x: number; y: number },
+    to: { x: number; y: number },
+    durationMs?: number,
+  ) => Promise<void>
+  typeText: (text: string) => Promise<void>
+  pressKey: (key: string) => Promise<void>
+  launch: (packageName: string) => Promise<void>
+  /** Give the phone back: ends this session's capture. */
+  stop: () => Promise<void>
+}

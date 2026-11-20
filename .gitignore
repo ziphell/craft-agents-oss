@@ -16,6 +16,10 @@ apps/electron/resources/pi-agent-server/
 apps/electron/resources/drawio/
 # Built from a GenOffice checkout and copied in by scripts/build-office-assets.ts.
 apps/electron/resources/office/
+# adb is placed per platform from the Android SDK (8-19 MB each); electron-builder copies
+# `resources/bin/<platform>` into the app, but the binary itself is not source.
+apps/electron/resources/bin/*/adb
+apps/electron/resources/bin/*/adb.exe
 
 # code coverage
 coverage

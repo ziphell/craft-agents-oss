@@ -1,0 +1,10 @@
+# Build output of build_apk.sh. The artifact that ships is
+# resources/accessibility-helper.apk (copied there by hand after a build), so the local copy and
+# its intermediates stay out of git.
+build/
+craft-helper.apk
+craft-helper.apk.idsig
+helper_manifest.json
+# Generated on first build by the script; the password is public, so it is not a secret but it is
+# still an artifact rather than source.
+debug.keystore

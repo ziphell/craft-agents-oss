@@ -2434,6 +2434,8 @@
   "settings.speech.noCloudChannel": "No account offers {{label}} yet. Add one under Media generation, or use this machine.",
   "settings.speech.saveFailed": "Could not save the speech choice",
   "settings.speech.tts": "Speech synthesis",
+  "settings.tools.androidDevice": "Android device",
+  "settings.tools.androidDeviceDesc": "Let a conversation see and operate the phone attached to this machine. Off by default — a phone carries personal data, and turning this on lets the assistant read its screen and type into it.",
   "settings.tools.builtInBrowser": "Built-in browser",
   "settings.tools.builtInBrowserDesc": "Disable if you use external browser tools like Playwright, Puppeteer, or browser MCP servers.",
   "settings.tools.desktopControl": "Desktop control",

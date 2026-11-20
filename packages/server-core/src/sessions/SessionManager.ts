@@ -10,7 +10,7 @@ import { hostname } from 'node:os'
 import { existsSync } from 'fs'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import { randomUUID } from 'node:crypto'
-  import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, type ComputerPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive, resolveToolName, setBrowserProfilePromptState, setBrowserHostState, setRecordingHostState, clearBrowserProfilePromptState, clearBrowserHostState, clearRecordingHostState, type DeviceToolFns, type DeviceToolInfo, type DeviceExecArgs, type DeviceExecResult, type DeviceFsArgs, type DeviceFsResult } from '@craft-agent/shared/agent'
+  import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, type ComputerPaneFns, type AndroidPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive, resolveToolName, setBrowserProfilePromptState, setBrowserHostState, setRecordingHostState, clearBrowserProfilePromptState, clearBrowserHostState, clearRecordingHostState, type DeviceToolFns, type DeviceToolInfo, type DeviceExecArgs, type DeviceExecResult, type DeviceFsArgs, type DeviceFsResult } from '@craft-agent/shared/agent'
 import type { BrowserTabInfo } from '@craft-agent/shared/agent/browser-pane'
 import type { BrowserInstanceInfo, BrowserTabSummary, TabBelongsTo, ConnectedClientInfo } from '@craft-agent/shared/protocol'
 import { sameTask, workOfSession } from '@craft-agent/shared/protocol'
@@ -1881,6 +1881,28 @@ export class SessionManager implements ISessionManager {
       throw new Error('No desktop is available to drive from this server.')
     }
     return await this.computerPaneFnsForSession(sessionId)
+  }
+
+  /**
+   * The phone attached to this machine, when the host has one.
+   *
+   * Resolved per call rather than once per session: a phone comes and goes with a cable, and the
+   * answer is `undefined` when there is nothing to drive — which is how the tool stops being
+   * advertised instead of promising a device that is already unplugged.
+   */
+  private androidPaneFnsForSession:
+    | ((sessionId: string) => Promise<AndroidPaneFns | undefined>)
+    | null = null
+
+  setAndroidPaneFns(
+    provider: ((sessionId: string) => Promise<AndroidPaneFns | undefined>) | null,
+  ): void {
+    this.androidPaneFnsForSession = provider
+  }
+
+  private async requireAndroidPaneFns(sessionId: string): Promise<AndroidPaneFns | undefined> {
+    if (!this.androidPaneFnsForSession) return undefined
+    return await this.androidPaneFnsForSession(sessionId)
   }
 
   setBrowserPaneManager(bpm: IBrowserPaneManager): void {
@@ -5554,6 +5576,8 @@ export class SessionManager implements ISessionManager {
           // The desktop door is its own tool (`computer_tool`), not a device capability: the device
           // door answers "which machine", this one answers "this machine's GUI".
           getComputerPaneFns: () => this.requireComputerPaneFns(sid),
+          // The phone is the same shape of door: resolved per call, absent when unplugged.
+          getAndroidPaneFns: () => this.requireAndroidPaneFns(sid),
         })
       }
 

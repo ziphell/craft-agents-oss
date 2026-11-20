@@ -1,0 +1,240 @@
+/**
+ * `android_tool`'s command language.
+ *
+ * One command per call, a string or an array of strings, run in order and stopping at the first
+ * failure — the same convention `computer_tool` and `browser_tool` keep, so an agent that has read
+ * one of those already knows how to call this.
+ *
+ * Two rules carried over from desktop control, for the same reasons:
+ *
+ * - **Prefer a token over a coordinate.** `snapshot` prints `e3` beside each element; a tap by
+ *   token lands on what was read, while a pixel guessed from a picture lands wherever the layout
+ *   happened to be.
+ * - **`screenshot` and `snapshot` answer different questions.** The picture is for a person and for
+ *   canvases with no tree; the tree is what an action can be aimed with, and it is far cheaper.
+ */
+
+import type { AndroidElement, AndroidPaneFns, AndroidSnapshot } from './android-pane-fns.ts'
+
+import type { BrowserCommandImage } from './command-cli.ts'
+
+export interface AndroidToolResult {
+  output: string
+  image?: BrowserCommandImage
+  images?: BrowserCommandImage[]
+}
+
+const USAGE = `android_tool — one command per call (string, or an array run in order):
+
+  status                    what the phone is and whether it can be typed into
+  snapshot [--query <text>] the element list with eN tokens (prefer these over coordinates)
+  screenshot [--out <path>] an image of the screen; with --out the reply names the file
+  tap <eN> | tap <x> <y>    press an element or a point (x,y are screenshot pixels, 1×)
+  swipe <x1> <y1> <x2> <y2> [ms]   a drag between two screenshot points
+  scroll up|down [n]        a flick at the middle of the screen
+  type <text>               append to the focused field (any script)
+  key <back|home|recents|power|enter|del>
+  launch <package>          start an app by package name
+  stop                      give the phone back
+
+Coordinates are 1× screen units: the x,y you read off a screenshot are the ones to pass.`
+
+function fail(message: string): never {
+  throw new Error(`${message}\n\n${USAGE}`)
+}
+
+function parsePoint(x: string | undefined, y: string | undefined): { x: number; y: number } {
+  const px = Number(x)
+  const py = Number(y)
+  if (!Number.isFinite(px) || !Number.isFinite(py)) fail(`Expected two numbers, got "${x}" "${y}".`)
+  return { x: px, y: py }
+}
+
+/** One element, on one line: the token first, because that is what a caller copies. */
+function renderElement(element: AndroidElement): string {
+  const [left, top, right, bottom] = element.bounds
+  const flags = [
+    element.clickable ? 'clickable' : null,
+    element.editable ? 'editable' : null,
+  ].filter(Boolean)
+  const label = element.text.length > 80 ? `${element.text.slice(0, 80)}…` : element.text
+  return (
+    `${element.ref.padEnd(5)} ${element.role.padEnd(22)} ` +
+    `[${left},${top}][${right},${bottom}]  ${label}` +
+    (flags.length ? `  (${flags.join(', ')})` : '')
+  )
+}
+
+function renderSnapshot(snapshot: AndroidSnapshot, query?: string): string {
+  const header =
+    `${snapshot.width}×${snapshot.height} dp` + (query ? ` matching "${query}"` : '')
+  if (snapshot.elements.length === 0) {
+    return (
+      `${header}\n\nNo elements. A canvas, a game or a locked screen has no tree — take a ` +
+      'screenshot and use `tap <x> <y>`.'
+    )
+  }
+  const body = snapshot.elements.map(renderElement).join('\n')
+  const note = snapshot.truncated ? '\n\n(truncated — ask with --query to narrow it)' : ''
+  return `${header}\n\n${body}${note}`
+}
+
+/**
+ * Run the commands in order and answer with whatever they printed.
+ *
+ * A failure in the middle stops the rest: an agent that asked for "tap then type" should not type
+ * into whatever happened to be focused because the tap missed.
+ */
+export async function executeAndroidToolCommand(options: {
+  command: string | string[]
+  fns: AndroidPaneFns
+  workspaceRootPath?: string
+}): Promise<AndroidToolResult> {
+  const commands = (Array.isArray(options.command) ? options.command : [options.command])
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+  if (commands.length === 0) fail('No command given.')
+
+  const lines: string[] = []
+  const images: BrowserCommandImage[] = []
+
+  for (const command of commands) {
+    const [name, ...args] = command.split(/\s+/)
+    const rest = command.slice(name!.length).trim()
+
+    switch (name) {
+      case 'status': {
+        const status = await options.fns.status()
+        if (!status.serial) {
+          lines.push(status.problem ?? 'No Android device is attached.')
+          break
+        }
+        // Logical size first: that is the space screenshots and taps use. The panel and its
+        // density follow in parentheses, so the numbers can be checked without being mistaken
+        // for the ones to pass to `tap`.
+        const size =
+          status.width != null && status.height != null
+            ? `size ${status.width}×${status.height} dp` +
+              (status.physicalWidth != null &&
+              status.physicalHeight != null &&
+              status.density != null
+                ? ` (panel ${status.physicalWidth}×${status.physicalHeight} px @${status.density}dpi)`
+                : '')
+            : 'size unknown'
+        lines.push(
+          [
+            `${status.model ?? status.serial} (${status.serial})`,
+            size,
+            status.helperReady ? 'text: any script' : 'text: ASCII only (accessibility helper not set up)',
+          ].join('\n'),
+        )
+        break
+      }
+
+      case 'snapshot': {
+        const queryIndex = args.indexOf('--query')
+        const query = queryIndex >= 0 ? args[queryIndex + 1] : undefined
+        const snapshot = await options.fns.snapshot({ query })
+        lines.push(renderSnapshot(snapshot, query))
+        break
+      }
+
+      case 'screenshot': {
+        const outIndex = args.indexOf('--out')
+        const out = outIndex >= 0 ? args[outIndex + 1] : undefined
+        const shot = await options.fns.screenshot({ out, workspaceRootPath: options.workspaceRootPath })
+        if (shot.path) lines.push(`Saved: ${shot.path} (${shot.width}×${shot.height} px, 1× logical)`)
+        else if (shot.image) {
+          images.push(shot.image)
+          lines.push(
+            `Screenshot (${shot.width}×${shot.height} px, 1× logical — coordinates are in this image)`,
+          )
+        } else lines.push('Screenshot produced nothing.')
+        break
+      }
+
+      case 'tap': {
+        const first = args[0]
+        if (!first) fail('tap needs an element token or x y.')
+        if (/^e\d+$/i.test(first)) {
+          lines.push(await options.fns.tap({ ref: first.toLowerCase() }))
+        } else {
+          const point = parsePoint(first, args[1])
+          lines.push(await options.fns.tap(point))
+        }
+        break
+      }
+
+      case 'swipe': {
+        const from = parsePoint(args[0], args[1])
+        const to = parsePoint(args[2], args[3])
+        const duration = args[4] ? Number(args[4]) : undefined
+        await options.fns.swipe(from, to, Number.isFinite(duration) ? duration : undefined)
+        lines.push(`Swiped ${from.x},${from.y} → ${to.x},${to.y}`)
+        break
+      }
+
+      case 'scroll': {
+        const direction = (args[0] ?? '').toLowerCase()
+        if (direction !== 'up' && direction !== 'down') fail('scroll takes up or down.')
+        const notches = args[1] ? Math.max(1, Math.min(10, Number(args[1]) || 1)) : 1
+        // A flick from the middle, long enough to move a list without flinging it. The status is
+        // logical, which is the space `swipe` takes.
+        const status = await options.fns.status()
+        const width = status.width ?? 360
+        const height = status.height ?? 780
+        const centreX = Math.round(width / 2)
+        const midY = Math.round(height / 2)
+        const travel = Math.round(height * 0.28) * notches
+        const from = { x: centreX, y: direction === 'down' ? midY + travel / 2 : midY - travel / 2 }
+        const to = { x: centreX, y: direction === 'down' ? midY - travel / 2 : midY + travel / 2 }
+        await options.fns.swipe(from, to, 220)
+        lines.push(`Scrolled ${direction}`)
+        break
+      }
+
+      case 'type': {
+        if (!rest) fail('type needs text.')
+        await options.fns.typeText(rest)
+        lines.push('Typed')
+        break
+      }
+
+      case 'key': {
+        const key = (args[0] ?? '').toLowerCase()
+        if (!key) fail('key needs a name.')
+        await options.fns.pressKey(key)
+        lines.push(`Pressed ${key}`)
+        break
+      }
+
+      case 'launch': {
+        const packageName = args[0]
+        if (!packageName) fail('launch needs a package name.')
+        await options.fns.launch(packageName)
+        lines.push(`Launched ${packageName}`)
+        break
+      }
+
+      case 'stop': {
+        await options.fns.stop()
+        lines.push('Stopped')
+        break
+      }
+
+      case 'help': {
+        lines.push(USAGE)
+        break
+      }
+
+      default:
+        fail(`Unknown command "${name}".`)
+    }
+  }
+
+  return {
+    output: lines.join('\n'),
+    ...(images.length === 1 ? { image: images[0] } : {}),
+    ...(images.length > 1 ? { images } : {}),
+  }
+}

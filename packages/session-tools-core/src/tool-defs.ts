@@ -222,6 +222,14 @@ export const ComputerToolSchema = z.object({
   ]).describe('Desktop command as a string (e.g., "snapshot") or array (e.g., ["windows", "snapshot"]). One command per call.'),
 });
 
+// Android tool schema — the same CLI-like shape, one command per call (no batching).
+export const AndroidToolSchema = z.object({
+  command: z.union([
+    z.string(),
+    z.array(z.string()),
+  ]).describe('Android command as a string (e.g., "snapshot") or array (e.g., ["tap e3", "type hello"]). One command per call.'),
+});
+
 // Drawio tool schema — the same CLI-like shape, one command per call (no batching).
 export const OfficeToolSchema = z.object({
   command: z.union([
@@ -860,6 +868,21 @@ that refuse input (locked, remote). \`status\` answers what this session can do 
   computer_tool ["click s00000001:12", "snapshot"]`,
 
 
+  android_tool: `Drive the phone attached to this machine — read its screen as an element list or a
+picture, and act by the token that snapshot printed.
+
+Read **docs/android-tool.md** before the first call: the command table, what each of the three input
+paths covers, and the device states that swallow input without saying so. \`status\` answers what
+this session can do before you plan.
+
+  android_tool "status"
+  android_tool "snapshot"
+  android_tool ["tap e3", "type hello", "key back"]
+
+Prefer \`snapshot\` and tokens over coordinates: a token lands on what was read, a pixel guessed
+from a picture lands wherever the layout happened to be. \`screenshot\` is for canvases that have
+no tree, and for showing a person.`,
+
   reel_tool: `A conversation's cuts — a timeline the person and you both edit, stored as one JSON document at <project>/reels/<slug>.reel.
 
 Commands: list · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] [--clip <id> [--edge first|last]] · export [--out <path>] [--status [<id>]] · subtitles [--out <path>] · fcpxml [--out <path>] · apply --ops <json|@file>.
@@ -1226,6 +1249,8 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'recording_tool', description: TOOL_DESCRIPTIONS.recording_tool, inputSchema: RecordingToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // Desktop door (backend-specific — needs this machine's accessibility session)
   { name: 'computer_tool', description: TOOL_DESCRIPTIONS.computer_tool, inputSchema: ComputerToolSchema, executionMode: 'backend', safeMode: 'block', handler: null },
+  // The phone door — this machine's own hardware, gated by Settings → App → Tools (default off).
+  { name: 'android_tool', description: TOOL_DESCRIPTIONS.android_tool, inputSchema: AndroidToolSchema, executionMode: 'backend', safeMode: 'block', handler: null },
   { name: 'drawio_tool', description: TOOL_DESCRIPTIONS.drawio_tool, inputSchema: DrawioToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // HTML tool (backend — the element vocabulary the visual editor patches by)
   { name: 'html_tool', description: TOOL_DESCRIPTIONS.html_tool, inputSchema: HtmlToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },

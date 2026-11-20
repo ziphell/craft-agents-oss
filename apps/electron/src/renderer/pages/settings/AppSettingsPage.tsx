@@ -146,6 +146,7 @@ export default function AppSettingsPage() {
   // Tools state
   const [browserToolEnabled, setBrowserToolEnabled] = useState(true)
   const [computerUseEnabled, setComputerUseEnabled] = useState(false)
+  const [androidUseEnabled, setAndroidUseEnabled] = useState(false)
 
   // Links and pages state
   const [openInAppBrowser, setOpenInAppBrowser] = useState(true)
@@ -175,11 +176,12 @@ export default function AppSettingsPage() {
   const loadSettings = useCallback(async () => {
     if (!window.electronAPI) return
     try {
-      const [notificationsOn, keepAwakeOn, browserToolOn, computerUseOn, proxySettings, preferencesFile] = await Promise.all([
+      const [notificationsOn, keepAwakeOn, browserToolOn, computerUseOn, androidUseOn, proxySettings, preferencesFile] = await Promise.all([
         window.electronAPI.getNotificationsEnabled(),
         window.electronAPI.getKeepAwakeWhileRunning(),
         window.electronAPI.getBrowserToolEnabled(),
         window.electronAPI.getComputerUseEnabled(),
+        window.electronAPI.getAndroidUseEnabled(),
         window.electronAPI.getNetworkProxySettings(),
         window.electronAPI.readPreferences(),
       ])
@@ -187,6 +189,7 @@ export default function AppSettingsPage() {
       setKeepAwakeEnabled(keepAwakeOn)
       setBrowserToolEnabled(browserToolOn)
       setComputerUseEnabled(computerUseOn)
+      setAndroidUseEnabled(androidUseOn)
       setOpenInAppBrowser(readOpenInAppBrowserFrom(preferencesFile.content))
       setRestoreBrowserTabs(readRestoreBrowserTabsFrom(preferencesFile.content))
       const form = toProxyFormState(proxySettings)
@@ -222,6 +225,11 @@ export default function AppSettingsPage() {
     // first real command.
     setComputerUseEnabled(enabled)
     await window.electronAPI.setComputerUseEnabled(enabled)
+  }, [])
+
+  const handleAndroidUseEnabledChange = useCallback(async (enabled: boolean) => {
+    setAndroidUseEnabled(enabled)
+    await window.electronAPI.setAndroidUseEnabled(enabled)
   }, [])
 
   const handleOpenInAppBrowserChange = useCallback(async (enabled: boolean) => {
@@ -334,6 +342,12 @@ export default function AppSettingsPage() {
                     description={t("settings.tools.desktopControlDesc")}
                     checked={computerUseEnabled}
                     onCheckedChange={handleComputerUseEnabledChange}
+                  />
+                  <SettingsToggle
+                    label={t("settings.tools.androidDevice")}
+                    description={t("settings.tools.androidDeviceDesc")}
+                    checked={androidUseEnabled}
+                    onCheckedChange={handleAndroidUseEnabledChange}
                   />
                 </SettingsCard>
               </SettingsSection>

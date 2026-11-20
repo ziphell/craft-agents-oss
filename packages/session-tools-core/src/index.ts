@@ -256,6 +256,7 @@ export type {
 export {
   // Individual Zod schemas
   ComputerToolSchema,
+  AndroidToolSchema,
   SubmitPlanSchema,
   ConfigValidateSchema,
   SkillValidateSchema,

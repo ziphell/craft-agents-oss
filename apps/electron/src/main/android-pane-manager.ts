@@ -1,0 +1,525 @@
+/**
+ * AndroidPaneManager — the phone on this machine, as a pane.
+ *
+ * Sibling of `BrowserPaneManager`, not of the device link: the phone hangs off *this* machine,
+ * so the frames are produced here and go to the client that asked for them. Nothing in this file
+ * knows about a hub, and nothing here is a "device" in the protocol sense (`ClientInfo.role`) —
+ * that word belongs to another Electron install lending itself.
+ *
+ * Three facts shape the implementation, each measured on the Huawei LYA-AL00 (Android 10):
+ *
+ * 1. **The tunnel is `adb reverse`, not `forward`.** scrcpy 2.x+ has the *device* connect out:
+ *    adbd listens on `localabstract:scrcpy_<scid>` and the host side listens on a TCP port. A
+ *    forward gives `Connection refused` from the server process.
+ * 2. **The server jar is deleted when a session ends.** scrcpy's `CleanUp` process removes it, so
+ *    every start pushes it again — otherwise `app_process` prints nothing but `Aborted`.
+ * 3. **The library stops at scrcpy server 3.3.3.** `@yume-chan/adb-scrcpy` has option bundles up
+ *    to `3_3_3`; a 4.x jar is not compatible, so the bundled server is pinned.
+ *
+ * Frames are H.264 because that is what the device already produces (hardware MediaCodec). They
+ * are handed to the caller as `config` / `key` / `delta` packets so a WebCodecs viewer can keep
+ * the SPS/PPS and prefix it to the next key frame — decoding a config packet on its own fails
+ * with `DataError: A key frame is required after configure()`.
+ */
+
+import { createReadStream, existsSync } from 'fs'
+import { Readable } from 'node:stream'
+import { join } from 'path'
+import { AdbServerClient } from '@yume-chan/adb'
+import { AdbServerNodeTcpConnector } from '@yume-chan/adb-server-node-tcp'
+import { AdbScrcpyClient, AdbScrcpyOptions3_3_3 } from '@yume-chan/adb-scrcpy'
+import type { ScrcpyControlMessageWriter } from '@yume-chan/scrcpy'
+import {
+  AndroidKeyEventAction,
+  AndroidKeyEventMeta,
+  AndroidMotionEventAction,
+} from '@yume-chan/scrcpy'
+import type { AndroidPaneStatus, AndroidStreamFrame, AndroidStreamInput, AndroidStreamStartResult } from '@craft-agent/shared/protocol'
+import { mainLog } from './logger'
+import { androidHelper } from './android-helper'
+import { adbProblem, ensureServer, readDisplayMetrics, type DisplayMetrics } from './android-adb'
+
+const log = mainLog
+
+/** How long a session may sit untouched before its lease is up. Same shape as desktop control. */
+const LEASE_MS = 90_000
+/**
+ * Video long edge, as a multiple of the logical screen.
+ *
+ * 1× on purpose: the pane exists so an agent can look at what a person sees, and an agent's
+ * coordinates have to be the ones a screenshot shows. Capturing at device pixels would give a
+ * 1080-wide picture of a 360-wide screen — three times the data, and a tap that has to be divided
+ * before it lands. At 1× the encoder's picture and the logical screen are the same space.
+ */
+const CAPTURE_SCALE = 1.0
+/** Below this the phone's text stops being legible; above it the encoder is paid for nothing. */
+const MIN_CAPTURE = 540
+const MAX_CAPTURE = 1280
+/** 1× is a small picture, so 4 Mbps is plenty even while scrolling a video. */
+const VIDEO_BIT_RATE = 4_000_000
+const MAX_FPS = 30
+
+/** The captured long edge for a display, clamped to what an encoder can usefully send. */
+function captureLongEdge(metrics: DisplayMetrics): number {
+  const target = Math.max(metrics.logicalWidth, metrics.logicalHeight) * CAPTURE_SCALE
+  return Math.max(MIN_CAPTURE, Math.min(MAX_CAPTURE, Math.round(target)))
+}
+
+/** Android key codes we send. Literals, not enum members, so the names stay documented here. */
+const KEY = {
+  HOME: 3,
+  BACK: 4,
+  RECENTS: 187,
+  POWER: 26,
+  ENTER: 66,
+  DEL: 67,
+  /** Android's PASTE key code — the other half of the clipboard route for non-ASCII text. */
+  PASTE: 279,
+} as const
+
+export type AndroidManualKey = 'back' | 'home' | 'recents' | 'power' | 'enter' | 'del' | 'paste'
+
+interface Session {
+  streamId: string
+  serial: string
+  model: string
+  width: number
+  height: number
+  codec: string
+  /** Held only to close the control channel; input does not go through it — see `input()`. */
+  controller: ScrcpyControlMessageWriter
+  /** A pointer gesture in progress. Kept so `up` can carry the last point the viewer saw. */
+  gesture: Gesture | null
+  stop: () => Promise<void>
+  lastTouchedAt: number
+}
+
+/**
+ * The pointer's last known position during a gesture.
+ *
+ * The control channel carries down/move/up individually, so this is only a convenience for a
+ * viewer that sends `up` without a final `move` — nothing is batched or delayed.
+ */
+interface Gesture {
+  startX: number
+  startY: number
+  lastX: number
+  lastY: number
+  startedAt: number
+}
+
+export interface StartOptions {
+  /** `adb devices` serial; omitted means the only attached device. */
+  serial?: string
+  /** The client that will receive frames. Frames go to this one client and nobody else. */
+  clientId: string
+  onFrame: (frame: AndroidStreamFrame) => void
+  /** The stream ended on its own (device unplugged, capture died), not because the viewer asked. */
+  onEnded: (streamId: string, reason: string) => void
+}
+
+function adbServerPort(): number {
+  const raw = process.env.ANDROID_ADB_SERVER_PORT
+  const parsed = raw ? Number.parseInt(raw, 10) : NaN
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 5037
+}
+
+/**
+ * Where the pinned scrcpy-server jar lives.
+ *
+ * Packaged builds ship it as an extra resource; a dev checkout reads it from `resources/`. A jar
+ * that is missing is a normal state to report, not a crash — the pane simply cannot start.
+ */
+function resolveServerJar(): string | null {
+  const candidates = [
+    // electron-builder copies `extraResources` next to the app bundle.
+    process.resourcesPath ? join(process.resourcesPath, 'scrcpy-server') : null,
+    // A built copy beside main, and the checkout's own `resources/` when running from source.
+    join(__dirname, 'resources/scrcpy-server'),
+    join(__dirname, '../resources/scrcpy-server'),
+  ].filter((c): c is string => Boolean(c))
+  return candidates.find((path) => existsSync(path)) ?? null
+}
+
+function codecString(profile: number | undefined, compatibility: number | undefined, level: number | undefined): string {
+  if (
+    typeof profile !== 'number' ||
+    typeof compatibility !== 'number' ||
+    typeof level !== 'number'
+  ) {
+    return 'avc1.42C020'
+  }
+  return (
+    'avc1.' +
+    [profile, compatibility, level]
+      .map((value) => (value | 0).toString(16).padStart(2, '0').toUpperCase())
+      .join('')
+  )
+}
+
+export class AndroidPaneManager {
+  private readonly sessions = new Map<string, Session>()
+  /** The session allowed to send input. Frames go to every watcher; the pointer only to one. */
+  private controllerStreamId: string | null = null
+
+  private client(): AdbServerClient {
+    return new AdbServerClient(
+      new AdbServerNodeTcpConnector({ host: '127.0.0.1', port: adbServerPort() }) as never,
+    )
+  }
+
+  /** Devices adb can see right now. Empty is a normal answer. */
+  async listDevices(): Promise<Array<{ serial: string; state: string; model: string | null; transport: 'usb' | 'tcp' }>> {
+    try {
+      // A server nobody started answers nothing; starting one is cheap and is what makes the
+      // first status call after a reboot truthful.
+      await ensureServer()
+      const devices = await this.client().getDevices()
+      return devices.map((device) => ({
+        serial: device.serial,
+        state: device.state,
+        model: device.model ?? null,
+        transport: /:\d+$/.test(device.serial) ? 'tcp' : 'usb',
+      }))
+    } catch (error) {
+      log.warn(`adb server unreachable: ${error instanceof Error ? error.message : String(error)}`)
+      return []
+    }
+  }
+
+  /**
+   * The phone as a pane would describe it.
+   *
+   * The size is the **logical** screen — the space a screenshot and a tap share — while the
+   * physical panel and its density are reported beside it for display. Reading the metrics costs
+   * two adb commands, which is why a status call is not polled per frame.
+   */
+  async status(): Promise<AndroidPaneStatus> {
+    const devices = await this.listDevices()
+    const ready = devices.find((device) => device.state === 'device') ?? null
+    const active = this.controllerStreamId ? this.sessions.get(this.controllerStreamId) : undefined
+
+    let metrics: DisplayMetrics | null = null
+    let problem: string | null = null
+    if (ready) {
+      try {
+        metrics = await readDisplayMetrics(ready.serial)
+      } catch (error) {
+        problem = error instanceof Error ? error.message : String(error)
+      }
+    } else if (devices.some((device) => device.state === 'unauthorized')) {
+      problem =
+        'The phone is connected but not authorized. Accept the "Allow USB debugging" prompt on ' +
+        'it, then try again.'
+    } else {
+      problem =
+        (await adbProblem()) ??
+        'No Android device is attached. Connect the phone with USB debugging authorized.'
+    }
+
+    return {
+      serial: ready?.serial ?? null,
+      model: ready?.model ?? null,
+      width: metrics?.logicalWidth ?? null,
+      height: metrics?.logicalHeight ?? null,
+      physicalWidth: metrics?.width ?? null,
+      physicalHeight: metrics?.height ?? null,
+      density: metrics?.density ?? null,
+      transport: ready?.transport ?? null,
+      controllerSessionId: active ? active.streamId : null,
+      helperReady: ready ? androidHelper.isReady(ready.serial) : false,
+      // Reading the foreground package costs a `dumpsys`; a status call must stay cheap.
+      foregroundPackage: null,
+      problem,
+    }
+  }
+
+  isController(streamId: string): boolean {
+    return this.controllerStreamId === streamId
+  }
+
+  /**
+   * Start watching the phone.
+   *
+   * The first viewer drives it; a second one watches. That is why `controller` is a field on the
+   * result rather than an error: two windows showing one phone is a coherent picture, and the
+   * person can always close the other one.
+   */
+  async start(options: StartOptions): Promise<AndroidStreamStartResult> {
+    const jar = resolveServerJar()
+    if (!jar) {
+      throw new Error(
+        'scrcpy-server is missing from this build. Reinstall Craft Agent, or place the pinned ' +
+          'scrcpy-server file in the app resources.',
+      )
+    }
+
+    const devices = await this.listDevices()
+    const ready = devices.filter((device) => device.state === 'device')
+    const target = options.serial
+      ? ready.find((device) => device.serial === options.serial)
+      : ready[0]
+
+    if (!target) {
+      throw new Error(
+        options.serial
+          ? `No authorized device with serial ${options.serial}.`
+          : 'No Android device is attached. Connect the phone with USB debugging authorized.',
+      )
+    }
+
+    const client = this.client()
+    const adb = await client.createAdb({ serial: target.serial } as never)
+
+    // Chinese needs the accessibility helper; video, touch and keys do not. A phone without it
+    // still gives a usable pane, so this is a downgrade rather than a reason to fail the start.
+    await androidHelper.ensure(target.serial).catch((error) => {
+      log.warn(
+        `accessibility helper unavailable on ${target.serial}: ` +
+          (error instanceof Error ? error.message : String(error)),
+      )
+    })
+
+    // The logical screen decides the capture: at 1× the picture an agent looks at is the space
+    // its taps are expressed in, so nothing has to be rescaled between seeing and acting.
+    const metrics = await readDisplayMetrics(target.serial)
+    const maxSize = captureLongEdge(metrics)
+
+    const remoteJar = '/data/local/tmp/craft-scrcpy.jar'
+    // scrcpy's CleanUp deletes this file when a session ends, so it is pushed on every start.
+    // Main is Node, not Bun, so the jar is read with `createReadStream` — `Bun.file` is undefined
+    // here, and calling it fails the start with a TypeError before scrcpy is ever reached.
+    await AdbScrcpyClient.pushServer(
+      adb as never,
+      Readable.toWeb(createReadStream(jar)) as never,
+      remoteJar,
+    )
+
+    const scrcpy = await AdbScrcpyClient.start(
+      adb as never,
+      remoteJar,
+      new AdbScrcpyOptions3_3_3(
+        {
+          video: true,
+          audio: false,
+          control: true,
+          maxSize,
+          maxFps: MAX_FPS,
+          videoBitRate: VIDEO_BIT_RATE,
+        },
+        {},
+      ) as never,
+    )
+
+    const video = (await (scrcpy.videoStream as never)) as {
+      metadata: Promise<{ width: number; height: number; codec?: { profile?: number; compatibility?: number; level?: number } }>
+      stream: ReadableStream<{ type: 'configuration' | 'data'; data: Uint8Array; keyframe?: boolean }>
+    }
+    const meta = await video.metadata
+    const codec = codecString(meta.codec?.profile, meta.codec?.compatibility, meta.codec?.level)
+    const controller = scrcpy.controller
+    if (!controller) {
+      throw new Error('scrcpy started without a control channel, so the pane would be read-only.')
+    }
+
+    const streamId = `android-${target.serial}-${Date.now().toString(36)}`
+    const reader = video.stream.getReader()
+
+    const session: Session = {
+      streamId,
+      serial: target.serial,
+      model: target.model ?? target.serial,
+      width: meta.width,
+      height: meta.height,
+      codec,
+      controller: controller as never,
+      gesture: null,
+      lastTouchedAt: Date.now(),
+      stop: async () => {
+        await reader.cancel().catch(() => {})
+        await scrcpy.controller?.close().catch(() => {})
+      },
+    }
+
+    // The first viewer drives. A second one is a watcher until the first lets go.
+    if (this.controllerStreamId === null) this.controllerStreamId = streamId
+    this.sessions.set(streamId, session)
+
+    void this.pump(session, reader, options)
+
+    log.info(
+      `stream ${streamId} on ${target.serial} (${meta.width}x${meta.height} ${codec}, ` +
+        `logical ${metrics.logicalWidth}x${metrics.logicalHeight} @${metrics.density}dpi)`,
+    )
+    return {
+      streamId,
+      serial: target.serial,
+      model: session.model,
+      width: meta.width,
+      height: meta.height,
+      codec,
+      controller: this.controllerStreamId === streamId,
+      helperReady: androidHelper.isReady(target.serial),
+    }
+  }
+
+  /** Frame loop. Ends when the reader ends or the device goes away. */
+  private async pump(
+    session: Session,
+    reader: ReadableStreamDefaultReader<{ type: 'configuration' | 'data'; data: Uint8Array; keyframe?: boolean }>,
+    options: StartOptions,
+  ): Promise<void> {
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value) continue
+        const bytes: Uint8Array = value.data
+        options.onFrame({
+          streamId: session.streamId,
+          data: Buffer.from(bytes).toString('base64'),
+          kind: value.type === 'configuration' ? 'config' : value.keyframe ? 'key' : 'delta',
+          width: session.width,
+          height: session.height,
+          codec: session.codec,
+          atMs: Date.now(),
+        })
+      }
+      options.onEnded(session.streamId, 'capture-ended')
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      log.warn(`stream ${session.streamId} failed: ${reason}`)
+      options.onEnded(session.streamId, reason)
+    } finally {
+      this.release(session.streamId)
+    }
+  }
+
+  private release(streamId: string): void {
+    this.sessions.delete(streamId)
+    if (this.controllerStreamId === streamId) {
+      // Hand the pointer to whoever is still watching, so a closed window does not leave the
+      // phone un-drivable until the next start.
+      this.controllerStreamId = this.sessions.keys().next().value ?? null
+    }
+  }
+
+  async stop(streamId: string): Promise<void> {
+    const session = this.sessions.get(streamId)
+    if (!session) return
+    await session.stop()
+    this.release(streamId)
+    // The helper's forward belongs to the device, not to one stream: give it back only when no
+    // other stream on this phone is still using it.
+    if (![...this.sessions.values()].some((other) => other.serial === session.serial)) {
+      await androidHelper.release(session.serial)
+    }
+    log.info(`stream ${streamId} stopped`)
+  }
+
+  /**
+   * One input event.
+   *
+   * Coordinates arrive as device pixels of the session's own frame, and the session's dimensions
+   * are what scrcpy scales them by — a viewer never has to know how the video was resized.
+   *
+   * Down/move/up go out as they arrive, which is the point of the control channel over
+   * `adb shell input`: `input` has no pointer stream, so a drag could only be replayed after the
+   * finger lifted, and the list would never follow it.
+   */
+  async input(streamId: string, event: AndroidStreamInput): Promise<void> {
+    const session = this.sessions.get(streamId)
+    if (!session) throw new Error(`No such stream: ${streamId}`)
+    if (this.controllerStreamId !== streamId) {
+      throw new Error('Another session is driving this phone. Close it, or ask for control there.')
+    }
+    session.lastTouchedAt = Date.now()
+    const { controller } = session
+
+    if (event.type === 'touch') {
+      if (event.action === 'down') {
+        session.gesture = {
+          startX: event.x,
+          startY: event.y,
+          lastX: event.x,
+          lastY: event.y,
+          startedAt: Date.now(),
+        }
+      } else if (session.gesture) {
+        session.gesture.lastX = event.x
+        session.gesture.lastY = event.y
+      }
+      await controller.injectTouch({
+        action:
+          event.action === 'down'
+            ? AndroidMotionEventAction.Down
+            : event.action === 'up'
+              ? AndroidMotionEventAction.Up
+              : AndroidMotionEventAction.Move,
+        pointerId: -2n, // Finger
+        pointerX: Math.round(event.x),
+        pointerY: Math.round(event.y),
+        videoWidth: session.width,
+        videoHeight: session.height,
+        pressure: event.pressure ?? (event.action === 'up' ? 0 : 1),
+        buttons: 0,
+      } as never)
+      if (event.action === 'up') session.gesture = null
+      return
+    }
+
+    if (event.type === 'scroll') {
+      await controller.injectScroll({
+        pointerX: Math.round(event.x),
+        pointerY: Math.round(event.y),
+        videoWidth: session.width,
+        videoHeight: session.height,
+        // scrcpy takes fractions of the screen, not pixel deltas.
+        scrollX: Math.max(-1, Math.min(1, event.hScroll / session.width)),
+        scrollY: Math.max(-1, Math.min(1, event.vScroll / session.height)),
+      } as never)
+      return
+    }
+
+    if (event.type === 'key') {
+      await controller.injectKeyCode({
+        action: event.action === 'down' ? AndroidKeyEventAction.Down : AndroidKeyEventAction.Up,
+        keyCode: event.keyCode as never,
+        repeat: 0,
+        metaState: AndroidKeyEventMeta.None,
+      } as never)
+      return
+    }
+
+    // ASCII travels as keystrokes, which is what makes typing feel like typing. Anything else has
+    // to be written by the field's own node action: `injectText` maps characters through
+    // KeyCharacterMap, so Chinese cannot travel that way at all.
+    if (/^[\x20-\x7E]*$/.test(event.text)) {
+      await controller.injectText(event.text)
+      return
+    }
+    await androidHelper.typeText(session.serial, event.text)
+  }
+
+  /** A named hardware key, for the pane's toolbar buttons. */
+  async pressKey(streamId: string, key: AndroidManualKey): Promise<void> {
+    const code = KEY[key.toUpperCase() as keyof typeof KEY]
+    await this.input(streamId, { type: 'key', action: 'down', keyCode: code })
+    await this.input(streamId, { type: 'key', action: 'up', keyCode: code })
+  }
+
+  /** Give every session back. Called when the app is quitting. */
+  async stopAll(): Promise<void> {
+    for (const streamId of [...this.sessions.keys()]) {
+      await this.stop(streamId).catch(() => {})
+    }
+  }
+
+  /** Whether a lease has gone quiet and should be surrendered. */
+  expired(streamId: string): boolean {
+    const session = this.sessions.get(streamId)
+    return Boolean(session) && Date.now() - session!.lastTouchedAt > LEASE_MS
+  }
+}
+
+export const androidPaneManager = new AndroidPaneManager()

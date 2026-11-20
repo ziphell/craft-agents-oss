@@ -1601,6 +1601,88 @@ export interface BrowserCaretRect {
   height: number
 }
 
+// ---------------------------------------------------------------------------
+// Android pane (the phone attached to this machine)
+// ---------------------------------------------------------------------------
+
+/**
+ * One frame of the phone's screen.
+ *
+ * H.264, not JPEG: scrcpy's server already produces it and the device encodes it in hardware, so
+ * nothing is transcoded on the way here. `data` is Annex-B, base64.
+ */
+export interface AndroidStreamFrame {
+  streamId: string
+  /** Base64 H.264 (Annex-B). */
+  data: string
+  /** `config` carries SPS/PPS and must be prefixed to the next `key`. */
+  kind: 'config' | 'key' | 'delta'
+  /** Encoded video pixels — the pane's pointer space, not device or logical pixels. */
+  width: number
+  height: number
+  /** `avc1.PPCCLL` read from the SPS (e.g. `avc1.42C020`), for `VideoDecoder.configure`. */
+  codec: string
+  /** When the device captured it (ms since epoch). */
+  atMs: number
+}
+
+export interface AndroidStreamStartRequest {
+  /** An `adb devices` serial. Omitted means the only attached device. */
+  serial?: string
+}
+
+export interface AndroidStreamStartResult {
+  streamId: string
+  serial: string
+  /** Human name for the toolbar (the device model). */
+  model: string
+  width: number
+  height: number
+  codec: string
+  /** Whether this viewer may send input; one session drives the phone at a time. */
+  controller: boolean
+  /** Whether non-ASCII text can be typed (the accessibility helper is set up). */
+  helperReady: boolean
+}
+
+/**
+ * One input event, forwarded from a viewer to the phone.
+ *
+ * Coordinates are video pixels of the frame's `width`/`height`. The agent tool converts its
+ * logical coordinates into this space before calling.
+ */
+export type AndroidStreamInput =
+  | { type: 'touch'; action: 'down' | 'move' | 'up'; x: number; y: number; pressure?: number }
+  | { type: 'scroll'; x: number; y: number; hScroll: number; vScroll: number }
+  | { type: 'key'; action: 'down' | 'up'; keyCode: number }
+  /** Non-ASCII goes through the accessibility helper; ASCII through the control channel. */
+  | { type: 'text'; text: string }
+
+/** What a pane can show before it has a stream. */
+export interface AndroidPaneStatus {
+  /** `null` when no device is attached — a normal state, not an error. */
+  serial: string | null
+  model: string | null
+  /** Screen size in 1× logical pixels (dp) — the space screenshots and tap coordinates use. */
+  width: number | null
+  height: number | null
+  /** The same display in device pixels (an override wins), for a raw physical screenshot. */
+  physicalWidth: number | null
+  physicalHeight: number | null
+  /** Effective density in dpi (160 = 1×). */
+  density: number | null
+  /** How adb reaches it. */
+  transport: 'usb' | 'tcp' | null
+  /** The session driving the phone right now, or `null`. */
+  controllerSessionId: string | null
+  /** Whether non-ASCII text can be typed (the accessibility helper is set up). */
+  helperReady: boolean
+  /** Best-effort: the phone's foreground package, `null` when it was not read. */
+  foregroundPackage: string | null
+  /** Why no device is usable, or `null` when one is. */
+  problem: string | null
+}
+
 export interface DeepLinkNavigation {
   view?: string
   tabType?: string

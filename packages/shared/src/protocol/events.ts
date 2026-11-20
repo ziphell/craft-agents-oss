@@ -18,6 +18,8 @@ import type {
   UpdateInfo,
   BrowserInstanceInfo,
   BrowserStreamFrame,
+  AndroidStreamFrame,
+  AndroidPaneStatus,
   DeepLinkNavigation,
   TaskGenerateResult,
 } from './dto'
@@ -76,6 +78,14 @@ export interface BroadcastEventMap {
   [RPC_CHANNELS.browserPane.STREAM_FRAME]: [frame: BrowserStreamFrame]
   /** The watched stream ended on its own — the tab or window is gone. */
   [RPC_CHANNELS.browserPane.STREAM_ENDED]: [streamId: string, reason: string]
+
+  // Android pane events (to the one client watching that phone)
+  /** One frame of the phone's screen — H.264, same subscription rule as a browser tab. */
+  [RPC_CHANNELS.androidPane.STREAM_FRAME]: [frame: AndroidStreamFrame]
+  /** The stream ended on its own — the device was unplugged, the capture died, or the lease moved. */
+  [RPC_CHANNELS.androidPane.STREAM_ENDED]: [streamId: string, reason: string]
+  /** Device presence and who is driving it, for a pane that is open without a stream. */
+  [RPC_CHANNELS.androidPane.STATUS]: [status: AndroidPaneStatus]
 
   // Navigation events (per-window)
   [RPC_CHANNELS.notification.NAVIGATE]: [data: { workspaceId: string; sessionId: string }]

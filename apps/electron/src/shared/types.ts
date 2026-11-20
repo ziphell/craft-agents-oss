@@ -290,6 +290,11 @@ import type {
   BrowserCaretRect,
   BrowserStreamStartRequest,
   BrowserStreamStartResult,
+  AndroidPaneStatus,
+  AndroidStreamFrame,
+  AndroidStreamInput,
+  AndroidStreamStartRequest,
+  AndroidStreamStartResult,
   BrowserToolbarAction,
   DeepLinkNavigation,
   TestAutomationPayload,
@@ -1287,6 +1292,9 @@ export interface ElectronAPI {
   setBrowserToolEnabled(enabled: boolean): Promise<void>
   getComputerUseEnabled(): Promise<boolean>
   setComputerUseEnabled(enabled: boolean): Promise<void>
+  /** Whether a conversation may drive the phone on this machine (default: false). */
+  getAndroidUseEnabled(): Promise<boolean>
+  setAndroidUseEnabled(enabled: boolean): Promise<void>
   getWebSearchProvider(): Promise<WebSearchProviderPreference>
   setWebSearchProvider(preference: WebSearchProviderPreference): Promise<void>
   getWebSearchEnabled(): Promise<boolean>
@@ -1488,6 +1496,26 @@ export interface ElectronAPI {
     onInteracted(callback: (id: string) => void): () => void
     /** Actions forwarded from a browser panel's own toolbar (pick / apply). */
     onToolbarAction(callback: (action: BrowserToolbarAction) => void): () => void
+  }
+
+  /**
+   * The phone attached to this machine, as a pane.
+   *
+   * A sibling of `browserPane`, not of the device link: the frames are produced on this machine
+   * and travel to the one client that asked, because a phone screen is somebody's screen.
+   */
+  androidPane: {
+    /** Device presence and who is driving it, for a pane open without a stream. */
+    status(): Promise<AndroidPaneStatus>
+    /** Watch the phone. A missing `serial` means the only attached device. */
+    streamStart(input: AndroidStreamStartRequest): Promise<AndroidStreamStartResult>
+    streamStop(streamId: string): Promise<void>
+    /** Pointer/keyboard/text back to the phone. Coordinates are device pixels of the frame. */
+    streamInput(streamId: string, events: AndroidStreamInput[]): Promise<void>
+    /** Frames for the stream this client started. Returns cleanup. */
+    onStreamFrame(callback: (frame: AndroidStreamFrame) => void): () => void
+    /** The stream ended without being asked — the device was unplugged, or capture died. */
+    onStreamEnded(callback: (streamId: string, reason: string) => void): () => void
   }
 
   // LLM Connections (provider configurations)

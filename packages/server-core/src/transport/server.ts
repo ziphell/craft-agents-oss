@@ -44,6 +44,9 @@ import { createLogger } from '@craft-agent/shared/utils'
  */
 const EPHEMERAL_CHANNELS = new Set<string>([
   RPC_CHANNELS.browserPane.STREAM_FRAME,
+  // A phone frame has the same shape of problem: replaying a burst of stale screens to a
+  // reconnecting viewer costs megabytes and shows them a picture nobody can act on.
+  RPC_CHANNELS.androidPane.STREAM_FRAME,
 ])
 
 interface BufferedEvent {

@@ -1,0 +1,66 @@
+/**
+ * Android pane handlers — the RPC surface of `android-pane-manager`.
+ *
+ * The same four verbs the browser pane answers, with the same rule about who receives frames:
+ * `stream-start` subscribes **the calling client**, and frames travel on `stream-frame` to that
+ * one client and nobody else. A phone screen is somebody's screen.
+ *
+ * These live in Electron main because the phone hangs off this machine — see the manager's
+ * header for why that makes this a pane and not a device link.
+ */
+
+import {
+  RPC_CHANNELS,
+  type AndroidStreamInput,
+  type AndroidStreamStartRequest,
+} from '../../shared/types'
+import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
+import type { HandlerDeps } from './handler-deps'
+import { androidPaneManager } from '../android-pane-manager'
+
+export const HANDLED_CHANNELS = [
+  RPC_CHANNELS.androidPane.STATUS,
+  RPC_CHANNELS.androidPane.STREAM_START,
+  RPC_CHANNELS.androidPane.STREAM_STOP,
+  RPC_CHANNELS.androidPane.STREAM_INPUT,
+]
+
+export function registerAndroidHandlers(server: RpcServer, _deps: HandlerDeps): void {
+  server.handle(RPC_CHANNELS.androidPane.STATUS, async () => androidPaneManager.status())
+
+  server.handle(
+    RPC_CHANNELS.androidPane.STREAM_START,
+    async (ctx, input: AndroidStreamStartRequest) => {
+      const clientId = ctx.clientId
+      return await androidPaneManager.start({
+        serial: input?.serial,
+        clientId,
+        onFrame: (frame) =>
+          pushTyped(server, RPC_CHANNELS.androidPane.STREAM_FRAME, { to: 'client', clientId }, frame),
+        onEnded: (streamId, reason) =>
+          pushTyped(
+            server,
+            RPC_CHANNELS.androidPane.STREAM_ENDED,
+            { to: 'client', clientId },
+            streamId,
+            reason,
+          ),
+      })
+    },
+  )
+
+  server.handle(RPC_CHANNELS.androidPane.STREAM_STOP, async (_ctx, streamId: string) => {
+    // One stream belongs to the client that opened it; closing it gives that capture back.
+    await androidPaneManager.stop(streamId)
+  })
+
+  server.handle(
+    RPC_CHANNELS.androidPane.STREAM_INPUT,
+    async (_ctx, streamId: string, events: AndroidStreamInput[]) => {
+      // A pointer burst arrives as a batch; the order is the gesture, so they are applied in it.
+      for (const event of Array.isArray(events) ? events : []) {
+        await androidPaneManager.input(streamId, event)
+      }
+    },
+  )
+}

@@ -13,6 +13,7 @@
 import type { LLMQueryRequest, LLMQueryResult } from './llm-tool.ts';
 import type { SpawnSessionFn } from './spawn-session-tool.ts';
 import type { BrowserPaneFns } from './browser-pane.ts';
+import type { AndroidPaneFns } from './android-pane-fns.ts';
 import type { DrawioRenderFns } from '../drawio/cli-fns.ts';
 import type { RecordingFns } from '../recording/cli-fns.ts';
 import type { OfficeEditRequest } from '../office/open-documents.ts';
@@ -50,6 +51,14 @@ export interface SessionScopedToolCallbacks {
    * means no image-capable model is configured, so image tools refuse.
    */
   getImageModelFn?: () => string | undefined;
+
+  /**
+   * The phone attached to this machine, or `undefined` when there is none.
+   *
+   * Resolved per call, not once per session: a phone comes and goes with a cable, and a cached
+   * answer would promise a device that is already unplugged.
+   */
+  getAndroidPaneFns?: () => Promise<AndroidPaneFns | undefined>;
 
   /**
    * Callback for spawn_session tool — creates an independent session and sends initial prompt.

@@ -1,0 +1,416 @@
+/**
+ * `android_tool`'s host half — what the tool contract is implemented with.
+ *
+ * Three sources, each used for what it alone can do:
+ *
+ * - the **pane manager** for input, because it owns the scrcpy control channel (a real pointer
+ *   stream, and the lease that stops two drivers fighting over one phone);
+ * - the **accessibility helper** for the element tree and for non-ASCII text, because neither adb
+ *   nor scrcpy can produce a node list or type Chinese;
+ * - **adb** for launching a package and for a still frame, which are device operations with no
+ *   message on the control channel.
+ *
+ * An agent session has no viewer, so it opens its own capture and keeps it for the session. That
+ * capture is the same one a person's pane joins — one capture, many viewers.
+ *
+ * ## One space: 1× logical
+ *
+ * Everything an agent sees or says is in 1× logical pixels (dp): a screenshot is taken at the
+ * logical size, a snapshot's element bounds are converted from device pixels by `160 / density`,
+ * and `tap`/`swipe` accept logical points. That is the point — a coordinate read off the picture
+ * is already the coordinate to send, with no factor to guess.
+ *
+ * The video is not quite the logical screen (an encoder can round, and a clamped capture is
+ * larger), so the one conversion that remains is internal: logical → the capture's own pixels,
+ * using the frame size the stream reported. The agent never sees that number.
+ */
+
+import { spawn } from 'node:child_process'
+import { writeFileSync, mkdirSync } from 'node:fs'
+import { dirname, extname } from 'node:path'
+import { nativeImage } from 'electron'
+import type {
+  AndroidElement,
+  AndroidPaneFns,
+  AndroidSnapshot,
+} from '@craft-agent/shared/agent/android-pane-fns'
+import { androidPaneManager } from './android-pane-manager'
+import { androidHelper } from './android-helper'
+import { DENSITY_BASE, adbExec, readDisplayMetrics, resolveAdbBinary } from './android-adb'
+import { mainLog } from './logger'
+
+/** Elements kept per snapshot; past this the answer is too long to be useful. */
+const MAX_ELEMENTS = 200
+
+interface Bounds {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+interface Size {
+  width: number
+  height: number
+}
+
+interface Point {
+  x: number
+  y: number
+}
+
+function parseBounds(value: string): Bounds | null {
+  const match = value.match(/\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/)
+  if (!match) return null
+  const [, left, top, right, bottom] = match
+  return {
+    left: Number(left),
+    top: Number(top),
+    right: Number(right),
+    bottom: Number(bottom),
+  }
+}
+
+function attribute(tag: string, name: string): string {
+  const match = tag.match(new RegExp(`${name}="([^"]*)"`))
+  return match ? match[1]! : ''
+}
+
+/** A short, stable role: `android.widget.Button` → `Button`, `android.view.ViewGroup` → `ViewGroup`. */
+function shortRole(className: string): string {
+  if (!className) return 'Node'
+  const tail = className.split('.').pop() ?? className
+  return tail.replace(/^X?ViewGroup$/, 'Group')
+}
+
+/**
+ * Read the tree the helper dumped into elements, in device pixels.
+ *
+ * The dump is Android's own `AccessibilityNodeInfo` serialization, so attributes are always
+ * quoted and always in the same shape; text that matters is `text` or `content-desc`, and an
+ * element is worth listing when it is clickable, editable, or says something.
+ *
+ * `display` is the furthest edge any node reached — the screen the tree was laid out in. It is
+ * the device-pixel space; the caller converts it along with the bounds.
+ */
+function elementsFromTree(
+  xml: string,
+  query?: string,
+): { elements: AndroidElement[]; truncated: boolean; display: { width: number; height: number } } {
+  const elements: AndroidElement[] = []
+  const needle = query?.toLowerCase()
+  let truncated = false
+  let displayWidth = 0
+  let displayHeight = 0
+
+  for (const match of xml.matchAll(/<node[^>]*>/g)) {
+    const tag = match[0]
+    const bounds = parseBounds(attribute(tag, 'bounds'))
+    if (!bounds) continue
+    // Every node counts toward the display, including ones not worth listing.
+    displayWidth = Math.max(displayWidth, bounds.right)
+    displayHeight = Math.max(displayHeight, bounds.bottom)
+    const text = attribute(tag, 'text') || attribute(tag, 'content-desc')
+    const clickable = attribute(tag, 'clickable') === 'true'
+    const editable = attribute(tag, 'editable') === 'true'
+    const listed = text.length > 0 || clickable || editable
+    if (!listed) continue
+    if (needle && !`${text} ${attribute(tag, 'resource-id')} ${attribute(tag, 'class')}`.toLowerCase().includes(needle)) {
+      continue
+    }
+    if (elements.length >= MAX_ELEMENTS) {
+      truncated = true
+      break
+    }
+    elements.push({
+      ref: `e${elements.length + 1}`,
+      role: shortRole(attribute(tag, 'class')),
+      text: text.replace(/\s+/g, ' ').trim(),
+      bounds: [bounds.left, bounds.top, bounds.right, bounds.bottom],
+      clickable,
+      editable,
+    })
+  }
+  return { elements, truncated, display: { width: displayWidth, height: displayHeight } }
+}
+
+/** Read bytes from adb — `screencap -p` writes a PNG, which no string encoding survives. */
+function adbBytes(args: string[]): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    void (async () => {
+      const binary = await resolveAdbBinary()
+      if (!binary) {
+        reject(new Error('adb is unavailable, so the screen cannot be captured.'))
+        return
+      }
+      const child = spawn(binary, args, { windowsHide: true })
+      const chunks: Buffer[] = []
+      let stderr = ''
+      child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
+      child.stderr.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString()
+      })
+      child.once('error', reject)
+      child.once('close', (code) => {
+        if (code === 0 && chunks.length > 0) resolve(Buffer.concat(chunks))
+        else reject(new Error(stderr.trim() || `adb exited with ${code}`))
+      })
+    })()
+  })
+}
+
+export function createAndroidPaneFns(options: {
+  sessionId: string
+}): AndroidPaneFns {
+  /** The capture this session drives; opened on first use, kept while the session lives. */
+  let streamId: string | null = null
+  /** Element tokens from the last snapshot, with 1× logical bounds — the only valid ones. */
+  let tokens = new Map<string, Bounds>()
+  /** The logical screen the last snapshot/screenshot described. */
+  let space: Size | null = null
+  /** The video's own pixel size; logical input is converted into it before it is sent. */
+  let capture: Size | null = null
+
+  async function serial(): Promise<string> {
+    const status = await androidPaneManager.status()
+    if (!status.serial) throw new Error(status.problem ?? 'No Android device is attached.')
+    return status.serial
+  }
+
+  /** The logical screen, read from the device when nothing has described it yet. */
+  async function logicalSpace(): Promise<Size> {
+    if (space) return space
+    const metrics = await readDisplayMetrics(await serial())
+    space = { width: metrics.logicalWidth, height: metrics.logicalHeight }
+    return space
+  }
+
+  /**
+   * A logical point in the capture's pixels.
+   *
+   * This is the only conversion in the tool, and it exists because the encoder's picture is not
+   * always exactly the logical screen. The agent never handles it: it names a point in the picture
+   * it was shown, and the host lands it there.
+   */
+  async function toCapture(point: Point): Promise<Point> {
+    const logical = await logicalSpace()
+    if (!capture || logical.width <= 0 || logical.height <= 0) return point
+    return {
+      x: Math.max(0, Math.min(capture.width - 1, Math.round((point.x * capture.width) / logical.width))),
+      y: Math.max(0, Math.min(capture.height - 1, Math.round((point.y * capture.height) / logical.height))),
+    }
+  }
+
+  async function session(): Promise<string> {
+    if (streamId && androidPaneManager.isController(streamId)) return streamId
+    // An agent has no viewer, so the capture exists for its own sake: no frames are drawn, but the
+    // control channel and the lease are real, which is what makes input follow the finger.
+    const started = await androidPaneManager.start({
+      clientId: `agent:${options.sessionId}`,
+      onFrame: () => {},
+      onEnded: () => {
+        streamId = null
+        capture = null
+      },
+    })
+    streamId = started.streamId
+    // The stream's size is video pixels; input is converted into it, never reported to the agent.
+    capture = { width: started.width, height: started.height }
+    return started.streamId
+  }
+
+  async function touch(action: 'down' | 'up', x: number, y: number): Promise<void> {
+    await androidPaneManager.input(await session(), { type: 'touch', action, x, y })
+  }
+
+  return {
+    async status() {
+      const status = await androidPaneManager.status()
+      return {
+        serial: status.serial,
+        model: status.model,
+        width: status.width,
+        height: status.height,
+        physicalWidth: status.physicalWidth,
+        physicalHeight: status.physicalHeight,
+        density: status.density,
+        helperReady: status.helperReady,
+        problem: status.problem,
+        capturing: streamId !== null,
+      }
+    },
+
+    async snapshot({ query }): Promise<AndroidSnapshot> {
+      const device = await serial()
+      await androidHelper.ensure(device)
+      // One read of the tree and one of the display: the tree is in device pixels, and the
+      // density is what turns them into the logical space a screenshot uses.
+      const [dump, metrics] = await Promise.all([
+        androidHelper.snapshotXml(device),
+        readDisplayMetrics(device),
+      ])
+      const toLogical = DENSITY_BASE / metrics.density
+      const { elements, truncated, display } = elementsFromTree(dump, query)
+
+      const scaled = elements.map((element) => ({
+        ...element,
+        bounds: element.bounds.map((value) => Math.round(value * toLogical)) as [
+          number,
+          number,
+          number,
+          number,
+        ],
+      }))
+      tokens = new Map(scaled.map((element) => [element.ref, boundsOf(element)]))
+
+      // The tree's own extent is the screen it was laid out in; fall back to the display when a
+      // tree is empty (a canvas has no nodes at all).
+      space =
+        display.width > 0 && display.height > 0
+          ? {
+              width: Math.round(display.width * toLogical),
+              height: Math.round(display.height * toLogical),
+            }
+          : { width: metrics.logicalWidth, height: metrics.logicalHeight }
+
+      return {
+        width: space.width,
+        height: space.height,
+        elements: scaled,
+        truncated,
+      }
+    },
+
+    async screenshot({ out, workspaceRootPath }) {
+      const device = await serial()
+      // `screencap` answers at device pixels; the tool's picture is the logical screen, so it is
+      // resized down before anyone sees it. Down only — a 1× image is never enlarged to a
+      // crisper-looking lie.
+      const [png, metrics] = await Promise.all([
+        adbBytes(['-s', device, 'exec-out', 'screencap', '-p']),
+        readDisplayMetrics(device),
+      ])
+
+      const decoded = nativeImage.createFromBuffer(png)
+      const resized = decoded.isEmpty()
+        ? null
+        : decoded.resize({
+            width: metrics.logicalWidth,
+            height: metrics.logicalHeight,
+            quality: 'best',
+          })
+      const bytes = resized && !resized.isEmpty() ? resized.toPNG() : png
+      const size =
+        resized && !resized.isEmpty()
+          ? { width: metrics.logicalWidth, height: metrics.logicalHeight }
+          : readPngSize(png)
+      space = size
+
+      if (out) {
+        const path = out.match(/[\\/]$|[\\/][^.]*$/) && !extname(out) ? `${out}screenshot.png` : out
+        mkdirSync(dirname(path), { recursive: true })
+        writeFileSync(path, bytes)
+        mainLog.info(`android screenshot written to ${path} (${size.width}x${size.height} logical)`)
+        void workspaceRootPath
+        return { path, width: size.width, height: size.height }
+      }
+      return {
+        image: {
+          data: bytes.toString('base64'),
+          mimeType: 'image/png' as const,
+          sizeBytes: bytes.length,
+        },
+        width: size.width,
+        height: size.height,
+      }
+    },
+
+    async tap(target) {
+      let logical: Point
+      let label: string
+      if ('ref' in target) {
+        const bounds = tokens.get(target.ref)
+        if (!bounds) {
+          throw new Error(`No element ${target.ref}. Call snapshot first — tokens do not survive it.`)
+        }
+        logical = {
+          x: Math.round((bounds.left + bounds.right) / 2),
+          y: Math.round((bounds.top + bounds.bottom) / 2),
+        }
+        label = `${target.ref} (${logical.x},${logical.y})`
+      } else {
+        logical = target
+        label = `${target.x},${target.y}`
+      }
+      const point = await toCapture(logical)
+      await touch('down', point.x, point.y)
+      await touch('up', point.x, point.y)
+      return `Tapped ${label}`
+    },
+
+    async swipe(from, to, durationMs = 300) {
+      // The control channel takes a pointer stream; a swipe is that stream with moves between the
+      // ends. `adb shell input` could only replay it after the finger lifted, which is why it is
+      // not used here.
+      const id = await session()
+      const start = await toCapture(from)
+      const end = await toCapture(to)
+      await androidPaneManager.input(id, { type: 'touch', action: 'down', x: start.x, y: start.y })
+      const steps = Math.max(4, Math.round(durationMs / 16))
+      for (let step = 1; step <= steps; step++) {
+        const ratio = step / steps
+        await androidPaneManager.input(id, {
+          type: 'touch',
+          action: 'move',
+          x: start.x + (end.x - start.x) * ratio,
+          y: start.y + (end.y - start.y) * ratio,
+        })
+        await new Promise((resolve) => setTimeout(resolve, 16))
+      }
+      await androidPaneManager.input(id, { type: 'touch', action: 'up', x: end.x, y: end.y })
+    },
+
+    async typeText(text) {
+      const device = await serial()
+      await androidHelper.typeText(device, text)
+    },
+
+    async pressKey(key) {
+      const id = await session()
+      const known = ['back', 'home', 'recents', 'power', 'enter', 'del'] as const
+      if (!(known as readonly string[]).includes(key)) {
+        throw new Error(`Unknown key "${key}". One of: ${known.join(', ')}.`)
+      }
+      await androidPaneManager.pressKey(id, key as (typeof known)[number])
+    },
+
+    async launch(packageName) {
+      const device = await serial()
+      // `monkey` is the launch-by-package path that needs no activity name.
+      await adbExec([
+        '-s',
+        device,
+        'shell',
+        `monkey -p ${packageName} -c android.intent.category.LAUNCHER 1`,
+      ])
+    },
+
+    async stop() {
+      if (!streamId) return
+      await androidPaneManager.stop(streamId)
+      streamId = null
+      capture = null
+    },
+  }
+}
+
+function boundsOf(element: AndroidElement): Bounds {
+  const [left, top, right, bottom] = element.bounds
+  return { left, top, right, bottom }
+}
+
+/** PNG's IHDR holds the size — 24 bytes in, so a capture can be described without decoding it. */
+function readPngSize(png: Buffer): { width: number; height: number } {
+  if (png.length < 24) return { width: 0, height: 0 }
+  return { width: png.readUInt32BE(16), height: png.readUInt32BE(20) }
+}

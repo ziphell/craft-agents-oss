@@ -36,6 +36,7 @@ import { createSpawnSessionTool, type SpawnSessionFn } from './spawn-session-too
 import { createBrowserTools } from './browser-tools.ts';
 import { getBrowserHostState, getRecordingHostState } from './browser-host-state.ts';
 import { createComputerTools } from './computer-tools.ts';
+import { createAndroidTools } from './android-tools.ts';
 import { createDeviceTools } from './device-tools.ts';
 import { createDrawioTools } from './drawio-tools.ts';
 import { createMarkdownTools } from './markdown-tools.ts';
@@ -46,7 +47,7 @@ import { createRecordingTools } from './recording-tools.ts';
 import { createOfficeTools } from './office-tools.ts';
 import type { BrowserPaneFns } from './browser-pane.ts';
 import { FEATURE_FLAGS } from '../feature-flags.ts';
-import { getBrowserToolEnabled, getComputerUseEnabled } from '../config/storage.ts';
+import { getBrowserToolEnabled, getComputerUseEnabled, getAndroidUseEnabled } from '../config/storage.ts';
 import { isDecisionFeatureActive } from '../decisions/resolve.ts';
 import { readMediaChannels } from '../media/channels.ts';
 import { asrReady } from '../media/asr.ts';
@@ -106,6 +107,7 @@ export const CLAUDE_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'pdf_tool',
   'convert_tool',
   'computer_tool',
+  'android_tool',
 ]);
 
 /**
@@ -363,6 +365,21 @@ export function getSessionScopedTools(
     // another machine are different questions. Opt-in: while the person has it off, the tool is
     // not offered at all, so no schema suggests a capability that needs OS grants and a lease.
     // Enabled on a host without a driver, it stays registered and refuses with a sentence.
+    // The phone: off by default, and a stronger default than the desktop's — a phone carries
+    // personal data and is not the machine the person is looking at.
+    if (getAndroidUseEnabled()) {
+      tools.push(
+        ...createAndroidTools({
+          sessionId,
+          workspaceRootPath,
+          getAndroidPaneFns: async () => {
+            const callbacks = getSessionScopedToolCallbacks(sessionId);
+            return callbacks?.getAndroidPaneFns?.();
+          },
+        }),
+      );
+    }
+
     if (getComputerUseEnabled()) {
       tools.push(
         ...createComputerTools({

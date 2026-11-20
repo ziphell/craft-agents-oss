@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Craft Helper</string>
+    <string name="accessibility_service_description">Lets Craft read this screen and type text you enter on your computer. It does not replace your keyboard.</string>
+</resources>

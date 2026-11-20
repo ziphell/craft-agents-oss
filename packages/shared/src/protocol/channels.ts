@@ -480,6 +480,9 @@ export const RPC_CHANNELS = {
     SET_BROWSER_TOOL_ENABLED: 'tools:setBrowserToolEnabled',
     GET_COMPUTER_USE_ENABLED: 'tools:getComputerUseEnabled',
     SET_COMPUTER_USE_ENABLED: 'tools:setComputerUseEnabled',
+    /** Whether a conversation may drive the phone on this machine (default: off). */
+    GET_ANDROID_USE_ENABLED: 'tools:getAndroidUseEnabled',
+    SET_ANDROID_USE_ENABLED: 'tools:setAndroidUseEnabled',
     GET_WEB_SEARCH_PROVIDER: 'tools:getWebSearchProvider',
     SET_WEB_SEARCH_PROVIDER: 'tools:setWebSearchProvider',
     GET_WEB_SEARCH_ENABLED: 'tools:getWebSearchEnabled',
@@ -625,6 +628,28 @@ export const RPC_CHANNELS = {
      * means.
      */
     TOOLBAR_ACTION: 'browser-pane:toolbar-action',
+  },
+  /**
+   * The phone attached to this machine, watched as a pane.
+   *
+   * The same shape as `browserPane`'s stream on purpose: a viewer subscribes with `stream-start`,
+   * sends input back on `stream-input`, and frames arrive on `stream-frame` for **that one
+   * client** — a phone screen is somebody's screen, not a broadcast. Frames are never buffered
+   * (`EPHEMERAL_CHANNELS`), for the same reason a browser frame is not: a stale picture is a
+   * picture, and losing one costs nothing because the next lands.
+   */
+  androidPane: {
+    STREAM_START: 'android-pane:stream-start',
+    STREAM_STOP: 'android-pane:stream-stop',
+    STREAM_INPUT: 'android-pane:stream-input',
+    STREAM_FRAME: 'android-pane:stream-frame',
+    /**
+     * The stream ended without the viewer asking — the device was unplugged, the capture died,
+     * or the lease moved. Without it the viewer would sit on its last frame forever.
+     */
+    STREAM_ENDED: 'android-pane:stream-ended',
+    /** What a pane shows before it has a stream: is a phone attached, and who is driving it. */
+    STATUS: 'android-pane:status',
   },
   automations: {
     GET: 'automations:get',

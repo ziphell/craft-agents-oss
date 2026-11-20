@@ -83,6 +83,8 @@ import { pipeline } from 'stream/promises'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { registerAllRpcHandlers } from './handlers/index'
+import { stopServer as stopAdbServer } from './android-adb'
+import { createAndroidPaneFns } from './android-tool-fns'
 import { registerCoreRpcHandlers, cleanupSessionFileWatchForClient, cleanupProjectFilesWatchForClient } from '@craft-agent/server-core/handlers/rpc'
 import type { PlatformServices } from '../runtime/platform'
 import { createElectronPlatform } from './platform'
@@ -97,7 +99,7 @@ import { WindowManager } from './window-manager'
 import { loadWindowState, saveWindowState } from './window-state'
 import { syncHubConnections, stopHubConnections, getHubConnectionClient, getHubConnectionStatus, type HubClientIdentity } from './hub-connection'
 import type { RemoteWindowTarget } from '../shared/types'
-import { getWorkspaces, getWorkspaceByNameOrId, loadStoredConfig, addWorkspace, saveConfig, resolveConversationBrowserProfileId, getRemoteConnections, getRemoteConnection, saveRemoteConnection, removeRemoteConnection, rememberRemoteWorkspace, migrateLegacyRemoteWorkspaces, getClientConfig, getDeviceId, HUB_ROOT_BASE, getComputerUseEnabled } from '@craft-agent/shared/config'
+import { getWorkspaces, getWorkspaceByNameOrId, loadStoredConfig, addWorkspace, saveConfig, resolveConversationBrowserProfileId, getRemoteConnections, getRemoteConnection, saveRemoteConnection, removeRemoteConnection, rememberRemoteWorkspace, migrateLegacyRemoteWorkspaces, getClientConfig, getDeviceId, HUB_ROOT_BASE, getComputerUseEnabled, getAndroidUseEnabled } from '@craft-agent/shared/config'
 import { connectionNameFromUrl, type RemoteConnection } from '@craft-agent/shared/config/client-config'
 import { getDefaultWorkspacesDir, getWorkspaceBrowserProfile } from '@craft-agent/shared/workspaces'
 import { loadSessionHeader } from '@craft-agent/shared/sessions'
@@ -1317,6 +1319,12 @@ app.whenReady().then(async () => {
         createSessionManager: () => {
           const sm = new SessionManager()
           sm.setBrowserPaneManager(browserPaneManager!)
+          sm.setAndroidPaneFns(async (sessionId) => {
+            // Off means off: the tool is not advertised, and a call that arrives anyway is
+            // refused here rather than silently driving somebody's phone.
+            if (!getAndroidUseEnabled()) return undefined
+            return createAndroidPaneFns({ sessionId })
+          })
           sm.setComputerPaneFns((sessionId) => {
             if (!getComputerUseEnabled()) {
               throw new Error('Desktop control is turned off in Settings → App → Tools.')
@@ -2397,6 +2405,10 @@ app.on('before-quit', async (event) => {
   // The workbook sidecar is a child process: it goes with the app, not before it.
   stopWorkbookHost()
   clearRecords()
+
+  // The adb server is not this app's to stop unless this app started it — `stopServer` checks.
+  // Leaving it behind would keep a USB handle on the phone after Craft is gone.
+  void stopAdbServer()
 
   // Ensure Cmd+Q/app quit bypasses layered window close interception (Cmd+W behavior).
   windowManager?.setAppQuitting(true)

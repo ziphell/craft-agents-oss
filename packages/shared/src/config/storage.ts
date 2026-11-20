@@ -99,6 +99,14 @@ export interface StoredConfig {
   // Tools
   browserToolEnabled?: boolean;  // Enable built-in browser tool (default: true). Disable for Playwright/Puppeteer.
   computerUseEnabled?: boolean;
+  /**
+   * Whether a conversation may drive the phone attached to this machine (default: false).
+   *
+   * Off by default for a stronger reason than desktop control: a phone is somebody's personal
+   * device, reachable while it sits in a pocket, and a model that can read its screen and type
+   * into it needs an explicit yes.
+   */
+  androidUseEnabled?: boolean;
   /** Which service `web_search` uses (default: 'auto' — follow the active connection). */
   webSearchProvider?: WebSearchProviderPreference;
   /** Whether `web_search` exists at all (default: true). */
@@ -160,6 +168,7 @@ const FALLBACK_CONFIG_DEFAULTS: ConfigDefaults = {
     extendedPromptCache: false,
     browserToolEnabled: true,
     computerUseEnabled: false,
+    androidUseEnabled: false,
     allowRemoteEvaluate: true,
   },
   workspaceDefaults: {
@@ -726,6 +735,22 @@ export function getComputerUseEnabled(): boolean {
  * restart; the Electron main process reacts to the same switch by releasing a held
  * desktop and re-announcing the device capability (see `computer-use:set-enabled`).
  */
+export function getAndroidUseEnabled(): boolean {
+  const config = loadStoredConfig();
+  if (config?.androidUseEnabled !== undefined) return config.androidUseEnabled;
+  const defaults = loadConfigDefaults();
+  return defaults.defaults.androidUseEnabled === true;
+}
+
+export function setAndroidUseEnabled(enabled: boolean): void {
+  const config = loadStoredConfig();
+  if (!config) return;
+  config.androidUseEnabled = enabled;
+  saveConfig(config);
+
+  import('../agent/session-scoped-tools.ts').then(m => m.invalidateAllSessionToolsCaches()).catch(() => {});
+}
+
 export function setComputerUseEnabled(enabled: boolean): void {
   const config = loadStoredConfig();
   if (!config) return;

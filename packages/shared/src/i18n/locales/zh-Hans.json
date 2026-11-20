@@ -2434,6 +2434,8 @@
   "settings.speech.noCloudChannel": "还没有账号提供{{label}}。先在上面的媒体生成里添加一个，或使用本机。",
   "settings.speech.saveFailed": "语音设置没保存成功",
   "settings.speech.tts": "语音合成",
+  "settings.tools.androidDevice": "安卓设备",
+  "settings.tools.androidDeviceDesc": "允许对话查看并操作连接到这台电脑的手机。默认关闭——手机上有私人数据，打开后助手可以读取它的屏幕并向其中输入文字。",
   "settings.tools.builtInBrowser": "内置浏览器",
   "settings.tools.builtInBrowserDesc": "如果使用外部浏览器工具 (如 Playwright、Puppeteer 或浏览器 MCP 服务器) 则禁用。",
   "settings.tools.desktopControl": "桌面控制",
