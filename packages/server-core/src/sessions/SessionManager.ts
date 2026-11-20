@@ -3514,11 +3514,11 @@ export class SessionManager implements ISessionManager {
   async createSession(
     workspaceId: string,
     options?: import('@craft-agent/shared/protocol').CreateSessionOptions,
-    // Transport concern, deliberately NOT on the wire DTO: by default every created session is
-    // announced to the renderer (see notifySessionCreated). Callers that register the session
-    // themselves — the `sessions:create` RPC adds it from the return value — pass
-    // `{ emitCreatedEvent: false }` to avoid a redundant hydrate.
-    internal?: { emitCreatedEvent?: boolean },
+    // Transport concern, deliberately NOT on the wire DTO: a created session is announced to its
+    // workspace by default (see notifySessionCreated). `excludeClientId` names the caller that adds
+    // the session from the return value itself — every *other* window or browser tab only learns it
+    // exists from that event, so suppressing it outright left them blind until a refresh.
+    internal?: { emitCreatedEvent?: boolean; excludeClientId?: string },
   ): Promise<Session> {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) {
@@ -4026,7 +4026,7 @@ export class SessionManager implements ISessionManager {
     // instead of fabricating a titleless "New Chat" from the first streamed event. Emitted at
     // the very end so a thrown branch-preflight failure above never announces an orphan.
     if (internal?.emitCreatedEvent !== false) {
-      this.notifySessionCreated(workspaceId, storedSession.id)
+      this.notifySessionCreated(workspaceId, storedSession.id, internal?.excludeClientId)
     }
 
     return managedToSession(managed, isBranch ? { messages: managed.messages } : undefined)
@@ -4039,9 +4039,12 @@ export class SessionManager implements ISessionManager {
    * `createSession` calls this by default, so server-side creators get it for free. Use it
    * directly only for sessions built outside `createSession` (e.g. the SessionBundle import
    * path, which assembles a ManagedSession by hand). The renderer handler is idempotent.
+   *
+   * `excludeClientId` is the caller that already has the session from the RPC's return value:
+   * it is left out of the broadcast so it does not hydrate the same session twice.
    */
-  notifySessionCreated(workspaceId: string, sessionId: string): void {
-    this.sendEvent({ type: 'session_created', sessionId }, workspaceId)
+  notifySessionCreated(workspaceId: string, sessionId: string, excludeClientId?: string): void {
+    this.sendEvent({ type: 'session_created', sessionId }, workspaceId, excludeClientId)
   }
 
   /** Resolved working directory of a live session (used by the Tasks Conductor so child
@@ -11227,7 +11230,7 @@ export class SessionManager implements ISessionManager {
     }, managed.workspace.id)
   }
 
-  private sendEvent(event: SessionEvent, workspaceId?: string): void {
+  private sendEvent(event: SessionEvent, workspaceId?: string, excludeClientId?: string): void {
     if (!this.eventSink) {
       sessionLog.warn('Cannot send event - no event sink')
       return
@@ -11238,7 +11241,11 @@ export class SessionManager implements ISessionManager {
       return
     }
 
-    this.eventSink(RPC_CHANNELS.sessions.EVENT, { to: 'workspace', workspaceId }, event)
+    this.eventSink(
+      RPC_CHANNELS.sessions.EVENT,
+      { to: 'workspace', workspaceId, ...(excludeClientId ? { exclude: excludeClientId } : {}) },
+      event,
+    )
     this.notifyAssistantOfChild(event)
   }
 

@@ -49,12 +49,13 @@ export interface ISessionManager {
    * history — see `SessionManager.getSession`.
    */
   getSession(sessionId: string, messagePage?: { limit?: number; before?: string }): Promise<Session | null>
-  /** Creates a session and (unless `internal.emitCreatedEvent === false`) announces it to the
-   *  renderer so it hydrates full metadata instead of fabricating a "New Chat" placeholder. */
+  /** Creates a session and (unless `internal.emitCreatedEvent === false`) announces it to its
+   *  workspace, leaving out `internal.excludeClientId` — the caller that adds it from the return
+   *  value and does not need the event. */
   createSession(
     workspaceId: string,
     options?: CreateSessionOptions,
-    internal?: { emitCreatedEvent?: boolean },
+    internal?: { emitCreatedEvent?: boolean; excludeClientId?: string },
   ): Promise<Session>
   /** Resolved working directory of a live session (Tasks Conductor uses it so children inherit
    *  the orchestrator's cwd). */
