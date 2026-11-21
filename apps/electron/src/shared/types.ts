@@ -290,6 +290,7 @@ import type {
   BrowserCaretRect,
   BrowserStreamStartRequest,
   BrowserStreamStartResult,
+  AndroidDeviceInfo,
   AndroidPaneStatus,
   AndroidStreamFrame,
   AndroidStreamInput,

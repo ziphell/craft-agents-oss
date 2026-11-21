@@ -30,6 +30,7 @@ import { writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, extname } from 'node:path'
 import { nativeImage } from 'electron'
 import type {
+  AndroidAttachedDevice,
   AndroidElement,
   AndroidPaneFns,
   AndroidSnapshot,
@@ -200,6 +201,10 @@ function buildAndroidPaneFns(options: {
 }): AndroidPaneFns {
   /** The capture this session drives; opened on first use, kept while the session lives. */
   let streamId: string | null = null
+  /** The serial the current capture belongs to, so a target change cannot reuse the wrong stream. */
+  let captureSerial: string | null = null
+  /** The phone this session chose with `use`, or `null` while it follows the only attached one. */
+  let target: string | null = null
   /** Element tokens from the last snapshot, with 1× logical bounds — the only valid ones. */
   let tokens = new Map<string, Bounds>()
   /** The logical screen the last snapshot/screenshot described. */
@@ -207,10 +212,34 @@ function buildAndroidPaneFns(options: {
   /** The video's own pixel size; logical input is converted into it before it is sent. */
   let capture: Size | null = null
 
+  /**
+   * What the session acts on: its explicit choice, else the only authorized phone.
+   *
+   * With several attached and none chosen this is `null` — the tool refuses to guess, because
+   * driving the wrong phone is not a recoverable mistake.
+   */
+  function pick(ready: AndroidAttachedDevice[]): string | null {
+    if (target) return ready.some((device) => device.serial === target) ? target : null
+    return ready.length === 1 ? ready[0]!.serial : null
+  }
+
   async function serial(): Promise<string> {
     const status = await androidPaneManager.status()
-    if (!status.serial) throw new Error(status.problem ?? 'No Android device is attached.')
-    return status.serial
+    const ready = status.devices.filter((device) => device.state === 'device')
+    if (target && !ready.some((device) => device.serial === target)) {
+      throw new Error(
+        `Phone ${target} is no longer attached. Run status, then choose one with: use <serial>.`,
+      )
+    }
+    const chosen = pick(ready)
+    if (chosen) return chosen
+    if (ready.length > 1) {
+      throw new Error(
+        `${ready.length} phones are attached (${ready.map((device) => device.serial).join(', ')}). ` +
+          'Choose one first: use <serial>.',
+      )
+    }
+    throw new Error(status.problem ?? 'No Android device is attached.')
   }
 
   /** The logical screen, read from the device when nothing has described it yet. */
@@ -238,18 +267,29 @@ function buildAndroidPaneFns(options: {
   }
 
   async function session(): Promise<string> {
-    if (streamId && androidPaneManager.isController(streamId)) return streamId
+    const device = await serial()
+    if (streamId && captureSerial === device) return streamId
+    // The target changed (or the capture ended): give the old phone back before opening another.
+    if (streamId) {
+      await androidPaneManager.stop(streamId).catch(() => {})
+      streamId = null
+      capture = null
+      captureSerial = null
+    }
     // An agent has no viewer, so the capture exists for its own sake: no frames are drawn, but the
     // control channel and the lease are real, which is what makes input follow the finger.
     const started = await androidPaneManager.start({
+      serial: device,
       clientId: `agent:${options.sessionId}`,
       onFrame: () => {},
       onEnded: () => {
         streamId = null
         capture = null
+        captureSerial = null
       },
     })
     streamId = started.streamId
+    captureSerial = started.serial
     // The stream's size is video pixels; input is converted into it, never reported to the agent.
     capture = { width: started.width, height: started.height }
     return started.streamId
@@ -262,18 +302,55 @@ function buildAndroidPaneFns(options: {
   return {
     async status() {
       const status = await androidPaneManager.status()
+      const ready = status.devices.filter((device) => device.state === 'device')
+      const chosen = pick(ready)
+      const selected = chosen ? ready.find((device) => device.serial === chosen) ?? null : null
+      // A chosen phone that is not the manager's sole ready device needs its own metrics/helper
+      // state — read them so `status` describes the phone this session will actually act on.
+      const metrics =
+        selected && selected.serial !== status.serial
+          ? await readDisplayMetrics(selected.serial).catch(() => null)
+          : null
       return {
-        serial: status.serial,
-        model: status.model,
-        width: status.width,
-        height: status.height,
-        physicalWidth: status.physicalWidth,
-        physicalHeight: status.physicalHeight,
-        density: status.density,
-        helperReady: status.helperReady,
-        problem: status.problem,
-        capturing: streamId !== null,
+        serial: selected?.serial ?? null,
+        model: selected?.model ?? null,
+        devices: status.devices,
+        width: selected ? (metrics?.logicalWidth ?? status.width) : null,
+        height: selected ? (metrics?.logicalHeight ?? status.height) : null,
+        physicalWidth: selected ? (metrics?.width ?? status.physicalWidth) : null,
+        physicalHeight: selected ? (metrics?.height ?? status.physicalHeight) : null,
+        density: selected ? (metrics?.density ?? status.density) : null,
+        helperReady: selected
+          ? selected.serial === status.serial
+            ? status.helperReady
+            : androidHelper.isReady(selected.serial)
+          : false,
+        problem: ready.length === 0 ? status.problem : null,
+        capturing: selected !== null && streamId !== null && captureSerial === selected.serial,
       }
+    },
+
+    async useDevice(serial) {
+      const status = await androidPaneManager.status()
+      const device = status.devices.find((entry) => entry.serial === serial)
+      if (!device) {
+        const attached = status.devices.map((entry) => entry.serial).join(', ')
+        throw new Error(`No phone with serial ${serial}. Attached: ${attached || 'none'}.`)
+      }
+      if (device.state !== 'device') {
+        throw new Error(`Phone ${serial} is ${device.state}; authorize USB debugging on it first.`)
+      }
+      if (streamId && captureSerial !== serial) {
+        await androidPaneManager.stop(streamId).catch(() => {})
+        streamId = null
+        capture = null
+        captureSerial = null
+      }
+      target = serial
+      // Tokens and the screenshot's logical space belong to the old phone's screen.
+      tokens.clear()
+      space = null
+      return { serial, model: device.model }
     },
 
     async snapshot({ query }): Promise<AndroidSnapshot> {
@@ -443,6 +520,7 @@ function buildAndroidPaneFns(options: {
       await androidPaneManager.stop(streamId)
       streamId = null
       capture = null
+      captureSerial = null
     },
   }
 }

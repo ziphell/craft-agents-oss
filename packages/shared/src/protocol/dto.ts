@@ -1627,7 +1627,10 @@ export interface AndroidStreamFrame {
 }
 
 export interface AndroidStreamStartRequest {
-  /** An `adb devices` serial. Omitted means the only attached device. */
+  /**
+   * An `adb devices` serial. Omitted means the only attached device; with several attached, a
+   * serial is required (the manager has no "first one" rule — that choice belongs to a person).
+   */
   serial?: string
 }
 
@@ -1661,11 +1664,25 @@ export type AndroidStreamInput =
   /** Non-ASCII goes through the accessibility helper; ASCII through the control channel. */
   | { type: 'text'; text: string }
 
+/** One phone adb can see, as `status` lists it. */
+export interface AndroidDeviceInfo {
+  serial: string
+  model: string | null
+  /** `device` when authorized and usable; `unauthorized`, `offline`, … otherwise. */
+  state: string
+  transport: 'usb' | 'tcp'
+}
+
 /** What a pane can show before it has a stream. */
 export interface AndroidPaneStatus {
-  /** `null` when no device is attached — a normal state, not an error. */
+  /**
+   * The phone this pane drives: the only authorized device, or `null` when none are attached or
+   * several are (a pane/tool then has to choose one — see `devices`).
+   */
   serial: string | null
   model: string | null
+  /** Every phone adb can see, in adb's order. Choose one with `android_tool "use <serial>"`. */
+  devices: AndroidDeviceInfo[]
   /** Screen size in 1× logical pixels (dp) — the space screenshots and tap coordinates use. */
   width: number | null
   height: number | null

@@ -27,6 +27,7 @@ export interface AndroidToolResult {
 const USAGE = `android_tool — one command per call (string, or an array run in order):
 
   status                    what the phone is and whether it can be typed into
+  use <serial>              choose which attached phone this session drives
   snapshot [--query <text>] the element list with eN tokens (prefer these over coordinates)
   screenshot [--out <path>] an image of the screen; with --out the reply names the file
   tap <eN> | tap <x> <y>    press an element or a point (x,y are screenshot pixels, 1×)
@@ -106,10 +107,31 @@ export async function executeAndroidToolCommand(options: {
     switch (name) {
       case 'status': {
         const status = await options.fns.status()
-        if (!status.serial) {
+        const ready = status.devices.filter((device) => device.state === 'device')
+        if (ready.length === 0) {
           lines.push(status.problem ?? 'No Android device is attached.')
           break
         }
+        // One line per attached phone; the chosen one is marked by being the only thing beside it
+        // in the header below.
+        const list = status.devices.map((device) => {
+          const state = device.state === 'device' ? device.transport : device.state
+          return `  ${device.serial}  ${device.model ?? '?'}  ${state}`
+        })
+
+        // Several attached and none chosen: there is no default to report, only the choice.
+        if (!status.serial) {
+          lines.push(
+            [
+              `${ready.length} phones attached — choose one:`,
+              ...list,
+              '',
+              'run: use <serial>',
+            ].join('\n'),
+          )
+          break
+        }
+
         // Logical size first: that is the space screenshots and taps use. The panel and its
         // density follow in parentheses, so the numbers can be checked without being mistaken
         // for the ones to pass to `tap`.
@@ -127,13 +149,20 @@ export async function executeAndroidToolCommand(options: {
         const helper = status.helperReady
           ? 'helper: ready — element tree and any-script text'
           : 'helper: not set up — element tree and non-ASCII text need it; run: helper'
-        lines.push(
-          [
-            `${status.model ?? status.serial} (${status.serial})`,
-            size,
-            helper,
-          ].join('\n'),
-        )
+        const body = [`${status.model ?? status.serial} (${status.serial})`, size, helper]
+        // With a choice in play, say which phone it is and what else is attached.
+        if (status.devices.length > 1) {
+          body.push('devices:', ...list, `target: ${status.serial}`)
+        }
+        lines.push(body.join('\n'))
+        break
+      }
+
+      case 'use': {
+        const serial = args[0]
+        if (!serial) fail('use needs a serial. Run status to list the attached phones.')
+        const used = await options.fns.useDevice(serial)
+        lines.push(`Now driving ${used.serial}${used.model ? ` (${used.model})` : ''}.`)
         break
       }
 

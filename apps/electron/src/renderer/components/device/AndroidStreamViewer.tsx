@@ -18,7 +18,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { PreviewHeader, Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
-import type { AndroidStreamInput } from '../../../shared/types'
+import type { AndroidDeviceInfo, AndroidStreamInput } from '../../../shared/types'
 
 /** Android key codes the toolbar sends. */
 const KEY = { BACK: 4, HOME: 3, RECENTS: 187 } as const
@@ -35,6 +35,8 @@ type Phase =
       height: number
       codec: string
     }
+  /** Several phones are attached: driving one is a choice, so the pane asks instead of guessing. */
+  | { kind: 'choose'; devices: AndroidDeviceInfo[] }
   | { kind: 'error'; message: string }
 
 function base64ToBytes(value: string): Uint8Array {
@@ -58,6 +60,8 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
   const framesRef = useRef({ count: 0, since: 0 })
 
   const [phase, setPhase] = useState<Phase>({ kind: 'connecting' })
+  /** The phone this pane drives; `null` until a single one is found or the person chooses. */
+  const [selectedSerial, setSelectedSerial] = useState<string | null>(null)
   const [fps, setFps] = useState(0)
 
   const draw = useCallback((frame: VideoFrame) => {
@@ -128,9 +132,42 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
     [draw],
   )
 
+  // Ask first: "no adb installed", "no device" and "not authorised" have different fixes, and
+  // starting a stream only to catch its failure loses that distinction in a generic error.
+  // Several attached phones are a choice, not a default — same rule as the agent tool.
   useEffect(() => {
     let cancelled = false
+    void (async () => {
+      try {
+        const status = await window.electronAPI.androidPane.status()
+        if (cancelled) return
+        const ready = status.devices.filter((device) => device.state === 'device')
+        if (ready.length === 0) {
+          setPhase({
+            kind: 'error',
+            message: status.problem ?? t('androidPane.noDevice', '没有发现已连接的手机'),
+          })
+          return
+        }
+        if (ready.length === 1) {
+          setSelectedSerial(ready[0]!.serial)
+          return
+        }
+        setPhase({ kind: 'choose', devices: ready })
+      } catch (error) {
+        setPhase({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [t])
+
+  useEffect(() => {
+    if (!selectedSerial) return
+    let cancelled = false
     let streamId: string | null = null
+    setPhase({ kind: 'connecting' })
 
     const offFrame = window.electronAPI.androidPane.onStreamFrame((frame) => {
       if (frame.streamId !== streamIdRef.current) return
@@ -143,18 +180,7 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
 
     void (async () => {
       try {
-        // Ask first: "no adb installed", "no device" and "not authorised" have different fixes,
-        // and starting a stream only to catch its failure loses that distinction in a generic error.
-        const status = await window.electronAPI.androidPane.status()
-        if (cancelled) return
-        if (!status.serial) {
-          setPhase({
-            kind: 'error',
-            message: status.problem ?? t('androidPane.noDevice', '没有发现已连接的手机'),
-          })
-          return
-        }
-        const started = await window.electronAPI.androidPane.streamStart({})
+        const started = await window.electronAPI.androidPane.streamStart({ serial: selectedSerial })
         if (cancelled) {
           await window.electronAPI.androidPane.streamStop(started.streamId).catch(() => {})
           return
@@ -186,7 +212,7 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
       decoderRef.current?.close()
       decoderRef.current = null
     }
-  }, [decode, t])
+  }, [decode, selectedSerial, t])
 
   const send = useCallback((events: AndroidStreamInput[]) => {
     const streamId = streamIdRef.current
@@ -223,11 +249,20 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
   // somebody decides what it is for.)
   const badge = phase.kind === 'live' && !phase.helperReady
 
+  const chooseDevice = useCallback((serial: string) => {
+    setPhase({ kind: 'connecting' })
+    setSelectedSerial(serial)
+  }, [])
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-black">
       <PreviewHeader onClose={onClose}>
         {phase.kind === 'error' ? (
           <span className="text-xs text-destructive">{phase.message}</span>
+        ) : phase.kind === 'choose' ? (
+          <span className="text-xs text-foreground/70">
+            {t('androidPane.chooseDevice', '选择要操作的手机')}
+          </span>
         ) : (
           <span className="flex items-center gap-2 text-xs">
             <Tooltip>
@@ -280,6 +315,27 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
       </PreviewHeader>
 
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+        {/* Several phones: driving one is a choice. The canvas stays mounted underneath, so
+            choosing a device only swaps which stream it shows. */}
+        {phase.kind === 'choose' && (
+          <div className="absolute inset-0 z-10 flex flex-col justify-center gap-2 bg-black/85 p-6">
+            <p className="pb-1 text-xs text-white/60">
+              {t('androidPane.chooseDeviceHint', '检测到多台手机，选择这一格要驱动哪一台')}
+            </p>
+            {phase.devices.map((device) => (
+              <button
+                key={device.serial}
+                type="button"
+                onClick={() => chooseDevice(device.serial)}
+                className="flex w-full items-center justify-between gap-3 rounded-md bg-white/10 px-3 py-2 text-left text-xs text-white/90 transition-colors hover:bg-white/15"
+              >
+                <span className="truncate">{device.model ?? device.serial}</span>
+                <span className="shrink-0 font-mono text-[11px] text-white/50">{device.serial}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
         <canvas
           ref={canvasRef}
           className={cn(

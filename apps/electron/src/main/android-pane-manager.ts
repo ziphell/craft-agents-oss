@@ -161,8 +161,14 @@ function codecString(profile: number | undefined, compatibility: number | undefi
 
 export class AndroidPaneManager {
   private readonly sessions = new Map<string, Session>()
-  /** The session allowed to send input. Frames go to every watcher; the pointer only to one. */
-  private controllerStreamId: string | null = null
+  /**
+   * Who may send input, **per phone** (`serial → streamId`).
+   *
+   * Two phones do not share a pointer, so they must not share a controller: driving the second
+   * phone while the first is watched is not "another session is driving this phone". On one phone
+   * the first stream still wins; a later one watches until control is handed back.
+   */
+  private readonly controllers = new Map<string, string>()
 
   private client(): AdbServerClient {
     return new AdbServerClient(
@@ -198,8 +204,13 @@ export class AndroidPaneManager {
    */
   async status(): Promise<AndroidPaneStatus> {
     const devices = await this.listDevices()
-    const ready = devices.find((device) => device.state === 'device') ?? null
-    const active = this.controllerStreamId ? this.sessions.get(this.controllerStreamId) : undefined
+    // Several authorized phones: there is no default. Picking "the first one" is how a tool ends
+    // up typing into the wrong device, so the caller has to name one (`use <serial>` / the pane's
+    // chooser). A single authorized phone needs no choice.
+    const readyDevices = devices.filter((device) => device.state === 'device')
+    const ready = readyDevices.length === 1 ? readyDevices[0] : null
+    const controllerStreamId = ready ? this.controllers.get(ready.serial) : undefined
+    const active = controllerStreamId ? this.sessions.get(controllerStreamId) : undefined
 
     let metrics: DisplayMetrics | null = null
     let problem: string | null = null
@@ -209,6 +220,8 @@ export class AndroidPaneManager {
       } catch (error) {
         problem = error instanceof Error ? error.message : String(error)
       }
+    } else if (readyDevices.length > 1) {
+      problem = null
     } else if (devices.some((device) => device.state === 'unauthorized')) {
       problem =
         'The phone is connected but not authorized. Accept the "Allow USB debugging" prompt on ' +
@@ -222,6 +235,12 @@ export class AndroidPaneManager {
     return {
       serial: ready?.serial ?? null,
       model: ready?.model ?? null,
+      devices: devices.map((device) => ({
+        serial: device.serial,
+        model: device.model,
+        state: device.state,
+        transport: device.transport,
+      })),
       width: metrics?.logicalWidth ?? null,
       height: metrics?.logicalHeight ?? null,
       physicalWidth: metrics?.width ?? null,
@@ -237,7 +256,8 @@ export class AndroidPaneManager {
   }
 
   isController(streamId: string): boolean {
-    return this.controllerStreamId === streamId
+    const session = this.sessions.get(streamId)
+    return Boolean(session) && this.controllers.get(session!.serial) === streamId
   }
 
   /**
@@ -262,11 +282,20 @@ export class AndroidPaneManager {
 
     const devices = await this.listDevices()
     const ready = devices.filter((device) => device.state === 'device')
+    // No serial means "the only phone". Several attached is an ambiguity, not a preference.
     const target = options.serial
       ? ready.find((device) => device.serial === options.serial)
-      : ready[0]
+      : ready.length === 1
+        ? ready[0]
+        : undefined
 
     if (!target) {
+      if (!options.serial && ready.length > 1) {
+        throw new Error(
+          `Several phones are attached (${ready.map((device) => device.serial).join(', ')}). ` +
+            'Choose one by serial.',
+        )
+      }
       throw new Error(
         options.serial
           ? `No authorized device with serial ${options.serial}.`
@@ -348,8 +377,8 @@ export class AndroidPaneManager {
       },
     }
 
-    // The first viewer drives. A second one is a watcher until the first lets go.
-    if (this.controllerStreamId === null) this.controllerStreamId = streamId
+    // One driver per phone: the first stream on this serial drives, later ones watch.
+    if (!this.controllers.has(target.serial)) this.controllers.set(target.serial, streamId)
     this.sessions.set(streamId, session)
 
     void this.pump(session, reader, options)
@@ -365,7 +394,7 @@ export class AndroidPaneManager {
       width: meta.width,
       height: meta.height,
       codec,
-      controller: this.controllerStreamId === streamId,
+      controller: this.controllers.get(target.serial) === streamId,
       helperReady: androidHelper.isReady(target.serial),
     }
   }
@@ -403,12 +432,15 @@ export class AndroidPaneManager {
   }
 
   private release(streamId: string): void {
+    const session = this.sessions.get(streamId)
     this.sessions.delete(streamId)
-    if (this.controllerStreamId === streamId) {
-      // Hand the pointer to whoever is still watching, so a closed window does not leave the
-      // phone un-drivable until the next start.
-      this.controllerStreamId = this.sessions.keys().next().value ?? null
-    }
+    if (!session) return
+    if (this.controllers.get(session.serial) !== streamId) return
+    // Hand this phone's pointer to whoever is still watching it, so a closed window does not leave
+    // that phone un-drivable until the next start. Another phone's controller is untouched.
+    const next = [...this.sessions.values()].find((other) => other.serial === session.serial)
+    if (next) this.controllers.set(session.serial, next.streamId)
+    else this.controllers.delete(session.serial)
   }
 
   async stop(streamId: string): Promise<void> {
@@ -437,7 +469,7 @@ export class AndroidPaneManager {
   async input(streamId: string, event: AndroidStreamInput): Promise<void> {
     const session = this.sessions.get(streamId)
     if (!session) throw new Error(`No such stream: ${streamId}`)
-    if (this.controllerStreamId !== streamId) {
+    if (this.controllers.get(session.serial) !== streamId) {
       throw new Error('Another session is driving this phone. Close it, or ask for control there.')
     }
     session.lastTouchedAt = Date.now()

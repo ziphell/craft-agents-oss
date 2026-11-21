@@ -25,6 +25,19 @@ tries once in the background, but a conversation should not count on that. The h
 accessibility service, so a person (or the phone) can turn it off in 设置 → 无障碍 — `status` is how
 you find out instead of guessing why Chinese will not type.
 
+## Several phones
+
+There is no "first phone". One attached phone is used automatically; with several, `status` lists
+them and every action refuses until you name one:
+
+```
+status
+use <SERIAL>
+```
+
+`use` ends the previous phone's capture and clears `snapshot` tokens (they belonged to that screen),
+then everything acts on the chosen phone. The phone pane asks with a chooser instead of picking.
+
 ## Two ways to look, and when to use each
 
 | command | answers | cost |
@@ -42,7 +55,8 @@ agent that asked for "tap then type" should not type into whatever happened to b
 
 | command | notes |
 | --- | --- |
-| `status` | model, size, and whether the helper (element tree + any-script text) is ready |
+| `status` | model, size, whether the helper is ready, and the attached phones |
+| `use <serial>` | with several phones attached, which one this session drives |
 | `snapshot [--query <text>]` | the element list (**needs the helper**); `--query` keeps only matching elements, which is how you check a value that was just typed |
 | `screenshot [--out <path>]` | with `--out` the reply names the file instead of carrying the picture; the file is the same 1× picture |
 | `tap <eN>` / `tap <x> <y>` | prefer the token |

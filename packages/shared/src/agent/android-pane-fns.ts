@@ -23,9 +23,21 @@ export interface AndroidElement {
   editable: boolean
 }
 
+/** One phone adb can see, as `status` lists it (same shape as the protocol's `AndroidDeviceInfo`). */
+export interface AndroidAttachedDevice {
+  serial: string
+  model: string | null
+  /** `device` when authorized and usable; `unauthorized`, `offline`, … otherwise. */
+  state: string
+  transport: 'usb' | 'tcp'
+}
+
 export interface AndroidPaneStatusFns {
+  /** The phone this session drives: its choice, the only ready one, or `null` when ambiguous. */
   serial: string | null
   model: string | null
+  /** Every attached phone, so a caller can say "choose one" instead of guessing. */
+  devices: AndroidAttachedDevice[]
   /** Screen size in 1× logical pixels (dp). */
   width: number | null
   height: number | null
@@ -66,6 +78,14 @@ export interface AndroidScreenshotResult {
 
 export interface AndroidPaneFns {
   status: () => Promise<AndroidPaneStatusFns>
+  /**
+   * Choose which attached phone this session drives.
+   *
+   * Needed when several are attached: neither the tool nor the pane picks a "first" one, because
+   * driving the wrong phone is not a recoverable guess. Switching ends the previous phone's
+   * capture; element tokens are cleared with it.
+   */
+  useDevice: (serial: string) => Promise<{ serial: string; model: string | null }>
   /** Reads the current screen; mints a new set of element tokens. */
   snapshot: (options: { query?: string }) => Promise<AndroidSnapshot>
   screenshot: (options: { out?: string; workspaceRootPath?: string }) => Promise<AndroidScreenshotResult>

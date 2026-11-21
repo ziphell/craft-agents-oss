@@ -41,6 +41,8 @@
 
 **生命周期**：归属靠 `startedByUs`——已有人在监听就直接用、退出不碰；只有本进程启动的才 `kill-server`。退出路径依次 `releaseAndroidSessions()`（结束每个会话的采集）→ `androidPaneManager.stopAll()`（结束所有剩余采集并移除全部 helper `adb forward`）→ `kill-server`，三步都 **await**（此前是 fire-and-forget，可能被 `app.exit()` 切断而留下自己起的 daemon）。关闭 Settings → App → Tools → Android device 只结束**agent 的**采集并回收空闲 serial 的 forward（`releaseAndroidSessions` + `releaseIdleHelpers`），人正在看的 pane 不受影响；adb server 不跟着关，因为它可能已被别的工具共享。agent 的 fns **按会话缓存**：否则每次工具调用都会新开一路采集，第一路占着 controller、后面全是 watcher，输入会被拒；超过 90s 没动作的 agent 采集会在下一次 `start()` 时被清掉，避免已结束的会话一直占着控制权。若本进程启动 server 之后别的工具又接入，退出时无法区分归属、仍会关掉——这是 adb 没有"谁启动的"查询 API 的取舍。手机上会留下 helper 的无障碍服务与常驻通知（下次连接的前提，可在系统设置里关闭）。
 
+**多台手机**：没有"取第一台"的隐式规则。`status` 列出全部设备（含 `unauthorized` 等状态）；只有一台已授权时自动使用，多台时 `start()` 不带 serial 会直接报错，agent 必须先 `use <serial>`、pane 必须先在选择器里点一台。`controller` 按 serial 隔离（`Map<serial, streamId>`），所以驱动第二台手机不会被第一台的观看者挡住。`use` 切换会结束上一台的采集并清空 `snapshot` token。同机多 agent 仍是"先到者独占"：另一会话只能看，输入会被告知已被占用；没有排队/接管语义。
+
 ## 4. 通道
 
 | 通道 | 方向 | 载荷 |
