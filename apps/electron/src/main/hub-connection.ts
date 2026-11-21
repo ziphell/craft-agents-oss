@@ -64,6 +64,11 @@ interface Link {
   token: string
   allowedRoots: string[]
   grants: LinkGrants
+  /**
+   * What the handshake announced. Compared as well as the grants, because a driver that resolved
+   * (or went away) changes the advertised surface without changing a saved setting.
+   */
+  capabilities: string[]
 }
 
 /** Same folders, in the same order — used to decide whether a saved edit needs a new handshake. */
@@ -96,13 +101,32 @@ function sameGrants(a: LinkGrants, b: LinkGrants): boolean {
 }
 
 /** The capabilities a link advertises, given its grants. */
-function capabilitiesFor(grants: LinkGrants): string[] {
+export function capabilitiesFor(grants: LinkGrants): string[] {
   const out: string[] = []
   if (grants.shell) out.push(CLIENT_DEVICE_EXEC)
   if (grants.files) out.push(CLIENT_DEVICE_FS)
   if (grants.browser) out.push(CLIENT_BROWSER_INVOKE)
   if (grants.computer) out.push(CLIENT_COMPUTER_INVOKE)
   return out
+}
+
+/** Same capabilities, in the same order — the handshake advertises exactly this list. */
+function sameCapabilities(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((capability, index) => capability === b[index])
+}
+
+/**
+ * Whether a live link still describes its saved connection.
+ *
+ * Capabilities are fixed at handshake, so a grant change — or the desktop driver answering, or no
+ * longer answering — needs a new one. The folders travel in the same handshake.
+ */
+function linkMatches(link: Link, connection: RemoteConnection): boolean {
+  if (connection.url !== link.url || connection.token !== link.token) return false
+  const grants = grantsOf(connection)
+  return sameGrants(grants, link.grants)
+    && sameCapabilities(capabilitiesFor(grants), link.capabilities)
+    && sameRoots(connection.allowedRoots ?? [], link.allowedRoots)
 }
 
 /** One live link per saved connection id. */
@@ -127,14 +151,7 @@ export function syncHubConnections(
 
   for (const [id, link] of links) {
     const next = wanted.get(id)
-    if (
-      next
-      && next.url === link.url
-      && next.token === link.token
-      // Capabilities are fixed at handshake, so any grant change needs a new one.
-      && sameGrants(grantsOf(next), link.grants)
-      && sameRoots(next.allowedRoots ?? [], link.allowedRoots)
-    ) continue
+    if (next && linkMatches(link, next)) continue
     stopLink(link)
     links.delete(id)
   }
@@ -148,6 +165,7 @@ export function syncHubConnections(
     // kept — it says where the tools may work once authorization is back on.
     const allowedRoots = connection.allowedRoots ?? []
     const grants = grantsOf(connection)
+    const capabilities = capabilitiesFor(grants)
     const identity = connectionDeps.identity()
     // Never this install's whole workspace list: only the folders saved on this connection.
     // `role` is declared, not inferred: this link is this machine lending itself, whether or not
@@ -159,7 +177,7 @@ export function syncHubConnections(
       mode: 'remote',
       // Fail-closed: a desktop is offered only when this build has a driver that answered. Listing
       // it without one advertises a door whose every command fails.
-      clientCapabilities: capabilitiesFor(grants),
+      clientCapabilities: capabilities,
       clientInfo,
       // The person typed this URL, so a hub with a self-signed certificate is accepted — the same
       // policy a window's hub connection uses.
@@ -174,7 +192,7 @@ export function syncHubConnections(
       grants,
     )
     client.connect()
-    links.set(id, { client, url: connection.url, token: connection.token, allowedRoots, grants })
+    links.set(id, { client, url: connection.url, token: connection.token, allowedRoots, grants, capabilities })
     mainLog.info(
       `[hub] link opened to ${connection.url} (${connection.name}, ` +
         `shell=${grants.shell} browser=${grants.browser} computer=${grants.computer}, ` +

@@ -452,6 +452,21 @@ function clientIdentity(): HubClientIdentity {
 }
 
 /**
+ * Rebuild the app-level links from the saved list.
+ *
+ * Called whenever something a handshake declares could have changed: the saved connections, or
+ * whether this machine's desktop can still be offered. `syncHubConnections` is idempotent per
+ * connection, so calling it after an unrelated change only touches the links that differ.
+ */
+function syncHubLinks(): void {
+  syncHubConnections(getRemoteConnections(), {
+    identity: clientIdentity,
+    browserPaneManager: () => browserPaneManager,
+    computerUseManager: () => computerUseManager,
+  })
+}
+
+/**
  * The hub a window's calls go to, as an HTTP base URL plus the token to present.
  *
  * A remote window names its hub outright; `null` means the window's server is this machine —
@@ -958,8 +973,14 @@ app.whenReady().then(async () => {
     })
     // Desktop control is opt-in. While it is off, do not even resolve the native driver: nothing
     // to advertise, and no permission prompt can come from a path nobody asked for.
-    if (getComputerUseEnabled()) void computerUseManager.available().then(setComputerUseAdvertised)
-    else setComputerUseAdvertised(false)
+    if (getComputerUseEnabled()) {
+      void computerUseManager.available().then((available) => {
+        setComputerUseAdvertised(available)
+        // The links were built before the driver answered; re-announce now that the desktop is
+        // either offered or not, so the hub's device row is right without a restart.
+        syncHubLinks()
+      })
+    } else setComputerUseAdvertised(false)
     // The settings switch also has to land here, not only in config.json: turning it off gives a
     // held desktop back immediately; turning it on makes the driver probe (still without any
     // prompt — that waits for the first actual command).
@@ -970,9 +991,12 @@ app.whenReady().then(async () => {
       if (enabled !== true) {
         await computerUseManager.release()
         setComputerUseAdvertised(false)
-        return
+      } else {
+        setComputerUseAdvertised(await computerUseManager.available())
       }
-      setComputerUseAdvertised(await computerUseManager.available())
+      // The hub's device row is built from the handshake: re-announce now so `computer` appears or
+      // disappears on the next turn instead of at the next app start.
+      syncHubLinks()
     })
     // A browser partition is created per workspace, on first use — after the proxy settings were
     // applied. This is how such a partition still gets them.
@@ -1040,11 +1064,7 @@ app.whenReady().then(async () => {
     // the **process** rather than by a window — so a hub can drive this device with nothing on
     // screen, and no call lands on a window that happens to be closing. Windows keep their own
     // connections for the workspace they show.
-    syncHubConnections(getRemoteConnections(), {
-      identity: clientIdentity,
-      browserPaneManager: () => browserPaneManager,
-      computerUseManager: () => computerUseManager,
-    })
+    syncHubLinks()
 
     // Transport diagnostics bridge — preload reports remote WS connection state changes
     // so failures are visible in terminal/main.log (not only renderer console).
@@ -1913,11 +1933,7 @@ app.whenReady().then(async () => {
           : {}),
       })
       trustServerOrigin(saved.url)
-      syncHubConnections(getRemoteConnections(), {
-        identity: clientIdentity,
-        browserPaneManager: () => browserPaneManager,
-      computerUseManager: () => computerUseManager,
-      })
+      syncHubLinks()
 
       // Windows opened before the edit hold the target they loaded with. Hand them the new one
       // and let each preload rebuild its socket — otherwise a rotated token would only take
@@ -1937,11 +1953,7 @@ app.whenReady().then(async () => {
 
     ipcMain.handle('client-mode:remove-connection', async (_event, connectionId: string) => {
       removeRemoteConnection(connectionId)
-      syncHubConnections(getRemoteConnections(), {
-        identity: clientIdentity,
-        browserPaneManager: () => browserPaneManager,
-      computerUseManager: () => computerUseManager,
-      })
+      syncHubLinks()
     })
 
     /**

@@ -10,7 +10,7 @@ import { hostname } from 'node:os'
 import { existsSync } from 'fs'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import { randomUUID } from 'node:crypto'
-  import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, type ComputerPaneFns, type AndroidPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive, resolveToolName, setBrowserProfilePromptState, setBrowserHostState, setRecordingHostState, clearBrowserProfilePromptState, clearBrowserHostState, clearRecordingHostState, type DeviceToolFns, type DeviceToolInfo, type DeviceExecArgs, type DeviceExecResult, type DeviceFsArgs, type DeviceFsResult } from '@craft-agent/shared/agent'
+  import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, type ComputerPaneFns, type AndroidPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive, resolveToolName, setBrowserProfilePromptState, setBrowserHostState, setRecordingHostState, clearBrowserProfilePromptState, clearBrowserHostState, clearRecordingHostState, setComputerHostState, setAndroidHostState, clearToolSurfaceState, type DeviceToolFns, type DeviceToolInfo, type DeviceExecArgs, type DeviceExecResult, type DeviceFsArgs, type DeviceFsResult } from '@craft-agent/shared/agent'
 import type { BrowserTabInfo } from '@craft-agent/shared/agent/browser-pane'
 import type { BrowserInstanceInfo, BrowserTabSummary, TabBelongsTo, ConnectedClientInfo } from '@craft-agent/shared/protocol'
 import { sameTask, workOfSession } from '@craft-agent/shared/protocol'
@@ -4714,6 +4714,11 @@ export class SessionManager implements ISessionManager {
       const renderCli = process.env.CRAFT_RENDER_CLI?.trim() || null
       setBrowserHostState(managed.id, !!this.browserPaneManager)
       setRecordingHostState(managed.id, !!this.browserPaneManager || !!renderCli)
+      // The first gate for the desktop and phone doors: whether this host can serve them at all.
+      // The Electron app injects both providers; a headless server injects neither, so the doors
+      // stay out however their setting switches are configured.
+      setComputerHostState(managed.id, !!this.computerPaneFnsForSession)
+      setAndroidHostState(managed.id, !!this.androidPaneFnsForSession)
       this.syncBrowserProfilePromptState(managed.id)
 
       if (this.browserPaneManager) {
@@ -8006,6 +8011,7 @@ export class SessionManager implements ISessionManager {
     clearBrowserProfilePromptState(sessionId)
     clearBrowserHostState(sessionId)
     clearRecordingHostState(sessionId)
+    clearToolSurfaceState(sessionId)
     this.clearAdminRememberApprovalsForSession(sessionId)
     this.clearPendingPermissionRequestsForSession(sessionId)
 

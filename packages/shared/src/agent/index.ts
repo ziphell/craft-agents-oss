@@ -66,6 +66,19 @@ export {
   clearRecordingHostState,
 } from './browser-host-state.ts';
 
+// Which doors this conversation is offered, as one host-agnostic snapshot both backends consume.
+export {
+  getToolSurfaceState,
+  getToolSurfaceSignature,
+  toolSurfaceSignature,
+  setComputerHostState,
+  getComputerHostState,
+  setAndroidHostState,
+  getAndroidHostState,
+  clearToolSurfaceState,
+  type ToolSurfaceState,
+} from './tool-surface.ts';
+
 // Export mode-manager - Centralized mode management
 export {
   // Permission Mode API (primary)

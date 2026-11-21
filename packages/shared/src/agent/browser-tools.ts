@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { TOOL_DESCRIPTIONS } from '@craft-agent/session-tools-core';
 import { requireBrowserPaneFns, type BrowserPaneToolOptions } from './browser-pane.ts';
 import { executeBrowserToolCommand, BROWSER_RELEASE_HINT } from './browser-commands.ts';
+import { getBrowserToolEnabled } from '../config/storage.ts';
 
 // Tool result type - matches MCP CallToolResult content blocks
 type ToolResult = {
@@ -57,6 +58,11 @@ export function createBrowserTools(options: BrowserPaneToolOptions) {
         ]).describe('Browser command as a string (e.g., "click @e1") or array (e.g., ["evaluate", "var x = 1; x + 2"]). Array mode preserves semicolons and whitespace in arguments.'),
       },
       async (args) => {
+        // A tool list built before the switch was turned off can still be called once; the honest
+        // answer names the setting rather than failing deeper in the pane.
+        if (!getBrowserToolEnabled()) {
+          return errorResponse('The built-in browser tool is turned off in Settings → Tools → Browser.');
+        }
         try {
           const result = await executeBrowserToolCommand({
             command: args.command,

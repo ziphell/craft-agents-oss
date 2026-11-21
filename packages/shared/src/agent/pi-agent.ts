@@ -70,9 +70,6 @@ import { attachSessionSelfManagementBindings } from './session-self-management-b
 
 // Session tool proxy definitions (for registering with subprocess)
 import { getSessionToolProxyDefs, SESSION_TOOL_NAMES, type SessionToolProxyDef } from './backend/pi/session-tool-defs.ts';
-import { readMediaChannels } from '../media/channels.ts';
-import { asrReady } from '../media/asr.ts';
-import { mediaCapabilities, mediaToolBrief } from '../media/tool-brief.ts';
 
 // Session tool registry (for executing proxy tool calls)
 import {
@@ -105,7 +102,7 @@ import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mod
 import { dirtyDocuments } from '../office/open-documents.ts';
 import { getRtkPath } from './core/rtk-detector.ts';
 import { getRtkEnabled, getRtkExcludeCommands, getBrowserToolEnabled, getComputerUseEnabled, getAndroidUseEnabled } from '../config/storage.ts';
-import { getBrowserHostState, getRecordingHostState } from './browser-host-state.ts';
+import { getToolSurfaceState } from './tool-surface.ts';
 
 /** How long a document that would not save is left alone before it is asked again. */
 const FLUSH_RETRY_MS = 30_000;
@@ -246,6 +243,20 @@ interface PendingEphemeralRequest<T> {
   resolve(value: T): void;
   reject(error: Error): void;
   timeout: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Same surface, in the same order.
+ *
+ * The per-turn filters only add or remove a door and rewrite one description, so names and
+ * descriptions are enough to tell whether re-registering would change anything.
+ */
+function sameSessionToolDefs(a: readonly SessionToolProxyDef[], b: readonly SessionToolProxyDef[]): boolean {
+  if (a.length !== b.length) return false
+  return a.every((def, index) => {
+    const other = b[index]
+    return !!other && def.name === other.name && def.description === other.description
+  })
 }
 
 /**
@@ -809,76 +820,14 @@ export class PiAgent extends BaseAgent {
     // Register session-scoped tools as proxy tools in the subprocess.
     // These tools (SubmitPlan, config_validate, source auth, call_llm, etc.)
     // are executed in the main process when the LLM calls them.
-    let sessionToolDefs = getSessionToolProxyDefs(
-      Boolean(this.config.session?.projectId),
-      // Only a hub with a paired device offers the device door — read once at spawn, because
-      // these defs are registered once per subprocess. `devices` remains the live answer for
-      // which of the paired machines are connected and allowed.
-      getSessionScopedToolCallbacks(this._sessionId)?.hasDevicesFn?.() ?? true,
-    );
-
-    // Mirror Claude's gate: hide `browser_tool` when the user has disabled
-    // the built-in browser tool. Without this filter, Pi would still advertise
-    // `mcp__session__browser_tool` while Claude doesn't — sessions would behave
-    // inconsistently depending on backend. The same applies to a host with no browser of its own:
-    // there the tool could only refuse, and `device_tool` is the browser door.
-    if (!getBrowserToolEnabled() || getBrowserHostState(this._sessionId) === false) {
-      sessionToolDefs = sessionToolDefs.filter(d => d.name !== 'mcp__session__browser_tool');
-    }
-
-    // Desktop control is opt-in. Claude hides `computer_tool` when it is off; Pi must hide the
-    // same proxy or the two backends would offer different tools for the same settings.
-    if (!getComputerUseEnabled()) {
-      sessionToolDefs = sessionToolDefs.filter(d => d.name !== 'mcp__session__computer_tool');
-    }
-    // Its own switch, not the desktop's: one can be on while the other is off.
-    if (!getAndroidUseEnabled()) {
-      sessionToolDefs = sessionToolDefs.filter(d => d.name !== 'mcp__session__android_tool');
-    }
-
-    // A hub with no browser of its own has no Chromium to decode with either — unless it staged
-    // the render host, whose decoder answers the same call. The *built-in browser toggle* does not
-    // apply: decoding a file is not driving a page, and a person who turned the browser door off
-    // still has recordings to read.
-    if ((getRecordingHostState(this._sessionId) ?? (getBrowserHostState(this._sessionId) !== false)) === false) {
-      sessionToolDefs = sessionToolDefs.filter(d => d.name !== 'mcp__session__recording_tool');
-    }
-
-    // `media_tool` follows what this machine can actually make — an image-only account is not
-    // described as if it also filmed clips, and a machine with no generation account gets no door
-    // at all: the brief is the largest part of the tool list, and every call could only refuse.
-    // These defs are registered once per subprocess, so a channel added later reaches the next
-    // session; the same rule the browser and computer toggles follow.
-    const mediaBrief = mediaToolBrief(mediaCapabilities(readMediaChannels().channels))
-    if (mediaBrief) {
-      const mediaDef = sessionToolDefs.find(d => d.name === 'mcp__session__media_tool');
-      if (mediaDef) mediaDef.description = mediaBrief;
-    } else {
-      sessionToolDefs = sessionToolDefs.filter(d => d.name !== 'mcp__session__media_tool');
-    }
-
-    // Speech recognition follows what this machine can actually do: a local model installed, or
-    // cloud recognition chosen. With neither, every call could only refuse, so the door is not
-    // offered — and the defs are registered once per subprocess, so setting it up later reaches
-    // the next session, the same rule the media door follows.
-    if (!asrReady()) {
-      sessionToolDefs = sessionToolDefs.filter(d => d.name !== 'mcp__session__asr_tool');
-    }
-
-    // Patch call_llm description with provider-specific model hint
-    if (this.config.miniModel) {
-      const callLlmDef = sessionToolDefs.find(d => d.name === 'mcp__session__call_llm');
-      if (callLlmDef) {
-        callLlmDef.description += `\n\nAnswers come from this session's fast model: ${this.config.miniModel}.`;
-      }
-    }
-
+    //
     // Send session tools and pool source tools as ONE message, and do it before
     // any RPC that can create a session. `set_auto_compaction` below calls
     // `ensureSession()` in the subprocess, so a registration sent after it would
     // be too late: the first session would be built without proxy tools, and a
     // late registration that arrives while that build is in flight used to be
     // swallowed for the life of the conversation.
+    const sessionToolDefs = this.buildSessionToolDefs();
     this.subprocessSessionToolDefs = sessionToolDefs;
     this.registerProxyToolsWithSubprocess(sessionToolDefs);
 
@@ -890,6 +839,79 @@ export class PiAgent extends BaseAgent {
     } catch (error) {
       this.debug(`Failed to configure PI auto-compaction (continuing): ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /**
+   * The proxy-tool surface this conversation should offer right now.
+   *
+   * Read per turn, not once at spawn: a switch, a host capability, or the first device/account
+   * changes what is offered. The subprocess builds each prompt's tool list from the last
+   * registration, so this is also what `refreshSessionToolDefs` re-sends.
+   */
+  private buildSessionToolDefs(): SessionToolProxyDef[] {
+    const surface = getToolSurfaceState(this._sessionId);
+    // The latched doors are on once something has existed; later pairing/account/speech changes
+    // leave them on, so the definition stays put for the life of the conversation.
+    let defs = getSessionToolProxyDefs(Boolean(this.config.session?.projectId), surface.devices);
+
+    // Mirror Claude's gate: hide `browser_tool` when the person has disabled the built-in browser,
+    // and on a host with no browser of its own, where the tool could only refuse and `device_tool`
+    // is the browser door.
+    if (!surface.browser) {
+      defs = defs.filter(d => d.name !== 'mcp__session__browser_tool');
+    }
+
+    // Desktop control and the phone are opt-in, each with its own switch — one can be on while the
+    // other is off.
+    if (!surface.computer) {
+      defs = defs.filter(d => d.name !== 'mcp__session__computer_tool');
+    }
+    if (!surface.android) {
+      defs = defs.filter(d => d.name !== 'mcp__session__android_tool');
+    }
+
+    // Decoding a recording needs Chromium — a hidden window, or a hub's render host. The *browser
+    // switch* does not apply: decoding a file is not driving a page, and a person who turned the
+    // browser door off still has recordings to read.
+    if (!surface.recording) {
+      defs = defs.filter(d => d.name !== 'mcp__session__recording_tool');
+    }
+
+    // These two follow their latch, not the live count: a machine that never configured an account
+    // or speech setup pays for neither brief, and one that has keeps the door through later changes.
+    if (!surface.media) {
+      defs = defs.filter(d => d.name !== 'mcp__session__media_tool');
+    }
+    if (!surface.asr) {
+      defs = defs.filter(d => d.name !== 'mcp__session__asr_tool');
+    }
+
+    // Patch call_llm description with provider-specific model hint.
+    if (this.config.miniModel) {
+      const callLlmDef = defs.find(d => d.name === 'mcp__session__call_llm');
+      if (callLlmDef) {
+        callLlmDef.description += `\n\nAnswers come from this session's fast model: ${this.config.miniModel}.`;
+      }
+    }
+
+    return defs;
+  }
+
+  /**
+   * Re-register the proxy tools when the surface differs from what the subprocess holds.
+   *
+   * Called before every prompt. The subprocess reads the last registration when it builds the
+   * next prompt's tool list, so that prompt is exactly where a flipped switch must appear — and a
+   * turn that changed nothing (pairing a device is not a definition change) sends nothing extra.
+   */
+  private refreshSessionToolDefs(): void {
+    // Before the spawn has computed the surface there is nothing to compare against; the spawn
+    // registers it.
+    if (!this.subprocessSessionToolDefs) return;
+    const next = this.buildSessionToolDefs();
+    if (sameSessionToolDefs(next, this.subprocessSessionToolDefs)) return;
+    this.subprocessSessionToolDefs = next;
+    this.registerProxyToolsWithSubprocess(next);
   }
 
   /**
@@ -2099,7 +2121,7 @@ export class PiAgent extends BaseAgent {
       // device door answers "which machine", this one drives *this* machine's GUI.
       if (toolName === 'computer_tool') {
         if (!getComputerUseEnabled()) {
-          return { content: 'Desktop control is turned off in Settings → App → Tools.', isError: true }
+          return { content: 'Desktop control is turned off in Settings → Tools → Device access.', isError: true }
         }
         const getFns = getSessionScopedToolCallbacks(this._sessionId)?.getComputerPaneFns
         if (!getFns) {
@@ -2123,7 +2145,7 @@ export class PiAgent extends BaseAgent {
       // its own command table, its own switch — because "which machine" is a different question.
       if (toolName === 'android_tool') {
         if (!getAndroidUseEnabled()) {
-          return { content: 'The phone door is turned off in Settings → App → Tools → Android device.', isError: true }
+          return { content: 'The phone door is turned off in Settings → Tools → Device access → Android device.', isError: true }
         }
         const getFns = getSessionScopedToolCallbacks(this._sessionId)?.getAndroidPaneFns
         if (!getFns) {
@@ -2144,6 +2166,13 @@ export class PiAgent extends BaseAgent {
           const msg = error instanceof Error ? error.message : String(error)
           return { content: `android_tool failed: ${msg}`, isError: true }
         }
+      }
+
+      // The browser door's switch is re-checked here, not only when the tool list is built: a prompt
+      // registered before the person turned it off can still call the tool, and the honest answer
+      // names the setting instead of failing deeper in the pane.
+      if (toolName === 'browser_tool' && !getBrowserToolEnabled()) {
+        return { content: 'The built-in browser tool is turned off in Settings → Tools → Browser.', isError: true }
       }
 
       // The pane tools — one command table per door, reached by name: `browser_tool` for the
@@ -2966,6 +2995,10 @@ export class PiAgent extends BaseAgent {
         turnThinkingOverride = options.thinkingOverride;
         this.send({ type: 'set_thinking_level', level: turnThinkingOverride });
       }
+
+      // A switch flipped between turns must apply to this prompt, not the next session: the
+      // subprocess is about to build its tool list from the last registration.
+      this.refreshSessionToolDefs();
 
       // Send prompt to subprocess
       const turnId = `turn-${++this.rpcIdCounter}`;

@@ -114,6 +114,49 @@ describe('PiAgent proxy tool registration', () => {
   })
 })
 
+describe('PiAgent per-turn tool surface refresh', () => {
+  it('re-registers when the surface differs from what the subprocess holds', () => {
+    const { agent, lines } = createAgentWithFakeSubprocess()
+    ;(agent as any).subprocessSessionToolDefs = [sessionDef('mcp__session__browser_tool')]
+    ;(agent as any).buildSessionToolDefs = () => [sessionDef('mcp__session__call_llm')]
+
+    ;(agent as any).refreshSessionToolDefs()
+
+    const messages = sentMessages(lines)
+    expect(messages).toHaveLength(1)
+    expect(messages[0].type).toBe('register_tools')
+    expect(messages[0].tools.map((tool: any) => tool.name)).toEqual([
+      'mcp__session__call_llm',
+    ])
+
+    agent.destroy()
+  })
+
+  it('stays quiet when the surface is unchanged', () => {
+    const { agent, lines } = createAgentWithFakeSubprocess()
+    const defs = [sessionDef('mcp__session__call_llm')]
+    ;(agent as any).subprocessSessionToolDefs = defs
+    ;(agent as any).buildSessionToolDefs = () => defs.map(def => ({ ...def }))
+
+    ;(agent as any).refreshSessionToolDefs()
+
+    expect(lines).toHaveLength(0)
+
+    agent.destroy()
+  })
+
+  it('does nothing before the spawn has computed a surface', () => {
+    const { agent, lines } = createAgentWithFakeSubprocess()
+    ;(agent as any).subprocessSessionToolDefs = null
+
+    ;(agent as any).refreshSessionToolDefs()
+
+    expect(lines).toHaveLength(0)
+
+    agent.destroy()
+  })
+})
+
 describe('PiAgent ensureSubprocess waits for the whole spawn', () => {
   it('does not return at `ready` while the spawn is still registering tools', async () => {
     const { agent } = createAgentWithFakeSubprocess()

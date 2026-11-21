@@ -34,7 +34,6 @@ import {
 import { createLLMTool, type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
 import { createSpawnSessionTool, type SpawnSessionFn } from './spawn-session-tool.ts';
 import { createBrowserTools } from './browser-tools.ts';
-import { getBrowserHostState, getRecordingHostState } from './browser-host-state.ts';
 import { createComputerTools } from './computer-tools.ts';
 import { createAndroidTools } from './android-tools.ts';
 import { createDeviceTools } from './device-tools.ts';
@@ -47,11 +46,8 @@ import { createRecordingTools } from './recording-tools.ts';
 import { createOfficeTools } from './office-tools.ts';
 import type { BrowserPaneFns } from './browser-pane.ts';
 import { FEATURE_FLAGS } from '../feature-flags.ts';
-import { getBrowserToolEnabled, getComputerUseEnabled, getAndroidUseEnabled } from '../config/storage.ts';
 import { isDecisionFeatureActive } from '../decisions/resolve.ts';
-import { readMediaChannels } from '../media/channels.ts';
-import { asrReady } from '../media/asr.ts';
-import { mediaCapabilities, mediaToolBrief } from '../media/tool-brief.ts';
+import { getToolSurfaceState, toolSurfaceSignature } from './tool-surface.ts';
 
 // Re-export types for backward compatibility
 export type {
@@ -256,11 +252,14 @@ export function getSessionScopedTools(
    */
   hasProject: boolean,
 ): ReturnType<typeof createSdkMcpServer> {
-  // Whether this hub has ever paired a device. Read per call rather than cached in the tool list,
-  // so a machine paired in Settings is offered from the next list build on. `undefined` means the
-  // host has no opinion (tests, hosts without a device registry) and keeps the tool.
-  const hasDevices = getSessionScopedToolCallbacks(sessionId)?.hasDevicesFn?.() ?? true;
-  const cacheKey = `${sessionId}::${workspaceRootPath}::${hasProject ? 'project' : 'session'}::${hasDevices ? 'devices' : 'no-devices'}`;
+  // The surface this list is built for. Read per call rather than cached with the tool list, so an
+  // explicit switch flipped in Settings applies from the next message on. The signature is part of
+  // the cache key for exactly that reason: a build for a different surface must not be reused.
+  // Runtime registries (paired devices, media accounts, speech setup) enter the signature only
+  // through their latch — they flip it once, then their later changes leave the list alone.
+  const surface = getToolSurfaceState(sessionId);
+  const hasDevices = surface.devices;
+  const cacheKey = `${sessionId}::${workspaceRootPath}::${hasProject ? 'project' : 'session'}::${toolSurfaceSignature(surface)}`;
 
   // Return cached tools if available, but always create a fresh MCP server wrapper
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -309,7 +308,8 @@ export function getSessionScopedTools(
       includeDecide: isDecisionFeatureActive('decideTool'),
       // A conversation without a project is not offered project-scoped tools.
       hasProject,
-      // A hub that has never paired a machine is not offered the device door.
+      // A hub that has never paired a machine is not offered the device door. Latched in the
+      // surface: once one has been paired, forgetting it does not take the door away again.
       hasDevices,
     })
       .filter(def => def.handler !== null) // Skip backend-specific tools (call_llm)
@@ -348,7 +348,7 @@ export function getSessionScopedTools(
     // (Playwright, Puppeteer, etc.) can disable the built-in one, and by the host's own answer:
     // a headless hub has no browser, so every call could only refuse. That machine's browser work
     // is `device_tool`, which stays registered.
-    if (getBrowserToolEnabled() && getBrowserHostState(sessionId) !== false) {
+    if (surface.browser) {
       tools.push(
         ...createBrowserTools({
           sessionId,
@@ -367,7 +367,7 @@ export function getSessionScopedTools(
     // Enabled on a host without a driver, it stays registered and refuses with a sentence.
     // The phone: off by default, and a stronger default than the desktop's — a phone carries
     // personal data and is not the machine the person is looking at.
-    if (getAndroidUseEnabled()) {
+    if (surface.android) {
       tools.push(
         ...createAndroidTools({
           sessionId,
@@ -380,7 +380,7 @@ export function getSessionScopedTools(
       );
     }
 
-    if (getComputerUseEnabled()) {
+    if (surface.computer) {
       tools.push(
         ...createComputerTools({
           sessionId,
@@ -393,12 +393,9 @@ export function getSessionScopedTools(
       );
     }
 
-    // Device meta-tool — one door onto another connected machine. Offered only while this hub has
-    // a paired device: with none, the tool could only answer "no devices" and its brief (the
-    // largest per-door cost after media) would be paid on every request for nothing. The gate is
-    // the pairing record, not connectivity, so a device that is merely asleep keeps the door
-    // offered; pairing or forgetting a device changes the cache key, so the next list build
-    // reflects it.
+    // Device meta-tool — one door onto another connected machine. Offered once this hub has paired
+    // a device (online or not), and kept for the session after that: the pairing is latched in the
+    // surface, so forgetting a device or a machine going offline does not remove the definition.
     if (hasDevices) {
       tools.push(
         ...createDeviceTools({
@@ -419,10 +416,9 @@ export function getSessionScopedTools(
     // need is the engine behind the pane, which a runtime either has or has not. A door without it
     // refuses by name.
     //
-    // Media is the opposite case: the brief is the largest part of the tool list, and with no
-    // generation account every call could only refuse. No brief means no tool. Saving channels
-    // invalidates this cache, so an account added in Settings is offered from the next turn on.
-    const mediaBrief = mediaToolBrief(mediaCapabilities(readMediaChannels().channels))
+    // Media and recognition are offered once this machine has (or has had) something behind them.
+    // The surface latches the first appearance, so adding, disabling or removing an account later
+    // does not change the list — and a machine that never set either up does not pay for the briefs.
     tools.push(
       ...createHtmlTools({
         sessionId,
@@ -438,7 +434,7 @@ export function getSessionScopedTools(
       }),
       // Accounts are not project work: a generated file and its source note land in the
       // conversation's content root, which is the session folder when it is in no project.
-      ...(mediaBrief
+      ...(surface.media
         ? createMediaTools({
             workspaceRootPath,
             sessionId,
@@ -447,16 +443,11 @@ export function getSessionScopedTools(
               const callbacks = getSessionScopedToolCallbacks(sessionId);
               return callbacks?.getSessionInfoFn?.() ?? null;
             },
-            // The brief names only the kinds this machine actually has, read once when the session's
-            // tool list is built: an image-only account must not be described as if it also filmed
-            // clips.
-            description: mediaBrief,
           })
         : []),
       // Recognition is not an account door and not a decoder: it follows the person's choice of
-      // where transcription runs, on either side of the same door. With neither a local model nor
-      // cloud recognition set up, every call could only refuse — so the door is not offered.
-      ...(asrReady()
+      // where transcription runs, on either side of the same door.
+      ...(surface.asr
         ? createAsrTools({
             workspaceRootPath,
             sessionId,
@@ -470,7 +461,7 @@ export function getSessionScopedTools(
       // A desktop answers with a hidden window of its own, a hub with the render host it staged;
       // `getRecordingHostState` is the host's answer, and the old pane rule covers a caller that has
       // not said (`undefined`).
-      ...((getRecordingHostState(sessionId) ?? (getBrowserHostState(sessionId) !== false))
+      ...(surface.recording
         ? createRecordingTools({
             workspaceRootPath,
             sessionId,
