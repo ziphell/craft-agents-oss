@@ -13,67 +13,97 @@ import {
   RPC_CHANNELS,
   type AndroidStreamInput,
   type AndroidStreamStartRequest,
-} from '../../shared/types'
-import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
-import type { HandlerDeps } from './handler-deps'
-import { androidPaneManager } from '../android-pane-manager'
+} from "../../shared/types";
+import { pushTyped, type RpcServer } from "@craft-agent/server-core/transport";
+import type { HandlerDeps } from "./handler-deps";
+import { androidPaneManager } from "../android-pane-manager";
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.androidPane.STATUS,
   RPC_CHANNELS.androidPane.DIAGNOSE,
+  RPC_CHANNELS.androidPane.SETUP_HELPER,
   RPC_CHANNELS.androidPane.STREAM_START,
   RPC_CHANNELS.androidPane.STREAM_STOP,
   RPC_CHANNELS.androidPane.STREAM_INPUT,
-]
+];
 
-export function registerAndroidHandlers(server: RpcServer, _deps: HandlerDeps): void {
+export function registerAndroidHandlers(
+  server: RpcServer,
+  _deps: HandlerDeps,
+): void {
   // A phone's pointer changing hands concerns every pane watching it, in every window: an agent
   // taking it must lock the person's pane, and an agent finishing must unlock it.
   androidPaneManager.setControlListener((event) => {
-    pushTyped(server, RPC_CHANNELS.androidPane.CONTROL_CHANGED, { to: 'all' }, event)
-  })
+    pushTyped(
+      server,
+      RPC_CHANNELS.androidPane.CONTROL_CHANGED,
+      { to: "all" },
+      event,
+    );
+  });
   // Availability changes are global too: a pane in any window has to hear that the phone it was
   // showing was unplugged, or that the one it was waiting for came back.
   androidPaneManager.setDeviceListener((event) => {
-    pushTyped(server, RPC_CHANNELS.androidPane.DEVICES_CHANGED, { to: 'all' }, event)
-  })
+    pushTyped(
+      server,
+      RPC_CHANNELS.androidPane.DEVICES_CHANGED,
+      { to: "all" },
+      event,
+    );
+  });
 
-  server.handle(RPC_CHANNELS.androidPane.STATUS, async () => androidPaneManager.status())
-  server.handle(RPC_CHANNELS.androidPane.DIAGNOSE, async () => androidPaneManager.diagnose())
+  server.handle(RPC_CHANNELS.androidPane.STATUS, async () =>
+    androidPaneManager.status(),
+  );
+  server.handle(RPC_CHANNELS.androidPane.DIAGNOSE, async () =>
+    androidPaneManager.diagnose(),
+  );
+  server.handle(
+    RPC_CHANNELS.androidPane.SETUP_HELPER,
+    async (_ctx, serial: string) => androidPaneManager.setupHelper(serial),
+  );
 
   server.handle(
     RPC_CHANNELS.androidPane.STREAM_START,
     async (ctx, input: AndroidStreamStartRequest) => {
-      const clientId = ctx.clientId
+      const clientId = ctx.clientId;
       return await androidPaneManager.start({
         serial: input?.serial,
         clientId,
         onFrame: (frame) =>
-          pushTyped(server, RPC_CHANNELS.androidPane.STREAM_FRAME, { to: 'client', clientId }, frame),
+          pushTyped(
+            server,
+            RPC_CHANNELS.androidPane.STREAM_FRAME,
+            { to: "client", clientId },
+            frame,
+          ),
         onEnded: (streamId, reason) =>
           pushTyped(
             server,
             RPC_CHANNELS.androidPane.STREAM_ENDED,
-            { to: 'client', clientId },
+            { to: "client", clientId },
             streamId,
             reason,
           ),
-      })
+      });
     },
-  )
+  );
 
-  server.handle(RPC_CHANNELS.androidPane.STREAM_STOP, async (_ctx, streamId: string) => {
-    // One stream belongs to the client that opened it; closing it gives that capture back.
-    await androidPaneManager.stop(streamId)
-  })
+  server.handle(
+    RPC_CHANNELS.androidPane.STREAM_STOP,
+    async (_ctx, streamId: string) => {
+      // One stream belongs to the client that opened it; closing it gives that capture back.
+      await androidPaneManager.stop(streamId);
+    },
+  );
 
   server.handle(
     RPC_CHANNELS.androidPane.STREAM_INPUT,
     async (_ctx, streamId: string, events: AndroidStreamInput[]) => {
       // A pointer burst arrives as a batch; the order is the gesture, so they are applied in it.
       for (const event of Array.isArray(events) ? events : []) {
-        await androidPaneManager.input(streamId, event)
+        await androidPaneManager.input(streamId, event);
       }
     },
-  )
+  );
 }

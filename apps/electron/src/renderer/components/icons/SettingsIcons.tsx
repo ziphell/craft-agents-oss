@@ -11,11 +11,9 @@ import {
   Keyboard,
   Laptop,
   MessageSquare,
-  Monitor,
   Palette,
   Server,
   ShieldCheck,
-  Smartphone,
   Sparkles,
   Tag,
   ToggleRight,
@@ -32,8 +30,6 @@ export const AppearanceIcon = ({ className }: IconProps) => <Palette className={
 export const InputIcon = ({ className }: IconProps) => <Keyboard className={className} />
 export const WorkspaceIcon = ({ className }: IconProps) => <Building2 className={className} />
 export const ToolsSettingsIcon = ({ className }: IconProps) => <Wrench className={className} />
-export const DesktopControlIcon = ({ className }: IconProps) => <Monitor className={className} />
-export const AndroidControlIcon = ({ className }: IconProps) => <Smartphone className={className} />
 export const PermissionsIcon = ({ className }: IconProps) => <ShieldCheck className={className} />
 export const LabelsIcon = ({ className }: IconProps) => <Tag className={className} />
 export const MessagingSettingsIcon = ({ className }: IconProps) => <MessageSquare className={className} />
@@ -53,8 +49,6 @@ export const SETTINGS_ICONS: Record<SettingsSubpage, React.ComponentType<IconPro
   input: InputIcon,
   workspace: WorkspaceIcon,
   tools: ToolsSettingsIcon,
-  desktop: DesktopControlIcon,
-  android: AndroidControlIcon,
   permissions: PermissionsIcon,
   labels: LabelsIcon,
   messaging: MessagingSettingsIcon,

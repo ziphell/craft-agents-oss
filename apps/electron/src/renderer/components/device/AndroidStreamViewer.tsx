@@ -19,6 +19,7 @@ import { useTranslation } from 'react-i18next'
 import { Lock } from 'lucide-react'
 import { PreviewHeader, Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
+import { paneProblemText } from './device-copy'
 import type { AndroidControllerInfo, AndroidDeviceInfo, AndroidStreamInput } from '../../../shared/types'
 
 /** Android key codes the toolbar sends. */
@@ -35,7 +36,7 @@ type Phase =
       height: number
       codec: string
     }
-  /** Several phones are attached (or the bound one is gone): the pane lists them, the top-bar menu chooses. */
+  /** Several phones are attached (or the bound one is gone): the pane lists them and a click picks. */
   | { kind: 'choose'; devices: AndroidDeviceInfo[] }
   | { kind: 'error'; message: string }
 
@@ -53,8 +54,8 @@ export function AndroidStreamViewer({
 }: {
   onClose: () => void
   /**
-   * The conversation this pane is showing. The choice itself lives in the top-bar phone menu;
-   * this only resets the pane's local state when the conversation changes.
+   * The conversation this pane is showing. The choice lives on the conversation (set here or in
+   * the top-bar phone menu); this resets the pane's local state when the conversation changes.
    */
   sessionId: string | null
   /** The phone this conversation picked (`null` = the only attached one). */
@@ -83,6 +84,25 @@ export function AndroidStreamViewer({
   const implicitPickRef = useRef<string | null>(null)
   /** The conversation's choice wins; the local one only fills in when there is no conversation. */
   const selectedSerial = serial ?? localSerial
+
+  /**
+   * Pick the phone to drive from inside the pane. An unbound pane (no conversation to write to)
+   * keeps the pick locally; a conversation's pick goes through the same command the top-bar menu
+   * uses, so the agent and this pane keep agreeing on the target.
+   */
+  const chooseSerial = useCallback(
+    (next: string) => {
+      if (sessionId) {
+        void window.electronAPI
+          .sessionCommand(sessionId, { type: 'setAndroidSerial', serial: next })
+          .catch(() => {})
+        return
+      }
+      setLocalSerial(next)
+    },
+    [sessionId],
+  )
+
   /**
    * Whether the phone this pane should watch is usable right now. It flips only when availability
    * changes, so plugging an unrelated phone in does not tear a live stream down and rebuild it.
@@ -194,6 +214,9 @@ export function AndroidStreamViewer({
   // the honest answer rather than silently driving whichever is left.
   useEffect(() => {
     let cancelled = false
+    // A pick made in this pane and one made for the conversation are the same target; the
+    // conversation's wins when both exist.
+    const pick = serial ?? localSerial
     void (async () => {
       try {
         const status = await window.electronAPI.androidPane.status()
@@ -203,12 +226,15 @@ export function AndroidStreamViewer({
           setTargetReady(false)
           setPhase({
             kind: 'error',
-            message: status.problem ?? t('androidPane.noDevice', '没有发现已连接的手机'),
+            message:
+              paneProblemText(status.problemKind, t) ??
+              status.problem ??
+              t('androidPane.noPhone', '未检测到手机'),
           })
           return
         }
-        if (serial) {
-          if (ready.some((device) => device.serial === serial)) {
+        if (pick) {
+          if (ready.some((device) => device.serial === pick)) {
             setTargetReady(true)
             return
           }
@@ -241,7 +267,7 @@ export function AndroidStreamViewer({
     return () => {
       cancelled = true
     }
-  }, [serial, deviceTick, t])
+  }, [serial, localSerial, deviceTick, t])
 
   useEffect(() => {
     if (!selectedSerial || !targetReady) return
@@ -442,22 +468,21 @@ export function AndroidStreamViewer({
       </PreviewHeader>
 
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
-        {/* Several phones (or a bound one that is gone): choosing is done in the top-bar phone
-            menu, which is the conversation-scoped control. The pane lists what is attached and
-            names the place to choose, so it can never look like a chooser that did nothing. */}
+        {/* Several phones (or a bound one that is gone): the pane lists what is attached and a
+            click picks it. The top bar is behind this overlay, so the choice has to be reachable
+            here — pointing at a control the overlay covers is how a picker looks broken. */}
         {phase.kind === 'choose' && (
-          <div className="absolute inset-0 z-10 flex flex-col justify-center gap-2 bg-black/85 p-6">
-            <p className="pb-1 text-xs text-white/60">
-              {t('androidPane.chooseDeviceHint', '在上方手机下拉中选择要驱动的手机')}
-            </p>
+          <div className="absolute inset-0 z-10 flex flex-col justify-center gap-1 bg-black/85 p-6">
             {phase.devices.map((device) => (
-              <div
+              <button
                 key={device.serial}
-                className="flex w-full items-center justify-between gap-3 rounded-md bg-white/5 px-3 py-2 text-left text-xs text-white/80"
+                type="button"
+                onClick={() => chooseSerial(device.serial)}
+                className="flex w-full items-center justify-between gap-3 rounded-md bg-white/5 px-3 py-2 text-left text-xs text-white/80 hover:bg-white/10"
               >
                 <span className="truncate">{device.model ?? device.serial}</span>
                 <span className="shrink-0 font-mono text-[11px] text-white/50">{device.serial}</span>
-              </div>
+              </button>
             ))}
           </div>
         )}

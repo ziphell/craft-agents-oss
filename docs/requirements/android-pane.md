@@ -163,7 +163,7 @@ Windows 上构建用 **Git Bash** 跑（系统自带的 `bash` 可能是 WSL，�
 | `apps/electron/src/main/handlers/android.ts` | RPC 面 |
 | `apps/electron/src/renderer/components/device/AndroidStreamViewer.tsx` | canvas、WebCodecs、指针、键盘 |
 | `apps/electron/src/renderer/components/device/AndroidTopBarControl.tsx` | 顶栏手机菜单：当前手机、设备列表、打开画面 |
-| `apps/electron/src/renderer/pages/settings/AndroidControlSettingsPage.tsx` | 设置 → 安卓手机控制：开关与设备检测 |
+| `apps/electron/src/renderer/components/device/AndroidDeviceCheck.tsx` | 设置 → 工具 → 安卓手机：开关旁的设备检测 |
 | `apps/android-helper/` | helper 的源码与构建脚本 |
 
 ## 10. 已验证

@@ -394,8 +394,6 @@ const SETTINGS_ICONS: Record<SettingsSubpage, string> = {
   input: 'Keyboard',
   workspace: 'Building2',
   tools: 'Wrench',
-  desktop: 'Monitor',
-  android: 'Smartphone',
   permissions: 'ShieldCheck',
   labels: 'Tag',
   messaging: 'MessageSquare',

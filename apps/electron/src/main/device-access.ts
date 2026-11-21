@@ -76,7 +76,7 @@ export function attachDeviceCapabilities(
     // at the next reconnect.
     // This request came from a **server**, so both levels are checked: the machine-level switch
     // (driver + OS grants), and the per-connection grant in `grants.computer` below.
-    if (!getComputerUseEnabled()) throw new Error('Desktop control is turned off in Settings → Desktop control.')
+    if (!getComputerUseEnabled()) throw new Error('Desktop control is turned off in Settings → Tools → Desktop control.')
     const manager = computerUseManager()
     if (!manager) throw new Error('This app has no desktop to drive')
     const fns = await manager.fnsForSession(`remote:${connectionId}`)

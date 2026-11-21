@@ -5,15 +5,15 @@
  * the method→channel mapping used by buildClientApi().
  */
 
-import { RPC_CHANNELS } from '../shared/types'
-import type { ChannelMap } from './build-api'
+import { RPC_CHANNELS } from "../shared/types";
+import type { ChannelMap } from "./build-api";
 
 function invoke(channel: string, transform?: (result: any) => any) {
-  return { type: 'invoke' as const, channel, ...(transform && { transform }) }
+  return { type: "invoke" as const, channel, ...(transform && { transform }) };
 }
 
 function listener(channel: string) {
-  return { type: 'listener' as const, channel }
+  return { type: "listener" as const, channel };
 }
 
 export const CHANNEL_MAP = {
@@ -54,17 +54,27 @@ export const CHANNEL_MAP = {
   sessionCommand: invoke(RPC_CHANNELS.sessions.COMMAND),
   exportSession: invoke(RPC_CHANNELS.sessions.EXPORT),
   importSession: invoke(RPC_CHANNELS.sessions.IMPORT),
-  exportRemoteSessionTransfer: invoke(RPC_CHANNELS.sessions.EXPORT_REMOTE_TRANSFER),
-  importRemoteSessionTransfer: invoke(RPC_CHANNELS.sessions.IMPORT_REMOTE_TRANSFER),
-  getPendingPlanExecution: invoke(RPC_CHANNELS.sessions.GET_PENDING_PLAN_EXECUTION),
-  getSessionPermissionModeState: invoke(RPC_CHANNELS.sessions.GET_PERMISSION_MODE_STATE),
+  exportRemoteSessionTransfer: invoke(
+    RPC_CHANNELS.sessions.EXPORT_REMOTE_TRANSFER,
+  ),
+  importRemoteSessionTransfer: invoke(
+    RPC_CHANNELS.sessions.IMPORT_REMOTE_TRANSFER,
+  ),
+  getPendingPlanExecution: invoke(
+    RPC_CHANNELS.sessions.GET_PENDING_PLAN_EXECUTION,
+  ),
+  getSessionPermissionModeState: invoke(
+    RPC_CHANNELS.sessions.GET_PERMISSION_MODE_STATE,
+  ),
 
   // Event listeners
   onSessionEvent: listener(RPC_CHANNELS.sessions.EVENT),
-  onUnreadSummaryChanged: listener(RPC_CHANNELS.sessions.UNREAD_SUMMARY_CHANGED),
+  onUnreadSummaryChanged: listener(
+    RPC_CHANNELS.sessions.UNREAD_SUMMARY_CHANGED,
+  ),
 
   // Transport reliability
-  onReconnected: listener('__transport:reconnected'),
+  onReconnected: listener("__transport:reconnected"),
 
   // Workspace management
   getWorkspaces: invoke(RPC_CHANNELS.workspaces.GET),
@@ -82,7 +92,9 @@ export const CHANNEL_MAP = {
   getWindowWorkspace: invoke(RPC_CHANNELS.window.GET_WORKSPACE),
   getWindowMode: invoke(RPC_CHANNELS.window.GET_MODE),
   openWorkspace: invoke(RPC_CHANNELS.window.OPEN_WORKSPACE),
-  openSessionInNewWindow: invoke(RPC_CHANNELS.window.OPEN_SESSION_IN_NEW_WINDOW),
+  openSessionInNewWindow: invoke(
+    RPC_CHANNELS.window.OPEN_SESSION_IN_NEW_WINDOW,
+  ),
   openFileWindow: invoke(RPC_CHANNELS.window.OPEN_FILE_WINDOW),
   switchWorkspace: invoke(RPC_CHANNELS.window.SWITCH_WORKSPACE),
   closeWindow: invoke(RPC_CHANNELS.window.CLOSE),
@@ -168,18 +180,25 @@ export const CHANNEL_MAP = {
 
   // Auth
   showLogoutConfirmation: invoke(RPC_CHANNELS.auth.SHOW_LOGOUT_CONFIRMATION),
-  showDeleteSessionConfirmation: invoke(RPC_CHANNELS.auth.SHOW_DELETE_SESSION_CONFIRMATION),
+  showDeleteSessionConfirmation: invoke(
+    RPC_CHANNELS.auth.SHOW_DELETE_SESSION_CONFIRMATION,
+  ),
   logout: invoke(RPC_CHANNELS.auth.LOGOUT),
   getCredentialHealth: invoke(RPC_CHANNELS.credentials.HEALTH_CHECK),
 
   // Onboarding
   getAuthState: invoke(RPC_CHANNELS.onboarding.GET_AUTH_STATE),
-  getSetupNeeds: invoke(RPC_CHANNELS.onboarding.GET_AUTH_STATE, r => r.setupNeeds),
+  getSetupNeeds: invoke(
+    RPC_CHANNELS.onboarding.GET_AUTH_STATE,
+    (r) => r.setupNeeds,
+  ),
   startWorkspaceMcpOAuth: invoke(RPC_CHANNELS.onboarding.START_MCP_OAUTH),
   startClaudeOAuth: invoke(RPC_CHANNELS.onboarding.START_CLAUDE_OAUTH),
   exchangeClaudeCode: invoke(RPC_CHANNELS.onboarding.EXCHANGE_CLAUDE_CODE),
   hasClaudeOAuthState: invoke(RPC_CHANNELS.onboarding.HAS_CLAUDE_OAUTH_STATE),
-  clearClaudeOAuthState: invoke(RPC_CHANNELS.onboarding.CLEAR_CLAUDE_OAUTH_STATE),
+  clearClaudeOAuthState: invoke(
+    RPC_CHANNELS.onboarding.CLEAR_CLAUDE_OAUTH_STATE,
+  ),
   deferSetup: invoke(RPC_CHANNELS.onboarding.DEFER_SETUP),
 
   // ChatGPT OAuth
@@ -213,9 +232,15 @@ export const CHANNEL_MAP = {
 
   // Settings - API Setup
   setupLlmConnection: invoke(RPC_CHANNELS.settings.SETUP_LLM_CONNECTION),
-  testLlmConnectionSetup: invoke(RPC_CHANNELS.settings.TEST_LLM_CONNECTION_SETUP),
-  getDefaultThinkingLevel: invoke(RPC_CHANNELS.settings.GET_DEFAULT_THINKING_LEVEL),
-  setDefaultThinkingLevel: invoke(RPC_CHANNELS.settings.SET_DEFAULT_THINKING_LEVEL),
+  testLlmConnectionSetup: invoke(
+    RPC_CHANNELS.settings.TEST_LLM_CONNECTION_SETUP,
+  ),
+  getDefaultThinkingLevel: invoke(
+    RPC_CHANNELS.settings.GET_DEFAULT_THINKING_LEVEL,
+  ),
+  setDefaultThinkingLevel: invoke(
+    RPC_CHANNELS.settings.SET_DEFAULT_THINKING_LEVEL,
+  ),
   getNetworkProxySettings: invoke(RPC_CHANNELS.settings.GET_NETWORK_PROXY),
   setNetworkProxySettings: invoke(RPC_CHANNELS.settings.SET_NETWORK_PROXY),
 
@@ -294,7 +319,9 @@ export const CHANNEL_MAP = {
   getSourcePermissionsConfig: invoke(RPC_CHANNELS.sources.GET_PERMISSIONS),
   getWorkspacePermissionsConfig: invoke(RPC_CHANNELS.workspace.GET_PERMISSIONS),
   getDefaultPermissionsConfig: invoke(RPC_CHANNELS.permissions.GET_DEFAULTS),
-  onDefaultPermissionsChanged: listener(RPC_CHANNELS.permissions.DEFAULTS_CHANGED),
+  onDefaultPermissionsChanged: listener(
+    RPC_CHANNELS.permissions.DEFAULTS_CHANGED,
+  ),
   getMcpTools: invoke(RPC_CHANNELS.sources.GET_MCP_TOOLS),
 
   // Session content search
@@ -352,7 +379,9 @@ export const CHANNEL_MAP = {
   onAppThemeChange: listener(RPC_CHANNELS.theme.APP_CHANGED),
   broadcastThemePreferences: invoke(RPC_CHANNELS.theme.BROADCAST_PREFERENCES),
   onThemePreferencesChange: listener(RPC_CHANNELS.theme.PREFERENCES_CHANGED),
-  broadcastWorkspaceThemeChange: invoke(RPC_CHANNELS.theme.BROADCAST_WORKSPACE_THEME),
+  broadcastWorkspaceThemeChange: invoke(
+    RPC_CHANNELS.theme.BROADCAST_WORKSPACE_THEME,
+  ),
   onWorkspaceThemeChange: listener(RPC_CHANNELS.theme.WORKSPACE_THEME_CHANGED),
 
   // Notifications
@@ -371,8 +400,12 @@ export const CHANNEL_MAP = {
   setKeepAwakeWhileRunning: invoke(RPC_CHANNELS.power.SET_KEEP_AWAKE),
 
   // Appearance settings
-  getRichToolDescriptions: invoke(RPC_CHANNELS.appearance.GET_RICH_TOOL_DESCRIPTIONS),
-  setRichToolDescriptions: invoke(RPC_CHANNELS.appearance.SET_RICH_TOOL_DESCRIPTIONS),
+  getRichToolDescriptions: invoke(
+    RPC_CHANNELS.appearance.GET_RICH_TOOL_DESCRIPTIONS,
+  ),
+  setRichToolDescriptions: invoke(
+    RPC_CHANNELS.appearance.SET_RICH_TOOL_DESCRIPTIONS,
+  ),
 
   // Tools settings
   getBrowserToolEnabled: invoke(RPC_CHANNELS.tools.GET_BROWSER_TOOL_ENABLED),
@@ -389,14 +422,22 @@ export const CHANNEL_MAP = {
   setWebFetchEnabled: invoke(RPC_CHANNELS.tools.SET_WEB_FETCH_ENABLED),
   getWebFetchMode: invoke(RPC_CHANNELS.tools.GET_WEB_FETCH_MODE),
   setWebFetchMode: invoke(RPC_CHANNELS.tools.SET_WEB_FETCH_MODE),
-  getDeepSeekSearchKeyStatus: invoke(RPC_CHANNELS.tools.GET_DEEPSEEK_SEARCH_KEY_STATUS),
+  getDeepSeekSearchKeyStatus: invoke(
+    RPC_CHANNELS.tools.GET_DEEPSEEK_SEARCH_KEY_STATUS,
+  ),
   setDeepSeekSearchKey: invoke(RPC_CHANNELS.tools.SET_DEEPSEEK_SEARCH_KEY),
-  getDeepSeekFetchKeyStatus: invoke(RPC_CHANNELS.tools.GET_DEEPSEEK_FETCH_KEY_STATUS),
+  getDeepSeekFetchKeyStatus: invoke(
+    RPC_CHANNELS.tools.GET_DEEPSEEK_FETCH_KEY_STATUS,
+  ),
   setDeepSeekFetchKey: invoke(RPC_CHANNELS.tools.SET_DEEPSEEK_FETCH_KEY),
 
   // Prompt caching & context
-  getExtendedPromptCache: invoke(RPC_CHANNELS.caching.GET_EXTENDED_PROMPT_CACHE),
-  setExtendedPromptCache: invoke(RPC_CHANNELS.caching.SET_EXTENDED_PROMPT_CACHE),
+  getExtendedPromptCache: invoke(
+    RPC_CHANNELS.caching.GET_EXTENDED_PROMPT_CACHE,
+  ),
+  setExtendedPromptCache: invoke(
+    RPC_CHANNELS.caching.SET_EXTENDED_PROMPT_CACHE,
+  ),
   getEnable1MContext: invoke(RPC_CHANNELS.caching.GET_ENABLE_1M_CONTEXT),
   setEnable1MContext: invoke(RPC_CHANNELS.caching.SET_ENABLE_1M_CONTEXT),
 
@@ -452,60 +493,75 @@ export const CHANNEL_MAP = {
   menuSelectAll: invoke(RPC_CHANNELS.menu.SELECT_ALL),
 
   // Browser profiles — the named cookie jars a window can be signed into
-  'browserProfiles.list': invoke(RPC_CHANNELS.browserProfiles.LIST),
-  'browserProfiles.create': invoke(RPC_CHANNELS.browserProfiles.CREATE),
-  'browserProfiles.rename': invoke(RPC_CHANNELS.browserProfiles.RENAME),
-  'browserProfiles.delete': invoke(RPC_CHANNELS.browserProfiles.DELETE),
-  'browserProfiles.resolve': invoke(RPC_CHANNELS.browserProfiles.RESOLVE),
+  "browserProfiles.list": invoke(RPC_CHANNELS.browserProfiles.LIST),
+  "browserProfiles.create": invoke(RPC_CHANNELS.browserProfiles.CREATE),
+  "browserProfiles.rename": invoke(RPC_CHANNELS.browserProfiles.RENAME),
+  "browserProfiles.delete": invoke(RPC_CHANNELS.browserProfiles.DELETE),
+  "browserProfiles.resolve": invoke(RPC_CHANNELS.browserProfiles.RESOLVE),
 
   // Browser pane management
-  'browserPane.create': invoke(RPC_CHANNELS.browserPane.CREATE),
-  'browserPane.destroy': invoke(RPC_CHANNELS.browserPane.DESTROY),
-  'browserPane.list': invoke(RPC_CHANNELS.browserPane.LIST),
-  'browserPane.navigate': invoke(RPC_CHANNELS.browserPane.NAVIGATE),
-  'browserPane.openFile': invoke(RPC_CHANNELS.browserPane.OPEN_FILE),
-  'browserPane.openUrl': invoke(RPC_CHANNELS.browserPane.OPEN_URL),
-  'browserPane.goBack': invoke(RPC_CHANNELS.browserPane.GO_BACK),
-  'browserPane.goForward': invoke(RPC_CHANNELS.browserPane.GO_FORWARD),
-  'browserPane.reload': invoke(RPC_CHANNELS.browserPane.RELOAD),
-  'browserPane.stop': invoke(RPC_CHANNELS.browserPane.STOP),
-  'browserPane.focus': invoke(RPC_CHANNELS.browserPane.FOCUS),
-  'browserPane.tabAction': invoke(RPC_CHANNELS.browserPane.TAB_ACTION),
-  'browserPane.resizeViewport': invoke(RPC_CHANNELS.browserPane.RESIZE_VIEWPORT),
-  'browserPane.streamStart': invoke(RPC_CHANNELS.browserPane.STREAM_START),
-  'browserPane.streamStop': invoke(RPC_CHANNELS.browserPane.STREAM_STOP),
-  'browserPane.streamControl': invoke(RPC_CHANNELS.browserPane.STREAM_CONTROL),
-  'browserPane.streamInput': invoke(RPC_CHANNELS.browserPane.STREAM_INPUT),
-  'browserPane.streamCaret': invoke(RPC_CHANNELS.browserPane.STREAM_CARET),
-  'browserPane.onStreamFrame': listener(RPC_CHANNELS.browserPane.STREAM_FRAME),
-  'browserPane.onStreamEnded': listener(RPC_CHANNELS.browserPane.STREAM_ENDED),
+  "browserPane.create": invoke(RPC_CHANNELS.browserPane.CREATE),
+  "browserPane.destroy": invoke(RPC_CHANNELS.browserPane.DESTROY),
+  "browserPane.list": invoke(RPC_CHANNELS.browserPane.LIST),
+  "browserPane.navigate": invoke(RPC_CHANNELS.browserPane.NAVIGATE),
+  "browserPane.openFile": invoke(RPC_CHANNELS.browserPane.OPEN_FILE),
+  "browserPane.openUrl": invoke(RPC_CHANNELS.browserPane.OPEN_URL),
+  "browserPane.goBack": invoke(RPC_CHANNELS.browserPane.GO_BACK),
+  "browserPane.goForward": invoke(RPC_CHANNELS.browserPane.GO_FORWARD),
+  "browserPane.reload": invoke(RPC_CHANNELS.browserPane.RELOAD),
+  "browserPane.stop": invoke(RPC_CHANNELS.browserPane.STOP),
+  "browserPane.focus": invoke(RPC_CHANNELS.browserPane.FOCUS),
+  "browserPane.tabAction": invoke(RPC_CHANNELS.browserPane.TAB_ACTION),
+  "browserPane.resizeViewport": invoke(
+    RPC_CHANNELS.browserPane.RESIZE_VIEWPORT,
+  ),
+  "browserPane.streamStart": invoke(RPC_CHANNELS.browserPane.STREAM_START),
+  "browserPane.streamStop": invoke(RPC_CHANNELS.browserPane.STREAM_STOP),
+  "browserPane.streamControl": invoke(RPC_CHANNELS.browserPane.STREAM_CONTROL),
+  "browserPane.streamInput": invoke(RPC_CHANNELS.browserPane.STREAM_INPUT),
+  "browserPane.streamCaret": invoke(RPC_CHANNELS.browserPane.STREAM_CARET),
+  "browserPane.onStreamFrame": listener(RPC_CHANNELS.browserPane.STREAM_FRAME),
+  "browserPane.onStreamEnded": listener(RPC_CHANNELS.browserPane.STREAM_ENDED),
   // Android pane: the phone on this machine, watched as a pane (same rules as a browser stream).
-  'androidPane.status': invoke(RPC_CHANNELS.androidPane.STATUS),
-  'androidPane.diagnose': invoke(RPC_CHANNELS.androidPane.DIAGNOSE),
-  'androidPane.streamStart': invoke(RPC_CHANNELS.androidPane.STREAM_START),
-  'androidPane.streamStop': invoke(RPC_CHANNELS.androidPane.STREAM_STOP),
-  'androidPane.streamInput': invoke(RPC_CHANNELS.androidPane.STREAM_INPUT),
-  'androidPane.onStreamFrame': listener(RPC_CHANNELS.androidPane.STREAM_FRAME),
-  'androidPane.onStreamEnded': listener(RPC_CHANNELS.androidPane.STREAM_ENDED),
-  'androidPane.onControlChanged': listener(RPC_CHANNELS.androidPane.CONTROL_CHANGED),
-  'androidPane.onDevicesChanged': listener(RPC_CHANNELS.androidPane.DEVICES_CHANGED),
-  'browserPane.emptyStateLaunch': invoke(RPC_CHANNELS.browserPane.LAUNCH),
-  'browserPane.onStateChanged': listener(RPC_CHANNELS.browserPane.STATE_CHANGED),
-  'browserPane.onRemoved': listener(RPC_CHANNELS.browserPane.REMOVED),
-  'browserPane.onInteracted': listener(RPC_CHANNELS.browserPane.INTERACTED),
-  'browserProfiles.onChanged': listener(RPC_CHANNELS.browserProfiles.CHANGED),
-  'browserPane.onToolbarAction': listener(RPC_CHANNELS.browserPane.TOOLBAR_ACTION),
+  "androidPane.status": invoke(RPC_CHANNELS.androidPane.STATUS),
+  "androidPane.diagnose": invoke(RPC_CHANNELS.androidPane.DIAGNOSE),
+  "androidPane.setupHelper": invoke(RPC_CHANNELS.androidPane.SETUP_HELPER),
+  "androidPane.streamStart": invoke(RPC_CHANNELS.androidPane.STREAM_START),
+  "androidPane.streamStop": invoke(RPC_CHANNELS.androidPane.STREAM_STOP),
+  "androidPane.streamInput": invoke(RPC_CHANNELS.androidPane.STREAM_INPUT),
+  "androidPane.onStreamFrame": listener(RPC_CHANNELS.androidPane.STREAM_FRAME),
+  "androidPane.onStreamEnded": listener(RPC_CHANNELS.androidPane.STREAM_ENDED),
+  "androidPane.onControlChanged": listener(
+    RPC_CHANNELS.androidPane.CONTROL_CHANGED,
+  ),
+  "androidPane.onDevicesChanged": listener(
+    RPC_CHANNELS.androidPane.DEVICES_CHANGED,
+  ),
+  "browserPane.emptyStateLaunch": invoke(RPC_CHANNELS.browserPane.LAUNCH),
+  "browserPane.onStateChanged": listener(
+    RPC_CHANNELS.browserPane.STATE_CHANGED,
+  ),
+  "browserPane.onRemoved": listener(RPC_CHANNELS.browserPane.REMOVED),
+  "browserPane.onInteracted": listener(RPC_CHANNELS.browserPane.INTERACTED),
+  "browserProfiles.onChanged": listener(RPC_CHANNELS.browserProfiles.CHANGED),
+  "browserPane.onToolbarAction": listener(
+    RPC_CHANNELS.browserPane.TOOLBAR_ACTION,
+  ),
 
   // LLM Connections
   listLlmConnections: invoke(RPC_CHANNELS.llmConnections.LIST),
-  listLlmConnectionsWithStatus: invoke(RPC_CHANNELS.llmConnections.LIST_WITH_STATUS),
+  listLlmConnectionsWithStatus: invoke(
+    RPC_CHANNELS.llmConnections.LIST_WITH_STATUS,
+  ),
   getLlmConnection: invoke(RPC_CHANNELS.llmConnections.GET),
   getLlmConnectionApiKey: invoke(RPC_CHANNELS.llmConnections.GET_API_KEY),
   saveLlmConnection: invoke(RPC_CHANNELS.llmConnections.SAVE),
   deleteLlmConnection: invoke(RPC_CHANNELS.llmConnections.DELETE),
   testLlmConnection: invoke(RPC_CHANNELS.llmConnections.TEST),
   setDefaultLlmConnection: invoke(RPC_CHANNELS.llmConnections.SET_DEFAULT),
-  setWorkspaceDefaultLlmConnection: invoke(RPC_CHANNELS.llmConnections.SET_WORKSPACE_DEFAULT),
+  setWorkspaceDefaultLlmConnection: invoke(
+    RPC_CHANNELS.llmConnections.SET_WORKSPACE_DEFAULT,
+  ),
 
   // Projects
   getProjects: invoke(RPC_CHANNELS.projects.GET),
@@ -587,7 +643,9 @@ export const CHANNEL_MAP = {
   forgetMessagingPlatform: invoke(RPC_CHANNELS.messaging.FORGET),
   getMessagingBindings: invoke(RPC_CHANNELS.messaging.GET_BINDINGS),
   generateMessagingPairingCode: invoke(RPC_CHANNELS.messaging.GENERATE_CODE),
-  generateMessagingSupergroupCode: invoke(RPC_CHANNELS.messaging.GENERATE_SUPERGROUP_CODE),
+  generateMessagingSupergroupCode: invoke(
+    RPC_CHANNELS.messaging.GENERATE_SUPERGROUP_CODE,
+  ),
   getMessagingSupergroup: invoke(RPC_CHANNELS.messaging.GET_SUPERGROUP),
   unbindMessagingSupergroup: invoke(RPC_CHANNELS.messaging.UNBIND_SUPERGROUP),
   unbindMessagingSession: invoke(RPC_CHANNELS.messaging.UNBIND),
@@ -599,13 +657,27 @@ export const CHANNEL_MAP = {
   onWhatsAppEvent: listener(RPC_CHANNELS.messaging.WA_UI_EVENT),
 
   // Messaging access control (Phase 3)
-  getMessagingPlatformOwners: invoke(RPC_CHANNELS.messaging.GET_PLATFORM_OWNERS),
-  setMessagingPlatformOwners: invoke(RPC_CHANNELS.messaging.SET_PLATFORM_OWNERS),
-  getMessagingPlatformAccessMode: invoke(RPC_CHANNELS.messaging.GET_PLATFORM_ACCESS_MODE),
-  setMessagingPlatformAccessMode: invoke(RPC_CHANNELS.messaging.SET_PLATFORM_ACCESS_MODE),
-  getMessagingPendingSenders: invoke(RPC_CHANNELS.messaging.GET_PENDING_SENDERS),
-  dismissMessagingPendingSender: invoke(RPC_CHANNELS.messaging.DISMISS_PENDING_SENDER),
-  allowMessagingPendingSender: invoke(RPC_CHANNELS.messaging.ALLOW_PENDING_SENDER),
+  getMessagingPlatformOwners: invoke(
+    RPC_CHANNELS.messaging.GET_PLATFORM_OWNERS,
+  ),
+  setMessagingPlatformOwners: invoke(
+    RPC_CHANNELS.messaging.SET_PLATFORM_OWNERS,
+  ),
+  getMessagingPlatformAccessMode: invoke(
+    RPC_CHANNELS.messaging.GET_PLATFORM_ACCESS_MODE,
+  ),
+  setMessagingPlatformAccessMode: invoke(
+    RPC_CHANNELS.messaging.SET_PLATFORM_ACCESS_MODE,
+  ),
+  getMessagingPendingSenders: invoke(
+    RPC_CHANNELS.messaging.GET_PENDING_SENDERS,
+  ),
+  dismissMessagingPendingSender: invoke(
+    RPC_CHANNELS.messaging.DISMISS_PENDING_SENDER,
+  ),
+  allowMessagingPendingSender: invoke(
+    RPC_CHANNELS.messaging.ALLOW_PENDING_SENDER,
+  ),
   setMessagingBindingAccess: invoke(RPC_CHANNELS.messaging.SET_BINDING_ACCESS),
   onMessagingPendingChanged: listener(RPC_CHANNELS.messaging.PENDING_CHANGED),
-} satisfies ChannelMap
+} satisfies ChannelMap;

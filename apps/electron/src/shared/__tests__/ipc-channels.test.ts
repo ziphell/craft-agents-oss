@@ -25,6 +25,7 @@ const EXPECTED_CHANNELS: string[] = [
   'android-pane:control-changed',
   'android-pane:devices-changed',
   'android-pane:diagnose',
+  'android-pane:setup-helper',
   'android-pane:status',
   'android-pane:stream-ended',
   'android-pane:stream-frame',

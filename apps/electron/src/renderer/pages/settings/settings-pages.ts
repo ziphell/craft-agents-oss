@@ -20,8 +20,6 @@ import AppearanceSettingsPage from './AppearanceSettingsPage'
 import InputSettingsPage from './InputSettingsPage'
 import WorkspaceSettingsPage from './WorkspaceSettingsPage'
 import ToolsSettingsPage from './ToolsSettingsPage'
-import DesktopControlSettingsPage from './DesktopControlSettingsPage'
-import AndroidControlSettingsPage from './AndroidControlSettingsPage'
 import PermissionsSettingsPage from './PermissionsSettingsPage'
 import LabelsSettingsPage from './LabelsSettingsPage'
 import MessagingSettingsPage from './MessagingSettingsPage'
@@ -40,8 +38,6 @@ export const SETTINGS_PAGE_COMPONENTS: Record<SettingsSubpage, ComponentType> = 
   input: InputSettingsPage,
   workspace: WorkspaceSettingsPage,
   tools: ToolsSettingsPage,
-  desktop: DesktopControlSettingsPage,
-  android: AndroidControlSettingsPage,
   permissions: PermissionsSettingsPage,
   labels: LabelsSettingsPage,
   messaging: MessagingSettingsPage,

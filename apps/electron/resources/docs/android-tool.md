@@ -3,7 +3,7 @@
 `android_tool` drives the **phone attached to this machine** — read its screen as an element list
 or a picture, and act on it.
 
-**Off by default.** Turn it on in **Settings → Android phone**. While it is
+**Off by default.** Turn it on in **Settings → Tools → Android phone**. While it is
 off the tool is not offered at all: a phone carries somebody's private data, and reading its screen and
 typing into it is a permission, not a convenience.
 

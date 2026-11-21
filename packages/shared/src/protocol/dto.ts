@@ -14,24 +14,27 @@ import type {
   AnnotationV1,
   ContextUsageSnapshot,
   PermissionRequest as BasePermissionRequest,
-} from '@craft-agent/core/types'
-import type { PermissionMode } from '../agent/mode-types'
-import type { ThinkingLevel } from '../agent/thinking-levels'
-import type { SessionMode } from '../sessions/types'
-import type { ConnectionModelEntry, CustomEndpointConfig } from '../config/llm-connections'
+} from "@craft-agent/core/types";
+import type { PermissionMode } from "../agent/mode-types";
+import type { ThinkingLevel } from "../agent/thinking-levels";
+import type { SessionMode } from "../sessions/types";
+import type {
+  ConnectionModelEntry,
+  CustomEndpointConfig,
+} from "../config/llm-connections";
 import type {
   AuthRequest as SharedAuthRequest,
   CredentialInputMode as SharedCredentialInputMode,
   CredentialAuthRequest as SharedCredentialAuthRequest,
-} from '../agent/index'
+} from "../agent/index";
 
 // Re-export generateMessageId for handler convenience
-export { generateMessageId } from '@craft-agent/core/types'
+export { generateMessageId } from "@craft-agent/core/types";
 
 // The conversation's mode family lives with the session field that carries it;
 // re-exported here so renderer code (which imports the protocol barrel) sees the
 // one shared type instead of repeating the union.
-export type { SessionMode } from '../sessions/types'
+export type { SessionMode } from "../sessions/types";
 
 // ---------------------------------------------------------------------------
 // Session types
@@ -42,21 +45,22 @@ export type { SessionMode } from '../sessions/types'
  * Validated at runtime via validateSessionStatus().
  * Falls back to 'todo' if status doesn't exist.
  */
-export type SessionStatus = string
+export type SessionStatus = string;
 
-export type BuiltInStatusId = 'todo' | 'in-progress' | 'needs-review' | 'done' | 'cancelled'
+export type BuiltInStatusId =
+  "todo" | "in-progress" | "needs-review" | "done" | "cancelled";
 
 /**
  * Electron-specific Session type (includes runtime state).
  * Extends core Session with messages array and processing state.
  */
 export interface Session {
-  id: string
-  workspaceId: string
-  workspaceName: string
-  name?: string
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  name?: string;
   /** Preview of first user message (from JSONL header, for lazy-loaded sessions) */
-  preview?: string
+  preview?: string;
   /**
    * Which stretch of this session's conversation `messages` belongs to.
    *
@@ -64,11 +68,11 @@ export interface Session {
    * this id names the live one (absent = the session's only conversation, which
    * is how every session behaved before `/new` existed).
    */
-  conversationId?: string
+  conversationId?: string;
   /** When the live conversation stretch began. */
-  conversationStartedAt?: number
-  lastMessageAt: number
-  messages: Message[]
+  conversationStartedAt?: number;
+  lastMessageAt: number;
+  messages: Message[];
   /**
    * Older messages exist that `messages` does not carry.
    *
@@ -78,94 +82,94 @@ export interface Session {
    * payload is the complete history — which is what every other producer of a
    * `Session` still sends, so absence is the safe default.
    */
-  messagesTruncated?: boolean
-  isProcessing: boolean
-  isFlagged?: boolean
+  messagesTruncated?: boolean;
+  isProcessing: boolean;
+  isFlagged?: boolean;
   /** Permission mode for this session ('safe', 'ask', 'guarded', 'allow-all') */
-  permissionMode?: PermissionMode
+  permissionMode?: PermissionMode;
   /** `bot` for the assistant's own conversation; absent for ordinary ones. */
-  role?: SessionRole
-  sessionStatus?: SessionStatus
+  role?: SessionRole;
+  sessionStatus?: SessionStatus;
   /** Labels (additive tags, many-per-session — bare IDs or "id::value" entries) */
-  labels?: string[]
-  lastReadMessageId?: string
+  labels?: string[];
+  lastReadMessageId?: string;
   /**
    * Explicit unread flag - single source of truth for NEW badge.
    * Set to true when assistant message completes while user is NOT viewing.
    * Set to false when user views the session (and not processing).
    */
-  hasUnread?: boolean
-  enabledSourceSlugs?: string[]
-  workingDirectory?: string
-  sessionFolderPath?: string
-  sharedUrl?: string
-  sharedId?: string
-  model?: string
-  llmConnection?: string
+  hasUnread?: boolean;
+  enabledSourceSlugs?: string[];
+  workingDirectory?: string;
+  sessionFolderPath?: string;
+  sharedUrl?: string;
+  sharedId?: string;
+  model?: string;
+  llmConnection?: string;
   /**
    * Browser profile this conversation's browser work runs in (`undefined` = its workspace's
    * default). A profile is a window: switching it moves the conversation to that profile's window.
    */
-  browserProfile?: string
+  browserProfile?: string;
   /**
    * The phone (`adb` serial) this conversation drives, or `undefined` for "the only attached one".
    * Several phones attached and none picked means the conversation has to choose before acting.
    */
-  androidSerial?: string
-  thinkingLevel?: ThinkingLevel
-  lastMessageRole?: 'user' | 'assistant' | 'plan' | 'tool' | 'error'
-  lastFinalMessageId?: string
-  isAsyncOperationOngoing?: boolean
+  androidSerial?: string;
+  thinkingLevel?: ThinkingLevel;
+  lastMessageRole?: "user" | "assistant" | "plan" | "tool" | "error";
+  lastFinalMessageId?: string;
+  isAsyncOperationOngoing?: boolean;
   /** @deprecated Use isAsyncOperationOngoing instead */
-  isRegeneratingTitle?: boolean
+  isRegeneratingTitle?: boolean;
   currentStatus?: {
-    message: string
-    statusType?: string
-  }
-  createdAt?: number
-  messageCount?: number
+    message: string;
+    statusType?: string;
+  };
+  createdAt?: number;
+  messageCount?: number;
   tokenUsage?: {
-    inputTokens: number
-    outputTokens: number
-    totalTokens: number
-    contextTokens: number
-    costUsd: number
-    cacheReadTokens?: number
-    cacheCreationTokens?: number
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    contextTokens: number;
+    costUsd: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
     /** Model's context window size in tokens (from SDK modelUsage) */
-    contextWindow?: number
-    contextUsage?: ContextUsageSnapshot
-  }
+    contextWindow?: number;
+    contextUsage?: ContextUsageSnapshot;
+  };
   /** When true, session is hidden from session list (e.g., mini edit sessions) */
-  hidden?: boolean
-  isArchived?: boolean
-  archivedAt?: number
-  supportsBranching?: boolean
+  hidden?: boolean;
+  isArchived?: boolean;
+  archivedAt?: number;
+  supportsBranching?: boolean;
   /** Workspace-scoped project id this session is bound to (undefined = unbound) */
-  projectId?: string
+  projectId?: string;
   /**
    * The layer this conversation is working in (`goal` / `spec` / `plan`), or
    * undefined for an ordinary conversation. Its home is the folder of the project
    * this session belongs to, so a mode means nothing outside a project.
    * Only affects the prompt block added for this conversation, no tools.
    */
-  mode?: SessionMode
+  mode?: SessionMode;
   /** Parent session id — when set, this session is a subtask of the parent (undefined = top-level task) */
-  parentSessionId?: string
+  parentSessionId?: string;
   /** Kanban board column id ('todo' | 'in-progress' | 'done'); independent of sessionStatus */
-  kanbanColumn?: string
+  kanbanColumn?: string;
   /** Tasks Conductor: slug of the task spec this session belongs to. */
-  taskSlug?: string
+  taskSlug?: string;
   /** Tasks Conductor: id of the run that spawned this child session (child nodes only). */
-  taskRunId?: string
+  taskRunId?: string;
   /** Tasks Conductor: id of the DAG node this child session executes (child nodes only). */
-  taskNodeId?: string
+  taskNodeId?: string;
   /** Tasks Conductor: total DAG node count (orchestrator only) — stable board progress denominator. */
-  taskNodeCount?: number
+  taskNodeCount?: number;
   /** Tasks Conductor: how many `kind: approval` gates of the active run are waiting on a person. */
-  taskAwaitingApproval?: number
+  taskAwaitingApproval?: number;
   /** Tasks Conductor: generate-time draft orchestrator, hidden from the board until adopted by createTask. */
-  taskDraft?: boolean
+  taskDraft?: boolean;
 }
 
 /**
@@ -177,15 +181,15 @@ export interface Session {
  * another stretch's model context.
  */
 export interface SessionConversation {
-  id: string
+  id: string;
   /** When this stretch began (oldest first when rendered). */
-  startedAt: number
-  messageCount: number
+  startedAt: number;
+  messageCount: number;
   /** First user message, already truncated for display. */
-  preview?: string
-  lastMessageAt?: number
+  preview?: string;
+  lastMessageAt?: number;
   /** True for the stretch the session is currently showing. */
-  isLive: boolean
+  isLive: boolean;
 }
 
 /**
@@ -196,48 +200,48 @@ export interface SessionConversation {
  * a broadcast stacks once per delivery.
  */
 export interface NewConversationResult {
-  conversation: SessionConversation
-  previousConversationId?: string
+  conversation: SessionConversation;
+  previousConversationId?: string;
   /** Messages the archived stretch kept; 0 means there was nothing to archive. */
-  previousMessageCount: number
+  previousMessageCount: number;
 }
 
 export interface CreateSessionOptions {
-  name?: string
-  permissionMode?: PermissionMode
+  name?: string;
+  permissionMode?: PermissionMode;
   /**
    * Reasoning/thinking level override. When set, takes precedence over workspace
    * and global defaults. Silently ignored by the underlying SDK on non-reasoning
    * models (e.g. gpt-4o) — provider drivers don't attach the reasoning param to
    * the API request for models with `reasoning: false` in the Pi SDK catalog.
    */
-  thinkingLevel?: ThinkingLevel
+  thinkingLevel?: ThinkingLevel;
   /**
    * Working directory for the session:
    * - 'user_default' or undefined: Use workspace's configured default working directory
    * - 'none': No working directory (session folder only)
    * - Absolute path string: Use this specific path
    */
-  workingDirectory?: string | 'user_default' | 'none'
-  model?: string
-  llmConnection?: string
-  systemPromptPreset?: 'default' | 'mini' | string
-  hidden?: boolean
+  workingDirectory?: string | "user_default" | "none";
+  model?: string;
+  llmConnection?: string;
+  systemPromptPreset?: "default" | "mini" | string;
+  hidden?: boolean;
   /** Nobody answers prompts in this session (CLI runs): features that would add a prompt skip it. */
-  unattended?: boolean
-  sessionStatus?: SessionStatus
-  labels?: string[]
-  isFlagged?: boolean
-  enabledSourceSlugs?: string[]
+  unattended?: boolean;
+  sessionStatus?: SessionStatus;
+  labels?: string[];
+  isFlagged?: boolean;
+  enabledSourceSlugs?: string[];
   /**
    * Message ID to branch from. This is a hard context cutoff:
    * the new session must not include model context from later parent messages.
    */
-  branchFromMessageId?: string
+  branchFromMessageId?: string;
   /** Parent session ID used together with branchFromMessageId. */
-  branchFromSessionId?: string
+  branchFromSessionId?: string;
   /** Bind the new session to a workspace project (inherits project's workingDirectory). */
-  projectId?: string
+  projectId?: string;
   /**
    * The browser profile (account) this session's browser work starts in.
    *
@@ -245,17 +249,17 @@ export interface CreateSessionOptions {
    * a child works in the same account as the conversation that spawned it. Omitted means "whatever
    * the workspace defaults to".
    */
-  browserProfile?: string
+  browserProfile?: string;
   /**
    * The phone (adb serial) this conversation drives. Inherited by children for the same reason as
    * the browser profile: a subtask that fell back to "whichever phone is attached" could act on a
    * different device than its parent.
    */
-  androidSerial?: string
+  androidSerial?: string;
   /** The layer the new session is working in (its home is the owning project's folder). */
-  mode?: SessionMode
+  mode?: SessionMode;
   /** Mark the new session as a subtask of this parent session (undefined = top-level task). */
-  parentSessionId?: string
+  parentSessionId?: string;
   /**
    * What this conversation *is*, when it is not an ordinary one.
    *
@@ -264,21 +268,21 @@ export interface CreateSessionOptions {
    * the assistant would mean a second copy of every setting, which is exactly what goes wrong
    * quietly.
    */
-  role?: SessionRole
+  role?: SessionRole;
   /** Tasks Conductor: slug of the task spec this session belongs to (orchestrator + child nodes). */
-  taskSlug?: string
+  taskSlug?: string;
   /** Tasks Conductor: id of the run that spawned this child session (child nodes only). */
-  taskRunId?: string
+  taskRunId?: string;
   /** Tasks Conductor: id of the DAG node this child session executes (child nodes only). */
-  taskNodeId?: string
+  taskNodeId?: string;
   /** Tasks Conductor: mark the orchestrator as a generate-time draft (hidden until adopted by createTask). */
-  taskDraft?: boolean
+  taskDraft?: boolean;
   /**
    * Apply the reserved "Task" label (valueType 'number') after creation. Top-level sessions
    * allocate the next task number; sessions with a `parentSessionId` inherit the parent's
    * number (labeling a plain-chat parent in the same pass). Task flows opt in; plain chats don't.
    */
-  applyTaskLabel?: boolean
+  applyTaskLabel?: boolean;
 }
 
 /**
@@ -286,19 +290,19 @@ export interface CreateSessionOptions {
  *
  * Absent means an ordinary conversation. `bot` is the one that can reach other workspaces.
  */
-export type SessionRole = 'bot'
+export type SessionRole = "bot";
 
 export interface RemoteSessionTransferPayload {
-  sourceSessionId: string
-  name?: string
-  sessionStatus?: SessionStatus
-  labels?: string[]
-  permissionMode?: PermissionMode
-  summary: string
+  sourceSessionId: string;
+  name?: string;
+  sessionStatus?: SessionStatus;
+  labels?: string[];
+  permissionMode?: PermissionMode;
+  summary: string;
 }
 
 export interface ImportRemoteSessionTransferResult {
-  sessionId: string
+  sessionId: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -307,88 +311,88 @@ export interface ImportRemoteSessionTransferResult {
 
 export interface TaskValidationIssueDto {
   /** Dotted path into the spec, e.g. "nodes.design.depends_on". */
-  path: string
-  message: string
-  severity: 'error' | 'warning'
-  suggestion?: string
+  path: string;
+  message: string;
+  severity: "error" | "warning";
+  suggestion?: string;
 }
 
 export interface TaskValidationResultDto {
-  valid: boolean
-  errors: TaskValidationIssueDto[]
-  warnings: TaskValidationIssueDto[]
+  valid: boolean;
+  errors: TaskValidationIssueDto[];
+  warnings: TaskValidationIssueDto[];
   /** Pre-flight estimate: total nodes and how many sessions a run would spawn. */
-  estimate?: { nodeCount: number; sessionNodeCount: number }
+  estimate?: { nodeCount: number; sessionNodeCount: number };
 }
 
 export interface TaskCreateRequest {
   /** task.yaml source text (authoritative). */
-  yaml: string
+  yaml: string;
   /**
    * When this YAML was authored by a `tasks:generate` orchestrator, the id of that hidden
    * draft session. tasks:create promotes it in place (clears taskDraft, binds taskSlug)
    * instead of minting a second top-level session — preventing duplicate board tiles (#bug1).
    * Only honored when the draft is still unadopted and its slug matches; otherwise ignored.
    */
-  orchestratorSessionId?: string
+  orchestratorSessionId?: string;
   /**
    * Edit-mode bind: the id of an existing, board-visible session (e.g. a quick-add tile) that the
    * user is saving this spec onto. tasks:create calls `bindExistingSessionToTask` and HARD-ERRORS
    * if the bind fails — it must never fall through to minting a fresh orchestrator (that would
    * leave a duplicate tile). Distinct from `orchestratorSessionId`, which adopts a hidden draft.
    */
-  attachToExistingSession?: string
+  attachToExistingSession?: string;
   /**
    * Optional absolute path to the plan file this task is being created from — the same path
    * `tasks:generate` was handed via `TaskGenerateRequest.planPath`. When present, the handler
    * records it as the spec's `from` (the task's origin), stored portable on write like
    * `ProjectConfig.workingDirectory`. Absent → no `from` is written. Sent verbatim; no validation.
    */
-  planPath?: string
+  planPath?: string;
 }
 
 export interface TaskCreateResult {
   /** Empty string when validation failed — inspect `validation`. */
-  slug: string
+  slug: string;
   /** The persistent parent/orchestrator session (author + final verifier). */
-  orchestratorSessionId: string
-  validation: TaskValidationResultDto
+  orchestratorSessionId: string;
+  validation: TaskValidationResultDto;
   /**
    * Resolved id of the reserved "Task" label applied to the orchestrator. May differ from the
    * literal 'task' (a user-owned label with that name forces a fresh slug like 'task-2'), so
    * navigation/filtering MUST use this id. Undefined when label application failed (fail-soft).
    */
-  taskLabelId?: string
+  taskLabelId?: string;
 }
 
 export interface TaskGenerateRequest {
   /** Natural-language goal the orchestrator turns into a task.yaml DAG. */
-  goal: string
+  goal: string;
   /**
    * Optional absolute path to a plan file (`*.plan.md`) the orchestrator must turn into the DAG
    * instead of re-inventing a decomposition. Sent as an absolute path — a project's file paths are
    * absolute (`FolderFile.path`). The handler reads the file and hands its text to the generator;
    * it does NOT gate on the suffix, so any file the person points at is read.
    */
-  planPath?: string
+  planPath?: string;
   /** Optional working title for the task / orchestrator session. */
-  title?: string
+  title?: string;
   /** Optional model for the orchestrator session (defaults to the session default). */
-  model?: string
+  model?: string;
   /** Optional working directory for the orchestrator session (defaults to project/workspace cwd). */
-  cwd?: string
+  cwd?: string;
   /** Project to bind the draft orchestrator to, so it authors against the project's `<project_context>`. */
-  projectId?: string
+  projectId?: string;
   /**
    * LLM connection slug that serves `model`. Required for non-default (e.g. pi/*) models — without it
    * the authoring turn can't resolve a backend and completes instantly with no output (invalid spec).
    */
-  llmConnection?: string
+  llmConnection?: string;
   /** Task-level source slugs the draft orchestrator may author against (omitted → workspace default). */
-  enabledSourceSlugs?: string[]
+  enabledSourceSlugs?: string[];
   /** Permission mode for the draft orchestrator, so its authoring turn matches the task's chosen
    *  autonomy from the start instead of running at the workspace default until adoption. */
-  permissionMode?: PermissionMode
+  permissionMode?: PermissionMode;
 }
 
 /**
@@ -399,89 +403,89 @@ export interface TaskGenerateRequest {
  */
 export interface TaskGenerateAck {
   /** The persistent orchestrator session, reachable immediately so its work is never lost. */
-  orchestratorSessionId: string
+  orchestratorSessionId: string;
 }
 
 export interface TaskGenerateResult {
   /** The persistent orchestrator session that authored the spec (also handles revisions). */
-  orchestratorSessionId: string
+  orchestratorSessionId: string;
   /** Slug of the authored spec; empty when generation produced an invalid spec. */
-  slug: string
+  slug: string;
   /** Parsed TaskSpec when valid (consumers cast to TaskSpec from @craft-agent/shared/tasks). */
-  spec?: unknown
+  spec?: unknown;
   /** The raw task.yaml the orchestrator produced — shown and editable in the editor. */
-  yaml: string
-  validation: TaskValidationResultDto
+  yaml: string;
+  validation: TaskValidationResultDto;
   /** Set when generation failed before producing a spec (e.g. orchestrator turn errored/timed out). */
-  error?: string
+  error?: string;
 }
 
 export interface TaskRunRequest {
-  slug: string
-  runId?: string
-  orchestratorSessionId?: string
-  params?: Record<string, unknown>
+  slug: string;
+  runId?: string;
+  orchestratorSessionId?: string;
+  params?: Record<string, unknown>;
 }
 
 export interface TaskNodeRunStateDto {
-  id: string
+  id: string;
   /** pending | running | done | failed | cancelled | skipped */
-  state: string
-  sessionId?: string
-  attempt: number
+  state: string;
+  sessionId?: string;
+  attempt: number;
 }
 
 export interface TaskRunSnapshotDto {
-  slug: string
-  runId: string
-  taskId: string
+  slug: string;
+  runId: string;
+  taskId: string;
   /** running | paused | verifying | stopped | completed | failed */
-  status: string
-  orchestratorSessionId?: string
-  nodes: TaskNodeRunStateDto[]
+  status: string;
+  orchestratorSessionId?: string;
+  nodes: TaskNodeRunStateDto[];
   /** Sum of each child's (input + output) tokens observed at completion. */
-  tokensUsed: number
+  tokensUsed: number;
 }
 
 export interface TaskGetResult {
-  slug: string
-  validation: TaskValidationResultDto
+  slug: string;
+  validation: TaskValidationResultDto;
   /** The parsed TaskSpec (from @craft-agent/shared/tasks) when valid; consumers cast. */
-  spec?: unknown
+  spec?: unknown;
   /** Active run snapshot when a runId was supplied and known; otherwise null. */
-  run?: TaskRunSnapshotDto | null
+  run?: TaskRunSnapshotDto | null;
 }
 
 /** One subtask's outcome in a completed/persisted run, for the editor's Results tab. */
 export interface TaskResultNodeDto {
-  id: string
-  title: string
+  id: string;
+  title: string;
   /** pending | running | awaiting-approval | done | failed | cancelled | skipped */
-  state: string
+  state: string;
   /** The child session that ran this node, recovered from the run log (drill-in link). */
-  sessionId?: string
+  sessionId?: string;
   /** The node's recorded final output text (from nodes/<id>.json), when present. */
-  output?: string
+  output?: string;
   /** The node's declared structured fields (its `outputs:`), as filed at completion. These are
    *  what a downstream `${nodes.<id>.output.<field>}` — or a `when:` condition — reads. */
-  params?: Record<string, unknown>
+  params?: Record<string, unknown>;
   /** For a gate node (`kind: approval`) when it is the question put to the person — i.e. what is
    *  being approved. Present whenever `state` is `awaiting-approval`. */
-  approvalPrompt?: string
+  approvalPrompt?: string;
 }
 
 /** One verifier verdict as shown in the Results view. */
 export interface TaskVerdictDto {
-  result: 'pass' | 'fail' | 'unparsed'
-  reason?: string
-  nodes?: string[]
+  result: "pass" | "fail" | "unparsed";
+  reason?: string;
+  nodes?: string[];
   /**
    * `decision` when the verdict was read out of a reply without a VERDICT line by the decision
    * model (opt-in layer); absent for a parsed VERDICT line. The UI marks inferred verdicts.
    */
-  via?: 'parsed' | 'decision'
+  via?: "parsed" | "decision";
   /** Decision-model verdicts only: confidence of the winning option (0..1). */
-  confidence?: number
+  confidence?: number;
 }
 
 /**
@@ -490,31 +494,31 @@ export interface TaskVerdictDto {
  * `TaskRunSnapshotDto` this survives restart and does not require an active in-memory run.
  */
 export interface TaskResultsDto {
-  slug: string
+  slug: string;
   /** The run inspected; null when the task has never been run. */
-  runId: string | null
+  runId: string | null;
   /** All run ids for this task (newest last), for a run picker. */
-  runIds: string[]
+  runIds: string[];
   /** The most recent verdict (kept for back-compat with single-verdict consumers). */
-  verdict?: TaskVerdictDto
+  verdict?: TaskVerdictDto;
   /** Every verdict in order (a FAIL→repair loop produces several), for the Results history view. */
-  verdicts?: TaskVerdictDto[]
+  verdicts?: TaskVerdictDto[];
   /** Repair-loop accounting: attempts consumed (= count of FAIL verdicts) and the resolved cap. */
-  repair?: { used: number; max: number }
+  repair?: { used: number; max: number };
   /** Terminal run status recovered from the run-log (completed | failed | stopped | …). */
-  runStatus?: string
+  runStatus?: string;
   /** The run's acceptance criteria (from the per-run spec snapshot), shown above the verdict. */
-  acceptanceCriteria?: string
-  nodes: TaskResultNodeDto[]
+  acceptanceCriteria?: string;
+  nodes: TaskResultNodeDto[];
 }
 
 export interface PermissionModeState {
-  permissionMode: PermissionMode
-  previousPermissionMode?: PermissionMode
-  transitionDisplay?: string
-  modeVersion: number
-  changedAt: string
-  changedBy: 'user' | 'system' | 'restore' | 'automation' | 'unknown'
+  permissionMode: PermissionMode;
+  previousPermissionMode?: PermissionMode;
+  transitionDisplay?: string;
+  modeVersion: number;
+  changedAt: string;
+  changedBy: "user" | "system" | "restore" | "automation" | "unknown";
 }
 
 // ---------------------------------------------------------------------------
@@ -523,95 +527,291 @@ export interface PermissionModeState {
 
 // turnId: Correlation ID from the API's message.id, groups all events in an assistant turn
 export type SessionEvent =
-  | { type: 'text_discard'; sessionId: string; turnId: string }
-  | { type: 'retry'; sessionId: string; phase: 'backoff'; message: string }
-  | { type: 'retry'; sessionId: string; phase: 'active' | 'end' }
-  | { type: 'text_delta'; sessionId: string; delta: string; turnId?: string }
-  | { type: 'text_complete'; sessionId: string; text: string; isIntermediate?: boolean; turnId?: string; parentToolUseId?: string; timestamp?: number; messageId?: string }
-  | { type: 'thinking_complete'; sessionId: string; text: string; turnId?: string; parentToolUseId?: string; timestamp?: number; messageId?: string }
-  | { type: 'tool_start'; sessionId: string; toolName: string; toolUseId: string; toolInput: Record<string, unknown>; toolIntent?: string; toolDisplayName?: string; toolDisplayMeta?: ToolDisplayMeta; turnId?: string; parentToolUseId?: string; timestamp?: number }
-  | { type: 'tool_result'; sessionId: string; toolUseId: string; toolName: string; result: string; turnId?: string; parentToolUseId?: string; isError?: boolean; timestamp?: number }
-  | { type: 'error'; sessionId: string; error: string; timestamp?: number }
-  | { type: 'typed_error'; sessionId: string; error: TypedError; timestamp?: number }
-  | { type: 'complete'; sessionId: string; tokenUsage?: Session['tokenUsage']; hasUnread?: boolean; backgroundTasksAlive?: boolean }
-  | { type: 'interrupted'; sessionId: string; message?: Message; queuedMessages?: string[] }
-  | { type: 'status'; sessionId: string; message: string; statusType?: 'compacting' }
-  | { type: 'info'; sessionId: string; message: string; statusType?: 'compaction_complete'; level?: 'info' | 'warning' | 'error' | 'success'; timestamp?: number }
-  | { type: 'title_generated'; sessionId: string; title: string }
-  | { type: 'title_regenerating'; sessionId: string; isRegenerating: boolean }
-  | { type: 'async_operation'; sessionId: string; isOngoing: boolean }
-  | { type: 'working_directory_changed'; sessionId: string; workingDirectory: string }
-  | { type: 'permission_request'; sessionId: string; request: PermissionRequest }
-  | { type: 'credential_request'; sessionId: string; request: CredentialRequest }
-  | { type: 'permission_mode_changed'; sessionId: string; permissionMode: PermissionMode; previousPermissionMode?: PermissionMode; transitionDisplay?: string; modeVersion?: number; changedAt?: string; changedBy?: PermissionModeState['changedBy'] }
-  | { type: 'plan_submitted'; sessionId: string; message: Message }
-  | { type: 'sources_changed'; sessionId: string; enabledSourceSlugs: string[] }
-  | { type: 'labels_changed'; sessionId: string; labels: string[] }
-  | { type: 'project_id_changed'; sessionId: string; projectId: string | null }
-  | { type: 'mode_changed'; sessionId: string; mode: SessionMode | null }
-  | { type: 'connection_changed'; sessionId: string; connectionSlug: string; supportsBranching?: boolean }
-  | { type: 'browser_profile_changed'; sessionId: string; profileId: string | null }
-  | { type: 'android_serial_changed'; sessionId: string; serial: string | null }
-  | { type: 'task_backgrounded'; sessionId: string; toolUseId: string; taskId: string; intent?: string; turnId?: string; kind?: 'workflow' | 'task'; workflowId?: string }
-  | { type: 'shell_backgrounded'; sessionId: string; toolUseId: string; shellId: string; intent?: string; command?: string; turnId?: string }
-  | { type: 'task_progress'; sessionId: string; toolUseId: string; elapsedSeconds: number; turnId?: string }
-  | { type: 'task_completed'; sessionId: string; taskId: string; status: 'completed' | 'failed' | 'stopped'; outputFile?: string; summary?: string; turnId?: string; toolUseId?: string; launchedHere?: boolean }
-  | { type: 'workflow_agent_completed'; sessionId: string; workflowId: string; agentId: string; turnId?: string }
-  | { type: 'shell_killed'; sessionId: string; shellId: string }
-  | { type: 'user_message'; sessionId: string; message: Message; status: 'accepted' | 'queued' | 'processing'; optimisticMessageId?: string }
-  | { type: 'queued_message_cancelled'; sessionId: string; messageId: string; optimisticMessageId?: string }
+  | { type: "text_discard"; sessionId: string; turnId: string }
+  | { type: "retry"; sessionId: string; phase: "backoff"; message: string }
+  | { type: "retry"; sessionId: string; phase: "active" | "end" }
+  | { type: "text_delta"; sessionId: string; delta: string; turnId?: string }
   | {
-      type: 'queued_messages_state'
-      sessionId: string
+      type: "text_complete";
+      sessionId: string;
+      text: string;
+      isIntermediate?: boolean;
+      turnId?: string;
+      parentToolUseId?: string;
+      timestamp?: number;
+      messageId?: string;
+    }
+  | {
+      type: "thinking_complete";
+      sessionId: string;
+      text: string;
+      turnId?: string;
+      parentToolUseId?: string;
+      timestamp?: number;
+      messageId?: string;
+    }
+  | {
+      type: "tool_start";
+      sessionId: string;
+      toolName: string;
+      toolUseId: string;
+      toolInput: Record<string, unknown>;
+      toolIntent?: string;
+      toolDisplayName?: string;
+      toolDisplayMeta?: ToolDisplayMeta;
+      turnId?: string;
+      parentToolUseId?: string;
+      timestamp?: number;
+    }
+  | {
+      type: "tool_result";
+      sessionId: string;
+      toolUseId: string;
+      toolName: string;
+      result: string;
+      turnId?: string;
+      parentToolUseId?: string;
+      isError?: boolean;
+      timestamp?: number;
+    }
+  | { type: "error"; sessionId: string; error: string; timestamp?: number }
+  | {
+      type: "typed_error";
+      sessionId: string;
+      error: TypedError;
+      timestamp?: number;
+    }
+  | {
+      type: "complete";
+      sessionId: string;
+      tokenUsage?: Session["tokenUsage"];
+      hasUnread?: boolean;
+      backgroundTasksAlive?: boolean;
+    }
+  | {
+      type: "interrupted";
+      sessionId: string;
+      message?: Message;
+      queuedMessages?: string[];
+    }
+  | {
+      type: "status";
+      sessionId: string;
+      message: string;
+      statusType?: "compacting";
+    }
+  | {
+      type: "info";
+      sessionId: string;
+      message: string;
+      statusType?: "compaction_complete";
+      level?: "info" | "warning" | "error" | "success";
+      timestamp?: number;
+    }
+  | { type: "title_generated"; sessionId: string; title: string }
+  | { type: "title_regenerating"; sessionId: string; isRegenerating: boolean }
+  | { type: "async_operation"; sessionId: string; isOngoing: boolean }
+  | {
+      type: "working_directory_changed";
+      sessionId: string;
+      workingDirectory: string;
+    }
+  | {
+      type: "permission_request";
+      sessionId: string;
+      request: PermissionRequest;
+    }
+  | {
+      type: "credential_request";
+      sessionId: string;
+      request: CredentialRequest;
+    }
+  | {
+      type: "permission_mode_changed";
+      sessionId: string;
+      permissionMode: PermissionMode;
+      previousPermissionMode?: PermissionMode;
+      transitionDisplay?: string;
+      modeVersion?: number;
+      changedAt?: string;
+      changedBy?: PermissionModeState["changedBy"];
+    }
+  | { type: "plan_submitted"; sessionId: string; message: Message }
+  | { type: "sources_changed"; sessionId: string; enabledSourceSlugs: string[] }
+  | { type: "labels_changed"; sessionId: string; labels: string[] }
+  | { type: "project_id_changed"; sessionId: string; projectId: string | null }
+  | { type: "mode_changed"; sessionId: string; mode: SessionMode | null }
+  | {
+      type: "connection_changed";
+      sessionId: string;
+      connectionSlug: string;
+      supportsBranching?: boolean;
+    }
+  | {
+      type: "browser_profile_changed";
+      sessionId: string;
+      profileId: string | null;
+    }
+  | { type: "android_serial_changed"; sessionId: string; serial: string | null }
+  | {
+      type: "task_backgrounded";
+      sessionId: string;
+      toolUseId: string;
+      taskId: string;
+      intent?: string;
+      turnId?: string;
+      kind?: "workflow" | "task";
+      workflowId?: string;
+    }
+  | {
+      type: "shell_backgrounded";
+      sessionId: string;
+      toolUseId: string;
+      shellId: string;
+      intent?: string;
+      command?: string;
+      turnId?: string;
+    }
+  | {
+      type: "task_progress";
+      sessionId: string;
+      toolUseId: string;
+      elapsedSeconds: number;
+      turnId?: string;
+    }
+  | {
+      type: "task_completed";
+      sessionId: string;
+      taskId: string;
+      status: "completed" | "failed" | "stopped";
+      outputFile?: string;
+      summary?: string;
+      turnId?: string;
+      toolUseId?: string;
+      launchedHere?: boolean;
+    }
+  | {
+      type: "workflow_agent_completed";
+      sessionId: string;
+      workflowId: string;
+      agentId: string;
+      turnId?: string;
+    }
+  | { type: "shell_killed"; sessionId: string; shellId: string }
+  | {
+      type: "user_message";
+      sessionId: string;
+      message: Message;
+      status: "accepted" | "queued" | "processing";
+      optimisticMessageId?: string;
+    }
+  | {
+      type: "queued_message_cancelled";
+      sessionId: string;
+      messageId: string;
+      optimisticMessageId?: string;
+    }
+  | {
+      type: "queued_messages_state";
+      sessionId: string;
       /** The authoritative queue, first to send first. Each entry names the
        *  persisted id and, when the renderer owns an optimistic bubble, that id
        *  too. A message absent from this list is not queued. */
-      order: Array<{ messageId: string; optimisticMessageId?: string }>
+      order: Array<{ messageId: string; optimisticMessageId?: string }>;
     }
-  | { type: 'session_flagged'; sessionId: string }
-  | { type: 'session_unflagged'; sessionId: string }
-  | { type: 'session_archived'; sessionId: string }
-  | { type: 'session_unarchived'; sessionId: string }
-  | { type: 'name_changed'; sessionId: string; name?: string }
-  | { type: 'session_model_changed'; sessionId: string; model: string | null }
-  | { type: 'session_status_changed'; sessionId: string; sessionStatus: SessionStatus }
-  | { type: 'session_metadata_changed'; sessionId: string; changes: Partial<Pick<Session, 'taskNodeCount' | 'taskAwaitingApproval' | 'kanbanColumn' | 'taskDraft' | 'taskSlug' | 'projectId' | 'mode' | 'hidden'>> }
-  | { type: 'session_deleted'; sessionId: string }
-  | { type: 'session_created'; sessionId: string }
+  | { type: "session_flagged"; sessionId: string }
+  | { type: "session_unflagged"; sessionId: string }
+  | { type: "session_archived"; sessionId: string }
+  | { type: "session_unarchived"; sessionId: string }
+  | { type: "name_changed"; sessionId: string; name?: string }
+  | { type: "session_model_changed"; sessionId: string; model: string | null }
   | {
-      type: 'conversation_changed'
-      sessionId: string
-      /** The stretch now live; `messages` must be replaced wholesale, not appended to. */
-      conversationId: string
-      startedAt: number
-      /** The stretch that was live a moment ago (for "switch back" affordances). */
-      previousConversationId?: string
-      previousMessageCount?: number
-      /** True when the change started an empty conversation rather than restoring an old one. */
-      startedFresh?: boolean
+      type: "session_status_changed";
+      sessionId: string;
+      sessionStatus: SessionStatus;
     }
-  | { type: 'session_shared'; sessionId: string; sharedUrl: string }
-  | { type: 'session_unshared'; sessionId: string }
-  | { type: 'auth_request'; sessionId: string; message: Message; request: SharedAuthRequest }
-  | { type: 'auth_completed'; sessionId: string; requestId: string; success: boolean; cancelled?: boolean; error?: string }
-  | { type: 'source_activated'; sessionId: string; sourceSlug: string; originalMessage: string }
-  | { type: 'usage_update'; sessionId: string; tokenUsage: Pick<NonNullable<Session['tokenUsage']>, 'inputTokens' | 'contextWindow' | 'contextUsage'> }
-  | { type: 'message_annotations_updated'; sessionId: string; messageId: string; annotations: AnnotationV1[] }
-  | { type: 'working_directory_error'; sessionId: string; error: string }
+  | {
+      type: "session_metadata_changed";
+      sessionId: string;
+      changes: Partial<
+        Pick<
+          Session,
+          | "taskNodeCount"
+          | "taskAwaitingApproval"
+          | "kanbanColumn"
+          | "taskDraft"
+          | "taskSlug"
+          | "projectId"
+          | "mode"
+          | "hidden"
+        >
+      >;
+    }
+  | { type: "session_deleted"; sessionId: string }
+  | { type: "session_created"; sessionId: string }
+  | {
+      type: "conversation_changed";
+      sessionId: string;
+      /** The stretch now live; `messages` must be replaced wholesale, not appended to. */
+      conversationId: string;
+      startedAt: number;
+      /** The stretch that was live a moment ago (for "switch back" affordances). */
+      previousConversationId?: string;
+      previousMessageCount?: number;
+      /** True when the change started an empty conversation rather than restoring an old one. */
+      startedFresh?: boolean;
+    }
+  | { type: "session_shared"; sessionId: string; sharedUrl: string }
+  | { type: "session_unshared"; sessionId: string }
+  | {
+      type: "auth_request";
+      sessionId: string;
+      message: Message;
+      request: SharedAuthRequest;
+    }
+  | {
+      type: "auth_completed";
+      sessionId: string;
+      requestId: string;
+      success: boolean;
+      cancelled?: boolean;
+      error?: string;
+    }
+  | {
+      type: "source_activated";
+      sessionId: string;
+      sourceSlug: string;
+      originalMessage: string;
+    }
+  | {
+      type: "usage_update";
+      sessionId: string;
+      tokenUsage: Pick<
+        NonNullable<Session["tokenUsage"]>,
+        "inputTokens" | "contextWindow" | "contextUsage"
+      >;
+    }
+  | {
+      type: "message_annotations_updated";
+      sessionId: string;
+      messageId: string;
+      annotations: AnnotationV1[];
+    }
+  | { type: "working_directory_error"; sessionId: string; error: string };
 
 export interface SendMessageOptions {
-  skillSlugs?: string[]
+  skillSlugs?: string[];
   /** The message this one answers, when the person picked one. Stored, rendered, not injected. */
-  replyTo?: import('@craft-agent/core/types').MessageReply
-  badges?: ContentBadge[]
-  optimisticMessageId?: string
+  replyTo?: import("@craft-agent/core/types").MessageReply;
+  badges?: ContentBadge[];
+  optimisticMessageId?: string;
   /**
    * When true, the message drives a turn (reaches the model) but is marked
    * `hidden` on the persisted `Message` so it never renders as a transcript
    * bubble. Used for system-generated nudges (e.g. WS2 background-task-completion
    * surfacing) that should wake the agent without looking user-authored.
    */
-  hidden?: boolean
+  hidden?: boolean;
   /**
    * Who produced this message. Omitted means `user` — a person at the composer.
    *
@@ -619,10 +819,10 @@ export interface SendMessageOptions {
    * the renderer uses it to decide two things a person would notice: whether the text belongs in
    * their draft tray, and whether it may be edited into their own words.
    */
-  origin?: 'user' | 'agent' | 'system'
+  origin?: "user" | "agent" | "system";
   /** `origin: 'agent'`: the conversation that sent it. */
-  fromSessionId?: string
-  fromSessionName?: string
+  fromSessionId?: string;
+  fromSessionName?: string;
   /**
    * How a send that arrives while a turn is running is delivered. Omitted means
    * `'queue'`: it waits for the current turn to end (a person at the composer).
@@ -631,7 +831,7 @@ export interface SendMessageOptions {
    * now, and otherwise queues as usual. Non-composer callers (another session, a
    * system notice) opt in; the queue itself never steers.
    */
-  midStreamDelivery?: 'queue' | 'steer'
+  midStreamDelivery?: "queue" | "steer";
 }
 
 // ---------------------------------------------------------------------------
@@ -639,77 +839,86 @@ export interface SendMessageOptions {
 // ---------------------------------------------------------------------------
 
 export type SessionCommand =
-  | { type: 'flag' }
-  | { type: 'unflag' }
-  | { type: 'archive' }
-  | { type: 'unarchive' }
-  | { type: 'rename'; name: string }
-  | { type: 'setSessionStatus'; state: SessionStatus }
-  | { type: 'markRead' }
-  | { type: 'markUnread' }
-  | { type: 'setActiveViewing'; workspaceId: string }
-  | { type: 'setPermissionMode'; mode: PermissionMode }
-  | { type: 'setThinkingLevel'; level: ThinkingLevel }
-  | { type: 'updateWorkingDirectory'; dir: string }
-  | { type: 'setSources'; sourceSlugs: string[] }
-  | { type: 'setLabels'; labels: string[] }
-  | { type: 'setProjectId'; projectId: string | null }
-  | { type: 'setMode'; mode: SessionMode | null }
-  | { type: 'setKanbanColumn'; column: string | null }
-  | { type: 'showInFinder' }
-  | { type: 'copyPath' }
-  | { type: 'shareToViewer' }
-  | { type: 'updateShare' }
-  | { type: 'revokeShare' }
-  | { type: 'refreshTitle' }
-  | { type: 'setConnection'; connectionSlug: string }
-  | { type: 'setBrowserProfile'; profileId: string | null }
+  | { type: "flag" }
+  | { type: "unflag" }
+  | { type: "archive" }
+  | { type: "unarchive" }
+  | { type: "rename"; name: string }
+  | { type: "setSessionStatus"; state: SessionStatus }
+  | { type: "markRead" }
+  | { type: "markUnread" }
+  | { type: "setActiveViewing"; workspaceId: string }
+  | { type: "setPermissionMode"; mode: PermissionMode }
+  | { type: "setThinkingLevel"; level: ThinkingLevel }
+  | { type: "updateWorkingDirectory"; dir: string }
+  | { type: "setSources"; sourceSlugs: string[] }
+  | { type: "setLabels"; labels: string[] }
+  | { type: "setProjectId"; projectId: string | null }
+  | { type: "setMode"; mode: SessionMode | null }
+  | { type: "setKanbanColumn"; column: string | null }
+  | { type: "showInFinder" }
+  | { type: "copyPath" }
+  | { type: "shareToViewer" }
+  | { type: "updateShare" }
+  | { type: "revokeShare" }
+  | { type: "refreshTitle" }
+  | { type: "setConnection"; connectionSlug: string }
+  | { type: "setBrowserProfile"; profileId: string | null }
   /** Choose (or clear, with `null`) the phone this conversation drives. */
-  | { type: 'setAndroidSerial'; serial: string | null }
-  | { type: 'setPendingPlanExecution'; planPath: string; draftInputSnapshot?: string }
-  | { type: 'markCompactionComplete' }
-  | { type: 'markPendingPlanExecutionDispatched' }
-  | { type: 'clearPendingPlanExecution' }
-  | { type: 'addAnnotation'; messageId: string; annotation: AnnotationV1 }
-  | { type: 'removeAnnotation'; messageId: string; annotationId: string }
-  | { type: 'updateAnnotation'; messageId: string; annotationId: string; patch: Partial<AnnotationV1> }
+  | { type: "setAndroidSerial"; serial: string | null }
+  | {
+      type: "setPendingPlanExecution";
+      planPath: string;
+      draftInputSnapshot?: string;
+    }
+  | { type: "markCompactionComplete" }
+  | { type: "markPendingPlanExecutionDispatched" }
+  | { type: "clearPendingPlanExecution" }
+  | { type: "addAnnotation"; messageId: string; annotation: AnnotationV1 }
+  | { type: "removeAnnotation"; messageId: string; annotationId: string }
+  | {
+      type: "updateAnnotation";
+      messageId: string;
+      annotationId: string;
+      patch: Partial<AnnotationV1>;
+    }
   /** Move a queued message to a new position (0-based, after removal). */
-  | { type: 'reorderQueuedMessage'; messageId: string; toIndex: number }
+  | { type: "reorderQueuedMessage"; messageId: string; toIndex: number };
 
 export interface NewChatActionParams {
-  input?: string
-  name?: string
+  input?: string;
+  name?: string;
 }
 
 // ---------------------------------------------------------------------------
 // Permission / credential types
 // ---------------------------------------------------------------------------
 
-export type { BasePermissionRequest }
+export type { BasePermissionRequest };
 
 /**
  * Permission request with session context (for multi-session Electron app)
  */
 export interface PermissionRequest extends BasePermissionRequest {
-  sessionId: string
+  sessionId: string;
 }
 
 export interface PermissionResponseOptions {
-  rememberForMinutes?: number
+  rememberForMinutes?: number;
 }
 
 // Re-export for handler convenience
-export type { SharedCredentialInputMode as CredentialInputMode }
-export type CredentialRequest = SharedCredentialAuthRequest
-export type { SharedAuthRequest as AuthRequest }
+export type { SharedCredentialInputMode as CredentialInputMode };
+export type CredentialRequest = SharedCredentialAuthRequest;
+export type { SharedAuthRequest as AuthRequest };
 
 export interface CredentialResponse {
-  type: 'credential'
-  value?: string
-  username?: string
-  password?: string
-  headers?: Record<string, string>
-  cancelled: boolean
+  type: "credential";
+  value?: string;
+  username?: string;
+  password?: string;
+  headers?: Record<string, string>;
+  cancelled: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -719,19 +928,24 @@ export interface CredentialResponse {
 /** Server-side directory listing result (for remote directory browsing). */
 export interface DirectoryListingResult {
   /** Normalized absolute path of the listed directory (after resolve(), not symlink-resolved). */
-  currentPath: string
+  currentPath: string;
   /** Parent directory path, or null if at root. */
-  parentPath: string | null
+  parentPath: string | null;
   /** Pre-split breadcrumb segments for display (computed server-side). */
-  breadcrumbs: Array<{ name: string; path: string }>
+  breadcrumbs: Array<{ name: string; path: string }>;
   /** Server platform info. */
-  platform: 'win32' | 'darwin' | 'linux'
+  platform: "win32" | "darwin" | "linux";
   /** Whether the server truncated the directory list for safety/performance. */
-  truncated: boolean
+  truncated: boolean;
   /** Total number of matching entries before truncation. */
-  totalEntries: number
+  totalEntries: number;
   /** Child entries. Files are only listed when the caller asked for them. */
-  entries: Array<{ name: string; path: string; isSymlink: boolean; isDirectory: boolean }>
+  entries: Array<{
+    name: string;
+    path: string;
+    isSymlink: boolean;
+    isDirectory: boolean;
+  }>;
 }
 
 // ---------------------------------------------------------------------------
@@ -739,18 +953,18 @@ export interface DirectoryListingResult {
 // ---------------------------------------------------------------------------
 
 export interface FileAttachment {
-  type: 'image' | 'text' | 'pdf' | 'office' | 'audio' | 'unknown'
-  path: string
-  name: string
-  mimeType: string
-  base64?: string
-  text?: string
-  size: number
-  thumbnailBase64?: string
+  type: "image" | "text" | "pdf" | "office" | "audio" | "unknown";
+  path: string;
+  name: string;
+  mimeType: string;
+  base64?: string;
+  text?: string;
+  size: number;
+  thumbnailBase64?: string;
   /** Path where the file is stored in the session attachments folder (set by the Electron app). */
-  storedPath?: string
+  storedPath?: string;
   /** Path to a converted markdown version (for office files). */
-  markdownPath?: string
+  markdownPath?: string;
   /**
    * `path` names a file on the hub's filesystem, not this machine's.
    *
@@ -758,22 +972,22 @@ export interface FileAttachment {
    * from the hub, so `path` is meaningless to the local machine. Draft persistence keys off
    * this flag, otherwise a later hydrate would read a same-named local file.
    */
-  fromServer?: boolean
+  fromServer?: boolean;
 }
 
 export interface SessionFile {
-  name: string
-  path: string
-  type: 'file' | 'directory'
-  size?: number
-  children?: SessionFile[]
+  name: string;
+  path: string;
+  type: "file" | "directory";
+  size?: number;
+  children?: SessionFile[];
 }
 
 export interface FileSearchResult {
-  name: string
-  path: string
-  type: 'file' | 'directory'
-  relativePath: string
+  name: string;
+  path: string;
+  type: "file" | "directory";
+  relativePath: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -787,64 +1001,64 @@ export interface FileSearchResult {
  * from the auth module. All fields optional and fail-soft.
  */
 export interface ClaudeOAuthIdentityDto {
-  account?: { uuid?: string; emailAddress?: string }
-  organization?: { uuid?: string; name?: string }
+  account?: { uuid?: string; emailAddress?: string };
+  organization?: { uuid?: string; name?: string };
 }
 
 export interface LlmConnectionSetup {
-  slug: string
-  credential?: string
-  baseUrl?: string | null
-  defaultModel?: string | null
+  slug: string;
+  credential?: string;
+  baseUrl?: string | null;
+  defaultModel?: string | null;
   /** Explicit small/fast model (title generation, summarization, mini agents). Absent = not picked, `null` = cleared. */
-  fastModel?: string | null
+  fastModel?: string | null;
   /** Explicit vision model for `call_llm`. Absent = not picked, `null` = cleared. */
-  visionModel?: string | null
+  visionModel?: string | null;
   /** Explicit omni/audio-capable model for `call_llm`. Absent = not picked, `null` = cleared. */
-  omniModel?: string | null
+  omniModel?: string | null;
   /** Model ids, or ids with per-model parameters for custom endpoints. */
-  models?: ConnectionModelEntry[] | null
-  piAuthProvider?: string
-  modelSelectionMode?: 'automaticallySyncedFromProvider' | 'userDefined3Tier'
+  models?: ConnectionModelEntry[] | null;
+  piAuthProvider?: string;
+  modelSelectionMode?: "automaticallySyncedFromProvider" | "userDefined3Tier";
   /** When true, reject setup if the connection doesn't already exist (reauth guard). */
-  updateOnly?: boolean
+  updateOnly?: boolean;
   /** Custom endpoint protocol for arbitrary OpenAI/Anthropic-compatible APIs */
-  customEndpoint?: CustomEndpointConfig
+  customEndpoint?: CustomEndpointConfig;
   /** IAM credentials for Pi+Bedrock (piAuthProvider='amazon-bedrock') connections */
   iamCredentials?: {
-    accessKeyId: string
-    secretAccessKey: string
-    sessionToken?: string
-  }
+    accessKeyId: string;
+    secretAccessKey: string;
+    sessionToken?: string;
+  };
   /** AWS region for Pi+Bedrock connections */
-  awsRegion?: string
+  awsRegion?: string;
   /** Bedrock authentication method — determines auth type for Pi+Bedrock connections */
-  bedrockAuthMethod?: 'iam_credentials' | 'environment'
+  bedrockAuthMethod?: "iam_credentials" | "environment";
   /**
    * Resolved Anthropic OAuth identity (issue #838), threaded through setup so it
    * persists for both new and re-auth connections. Optional and fail-soft.
    */
-  oauthIdentity?: ClaudeOAuthIdentityDto
+  oauthIdentity?: ClaudeOAuthIdentityDto;
 }
 
 export interface TestLlmConnectionParams {
-  provider: 'anthropic' | 'pi'
-  apiKey: string
+  provider: "anthropic" | "pi";
+  apiKey: string;
   /**
    * Slug of the connection being edited. Lets the server resolve the masked
    * GET_API_KEY placeholder back to the stored credential for the test.
    */
-  connectionSlug?: string
-  baseUrl?: string
-  model?: string
-  piAuthProvider?: string
+  connectionSlug?: string;
+  baseUrl?: string;
+  model?: string;
+  piAuthProvider?: string;
   /** Optional custom endpoint protocol hint so setup tests mirror runtime routing */
-  customEndpoint?: CustomEndpointConfig
+  customEndpoint?: CustomEndpointConfig;
 }
 
 export interface TestLlmConnectionResult {
-  success: boolean
-  error?: string
+  success: boolean;
+  error?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -852,33 +1066,33 @@ export interface TestLlmConnectionResult {
 // ---------------------------------------------------------------------------
 
 export interface SkillFile {
-  name: string
-  type: 'file' | 'directory'
-  size?: number
-  children?: SkillFile[]
+  name: string;
+  type: "file" | "directory";
+  size?: number;
+  children?: SkillFile[];
 }
 
 export interface OAuthResult {
-  success: boolean
-  error?: string
+  success: boolean;
+  error?: string;
 }
 
 export interface McpValidationResult {
-  success: boolean
-  error?: string
-  tools?: string[]
+  success: boolean;
+  error?: string;
+  tools?: string[];
 }
 
 export interface McpToolWithPermission {
-  name: string
-  description?: string
-  allowed: boolean
+  name: string;
+  description?: string;
+  allowed: boolean;
 }
 
 export interface McpToolsResult {
-  success: boolean
-  error?: string
-  tools?: McpToolWithPermission[]
+  success: boolean;
+  error?: string;
+  tools?: McpToolWithPermission[];
 }
 
 // ---------------------------------------------------------------------------
@@ -886,15 +1100,15 @@ export interface McpToolsResult {
 // ---------------------------------------------------------------------------
 
 export interface SessionSearchMatch {
-  sessionId: string
-  lineNumber: number
-  snippet: string
+  sessionId: string;
+  lineNumber: number;
+  snippet: string;
 }
 
 export interface SessionSearchResult {
-  sessionId: string
-  matchCount: number
-  matches: SessionSearchMatch[]
+  sessionId: string;
+  matchCount: number;
+  matches: SessionSearchMatch[];
 }
 
 // ---------------------------------------------------------------------------
@@ -902,21 +1116,21 @@ export interface SessionSearchResult {
 // ---------------------------------------------------------------------------
 
 export interface UnreadSummary {
-  totalUnreadSessions: number
-  byWorkspace: Record<string, number>
-  hasUnreadByWorkspace: Record<string, boolean>
+  totalUnreadSessions: number;
+  byWorkspace: Record<string, number>;
+  hasUnreadByWorkspace: Record<string, boolean>;
 }
 
 export interface ShareResult {
-  success: boolean
-  url?: string
-  error?: string
+  success: boolean;
+  url?: string;
+  error?: string;
 }
 
 export interface RefreshTitleResult {
-  success: boolean
-  title?: string
-  error?: string
+  success: boolean;
+  title?: string;
+  error?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -924,21 +1138,22 @@ export interface RefreshTitleResult {
 // ---------------------------------------------------------------------------
 
 export interface PlanStep {
-  id: string
-  description: string
-  tools?: string[]
-  status?: 'pending' | 'in_progress' | 'completed' | 'failed' | 'skipped'
+  id: string;
+  description: string;
+  tools?: string[];
+  status?: "pending" | "in_progress" | "completed" | "failed" | "skipped";
 }
 
 export interface Plan {
-  id: string
-  title: string
-  summary?: string
-  steps: PlanStep[]
-  questions?: string[]
-  state?: 'creating' | 'refining' | 'ready' | 'executing' | 'completed' | 'cancelled'
-  createdAt?: number
-  updatedAt?: number
+  id: string;
+  title: string;
+  summary?: string;
+  steps: PlanStep[];
+  questions?: string[];
+  state?:
+    "creating" | "refining" | "ready" | "executing" | "completed" | "cancelled";
+  createdAt?: number;
+  updatedAt?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -946,18 +1161,18 @@ export interface Plan {
 // ---------------------------------------------------------------------------
 
 export interface GitBashStatus {
-  found: boolean
-  path: string | null
-  platform: 'win32' | 'darwin' | 'linux'
+  found: boolean;
+  path: string | null;
+  platform: "win32" | "darwin" | "linux";
 }
 
 export interface UpdateInfo {
-  available: boolean
-  currentVersion: string
-  latestVersion: string | null
-  downloadState: 'idle' | 'downloading' | 'ready' | 'installing' | 'error'
-  downloadProgress: number
-  error?: string
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string | null;
+  downloadState: "idle" | "downloading" | "ready" | "installing" | "error";
+  downloadProgress: number;
+  error?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -965,20 +1180,20 @@ export interface UpdateInfo {
 // ---------------------------------------------------------------------------
 
 export interface WorkspaceSettings {
-  name?: string
-  model?: string
-  permissionMode?: PermissionMode
-  cyclablePermissionModes?: PermissionMode[]
-  thinkingLevel?: ThinkingLevel
-  workingDirectory?: string
-  localMcpEnabled?: boolean
-  defaultLlmConnection?: string
+  name?: string;
+  model?: string;
+  permissionMode?: PermissionMode;
+  cyclablePermissionModes?: PermissionMode[];
+  thinkingLevel?: ThinkingLevel;
+  workingDirectory?: string;
+  localMcpEnabled?: boolean;
+  defaultLlmConnection?: string;
   /**
    * Browser profile this workspace's browser work runs in by default (`undefined` = the built-in
    * `default`). A conversation can override it; switching moves it to that profile's window.
    */
-  browserProfile?: string
-  enabledSourceSlugs?: string[]
+  browserProfile?: string;
+  enabledSourceSlugs?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -986,15 +1201,15 @@ export interface WorkspaceSettings {
 // ---------------------------------------------------------------------------
 
 export interface ClaudeOAuthResult {
-  success: boolean
-  token?: string
-  error?: string
+  success: boolean;
+  token?: string;
+  error?: string;
   /**
    * Resolved Anthropic identity (issue #838), forwarded to the renderer so it
    * can thread it into the SETUP payload (which is what persists it). Present
    * only when the token-exchange response carried identity.
    */
-  identity?: ClaudeOAuthIdentityDto
+  identity?: ClaudeOAuthIdentityDto;
 }
 
 // ---------------------------------------------------------------------------
@@ -1002,38 +1217,84 @@ export interface ClaudeOAuthResult {
 // ---------------------------------------------------------------------------
 
 export type TestAutomationAction =
-  | { type: 'prompt'; prompt: string; llmConnection?: string; model?: string; thinkingLevel?: ThinkingLevel }
-  | { type: 'webhook'; url: string; method?: string; headers?: Record<string, string>; bodyFormat?: 'json' | 'form' | 'raw'; body?: unknown; captureResponse?: boolean; auth?: { type: 'basic'; username: string; password: string } | { type: 'bearer'; token: string } }
-  | { type: 'script'; script: string; args?: string[]; runtime?: 'bun' | 'node' | 'python3'; timeoutMs?: number; page?: string }
+  | {
+      type: "prompt";
+      prompt: string;
+      llmConnection?: string;
+      model?: string;
+      thinkingLevel?: ThinkingLevel;
+    }
+  | {
+      type: "webhook";
+      url: string;
+      method?: string;
+      headers?: Record<string, string>;
+      bodyFormat?: "json" | "form" | "raw";
+      body?: unknown;
+      captureResponse?: boolean;
+      auth?:
+        | { type: "basic"; username: string; password: string }
+        | { type: "bearer"; token: string };
+    }
+  | {
+      type: "script";
+      script: string;
+      args?: string[];
+      runtime?: "bun" | "node" | "python3";
+      timeoutMs?: number;
+      page?: string;
+    };
 
 export interface TestAutomationPayload {
-  workspaceId: string
-  automationId?: string
-  automationName?: string
-  actions: TestAutomationAction[]
-  permissionMode?: PermissionMode
-  labels?: string[]
+  workspaceId: string;
+  automationId?: string;
+  automationName?: string;
+  actions: TestAutomationAction[];
+  permissionMode?: PermissionMode;
+  labels?: string[];
   /** Forwarded from the matcher; routes test-run sessions into a Telegram topic when paired. */
-  telegramTopic?: string
+  telegramTopic?: string;
 }
 
 export type TestAutomationActionResult =
-  | { type: 'prompt'; success: boolean; stderr?: string; sessionId?: string; duration: number }
-  | { type: 'webhook'; success: boolean; url: string; statusCode: number; error?: string; duration: number }
-  | { type: 'script'; success: boolean; script: string; exitCode: number | null; stdout?: string; error?: string; duration: number }
+  | {
+      type: "prompt";
+      success: boolean;
+      stderr?: string;
+      sessionId?: string;
+      duration: number;
+    }
+  | {
+      type: "webhook";
+      success: boolean;
+      url: string;
+      statusCode: number;
+      error?: string;
+      duration: number;
+    }
+  | {
+      type: "script";
+      success: boolean;
+      script: string;
+      exitCode: number | null;
+      stdout?: string;
+      error?: string;
+      duration: number;
+    };
 
 export interface TestAutomationResult {
-  actions: TestAutomationActionResult[]
+  actions: TestAutomationActionResult[];
 }
 
 // ---------------------------------------------------------------------------
 // Window types
 // ---------------------------------------------------------------------------
 
-export type WindowCloseRequestSource = 'keyboard-shortcut' | 'window-button' | 'unknown'
+export type WindowCloseRequestSource =
+  "keyboard-shortcut" | "window-button" | "unknown";
 
 export interface WindowCloseRequest {
-  source: WindowCloseRequestSource
+  source: WindowCloseRequestSource;
 }
 
 // ---------------------------------------------------------------------------
@@ -1049,13 +1310,13 @@ export interface WindowCloseRequest {
  */
 export interface PickedElement {
   /** Stable selector: `data-testid` > `id` > `:nth-of-type` path. */
-  selector: string
+  selector: string;
   /** Lowercase tag name. */
-  tag: string
+  tag: string;
   /** Trimmed text content, truncated to 200 chars. */
-  text: string
+  text: string;
   /** Viewport-relative bounding box. */
-  rect: { x: number; y: number; width: number; height: number }
+  rect: { x: number; y: number; width: number; height: number };
   /**
    * What the person asked for by the way they picked it.
    *
@@ -1065,7 +1326,7 @@ export interface PickedElement {
    * action, agent command) instead of needing a second result channel: an element
    * picked that way is still an element, one that was picked *for* something.
    */
-  intent?: 'add-to-conversation'
+  intent?: "add-to-conversation";
 }
 
 /**
@@ -1084,11 +1345,11 @@ export interface PickedElementOrigin {
    * The id of that tab — what `--tab <id>` names it by, so the conversation can act on the tab
    * the person pointed at rather than the one it happens to be working from.
    */
-  tabId: string
+  tabId: string;
   /** The address the tab was on when the element was picked. */
-  url: string
+  url: string;
   /** That tab's title. */
-  title: string
+  title: string;
 }
 
 /**
@@ -1100,10 +1361,10 @@ export interface PickedElementOrigin {
  */
 export type BrowserToolbarAction =
   | {
-      kind: 'picked'
-      instanceId: string
+      kind: "picked";
+      instanceId: string;
       /** Null when the user pressed Escape or the pick timed out. */
-      element: PickedElement | null
+      element: PickedElement | null;
     }
   /**
    * The person used the bar under the highlight: the element goes into a
@@ -1117,8 +1378,13 @@ export type BrowserToolbarAction =
    * resident across the window's tabs, the element alone does not say where it
    * was picked, and that is the part the conversation needs to act on it.
    */
-  | { kind: 'add-to-conversation'; instanceId: string; element: PickedElement; origin: PickedElementOrigin }
-  | { kind: 'pick-failed'; instanceId: string; message: string }
+  | {
+      kind: "add-to-conversation";
+      instanceId: string;
+      element: PickedElement;
+      origin: PickedElementOrigin;
+    }
+  | { kind: "pick-failed"; instanceId: string; message: string };
 
 /**
  * The **work a tab is part of** — whose tab it is.
@@ -1145,18 +1411,18 @@ export type BrowserToolbarAction =
  * same work, and two sessions on different nodes of one task are not.
  */
 export type TabBelongsTo =
-  | { kind: 'session'; sessionId: string }
+  | { kind: "session"; sessionId: string }
   | {
-      kind: 'task'
+      kind: "task";
       /** The task's slug (`task.yaml`) — the same one every node of it carries. */
-      taskSlug: string
+      taskSlug: string;
       /** Which run of it, so two runs do not share tabs. */
-      runId: string | null
+      runId: string | null;
       /** Which node of the DAG, or `null` for the task itself (the orchestrator's tabs). */
-      nodeId: string | null
+      nodeId: string | null;
       /** Who opened this tab — provenance for the person reading the rail. Not identity. */
-      sessionId: string
-    }
+      sessionId: string;
+    };
 
 /**
  * Whether two tabs are tabs of the **same work** — the same conversation, or the
@@ -1166,13 +1432,19 @@ export type TabBelongsTo =
  * my task is not mine to work in. A re-run of a node *is* the same work, which is what
  * lets the replacement session pick up the tab its predecessor left.
  */
-export function sameWork(a: TabBelongsTo | null, b: TabBelongsTo | null): boolean {
-  if (!a || !b) return false
-  if (a.kind === 'session' && b.kind === 'session') return a.sessionId === b.sessionId
-  if (a.kind === 'task' && b.kind === 'task') {
-    return a.taskSlug === b.taskSlug && a.runId === b.runId && a.nodeId === b.nodeId
+export function sameWork(
+  a: TabBelongsTo | null,
+  b: TabBelongsTo | null,
+): boolean {
+  if (!a || !b) return false;
+  if (a.kind === "session" && b.kind === "session")
+    return a.sessionId === b.sessionId;
+  if (a.kind === "task" && b.kind === "task") {
+    return (
+      a.taskSlug === b.taskSlug && a.runId === b.runId && a.nodeId === b.nodeId
+    );
   }
-  return false
+  return false;
 }
 
 /**
@@ -1183,13 +1455,16 @@ export function sameWork(a: TabBelongsTo | null, b: TabBelongsTo | null): boolea
  * that read the precise work would leave a finished run's tabs in the window forever.
  * Every conversation of a task may clean up after that task.
  */
-export function sameTask(a: TabBelongsTo | null, b: TabBelongsTo | null): boolean {
-  if (!a || !b) return false
-  return a.kind === 'task' && b.kind === 'task' && a.taskSlug === b.taskSlug
+export function sameTask(
+  a: TabBelongsTo | null,
+  b: TabBelongsTo | null,
+): boolean {
+  if (!a || !b) return false;
+  return a.kind === "task" && b.kind === "task" && a.taskSlug === b.taskSlug;
 }
 
 /** The section of the tabs nobody's work owns — see {@link tabSectionOf}. */
-export const PERSON_TAB_SECTION = 'person'
+export const PERSON_TAB_SECTION = "person";
 
 /**
  * Which **section of a window's tab list** a tab is drawn in.
@@ -1205,8 +1480,10 @@ export const PERSON_TAB_SECTION = 'person'
  * tabs of another; `sameWork` above is the precise one, and it is what `reach` is decided by.
  */
 export function tabSectionOf(work: TabBelongsTo | null): string {
-  if (!work) return PERSON_TAB_SECTION
-  return work.kind === 'session' ? `session:${work.sessionId}` : `task:${work.taskSlug}`
+  if (!work) return PERSON_TAB_SECTION;
+  return work.kind === "session"
+    ? `session:${work.sessionId}`
+    : `task:${work.taskSlug}`;
 }
 
 /**
@@ -1219,19 +1496,19 @@ export function tabSectionOf(work: TabBelongsTo | null): string {
  * conversation that is part of no task is its own work.
  */
 export function workOfSession(session: {
-  id: string
-  taskSlug?: string
-  taskRunId?: string
-  taskNodeId?: string
+  id: string;
+  taskSlug?: string;
+  taskRunId?: string;
+  taskNodeId?: string;
 }): TabBelongsTo {
-  if (!session.taskSlug) return { kind: 'session', sessionId: session.id }
+  if (!session.taskSlug) return { kind: "session", sessionId: session.id };
   return {
-    kind: 'task',
+    kind: "task",
     taskSlug: session.taskSlug,
     runId: session.taskRunId ?? null,
     nodeId: session.taskNodeId ?? null,
     sessionId: session.id,
-  }
+  };
 }
 
 /**
@@ -1241,9 +1518,11 @@ export function workOfSession(session: {
  * session id for a task tab, whose opener is provenance rather than the point.
  */
 export function describeWork(work: TabBelongsTo | null): string {
-  if (!work) return "nobody's"
-  if (work.kind === 'session') return `${work.sessionId}'s`
-  return work.nodeId ? `the task ${work.taskSlug}'s node ${work.nodeId}` : `the task ${work.taskSlug}`
+  if (!work) return "nobody's";
+  if (work.kind === "session") return `${work.sessionId}'s`;
+  return work.nodeId
+    ? `the task ${work.taskSlug}'s node ${work.nodeId}`
+    : `the task ${work.taskSlug}`;
 }
 
 /**
@@ -1255,11 +1534,11 @@ export function describeWork(work: TabBelongsTo | null): string {
  * sentence; the raw code is not something to show a person.
  */
 export interface BrowserLoadError {
-  code: string
+  code: string;
   /** The response status, for `HTTP_ERROR` alone. */
-  status?: number
+  status?: number;
   /** The address that failed — what a retry re-opens. */
-  url: string
+  url: string;
 }
 
 /**
@@ -1273,8 +1552,8 @@ export interface BrowserLoadError {
  * says *why* rather than *that*.
  */
 export interface BrowserTabCrash {
-  reason: string
-  exitCode: number
+  reason: string;
+  exitCode: number;
 }
 
 /**
@@ -1306,7 +1585,7 @@ export interface BrowserTabCrash {
  */
 export interface BrowserTabSummary {
   /** Stable across the tab's life; what `--tab` and the toolbar name it by. */
-  id: string
+  id: string;
   /**
    * The browser profile this tab is signed into (see `browser-profiles.ts`).
    *
@@ -1314,13 +1593,13 @@ export interface BrowserTabSummary {
    * account, so every tab of a window answers the same. Printed by `tabs` so an agent can tell which
    * account it is looking at.
    */
-  profileId: string
+  profileId: string;
 
   // -- Observation ---------------------------------------------------------
-  url: string
-  title: string
-  favicon: string | null
-  isLoading: boolean
+  url: string;
+  title: string;
+  favicon: string | null;
+  isLoading: boolean;
   /**
    * Whether the tab's document is still arriving, even when the bar draws no spinner for it.
    *
@@ -1328,7 +1607,7 @@ export interface BrowserTabSummary {
    * Chromium's blank failure page, and a reader that starts now would read that instead of
    * the document the tab is about to show.
    */
-  documentLoading?: boolean
+  documentLoading?: boolean;
   /**
    * Why this tab's page failed to load, right now, or absent/null when it did not.
    *
@@ -1336,7 +1615,7 @@ export interface BrowserTabSummary {
    * so the chrome can say *why* the page is blank instead of leaving a person with an empty
    * rectangle and a URL that looks like it worked.
    */
-  error?: BrowserLoadError | null
+  error?: BrowserLoadError | null;
   /**
    * Why the page's process ended, when it did — absent otherwise.
    *
@@ -1344,7 +1623,7 @@ export interface BrowserTabSummary {
    * still reports the failure rather than a working tab. Cleared by the next navigation: a new
    * document is a new process.
    */
-  crashed?: BrowserTabCrash | null
+  crashed?: BrowserTabCrash | null;
   /**
    * What the webContents actually has committed, when it is not {@link url}.
    *
@@ -1354,9 +1633,9 @@ export interface BrowserTabSummary {
    * person asked for. The built-in error page is deliberately not reported: it is our own
    * stand-in, not a document anyone asked for — {@link error} says why it is there.
    */
-  documentUrl?: string
+  documentUrl?: string;
   /** Whether this is the tab the window is showing. */
-  active: boolean
+  active: boolean;
   /**
    * How the browser asked for this tab, when the browser asked for it rather than a
    * command opening it: `'link'` for a `target="_blank"`, `'popup'` for a scripted
@@ -1369,7 +1648,7 @@ export interface BrowserTabSummary {
    * that waits for a `postMessage` from the tab that opened it (Google's sign-in) will
    * never get one, and this field is how that becomes diagnosable instead of mysterious.
    */
-  disposition: 'link' | 'popup' | null
+  disposition: "link" | "popup" | null;
 
   // -- Declaration ---------------------------------------------------------
   /**
@@ -1391,7 +1670,7 @@ export interface BrowserTabSummary {
    * `drivenBy`'s answer and which one is inside it *now* is `lockedBy`'s, and those
    * stay session ids.
    */
-  belongsTo: TabBelongsTo | null
+  belongsTo: TabBelongsTo | null;
 
   // -- Where conversations work from --------------------------------------
   /**
@@ -1416,7 +1695,7 @@ export interface BrowserTabSummary {
    * (`whyTabIsOutOfReach`), and what keeps two conversations out of one tab at the same moment is
    * the **hold** ({@link lockedBy}), which lasts a turn and is drawn.
    */
-  cursorOf: string[]
+  cursorOf: string[];
 
   // -- Driven by -----------------------------------------------------------
   /**
@@ -1437,7 +1716,7 @@ export interface BrowserTabSummary {
    * changed, and neither did what it means — the name and the prose did, because "lease"
    * promised an exclusivity and an expiry this fact never had.
    */
-  drivenBy: string | null
+  drivenBy: string | null;
 
   // -- The lock ------------------------------------------------------------
   /**
@@ -1453,7 +1732,7 @@ export interface BrowserTabSummary {
    * child sessions run in parallel — Conductor), each holding its own tab, so a single
    * window-level slot could only ever mean "whoever started last".
    */
-  lockedBy: string | null
+  lockedBy: string | null;
   /**
    * Whether the person has dismissed the agent's lock **for their own view**, or `false`.
    *
@@ -1463,24 +1742,24 @@ export interface BrowserTabSummary {
    *
    * Reset whenever the hold changes hands, so a new claim gets its own overlay back.
    */
-  overlayDismissed: boolean
+  overlayDismissed: boolean;
 }
 
 export interface BrowserInstanceInfo {
-  id: string
-  url: string
-  title: string
-  favicon: string | null
-  isLoading: boolean
-  canGoBack: boolean
-  canGoForward: boolean
+  id: string;
+  url: string;
+  title: string;
+  favicon: string | null;
+  isLoading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
   /**
    * Why the page on screen failed to load, if it did — the active tab's `error`.
    *
    * Optional the same way `tabs` is: a reader that pre-dates the field treats missing as
    * "nothing went wrong", which is what an older host could have said anyway.
    */
-  error?: BrowserLoadError | null
+  error?: BrowserLoadError | null;
   /**
    * The window's tabs, in the order they were opened, with the active one marked.
    *
@@ -1488,8 +1767,8 @@ export interface BrowserInstanceInfo {
    * as a single-tab window. The window-level fields above stay the *active*
    * tab's, so a reader that only wants "what is on screen" needs nothing here.
    */
-  tabs?: BrowserTabSummary[]
-  isVisible: boolean
+  tabs?: BrowserTabSummary[];
+  isVisible: boolean;
   /**
    * Whether the window is minimized.
    *
@@ -1497,8 +1776,8 @@ export interface BrowserInstanceInfo {
    * viewer's `resize-viewport` be honoured exactly. Optional — a reader that pre-dates the field
    * treats missing as "not minimized".
    */
-  isMinimized?: boolean
-  agentControlActive: boolean
+  isMinimized?: boolean;
+  agentControlActive: boolean;
   /**
    * What the conversation working in this window is doing, in words — the label the browser
    * window paints in the page's top-right corner while a tab is held.
@@ -1507,8 +1786,8 @@ export interface BrowserInstanceInfo {
    * the host's control map, so the label travels with the window's state. Missing means "nothing
    * to name", exactly what an older host would have said.
    */
-  agentControlLabel?: string | null
-  themeColor: string | null
+  agentControlLabel?: string | null;
+  themeColor: string | null;
   /**
    * The workspace whose browser window this is, or `null` for a window opened
    * with no workspace context. A workspace holds **one window per profile**, shared by every
@@ -1522,7 +1801,7 @@ export interface BrowserInstanceInfo {
    * Missing/null entries always pass the filter — this keeps older renderers
    * and main processes that pre-date the field working unchanged.
    */
-  workspaceId?: string | null
+  workspaceId?: string | null;
   /**
    * The browser profile this window is signed into — the other half of its identity.
    *
@@ -1530,7 +1809,7 @@ export interface BrowserInstanceInfo {
    * the same favicon and title, so without this they are indistinguishable. Optional for the same
    * reason as `workspaceId` — a reader that pre-dates it treats the window as the built-in profile.
    */
-  profileId?: string
+  profileId?: string;
 }
 
 /**
@@ -1540,38 +1819,38 @@ export interface BrowserInstanceInfo {
  * page, not the desktop, so nothing outside that page is ever in it.
  */
 export interface BrowserStreamFrame {
-  streamId: string
-  tabId: string
+  streamId: string;
+  tabId: string;
   /** JPEG bytes, base64. `data:image/jpeg;base64,` + this is an `<img>` src. */
-  data: string
+  data: string;
   /** CSS pixels of the tab's viewport — the basis every input coordinate is in. */
-  width: number
-  height: number
+  width: number;
+  height: number;
   /** When Chromium took the frame (ms since epoch). */
-  atMs: number
+  atMs: number;
 }
 
 export interface BrowserStreamStartRequest {
-  instanceId: string
-  tabId: string
+  instanceId: string;
+  tabId: string;
 }
 
 export interface BrowserStreamStartResult {
-  streamId: string
-  tabId: string
+  streamId: string;
+  tabId: string;
   /** CSS pixels of the tab's viewport, so a viewer can size itself before the first frame. */
-  width: number
-  height: number
+  width: number;
+  height: number;
   /**
    * The agent holding the tab when the stream started, or `null`. The viewer uses it to know
    * whether it may take control now: a held tab is the lock's to give, not the stream's.
    */
-  lockedBy: string | null
+  lockedBy: string | null;
   /**
    * Whether the person had already dismissed their half of that lock, or `false`. A dismissed
    * hold does not refuse input, so the viewer may take control on a tab that is still held.
    */
-  overlayDismissed: boolean
+  overlayDismissed: boolean;
 }
 
 /**
@@ -1582,17 +1861,24 @@ export interface BrowserStreamStartResult {
  */
 export type BrowserStreamInput =
   | {
-      type: 'mouse'
-      action: 'move' | 'down' | 'up'
-      x: number
-      y: number
-      button?: 'left' | 'right' | 'middle'
-      clickCount?: number
+      type: "mouse";
+      action: "move" | "down" | "up";
+      x: number;
+      y: number;
+      button?: "left" | "right" | "middle";
+      clickCount?: number;
       /** Buttons held during the event (left=1, right=2, middle=4) — CDP's drag bitmask. */
-      buttons?: number
+      buttons?: number;
     }
-  | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number }
-  | { type: 'key'; action: 'down' | 'up'; key: string; code?: string; text?: string; modifiers?: number }
+  | { type: "wheel"; x: number; y: number; deltaX: number; deltaY: number }
+  | {
+      type: "key";
+      action: "down" | "up";
+      key: string;
+      code?: string;
+      text?: string;
+      modifiers?: number;
+    }
   /**
    * Text an input method committed, sent as one string rather than as its keystrokes.
    *
@@ -1600,7 +1886,7 @@ export type BrowserStreamInput =
    * on an editable target of its own and forwards only the result — `Input.insertText` enters it
    * the way a paste would, with `beforeinput`/`input` and no `keydown`.
    */
-  | { type: 'text'; text: string }
+  | { type: "text"; text: string };
 
 /**
  * Where the caret is in a watched tab, in the tab viewport's CSS pixels.
@@ -1610,9 +1896,9 @@ export type BrowserStreamInput =
  * answers so the invisible input can be parked there instead of at the last click.
  */
 export interface BrowserCaretRect {
-  x: number
-  y: number
-  height: number
+  x: number;
+  y: number;
+  height: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -1626,18 +1912,18 @@ export interface BrowserCaretRect {
  * nothing is transcoded on the way here. `data` is Annex-B, base64.
  */
 export interface AndroidStreamFrame {
-  streamId: string
+  streamId: string;
   /** Base64 H.264 (Annex-B). */
-  data: string
+  data: string;
   /** `config` carries SPS/PPS and must be prefixed to the next `key`. */
-  kind: 'config' | 'key' | 'delta'
+  kind: "config" | "key" | "delta";
   /** Encoded video pixels — the pane's pointer space, not device or logical pixels. */
-  width: number
-  height: number
+  width: number;
+  height: number;
   /** `avc1.PPCCLL` read from the SPS (e.g. `avc1.42C020`), for `VideoDecoder.configure`. */
-  codec: string
+  codec: string;
   /** When the device captured it (ms since epoch). */
-  atMs: number
+  atMs: number;
 }
 
 export interface AndroidStreamStartRequest {
@@ -1645,7 +1931,7 @@ export interface AndroidStreamStartRequest {
    * An `adb devices` serial. Omitted means the only attached device; with several attached, a
    * serial is required (the manager has no "first one" rule — that choice belongs to a person).
    */
-  serial?: string
+  serial?: string;
 }
 
 /**
@@ -1657,22 +1943,22 @@ export interface AndroidStreamStartRequest {
  */
 export interface AndroidControllerInfo {
   /** An agent conversation, or a person's viewer window. */
-  kind: 'agent' | 'person'
+  kind: "agent" | "person";
   /** The conversation driving it, when `kind` is `agent`. */
-  sessionId?: string
+  sessionId?: string;
   /**
    * What the agent is doing right now (`displayName — intent`), for the pane's chip. Absent
    * between calls — the phone is still held, there is just no current action to name.
    */
-  label?: string
+  label?: string;
 }
 
 /** Pushed when a phone's pointer changes hands: a stream takes it, or the holder goes away. */
 export interface AndroidControlChanged {
-  serial: string
+  serial: string;
   /** The stream that holds the pointer now, or `null` when the phone is free. */
-  streamId: string | null
-  controller: AndroidControllerInfo | null
+  streamId: string | null;
+  controller: AndroidControllerInfo | null;
 }
 
 /**
@@ -1682,14 +1968,14 @@ export interface AndroidControlChanged {
  * a returning stream), never which phone the conversation targets.
  */
 export interface AndroidDevicesChanged {
-  devices: AndroidDeviceInfo[]
+  devices: AndroidDeviceInfo[];
 }
 
 export interface AndroidStreamStartResult {
-  streamId: string
-  serial: string
+  streamId: string;
+  serial: string;
   /** Human name for the toolbar (the device model). */
-  model: string
+  model: string;
   /**
    * The **logical** screen — the space every coordinate is in.
    *
@@ -1697,21 +1983,21 @@ export interface AndroidStreamStartResult {
    * is a property of the transport, not of the phone. The manager converts logical points into the
    * picture when it sends them, so a caller never has to know the encoder rounded.
    */
-  width: number
-  height: number
-  codec: string
+  width: number;
+  height: number;
+  codec: string;
   /** Whether this viewer may send input; one session drives the phone at a time. */
-  controller: boolean
+  controller: boolean;
   /**
    * Who held the pointer when this stream started, when it was somebody else (`null` when this
    * stream drives, or nobody did). The pane shows this as a lock and blocks its own input.
    */
-  heldBy: AndroidControllerInfo | null
+  heldBy: AndroidControllerInfo | null;
   /**
    * Whether the accessibility helper is set up. It is what produces the element tree and text in
    * any script (adb's keyboard map has no Chinese); picture, taps and keys work without it.
    */
-  helperReady: boolean
+  helperReady: boolean;
 }
 
 /**
@@ -1722,54 +2008,86 @@ export interface AndroidStreamStartResult {
  */
 export type AndroidStreamInput =
   /** Coordinates are logical screen pixels (see `AndroidStreamStartResult.width`). */
-  | { type: 'touch'; action: 'down' | 'move' | 'up'; x: number; y: number; pressure?: number }
-  | { type: 'scroll'; x: number; y: number; hScroll: number; vScroll: number }
-  | { type: 'key'; action: 'down' | 'up'; keyCode: number }
+  | {
+      type: "touch";
+      action: "down" | "move" | "up";
+      x: number;
+      y: number;
+      pressure?: number;
+    }
+  | { type: "scroll"; x: number; y: number; hScroll: number; vScroll: number }
+  | { type: "key"; action: "down" | "up"; keyCode: number }
   /** Non-ASCII goes through the accessibility helper; ASCII through the control channel. */
-  | { type: 'text'; text: string }
+  | { type: "text"; text: string };
 
 /** One phone adb can see, as `status` lists it. */
 export interface AndroidDeviceInfo {
-  serial: string
-  model: string | null
+  serial: string;
+  model: string | null;
   /** `device` when authorized and usable; `unauthorized`, `offline`, … otherwise. */
-  state: string
-  transport: 'usb' | 'tcp'
+  state: string;
+  transport: "usb" | "tcp";
 }
 
 /**
- * One attached phone plus the phone-side settings that decide whether adb may drive it.
+ * One attached phone, plus what an authorized phone (`state === 'device'`) can tell about itself.
  *
- * Only an authorized phone (`state === 'device'`) can be asked these questions, so the three
- * settings are `null` while it is unauthorized or offline.
+ * A phone that appears in the list at all has USB debugging on — adb drops it the moment that
+ * switch (or Developer options) goes off — so a listed phone needs no settings read for that.
+ * The reads it does get are about the helper: whether the phone is ready to type text, and
+ * what will happen on first use when it is not. The helper fields are `null` while the phone
+ * is unauthorized, offline, or the reads failed.
  */
 export interface AndroidDeviceDiagnostics extends AndroidDeviceInfo {
   /** `ro.build.version.release`, when readable. */
-  androidVersion: string | null
-  /** `development_settings_enabled` — developer options on the phone. */
-  developerOptionsEnabled: boolean | null
-  /** `adb_enabled` — the phone's USB debugging switch. */
-  usbDebuggingEnabled: boolean | null
+  androidVersion: string | null;
+  /** The accessibility helper APK is installed on this phone. */
+  helperInstalled: boolean | null;
+  /** The helper's accessibility service is turned on. */
+  helperServiceEnabled: boolean | null;
+  /** The helper's versionCode on the phone, when installed and readable. */
+  helperVersion: number | null;
+  /** The helper's versionCode this app ships, when it ships one. */
+  helperLatestVersion: number | null;
 }
 
 /**
  * The result of a settings-page device check.
  *
  * This is separate from `AndroidPaneStatus`: status is read per frame and stays cheap, while a
- * check also asks the phone for its developer settings. The settings page runs it on demand and
- * when the attached-phone list changes.
+ * check also asks each authorized phone for its Android version. The settings page runs it on
+ * demand and when the attached-phone list changes.
  */
 export interface AndroidDiagnostics {
   /** adb exists on this machine (`adbVersion` says which one). */
-  adbAvailable: boolean
+  adbAvailable: boolean;
   /** First line of `adb version`, or `null` when it could not be read. */
-  adbVersion: string | null
+  adbVersion: string | null;
   /** Why adb cannot be used right now, or `null` when it can. */
-  adbProblem: string | null
-  /** Every phone adb can see, with the settings readable on each. */
-  devices: AndroidDeviceDiagnostics[]
+  adbProblem: string | null;
+  /** Every phone adb can see, with the version readable on each. */
+  devices: AndroidDeviceDiagnostics[];
   /** When the check ran (epoch ms). */
-  checkedAt: number
+  checkedAt: number;
+}
+
+/**
+ * The settings page's "set it up now" result, so a person can prepare a phone before the agent
+ * ever touches it — and a failed automatic install does not surface first as an agent error.
+ *
+ * `pushed` is the honest half of an install: the phone refused `adb install` (some ROMs withhold
+ * it from the shell user), so a copy sits in Downloads for the person to tap.
+ */
+export interface AndroidHelperSetupResult {
+  /**
+   * `installed` — the APK went on (installed or upgraded) and the service was enabled;
+   * `pushed` — a copy is in Downloads; `current` — the phone's copy is newer, so nothing changed.
+   */
+  outcome: "installed" | "pushed" | "current";
+  /** Where the copy is, when `outcome` is `pushed`. */
+  path: string | null;
+  /** The phone's helper is signed with another key, so it must be uninstalled before installing. */
+  needsUninstall: boolean;
 }
 
 /** What a pane can show before it has a stream. */
@@ -1778,38 +2096,43 @@ export interface AndroidPaneStatus {
    * The phone this pane drives: the only authorized device, or `null` when none are attached or
    * several are (a pane/tool then has to choose one — see `devices`).
    */
-  serial: string | null
-  model: string | null
+  serial: string | null;
+  model: string | null;
   /** Every phone adb can see, in adb's order. Choose one with `android_tool "use <serial>"`. */
-  devices: AndroidDeviceInfo[]
+  devices: AndroidDeviceInfo[];
   /** Screen size in 1× logical pixels (dp) — the space screenshots and tap coordinates use. */
-  width: number | null
-  height: number | null
+  width: number | null;
+  height: number | null;
   /** The same display in device pixels (an override wins), for a raw physical screenshot. */
-  physicalWidth: number | null
-  physicalHeight: number | null
+  physicalWidth: number | null;
+  physicalHeight: number | null;
   /** Effective density in dpi (160 = 1×). */
-  density: number | null
+  density: number | null;
   /** How adb reaches it. */
-  transport: 'usb' | 'tcp' | null
+  transport: "usb" | "tcp" | null;
   /** The session driving the phone right now, or `null`. */
-  controller: AndroidControllerInfo | null
+  controller: AndroidControllerInfo | null;
   /**
    * Whether the accessibility helper is set up — the element tree and any-script text need it.
    */
-  helperReady: boolean
+  helperReady: boolean;
   /** Best-effort: the phone's foreground package, `null` when it was not read. */
-  foregroundPackage: string | null
-  /** Why no device is usable, or `null` when one is. */
-  problem: string | null
+  foregroundPackage: string | null;
+  /** Why no device is usable, or `null` when one is. Diagnostic detail; show `problemKind`. */
+  problem: string | null;
+  /**
+   * The same reason as a stable token, so the pane and the top bar can say it in the person's
+   * language instead of showing adb's English sentence. `null` when a phone is usable.
+   */
+  problemKind: "adb" | "no-device" | "unauthorized" | "metrics" | null;
 }
 
 export interface DeepLinkNavigation {
-  view?: string
-  tabType?: string
-  tabParams?: Record<string, string>
-  action?: string
-  actionParams?: Record<string, string>
+  view?: string;
+  tabType?: string;
+  tabParams?: Record<string, string>;
+  action?: string;
+  actionParams?: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -1832,16 +2155,16 @@ export interface DeepLinkNavigation {
  */
 export interface BotTask {
   /** A conversation the assistant started, or a task graph it created. */
-  kind: 'session' | 'task'
+  kind: "session" | "task";
   /** The delegated session, or (for `task`) the orchestrator session that owns the graph. */
-  sessionId: string
-  name?: string
+  sessionId: string;
+  name?: string;
   /** The workspace it runs in. */
-  workspaceId: string
-  workspaceName: string
-  projectId?: string
+  workspaceId: string;
+  workspaceName: string;
+  projectId?: string;
   /** `running` while that work is processing; otherwise `idle` (queued, or finished). */
-  state: 'running' | 'idle'
+  state: "running" | "idle";
   /**
    * It finished while the person was not looking.
    *
@@ -1849,15 +2172,15 @@ export interface BotTask {
    * only borrows it to mark the card. It is **not** used to decide what is listed — a card nobody
    * ever opens would then sit there forever, which is the pile this column exists to avoid.
    */
-  unread?: boolean
-  startedAt: number
-  lastMessageAt?: number
+  unread?: boolean;
+  startedAt: number;
+  lastMessageAt?: number;
   /** `kind: 'task'`: the task's slug. */
-  slug?: string
+  slug?: string;
   /** `kind: 'task'` with a run alive in memory: the run's id, and what a stop needs. */
-  runId?: string
+  runId?: string;
   /** `kind: 'task'` with a live run: nodes finished vs declared. */
-  progress?: { done: number; total: number }
+  progress?: { done: number; total: number };
 }
 
 /**
@@ -1868,12 +2191,12 @@ export interface BotTask {
  * working session look disconnected.
  */
 export interface BotSession {
-  sessionId: string
-  workspaceId: string
-  workspaceName: string
-  name?: string
-  model?: string
-  permissionMode?: 'safe' | 'ask' | 'guarded' | 'allow-all'
+  sessionId: string;
+  workspaceId: string;
+  workspaceName: string;
+  name?: string;
+  model?: string;
+  permissionMode?: "safe" | "ask" | "guarded" | "allow-all";
 }
 
 /**
@@ -1883,20 +2206,20 @@ export interface BotSession {
  * wrote), not recorded separately — so a task that ran before this field existed still answers.
  */
 export interface BotArtifact {
-  path: string
-  title: string
+  path: string;
+  title: string;
   /** Same vocabulary as the works library, so a badge can say what will open it. */
-  format: string
+  format: string;
   /** False once the file was deleted or moved; the card stays, greyed. */
-  exists: boolean
+  exists: boolean;
 }
 
 export interface BotTaskResult {
-  task: BotTask
+  task: BotTask;
   /** The last assistant text of that session, if it has one yet. */
-  lastText?: string
+  lastText?: string;
   /** True while the delegated session is processing its turn. */
-  isProcessing: boolean
+  isProcessing: boolean;
   /** What that session wrote, newest first. Empty when it wrote nothing a person would open. */
-  artifacts?: BotArtifact[]
+  artifacts?: BotArtifact[];
 }

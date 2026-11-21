@@ -12,8 +12,7 @@
  *
  * Note: AI settings (connections, model, thinking) have been moved to AiSettingsPage.
  * Note: Appearance settings (theme, font) have been moved to AppearanceSettingsPage.
- * Note: Browser profiles live in ToolsSettingsPage; desktop control and the phone have settings
- * pages of their own.
+ * Note: Browser profiles and the tool switches (desktop, phone) live in ToolsSettingsPage.
  */
 
 import { useState, useEffect, useCallback, useMemo } from 'react'

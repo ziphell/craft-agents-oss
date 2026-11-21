@@ -2121,7 +2121,7 @@ export class PiAgent extends BaseAgent {
       // device door answers "which machine", this one drives *this* machine's GUI.
       if (toolName === 'computer_tool') {
         if (!getComputerUseEnabled()) {
-          return { content: 'Desktop control is turned off in Settings → Desktop control.', isError: true }
+          return { content: 'Desktop control is turned off in Settings → Tools → Desktop control.', isError: true }
         }
         const getFns = getSessionScopedToolCallbacks(this._sessionId)?.getComputerPaneFns
         if (!getFns) {
@@ -2145,7 +2145,7 @@ export class PiAgent extends BaseAgent {
       // its own command table, its own switch — because "which machine" is a different question.
       if (toolName === 'android_tool') {
         if (!getAndroidUseEnabled()) {
-          return { content: 'The phone door is turned off in Settings → Android phone.', isError: true }
+          return { content: 'The phone door is turned off in Settings → Tools → Android phone.', isError: true }
         }
         const getFns = getSessionScopedToolCallbacks(this._sessionId)?.getAndroidPaneFns
         if (!getFns) {

@@ -3,7 +3,7 @@
 `computer_tool` drives **this machine's** desktop: read a window's accessibility tree, act on an
 element by the token snapshot printed, and fall back to coordinates only where no tree exists.
 
-**Off by default.** Turn it on in **Settings → Desktop control**. While it
+**Off by default.** Turn it on in **Settings → Tools → Desktop control**. While it
 is off the tool is not offered to any session, the native driver is not loaded, and no OS permission prompt is
 raised. Turning it on is opt-in to the capability; on macOS the first *actual use* is what asks for
 Accessibility and Screen Recording (see below). Turning it off again releases any held desktop at
@@ -433,7 +433,7 @@ What this means for the implementation:
 
 | level | where | what it grants | default |
 | --- | --- | --- | --- |
-| **machine** | Settings → *Desktop control* | this machine has a desktop the app may drive at all — the driver is loaded and the OS grants (Accessibility, Screen Recording on macOS) are asked for **at the moment the switch is flipped** | off |
+| **machine** | Settings → Tools → *Desktop control* | this machine has a desktop the app may drive at all — the driver is loaded and the OS grants (Accessibility, Screen Recording on macOS) are asked for **at the moment the switch is flipped** | off |
 | **connection** | Settings → Servers → the saved server → *Desktop* | that **one** server may drive it (`device_tool {tool:"computer"}`) | off |
 
 The machine level is not an authorization for anyone in particular: it exists so the OS grants are
