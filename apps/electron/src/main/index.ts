@@ -1395,6 +1395,7 @@ app.whenReady().then(async () => {
               if (enabled) return
               await releaseAndroidSessions()
               await androidPaneManager.releaseIdleHelpers()
+              await androidPaneManager.stopDeviceWatcher()
             },
             // The editor is a vendored dependency of the app, not of a workspace, so
             // this answer is install-wide and needs no arguments.

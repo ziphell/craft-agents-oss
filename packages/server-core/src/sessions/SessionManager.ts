@@ -2148,6 +2148,22 @@ export class SessionManager implements ISessionManager {
         ? { ...entry.offered }
         : { shell: false, files: false, browser: false, computer: false }
     }
+    // With a workspace in hand, describe the connection a call from it will actually use. Roots
+    // are authorized per connection, so the union across workspaces can list a folder this call
+    // cannot touch (`resolveDevice` prefers the same connection).
+    if (workspaceId) {
+      const byClientId = new Map(clients.map((client) => [client.clientId, client]))
+      for (const entry of result) {
+        const preferred = [...entry.clients].sort((a, b) =>
+          this.connectionRank(a.workspaceId, workspaceId) - this.connectionRank(b.workspaceId, workspaceId))[0]
+        const client = preferred ? byClientId.get(preferred.clientId) : undefined
+        if (!client) continue
+        entry.info.allowedRoots = this.deviceRoots(client)
+        const defaultRoot = this.deviceDefaultRoot(client, workspaceId)
+        if (defaultRoot) entry.info.defaultRoot = defaultRoot
+        else delete entry.info.defaultRoot
+      }
+    }
     return result.sort((a, b) =>
       Number(b.info.online) - Number(a.info.online)
       || (b.info.lastSeenAt ?? 0) - (a.info.lastSeenAt ?? 0)
@@ -2241,6 +2257,7 @@ export class SessionManager implements ISessionManager {
   private resolveDevice(
     ref: string,
     capability: 'shell' | 'files' | 'browser' | 'computer',
+    workspaceId?: string,
   ): { info: DeviceToolInfo; clientId: string } {
     const wanted = ref.trim()
     const entries = this.deviceEntries()
@@ -2254,11 +2271,13 @@ export class SessionManager implements ISessionManager {
         || entry.info.alias?.toLowerCase() === wanted.toLowerCase(),
     )
     if (named.length === 0) {
-      const available = entries.filter((entry) => entry.info.available)
-        .map((entry) => `${entry.info.alias ?? entry.info.name} (${entry.info.id})`).join(', ')
-      throw new Error(available
-        ? `No device "${ref}". Available devices: ${available}.`
-        : `No enabled device "${ref}".`)
+      // Every known device, with the state that stops it — a name that no longer works is usually
+      // a sleeping machine or the device-side switch, not a typo, and the answer should say which.
+      const known = entries.map((entry) => {
+        const state = entry.info.available ? 'available' : entry.info.online ? 'not allowed' : 'offline'
+        return `${entry.info.alias ?? entry.info.name} (${entry.info.id}) — ${state}`
+      }).join('; ')
+      throw new Error(`No device "${ref}". Known devices: ${known}.`)
     }
     if (named.length > 1) {
       const known = named.map((entry) => entry.info.id).join(', ')
@@ -2275,17 +2294,26 @@ export class SessionManager implements ISessionManager {
     }
 
     // A device's capability is the union of its connections', but a call has to go to one that
-    // has it. A **workspace-free** connection first — that is the process-level device link, which
-    // no window owns and which therefore outlives every window and is never mid-close; a window's
-    // connection last.
+    // has it. Prefer **this workspace's** connection: the folder list `devices` shows is read from
+    // that same connection, and paths are authorized per connection — routing to another
+    // workspace's connection would make a listed root fail. A workspace-free connection (the
+    // process-level device link, which outlives windows) is next, then any other window.
     const servers = entry.clients
       .filter((client) => this.clientHasCapability(client.clientId, capability))
-      .sort((a, b) => Number(a.workspaceId !== null) - Number(b.workspaceId !== null))
+      .sort((a, b) =>
+        this.connectionRank(a.workspaceId, workspaceId) - this.connectionRank(b.workspaceId, workspaceId))
     const server = servers[0]
     if (!server) {
       throw new Error(`Device "${name}" is connected but cannot serve ${capability} right now.`)
     }
     return { info: entry.info, clientId: server.clientId }
+  }
+
+  /** Which connection to use when one device has several: this workspace, then workspace-free, then others. */
+  private connectionRank(connectionWorkspaceId: string | null, callerWorkspaceId?: string): number {
+    if (callerWorkspaceId && connectionWorkspaceId === callerWorkspaceId) return 0
+    if (connectionWorkspaceId === null) return 1
+    return 2
   }
 
   private clientHasCapability(clientId: string, capability: 'shell' | 'files' | 'browser' | 'computer'): boolean {
@@ -2364,7 +2392,7 @@ export class SessionManager implements ISessionManager {
     return {
       list: async () => this.getAgentDevices(workspaceId),
       exec: async (device: string, args: DeviceExecArgs) => {
-        const { clientId } = this.resolveDevice(device, 'shell')
+        const { clientId } = this.resolveDevice(device, 'shell', workspaceId)
         const timeoutMs = Math.min(Math.max(args.timeoutMs ?? 60_000, 1_000), 300_000)
         return await invoke<DeviceExecResult>(
           clientId,
@@ -2377,19 +2405,19 @@ export class SessionManager implements ISessionManager {
         )
       },
       fs: async (device: string, args: DeviceFsArgs) => {
-        const { clientId } = this.resolveDevice(device, 'files')
+        const { clientId } = this.resolveDevice(device, 'files', workspaceId)
         const req: DeviceFsRequest = { v: 1, ...args, ...hubContext }
         return await invoke<DeviceFsResult>(clientId, CLIENT_DEVICE_FS, req, 60_000)
       },
       getBrowserFns: async (device: string) => {
         // Resolved to a connection first: a device that is offline, or that does not allow browser
         // work, is an error here — never a reason to use this conversation's own browser instead.
-        const { clientId } = this.resolveDevice(device, 'browser')
-        return getBrowserFnsForDevice(clientId)
+        const { clientId, info } = this.resolveDevice(device, 'browser', workspaceId)
+        return { fns: getBrowserFnsForDevice(clientId), platform: info.platform }
       },
       getComputerFns: async (device: string) => {
         // The remote bridge, and nothing else: this process's own desktop is `computer_tool`.
-        const { clientId } = this.resolveDevice(device, 'computer')
+        const { clientId } = this.resolveDevice(device, 'computer', workspaceId)
         return this.remoteComputerPanes.get(clientId)
           ?? this.cacheRemoteComputerPane(clientId)
       },
@@ -4686,7 +4714,7 @@ export class SessionManager implements ISessionManager {
       const renderCli = process.env.CRAFT_RENDER_CLI?.trim() || null
       setBrowserHostState(managed.id, !!this.browserPaneManager)
       setRecordingHostState(managed.id, !!this.browserPaneManager || !!renderCli)
-      setBrowserProfilePromptState(managed.id, this.browserProfileName(this.getBrowserProfileForSession(managed.id)))
+      this.syncBrowserProfilePromptState(managed.id)
 
       if (this.browserPaneManager) {
         const sid = managed.id
@@ -4768,11 +4796,11 @@ export class SessionManager implements ISessionManager {
         /**
          * Everything a conversation can do in the browser, bound to **one profile**.
          *
-         * `--profile` names the profile; a command that names none uses the conversation's own
-         * selection — its own pick, then its project's default, then the workspace's default,
-         * then the built-in **Default**. It never falls back to the profile of the tab it is on.
-         * A name that does not exist is refused by `resolveProfileIdOrThrow`, never quietly
-         * replaced.
+         * `--profile` names the profile; a command that names none uses the profile the turn
+         * started in — its own pick, then its project's default, then the workspace's default,
+         * then the built-in **Default** — captured when the prompt was built. It never falls back
+         * to the profile of the tab it is on. A name that does not exist is refused by
+         * `resolveProfileIdOrThrow`, never quietly replaced.
          *
          * Built per command rather than mutated: a conversation can work in two profiles at once
          * (`--profile`), so the profile a command acts in is part of the command and never state
@@ -4780,14 +4808,35 @@ export class SessionManager implements ISessionManager {
          * window per profile.
          */
         const buildBrowserPaneFns = (profileId?: string, bpm: IBrowserPaneManager = sessionBpm): BrowserPaneFns => {
-          // `--profile` binds this command; without one the profile is the conversation's own
-          // selection (its pick, the workspace default, then Default). Read per call rather than
-          // captured, because the person can switch it between turns — or mid-turn — and the next
-          // command has to land in the profile selected now. It never falls back to Default while
-          // the conversation has selected another one.
           const namedProfileId = profileId?.trim()
-          const scopedProfileId = (): string =>
-            namedProfileId || this.getBrowserProfileForSession(sid)
+          /**
+           * The profile this command acts in.
+           *
+           * `--profile` binds one command. Without it the turn's snapshot is used — the same
+           * profile the prompt named when the turn started. Resolving live here would let a
+           * settings edit move the target mid-turn, after the agent was told something else.
+           *
+           * A snapshot that was deleted is not replaced: the turn was told to work in that
+           * account, so an unnamed command refuses instead of landing in another one. `--profile`
+           * (and the discovery commands `profiles` / `tabs`) still work, and the next turn resolves
+           * afresh with the prompt naming the fallback.
+           */
+          const scopedProfileId = (): string => {
+            if (namedProfileId) return namedProfileId
+            const turnProfile = this.turnBrowserProfiles.get(sid)
+            if (turnProfile) {
+              if (!getBrowserProfiles().some((profile) => profile.id === turnProfile)) {
+                throw new Error(
+                  `The browser profile this turn started in ("${turnProfile}") no longer exists, ` +
+                    'so this command was not run. Name another profile with --profile <name> ' +
+                    '("profiles" lists them), or retry next turn.',
+                )
+              }
+              return turnProfile
+            }
+            // No turn in flight (defensive): resolve the conversation's current answer live.
+            return this.getBrowserProfileForSession(sid)
+          }
 
           /** The profile a window is signed into; the built-in one for a window that predates profiles. */
           const profileOf = (window: BrowserInstanceInfo): string =>
@@ -6606,10 +6655,11 @@ export class SessionManager implements ISessionManager {
   /**
    * The browser profile this conversation is set to: its own pick, its project's default, its
    * workspace's default, then the built-in one. Read per call — any level can change while the
-   * conversation exists.
+   * conversation exists, and the prompt names the effective one at the start of every turn.
    *
-   * This is the profile the composer and the top-bar badge show, the prompt names, and the default
-   * for a browser command that names no profile.
+   * A pick whose profile was deleted falls through like an inherited default. That is allowed
+   * because the prompt tells the model the conversation's own pick is gone and which profile
+   * unnamed work uses now; an explicit `--profile` can still name any other one for a command.
    */
   getBrowserProfileForSession(sessionId: string): string {
     const session = this.sessions.get(sessionId)
@@ -6627,13 +6677,26 @@ export class SessionManager implements ISessionManager {
   }
 
   /**
+   * The profile each conversation's current turn was told to use.
+   *
+   * Set once when a turn starts, from the same resolution the prompt names. A command that names
+   * no profile uses this snapshot for the whole turn, so a settings edit cannot move the agent
+   * onto another account between two of its commands. If the snapshot itself is deleted, unnamed
+   * commands refuse rather than falling back; the next turn resolves afresh and the prompt
+   * explains the fallback.
+   */
+  private readonly turnBrowserProfiles = new Map<string, string>()
+
+  /**
    * Set (or clear, with `null`) the browser profile this conversation works in.
    *
-   * The profile is the conversation's own default: the composer's picker and the top-bar badge
-   * read it, the prompt names it, and a browser command that names no `--profile` uses it (read per
-   * command, so a switch applies to the next one). Nothing is torn down and no tab is recreated: a
-   * profile is a window, and the tabs already open stay in the window they are in — a Chromium
-   * session cannot be swapped under a live page.
+   * The profile is the conversation's own default: the top-bar badge reads it, the prompt names it
+   * at the start of the next turn, and from that turn on a browser command that names no
+   * `--profile` uses it. A turn already running keeps the profile it was told about — the switch
+   * waits for the next turn, so the agent never moves accounts mid-work. `--profile` still binds
+   * one command immediately. Nothing is torn down and no tab is recreated: a profile is a window,
+   * and the tabs already open stay in the window they are in — a Chromium session cannot be
+   * swapped under a live page.
    */
   async setSessionBrowserProfile(sessionId: string, profileId: string | null): Promise<void> {
     const managed = this.sessions.get(sessionId)
@@ -6665,11 +6728,11 @@ export class SessionManager implements ISessionManager {
       // A switch in a fresh conversation is just "where this chat works" — announcing it as a
       // change would tell the model about a move nobody made. Only a conversation with history
       // gets the one-shot notice; both get the profile line.
-      setBrowserProfilePromptState(
-        sessionId,
-        name,
-        managed.messages.length > 0 ? { announceFrom: previousName } : undefined,
-      )
+      setBrowserProfilePromptState(sessionId, name, {
+        // An explicit switch, or a reset to the default, clears any deleted-pick notice.
+        deletedPick: null,
+        ...(managed.messages.length > 0 ? { announceFrom: previousName } : {}),
+      })
     }
 
     this.persistSession(managed)
@@ -6726,7 +6789,14 @@ export class SessionManager implements ISessionManager {
 
   /** Keep the prompt's volatile profile line in step with the effective profile (workspace default included). */
   private syncBrowserProfilePromptState(sessionId: string): void {
-    setBrowserProfilePromptState(sessionId, this.browserProfileName(this.getBrowserProfileForSession(sessionId)))
+    const ownPick = this.sessions.get(sessionId)?.browserProfile?.trim()
+    const deletedPick =
+      ownPick && !getBrowserProfiles().some((profile) => profile.id === ownPick) ? ownPick : null
+    setBrowserProfilePromptState(
+      sessionId,
+      this.browserProfileName(this.getBrowserProfileForSession(sessionId)),
+      { deletedPick },
+    )
   }
 
   // ============================================
@@ -8015,17 +8085,7 @@ export class SessionManager implements ISessionManager {
       throw new Error(`Session ${sessionId} not found`)
     }
 
-    // A conversation whose own pick was deleted keeps that id as an explicit invalid reference
-    // (the UI shows it, and its window stays usable), but it must not start a turn: the person has
-    // to choose an existing profile first. Hidden system messages are not a person sending.
-    const pickedProfile = managed.browserProfile?.trim()
-    if (!options?.hidden && pickedProfile && !getBrowserProfiles().some((profile) => profile.id === pickedProfile)) {
-      throw new Error(
-        `This conversation's browser profile "${pickedProfile}" was deleted. Choose a valid profile before sending.`,
-      )
-    }
-
-    // Same rule for the folder this conversation works in. The path stays in the header
+    // The folder this conversation works in. The path stays in the header
     // (it is still shown, and re-creating the folder makes it valid again), but no turn may
     // start against a directory that is gone: Claude would silently fall back to the session
     // folder while the prompt still names the old path, and Pi would fail with a raw ENOENT.
@@ -8279,6 +8339,10 @@ export class SessionManager implements ISessionManager {
     managed.lastMessageAt = Date.now()
     // …the volatile prompt line follows the workspace default too, when it changed.
     this.syncBrowserProfilePromptState(managed.id)
+    // Whatever the prompt just named is this turn's target. Unnamed browser commands read this
+    // snapshot for the whole turn, so a settings edit cannot move them to another account after
+    // the agent was told where it works.
+    this.turnBrowserProfiles.set(managed.id, this.getBrowserProfileForSession(managed.id))
     this.setProcessing(managed, true)
     managed.streamingText = ''
     managed.streamingTurnId = undefined
@@ -9254,6 +9318,8 @@ export class SessionManager implements ISessionManager {
     } catch (err) {
       sessionLog.warn(`Android activity clear failed for ${sessionId} (continuing):`, err)
     }
+    // The turn is over; the next one snapshots the profile again from the prompt it will build.
+    this.turnBrowserProfiles.delete(sessionId)
 
     // 2. Handle unread state based on whether user is viewing this session
     //    This is the explicit state machine for NEW badge:

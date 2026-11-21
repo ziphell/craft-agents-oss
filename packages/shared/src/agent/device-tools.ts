@@ -234,12 +234,14 @@ export async function executeDeviceProxyCommand(
     if (typeof command !== 'string' && !Array.isArray(command)) {
       throw new Error('"command" is required for the browser tool (a browser_tool command string or array).')
     }
-    const fns = await opts.fns.getBrowserFns(device)
+    const { fns, platform } = await opts.fns.getBrowserFns(device)
     const result = await executeBrowserToolCommand({
       command: command as string | string[],
       fns,
       sessionId: opts.sessionId,
       workspaceRootPath: opts.workspaceRootPath,
+      // The device's platform decides its shortcuts (`paste`), not the machine the hub runs on.
+      ...(platform ? { platform: platform as NodeJS.Platform } : {}),
     })
     return {
       output: result.appendReleaseHint ? result.output + BROWSER_RELEASE_HINT : result.output,

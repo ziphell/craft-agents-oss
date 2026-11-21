@@ -293,6 +293,7 @@ import type {
   AndroidDeviceInfo,
   AndroidPaneStatus,
   AndroidControlChanged,
+  AndroidDevicesChanged,
   AndroidStreamFrame,
   AndroidStreamInput,
   AndroidStreamStartRequest,
@@ -1402,10 +1403,14 @@ export interface ElectronAPI {
      */
     resolve(sessionId: string): Promise<{
       sessionProfileId: string | null
+      /** The conversation's own pick was deleted; unnamed browser commands will be refused. */
+      sessionProfileInvalid: boolean
       projectProfileId: string | null
       workspaceDefaultProfileId: string | null
       effectiveProfileId: string
     }>
+    /** The registry or an inherited default changed; re-list and re-resolve. Returns cleanup. */
+    onChanged(callback: () => void): () => void
   }
 
   // Browser pane management
@@ -1520,6 +1525,8 @@ export interface ElectronAPI {
     onStreamEnded(callback: (streamId: string, reason: string) => void): () => void
     /** The phone's pointer changed hands: an agent took it, or it was released/promoted. */
     onControlChanged(callback: (event: AndroidControlChanged) => void): () => void
+    /** The attached phone list changed; re-read `status` before deciding what to show. */
+    onDevicesChanged(callback: (event: AndroidDevicesChanged) => void): () => void
   }
 
   // LLM Connections (provider configurations)

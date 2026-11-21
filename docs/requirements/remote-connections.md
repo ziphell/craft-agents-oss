@@ -162,6 +162,8 @@ interface RemoteConnection {
 | drawio 编辑器 | **客户端资源** | 桌面窗口（含远程窗口）用本机 app 的 `craft-local://`（`drawio:getOrigin` 是 LOCAL_ONLY）；webui 由 hub 在 `/drawio/` 同源提供，走会话 cookie 鉴权，图表数据仍通过 postMessage |
 | 设备工作目录 | 客户端 | hub 把本机当设备时，只可访问该连接**显式授权的目录**；本机工作区只是目录选择器里的快捷入口，必须加入授权列表才可访问。未指定 `cwd` 时在 `(hub, workspace)` 的 `.hub` 工作目录里启动，它是默认位置而不是额外授权。hub 不能指定本机路径 |
 
+**同一台设备的多条连接**：设备行按 `deviceId` 合并，但一次调用只走其中一条连接。顺序是**当前 workspace 的窗口连接 → workspace-free 的应用级链路 → 其它 workspace 的窗口**。目录授权是逐连接的，所以 `device_tool` 的 `{"tool":"devices"}` 展示的 `allowedRoots` / `defaultRoot` 取的是这次调用实际会用的那条连接，而不是所有连接的并集；设置页仍然展示全量。未知设备名的报错会列出所有已知设备及其状态（`available` / `not allowed` / `offline`），离线设备也能被发现。
+
 附件有两种来源，形状一致（`FileAttachment`）：
 
 - **本机文件**：renderer 读取字节 → base64 随 RPC 上传；

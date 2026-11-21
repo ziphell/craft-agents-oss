@@ -127,10 +127,14 @@ export interface DeviceToolFns {
   exec(device: string, args: DeviceExecArgs): Promise<DeviceExecResult>
   fs(device: string, args: DeviceFsArgs): Promise<DeviceFsResult>
   /**
-   * Browser functions bound to one device, for the nested `browser` tool.
-   * The device must advertise browser capability.
+   * Browser functions bound to one device, for the nested `browser` tool, and the platform they
+   * follow.
+   *
+   * The device must advertise browser capability. The platform is the **device's**, not the
+   * hub's: a shortcut like `paste` is Cmd+V on a Mac and Ctrl+V elsewhere, and the command runs on
+   * the device it named.
    */
-  getBrowserFns(device: string): Promise<BrowserPaneFns>
+  getBrowserFns(device: string): Promise<{ fns: BrowserPaneFns; platform: string | null }>
   /**
    * That device's desktop, through the remote bridge.
    *

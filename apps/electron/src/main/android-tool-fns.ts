@@ -229,22 +229,50 @@ function buildAndroidPaneFns(options: {
   }
 
   async function serial(): Promise<string> {
-    const status = await androidPaneManager.status()
-    const ready = status.devices.filter((device) => device.state === 'device')
+    // Cheap on the happy path: the device watcher's list, not a fresh `status()` (which also reads
+    // the display metrics) on every one of the several resolutions inside one tool command.
+    let devices = await androidPaneManager.currentDevices()
+    let ready = devices.filter((device) => device.state === 'device')
     const target = options.getSerial()?.trim() || null
+
     if (target && !ready.some((device) => device.serial === target)) {
+      // The watcher snapshot can be a few hundred ms old. Confirm before refusing so a just-added
+      // phone is not reported missing.
+      devices = await androidPaneManager.listDevices()
+      ready = devices.filter((device) => device.state === 'device')
+    }
+
+    if (target && !ready.some((device) => device.serial === target)) {
+      // Say which state it is actually in: "not attached" for an unauthorized phone sends the
+      // person looking at the cable when the answer is on the phone's screen.
+      const attached = devices.find((device) => device.serial === target)
+      if (attached) {
+        throw new Error(
+          `Phone ${target} is attached but ${attached.state}. Authorize USB debugging on it, ` +
+            'then try again.',
+        )
+      }
       throw new Error(
         `Phone ${target} is no longer attached. Run status, then choose one with: use <serial>.`,
       )
     }
+
     const chosen = pick(ready)
-    if (chosen) return chosen
+    if (chosen) {
+      // The only-phone fallback is a target this conversation has now acted on. Remember it, so
+      // plugging a different phone later cannot silently become the phone this work continues on.
+      if (!target) await options.bindDevice(chosen)
+      return chosen
+    }
+
     if (ready.length > 1) {
       throw new Error(
         `${ready.length} phones are attached (${ready.map((device) => device.serial).join(', ')}). ` +
           'Choose one first: use <serial>.',
       )
     }
+    // Nothing usable: `status` is where the precise reason (unauthorized, no adb, …) lives.
+    const status = await androidPaneManager.status()
     throw new Error(status.problem ?? 'No Android device is attached.')
   }
 
@@ -274,7 +302,14 @@ function buildAndroidPaneFns(options: {
 
   async function session(): Promise<string> {
     const device = await serial()
-    if (streamId && captureSerial === device) return streamId
+    if (streamId && captureSerial === device) {
+      // A capture can end underneath us when the device watcher notices the phone was removed.
+      // Reuse only a stream that still exists; otherwise open a fresh one for the same target.
+      if (androidPaneManager.isStreamActive(streamId)) return streamId
+      streamId = null
+      capture = null
+      captureSerial = null
+    }
     // The target changed (or the capture ended): give the old phone back before opening another.
     if (streamId) {
       await androidPaneManager.stop(streamId).catch(() => {})

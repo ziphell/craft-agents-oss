@@ -487,10 +487,12 @@ export const CHANNEL_MAP = {
   'androidPane.onStreamFrame': listener(RPC_CHANNELS.androidPane.STREAM_FRAME),
   'androidPane.onStreamEnded': listener(RPC_CHANNELS.androidPane.STREAM_ENDED),
   'androidPane.onControlChanged': listener(RPC_CHANNELS.androidPane.CONTROL_CHANGED),
+  'androidPane.onDevicesChanged': listener(RPC_CHANNELS.androidPane.DEVICES_CHANGED),
   'browserPane.emptyStateLaunch': invoke(RPC_CHANNELS.browserPane.LAUNCH),
   'browserPane.onStateChanged': listener(RPC_CHANNELS.browserPane.STATE_CHANGED),
   'browserPane.onRemoved': listener(RPC_CHANNELS.browserPane.REMOVED),
   'browserPane.onInteracted': listener(RPC_CHANNELS.browserPane.INTERACTED),
+  'browserProfiles.onChanged': listener(RPC_CHANNELS.browserProfiles.CHANGED),
   'browserPane.onToolbarAction': listener(RPC_CHANNELS.browserPane.TOOLBAR_ACTION),
 
   // LLM Connections

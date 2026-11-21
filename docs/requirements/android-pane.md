@@ -39,11 +39,11 @@
 
 **连哪个 server**：**默认端口 5037，共享**。私有端口行不通——USB 设备是排他的，实测 5037 已抓设备时在 5038 起的 server **列到 0 个设备**。已有 server 就用它，没人监听才自己起；退出时只关自己起的那个。
 
-**生命周期**：归属靠 `startedByUs`——已有人在监听就直接用、退出不碰；只有本进程启动的才 `kill-server`。退出路径依次 `releaseAndroidSessions()`（结束每个会话的采集）→ `androidPaneManager.stopAll()`（结束所有剩余采集并移除全部 helper `adb forward`）→ `kill-server`，三步都 **await**（此前是 fire-and-forget，可能被 `app.exit()` 切断而留下自己起的 daemon）。关闭 Settings → App → Tools → Android device 只结束**agent 的**采集并回收空闲 serial 的 forward（`releaseAndroidSessions` + `releaseIdleHelpers`），人正在看的 pane 不受影响；adb server 不跟着关，因为它可能已被别的工具共享。agent 的 fns **按会话缓存**：否则每次工具调用都会新开一路采集，第一路占着 controller、后面全是 watcher，输入会被拒；超过 90s 没动作的 agent 采集会在下一次 `start()` 时被清掉，避免已结束的会话一直占着控制权。若本进程启动 server 之后别的工具又接入，退出时无法区分归属、仍会关掉——这是 adb 没有"谁启动的"查询 API 的取舍。手机上会留下 helper 的无障碍服务与常驻通知（下次连接的前提，可在系统设置里关闭）。
+**生命周期**：归属靠 `startedByUs`——已有人在监听就直接用、退出不碰；只有本进程启动的才 `kill-server`。退出路径依次 `releaseAndroidSessions()`（结束每个会话的采集）→ `androidPaneManager.stopAll()`（结束所有剩余采集并移除全部 helper `adb forward`）→ `kill-server`，三步都 **await**（此前是 fire-and-forget，可能被 `app.exit()` 切断而留下自己起的 daemon）。关闭 Settings → App → Tools → Android device 只结束**agent 的**采集并回收空闲 serial 的 forward（`releaseAndroidSessions` + `releaseIdleHelpers`），人正在看的 pane 不受影响；adb server 不跟着关，因为它可能已被别的工具共享。agent 的 fns **按会话缓存**：否则每次工具调用都会新开一路采集，第一路占着 controller、后面全是 watcher，输入会被拒；超过 90s 没动作的 agent 采集会在下一次 `start()` 时被清掉，避免已结束的会话一直占着控制权。若本进程启动 server 之后别的工具又接入，退出时无法区分归属、仍会关掉——这是 adb 没有"谁启动的"查询 API 的取舍。手机上会留下 helper 的无障碍服务与常驻通知（下次连接的前提，可在系统设置里关闭）。**设备监听**：第一次 `status()` 或 `start()` 时懒启动 `host:track-devices`，功能关闭和退出时 stop；失败按 2s 退避重连，列表没有变化时不广播。监听只用来结束已消失 serial 的采集、回收 helper 转发并通知 pane，不参与目标选择。
 
 **人机协作**：控制权按 serial 只有一份。agent 持有时，人的 pane 仍能看画面，但标题栏显示"Agent 正在操作"、画面上方有锁定提示，指针/滚轮/键盘在 `send` 这一层直接不发（管理端本来也会拒）。**反过来，人先打开 pane 不构成阻塞**：agent 开始操作时若控制权在人的 pane 上，agent 直接接管，pane 转为只读并锁定；agent 释放后 `release()` 把控制权交回仍开着的 pane，无需重开。控制者是 agent 还是另一窗口由流的 `clientId` 区分（`agent:<sessionId>`）。**正在做什么**沿用浏览器 chip 的做法：`android_tool` 的 `tool_start` 带着 `displayName — intent`，经 `setAndroidActivityReporter` 交给人机面板管理器，锁定时显示在画面上方的 chip 里；一轮结束时清掉文字但保留采集（下一轮第一次工具调用会重新写上）。agent 结束、被 90s 空闲 sweep、或切换到别的手机时，`release()` 把控制权交给仍在看的人并广播 `control-changed`，面板自动解锁，无需重开。
 
-**多台手机**：没有"取第一台"的隐式规则。`status` 列出全部设备（含 `unauthorized` 等状态）；只有一台已授权时自动使用，多台时 `start()` 不带 serial 会直接报错，agent 必须先 `use <serial>`、pane 必须先在选择器里点一台。`controller` 按 serial 隔离（`Map<serial, streamId>`），所以驱动第二台手机不会被第一台的观看者挡住。`use` 切换会结束上一台的采集并清空 `snapshot` token。**选择属于会话**：`use` 与 pane 选择器写的是同一个字段（会话的 `androidSerial`，随会话持久化），换回这个会话、拔插后重连仍是同一台；子会话继承父会话的手机，就像继承工作目录。手机 pane 跟随当前聚焦的会话——切换会话即切换显示的手机，避免"开着 A 会话的界面，操作到了 B 会话的手机"。同机多 agent 仍是"先到者独占"：另一会话只能看，输入会被告知已被占用；没有排队/接管语义。
+**多台手机**：没有"取第一台"的隐式规则。`status` 列出全部设备（含 `unauthorized` 等状态）；只有一台已授权时自动使用，多台时 `start()` 不带 serial 会直接报错，agent 必须先 `use <serial>`、pane 必须先在选择器里点一台。**隐式使用也会落成显式选择**：会话没有绑定、当时只有一台手机时，agent 第一次实际动作会把那台写进会话；之后换一台手机（哪怕仍然只剩一台）会按名字拒绝，要求重新 `use`，不静默换机。`controller` 按 serial 隔离（`Map<serial, streamId>`），所以驱动第二台手机不会被第一台的观看者挡住。`use` 切换会结束上一台的采集并清空 `snapshot` token。**选择属于会话**：`use` 与 pane 选择器写的是同一个字段（会话的 `androidSerial`，随会话持久化），换回这个会话、拔插后重连仍是同一台；子会话继承父会话的手机，就像继承工作目录。手机 pane 跟随当前聚焦的会话——切换会话即切换显示的手机，避免"开着 A 会话的界面，操作到了 B 会话的手机"。**设备监听只改变可用性，不改变目标**：`host:track-devices` 稳定后广播 `devices-changed`，pane 重新读 `status`；绑定机拔掉就停采集并回选择器，重新插上就恢复画面，但绝不会自动切到另一台。同机多 agent 仍是"先到者独占"：另一会话只能看，输入会被告知已被占用；没有排队/接管语义。
 
 ## 4. 通道
 
@@ -56,6 +56,7 @@
 | `android-pane:stream-frame` | 推送，**单播** | H.264 包（`config` / `key` / `delta`） |
 | `android-pane:stream-ended` | 推送，单播 | 采集自行结束 |
 | `android-pane:control-changed` | 推送，**广播** | 该 serial 的控制者变化：agent 接管、释放、或提升下一个观看者 |
+| `android-pane:devices-changed` | 推送，**广播** | 设备列表稳定后（300ms 去抖）通知 panes 重新读 `status` |
 
 一条采集、多个观看者。**起第二路 scrcpy 是错的**：它会覆盖正在运行的 jar，并把同名反向隧道重绑一次。
 

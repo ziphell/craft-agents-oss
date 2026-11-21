@@ -16,6 +16,11 @@ export interface BrowserProfilePromptState {
   name: string
   /** The profile a user switched away from, until a turn announces it. */
   previousName?: string
+  /**
+   * The conversation's own pick no longer exists. The model is told which profile unnamed work
+   * uses now and why, so acting in the fallback is visible rather than silent.
+   */
+  deletedPick?: string
 }
 
 const states = new Map<string, BrowserProfilePromptState>()
@@ -29,24 +34,28 @@ const states = new Map<string, BrowserProfilePromptState>()
 export function setBrowserProfilePromptState(
   sessionId: string,
   name: string,
-  options?: { announceFrom?: string },
+  options?: { announceFrom?: string; deletedPick?: string | null },
 ): void {
   const current = states.get(sessionId)
+  // `deletedPick` is tri-state: omitted keeps what the state already says, `null` clears it.
+  const deletedPick =
+    options?.deletedPick === undefined ? current?.deletedPick : options.deletedPick ?? undefined
+  const announceFrom = options?.announceFrom ?? current?.previousName
+
   if (current?.name === name) {
-    // Same profile: keep any pending announcement it already carries.
-    if (current.previousName === undefined && options?.announceFrom) {
-      states.set(sessionId, { name, previousName: options.announceFrom })
-    }
+    if (!options?.announceFrom && deletedPick === current.deletedPick) return
+    states.set(sessionId, {
+      name,
+      ...(announceFrom ? { previousName: announceFrom } : {}),
+      ...(deletedPick ? { deletedPick } : {}),
+    })
     return
   }
 
   states.set(sessionId, {
     name,
-    ...(options?.announceFrom
-      ? { previousName: options.announceFrom }
-      : current?.previousName
-        ? { previousName: current.previousName }
-        : {}),
+    ...(announceFrom ? { previousName: announceFrom } : {}),
+    ...(deletedPick ? { deletedPick } : {}),
   })
 }
 

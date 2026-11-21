@@ -38,8 +38,7 @@ import { parseMentions } from '@/lib/mentions'
 import type { TabRef } from '@craft-agent/shared/mentions'
 import { browserInstancesAtom, filterInstancesForWorkspace } from '@/atoms/browser-pane'
 import { windowIsRemoteAtom, windowServerScopeAtom } from '@/atoms/window-mode'
-import { browserProfilesAtom } from '@/atoms/browser-profiles'
-import { sessionAtomFamily, sessionMetaMapAtom } from '@/atoms/sessions'
+import { sessionMetaMapAtom } from '@/atoms/sessions'
 import { tabRefOf } from '@/components/browser/utils'
 import { RichTextInput, type RichTextInputHandle } from '@/components/ui/rich-text-input'
 import { useInputAvailableHeight } from '@/hooks/useInputAvailableHeight'
@@ -107,7 +106,6 @@ import {
 import { WorkingDirectorySelector, formatPathForDisplay } from './WorkingDirectorySelector'
 import { CompactPermissionModeSelector } from './CompactPermissionModeSelector'
 import { CompactModelSelector } from './CompactModelSelector'
-import { CompactProfileSelector } from './CompactProfileSelector'
 import {
   groupConnectionsByProvider,
   modelLabel,
@@ -476,23 +474,10 @@ export function FreeFormInput({
   }, [allBrowserInstances, workspaceId, serverScope])
 
   /**
-   * A conversation can keep a pick whose profile has since been deleted (the window stays usable),
-   * but it cannot send: the person has to choose an existing profile first. Derived from the live
-   * session + registry so the guard updates the moment either changes.
-   */
-  const sessionForProfile = useAtomValue(sessionAtomFamily(sessionId ?? ''))
-  const browserProfiles = useAtomValue(browserProfilesAtom)
-  const pickedBrowserProfile = sessionForProfile?.browserProfile?.trim()
-  const browserProfileMissing =
-    !!pickedBrowserProfile
-    && browserProfiles.length > 0
-    && !browserProfiles.some((profile) => profile.id === pickedBrowserProfile)
-
-  /**
-   * The same holds for the folder this conversation works in: the path stays in the header, but
-   * once its folder is gone no turn may start. The check runs where the path lives (the server),
-   * so remote workspaces answer for their own disk. A folder that is re-created makes it valid
-   * again; the next send re-checks server-side regardless.
+   * The folder this conversation works in. The path stays in the header, but once its folder is
+   * gone no turn may start. The check runs where the path lives (the server), so remote
+   * workspaces answer for their own disk. A folder that is re-created makes it valid again; the
+   * next send re-checks server-side regardless.
    */
   const pickedWorkingDirectory = workingDirectory?.trim()
   const [workingDirectoryCheck, setWorkingDirectoryCheck] = React.useState<
@@ -1362,10 +1347,6 @@ export function FreeFormInput({
     // Tutorial may disable sending to guide user through specific steps
     if (disableSend) return false
 
-    // The conversation's browser profile no longer exists. Keep the reference visible (its window
-    // stays usable), but no turn may start until the person picks a valid one.
-    if (browserProfileMissing) return false
-
     // The conversation's working directory was removed. Keep the path visible, but the person has
     // to point the conversation at an existing folder before a turn can start.
     if (workingDirectoryMissing) return false
@@ -1419,7 +1400,7 @@ export function FreeFormInput({
     })
 
     return true
-  }, [input, attachments, followUpItems, disabled, disableSend, browserProfileMissing, workingDirectoryMissing, isProcessing, t, onInputChange, onAttachmentsChange, onSubmit, skills, sources, optimisticSourceSlugs, onSourcesChange, onWorkingDirectoryChange, homeDir])
+  }, [input, attachments, followUpItems, disabled, disableSend, workingDirectoryMissing, isProcessing, t, onInputChange, onAttachmentsChange, onSubmit, skills, sources, optimisticSourceSlugs, onSourcesChange, onWorkingDirectoryChange, homeDir])
 
   // Listen for craft:submit-input events (simulate pressing the Send button)
   React.useEffect(() => {
@@ -2086,8 +2067,6 @@ export function FreeFormInput({
               missing={workingDirectoryMissing}
             />
           )}
-          {/* The conversation's browser profile, right of the folder it works in. */}
-          {sessionId && <CompactProfileSelector sessionId={sessionId} />}
           </div>
           )}
 
@@ -2197,8 +2176,6 @@ export function FreeFormInput({
               missing={workingDirectoryMissing}
             />
           )}
-          {/* The conversation's browser profile, right of the folder it works in. */}
-          {sessionId && <CompactProfileSelector sessionId={sessionId} />}
 
           </div>
           )}
@@ -2638,12 +2615,10 @@ export function FreeFormInput({
               size="icon"
               aria-label={t('shortcuts.sendMessage')}
               className="send-btn h-7 w-7 rounded-full shrink-0 ml-2"
-              disabled={!hasContent || disabled || disableSend || browserProfileMissing || workingDirectoryMissing}
-              title={browserProfileMissing
-                ? t('composer.browserProfileMissingHint', 'This profile was deleted. Choose a valid profile before sending.')
-                : workingDirectoryMissing
-                  ? t('composer.workingDirectoryMissingHint', 'This folder no longer exists. Choose an existing working directory before sending.')
-                  : undefined}
+              disabled={!hasContent || disabled || disableSend || workingDirectoryMissing}
+              title={workingDirectoryMissing
+                ? t('composer.workingDirectoryMissingHint', 'This folder no longer exists. Choose an existing working directory before sending.')
+                : undefined}
               data-tutorial="send-button"
             >
               <ArrowUp className="h-4 w-4" />

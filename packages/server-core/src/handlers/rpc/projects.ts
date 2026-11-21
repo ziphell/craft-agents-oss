@@ -167,6 +167,12 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
 
     const updated = updateProject(workspace.rootPath, projectSlug, patch)
 
+    // A project default is inherited by conversations with no own pick; the top bar resolves
+    // against it, so a change has to reach windows other than the one that saved it.
+    if ('browserProfile' in patch) {
+      pushTyped(server, RPC_CHANNELS.browserProfiles.CHANGED, { to: 'all' })
+    }
+
     await broadcastChanged(workspaceId, workspace.rootPath)
     return updated
   })

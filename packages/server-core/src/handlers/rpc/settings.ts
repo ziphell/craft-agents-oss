@@ -11,7 +11,7 @@ import { getWorkspaceOrThrow } from '@craft-agent/server-core/handlers'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { ServerHandlerContext } from '@craft-agent/server-core/bootstrap'
 import type { HandlerDeps } from '../handler-deps'
-import { requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
+import { pushTyped, requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
 import { isValidWorkingDirectory } from '../../utils/path-validation'
 
 export const HANDLED_CHANNELS = [
@@ -269,6 +269,12 @@ export function registerSettingsHandlers(
     // Save the config
     saveWorkspaceConfig(workspace.rootPath, config)
     deps.platform.logger.info(`Workspace setting updated: ${key} = ${JSON.stringify(normalizedValue)}`)
+    // A changed workspace default re-resolves every conversation without its own pick, and the
+    // top bar reads that resolution: tell the windows instead of leaving the badge on the old
+    // profile until somebody switches sessions.
+    if (key === 'browserProfile') {
+      pushTyped(server, RPC_CHANNELS.browserProfiles.CHANGED, { to: 'all' })
+    }
   })
 
   // ============================================================

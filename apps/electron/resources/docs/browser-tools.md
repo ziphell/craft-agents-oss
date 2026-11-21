@@ -6,10 +6,10 @@ Use `browser_tool` to control built-in browser windows (Chromium) inside Craft A
 
 ## Browser usage paths
 
-1. **In-session tool surface:** `browser_tool` for this server's own browser; `device_tool` with `{"device":"<id>","tool":"browser","args":{"command":"…"}}` for a **named** device's browser, over the same command line and the same rules below. `{"tool":"devices"}` says which devices exist and whether each allows `browser`. On a server with no browser of its own (headless), `browser_tool` is unavailable and the device door is the only one.
+1. **In-session tool surface:** `browser_tool` for this server's own browser; `device_tool` with `{"device":"<id>","tool":"browser","args":{"command":"…"}}` for a **named** device's browser, over the same command line and the same rules below. `{"tool":"devices"}` says which devices are usable right now and whether each allows `browser`. On a server with no browser of its own (headless), `browser_tool` is unavailable and the device door is the only one.
 2. **Secondary helper CLI:** `bun run browser-tool --help` for `browser_tool` command templates (`bun run browser-tool template navigate`), and `bun run browser-tool parse-url <url>` for safe URL diagnostics outside agent turns
 
-Windows, tabs and profiles belong to the machine that runs the command: a tab opened through one door does not exist through the other.
+Windows, tabs and profiles belong to the machine that runs the command: a tab opened through one door does not exist through the other. Keyboard shortcuts follow that machine's platform too — `paste` on a macOS device is Cmd+V even when the server runs on Windows.
 
 ---
 
@@ -30,7 +30,7 @@ Use browser workflows when creating a source would add unnecessary overhead for 
 
 ## Core workflow
 
-There is one browser window per **workspace and browser profile**. A command with no `--profile <name-or-id>` works in the profile this conversation is set to — its own pick, then its project's default, then the workspace default, then the built-in **Default** — and does not fall back to Default while another one is selected. Never in the profile of the tab it is on, either. That is how **one conversation drives two profiles at once**: name a profile on the commands meant for it, and the unnamed ones stay in the conversation's profile. `profiles` lists the names and ids; an unknown name is refused rather than falling back to Default.
+There is one browser window per **workspace and browser profile**. A command with no `--profile <name-or-id>` works in the profile this conversation is set to — its own pick, then its project's default, then the workspace default, then the built-in **Default** — and does not fall back to Default while another one is selected. Never in the profile of the tab it is on, either. That is how **one conversation drives two profiles at once**: name a profile on the commands meant for it, and the unnamed ones stay in the conversation's profile. `profiles` lists the names and ids; an unknown name is refused rather than falling back to Default. The profile is fixed for the turn when the turn starts: a settings change mid-turn applies from the next turn, and if that profile is deleted mid-turn, unnamed commands are refused — name another one with `--profile`, or retry next turn.
 
 Recommended flow:
 1. `navigate <url>` — go there in your tab; with none it gives you one (that profile's window is created if it is not up, and the tab it was born with becomes yours — a window that has been shown gets a new tab behind the person's)

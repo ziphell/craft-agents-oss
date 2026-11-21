@@ -21,6 +21,7 @@ import type {
   AndroidStreamFrame,
   AndroidPaneStatus,
   AndroidControlChanged,
+  AndroidDevicesChanged,
   DeepLinkNavigation,
   TaskGenerateResult,
 } from './dto'
@@ -75,6 +76,8 @@ export interface BroadcastEventMap {
   [RPC_CHANNELS.browserPane.STATE_CHANGED]: [info: BrowserInstanceInfo]
   [RPC_CHANNELS.browserPane.REMOVED]: [id: string]
   [RPC_CHANNELS.browserPane.INTERACTED]: [id: string]
+  /** Profile registry or an inherited default changed; conversation resolution may differ now. */
+  [RPC_CHANNELS.browserProfiles.CHANGED]: []
   /** One frame, to the single client that is watching that tab (docs/requirements/browser-view-streaming.md). */
   [RPC_CHANNELS.browserPane.STREAM_FRAME]: [frame: BrowserStreamFrame]
   /** The watched stream ended on its own — the tab or window is gone. */
@@ -87,6 +90,8 @@ export interface BroadcastEventMap {
   [RPC_CHANNELS.androidPane.STREAM_ENDED]: [streamId: string, reason: string]
   /** The phone's pointer changed hands; every pane on that serial reacts. */
   [RPC_CHANNELS.androidPane.CONTROL_CHANGED]: [event: AndroidControlChanged]
+  /** The attached phone list settled; panes re-read `status`. */
+  [RPC_CHANNELS.androidPane.DEVICES_CHANGED]: [event: AndroidDevicesChanged]
   /** Device presence and who is driving it, for a pane that is open without a stream. */
   [RPC_CHANNELS.androidPane.STATUS]: [status: AndroidPaneStatus]
 

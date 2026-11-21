@@ -72,8 +72,21 @@ export function AndroidStreamViewer({
   const [phase, setPhase] = useState<Phase>({ kind: 'connecting' })
   /** A pick that has nowhere to be remembered (the pane was opened outside a conversation). */
   const [localSerial, setLocalSerial] = useState<string | null>(null)
+  /**
+   * The phone the implicit "only one attached" rule chose for this unbound pane. Kept apart from
+   * `localSerial` so that replacing that phone is recognised as a different device and asks,
+   * instead of being adopted silently on the next pass.
+   */
+  const implicitPickRef = useRef<string | null>(null)
   /** The conversation's choice wins; the local one only fills in when there is no conversation. */
   const selectedSerial = serial ?? localSerial
+  /**
+   * Whether the phone this pane should watch is usable right now. It flips only when availability
+   * changes, so plugging an unrelated phone in does not tear a live stream down and rebuild it.
+   */
+  const [targetReady, setTargetReady] = useState(false)
+  /** Bumped when adb reports a device-list change; the status pass re-reads availability. */
+  const [deviceTick, setDeviceTick] = useState(0)
   /**
    * Who else holds the phone's pointer. While somebody does, this pane watches — it never sends
    * input, and says who is driving instead of leaving the blocked controls unexplained.
@@ -159,7 +172,17 @@ export function AndroidStreamViewer({
   // changing its pick) starts from that conversation's own state, not from the last pane-local one.
   useEffect(() => {
     setLocalSerial(null)
+    implicitPickRef.current = null
   }, [sessionId, serial])
+
+  // adb tells us when the attached list settles. Availability is all this changes: a missing phone
+  // becomes a chooser or an error, a returning one reopens the stream, and the conversation's
+  // target is never silently swapped for another phone.
+  useEffect(() => {
+    return window.electronAPI.androidPane.onDevicesChanged(() => {
+      setDeviceTick((tick) => tick + 1)
+    })
+  }, [])
 
   // Ask first: "no adb installed", "no device" and "not authorised" have different fixes, and
   // starting a stream only to catch its failure loses that distinction in a generic error.
@@ -174,6 +197,7 @@ export function AndroidStreamViewer({
         if (cancelled) return
         const ready = status.devices.filter((device) => device.state === 'device')
         if (ready.length === 0) {
+          setTargetReady(false)
           setPhase({
             kind: 'error',
             message: status.problem ?? t('androidPane.noDevice', '没有发现已连接的手机'),
@@ -181,14 +205,31 @@ export function AndroidStreamViewer({
           return
         }
         if (serial) {
-          if (ready.some((device) => device.serial === serial)) return
+          if (ready.some((device) => device.serial === serial)) {
+            setTargetReady(true)
+            return
+          }
+          setTargetReady(false)
           setPhase({ kind: 'choose', devices: ready })
           return
         }
         if (ready.length === 1) {
-          setLocalSerial(ready[0]!.serial)
+          const only = ready[0]!.serial
+          // An unbound pane that was showing a phone which is now gone does not silently adopt
+          // the replacement: it is a different device, so it asks like any other choice.
+          if (implicitPickRef.current && implicitPickRef.current !== only) {
+            setLocalSerial(null)
+            setTargetReady(false)
+            setPhase({ kind: 'choose', devices: ready })
+            return
+          }
+          implicitPickRef.current = only
+          setLocalSerial(only)
+          setTargetReady(true)
           return
         }
+        setLocalSerial(null)
+        setTargetReady(false)
         setPhase({ kind: 'choose', devices: ready })
       } catch (error) {
         setPhase({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
@@ -197,10 +238,10 @@ export function AndroidStreamViewer({
     return () => {
       cancelled = true
     }
-  }, [serial, t])
+  }, [serial, deviceTick, t])
 
   useEffect(() => {
-    if (!selectedSerial) return
+    if (!selectedSerial || !targetReady) return
     let cancelled = false
     let streamId: string | null = null
     setPhase({ kind: 'connecting' })
@@ -258,7 +299,7 @@ export function AndroidStreamViewer({
       decoderRef.current?.close()
       decoderRef.current = null
     }
-  }, [decode, selectedSerial, setHolder, t])
+  }, [decode, selectedSerial, setHolder, targetReady, t])
 
   const send = useCallback((events: AndroidStreamInput[]) => {
     // Somebody else holds the pointer: this pane watches, so nothing is even sent to be refused.
@@ -309,7 +350,10 @@ export function AndroidStreamViewer({
             setPhase({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
           })
       } else {
+        implicitPickRef.current = next
         setLocalSerial(next)
+        // The chooser only lists usable phones, so the pick is watchable right now.
+        setTargetReady(true)
       }
     },
     [sessionId],

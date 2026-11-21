@@ -119,6 +119,23 @@ describe('PromptBuilder volatile/stable context split (issue #862)', () => {
     expect(nextTurn).not.toContain('browserProfileChanged:')
   })
 
+  // A deleted own pick is allowed to fall back, but never silently: the prompt names the fallback
+  // and the pick that disappeared in the same volatile block.
+  it('names the fallback and the deleted pick when the conversation profile is gone', () => {
+    setBrowserProfilePromptState(SESSION_ID, 'Default', { deletedPick: 'work-old' })
+    const text = makeBuilder().buildVolatileContextParts(OPTS, SOURCE_BLOCK).join('\n')
+    expect(text).toContain('browserProfile: Default')
+    expect(text).toContain('browserProfileFallback:')
+    expect(text).toContain('work-old')
+    expect(text).not.toContain('browserProfileNote:')
+
+    // An explicit pick clears the notice.
+    setBrowserProfilePromptState(SESSION_ID, 'Work', { deletedPick: null })
+    const cleared = makeBuilder().buildVolatileContextParts(OPTS, SOURCE_BLOCK).join('\n')
+    expect(cleared).toContain('browserProfile: Work')
+    expect(cleared).not.toContain('browserProfileFallback:')
+  })
+
   // A headless hub has no `browser_tool` to learn from; the host has to say so, or the agent reads
   // the refusal as a broken setup and keeps retrying. Same volatile channel as the profile.
   it('tells a browser-less server that it has no browser, on the volatile tail only', () => {

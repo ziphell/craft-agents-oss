@@ -51,7 +51,6 @@ import {
 import {
   browserProfilesAtom,
   DEFAULT_BROWSER_PROFILE_ID,
-  optimisticSessionProfileAtom,
   refreshBrowserProfilesAtom,
 } from '@/atoms/browser-profiles'
 import { useAppShellContext } from '@/context/AppShellContext'
@@ -192,66 +191,80 @@ export function BrowserTabStrip({
   }, [refreshBrowserProfiles])
 
   /**
-   * The profile this conversation works in — the same answer the composer and the agent's
-   * unnamed commands use: the conversation's own pick, then the workspace default, then Default.
+   * Something the server resolves against moved: the registry, a project default, or the workspace
+   * default. Those edits do not touch the session, so nothing else would wake this strip — and a
+   * badge still pointing at the previous profile is exactly the "did that take effect?" confusion
+   * the removed composer picker caused.
+   */
+  const [resolveTick, setResolveTick] = useState(0)
+  useEffect(() => {
+    const api = window.electronAPI?.browserProfiles
+    if (!api) return
+    return api.onChanged(() => {
+      void refreshBrowserProfiles()
+      setResolveTick((tick) => tick + 1)
+    })
+  }, [refreshBrowserProfiles])
+
+  /**
+   * The profile this conversation works in — the same answer the agent's unnamed commands use: the
+   * conversation's own pick, then the project default, then the workspace default, then Default.
    *
    * The badge deliberately does **not** follow the window the person last focused. That is
-   * attention, not a profile choice, and making the badge follow it left the badge, the
-   * composer and the agent disagreeing about which profile was "current" (用户报告).
+   * attention, not a profile choice, and making the badge follow it left the badge and the agent
+   * disagreeing about which profile was "current" (用户报告).
    *
-   * Resolved over RPC because only the server sees the conversation's pick and the workspace
-   * default together. `activeSession.browserProfile` is the raw pick, and watching it re-resolves
+   * Resolved over RPC because only the server sees the conversation's pick and the inherited
+   * defaults together. `activeSession.browserProfile` is the raw pick, and watching it re-resolves
    * after a switch (the event processor writes it onto the session).
    */
   const activeSession = useAtomValue(sessionAtomFamily(activeSessionId ?? ''))
   const [conversationProfileId, setConversationProfileId] = useState<string | null>(null)
+  /** The conversation's own pick was deleted; unnamed browser commands are refused. */
+  const [conversationProfileInvalid, setConversationProfileInvalid] = useState(false)
   useEffect(() => {
     if (!activeSessionId || instancesOverride) {
       setConversationProfileId(null)
+      setConversationProfileInvalid(false)
       return
     }
     const api = window.electronAPI?.browserProfiles
     if (!api) {
       setConversationProfileId(null)
+      setConversationProfileInvalid(false)
       return
     }
     let cancelled = false
     void api
       .resolve(activeSessionId)
       .then((resolved) => {
-        if (!cancelled) setConversationProfileId(resolved.effectiveProfileId)
+        if (cancelled) return
+        setConversationProfileId(resolved.effectiveProfileId)
+        setConversationProfileInvalid(resolved.sessionProfileInvalid)
       })
       .catch(() => {
-        if (!cancelled) setConversationProfileId(null)
+        if (cancelled) return
+        setConversationProfileId(null)
+        setConversationProfileInvalid(false)
       })
     return () => {
       cancelled = true
     }
-  }, [activeSessionId, activeSession?.browserProfile, browserProfiles.length, instancesOverride])
+  }, [activeSessionId, activeSession?.browserProfile, browserProfiles.length, instancesOverride, resolveTick])
 
   /**
-   * The profile the composer just picked, read before this side's own resolution catches up.
-   *
-   * The pick is persisted and announced before `browserProfiles.resolve` can report it, so without
-   * this the badge switched one beat after the composer did. The entry is dropped once the resolved
-   * value agrees, and ignored after a few seconds if it never does.
+   * The only recovery path for a deleted pick now that the composer has no picker: clear the
+   * conversation's own choice and let it follow its project/workspace default again.
    */
-  const optimisticProfiles = useAtomValue(optimisticSessionProfileAtom)
-  const setOptimisticProfiles = useSetAtom(optimisticSessionProfileAtom)
-  const pendingProfile = activeSessionId ? optimisticProfiles[activeSessionId] : undefined
-  const pendingProfileId =
-    pendingProfile && Date.now() - pendingProfile.at < 5_000 ? pendingProfile.profileId : undefined
-  const effectiveConversationProfileId = pendingProfileId ?? conversationProfileId
+  const resetConversationProfile = useCallback(() => {
+    if (!activeSessionId) return
+    void window.electronAPI
+      .sessionCommand(activeSessionId, { type: 'setBrowserProfile', profileId: null })
+      .then(() => setResolveTick((tick) => tick + 1))
+      .catch(() => {})
+  }, [activeSessionId])
 
-  useEffect(() => {
-    if (!activeSessionId || !pendingProfileId || pendingProfileId !== conversationProfileId) return
-    setOptimisticProfiles((prev) => {
-      if (prev[activeSessionId]?.profileId !== pendingProfileId) return prev
-      const nextState = { ...prev }
-      delete nextState[activeSessionId]
-      return nextState
-    })
-  }, [activeSessionId, pendingProfileId, conversationProfileId, setOptimisticProfiles])
+  const effectiveConversationProfileId = conversationProfileId
 
   const instancesRef = useRef(effectiveInstances)
   const removeReconcileTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -849,6 +862,22 @@ export function BrowserTabStrip({
       )}
 
       <StyledDropdownMenuContent align="end" minWidth="min-w-64">
+        {/* A deleted pick is a broken target, not a hint to fall back. This is where the person
+            repairs it; the agent is refused until they do. */}
+        {activeSessionId && conversationProfileInvalid && (
+          <>
+            <StyledDropdownMenuItem onSelect={resetConversationProfile}>
+              <div className="flex w-full items-center gap-2">
+                <Icons.AlertTriangle className="h-3.5 w-3.5 shrink-0 text-destructive" />
+                <span className="flex-1 truncate text-destructive">
+                  {t('browser.profileDeletedReset')}
+                </span>
+              </div>
+            </StyledDropdownMenuItem>
+            <StyledDropdownMenuSeparator />
+          </>
+        )}
+
         {/*
           The browser window for the conversation's profile is laid out flat: its profile (when there is a
           choice of profiles), its tabs, then its own actions. That is the window this

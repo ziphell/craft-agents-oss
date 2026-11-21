@@ -167,6 +167,7 @@
   "browser.openedByYou": "你",
   "browser.pickElement": "在页面上选择元素",
   "browser.pickHint": "点击选中元素，拖动可框选多个",
+  "browser.profileDeletedReset": "清除已删除的 profile 选择",
   "browser.readyDescription": "让任何会话使用此浏览器来完成研究、填写表单、质检或数据提取等任务。左侧标签栏里的 + 可以再开一个标签页。",
   "browser.readyTitle": "浏览器已准备就绪 ;)",
   "browser.recordFailed": "无法录制此标签页",

@@ -31,6 +31,11 @@ export function registerAndroidHandlers(server: RpcServer, _deps: HandlerDeps): 
   androidPaneManager.setControlListener((event) => {
     pushTyped(server, RPC_CHANNELS.androidPane.CONTROL_CHANGED, { to: 'all' }, event)
   })
+  // Availability changes are global too: a pane in any window has to hear that the phone it was
+  // showing was unplugged, or that the one it was waiting for came back.
+  androidPaneManager.setDeviceListener((event) => {
+    pushTyped(server, RPC_CHANNELS.androidPane.DEVICES_CHANGED, { to: 'all' }, event)
+  })
 
   server.handle(RPC_CHANNELS.androidPane.STATUS, async () => androidPaneManager.status())
 

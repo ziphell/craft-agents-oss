@@ -402,27 +402,24 @@ export function getBrowserProfiles(): BrowserProfile[] {
 /**
  * The effective browser profile for a conversation.
  *
- * The conversation's **own** pick is kept even when its profile was deleted: that is an explicit
- * "invalid reference" the UI shows, and sending is blocked until the person picks a valid one. The
- * project and workspace defaults, which the conversation only inherits, skip ids that no longer
- * exist and fall through to the next level — so a deleted project/workspace default never strands
- * a conversation that never chose it.
+ * Ids that no longer exist are skipped and the next level answers. That includes the
+ * conversation's own pick: the prompt tells the model at the start of each turn which profile
+ * unnamed work uses and that the old pick is gone, so falling through is visible rather than
+ * silent. An explicit `--profile` remains the way to reach another account.
  */
 export function resolveConversationBrowserProfileId(
   sessionProfileId?: string | null,
   projectProfileId?: string | null,
   workspaceDefaultProfileId?: string | null,
 ): string {
-  const sessionPick = sessionProfileId?.trim()
-  if (sessionPick) return sessionPick;
-
   const profiles = getBrowserProfiles();
   const existing = (id?: string | null): string | undefined => {
     const trimmed = id?.trim();
     return trimmed && profiles.some((profile) => profile.id === trimmed) ? trimmed : undefined;
   };
   return (
-    existing(projectProfileId)
+    existing(sessionProfileId)
+    ?? existing(projectProfileId)
     ?? existing(workspaceDefaultProfileId)
     ?? DEFAULT_BROWSER_PROFILE_ID
   );

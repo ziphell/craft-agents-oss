@@ -155,6 +155,48 @@ describe('device_tool — explicit proxy routing', () => {
     expect(calls[0]?.clientId).toBe('c-shell')
   })
 
+  it('prefers this workspace’s connection, because roots are authorized per connection', async () => {
+    const { fns, calls } = setup([
+      client({ clientId: 'c-free', deviceId: 'office', name: 'office', workspaceId: null, capabilities: [CLIENT_DEVICE_EXEC] }),
+      client({ clientId: 'c-other', deviceId: 'office', name: 'office', workspaceId: 'ws-2', capabilities: [CLIENT_DEVICE_EXEC] }),
+      client({ clientId: 'c-here', deviceId: 'office', name: 'office', workspaceId: 'ws-1', capabilities: [CLIENT_DEVICE_EXEC] }),
+    ])
+
+    await fns.exec('office', { command: 'ls' })
+    expect(calls[0]?.clientId).toBe('c-here')
+  })
+
+  it('lists the folders of the connection a call from this workspace will use', async () => {
+    const { fns } = setup([
+      client({
+        clientId: 'c-other', deviceId: 'office', name: 'office', workspaceId: 'ws-2',
+        allowedRoots: ['/other'], capabilities: [CLIENT_DEVICE_EXEC],
+      }),
+      client({
+        clientId: 'c-here', deviceId: 'office', name: 'office', workspaceId: 'ws-1',
+        allowedRoots: ['/mine'], capabilities: [CLIENT_DEVICE_EXEC],
+      }),
+    ])
+
+    const devices = await fns.list()
+    // The union across connections would list `/other`, which this workspace's call cannot touch.
+    expect(devices.find((device) => device.id === 'office')?.allowedRoots).toEqual(['/mine'])
+  })
+
+  it('names the state of known devices when the name does not match', async () => {
+    const { fns, registry } = setup([])
+    registry.ensure({ deviceId: 'old', name: 'Old machine' })
+
+    let message = ''
+    try {
+      await fns.exec('typo', { command: 'ls' })
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error)
+    }
+    expect(message).toContain('Known devices:')
+    expect(message).toContain('Old machine (old) — offline')
+  })
+
   it('does not list this server’s own machine as a device', async () => {
     const { fns } = setup([
       client({ clientId: 'c-local', mode: 'local', deviceId: 'hub', capabilities: [CLIENT_DEVICE_EXEC, CLIENT_DEVICE_FS] }),

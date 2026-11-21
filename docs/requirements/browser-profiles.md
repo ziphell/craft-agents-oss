@@ -79,20 +79,21 @@
 
 - 项目详情 → Settings → **工作目录下方**的「浏览器 Profile」。
 - 可留空；留空时该项目里的对话跟随工作区默认。
-- 只影响"没有自己选择"的对话；对话在对话框里仍可覆盖。
+- 只影响"没有自己选择"的对话；已有会话仍保留自己的选择（本地 UI 不再提供修改入口）。
 
 ### 5.4 对话框
 
-- profile 选择器显示**当前生效的 profile**（会话 → 项目 → 工作区 → Default），菜单列出全部 profile。
-- 选中"继承的那一项"（项目默认，没有则工作区默认，再没有则 Default）会清空会话自己的选择，继续跟随；选其他项则固定。
-- tooltip 面向用户：`Agent 默认使用这个浏览器 profile。`
+- **没有 profile 选择器。** 原选择器显示的是"解析后的 profile"，但切换只影响下一次开标签，当前窗口不变，很容易被读成"没生效"；手机面板也没有同类选择器，选择都发生在各自的入口（顶栏窗口菜单 / 手机 pane）。
+- 对话的 profile 由项目默认 → 工作区默认 → `Default` 解析决定；已有会话若曾选过 profile，该选择继续生效（服务端字段保留），但本地 UI 不再提供修改入口。
+- **显式选择失效时回落，但提示词明说**：会话自己选过的 profile 被删除后，解析按项目默认 → 工作区默认 → `Default` 回落；同时 prompt 里写 `browserProfileFallback`，点名"原来的选择已删除，未命名命令现在用哪个 profile"。这样下一轮开始时指向变了，但 agent 是被明确告知的，不是静默换账号；`--profile` 仍可显式指定其他 profile。
 
 ### 5.5 顶栏
 
 - 只有一个浏览器控件，**跟随对话**，不跟随"人最后点过的窗口"；注意力不是 profile 选择。
 - 有窗口时显示该 profile 窗口的徽标：favicon + 网页标题 + 标签数；徽标上**不重复显示 profile 名**。
 - 该 profile 没有窗口时只显示地球图标（tooltip：打开浏览器），不再显示 profile 名；只有内置 `Default` 一个 profile 时，点地球**直接打开**，不出只有一项的下拉。
-- 对话选中的 profile 被删除后，顶栏仍指向该 profile 的旧窗口（如果还开着），标签显示"已删除的 profile"；它不会自动切到别的窗口，但该对话的发送会被禁用。
+- 对话选中的 profile 被删除后，顶栏照常显示**生效的那个** profile 窗口（解析已回落到继承默认）；下拉菜单第一条多出"清除已删除的 profile 选择"，点击调用 `setBrowserProfile(null)` 把失效字段清掉。旧窗口如果还开着，仍可单独使用，标签显示"已删除的 profile"。
+- 注册表创建/重命名/删除、项目默认、工作区默认变化时，服务端广播 `browserProfiles:changed`；顶栏重新拉取列表并重新 resolve，徽标和"对话窗口"不会停在改动前的 profile 上。
 - 下拉菜单：
   - 使用该 profile 的浏览器窗口平铺展示（profile 标题行 + 该窗口的 tab + 窗口操作）；
   - 其它窗口收进二级菜单，条目上带 profile 标识；
@@ -111,12 +112,12 @@
 
 - **name 和 id 都支持**；匹配去空格、大小写不敏感；同名/歧义或不存在都会被拒绝，并列出可用 profile（`resolveBrowserProfileRef` / `resolveProfileIdOrThrow`）。
 - `--profile` 只作用于这一条命令，所以**一个对话可以同时调度多个 profile**。
-- **不传 `--profile`**：使用对话当前生效的 profile（§3 的链），按命令实时解析；不会按 cursor tab 所在的窗口推断，也不会在选中了其它 profile 时回落 Default。
+- **不传 `--profile`**：使用**本轮开始时**解析出的生效 profile（§3 的链）；这一轮内所有未命名命令都用同一个快照。轮中改项目/工作区默认不会改变本轮目标。如果快照的那个 profile 在本轮被删，未命名命令**拒绝执行**（命令不落到另一个账号），提示用 `--profile` 显式命名，或下一轮重试；`profiles` / `tabs` 不受影响，仍可用来发现可用目标。不会按 cursor tab 所在的窗口推断，也不会在选中了其它 profile 时回落 Default。
 - `tabs` 不带 `--profile` 时列出该 workspace 的所有窗口（供发现 tab id）；`tabs --profile Work` 只看那个 profile 的窗口。
 - 多窗口时，`navigate` 的回执会带上本次落到的 profile 名（避免两个 profile 的 `tab-1` 混淆），`tabs` 也按窗口标注 profile。
 - **改名**：id 稳定；显示名变化会在下一轮的 volatile 上下文里更新（`browserProfile` 行）。同一轮里继续用旧名字传 `--profile` 会报错并列出当前名字/id，而不是静默落到别的 profile。
 - **子会话**：继承父会话的浏览器 profile（父会话有显式选择就继承它；没有则沿用同一项目/工作区链），与继承工作目录同构。
-- **失效引用**：对话自己选的 profile 被删除后，发送会被拒绝（界面禁用发送，服务端也拒绝非隐藏消息），直到切到有效 profile；它的旧窗口仍可通过顶栏操作。
+- **失效引用**：轮开始时若对话自己的选择已失效，解析回落到继承默认，prompt 用 `browserProfileFallback` 点名被删的选择和现在用的 profile；轮中该 profile 被删，本轮未命名命令拒绝执行（不落到另一个账号），下一轮重新解析。旧窗口仍可通过顶栏操作。
 
 ---
 
@@ -127,8 +128,11 @@ profile 信息只放在每轮重新生成的 **volatile 用户尾部**（`<sessi
 ```
 browserProfile: <name>
 browserProfileNote: browser work that names no profile lands in this account; ...
+browserProfileFallback: 轮开始时选择已失效：原来的 "<id>" 不存在，未命名命令用上面的 profile
 browserProfileChanged: the user switched ... (一次性)
 ```
+
+- 轮开始时同时写入本轮的命令快照；prompt 与命令目标因此始终一致。快照的 profile 在轮中被删时，本轮未命名命令拒绝，目标不会中途改变。
 
 - 系统提示前缀与历史消息不重新写入，所以切换 profile 不会使首轮前缀缓存失效。
 - `browserProfileChanged` 是**一次性**的，只在该轮说明"用户换了 profile"；改名不会触发它。
@@ -147,7 +151,6 @@ browserProfileChanged: the user switched ... (一次性)
 | 对话框/顶栏的解析 RPC | `packages/server-core/src/handlers/rpc/browser-profiles.ts` |
 | 分区、窗口身份、窗口标题 | `apps/electron/src/main/browser-pane-manager.ts` |
 | 桌面端窗口创建时的 profile 解析 | `apps/electron/src/main/index.ts`（`setProfileResolver`） |
-| 对话框选择器 | `apps/electron/src/renderer/components/app-shell/input/CompactProfileSelector.tsx` |
 | 顶栏控件与下拉 | `apps/electron/src/renderer/components/browser/BrowserTabStrip.tsx`、`BrowserTabBadge.tsx` |
 | 项目设置项 | `apps/electron/src/renderer/pages/ProjectInfoPage.tsx` |
 | 工作区/浏览器设置页 | `apps/electron/src/renderer/pages/settings/WorkspaceSettingsPage.tsx`、`BrowserSettingsPage.tsx` |

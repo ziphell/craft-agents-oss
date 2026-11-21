@@ -2268,9 +2268,17 @@ export function formatSessionState(
   const browserProfile = getBrowserProfilePromptState(sessionId);
   if (browserProfile) {
     result += `\nbrowserProfile: ${sanitizePromptLine(browserProfile.name, sessionStateTags)}`;
-    result +=
-      '\nbrowserProfileNote: browser work that names no profile lands in this profile; ' +
-      '"--profile <name>" reaches another profile, and tabs already open stay in their own window.';
+    if (browserProfile.deletedPick) {
+      result +=
+        `\nbrowserProfileFallback: this conversation's own browser profile ` +
+        `"${sanitizePromptLine(browserProfile.deletedPick, sessionStateTags)}" no longer exists, ` +
+        'so browser work that names no profile uses the profile above. "--profile <name>" ' +
+        'reaches another one.';
+    } else {
+      result +=
+        '\nbrowserProfileNote: browser work that names no profile lands in this profile; ' +
+        '"--profile <name>" reaches another profile, and tabs already open stay in their own window.';
+    }
     const change = consumeBrowserProfileChange(sessionId);
     if (change) {
       result +=

@@ -1675,6 +1675,16 @@ export interface AndroidControlChanged {
   controller: AndroidControllerInfo | null
 }
 
+/**
+ * Pushed after the attached phone list settles.
+ *
+ * A pane reacts by re-reading `status`: availability changes what it can show (chooser, error, or
+ * a returning stream), never which phone the conversation targets.
+ */
+export interface AndroidDevicesChanged {
+  devices: AndroidDeviceInfo[]
+}
+
 export interface AndroidStreamStartResult {
   streamId: string
   serial: string

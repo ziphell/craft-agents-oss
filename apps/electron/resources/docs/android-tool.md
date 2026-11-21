@@ -35,6 +35,10 @@ status
 use <SERIAL>
 ```
 
+Using the only attached phone counts as choosing it: the conversation remembers that serial, so if
+it is later replaced by another phone (even another "only one"), actions refuse by name instead of
+continuing on a device nobody picked. Run `use <serial>` to move the conversation deliberately.
+
 `use` ends the previous phone's capture and clears `snapshot` tokens (they belonged to that screen),
 then everything acts on the chosen phone. The choice belongs to this **conversation**: it is saved
 with the chat, a reopened chat drives the same phone after a reconnect, and a child session inherits

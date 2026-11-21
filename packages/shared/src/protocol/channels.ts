@@ -417,10 +417,16 @@ export const RPC_CHANNELS = {
     /**
      * Which profile a conversation works in, and what it is inheriting.
      *
-     * The picker needs two facts it cannot derive: the conversation's own pick and its workspace's
-     * default. Asking here keeps the resolution in one place (the server, which owns both files).
+     * The top bar needs two facts it cannot derive: the conversation's own pick and its inherited
+     * defaults. Asking here keeps the resolution in one place (the server, which owns the files).
      */
     RESOLVE: 'browserProfiles:resolve',
+    /**
+     * Something that changes conversation resolution moved: the registry (create/rename/delete),
+     * a project default, or the workspace default. A viewer re-lists and re-resolves on it, so a
+     * badge does not keep pointing at the profile it used before the edit.
+     */
+    CHANGED: 'browserProfiles:changed',
   },
   permissions: {
     GET_DEFAULTS: 'permissions:getDefaults',
@@ -653,6 +659,8 @@ export const RPC_CHANNELS = {
      * promoted. Viewers use it to show "agent is driving" and to block their own input.
      */
     CONTROL_CHANGED: 'android-pane:control-changed',
+    /** The attached phone list settled; panes re-read `status`. */
+    DEVICES_CHANGED: 'android-pane:devices-changed',
     /** What a pane shows before it has a stream: is a phone attached, and who is driving it. */
     STATUS: 'android-pane:status',
   },

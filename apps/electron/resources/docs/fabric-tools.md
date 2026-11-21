@@ -185,6 +185,12 @@ delegate_task { action: "cancel", taskId: "t-..." }
 device_tool { device: "macbook", tool: "bash", args: { command: "npm test" } }
 ```
 
+A proxy call names exactly one device, and never falls back. `devices` lists the ones usable now
+(id, name, alias, capabilities); a name that fits two machines, an offline device, or one missing
+the capability is an error. When a machine has several connections, the current workspace's
+connection is used first, so the authorized folders `devices` shows are the ones the call can
+actually reach.
+
 ---
 
 ## Errors

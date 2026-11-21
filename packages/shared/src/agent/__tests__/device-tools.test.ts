@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'bun:test';
 import { executeDeviceMetaCommand, executeDeviceProxyCommand, executeDeviceToolCommand } from '../device-tools.ts';
 import type { DeviceToolFns } from '../device-tool.ts';
+import type { BrowserPaneFns } from '../browser-pane.ts';
 
 function makeFns(overrides: Partial<DeviceToolFns> = {}): DeviceToolFns {
   return {
@@ -125,5 +126,28 @@ describe('device_tool', () => {
       sessionId: 's1',
     })
     expect(seen).toEqual(['dev-exact-name'])
+  })
+
+  it('follows the device platform for browser shortcuts, not the hub’s', async () => {
+    // `paste` is Cmd+V on a Mac and Ctrl+V elsewhere. A device is a different machine, so the
+    // answer has to follow the device, not `process.platform` where the hub happens to run.
+    const keys: unknown[] = []
+    const browser = {
+      setClipboard: async () => {},
+      sendKey: async (args: unknown) => { keys.push(args) },
+    } as unknown as BrowserPaneFns
+
+    const result = await executeDeviceProxyCommand({
+      tool: 'browser',
+      device: 'office-mac',
+      args: { command: 'paste hello' },
+      fns: makeFns({
+        getBrowserFns: async () => ({ fns: browser, platform: 'darwin' }),
+      }),
+      sessionId: 's1',
+    })
+
+    expect(keys).toEqual([{ key: 'v', modifiers: ['meta'] }])
+    expect(result.output).toContain('Cmd+V')
   })
 });

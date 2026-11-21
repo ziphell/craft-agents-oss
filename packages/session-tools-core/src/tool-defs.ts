@@ -200,7 +200,7 @@ export const DeviceToolSchema = z.object({
   device: z
     .string()
     .optional()
-    .describe('Device id (preferred) or display name, as "devices" reports them. Omit only for tool: "devices".'),
+    .describe('Device id (preferred), display name, or the alias set on the hub, as "devices" reports them. Omit only for tool: "devices".'),
   args: z
     .record(z.string(), z.unknown())
     .optional()
@@ -680,9 +680,9 @@ If \`browser_tool\` is not in your tool list, this server has no browser of its 
 proxy below is the browser door here, and \`{"command":"--help"}\` is its command reference.
 
 Two kinds of call, and they are never mixed:
-- **Meta** — \`{"tool":"devices"}\` — what devices exist: id, name, platform, which capabilities each
-  one allows (shell / files / browser / computer), and the workspace directories that may be touched.
-  Names no device.
+- **Meta** — \`{"tool":"devices"}\` — the devices usable right now: id, name, platform, which capabilities
+  each one allows (shell / files / browser / computer), and the workspace directories this
+  conversation may touch. Names no device.
 - **Proxy** — \`{"device":"…","tool":"bash"|…,"args":{…}}\` — runs exactly on the device that was
   named, and nowhere else.
 
@@ -702,11 +702,14 @@ Nested proxy tools (all in \`args\`):
 - \`glob\` — \`{path, pattern}\` — files below \`path\` matching a glob (\`**\` supported)
 - \`grep\` — \`{path, pattern, glob?, ignoreCase?, maxResults?}\` — regex search in files
 - \`browser\` — \`{command}\` — the Browser Tools command line (same syntax, same guide, same
-  \`--help\`), run on that device's browser. Only a device whose \`devices\` row lists \`browser\` can
-  answer it; the connection does not fall back to this machine's browser when it cannot.
+  \`--help\`), run on that device's browser (its platform decides shortcuts such as \`paste\`). Only a
+  device whose \`devices\` row lists \`browser\` can answer it; the connection does not fall back to
+  this machine's browser when it cannot.
 
 Paths must be absolute and inside one of the roots \`devices\` reports for that machine — the folders
-it authorized for this hub. The device checks this itself and refuses anything else. Omitting \`cwd\`
+it authorized for this hub. When one machine has several connections, those are the folders of the
+connection this conversation's calls will use, so a listed root is one a call can actually reach.
+The device checks this itself and refuses anything else. Omitting \`cwd\`
 runs in the fixed per-hub directory \`devices\` reports as \`default\`, which is always usable but is
 not one of the granted roots. Use the local shell/file tools when the work is on this machine — this
 one earns its keep when the machine is another one, or when two machines are compared.

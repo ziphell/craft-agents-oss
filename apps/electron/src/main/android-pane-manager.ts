@@ -37,6 +37,8 @@ import {
 import type {
   AndroidControlChanged,
   AndroidControllerInfo,
+  AndroidDevicesChanged,
+  AndroidDeviceInfo,
   AndroidPaneStatus,
   AndroidStreamFrame,
   AndroidStreamInput,
@@ -44,6 +46,7 @@ import type {
 } from '@craft-agent/shared/protocol'
 import { mainLog } from './logger'
 import { androidHelper } from './android-helper'
+import { deviceListSignature } from './android-device-state'
 import { adbProblem, ensureServer, readDisplayMetrics, type DisplayMetrics } from './android-adb'
 
 const log = mainLog
@@ -183,23 +186,175 @@ export class AndroidPaneManager {
     )
   }
 
+  private toDeviceInfo(device: {
+    serial: string
+    state: string
+    model?: string | null
+  }): AndroidDeviceInfo {
+    return {
+      serial: device.serial,
+      state: device.state,
+      model: device.model ?? null,
+      transport: /:\d+$/.test(device.serial) ? 'tcp' : 'usb',
+    }
+  }
+
   /** Devices adb can see right now. Empty is a normal answer. */
-  async listDevices(): Promise<Array<{ serial: string; state: string; model: string | null; transport: 'usb' | 'tcp' }>> {
+  async listDevices(): Promise<AndroidDeviceInfo[]> {
     try {
       // A server nobody started answers nothing; starting one is cheap and is what makes the
       // first status call after a reboot truthful.
       await ensureServer()
       const devices = await this.client().getDevices()
-      return devices.map((device) => ({
-        serial: device.serial,
-        state: device.state,
-        model: device.model ?? null,
-        transport: /:\d+$/.test(device.serial) ? 'tcp' : 'usb',
-      }))
+      return devices.map((device) => this.toDeviceInfo(device))
     } catch (error) {
       log.warn(`adb server unreachable: ${error instanceof Error ? error.message : String(error)}`)
       return []
     }
+  }
+
+  /**
+   * The attached phones, without the display-metrics reads `status()` also does.
+   *
+   * Target resolution runs several times per tool command (resolve, capture, input), and each
+   * `status()` costs an `adb devices` plus two `wm` calls. The watcher already holds the list, so
+   * the happy path is in-memory; the first call falls back to one `adb devices` while it starts.
+   * Callers that need to refuse still confirm with `listDevices()` before doing so, because the
+   * watcher snapshot can be a few hundred milliseconds old.
+   */
+  async currentDevices(): Promise<AndroidDeviceInfo[]> {
+    void this.ensureDeviceWatcher()
+    if (this.deviceWatcher) {
+      return this.deviceWatcher.current.map((device) => this.toDeviceInfo(device))
+    }
+    return this.listDevices()
+  }
+
+  private deviceListener: ((event: AndroidDevicesChanged) => void) | null = null
+  private deviceWatcher: AdbServerClient.DeviceObserver | null = null
+  private deviceWatcherStarting: Promise<void> | null = null
+  private deviceWatcherRetry: ReturnType<typeof setTimeout> | null = null
+  private deviceChangeTimer: ReturnType<typeof setTimeout> | null = null
+  private deviceSignature: string | null = null
+  /** False after the feature is switched off: a start still in flight must not come back alive. */
+  private deviceWatchEnabled = false
+
+  /** The host forwards this to every pane; the manager itself knows nothing about the transport. */
+  setDeviceListener(listener: ((event: AndroidDevicesChanged) => void) | null): void {
+    this.deviceListener = listener
+  }
+
+  /** Whether a capture still exists — a tool reusing one must not act through a dead stream. */
+  isStreamActive(streamId: string): boolean {
+    return this.sessions.has(streamId)
+  }
+
+  /**
+   * Keep one `host:track-devices` observer while the phone feature is in use.
+   *
+   * adb's tracker pushes the whole list on every change, and subscribing is itself a snapshot.
+   * The signature comparison seeds from that snapshot, and a 300ms debounce turns USB enumeration
+   * (unauthorized, then device) into one settled update. Failure is not fatal: `status` stays
+   * pull-based, and the watcher retries rather than pretending the list is stable.
+   */
+  private async ensureDeviceWatcher(): Promise<void> {
+    this.deviceWatchEnabled = true
+    if (this.deviceWatcher) return
+    if (this.deviceWatcherStarting) return this.deviceWatcherStarting
+    this.deviceWatcherStarting = (async () => {
+      try {
+        await ensureServer()
+        const observer = await this.client().trackDevices({
+          includeStates: ['device', 'unauthorized', 'offline'],
+        })
+        if (!this.deviceWatchEnabled) {
+          // The switch went off while we were connecting.
+          await Promise.resolve(observer.stop()).catch(() => {})
+          return
+        }
+        this.deviceWatcher = observer
+        // First start: seed from the snapshot so subscribing is not reported as a change. A
+        // restart keeps the old signature, so the sticky first list is compared and a change that
+        // happened while the watcher was down still reaches the panes.
+        if (this.deviceSignature === null) {
+          this.deviceSignature = deviceListSignature(observer.current)
+        }
+        observer.onListChange((devices) => this.onDeviceList(devices))
+        observer.onError((error) => this.onDeviceWatcherError(error))
+        log.info('device watcher started')
+      } catch (error) {
+        log.warn(
+          `device watcher unavailable: ${error instanceof Error ? error.message : String(error)}`,
+        )
+        this.scheduleDeviceWatcherRestart()
+      } finally {
+        this.deviceWatcherStarting = null
+      }
+    })()
+    return this.deviceWatcherStarting
+  }
+
+  private onDeviceList(devices: ReadonlyArray<{ serial: string; state: string }>): void {
+    const signature = deviceListSignature(devices)
+    if (signature === this.deviceSignature) return
+    this.deviceSignature = signature
+    if (this.deviceChangeTimer) clearTimeout(this.deviceChangeTimer)
+    this.deviceChangeTimer = setTimeout(() => {
+      this.deviceChangeTimer = null
+      this.applyDeviceList(devices)
+    }, 300)
+  }
+
+  private applyDeviceList(devices: ReadonlyArray<{ serial: string; state: string }>): void {
+    const info: AndroidDeviceInfo[] = devices.map((device) => ({
+      serial: device.serial,
+      state: device.state,
+      model: (device as { model?: string }).model ?? null,
+      transport: /:\d+$/.test(device.serial) ? 'tcp' : 'usb',
+    }))
+    const usable = new Set(
+      info.filter((device) => device.state === 'device').map((device) => device.serial),
+    )
+    // A capture on a phone that is gone (or no longer authorized) cannot work; end it now so its
+    // controller and the helper forward are not held by a stream nobody can use. The conversation's
+    // saved serial is untouched: the next action refuses by name instead of landing somewhere else.
+    for (const [streamId, session] of [...this.sessions]) {
+      if (!usable.has(session.serial)) void this.stop(streamId).catch(() => {})
+    }
+    this.deviceListener?.({ devices: info })
+  }
+
+  private onDeviceWatcherError(error: Error): void {
+    log.warn(`device watcher stopped: ${error.message}`)
+    const watcher = this.deviceWatcher
+    this.deviceWatcher = null
+    void Promise.resolve(watcher?.stop()).catch(() => {})
+    this.scheduleDeviceWatcherRestart()
+  }
+
+  private scheduleDeviceWatcherRestart(): void {
+    if (!this.deviceWatchEnabled || this.deviceWatcherRetry) return
+    this.deviceWatcherRetry = setTimeout(() => {
+      this.deviceWatcherRetry = null
+      if (this.deviceWatchEnabled) void this.ensureDeviceWatcher()
+    }, 2000)
+  }
+
+  /** Stop listening for device changes. Called when the feature is switched off or the app quits. */
+  async stopDeviceWatcher(): Promise<void> {
+    this.deviceWatchEnabled = false
+    if (this.deviceChangeTimer) {
+      clearTimeout(this.deviceChangeTimer)
+      this.deviceChangeTimer = null
+    }
+    if (this.deviceWatcherRetry) {
+      clearTimeout(this.deviceWatcherRetry)
+      this.deviceWatcherRetry = null
+    }
+    const watcher = this.deviceWatcher
+    this.deviceWatcher = null
+    this.deviceSignature = null
+    if (watcher) await Promise.resolve(watcher.stop()).catch(() => {})
   }
 
   /**
@@ -210,6 +365,8 @@ export class AndroidPaneManager {
    * two adb commands, which is why a status call is not polled per frame.
    */
   async status(): Promise<AndroidPaneStatus> {
+    // A pane asking for status is a consumer that wants to hear when the list changes.
+    void this.ensureDeviceWatcher()
     const devices = await this.listDevices()
     // Several authorized phones: there is no default. Picking "the first one" is how a tool ends
     // up typing into the wrong device, so the caller has to name one (`use <serial>` / the pane's
@@ -343,6 +500,7 @@ export class AndroidPaneManager {
     // A conversation that stopped calling the tool keeps its capture as the controller; the next
     // one would be a watcher and every action would be refused. Sweep before handing out control.
     this.sweepExpiredAgents()
+    void this.ensureDeviceWatcher()
 
     const jar = resolveServerJar()
     if (!jar) {
@@ -639,6 +797,7 @@ export class AndroidPaneManager {
 
   /** Give every session back. Called when the app is quitting or the feature is switched off. */
   async stopAll(): Promise<void> {
+    await this.stopDeviceWatcher()
     for (const streamId of [...this.sessions.keys()]) {
       await this.stop(streamId).catch(() => {})
     }
