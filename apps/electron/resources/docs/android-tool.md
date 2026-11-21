@@ -29,10 +29,11 @@ agent that asked for "tap then type" should not type into whatever happened to b
 | --- | --- |
 | `status` | model, size, and whether any script can be typed |
 | `snapshot [--query <text>]` | the element list; `--query` keeps only matching elements, which is how you check a value that was just typed |
-| `screenshot [--out <path>]` | with `--out` the reply names the file instead of carrying the picture (a large image may be scaled before you see it; the file's size is real) |
+| `screenshot [--out <path>]` | with `--out` the reply names the file instead of carrying the picture; the file is the same 1× picture |
 | `tap <eN>` / `tap <x> <y>` | prefer the token |
 | `swipe <x1> <y1> <x2> <y2> [ms]` | one finger, straight line |
 | `scroll up\|down [n]` | a flick at the middle of the screen; `n` is 1–10 |
+| `helper` | installs/enables the accessibility helper — what `type` needs for non-ASCII |
 | `type <text>` | **appends** to the focused field; any script |
 | `key back\|home\|recents\|power\|enter\|del` | |
 | `launch <package>` | starts an app by package name |
@@ -44,8 +45,9 @@ agent that asked for "tap then type" should not type into whatever happened to b
 points at whatever has since moved into that place, so after any action that changes the screen,
 read again before tapping. `e3` is cheaper and safer than a pixel guessed from a picture.
 
-Coordinates, where you must use them, are **device pixels** of the last `snapshot` size — the same
-numbers its `bounds` print.
+Coordinates, where you must use them, are **1× screen units** — the same numbers a `screenshot` shows
+and the same space `snapshot` bounds print. There is no scaling step: a point read off the picture is
+the point to pass.
 
 ## Text
 
@@ -53,8 +55,9 @@ numbers its `bounds` print.
   accessibility helper rather than sent as keystrokes.
 - `type` **appends**. To replace a field, focus it, then use `key del` per character or clear it on
   the phone.
-- If `status` says *ASCII only*, the helper is not set up: the picture and the taps still work,
-  only other scripts are refused.
+- If `status` says *ASCII only*, run `helper`: it installs or enables the accessibility helper.
+  The picture and the taps work without it; only other scripts are refused. Some ROMs refuse a
+  silent install — the reply then names the APK copied to the phone for a manual install.
 
 ## When nothing happens
 

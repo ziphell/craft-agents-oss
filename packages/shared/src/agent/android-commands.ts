@@ -32,6 +32,7 @@ const USAGE = `android_tool — one command per call (string, or an array run in
   tap <eN> | tap <x> <y>    press an element or a point (x,y are screenshot pixels, 1×)
   swipe <x1> <y1> <x2> <y2> [ms]   a drag between two screenshot points
   scroll up|down [n]        a flick at the middle of the screen
+  helper                    install/enable the text helper (needed for non-ASCII type)
   type <text>               append to the focused field (any script)
   key <back|home|recents|power|enter|del>
   launch <package>          start an app by package name
@@ -125,7 +126,7 @@ export async function executeAndroidToolCommand(options: {
           [
             `${status.model ?? status.serial} (${status.serial})`,
             size,
-            status.helperReady ? 'text: any script' : 'text: ASCII only (accessibility helper not set up)',
+            status.helperReady ? 'text: any script' : 'text: ASCII only — run: helper',
           ].join('\n'),
         )
         break
@@ -190,6 +191,19 @@ export async function executeAndroidToolCommand(options: {
         const to = { x: centreX, y: direction === 'down' ? midY - travel / 2 : midY + travel / 2 }
         await options.fns.swipe(from, to, 220)
         lines.push(`Scrolled ${direction}`)
+        break
+      }
+
+      case 'helper': {
+        // Installing can take a few seconds (ADB install, then the service binds); the reply says
+        // which of the two facts happened, because "already there" and "just installed" are
+        // different things for a person watching the phone.
+        const helper = await options.fns.prepareHelper()
+        lines.push(
+          helper.installed
+            ? 'Helper installed and enabled — non-ASCII text can be typed now.'
+            : 'Helper is already set up.',
+        )
         break
       }
 

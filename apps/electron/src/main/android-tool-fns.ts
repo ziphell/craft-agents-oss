@@ -375,6 +375,13 @@ export function createAndroidPaneFns(options: {
       await androidHelper.typeText(device, text)
     },
 
+    async prepareHelper() {
+      const device = await serial()
+      const alreadyReady = androidHelper.status(device).ready
+      await androidHelper.ensure(device)
+      return { installed: !alreadyReady }
+    },
+
     async pressKey(key) {
       const id = await session()
       const known = ['back', 'home', 'recents', 'power', 'enter', 'del'] as const

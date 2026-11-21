@@ -127,4 +127,4 @@ Windows 上构建用 **Git Bash** 跑（系统自带的 `bash` 可能是 WSL，�
 - **没有 agent 工具。** 真要做，照桌面控制的 fail-closed 广告：设置开关（默认**关**）、adb 能解析、有设备处于 `device` 状态——而且**每条会话重新判定**，因为手机会随一根线插拔，driver 不会。
 - **顶栏按钮不跟设备状态。** 现在无条件显示，而不是跟着 `AdbServerClient.trackDevices()` 出现/消失。
 - **只支持本机。** 连到另一台机器的观看者看不到这台手机：设备能力是请求-响应，没有帧通道。浏览器有同样的限制。
-- **无音频**（Android 10 早于 scrcpy 的音频支持）、**无无线**（`adb connect`）、helper 用的是 `debug.keystore`——发布前需换固定 release key，且换 key 意味着每个用户都要重装并重新授权无障碍。
+- **无音频**（Android 10 早于 scrcpy 的音频支持）、**无无线**（`adb connect`）。helper 已固定用仓库内的 `helper.keystore` 签名（见 §7）；换 key 意味着已装设备必须先卸载。

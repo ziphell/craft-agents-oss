@@ -50,6 +50,11 @@ export interface AndroidSnapshot {
   truncated: boolean
 }
 
+/** What `helper` did: `installed` is true when this call put the APK on the phone. */
+export interface AndroidHelperResult {
+  installed: boolean
+}
+
 export interface AndroidScreenshotResult {
   /** Written where `--out` asked; the reply names this instead of carrying pixels. */
   path?: string
@@ -66,6 +71,14 @@ export interface AndroidPaneFns {
   screenshot: (options: { out?: string; workspaceRootPath?: string }) => Promise<AndroidScreenshotResult>
   /** `ref` from the latest snapshot, or absolute 1× logical pixels. Answers what it acted on. */
   tap: (target: { ref: string } | { x: number; y: number }) => Promise<string>
+  /**
+   * Install, upgrade and enable the accessibility helper — what non-ASCII `type` needs.
+   *
+   * Safe to call when it is already set up (a no-op that answers `installed: false`). Throws with
+   * a sentence a person can act on when the phone refuses a silent install; some ROMs then expect
+   * the copied APK to be opened by hand.
+   */
+  prepareHelper: () => Promise<AndroidHelperResult>
   swipe: (
     from: { x: number; y: number },
     to: { x: number; y: number },
