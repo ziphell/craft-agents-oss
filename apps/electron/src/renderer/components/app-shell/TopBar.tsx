@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/styled-dropdown"
 import type { SettingsMenuItem } from "../../../shared/menu-schema"
 import { BrowserTabStrip } from "../browser/BrowserTabStrip"
+import { AndroidTopBarControl } from "../device/AndroidTopBarControl"
 import { windowIsRemoteAtom } from "@/atoms/window-mode"
 import type { Workspace } from "../../../shared/types"
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher"
@@ -261,19 +262,9 @@ export function TopBar({
           />
         </div>
 
-        {/* The phone attached to this machine, as a pane. */}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <TopBarButton
-              onClick={onOpenAndroidPane}
-              aria-label={t('androidPane.open', '手机')}
-              className="h-7 w-7 rounded-lg"
-            >
-              <Icons.Smartphone className="h-4 w-4 text-foreground/70" strokeWidth={1.5} />
-            </TopBarButton>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{t('androidPane.open', '手机')}</TooltipContent>
-        </Tooltip>
+        {/* The phone attached to this machine. Choosing which one this conversation drives is a
+            conversation-level act, so it lives in this menu beside the browser one. */}
+        <AndroidTopBarControl sessionId={activeSessionId ?? null} onOpenPane={onOpenAndroidPane} />
 
         {/* New conversation in the panel. */}
         <Tooltip>

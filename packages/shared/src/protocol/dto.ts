@@ -1690,6 +1690,13 @@ export interface AndroidStreamStartResult {
   serial: string
   /** Human name for the toolbar (the device model). */
   model: string
+  /**
+   * The **logical** screen — the space every coordinate is in.
+   *
+   * Not the encoded picture's size: an encoder aligns its output (780 rows become 776), and that
+   * is a property of the transport, not of the phone. The manager converts logical points into the
+   * picture when it sends them, so a caller never has to know the encoder rounded.
+   */
   width: number
   height: number
   codec: string
@@ -1714,6 +1721,7 @@ export interface AndroidStreamStartResult {
  * logical coordinates into this space before calling.
  */
 export type AndroidStreamInput =
+  /** Coordinates are logical screen pixels (see `AndroidStreamStartResult.width`). */
   | { type: 'touch'; action: 'down' | 'move' | 'up'; x: number; y: number; pressure?: number }
   | { type: 'scroll'; x: number; y: number; hScroll: number; vScroll: number }
   | { type: 'key'; action: 'down' | 'up'; keyCode: number }

@@ -79,6 +79,14 @@ export interface AndroidScreenshotResult {
 export interface AndroidPaneFns {
   status: () => Promise<AndroidPaneStatusFns>
   /**
+   * The phones attached right now, without the display-metrics reads `status()` also does.
+   *
+   * A turn starts by asking this once for a conversation that already bound a phone: the answer
+   * decides whether the binding still holds, moved to the only phone, or cannot be served. It
+   * starts no capture and chooses nothing.
+   */
+  devices: () => Promise<AndroidAttachedDevice[]>
+  /**
    * Choose which attached phone this session drives.
    *
    * Needed when several are attached: neither the tool nor the pane picks a "first" one, because

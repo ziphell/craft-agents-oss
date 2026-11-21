@@ -35,7 +35,7 @@ type Phase =
       height: number
       codec: string
     }
-  /** Several phones are attached: driving one is a choice, so the pane asks instead of guessing. */
+  /** Several phones are attached (or the bound one is gone): the pane lists them, the top-bar menu chooses. */
   | { kind: 'choose'; devices: AndroidDeviceInfo[] }
   | { kind: 'error'; message: string }
 
@@ -52,7 +52,10 @@ export function AndroidStreamViewer({
   serial,
 }: {
   onClose: () => void
-  /** The conversation whose phone choice is remembered; `null` when the pane has no conversation. */
+  /**
+   * The conversation this pane is showing. The choice itself lives in the top-bar phone menu;
+   * this only resets the pane's local state when the conversation changes.
+   */
   sessionId: string | null
   /** The phone this conversation picked (`null` = the only attached one). */
   serial: string | null
@@ -250,7 +253,9 @@ export function AndroidStreamViewer({
 
     const offFrame = window.electronAPI.androidPane.onStreamFrame((frame) => {
       if (frame.streamId !== streamIdRef.current) return
-      sizeRef.current = { width: frame.width, height: frame.height }
+      // Deliberately not the frame's size: the pane sends logical points, and the manager turns
+      // them into the picture. Letting the frame define the space would move the boundary the
+      // moment the encoder aligned differently.
       decode(frame.kind, base64ToBytes(frame.data), frame.codec, frame.width, frame.height, frame.atMs)
     })
     const offEnded = window.electronAPI.androidPane.onStreamEnded((ended, reason) => {
@@ -310,15 +315,37 @@ export function AndroidStreamViewer({
   }, [])
 
   /** A pointer position as device pixels of the frame — what scrcpy scales by. */
+  /**
+   * A pointer position as a place on the phone's screen.
+   *
+   * The answer is in the **logical** space (`sizeRef`), not the picture's: the picture is what the
+   * encoder produced (776 rows, not 780), and a click is a fraction of the screen either way. The
+   * manager applies the one conversion before sending.
+   *
+   * The picture is fitted into the element rather than assumed to fill it: `max-w/max-h` keeps the
+   * aspect today, but a future padding, a fixed size or an `object-fit` would silently skew this
+   * mapping — taps drifting by a few pixels with nothing to report it. Computing the fitted box
+   * costs four lines and makes the mapping independent of how the canvas is laid out.
+   */
   const toDevice = useCallback((clientX: number, clientY: number) => {
     const canvas = canvasRef.current
     const size = sizeRef.current
     if (!canvas || !size) return null
     const rect = canvas.getBoundingClientRect()
-    if (rect.width === 0 || rect.height === 0) return null
+    if (rect.width === 0 || rect.height === 0 || canvas.width === 0 || canvas.height === 0) return null
+
+    // The painted area: the element's box shrunk to the canvas' own aspect ratio.
+    const aspect = canvas.width / canvas.height
+    let paintedWidth = rect.width
+    let paintedHeight = rect.height
+    if (paintedWidth / paintedHeight > aspect) paintedWidth = paintedHeight * aspect
+    else paintedHeight = paintedWidth / aspect
+    const offsetX = (rect.width - paintedWidth) / 2
+    const offsetY = (rect.height - paintedHeight) / 2
+
     return {
-      x: (clientX - rect.left) * (size.width / rect.width),
-      y: (clientY - rect.top) * (size.height / rect.height),
+      x: ((clientX - rect.left - offsetX) / paintedWidth) * size.width,
+      y: ((clientY - rect.top - offsetY) / paintedHeight) * size.height,
     }
   }, [])
 
@@ -337,27 +364,6 @@ export function AndroidStreamViewer({
   // strung along the bar. (Separating facts with a middot is what a string looks like before
   // somebody decides what it is for.)
   const badge = phase.kind === 'live' && !phase.helperReady
-
-  const chooseDevice = useCallback(
-    (next: string) => {
-      setPhase({ kind: 'connecting' })
-      // With a conversation behind the pane, the pick is remembered there — the tool then drives
-      // the same phone, and reopening this pane after a reconnect comes back to it.
-      if (sessionId) {
-        void window.electronAPI
-          .sessionCommand(sessionId, { type: 'setAndroidSerial', serial: next })
-          .catch((error) => {
-            setPhase({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
-          })
-      } else {
-        implicitPickRef.current = next
-        setLocalSerial(next)
-        // The chooser only lists usable phones, so the pick is watchable right now.
-        setTargetReady(true)
-      }
-    },
-    [sessionId],
-  )
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-black">
@@ -436,23 +442,22 @@ export function AndroidStreamViewer({
       </PreviewHeader>
 
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
-        {/* Several phones: driving one is a choice. The canvas stays mounted underneath, so
-            choosing a device only swaps which stream it shows. */}
+        {/* Several phones (or a bound one that is gone): choosing is done in the top-bar phone
+            menu, which is the conversation-scoped control. The pane lists what is attached and
+            names the place to choose, so it can never look like a chooser that did nothing. */}
         {phase.kind === 'choose' && (
           <div className="absolute inset-0 z-10 flex flex-col justify-center gap-2 bg-black/85 p-6">
             <p className="pb-1 text-xs text-white/60">
-              {t('androidPane.chooseDeviceHint', '检测到多台手机，选择这一格要驱动哪一台')}
+              {t('androidPane.chooseDeviceHint', '在上方手机下拉中选择要驱动的手机')}
             </p>
             {phase.devices.map((device) => (
-              <button
+              <div
                 key={device.serial}
-                type="button"
-                onClick={() => chooseDevice(device.serial)}
-                className="flex w-full items-center justify-between gap-3 rounded-md bg-white/10 px-3 py-2 text-left text-xs text-white/90 transition-colors hover:bg-white/15"
+                className="flex w-full items-center justify-between gap-3 rounded-md bg-white/5 px-3 py-2 text-left text-xs text-white/80"
               >
                 <span className="truncate">{device.model ?? device.serial}</span>
                 <span className="shrink-0 font-mono text-[11px] text-white/50">{device.serial}</span>
-              </button>
+              </div>
             ))}
           </div>
         )}

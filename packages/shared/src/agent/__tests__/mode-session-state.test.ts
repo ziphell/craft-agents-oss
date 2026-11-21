@@ -7,6 +7,10 @@ import {
   initializeModeState,
   setPermissionMode,
 } from '../mode-manager.ts';
+import {
+  clearAndroidPhonePromptState,
+  setAndroidPhonePromptState,
+} from '../android-phone-prompt-state.ts';
 
 describe('mode transition session_state context', () => {
   it('includes explicit transition metadata after a mode change', () => {
@@ -115,5 +119,68 @@ describe('mode transition session_state context', () => {
     expect(second).not.toContain('modeChangeUserSignal:');
 
     cleanupModeState(sessionId);
+  });
+});
+
+describe('android phone session_state context', () => {
+  it('names the bound phone and how to move it', () => {
+    const sessionId = `android-bound-${Date.now()}`;
+    setAndroidPhonePromptState(sessionId, { serial: 'R58M123', model: 'LYA-AL00' });
+
+    const stateBlock = formatSessionState(sessionId);
+    expect(stateBlock).toContain('androidPhone: R58M123 (LYA-AL00)');
+    expect(stateBlock).toContain('androidPhoneNote:');
+    expect(stateBlock).not.toContain('androidPhoneChanged:');
+    expect(stateBlock).not.toContain('androidPhoneMissing:');
+
+    clearAndroidPhonePromptState(sessionId);
+  });
+
+  it('lists the attached phones when the bound one is gone', () => {
+    const sessionId = `android-missing-${Date.now()}`;
+    setAndroidPhonePromptState(sessionId, {
+      serial: 'OLD',
+      missing: 'OLD',
+      attached: [
+        { serial: 'B1', model: 'Pixel' },
+        { serial: 'B2', model: null },
+      ],
+    });
+
+    const stateBlock = formatSessionState(sessionId);
+    expect(stateBlock).toContain('androidPhone: none — the bound phone (OLD) is not attached.');
+    expect(stateBlock).toContain('androidPhoneMissing: Attached now: B1 (Pixel), B2.');
+    expect(stateBlock).toContain('"use <serial>"');
+    expect(stateBlock).not.toContain('androidPhoneNote:');
+
+    clearAndroidPhonePromptState(sessionId);
+  });
+
+  it('announces a turn-start switch once, then only names the new phone', () => {
+    const sessionId = `android-changed-${Date.now()}`;
+    setAndroidPhonePromptState(sessionId, { serial: 'NEW', changedFrom: 'OLD' });
+
+    const first = formatSessionState(sessionId);
+    expect(first).toContain(
+      'androidPhoneChanged: the phone this conversation was bound to (OLD) is no longer attached, so this turn drives NEW.',
+    );
+
+    const second = formatSessionState(sessionId);
+    expect(second).not.toContain('androidPhoneChanged:');
+    expect(second).toContain('androidPhone: NEW');
+
+    clearAndroidPhonePromptState(sessionId);
+  });
+
+  it('explains a phone that is attached but not authorized', () => {
+    const sessionId = `android-problem-${Date.now()}`;
+    setAndroidPhonePromptState(sessionId, { serial: 'PHONE', problem: 'unauthorized' });
+
+    const stateBlock = formatSessionState(sessionId);
+    expect(stateBlock).toContain('androidPhoneProblem: this phone is attached but unauthorized');
+    expect(stateBlock).toContain('authorize USB debugging');
+    expect(stateBlock).not.toContain('androidPhoneNote:');
+
+    clearAndroidPhonePromptState(sessionId);
   });
 });

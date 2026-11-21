@@ -10,7 +10,7 @@ import { hostname } from 'node:os'
 import { existsSync } from 'fs'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import { randomUUID } from 'node:crypto'
-  import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, type ComputerPaneFns, type AndroidPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive, resolveToolName, setBrowserProfilePromptState, setBrowserHostState, setRecordingHostState, clearBrowserProfilePromptState, clearBrowserHostState, clearRecordingHostState, setComputerHostState, setAndroidHostState, clearToolSurfaceState, type DeviceToolFns, type DeviceToolInfo, type DeviceExecArgs, type DeviceExecResult, type DeviceFsArgs, type DeviceFsResult } from '@craft-agent/shared/agent'
+  import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, type ComputerPaneFns, type AndroidPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive, resolveToolName, setBrowserProfilePromptState, setBrowserHostState, setRecordingHostState, clearBrowserProfilePromptState, clearBrowserHostState, clearRecordingHostState, setAndroidPhonePromptState, clearAndroidPhonePromptState, setComputerHostState, setAndroidHostState, clearToolSurfaceState, type DeviceToolFns, type DeviceToolInfo, type DeviceExecArgs, type DeviceExecResult, type DeviceFsArgs, type DeviceFsResult } from '@craft-agent/shared/agent'
 import type { BrowserTabInfo } from '@craft-agent/shared/agent/browser-pane'
 import type { BrowserInstanceInfo, BrowserTabSummary, TabBelongsTo, ConnectedClientInfo } from '@craft-agent/shared/protocol'
 import { sameTask, workOfSession } from '@craft-agent/shared/protocol'
@@ -239,6 +239,15 @@ const MAX_ANNOTATION_JSON_BYTES = 32 * 1024
 // are ignored, so the watcher does not roll back the in-memory mutation we
 // just persisted. See onSessionMetadataChange.
 const METADATA_WRITE_GUARD_MS = 5000
+
+/**
+ * How long a turn waits for the phone list before starting anyway.
+ *
+ * The Android door asks adb once at the start of a bound conversation's turn. A slow or wedged
+ * adb must not hold up the turn; on timeout the binding is left as it is and the next turn asks
+ * again.
+ */
+const ANDROID_TURN_PROBE_MS = 2_000
 
 /**
  * Text sent to the session when a plan is approved from outside the desktop
@@ -6804,6 +6813,93 @@ export class SessionManager implements ISessionManager {
     )
   }
 
+  /**
+   * Resolve the phone this turn will drive, and make the prompt say what moved.
+   *
+   * Only a conversation that already bound a phone is checked: an unbound one keeps its first-use
+   * binding, so there is no old target to drift from and no adb read for chats that never touched
+   * a phone. The stored serial stays the truth, so a switch writes it — the pane, the tool and
+   * child sessions all read that one field.
+   *
+   * The old phone being gone with exactly one phone left is the only unambiguous move. Several
+   * phones (or an attached-but-unauthorized phone) keep the binding and say why; the person moves
+   * it with the pane chooser or `use <serial>`.
+   */
+  private async syncAndroidPhonePromptState(sessionId: string): Promise<void> {
+    const bound = this.getSessionAndroidSerial(sessionId)?.trim()
+    if (!bound) {
+      clearAndroidPhonePromptState(sessionId)
+      return
+    }
+
+    const fns = await this.requireAndroidPaneFns(sessionId)
+    if (!fns) {
+      // The phone door is off on this host (or this is not the host that owns it): promising a
+      // target the tool cannot act on would only mislead.
+      clearAndroidPhonePromptState(sessionId)
+      return
+    }
+
+    let devices: Awaited<ReturnType<AndroidPaneFns['devices']>> | null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      devices = await Promise.race([
+        fns.devices(),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), ANDROID_TURN_PROBE_MS)
+        }),
+      ])
+    } catch (error) {
+      // adb is unavailable. The tool will say why when it is asked; the turn itself should start.
+      sessionLog.warn(`Android turn-start probe failed for ${sessionId} (keeping the binding):`, error)
+      return
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+    if (!devices) return
+
+    const ready = devices.filter((device) => device.state === 'device')
+    const boundDevice = devices.find((device) => device.serial === bound)
+
+    if (boundDevice?.state === 'device') {
+      setAndroidPhonePromptState(sessionId, {
+        serial: bound,
+        ...(boundDevice.model ? { model: boundDevice.model } : {}),
+      })
+      return
+    }
+
+    if (boundDevice) {
+      // Attached but not usable (unauthorized, offline, …). Keep the choice and let the person
+      // authorize it; another phone is not a substitute for a phone that is right here.
+      setAndroidPhonePromptState(sessionId, {
+        serial: bound,
+        ...(boundDevice.model ? { model: boundDevice.model } : {}),
+        problem: boundDevice.state,
+      })
+      return
+    }
+
+    if (ready.length === 1) {
+      const next = ready[0]!
+      // The bound phone is gone and only one remains: the target is not ambiguous. Record it like
+      // an explicit `use`, so the pane, the tool and any child session agree on the phone.
+      await this.setSessionAndroidSerial(sessionId, next.serial)
+      setAndroidPhonePromptState(sessionId, {
+        serial: next.serial,
+        ...(next.model ? { model: next.model } : {}),
+        changedFrom: bound,
+      })
+      return
+    }
+
+    setAndroidPhonePromptState(sessionId, {
+      serial: bound,
+      missing: bound,
+      attached: ready.map((device) => ({ serial: device.serial, model: device.model })),
+    })
+  }
+
   // ============================================
   // Pending Plan Execution (Accept & Compact)
   // ============================================
@@ -8009,6 +8105,7 @@ export class SessionManager implements ISessionManager {
     }
     this.pendingDeltas.delete(sessionId)
     clearBrowserProfilePromptState(sessionId)
+    clearAndroidPhonePromptState(sessionId)
     clearBrowserHostState(sessionId)
     clearRecordingHostState(sessionId)
     clearToolSurfaceState(sessionId)
@@ -8349,6 +8446,9 @@ export class SessionManager implements ISessionManager {
     // snapshot for the whole turn, so a settings edit cannot move them to another account after
     // the agent was told where it works.
     this.turnBrowserProfiles.set(managed.id, this.getBrowserProfileForSession(managed.id))
+    // A conversation that already bound a phone is resolved once here too: the only replacement
+    // phone (the old one unplugged) moves the binding, and the prompt says so before any tool runs.
+    await this.syncAndroidPhonePromptState(managed.id)
     this.setProcessing(managed, true)
     managed.streamingText = ''
     managed.streamingTurnId = undefined

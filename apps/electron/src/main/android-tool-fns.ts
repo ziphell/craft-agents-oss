@@ -13,16 +13,16 @@
  * An agent session has no viewer, so it opens its own capture and keeps it for the session. That
  * capture is the same one a person's pane joins — one capture, many viewers.
  *
- * ## One space: 1× logical
+ * ## One space: the logical screen
  *
- * Everything an agent sees or says is in 1× logical pixels (dp): a screenshot is taken at the
- * logical size, a snapshot's element bounds are converted from device pixels by `160 / density`,
- * and `tap`/`swipe` accept logical points. That is the point — a coordinate read off the picture
- * is already the coordinate to send, with no factor to guess.
+ * Everything is in the phone's **logical** pixels — a fact about the device, not about the video.
+ * A `screenshot` is scaled to that size, a `snapshot`'s bounds are converted into it from the
+ * device pixels the accessibility tree prints, and `tap`/`swipe` send logical points.
  *
- * The video is not quite the logical screen (an encoder can round, and a clamped capture is
- * larger), so the one conversion that remains is internal: logical → the capture's own pixels,
- * using the frame size the stream reported. The agent never sees that number.
+ * The encoded picture is deliberately *not* the space. An encoder aligns its output (a 780-row
+ * screen arrives as 776), and letting that define the coordinate system would mean a change in
+ * capture policy silently changes what every number means. The single conversion — logical → the
+ * picture — lives in the pane manager, so neither a tool nor a viewer has to know.
  */
 
 import { spawn } from 'node:child_process'
@@ -37,7 +37,7 @@ import type {
 } from '@craft-agent/shared/agent/android-pane-fns'
 import { androidPaneManager } from './android-pane-manager'
 import { androidHelper } from './android-helper'
-import { DENSITY_BASE, adbExec, readDisplayMetrics, resolveAdbBinary } from './android-adb'
+import { adbExec, readDisplayMetrics, resolveAdbBinary } from './android-adb'
 import { mainLog } from './logger'
 
 /** Elements kept per snapshot; past this the answer is too long to be useful. */
@@ -209,11 +209,11 @@ function buildAndroidPaneFns(options: {
   let streamId: string | null = null
   /** The serial the current capture belongs to, so a target change cannot reuse the wrong stream. */
   let captureSerial: string | null = null
-  /** Element tokens from the last snapshot, with 1× logical bounds — the only valid ones. */
+  /** Element tokens from the last snapshot, in logical pixels — the only valid ones. */
   let tokens = new Map<string, Bounds>()
   /** The logical screen the last snapshot/screenshot described. */
   let space: Size | null = null
-  /** The video's own pixel size; logical input is converted into it before it is sent. */
+  /** The encoded picture's size; only the pane manager's conversion reads it. */
   let capture: Size | null = null
 
   /**
@@ -276,28 +276,12 @@ function buildAndroidPaneFns(options: {
     throw new Error(status.problem ?? 'No Android device is attached.')
   }
 
-  /** The logical screen, read from the device when nothing has described it yet. */
+  /** The logical screen — the space every coordinate is in. Read from the device. */
   async function logicalSpace(): Promise<Size> {
     if (space) return space
     const metrics = await readDisplayMetrics(await serial())
     space = { width: metrics.logicalWidth, height: metrics.logicalHeight }
     return space
-  }
-
-  /**
-   * A logical point in the capture's pixels.
-   *
-   * This is the only conversion in the tool, and it exists because the encoder's picture is not
-   * always exactly the logical screen. The agent never handles it: it names a point in the picture
-   * it was shown, and the host lands it there.
-   */
-  async function toCapture(point: Point): Promise<Point> {
-    const logical = await logicalSpace()
-    if (!capture || logical.width <= 0 || logical.height <= 0) return point
-    return {
-      x: Math.max(0, Math.min(capture.width - 1, Math.round((point.x * capture.width) / logical.width))),
-      y: Math.max(0, Math.min(capture.height - 1, Math.round((point.y * capture.height) / logical.height))),
-    }
   }
 
   async function session(): Promise<string> {
@@ -341,6 +325,12 @@ function buildAndroidPaneFns(options: {
   }
 
   return {
+    async devices() {
+      // One adb read, no metrics and no capture: the turn-start check only needs to know which
+      // phones are attached and in what state.
+      return await androidPaneManager.listDevices()
+    },
+
     async status() {
       const status = await androidPaneManager.status()
       const ready = status.devices.filter((device) => device.state === 'device')
@@ -356,8 +346,9 @@ function buildAndroidPaneFns(options: {
         serial: selected?.serial ?? null,
         model: selected?.model ?? null,
         devices: status.devices,
-        width: selected ? (metrics?.logicalWidth ?? status.width) : null,
-        height: selected ? (metrics?.logicalHeight ?? status.height) : null,
+        // The space coordinates are in: the logical screen.
+        width: selected ? (capture?.width ?? metrics?.logicalWidth ?? status.width) : null,
+        height: selected ? (capture?.height ?? metrics?.logicalHeight ?? status.height) : null,
         physicalWidth: selected ? (metrics?.width ?? status.physicalWidth) : null,
         physicalHeight: selected ? (metrics?.height ?? status.physicalHeight) : null,
         density: selected ? (metrics?.density ?? status.density) : null,
@@ -405,68 +396,51 @@ function buildAndroidPaneFns(options: {
         androidHelper.snapshotXml(device),
         readDisplayMetrics(device),
       ])
-      const toLogical = DENSITY_BASE / metrics.density
-      const { elements, truncated, display } = elementsFromTree(dump, query)
+      // The tree is in device pixels; the space is the logical screen. The ratio comes from the
+      // display itself (`logical / panel`), so nothing depends on density being read correctly.
+      const size = { width: metrics.logicalWidth, height: metrics.logicalHeight }
+      const scaleX = metrics.width > 0 ? size.width / metrics.width : 1
+      const scaleY = metrics.height > 0 ? size.height / metrics.height : 1
+      const { elements, truncated } = elementsFromTree(dump, query)
 
       const scaled = elements.map((element) => ({
         ...element,
-        bounds: element.bounds.map((value) => Math.round(value * toLogical)) as [
-          number,
-          number,
-          number,
-          number,
-        ],
+        bounds: [
+          Math.round(element.bounds[0] * scaleX),
+          Math.round(element.bounds[1] * scaleY),
+          Math.round(element.bounds[2] * scaleX),
+          Math.round(element.bounds[3] * scaleY),
+        ] as [number, number, number, number],
       }))
       tokens = new Map(scaled.map((element) => [element.ref, boundsOf(element)]))
+      space = size
 
-      // The tree's own extent is the screen it was laid out in; fall back to the display when a
-      // tree is empty (a canvas has no nodes at all).
-      space =
-        display.width > 0 && display.height > 0
-          ? {
-              width: Math.round(display.width * toLogical),
-              height: Math.round(display.height * toLogical),
-            }
-          : { width: metrics.logicalWidth, height: metrics.logicalHeight }
-
-      return {
-        width: space.width,
-        height: space.height,
-        elements: scaled,
-        truncated,
-      }
+      return { width: size.width, height: size.height, elements: scaled, truncated }
     },
 
     async screenshot({ out, workspaceRootPath }) {
       const device = await serial()
-      // `screencap` answers at device pixels; the tool's picture is the logical screen, so it is
-      // resized down before anyone sees it. Down only — a 1× image is never enlarged to a
-      // crisper-looking lie.
-      const [png, metrics] = await Promise.all([
+      // `screencap` answers at device pixels; the still is scaled to the **logical screen**, which
+      // is the space everything else is in. On this phone that is an exact third (2340/3 = 780),
+      // so the image carries no distortion at all — unlike the live stream, which the encoder
+      // aligned to 776 and the manager compensates for when it sends a point.
+      const [png, size] = await Promise.all([
         adbBytes(['-s', device, 'exec-out', 'screencap', '-p']),
-        readDisplayMetrics(device),
+        logicalSpace(),
       ])
 
       const decoded = nativeImage.createFromBuffer(png)
       const resized = decoded.isEmpty()
         ? null
-        : decoded.resize({
-            width: metrics.logicalWidth,
-            height: metrics.logicalHeight,
-            quality: 'best',
-          })
+        : decoded.resize({ width: size.width, height: size.height, quality: 'best' })
       const bytes = resized && !resized.isEmpty() ? resized.toPNG() : png
-      const size =
-        resized && !resized.isEmpty()
-          ? { width: metrics.logicalWidth, height: metrics.logicalHeight }
-          : readPngSize(png)
       space = size
 
       if (out) {
         const path = out.match(/[\\/]$|[\\/][^.]*$/) && !extname(out) ? `${out}screenshot.png` : out
         mkdirSync(dirname(path), { recursive: true })
         writeFileSync(path, bytes)
-        mainLog.info(`android screenshot written to ${path} (${size.width}x${size.height} logical)`)
+        mainLog.info(`android screenshot written to ${path} (${size.width}x${size.height}, logical size)`)
         void workspaceRootPath
         return { path, width: size.width, height: size.height }
       }
@@ -498,7 +472,7 @@ function buildAndroidPaneFns(options: {
         logical = target
         label = `${target.x},${target.y}`
       }
-      const point = await toCapture(logical)
+      const point = logical
       await touch('down', point.x, point.y)
       await touch('up', point.x, point.y)
       return `Tapped ${label}`
@@ -509,8 +483,8 @@ function buildAndroidPaneFns(options: {
       // ends. `adb shell input` could only replay it after the finger lifted, which is why it is
       // not used here.
       const id = await session()
-      const start = await toCapture(from)
-      const end = await toCapture(to)
+      const start = from
+      const end = to
       await androidPaneManager.input(id, { type: 'touch', action: 'down', x: start.x, y: start.y })
       const steps = Math.max(4, Math.round(durationMs / 16))
       for (let step = 1; step <= steps; step++) {

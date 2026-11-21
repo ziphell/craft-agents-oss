@@ -70,6 +70,28 @@ const VIDEO_BIT_RATE = 4_000_000
 const MAX_FPS = 30
 
 /** The captured long edge for a display, clamped to what an encoder can usefully send. */
+/**
+ * A logical point as the picture's pixels — the only conversion in this system.
+ *
+ * It must be paired with the size sent alongside it: the control message says *this space is
+ * `videoWidth × videoHeight`*, and the phone maps that space onto its own screen. Send picture
+ * numbers while declaring the logical size — or the reverse — and every point is scaled twice, by
+ * about half a percent, growing towards the bottom. Both numbers come from the same session here
+ * for exactly that reason.
+ */
+export function logicalToPicture(
+  x: number,
+  y: number,
+  size: { width: number; height: number; logicalWidth: number; logicalHeight: number },
+): { x: number; y: number } {
+  const logicalWidth = size.logicalWidth || size.width
+  const logicalHeight = size.logicalHeight || size.height
+  return {
+    x: Math.round((x * size.width) / logicalWidth),
+    y: Math.round((y * size.height) / logicalHeight),
+  }
+}
+
 function captureLongEdge(metrics: DisplayMetrics): number {
   const target = Math.max(metrics.logicalWidth, metrics.logicalHeight) * CAPTURE_SCALE
   return Math.max(MIN_CAPTURE, Math.min(MAX_CAPTURE, Math.round(target)))
@@ -93,8 +115,12 @@ interface Session {
   streamId: string
   serial: string
   model: string
+  /** The encoded picture's size — what the control channel is told about. */
   width: number
   height: number
+  /** The logical screen — the space callers send points in. */
+  logicalWidth: number
+  logicalHeight: number
   codec: string
   /** Who asked for it: `agent:<sessionId>`, or the viewer client's id. */
   clientId: string
@@ -550,7 +576,11 @@ export class AndroidPaneManager {
     const metrics = await readDisplayMetrics(target.serial)
     const maxSize = captureLongEdge(metrics)
 
-    const remoteJar = '/data/local/tmp/craft-scrcpy.jar'
+    // A fresh name per session, because scrcpy's `CleanUp` deletes the jar it was started with a
+    // moment *after* the session ends. With one fixed name that deletion can land after the next
+    // session has pushed its copy, and `app_process` then starts with no classes (`Aborted`).
+    // Measured: with a fixed name, one close-and-reopen in six failed this way.
+    const remoteJar = `/data/local/tmp/craft-scrcpy-${Date.now().toString(36)}.jar`
     // scrcpy's CleanUp deletes this file when a session ends, so it is pushed on every start.
     // Main is Node, not Bun, so the jar is read with `createReadStream` — `Bun.file` is undefined
     // here, and calling it fails the start with a TypeError before scrcpy is ever reached.
@@ -571,6 +601,9 @@ export class AndroidPaneManager {
           maxSize,
           maxFps: MAX_FPS,
           videoBitRate: VIDEO_BIT_RATE,
+          // Keep the panel on while somebody is watching: without this the screen sleeps on its
+          // own timer and the stream goes black, which reads as "the pane broke".
+          stayAwake: true,
         },
         {},
       ) as never,
@@ -594,8 +627,12 @@ export class AndroidPaneManager {
       streamId,
       serial: target.serial,
       model: target.model ?? target.serial,
+      // Two sizes, for two jobs: the picture is what the control channel is told about, the
+      // logical screen is the space callers send points in.
       width: meta.width,
       height: meta.height,
+      logicalWidth: metrics.logicalWidth,
+      logicalHeight: metrics.logicalHeight,
       codec,
       clientId: options.clientId,
       controller: controller as never,
@@ -633,8 +670,10 @@ export class AndroidPaneManager {
       streamId,
       serial: target.serial,
       model: session.model,
-      width: meta.width,
-      height: meta.height,
+      // The caller's space: the phone's logical screen. The encoded picture (776 rows, not 780)
+      // stays inside the session, where the one conversion uses it.
+      width: metrics.logicalWidth,
+      height: metrics.logicalHeight,
       codec,
       controller: this.controllers.get(target.serial) === streamId,
       // Who was driving when we joined; `null` when that is us. A watcher's pane shows this as a
@@ -723,6 +762,11 @@ export class AndroidPaneManager {
     session.lastTouchedAt = Date.now()
     const { controller } = session
 
+    // The one conversion in the system: every caller speaks the logical screen, the control
+    // channel speaks the picture the encoder produced. It lives here so neither a viewer nor a
+    // tool has to know that 780 rows arrived as 776.
+    const toPicture = (x: number, y: number) => logicalToPicture(x, y, session)
+
     if (event.type === 'touch') {
       if (event.action === 'down') {
         session.gesture = {
@@ -744,8 +788,8 @@ export class AndroidPaneManager {
               ? AndroidMotionEventAction.Up
               : AndroidMotionEventAction.Move,
         pointerId: -2n, // Finger
-        pointerX: Math.round(event.x),
-        pointerY: Math.round(event.y),
+        pointerX: toPicture(event.x, event.y).x,
+        pointerY: toPicture(event.x, event.y).y,
         videoWidth: session.width,
         videoHeight: session.height,
         pressure: event.pressure ?? (event.action === 'up' ? 0 : 1),
@@ -757,8 +801,8 @@ export class AndroidPaneManager {
 
     if (event.type === 'scroll') {
       await controller.injectScroll({
-        pointerX: Math.round(event.x),
-        pointerY: Math.round(event.y),
+        pointerX: toPicture(event.x, event.y).x,
+        pointerY: toPicture(event.x, event.y).y,
         videoWidth: session.width,
         videoHeight: session.height,
         // scrcpy takes fractions of the screen, not pixel deltas.

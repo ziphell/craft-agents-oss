@@ -56,6 +56,16 @@ export {
   type BrowserProfilePromptState,
 } from './browser-profile-prompt-state.ts';
 
+// The phone this conversation drives — the same volatile channel, for the same reason.
+export {
+  setAndroidPhonePromptState,
+  getAndroidPhonePromptState,
+  consumeAndroidPhoneChange,
+  clearAndroidPhonePromptState,
+  type AndroidPhonePromptState,
+  type AndroidPhoneChoice,
+} from './android-phone-prompt-state.ts';
+
 // Whether this server has a browser of its own — same volatile channel, same reason.
 export {
   setBrowserHostState,

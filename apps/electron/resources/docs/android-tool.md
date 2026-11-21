@@ -3,8 +3,8 @@
 `android_tool` drives the **phone attached to this machine** — read its screen as an element list
 or a picture, and act on it.
 
-**Off by default.** Turn it on in **Settings → App → Tools → Android device**. While it is off the
-tool is not offered at all: a phone carries somebody's private data, and reading its screen and
+**Off by default.** Turn it on in **Settings → Tools → Device access → Android device**. While it is
+off the tool is not offered at all: a phone carries somebody's private data, and reading its screen and
 typing into it is a permission, not a convenience.
 
 A phone that is not attached refuses by name (`No Android device is attached to this machine.`)
@@ -35,14 +35,22 @@ status
 use <SERIAL>
 ```
 
-Using the only attached phone counts as choosing it: the conversation remembers that serial, so if
-it is later replaced by another phone (even another "only one"), actions refuse by name instead of
-continuing on a device nobody picked. Run `use <serial>` to move the conversation deliberately.
+Using the only attached phone counts as choosing it: the conversation remembers that serial. If it
+is later replaced by another phone, the choice is resolved again at the **start of the next turn**:
+when exactly one phone is attached, the conversation moves to it and the turn's context says so
+(`androidPhoneChanged`), then the whole turn drives the new phone. Nothing moves mid-turn.
+
+If several phones are attached, or the bound phone is still attached but not usable (for example
+unauthorized), the binding does **not** move on its own: the prompt says which phone is bound and
+what is attached (`androidPhoneMissing` / `androidPhoneProblem`), and actions refuse until you move
+it with `use <serial>`. A phone that comes back does not take the conversation back — `use` is how
+you return to it.
 
 `use` ends the previous phone's capture and clears `snapshot` tokens (they belonged to that screen),
 then everything acts on the chosen phone. The choice belongs to this **conversation**: it is saved
 with the chat, a reopened chat drives the same phone after a reconnect, and a child session inherits
-it. The phone pane follows the conversation too and offers the same chooser instead of picking.
+it. The **top-bar phone menu** follows the conversation and is where a person chooses one; the pane
+only shows the result.
 
 ## Two ways to look, and when to use each
 

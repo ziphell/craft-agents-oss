@@ -41,6 +41,10 @@ import {
   consumeBrowserProfileChange,
   getBrowserProfilePromptState,
 } from './browser-profile-prompt-state.ts';
+import {
+  consumeAndroidPhoneChange,
+  getAndroidPhonePromptState,
+} from './android-phone-prompt-state.ts';
 import { getBrowserHostState } from './browser-host-state.ts';
 import {
   type PermissionMode,
@@ -2284,6 +2288,51 @@ export function formatSessionState(
       result +=
         `\nbrowserProfileChanged: the user switched this conversation's browser profile from ` +
         `${sanitizePromptLine(change.from, sessionStateTags)} to ${sanitizePromptLine(change.to, sessionStateTags)}.`;
+    }
+  }
+
+  // The phone this conversation drives. Same volatile channel, same reason: a phone comes and
+  // goes with a cable, and what the model needs at the start of a turn is the target it has (or
+  // why it has none). `androidPhoneChanged` is one-shot, like the profile switch above.
+  const androidPhone = getAndroidPhonePromptState(sessionId);
+  if (androidPhone) {
+    if (androidPhone.missing) {
+      // The stored choice is kept, but it is not a target this turn: say that first, then what
+      // could be chosen instead.
+      result +=
+        '\nandroidPhone: none — the bound phone (' +
+        `${sanitizePromptLine(androidPhone.missing, sessionStateTags)}) is not attached.`;
+      const attached = (androidPhone.attached ?? [])
+        .map((device) =>
+          `${sanitizePromptLine(device.serial, sessionStateTags)}${device.model
+            ? ` (${sanitizePromptLine(device.model, sessionStateTags)})`
+            : ''}`)
+        .join(', ');
+      result +=
+        `\nandroidPhoneMissing: ${attached ? `Attached now: ${attached}.` : 'No phone is attached.'} ` +
+        'Run "use <serial>" to choose; android_tool actions that name no phone are refused.';
+    } else {
+      const phoneSerial = sanitizePromptLine(androidPhone.serial, sessionStateTags);
+      result += `\nandroidPhone: ${phoneSerial}${androidPhone.model
+        ? ` (${sanitizePromptLine(androidPhone.model, sessionStateTags)})`
+        : ''}`;
+      if (androidPhone.problem) {
+        result +=
+          '\nandroidPhoneProblem: this phone is attached but ' +
+          `${sanitizePromptLine(androidPhone.problem, sessionStateTags)}; android_tool cannot drive ` +
+          'it until it is usable (authorize USB debugging on the phone).';
+      } else {
+        result +=
+          '\nandroidPhoneNote: android_tool work lands on this phone; "use <serial>" moves this ' +
+          'conversation.';
+      }
+    }
+    const phoneChange = consumeAndroidPhoneChange(sessionId);
+    if (phoneChange) {
+      result +=
+        '\nandroidPhoneChanged: the phone this conversation was bound to ' +
+        `(${sanitizePromptLine(phoneChange.from, sessionStateTags)}) is no longer attached, so ` +
+        `this turn drives ${sanitizePromptLine(phoneChange.to, sessionStateTags)}.`;
     }
   }
 
