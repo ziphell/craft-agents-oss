@@ -862,8 +862,9 @@ export function BrowserTabStrip({
       )}
 
       <StyledDropdownMenuContent align="end" minWidth="min-w-64">
-        {/* A deleted pick is a broken target, not a hint to fall back. This is where the person
-            repairs it; the agent is refused until they do. */}
+        {/* A deleted pick is a broken reference: unnamed commands fall back on the next turn, and
+            the prompt names the fallback. This is the one place the person can forget the dead
+            pick, so the fallback note stops repeating. */}
         {activeSessionId && conversationProfileInvalid && (
           <>
             <StyledDropdownMenuItem onSelect={resetConversationProfile}>

@@ -20,7 +20,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { HeaderMenu } from '@/components/ui/HeaderMenu'
 import { useAppShellContext } from '@/context/AppShellContext'
 import { cn } from '@/lib/utils'
-import { routes } from '@/lib/navigate'
+import { navigate, routes } from '@/lib/navigate'
 import { Spinner } from '@craft-agent/ui'
 import { RenameDialog } from '@/components/ui/rename-dialog'
 import type { PermissionMode, WorkspaceSettings, LoadedSource } from '../../../shared/types'
@@ -545,6 +545,13 @@ export default function WorkspaceSettingsPage() {
                   }))}
                 />
               </SettingsCard>
+              <button
+                type="button"
+                onClick={() => navigate(routes.view.settings('tools'))}
+                className="mt-2 text-[12px] text-foreground/50 underline-offset-2 hover:text-foreground/80 hover:underline"
+              >
+                {t("settings.browser.manageProfiles", "Manage profiles")}
+              </button>
             </SettingsSection>
 
             {/* Default Sources */}

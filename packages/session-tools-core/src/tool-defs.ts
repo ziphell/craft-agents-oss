@@ -1258,7 +1258,7 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'recording_tool', description: TOOL_DESCRIPTIONS.recording_tool, inputSchema: RecordingToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // Desktop door (backend-specific — needs this machine's accessibility session)
   { name: 'computer_tool', description: TOOL_DESCRIPTIONS.computer_tool, inputSchema: ComputerToolSchema, executionMode: 'backend', safeMode: 'block', handler: null },
-  // The phone door — this machine's own hardware, gated by Settings → App → Tools (default off).
+  // The phone door — this machine's own hardware, gated by Settings → Tools (default off).
   { name: 'android_tool', description: TOOL_DESCRIPTIONS.android_tool, inputSchema: AndroidToolSchema, executionMode: 'backend', safeMode: 'block', handler: null },
   { name: 'drawio_tool', description: TOOL_DESCRIPTIONS.drawio_tool, inputSchema: DrawioToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // HTML tool (backend — the element vocabulary the visual editor patches by)

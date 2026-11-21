@@ -712,7 +712,7 @@ export function setWebFetchMode(mode: WebFetchMode): void {
  *
  * Off by default. Driving a desktop needs OS-level grants (Accessibility / Screen
  * Recording on macOS), so nothing is requested and the tool is not advertised until
- * the person turns this on in Settings → App → Tools. A host without a desktop
+ * the person turns this on in Settings → Tools. A host without a desktop
  * driver still advertises the schema while enabled and refuses each call with a
  * sentence — that is a different state from "the person turned it off".
  */

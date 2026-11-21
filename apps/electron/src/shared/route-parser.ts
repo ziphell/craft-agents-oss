@@ -119,10 +119,13 @@ export function parseCompoundRoute(route: string): ParsedCompoundRoute | null {
       // Bare `settings` route — navigator-only view (compact) / App fallback (desktop).
       return { navigator: 'settings', details: null }
     }
-    if (!isValidSettingsSubpage(subpage)) return null
+    // The profile registry used to be `settings/browser`; it lives on the Tools page now. Old
+    // links land there instead of becoming an invalid route.
+    const resolved = subpage === 'browser' ? 'tools' : subpage
+    if (!isValidSettingsSubpage(resolved)) return null
     return {
       navigator: 'settings',
-      details: { type: subpage, id: subpage },
+      details: { type: resolved, id: resolved },
     }
   }
 

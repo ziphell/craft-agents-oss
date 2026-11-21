@@ -1,15 +1,15 @@
 /**
- * BrowserSettingsPage
+ * ToolsSettingsPage
  *
- * The browser profile registry: one row per profile, plus rename and delete.
+ * What this machine lets the agent drive: the built-in browser (with the profiles its windows sign
+ * into), desktop control, and the attached phone.
  *
- * A profile is a Chromium session — its own cookies, `localStorage` and logins — and a browser
- * window is signed into exactly one of them. `Default` is the built-in profile: it owns the session
- * every login lived in before profiles existed, so it is neither renamed nor removed. Deleting a
- * profile leaves its cookies on disk; anything still pointing at it falls back to `Default`.
+ * The profile registry used to be a page of its own while the built-in-browser switch lived under
+ * App → Tools. Both answer one question — which tools this machine offers — so they live together
+ * here, in one settings entry instead of two.
  *
- * Which profile a *workspace* or a *conversation* works in is chosen elsewhere (workspace settings
- * and the composer's picker); this page only manages what exists.
+ * Which profile a *workspace* or a *project* works in is a default, chosen in those pages; this
+ * page only manages what exists.
  */
 
 import { useCallback, useEffect, useState } from 'react'
@@ -21,7 +21,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { HeaderMenu } from '@/components/ui/HeaderMenu'
 import { routes } from '@/lib/navigate'
 import type { DetailsPageMeta } from '@/lib/navigation-registry'
-import { SettingsSection, SettingsCard } from '@/components/settings'
+import { SettingsSection, SettingsCard, SettingsToggle } from '@/components/settings'
 import {
   DEFAULT_BROWSER_PROFILE_ID,
   browserProfilesAtom,
@@ -30,14 +30,20 @@ import {
 
 export const meta: DetailsPageMeta = {
   navigator: 'settings',
-  slug: 'browser',
+  slug: 'tools',
 }
 
-export default function BrowserSettingsPage() {
+export default function ToolsSettingsPage() {
   const { t } = useTranslation()
   const profiles = useAtomValue(browserProfilesAtom)
   const refreshProfiles = useSetAtom(refreshBrowserProfilesAtom)
 
+  // Tools state
+  const [browserToolEnabled, setBrowserToolEnabled] = useState(true)
+  const [computerUseEnabled, setComputerUseEnabled] = useState(false)
+  const [androidUseEnabled, setAndroidUseEnabled] = useState(false)
+
+  // Profile editor state
   const [newName, setNewName] = useState('')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -47,6 +53,46 @@ export default function BrowserSettingsPage() {
   useEffect(() => {
     void refreshProfiles()
   }, [refreshProfiles])
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const [browserOn, computerOn, androidOn] = await Promise.all([
+          window.electronAPI.getBrowserToolEnabled(),
+          window.electronAPI.getComputerUseEnabled(),
+          window.electronAPI.getAndroidUseEnabled(),
+        ])
+        if (cancelled) return
+        setBrowserToolEnabled(browserOn)
+        setComputerUseEnabled(computerOn)
+        setAndroidUseEnabled(androidOn)
+      } catch (cause) {
+        console.error('Failed to load tool settings:', cause)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const handleBrowserToolEnabledChange = useCallback(async (enabled: boolean) => {
+    setBrowserToolEnabled(enabled)
+    await window.electronAPI.setBrowserToolEnabled(enabled)
+  }, [])
+
+  const handleComputerUseEnabledChange = useCallback(async (enabled: boolean) => {
+    // Main is told as part of this call: turning it off releases a held desktop now, and turning
+    // it on makes the driver probe while still withholding every OS permission prompt until the
+    // first real command.
+    setComputerUseEnabled(enabled)
+    await window.electronAPI.setComputerUseEnabled(enabled)
+  }, [])
+
+  const handleAndroidUseEnabledChange = useCallback(async (enabled: boolean) => {
+    setAndroidUseEnabled(enabled)
+    await window.electronAPI.setAndroidUseEnabled(enabled)
+  }, [])
 
   const run = useCallback(
     async (action: () => Promise<unknown>) => {
@@ -94,13 +140,26 @@ export default function BrowserSettingsPage() {
   return (
     <div className="h-full flex flex-col">
       <PanelHeader
-        title={t('settings.browser.title', 'Browser')}
-        actions={<HeaderMenu route={routes.view.settings('browser')} />}
+        title={t('settings.tools.title', 'Tools')}
+        actions={<HeaderMenu route={routes.view.settings('tools')} />}
       />
       <div className="flex-1 min-h-0 mask-fade-y">
         <ScrollArea className="h-full">
           <div className="px-5 py-7 max-w-3xl mx-auto">
             <div className="space-y-8">
+              {/* Browser */}
+              <SettingsSection title={t('settings.browser.title', 'Browser')}>
+                <SettingsCard>
+                  <SettingsToggle
+                    label={t('settings.tools.builtInBrowser')}
+                    description={t('settings.tools.builtInBrowserDesc')}
+                    checked={browserToolEnabled}
+                    onCheckedChange={handleBrowserToolEnabledChange}
+                  />
+                </SettingsCard>
+              </SettingsSection>
+
+              {/* Profiles */}
               <SettingsSection
                 title={t('settings.browser.profiles', 'Profiles')}
                 description={t(
@@ -220,6 +279,30 @@ export default function BrowserSettingsPage() {
                       'Deleting a profile leaves its cookies on disk. Anything still pointing at it falls back to Default.',
                     )}
                   </p>
+                </SettingsCard>
+              </SettingsSection>
+
+              {/* Desktop and phone */}
+              <SettingsSection
+                title={t('settings.tools.deviceAccess', 'Device access')}
+                description={t(
+                  'settings.tools.deviceAccessDesc',
+                  "Let the agent drive this computer's windows or the phone attached to it.",
+                )}
+              >
+                <SettingsCard>
+                  <SettingsToggle
+                    label={t('settings.tools.desktopControl')}
+                    description={t('settings.tools.desktopControlDesc')}
+                    checked={computerUseEnabled}
+                    onCheckedChange={handleComputerUseEnabledChange}
+                  />
+                  <SettingsToggle
+                    label={t('settings.tools.androidDevice')}
+                    description={t('settings.tools.androidDeviceDesc')}
+                    checked={androidUseEnabled}
+                    onCheckedChange={handleAndroidUseEnabledChange}
+                  />
                 </SettingsCard>
               </SettingsSection>
             </div>

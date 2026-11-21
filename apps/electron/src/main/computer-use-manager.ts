@@ -228,7 +228,7 @@ export class ComputerUseManager {
     // The person's switch is the outer gate. Refusing here means no driver resolution, no lease
     // and — on macOS — no system permission prompt from a tool that was turned off.
     if (!getComputerUseEnabled()) {
-      throw new Error('Desktop control is turned off in Settings → App → Tools.')
+      throw new Error('Desktop control is turned off in Settings → Tools → Device access.')
     }
     const driver = await this.ensureDriver()
     if (!driver) throw new Error('This build has no desktop driver, so `computer` is unavailable.')

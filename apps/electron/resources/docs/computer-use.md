@@ -3,8 +3,8 @@
 `computer_tool` drives **this machine's** desktop: read a window's accessibility tree, act on an
 element by the token snapshot printed, and fall back to coordinates only where no tree exists.
 
-**Off by default.** Turn it on in **Settings → App → Tools → Desktop control**. While it is off the
-tool is not offered to any session, the native driver is not loaded, and no OS permission prompt is
+**Off by default.** Turn it on in **Settings → Tools → Device access → Desktop control**. While it
+is off the tool is not offered to any session, the native driver is not loaded, and no OS permission prompt is
 raised. Turning it on is opt-in to the capability; on macOS the first *actual use* is what asks for
 Accessibility and Screen Recording (see below). Turning it off again releases any held desktop at
 once.

@@ -5,12 +5,14 @@
  *
  * Settings:
  * - Notifications
+ * - Power
  * - Links (where a clicked link opens)
  * - Network (proxy)
  * - About (version, updates)
  *
  * Note: AI settings (connections, model, thinking) have been moved to AiSettingsPage.
  * Note: Appearance settings (theme, font) have been moved to AppearanceSettingsPage.
+ * Note: Browser profiles and the tool switches (desktop, phone) live in ToolsSettingsPage.
  */
 
 import { useState, useEffect, useCallback, useMemo } from 'react'
@@ -143,11 +145,6 @@ export default function AppSettingsPage() {
   // Power state
   const [keepAwakeEnabled, setKeepAwakeEnabled] = useState(false)
 
-  // Tools state
-  const [browserToolEnabled, setBrowserToolEnabled] = useState(true)
-  const [computerUseEnabled, setComputerUseEnabled] = useState(false)
-  const [androidUseEnabled, setAndroidUseEnabled] = useState(false)
-
   // Links and pages state
   const [openInAppBrowser, setOpenInAppBrowser] = useState(true)
   const [restoreBrowserTabs, setRestoreBrowserTabs] = useState(false)
@@ -176,20 +173,14 @@ export default function AppSettingsPage() {
   const loadSettings = useCallback(async () => {
     if (!window.electronAPI) return
     try {
-      const [notificationsOn, keepAwakeOn, browserToolOn, computerUseOn, androidUseOn, proxySettings, preferencesFile] = await Promise.all([
+      const [notificationsOn, keepAwakeOn, proxySettings, preferencesFile] = await Promise.all([
         window.electronAPI.getNotificationsEnabled(),
         window.electronAPI.getKeepAwakeWhileRunning(),
-        window.electronAPI.getBrowserToolEnabled(),
-        window.electronAPI.getComputerUseEnabled(),
-        window.electronAPI.getAndroidUseEnabled(),
         window.electronAPI.getNetworkProxySettings(),
         window.electronAPI.readPreferences(),
       ])
       setNotificationsEnabled(notificationsOn)
       setKeepAwakeEnabled(keepAwakeOn)
-      setBrowserToolEnabled(browserToolOn)
-      setComputerUseEnabled(computerUseOn)
-      setAndroidUseEnabled(androidUseOn)
       setOpenInAppBrowser(readOpenInAppBrowserFrom(preferencesFile.content))
       setRestoreBrowserTabs(readRestoreBrowserTabsFrom(preferencesFile.content))
       const form = toProxyFormState(proxySettings)
@@ -212,24 +203,6 @@ export default function AppSettingsPage() {
   const handleKeepAwakeEnabledChange = useCallback(async (enabled: boolean) => {
     setKeepAwakeEnabled(enabled)
     await window.electronAPI.setKeepAwakeWhileRunning(enabled)
-  }, [])
-
-  const handleBrowserToolEnabledChange = useCallback(async (enabled: boolean) => {
-    setBrowserToolEnabled(enabled)
-    await window.electronAPI.setBrowserToolEnabled(enabled)
-  }, [])
-
-  const handleComputerUseEnabledChange = useCallback(async (enabled: boolean) => {
-    // Main is told as part of this call: turning it off releases a held desktop now, and turning
-    // it on makes the driver probe while still withholding every OS permission prompt until the
-    // first real command.
-    setComputerUseEnabled(enabled)
-    await window.electronAPI.setComputerUseEnabled(enabled)
-  }, [])
-
-  const handleAndroidUseEnabledChange = useCallback(async (enabled: boolean) => {
-    setAndroidUseEnabled(enabled)
-    await window.electronAPI.setAndroidUseEnabled(enabled)
   }, [])
 
   const handleOpenInAppBrowserChange = useCallback(async (enabled: boolean) => {
@@ -324,30 +297,6 @@ export default function AppSettingsPage() {
                     description={t("settings.power.keepScreenAwakeDesc")}
                     checked={keepAwakeEnabled}
                     onCheckedChange={handleKeepAwakeEnabledChange}
-                  />
-                </SettingsCard>
-              </SettingsSection>
-
-              {/* Tools */}
-              <SettingsSection title={t("settings.tools.title")}>
-                <SettingsCard>
-                  <SettingsToggle
-                    label={t("settings.tools.builtInBrowser")}
-                    description={t("settings.tools.builtInBrowserDesc")}
-                    checked={browserToolEnabled}
-                    onCheckedChange={handleBrowserToolEnabledChange}
-                  />
-                  <SettingsToggle
-                    label={t("settings.tools.desktopControl")}
-                    description={t("settings.tools.desktopControlDesc")}
-                    checked={computerUseEnabled}
-                    onCheckedChange={handleComputerUseEnabledChange}
-                  />
-                  <SettingsToggle
-                    label={t("settings.tools.androidDevice")}
-                    description={t("settings.tools.androidDeviceDesc")}
-                    checked={androidUseEnabled}
-                    onCheckedChange={handleAndroidUseEnabledChange}
                   />
                 </SettingsCard>
               </SettingsSection>

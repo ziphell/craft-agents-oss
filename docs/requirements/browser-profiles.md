@@ -63,21 +63,22 @@
 
 ## 5. 界面
 
-### 5.1 设置 → 浏览器
+### 5.1 设置 → 工具 → Browser / Profiles
 
+- **工具**是一级设置页：内置浏览器开关、浏览器 Profiles、桌面控制、安卓设备都在这里；浏览器相关设置不再分散在 App 页和单独的浏览器页。
 - 新建、改名、删除 profile；`Default` 内置，不可改名/删除。
 - 删除只移除注册表条目；分区与 cookies 留在磁盘上，重新用同一个 id 建 profile 还能接上。
-- **会话自己的选择会被保留为「失效引用」**：对话框显示"已删除的 profile"（红色），那个窗口如果还开着，仍可从顶栏查看/操作它的 tab；但**发送被禁用**，必须先切到一个有效 profile。
+- **对话自己的选择会被保留为「失效引用」**：解析回落到继承默认，下一轮 prompt 用 `browserProfileFallback` 说明；旧窗口如果还开着，仍可从顶栏查看/操作它的 tab。
 - **项目/工作区的默认值**不是这个对话自己选的：指向已删除的 profile 时当作"没设置"，继续沿链往下，最终 Default。
 - 顶栏把它当作一个可操作的遗留窗口，标签写作"已删除的 profile"；不会把它当成当前会话的有效 profile 来新开窗口。
 
 ### 5.2 工作区设置
 
-- 「浏览器 profile」决定该 workspace 的默认 profile（`defaults.browserProfile`），可清空。
+- 「浏览器 profile」决定该 workspace 的默认 profile（`defaults.browserProfile`），可清空；旁边的「管理 Profile」跳到 设置 → 工具。
 
 ### 5.3 项目设置
 
-- 项目详情 → Settings → **工作目录下方**的「浏览器 Profile」。
+- 项目详情 → Settings → **工作目录下方**的「浏览器 Profile」；下面也有「管理 Profile」跳到 设置 → 工具。
 - 可留空；留空时该项目里的对话跟随工作区默认。
 - 只影响"没有自己选择"的对话；已有会话仍保留自己的选择（本地 UI 不再提供修改入口）。
 
@@ -153,7 +154,7 @@ browserProfileChanged: the user switched ... (一次性)
 | 桌面端窗口创建时的 profile 解析 | `apps/electron/src/main/index.ts`（`setProfileResolver`） |
 | 顶栏控件与下拉 | `apps/electron/src/renderer/components/browser/BrowserTabStrip.tsx`、`BrowserTabBadge.tsx` |
 | 项目设置项 | `apps/electron/src/renderer/pages/ProjectInfoPage.tsx` |
-| 工作区/浏览器设置页 | `apps/electron/src/renderer/pages/settings/WorkspaceSettingsPage.tsx`、`BrowserSettingsPage.tsx` |
+| 工作区/工具设置页 | `apps/electron/src/renderer/pages/settings/WorkspaceSettingsPage.tsx`、`ToolsSettingsPage.tsx` |
 | agent 手册 | `apps/electron/resources/docs/browser-tools.md` |
 | 命令行解析 | `packages/shared/src/agent/command-cli.ts`（`extractProfileTarget` / `withProfile`） |
 | 提示注入 | `packages/shared/src/agent/browser-profile-prompt-state.ts`、`mode-manager.ts` 的 `formatSessionState` |

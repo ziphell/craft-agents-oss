@@ -1359,7 +1359,7 @@ app.whenReady().then(async () => {
           })
           sm.setComputerPaneFns((sessionId) => {
             if (!getComputerUseEnabled()) {
-              throw new Error('Desktop control is turned off in Settings → App → Tools.')
+              throw new Error('Desktop control is turned off in Settings → Tools → Device access.')
             }
             if (!computerUseManager) throw new Error('The desktop driver is not initialised.')
             return computerUseManager.fnsForSession(sessionId)
