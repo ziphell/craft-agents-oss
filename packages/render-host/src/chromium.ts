@@ -120,6 +120,36 @@ export function isAllowedUrl(raw: string, policy: NetworkPolicy = {}): boolean {
   return (policy.allowedOrigins ?? []).includes(`${url.protocol}//${url.host}`)
 }
 
+/**
+ * Which codecs this browser can actually use — the one question a hub cannot answer by looking.
+ *
+ * `chromium-headless-shell` is an open-source Chromium build; whether it carries H.264/AAC is a
+ * build flag, not a version. Encoding is `VideoEncoder`/`AudioEncoder` (WebCodecs), decoding is
+ * `HTMLMediaElement`; both are reported, because a cut needs to read its sources *and* write a
+ * film. `--probe` reports this so a host can say "WebM yes, MP4 no" before an export tries.
+ */
+export interface CodecSupport {
+  api: { videoEncoder: boolean; audioEncoder: boolean; offscreenCanvas: boolean }
+  /** WebCodecs `isConfigSupported` per codec string. */
+  video: Record<string, boolean>
+  audio: Record<string, boolean>
+  /** `canPlayType` per container, verbatim (`''` / `'maybe'` / `'probably'`). */
+  playback: Record<string, string>
+}
+
+/** The codec strings probed — the containers a cut reads and the two it writes. */
+const PROBE_VIDEO = ['avc1.42001E', 'avc1.4D401F', 'avc1.640028', 'hvc1.1.6.L93.B0', 'vp09.00.10.08', 'vp8', 'av01.0.04M.08']
+const PROBE_AUDIO = ['mp4a.40.2', 'opus', 'vorbis']
+const PROBE_CONTAINERS = [
+  'video/mp4; codecs="avc1.42E01E"',
+  'video/mp4; codecs="hvc1.1.6.L93.B0"',
+  'video/webm; codecs="vp9"',
+  'video/webm; codecs="vp8"',
+  'audio/mp4; codecs="mp4a.40.2"',
+  'audio/webm; codecs="opus"',
+  'audio/mpeg',
+]
+
 /** A tiny counting gate. Printing is bounded because a browser page is the unit of memory here. */
 class Gate {
   #active = 0
@@ -209,6 +239,96 @@ export class ChromiumRenderer implements Renderer {
     } catch (error) {
       this.#info = { kind: 'none', reason: messageOf(error) }
       throw error
+    }
+  }
+
+  /**
+   * Ask the launched browser what it can encode and read.
+   *
+   * A hidden page, no document: `isConfigSupported` is the answer Chrome itself would give
+   * `VideoEncoder.configure`, and `canPlayType` is the decoder side. Neither writes a file.
+   */
+  async codecSupport(): Promise<CodecSupport> {
+    const browser = await this.#ensureBrowser()
+    // WebCodecs is exposed only in a **secure context**, and `about:blank` is not one. This origin
+    // is answered by the route below — nothing is fetched, but the page is `https:` so
+    // `VideoEncoder` exists to be asked. The desktop's page is `file:`, which is secure too.
+    const origin = 'https://codec.probe.invalid'
+    const context = await this.#newContext(browser, { allowedOrigins: [origin] })
+    try {
+      await context.route(`${origin}/**`, (route) =>
+        route.fulfill({
+          status: 200,
+          contentType: 'text/html',
+          body: '<!doctype html><html><body></body></html>',
+        }),
+      )
+      const page = await context.newPage()
+      await page.goto(`${origin}/`, { waitUntil: 'load' })
+      return await page.evaluate(
+        async (arg) => {
+          const { videoCodecs, audioCodecs, containers } = arg as {
+            videoCodecs: string[]
+            audioCodecs: string[]
+            containers: string[]
+          }
+          type EncoderCtor = {
+            isConfigSupported(config: Record<string, unknown>): Promise<{ supported?: boolean }>
+          }
+          const g = globalThis as unknown as {
+            VideoEncoder?: EncoderCtor
+            AudioEncoder?: EncoderCtor
+            OffscreenCanvas?: unknown
+          }
+          const asks = async (encoder: EncoderCtor | undefined, config: Record<string, unknown>): Promise<boolean> => {
+            if (!encoder) return false
+            try {
+              const { supported } = await encoder.isConfigSupported(config)
+              return supported === true
+            } catch {
+              return false
+            }
+          }
+
+          const video: Record<string, boolean> = {}
+          for (const codec of videoCodecs) {
+            video[codec] = await asks(g.VideoEncoder, {
+              codec,
+              width: 1280,
+              height: 720,
+              bitrate: 4_000_000,
+              framerate: 30,
+            })
+          }
+          const audio: Record<string, boolean> = {}
+          for (const codec of audioCodecs) {
+            audio[codec] = await asks(g.AudioEncoder, {
+              codec,
+              sampleRate: 48_000,
+              numberOfChannels: 2,
+              bitrate: 128_000,
+            })
+          }
+          // One element answers every container: this is the decoder the sampler would use too.
+          const probe = document.createElement('video')
+          const playback: Record<string, string> = {}
+          for (const mime of containers) playback[mime] = probe.canPlayType(mime)
+
+          return {
+            api: {
+              videoEncoder: typeof g.VideoEncoder !== 'undefined',
+              audioEncoder: typeof g.AudioEncoder !== 'undefined',
+              offscreenCanvas: typeof g.OffscreenCanvas !== 'undefined',
+            },
+            video,
+            audio,
+            playback,
+          }
+        },
+        { videoCodecs: PROBE_VIDEO, audioCodecs: PROBE_AUDIO, containers: PROBE_CONTAINERS },
+      )
+    } finally {
+      await context.close().catch(() => undefined)
     }
   }
 

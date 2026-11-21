@@ -20,6 +20,6 @@ export {
   type RendererKind,
 } from './types.ts'
 
-export { ChromiumRenderer, isAllowedUrl, type ChromiumRendererOptions } from './chromium.ts'
+export { ChromiumRenderer, isAllowedUrl, type ChromiumRendererOptions, type CodecSupport } from './chromium.ts'
 export { OfficeOrigin, type OfficeAnswer, type OfficeOriginOptions } from './office-origin.ts'
 export { createDocumentAnswerer, type DocumentAnswerContext } from './document-answers.ts'

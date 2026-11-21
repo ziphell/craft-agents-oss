@@ -136,8 +136,13 @@ async function runProbe(): Promise<number> {
   const renderer = new ChromiumRenderer()
   try {
     const info = await renderer.probe()
+    // The same launch also answers the codec question: a browser that can print may still have no
+    // H.264/AAC encoder, and this is where a cut's export capability is learnt before it is tried.
+    const media = await renderer.codecSupport().catch((error: unknown) => ({
+      error: error instanceof Error ? error.message : String(error),
+    }))
     process.stdout.write(
-      `${JSON.stringify({ command: 'probe', status: 'ok', detail: info }, null, 0)}\n`,
+      `${JSON.stringify({ command: 'probe', status: 'ok', detail: { ...info, media } }, null, 0)}\n`,
     )
     return 0
   } catch (error) {
@@ -446,7 +451,7 @@ const HELP = `craft-headless-export — print something, on a host with no edito
                  [--threshold r] [--from ms] [--to ms] [--first] [--last] [--max-edge n]
                                                                frames as numbered JPEGs
   --audio-extract <file> --out <file.wav>                      a recording's sound, 16 kHz mono
-  --probe [--json]                                             start a browser and report it
+  --probe [--json]                                             start a browser, report it, and say which codecs it can encode and read
   --help
 
 Environment:
