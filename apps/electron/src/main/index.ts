@@ -84,7 +84,8 @@ import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { registerAllRpcHandlers } from './handlers/index'
 import { stopServer as stopAdbServer } from './android-adb'
-import { createAndroidPaneFns } from './android-tool-fns'
+import { androidPaneManager } from './android-pane-manager'
+import { createAndroidPaneFns, releaseAndroidSessions } from './android-tool-fns'
 import { registerCoreRpcHandlers, cleanupSessionFileWatchForClient, cleanupProjectFilesWatchForClient } from '@craft-agent/server-core/handlers/rpc'
 import type { PlatformServices } from '../runtime/platform'
 import { createElectronPlatform } from './platform'
@@ -1376,6 +1377,14 @@ app.whenReady().then(async () => {
             platform: p,
             windowManager: windowManager ?? undefined,
             browserPaneManager: browserPaneManager ?? undefined,
+            // The switch is also a teardown: ending every agent capture here gives the phone back
+            // (and the helper's forward, when no pane still uses it) instead of leaving a phone
+            // mirrored under a switch that reads "off". A person's pane is not closed.
+            onAndroidUseChanged: async (enabled) => {
+              if (enabled) return
+              await releaseAndroidSessions()
+              await androidPaneManager.releaseIdleHelpers()
+            },
             // The editor is a vendored dependency of the app, not of a workspace, so
             // this answer is install-wide and needs no arguments.
             drawioOrigin: drawioOriginUrl,
@@ -2388,6 +2397,18 @@ async function performQuitCleanup(): Promise<void> {
   const { cleanup: cleanupPowerManager } = await import('./power-manager')
   cleanupPowerManager()
 
+  // Android: give every capture back first (this ends the scrcpy sessions and removes the
+  // accessibility helper's `adb forward`), then stop the adb server — but only if this app
+  // started it (`stopServer` checks). Both are awaited: a fire-and-forget `kill-server` can be
+  // cut off by the exit below, which would leave a daemon this app started behind.
+  try {
+    await releaseAndroidSessions()
+    await androidPaneManager.stopAll()
+    await stopAdbServer()
+  } catch (err) {
+    mainLog.error('[android] shutdown failed:', err)
+  }
+
   // Release the server lock file so the next launch doesn't see a stale PID.
   releaseServerLock()
 }
@@ -2406,9 +2427,8 @@ app.on('before-quit', async (event) => {
   stopWorkbookHost()
   clearRecords()
 
-  // The adb server is not this app's to stop unless this app started it — `stopServer` checks.
-  // Leaving it behind would keep a USB handle on the phone after Craft is gone.
-  void stopAdbServer()
+  // Android teardown (captures + helper forward + adb server) runs inside performQuitCleanup,
+  // which this handler awaits before exiting; doing it here would race the exit.
 
   // Ensure Cmd+Q/app quit bypasses layered window close interception (Cmd+W behavior).
   windowManager?.setAppQuitting(true)

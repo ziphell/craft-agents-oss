@@ -86,6 +86,8 @@ interface Session {
   width: number
   height: number
   codec: string
+  /** Who asked for it: `agent:<sessionId>`, or the viewer client's id. */
+  clientId: string
   /** Held only to close the control channel; input does not go through it — see `input()`. */
   controller: ScrcpyControlMessageWriter
   /** A pointer gesture in progress. Kept so `up` can carry the last point the viewer saw. */
@@ -246,6 +248,10 @@ export class AndroidPaneManager {
    * person can always close the other one.
    */
   async start(options: StartOptions): Promise<AndroidStreamStartResult> {
+    // A conversation that stopped calling the tool keeps its capture as the controller; the next
+    // one would be a watcher and every action would be refused. Sweep before handing out control.
+    this.sweepExpiredAgents()
+
     const jar = resolveServerJar()
     if (!jar) {
       throw new Error(
@@ -332,6 +338,7 @@ export class AndroidPaneManager {
       width: meta.width,
       height: meta.height,
       codec,
+      clientId: options.clientId,
       controller: controller as never,
       gesture: null,
       lastTouchedAt: Date.now(),
@@ -508,10 +515,41 @@ export class AndroidPaneManager {
     await this.input(streamId, { type: 'key', action: 'up', keyCode: code })
   }
 
-  /** Give every session back. Called when the app is quitting. */
+  /** Give every session back. Called when the app is quitting or the feature is switched off. */
   async stopAll(): Promise<void> {
     for (const streamId of [...this.sessions.keys()]) {
       await this.stop(streamId).catch(() => {})
+    }
+    // `stop` releases the helper only for serials that still had a stream; a session that only
+    // ran `snapshot` ensured it without opening one. Nothing we created should outlive us.
+    await androidHelper.releaseAll()
+  }
+
+  /**
+   * Stop agent captures that were left behind.
+   *
+   * Only `agent:` streams are swept: a person watching the pane is not idle just because they are
+   * not touching it, and their lease is their window. This is what keeps a finished conversation
+   * from holding the controller against the next one.
+   */
+  private sweepExpiredAgents(): void {
+    for (const session of [...this.sessions.values()]) {
+      if (session.clientId.startsWith('agent:') && this.expired(session.streamId)) {
+        void this.stop(session.streamId)
+      }
+    }
+  }
+
+  /**
+   * Drop the helper forward for phones no capture is using.
+   *
+   * The feature switch ends agent access, but a person may still have the pane open; only the
+   * serials with no stream are ours to release here.
+   */
+  async releaseIdleHelpers(): Promise<void> {
+    const busy = new Set([...this.sessions.values()].map((session) => session.serial))
+    for (const serial of androidHelper.activeSerials()) {
+      if (!busy.has(serial)) await androidHelper.release(serial)
     }
   }
 

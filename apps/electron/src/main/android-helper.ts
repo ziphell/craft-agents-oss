@@ -361,6 +361,24 @@ export class AndroidHelper {
     await adbExec(['-s', serial, 'forward', '--remove', `tcp:${port}`]).catch(() => {})
   }
 
+  /**
+   * Drop every forward this process created.
+   *
+   * `stop()` releases the helper only when no stream on that serial is left; a session that only
+   * ran `snapshot` (or `helper`) ensured it without opening a capture, and nothing else would ever
+   * give that forward back. App quit and the feature switch both end here.
+   */
+  async releaseAll(): Promise<void> {
+    for (const serial of [...this.ports.keys()]) {
+      await this.release(serial).catch(() => {})
+    }
+  }
+
+  /** Serials with a live forward, for a teardown that must leave active streams alone. */
+  activeSerials(): string[] {
+    return [...this.ports.keys()]
+  }
+
   private async enableService(serial: string): Promise<void> {
     const current = await adbShell(
       serial,

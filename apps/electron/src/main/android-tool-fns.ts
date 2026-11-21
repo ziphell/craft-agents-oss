@@ -159,7 +159,43 @@ function adbBytes(args: string[]): Promise<Buffer> {
   })
 }
 
+/**
+ * One set of fns per session.
+ *
+ * The agent asks for these on **every** tool call, so a fresh closure per call would open a new
+ * capture each time: the first becomes the controller, every later one a watcher whose input is
+ * refused ("another session is driving"). Caching by session keeps one capture — and the
+ * controller lease — for the conversation that is actually driving, and gives the switch/quit
+ * paths one handle to stop.
+ */
+const sessionFns = new Map<string, AndroidPaneFns>()
+
 export function createAndroidPaneFns(options: {
+  sessionId: string
+}): AndroidPaneFns {
+  const existing = sessionFns.get(options.sessionId)
+  if (existing) return existing
+  const fns = buildAndroidPaneFns(options)
+  sessionFns.set(options.sessionId, fns)
+  return fns
+}
+
+/** End one conversation's capture (not a person's phone pane, which has its own stream). */
+export async function releaseAndroidSession(sessionId: string): Promise<void> {
+  const fns = sessionFns.get(sessionId)
+  if (!fns) return
+  sessionFns.delete(sessionId)
+  await fns.stop().catch(() => {})
+}
+
+/** End every conversation's capture; app quit and the feature switch both use this. */
+export async function releaseAndroidSessions(): Promise<void> {
+  for (const sessionId of [...sessionFns.keys()]) {
+    await releaseAndroidSession(sessionId)
+  }
+}
+
+function buildAndroidPaneFns(options: {
   sessionId: string
 }): AndroidPaneFns {
   /** The capture this session drives; opened on first use, kept while the session lives. */

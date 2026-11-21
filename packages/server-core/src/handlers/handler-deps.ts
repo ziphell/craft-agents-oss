@@ -29,6 +29,15 @@ export interface HandlerDeps<
   messagingRegistry?: IMessagingGatewayRegistry
 
   /**
+   * The Android tool switch changed, on a host that can drive a phone.
+   *
+   * Turning it off has to end what the feature already started — captures, scrcpy sessions, and
+   * the accessibility helper's adb forward — instead of leaving a phone mirrored while the switch
+   * reads off. Absent on a host with no phone (headless).
+   */
+  onAndroidUseChanged?: (enabled: boolean) => void | Promise<void>
+
+  /**
    * The origin the app's bundled drawio editor is served at, from a host that can
    * serve one.
    *

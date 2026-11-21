@@ -458,6 +458,9 @@ export function registerSettingsHandlers(
   server.handle(RPC_CHANNELS.tools.SET_ANDROID_USE_ENABLED, async (_ctx, enabled: boolean) => {
     const { setAndroidUseEnabled } = await import('@craft-agent/shared/config/storage')
     setAndroidUseEnabled(enabled)
+    // Off means off: end the captures and helper forwards this feature already started, in the
+    // same call, rather than leaving a phone mirrored under a switch that reads "off".
+    await deps.onAndroidUseChanged?.(enabled)
   })
 
   server.handle(RPC_CHANNELS.tools.SET_COMPUTER_USE_ENABLED, async (_ctx, enabled: boolean) => {

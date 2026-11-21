@@ -39,6 +39,8 @@
 
 **连哪个 server**：**默认端口 5037，共享**。私有端口行不通——USB 设备是排他的，实测 5037 已抓设备时在 5038 起的 server **列到 0 个设备**。已有 server 就用它，没人监听才自己起；退出时只关自己起的那个。
 
+**生命周期**：归属靠 `startedByUs`——已有人在监听就直接用、退出不碰；只有本进程启动的才 `kill-server`。退出路径依次 `releaseAndroidSessions()`（结束每个会话的采集）→ `androidPaneManager.stopAll()`（结束所有剩余采集并移除全部 helper `adb forward`）→ `kill-server`，三步都 **await**（此前是 fire-and-forget，可能被 `app.exit()` 切断而留下自己起的 daemon）。关闭 Settings → App → Tools → Android device 只结束**agent 的**采集并回收空闲 serial 的 forward（`releaseAndroidSessions` + `releaseIdleHelpers`），人正在看的 pane 不受影响；adb server 不跟着关，因为它可能已被别的工具共享。agent 的 fns **按会话缓存**：否则每次工具调用都会新开一路采集，第一路占着 controller、后面全是 watcher，输入会被拒；超过 90s 没动作的 agent 采集会在下一次 `start()` 时被清掉，避免已结束的会话一直占着控制权。若本进程启动 server 之后别的工具又接入，退出时无法区分归属、仍会关掉——这是 adb 没有"谁启动的"查询 API 的取舍。手机上会留下 helper 的无障碍服务与常驻通知（下次连接的前提，可在系统设置里关闭）。
+
 ## 4. 通道
 
 | 通道 | 方向 | 载荷 |
