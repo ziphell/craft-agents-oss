@@ -190,6 +190,7 @@ export async function createSession(
     model?: string;
     llmConnection?: string;
     browserProfile?: string;
+    androidSerial?: string;
     hidden?: boolean;
     sessionStatus?: SessionConfig['sessionStatus'];
     labels?: string[];
@@ -236,6 +237,7 @@ export async function createSession(
     model: options?.model,
     llmConnection: options?.llmConnection,
     browserProfile: options?.browserProfile,
+    androidSerial: options?.androidSerial,
     hidden: options?.hidden,
     sessionStatus: options?.sessionStatus,
     labels: options?.labels,

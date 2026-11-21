@@ -36,7 +36,9 @@ use <SERIAL>
 ```
 
 `use` ends the previous phone's capture and clears `snapshot` tokens (they belonged to that screen),
-then everything acts on the chosen phone. The phone pane asks with a chooser instead of picking.
+then everything acts on the chosen phone. The choice belongs to this **conversation**: it is saved
+with the chat, a reopened chat drives the same phone after a reconnect, and a child session inherits
+it. The phone pane follows the conversation too and offers the same chooser instead of picking.
 
 ## Two ways to look, and when to use each
 
@@ -107,8 +109,10 @@ The first three are the person's to fix on the phone; say which one it is instea
 
 ## What it refuses, and why
 
-- **A second driver.** One session drives the phone at a time; another gets the phone as a watcher.
-  Input is refused with a sentence rather than split between two hands.
+- **Another agent's driver.** One conversation's agent drives the phone at a time; a second one
+  gets the phone as a watcher and its input is refused with a sentence. A phone pane a person
+  opened is not a driver in that sense: your capture takes the pointer from it (their pane switches
+  to read-only and shows what you are doing), and `stop` gives it back.
 - **Explore mode.** The tool is `safeMode: 'block'` — reading is allowed, acting is not.
 - **Another machine's phone.** This tool drives the hardware attached to *this* machine. A phone
   plugged into a different computer is a device capability question, not this one.

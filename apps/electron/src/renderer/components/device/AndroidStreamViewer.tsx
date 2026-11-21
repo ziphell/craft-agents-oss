@@ -16,9 +16,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { Lock } from 'lucide-react'
 import { PreviewHeader, Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
-import type { AndroidDeviceInfo, AndroidStreamInput } from '../../../shared/types'
+import type { AndroidControllerInfo, AndroidDeviceInfo, AndroidStreamInput } from '../../../shared/types'
 
 /** Android key codes the toolbar sends. */
 const KEY = { BACK: 4, HOME: 3, RECENTS: 187 } as const
@@ -29,7 +30,6 @@ type Phase =
       kind: 'live'
       model: string
       serial: string
-      controller: boolean
       helperReady: boolean
       width: number
       height: number
@@ -46,7 +46,17 @@ function base64ToBytes(value: string): Uint8Array {
   return out
 }
 
-export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
+export function AndroidStreamViewer({
+  onClose,
+  sessionId,
+  serial,
+}: {
+  onClose: () => void
+  /** The conversation whose phone choice is remembered; `null` when the pane has no conversation. */
+  sessionId: string | null
+  /** The phone this conversation picked (`null` = the only attached one). */
+  serial: string | null
+}) {
   const { t } = useTranslation()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
@@ -60,8 +70,21 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
   const framesRef = useRef({ count: 0, since: 0 })
 
   const [phase, setPhase] = useState<Phase>({ kind: 'connecting' })
-  /** The phone this pane drives; `null` until a single one is found or the person chooses. */
-  const [selectedSerial, setSelectedSerial] = useState<string | null>(null)
+  /** A pick that has nowhere to be remembered (the pane was opened outside a conversation). */
+  const [localSerial, setLocalSerial] = useState<string | null>(null)
+  /** The conversation's choice wins; the local one only fills in when there is no conversation. */
+  const selectedSerial = serial ?? localSerial
+  /**
+   * Who else holds the phone's pointer. While somebody does, this pane watches — it never sends
+   * input, and says who is driving instead of leaving the blocked controls unexplained.
+   */
+  const [heldBy, setHeldBy] = useState<AndroidControllerInfo | null>(null)
+  /** The same holder, readable inside pointer callbacks without waiting for a render. */
+  const heldRef = useRef<AndroidControllerInfo | null>(null)
+  const setHolder = useCallback((info: AndroidControllerInfo | null) => {
+    heldRef.current = info
+    setHeldBy(info)
+  }, [])
   const [fps, setFps] = useState(0)
 
   const draw = useCallback((frame: VideoFrame) => {
@@ -132,9 +155,17 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
     [draw],
   )
 
+  // A pick belongs to the conversation it was made in. Switching chats (or the conversation
+  // changing its pick) starts from that conversation's own state, not from the last pane-local one.
+  useEffect(() => {
+    setLocalSerial(null)
+  }, [sessionId, serial])
+
   // Ask first: "no adb installed", "no device" and "not authorised" have different fixes, and
   // starting a stream only to catch its failure loses that distinction in a generic error.
-  // Several attached phones are a choice, not a default — same rule as the agent tool.
+  // Several attached phones are a choice, not a default — same rule as the agent tool. A
+  // conversation that already picked one goes straight to it; if that phone is gone, the list is
+  // the honest answer rather than silently driving whichever is left.
   useEffect(() => {
     let cancelled = false
     void (async () => {
@@ -149,8 +180,13 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
           })
           return
         }
+        if (serial) {
+          if (ready.some((device) => device.serial === serial)) return
+          setPhase({ kind: 'choose', devices: ready })
+          return
+        }
         if (ready.length === 1) {
-          setSelectedSerial(ready[0]!.serial)
+          setLocalSerial(ready[0]!.serial)
           return
         }
         setPhase({ kind: 'choose', devices: ready })
@@ -161,13 +197,15 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
     return () => {
       cancelled = true
     }
-  }, [t])
+  }, [serial, t])
 
   useEffect(() => {
     if (!selectedSerial) return
     let cancelled = false
     let streamId: string | null = null
     setPhase({ kind: 'connecting' })
+    // A lock belongs to the stream that was watched; the new one starts from what the server says.
+    setHolder(null)
 
     const offFrame = window.electronAPI.androidPane.onStreamFrame((frame) => {
       if (frame.streamId !== streamIdRef.current) return
@@ -176,6 +214,13 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
     })
     const offEnded = window.electronAPI.androidPane.onStreamEnded((ended, reason) => {
       if (ended === streamIdRef.current) setPhase({ kind: 'error', message: reason })
+    })
+    // Control can change hands while the pane watches: an agent takes the pointer (lock), or it
+    // finishes and this pane is promoted (unlock). A push for another phone, or for our own start
+    // before its response has arrived, is not news about us.
+    const offControl = window.electronAPI.androidPane.onControlChanged((event) => {
+      if (event.serial !== selectedSerial || !streamIdRef.current) return
+      setHolder(event.streamId === streamIdRef.current ? null : event.controller)
     })
 
     void (async () => {
@@ -188,11 +233,11 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
         streamId = started.streamId
         streamIdRef.current = started.streamId
         sizeRef.current = { width: started.width, height: started.height }
+        setHolder(started.heldBy)
         setPhase({
           kind: 'live',
           model: started.model,
           serial: started.serial,
-          controller: started.controller,
           helperReady: started.helperReady,
           width: started.width,
           height: started.height,
@@ -207,14 +252,17 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
       cancelled = true
       offFrame()
       offEnded()
+      offControl()
       if (streamId) void window.electronAPI.androidPane.streamStop(streamId).catch(() => {})
       streamIdRef.current = null
       decoderRef.current?.close()
       decoderRef.current = null
     }
-  }, [decode, selectedSerial, t])
+  }, [decode, selectedSerial, setHolder, t])
 
   const send = useCallback((events: AndroidStreamInput[]) => {
+    // Somebody else holds the pointer: this pane watches, so nothing is even sent to be refused.
+    if (heldRef.current) return
     const streamId = streamIdRef.current
     if (!streamId || events.length === 0) return
     void window.electronAPI.androidPane.streamInput(streamId, events).catch(() => {})
@@ -249,10 +297,23 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
   // somebody decides what it is for.)
   const badge = phase.kind === 'live' && !phase.helperReady
 
-  const chooseDevice = useCallback((serial: string) => {
-    setPhase({ kind: 'connecting' })
-    setSelectedSerial(serial)
-  }, [])
+  const chooseDevice = useCallback(
+    (next: string) => {
+      setPhase({ kind: 'connecting' })
+      // With a conversation behind the pane, the pick is remembered there — the tool then drives
+      // the same phone, and reopening this pane after a reconnect comes back to it.
+      if (sessionId) {
+        void window.electronAPI
+          .sessionCommand(sessionId, { type: 'setAndroidSerial', serial: next })
+          .catch((error) => {
+            setPhase({ kind: 'error', message: error instanceof Error ? error.message : String(error) })
+          })
+      } else {
+        setLocalSerial(next)
+      }
+    },
+    [sessionId],
+  )
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-black">
@@ -295,7 +356,9 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
                     <dd className="text-right tabular-nums">{fps.toFixed(0)}</dd>
                     <dt className="text-muted-foreground">{t('androidPane.input', '输入')}</dt>
                     <dd className="text-right">
-                      {phase.controller ? t('androidPane.controllable', '可操作') : t('androidPane.readOnly', '只读')}
+                      {heldBy
+                        ? t('androidPane.readOnly', '只读')
+                        : t('androidPane.controllable', '可操作')}
                     </dd>
                   </dl>
                 ) : (
@@ -303,6 +366,20 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
                 )}
               </TooltipContent>
             </Tooltip>
+
+            {/* Who is driving, when it is not this pane. Input is blocked meanwhile, so saying
+                why is the difference between "broken" and "somebody else is working". */}
+            {heldBy && (
+              <span
+                title={heldBy.label}
+                className="flex items-center gap-1 rounded bg-violet-500/15 px-1.5 py-0.5 text-[11px] text-violet-300"
+              >
+                <Lock className="h-3 w-3" />
+                {heldBy.kind === 'agent'
+                  ? t('androidPane.agentDriving', 'Agent 正在操作')
+                  : t('androidPane.otherViewerDriving', '另一窗口正在操作')}
+              </span>
+            )}
 
             {/* Only the missing capability speaks. A badge that is always there stops being read. */}
             {badge && (
@@ -336,13 +413,37 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
           </div>
         )}
 
+        {/* Somebody else holds the pointer: watching still works, input does not. The pill says
+            who, over the picture, so a phone moving on its own is never mistaken for a glitch. */}
+        {heldBy && phase.kind === 'live' && (
+          <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center px-6">
+            <span
+              title={heldBy.label}
+              className="flex max-w-full items-center gap-1.5 rounded-full bg-violet-500/20 px-3 py-1 text-[11px] text-violet-200 backdrop-blur"
+            >
+              <Lock className="h-3 w-3 shrink-0" />
+              <span className="truncate">
+                {heldBy.kind === 'agent'
+                  ? heldBy.label ||
+                    t('androidPane.agentLocked', 'Agent 正在操作这台手机，输入已锁定')
+                  : t('androidPane.viewerLocked', '另一窗口正在操作这台手机，输入已锁定')}
+              </span>
+            </span>
+          </div>
+        )}
+
         <canvas
           ref={canvasRef}
           className={cn(
             'max-h-full max-w-full touch-none select-none',
-            phase.kind === 'live' ? 'cursor-pointer' : 'opacity-40',
+            phase.kind !== 'live'
+              ? 'opacity-40'
+              : heldBy
+                ? 'cursor-not-allowed'
+                : 'cursor-pointer',
           )}
           onPointerDown={(event) => {
+            if (heldRef.current) return
             const point = toDevice(event.clientX, event.clientY)
             if (!point) return
             pressedRef.current = true
@@ -365,6 +466,7 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
             pressedRef.current = false
           }}
           onWheel={(event) => {
+            if (heldRef.current) return
             const point = toDevice(event.clientX, event.clientY)
             if (!point) return
             // The wheel's own delta is in CSS pixels; the phone wants device pixels.
@@ -434,7 +536,8 @@ export function AndroidStreamViewer({ onClose }: { onClose: () => void }) {
         ).map(([key, fallback, code]) => (
           <button
             key={key}
-            className="rounded-md px-3 py-1.5 text-xs text-white/80 hover:bg-white/10"
+            disabled={!!heldBy}
+            className="rounded-md px-3 py-1.5 text-xs text-white/80 hover:bg-white/10 disabled:cursor-not-allowed disabled:text-white/30 disabled:hover:bg-transparent"
             onClick={() => press(code)}
           >
             {t(key, fallback)}

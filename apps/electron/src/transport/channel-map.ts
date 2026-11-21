@@ -486,6 +486,7 @@ export const CHANNEL_MAP = {
   'androidPane.streamInput': invoke(RPC_CHANNELS.androidPane.STREAM_INPUT),
   'androidPane.onStreamFrame': listener(RPC_CHANNELS.androidPane.STREAM_FRAME),
   'androidPane.onStreamEnded': listener(RPC_CHANNELS.androidPane.STREAM_ENDED),
+  'androidPane.onControlChanged': listener(RPC_CHANNELS.androidPane.CONTROL_CHANGED),
   'browserPane.emptyStateLaunch': invoke(RPC_CHANNELS.browserPane.LAUNCH),
   'browserPane.onStateChanged': listener(RPC_CHANNELS.browserPane.STATE_CHANGED),
   'browserPane.onRemoved': listener(RPC_CHANNELS.browserPane.REMOVED),

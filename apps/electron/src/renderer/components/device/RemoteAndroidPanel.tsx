@@ -11,12 +11,19 @@ import { createPortal } from 'react-dom'
 import { useAtomValue, useSetAtom } from 'jotai'
 import { releaseWindowControlsHidden, requestWindowControlsHidden, usePlatform } from '@craft-agent/ui'
 import { androidViewOpenAtom, closeAndroidViewAtom } from '@/atoms/android-pane'
+import { focusedSessionIdAtom } from '@/atoms/panel-stack'
+import { sessionAtomFamily } from '@/atoms/sessions'
 import { AndroidStreamViewer } from './AndroidStreamViewer'
 
 export function RemoteAndroidPanel() {
   const isOpen = useAtomValue(androidViewOpenAtom)
   const close = useSetAtom(closeAndroidViewAtom)
   const { onSetTrafficLightsVisible } = usePlatform()
+
+  // The phone belongs to the focused conversation, like its browser window: switching chats
+  // switches which phone this pane shows, rather than leaving the last chat's phone on screen.
+  const sessionId = useAtomValue(focusedSessionIdAtom)
+  const session = useAtomValue(sessionAtomFamily(sessionId ?? ''))
 
   // The platform actions object is rebuilt whenever App's callbacks change identity, so the ask is
   // read through a ref and the effect keys off `isOpen` alone — the same reason the overlay base
@@ -38,7 +45,11 @@ export function RemoteAndroidPanel() {
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex flex-col bg-black">
-      <AndroidStreamViewer onClose={close} />
+      <AndroidStreamViewer
+        onClose={close}
+        sessionId={sessionId}
+        serial={sessionId ? session?.androidSerial ?? null : null}
+      />
     </div>,
     document.body,
   )

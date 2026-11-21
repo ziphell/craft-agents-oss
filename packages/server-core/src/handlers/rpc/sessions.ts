@@ -469,6 +469,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       case 'setBrowserProfile':
         log.info(`IPC: setBrowserProfile received for session ${sessionId}, profile: ${command.profileId ?? 'workspace default'}`)
         return sessionManager.setSessionBrowserProfile(sessionId, command.profileId)
+      // Explicit phone switch — the pane and the tool act on this serial from now on
+      case 'setAndroidSerial':
+        log.info(`IPC: setAndroidSerial received for session ${sessionId}, serial: ${command.serial ?? 'automatic'}`)
+        return sessionManager.setSessionAndroidSerial(sessionId, command.serial)
       // Pending plan execution (Accept & Compact flow)
       case 'setPendingPlanExecution':
         return sessionManager.setPendingPlanExecution(sessionId, command.planPath, command.draftInputSnapshot)

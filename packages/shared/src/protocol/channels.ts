@@ -648,6 +648,11 @@ export const RPC_CHANNELS = {
      * or the lease moved. Without it the viewer would sit on its last frame forever.
      */
     STREAM_ENDED: 'android-pane:stream-ended',
+    /**
+     * The phone's pointer changed hands — an agent took it, a stream let go, or a watcher was
+     * promoted. Viewers use it to show "agent is driving" and to block their own input.
+     */
+    CONTROL_CHANGED: 'android-pane:control-changed',
     /** What a pane shows before it has a stream: is a phone attached, and who is driving it. */
     STATUS: 'android-pane:status',
   },

@@ -173,6 +173,10 @@ const sessionFns = new Map<string, AndroidPaneFns>()
 
 export function createAndroidPaneFns(options: {
   sessionId: string
+  /** The phone this conversation picked; read per call, because the session is the source of truth. */
+  getSerial: () => string | undefined
+  /** Record a pick made with `use`, so this conversation (and its pane) follow it. */
+  bindDevice: (serial: string | null) => Promise<void>
 }): AndroidPaneFns {
   const existing = sessionFns.get(options.sessionId)
   if (existing) return existing
@@ -198,13 +202,13 @@ export async function releaseAndroidSessions(): Promise<void> {
 
 function buildAndroidPaneFns(options: {
   sessionId: string
+  getSerial: () => string | undefined
+  bindDevice: (serial: string | null) => Promise<void>
 }): AndroidPaneFns {
   /** The capture this session drives; opened on first use, kept while the session lives. */
   let streamId: string | null = null
   /** The serial the current capture belongs to, so a target change cannot reuse the wrong stream. */
   let captureSerial: string | null = null
-  /** The phone this session chose with `use`, or `null` while it follows the only attached one. */
-  let target: string | null = null
   /** Element tokens from the last snapshot, with 1× logical bounds — the only valid ones. */
   let tokens = new Map<string, Bounds>()
   /** The logical screen the last snapshot/screenshot described. */
@@ -213,12 +217,13 @@ function buildAndroidPaneFns(options: {
   let capture: Size | null = null
 
   /**
-   * What the session acts on: its explicit choice, else the only authorized phone.
+   * What the session acts on: its saved choice, else the only authorized phone.
    *
    * With several attached and none chosen this is `null` — the tool refuses to guess, because
    * driving the wrong phone is not a recoverable mistake.
    */
   function pick(ready: AndroidAttachedDevice[]): string | null {
+    const target = options.getSerial()?.trim() || null
     if (target) return ready.some((device) => device.serial === target) ? target : null
     return ready.length === 1 ? ready[0]!.serial : null
   }
@@ -226,6 +231,7 @@ function buildAndroidPaneFns(options: {
   async function serial(): Promise<string> {
     const status = await androidPaneManager.status()
     const ready = status.devices.filter((device) => device.state === 'device')
+    const target = options.getSerial()?.trim() || null
     if (target && !ready.some((device) => device.serial === target)) {
       throw new Error(
         `Phone ${target} is no longer attached. Run status, then choose one with: use <serial>.`,
@@ -346,10 +352,12 @@ function buildAndroidPaneFns(options: {
         capture = null
         captureSerial = null
       }
-      target = serial
       // Tokens and the screenshot's logical space belong to the old phone's screen.
       tokens.clear()
       space = null
+      // Persist the pick with the conversation: the pane follows the same phone from now on, and
+      // a reopened chat still drives it after a reconnect.
+      await options.bindDevice(serial)
       return { serial, model: device.model }
     },
 

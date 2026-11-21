@@ -151,7 +151,7 @@ import { buildBackendRuntimeSignature, buildRestartRequiredSignature, filterAtta
 import { validateArchiveTarget } from './archive-guards'
 
 // Import from server-core domain utilities
-import { sanitizeForTitle, shouldActivateBrowserOverlay, browserToolOpensWindow, rollbackFailedBranchCreation, releaseBrowserOnForcedStop } from '@craft-agent/server-core/domain'
+import { sanitizeForTitle, shouldActivateBrowserOverlay, browserToolOpensWindow, isAndroidToolCall, rollbackFailedBranchCreation, releaseBrowserOnForcedStop } from '@craft-agent/server-core/domain'
 import { resizeImageForAPI, resizeIconBuffer } from '@craft-agent/server-core/services'
 export { sanitizeForTitle }
 
@@ -884,6 +884,9 @@ interface ManagedSession {
   // Browser profile this conversation's browser work runs in (one window per profile). Unset = the workspace's default,
   // then the built-in `default` (see `browser-profiles.ts`).
   browserProfile?: string
+  // The phone (adb serial) this conversation drives. Unset = the only attached phone; with
+  // several attached, the conversation has to pick one (`android_tool "use <serial>"`).
+  androidSerial?: string
   // Whether the connection is pinned. Only guards *implicit* rewrites (model-change
   // events carrying a connection, task reconcile) — explicit user switches go
   // through setSessionConnection() and are honored at any point in the session.
@@ -1903,6 +1906,25 @@ export class SessionManager implements ISessionManager {
   private async requireAndroidPaneFns(sessionId: string): Promise<AndroidPaneFns | undefined> {
     if (!this.androidPaneFnsForSession) return undefined
     return await this.androidPaneFnsForSession(sessionId)
+  }
+
+  /**
+   * What a session is doing on the phone right now, for the pane's chip.
+   *
+   * The host owns the pane manager; this is the one fact the session knows that the manager
+   * cannot see (the tool call's intent). `null` when the turn ends: the capture is still held,
+   * but there is no current action to name any more.
+   */
+  private androidActivityReporter:
+    | ((sessionId: string, meta: { displayName?: string; intent?: string } | null) => void)
+    | null = null
+
+  setAndroidActivityReporter(
+    reporter:
+      | ((sessionId: string, meta: { displayName?: string; intent?: string } | null) => void)
+      | null,
+  ): void {
+    this.androidActivityReporter = reporter
   }
 
   setBrowserPaneManager(bpm: IBrowserPaneManager): void {
@@ -3857,6 +3879,7 @@ export class SessionManager implements ISessionManager {
       // Inherited by child sessions (see `CreateSessionOptions.browserProfile`); a top-level
       // session leaves it unset so the workspace default stays dynamic.
       browserProfile: options?.browserProfile,
+      androidSerial: options?.androidSerial,
       parentSessionId: options?.parentSessionId,
       taskSlug: options?.taskSlug,
       taskRunId: options?.taskRunId,
@@ -4079,6 +4102,12 @@ export class SessionManager implements ISessionManager {
    *  same way they inherit the working directory. Undefined means "follow the workspace default". */
   getSessionBrowserProfile(sessionId: string): string | undefined {
     return this.sessions.get(sessionId)?.browserProfile
+  }
+
+  /** The phone a session picked (not whichever happens to be attached), so children inherit the
+   *  same device. Undefined means "the only attached phone". */
+  getSessionAndroidSerial(sessionId: string): string | undefined {
+    return this.sessions.get(sessionId)?.androidSerial
   }
 
   private async disposeManagedAgentRuntime(managed: ManagedSession, reason: string): Promise<void> {
@@ -5906,6 +5935,9 @@ export class SessionManager implements ISessionManager {
           // …and in the same browser profile, like its working directory: a child that fell back
           // to the workspace default would land in another profile's window than its parent's.
           ...(managed.browserProfile ? { browserProfile: managed.browserProfile } : {}),
+          // The same phone too: a subtask that picked "whichever is attached" could drive a
+          // different device than the conversation that spawned it.
+          ...(managed.androidSerial ? { androidSerial: managed.androidSerial } : {}),
           // Spawned sessions become subtasks of the spawning session.
           parentSessionId: managed.id,
           // Nobody watches a session an automation, task or CLI run spawns either.
@@ -6646,6 +6678,38 @@ export class SessionManager implements ISessionManager {
 
     this.sendEvent(
       { type: 'browser_profile_changed', sessionId, profileId: next ?? null },
+      managed.workspace.id,
+    )
+  }
+
+  /**
+   * Set (or clear, with `null`) the phone this conversation drives.
+   *
+   * The stored value is a choice, not a connection: the phone may be unplugged right now, and
+   * plugging it back in makes the same conversation drive it again. Choosing a phone from the pane
+   * and `android_tool "use <serial>"` both land here, so the pane, the tool and any child session
+   * all agree. The capture itself is switched lazily on the next tool call / stream start.
+   */
+  async setSessionAndroidSerial(sessionId: string, serial: string | null): Promise<void> {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) {
+      sessionLog.warn(`setSessionAndroidSerial: session ${sessionId} not found`)
+      throw new Error(`Session ${sessionId} not found`)
+    }
+
+    const next = serial?.trim() || undefined
+    if (managed.androidSerial === next) return
+
+    const previous = managed.androidSerial
+    if (next) managed.androidSerial = next
+    else delete managed.androidSerial
+
+    this.persistSession(managed)
+    await this.flushSession(managed.id)
+    sessionLog.info(`Set Android phone for session ${sessionId} to ${next ?? 'the only attached one'} (was ${previous ?? 'automatic'})`)
+
+    this.sendEvent(
+      { type: 'android_serial_changed', sessionId, serial: next ?? null },
       managed.workspace.id,
     )
   }
@@ -9182,6 +9246,15 @@ export class SessionManager implements ISessionManager {
       }
     }
 
+    // The phone capture is kept between turns (that is what makes the next tool call land on
+    // the same screen), but no action is current any more — the chip falls back to "agent is
+    // working here" rather than naming a finished tap.
+    try {
+      this.androidActivityReporter?.(sessionId, null)
+    } catch (err) {
+      sessionLog.warn(`Android activity clear failed for ${sessionId} (continuing):`, err)
+    }
+
     // 2. Handle unread state based on whether user is viewing this session
     //    This is the explicit state machine for NEW badge:
     //    - If user is viewing: mark as read (they saw it complete)
@@ -10549,6 +10622,16 @@ export class SessionManager implements ISessionManager {
             { displayName: resolvedDisplayName, intent: event.intent },
             { workspaceId },
           )
+        }
+
+        // What the phone pane's chip says while this conversation drives the phone. The same
+        // tool start that names the intent in the chat names it here; the manager decides
+        // whether this session is actually at the wheel (another window may be).
+        if (this.androidActivityReporter && isAndroidToolCall(event.toolName)) {
+          this.androidActivityReporter(sessionId, {
+            displayName: toolDisplayMeta?.displayName ?? event.displayName ?? event.toolName,
+            intent: event.intent,
+          })
         }
 
         // Send event to renderer on first occurrence OR when input data is updated

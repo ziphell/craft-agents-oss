@@ -26,6 +26,12 @@ export const HANDLED_CHANNELS = [
 ]
 
 export function registerAndroidHandlers(server: RpcServer, _deps: HandlerDeps): void {
+  // A phone's pointer changing hands concerns every pane watching it, in every window: an agent
+  // taking it must lock the person's pane, and an agent finishing must unlock it.
+  androidPaneManager.setControlListener((event) => {
+    pushTyped(server, RPC_CHANNELS.androidPane.CONTROL_CHANGED, { to: 'all' }, event)
+  })
+
   server.handle(RPC_CHANNELS.androidPane.STATUS, async () => androidPaneManager.status())
 
   server.handle(

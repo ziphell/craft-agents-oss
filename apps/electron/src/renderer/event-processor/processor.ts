@@ -45,6 +45,7 @@ import {
   handleSessionModelChanged,
   handleConnectionChanged,
   handleBrowserProfileChanged,
+  handleAndroidSerialChanged,
   handleUserMessage,
   handleQueuedMessageCancelled,
   handleQueuedMessagesState,
@@ -175,6 +176,9 @@ export function processEvent(
 
     case 'browser_profile_changed':
       return handleBrowserProfileChanged(state, event)
+
+    case 'android_serial_changed':
+      return handleAndroidSerialChanged(state, event)
 
     case 'sources_changed':
       return handleSourcesChanged(state, event)

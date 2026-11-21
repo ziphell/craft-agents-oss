@@ -107,6 +107,11 @@ export interface Session {
    * default). A profile is a window: switching it moves the conversation to that profile's window.
    */
   browserProfile?: string
+  /**
+   * The phone (`adb` serial) this conversation drives, or `undefined` for "the only attached one".
+   * Several phones attached and none picked means the conversation has to choose before acting.
+   */
+  androidSerial?: string
   thinkingLevel?: ThinkingLevel
   lastMessageRole?: 'user' | 'assistant' | 'plan' | 'tool' | 'error'
   lastFinalMessageId?: string
@@ -241,6 +246,12 @@ export interface CreateSessionOptions {
    * the workspace defaults to".
    */
   browserProfile?: string
+  /**
+   * The phone (adb serial) this conversation drives. Inherited by children for the same reason as
+   * the browser profile: a subtask that fell back to "whichever phone is attached" could act on a
+   * different device than its parent.
+   */
+  androidSerial?: string
   /** The layer the new session is working in (its home is the owning project's folder). */
   mode?: SessionMode
   /** Mark the new session as a subtask of this parent session (undefined = top-level task). */
@@ -540,6 +551,7 @@ export type SessionEvent =
   | { type: 'mode_changed'; sessionId: string; mode: SessionMode | null }
   | { type: 'connection_changed'; sessionId: string; connectionSlug: string; supportsBranching?: boolean }
   | { type: 'browser_profile_changed'; sessionId: string; profileId: string | null }
+  | { type: 'android_serial_changed'; sessionId: string; serial: string | null }
   | { type: 'task_backgrounded'; sessionId: string; toolUseId: string; taskId: string; intent?: string; turnId?: string; kind?: 'workflow' | 'task'; workflowId?: string }
   | { type: 'shell_backgrounded'; sessionId: string; toolUseId: string; shellId: string; intent?: string; command?: string; turnId?: string }
   | { type: 'task_progress'; sessionId: string; toolUseId: string; elapsedSeconds: number; turnId?: string }
@@ -652,6 +664,8 @@ export type SessionCommand =
   | { type: 'refreshTitle' }
   | { type: 'setConnection'; connectionSlug: string }
   | { type: 'setBrowserProfile'; profileId: string | null }
+  /** Choose (or clear, with `null`) the phone this conversation drives. */
+  | { type: 'setAndroidSerial'; serial: string | null }
   | { type: 'setPendingPlanExecution'; planPath: string; draftInputSnapshot?: string }
   | { type: 'markCompactionComplete' }
   | { type: 'markPendingPlanExecutionDispatched' }
@@ -1634,6 +1648,33 @@ export interface AndroidStreamStartRequest {
   serial?: string
 }
 
+/**
+ * Who holds the phone's pointer.
+ *
+ * Frames keep flowing to every viewer; only one of them may send input. Saying *who* that is
+ * matters to a person looking at the pane: an agent at work and another window are both "not you",
+ * but only one of them explains why the phone is moving on its own.
+ */
+export interface AndroidControllerInfo {
+  /** An agent conversation, or a person's viewer window. */
+  kind: 'agent' | 'person'
+  /** The conversation driving it, when `kind` is `agent`. */
+  sessionId?: string
+  /**
+   * What the agent is doing right now (`displayName — intent`), for the pane's chip. Absent
+   * between calls — the phone is still held, there is just no current action to name.
+   */
+  label?: string
+}
+
+/** Pushed when a phone's pointer changes hands: a stream takes it, or the holder goes away. */
+export interface AndroidControlChanged {
+  serial: string
+  /** The stream that holds the pointer now, or `null` when the phone is free. */
+  streamId: string | null
+  controller: AndroidControllerInfo | null
+}
+
 export interface AndroidStreamStartResult {
   streamId: string
   serial: string
@@ -1644,6 +1685,11 @@ export interface AndroidStreamStartResult {
   codec: string
   /** Whether this viewer may send input; one session drives the phone at a time. */
   controller: boolean
+  /**
+   * Who held the pointer when this stream started, when it was somebody else (`null` when this
+   * stream drives, or nobody did). The pane shows this as a lock and blocks its own input.
+   */
+  heldBy: AndroidControllerInfo | null
   /**
    * Whether the accessibility helper is set up. It is what produces the element tree and text in
    * any script (adb's keyboard map has no Chinese); picture, taps and keys work without it.
@@ -1694,7 +1740,7 @@ export interface AndroidPaneStatus {
   /** How adb reaches it. */
   transport: 'usb' | 'tcp' | null
   /** The session driving the phone right now, or `null`. */
-  controllerSessionId: string | null
+  controller: AndroidControllerInfo | null
   /**
    * Whether the accessibility helper is set up — the element tree and any-script text need it.
    */

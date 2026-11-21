@@ -388,6 +388,15 @@ export interface BrowserProfileChangedEvent {
 }
 
 /**
+ * Android serial changed event - the phone this conversation drives
+ */
+export interface AndroidSerialChangedEvent {
+  type: 'android_serial_changed'
+  sessionId: string
+  serial: string | null
+}
+
+/**
  * Credential request event - prompts user for credentials
  */
 export interface CredentialRequestEvent {
@@ -610,6 +619,7 @@ export type AgentEvent =
   | SessionModelChangedEvent
   | LLMConnectionChangedEvent
   | BrowserProfileChangedEvent
+  | AndroidSerialChangedEvent
   | TaskBackgroundedEvent
   | ShellBackgroundedEvent
   | TaskProgressEvent

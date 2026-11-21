@@ -62,6 +62,8 @@ export interface ISessionManager {
   getSessionWorkingDirectory(sessionId: string): string | undefined
   /** The browser profile a live session picked, so children inherit the orchestrator's account. */
   getSessionBrowserProfile(sessionId: string): string | undefined
+  /** The phone a live session picked, so children drive the same device. */
+  getSessionAndroidSerial(sessionId: string): string | undefined
   deleteSession(sessionId: string): Promise<void>
 
   // ---------------------------------------------------------------------------
@@ -121,6 +123,11 @@ export interface ISessionManager {
    * A tab already open keeps the profile it was born on; the pick applies from the next one.
    */
   setSessionBrowserProfile(sessionId: string, profileId: string | null): Promise<void>
+  /**
+   * Set (or clear, with `null`) the phone this conversation drives. The choice persists across
+   * reconnects; the pane and the `android_tool` follow it.
+   */
+  setSessionAndroidSerial(sessionId: string, serial: string | null): Promise<void>
   updateSessionModel(sessionId: string, workspaceId: string, model: string | null, connection?: string): Promise<void>
 
   // ---------------------------------------------------------------------------

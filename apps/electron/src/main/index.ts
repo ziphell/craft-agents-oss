@@ -1324,7 +1324,18 @@ app.whenReady().then(async () => {
             // Off means off: the tool is not advertised, and a call that arrives anyway is
             // refused here rather than silently driving somebody's phone.
             if (!getAndroidUseEnabled()) return undefined
-            return createAndroidPaneFns({ sessionId })
+            return createAndroidPaneFns({
+              sessionId,
+              // The conversation owns the choice; the tool reads it per call so `use` and the
+              // pane's chooser write to the same place.
+              getSerial: () => sm.getSessionAndroidSerial(sessionId),
+              bindDevice: (serial) => sm.setSessionAndroidSerial(sessionId, serial),
+            })
+          })
+          // The pane's chip names what the agent is doing, from the tool start's own intent —
+          // the same words the chat shows. Cleared by SessionManager when the turn ends.
+          sm.setAndroidActivityReporter((sessionId, meta) => {
+            androidPaneManager.setAgentActivity(sessionId, meta)
           })
           sm.setComputerPaneFns((sessionId) => {
             if (!getComputerUseEnabled()) {

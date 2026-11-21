@@ -40,6 +40,8 @@ export const SESSION_PERSISTENT_FIELDS = [
   'model', 'llmConnection', 'connectionLocked', 'thinkingLevel',
   // Browser profile this conversation's browser work runs in (one window per profile)
   'browserProfile',
+  // The phone (adb serial) this conversation drives
+  'androidSerial',
   // Sharing
   'sharedUrl', 'sharedId',
   // Plan execution
@@ -204,6 +206,13 @@ export interface SessionConfig {
    * tabs it already had stay where they are — a Chromium session cannot be swapped under a live page.
    */
   browserProfile?: string;
+  /**
+   * The phone (`adb` serial) this conversation drives.
+   *
+   * Unset means "the only attached phone". With several attached, a conversation has to pick one:
+   * driving the wrong phone is not a mistake that can be undone.
+   */
+  androidSerial?: string;
   /** Whether the connection is pinned against *implicit* rewrites; explicit user switches are still allowed */
   connectionLocked?: boolean;
   /** Thinking level for this session ('off', 'think', 'max') */
@@ -355,6 +364,8 @@ export interface SessionHeader {
   workingDirectory?: string;
   /** Browser profile this conversation picked (see `Session.browserProfile`). */
   browserProfile?: string;
+  /** The phone (adb serial) this conversation drives (see `Session.androidSerial`). */
+  androidSerial?: string;
   /** SDK cwd for session storage - set once at creation, never changes */
   sdkCwd?: string;
   /** Shared viewer URL (if shared via viewer) */
@@ -488,6 +499,8 @@ export interface SessionMetadata {
   workingDirectory?: string;
   /** Browser profile this conversation picked (see `Session.browserProfile`). */
   browserProfile?: string;
+  /** The phone (adb serial) this conversation drives (see `Session.androidSerial`). */
+  androidSerial?: string;
   /** SDK cwd for session storage - set once at creation, never changes */
   sdkCwd?: string;
   /** Role/type of the last message (for badge display without loading messages) */

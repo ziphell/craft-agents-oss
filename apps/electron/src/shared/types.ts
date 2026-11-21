@@ -292,6 +292,7 @@ import type {
   BrowserStreamStartResult,
   AndroidDeviceInfo,
   AndroidPaneStatus,
+  AndroidControlChanged,
   AndroidStreamFrame,
   AndroidStreamInput,
   AndroidStreamStartRequest,
@@ -1517,6 +1518,8 @@ export interface ElectronAPI {
     onStreamFrame(callback: (frame: AndroidStreamFrame) => void): () => void
     /** The stream ended without being asked — the device was unplugged, or capture died. */
     onStreamEnded(callback: (streamId: string, reason: string) => void): () => void
+    /** The phone's pointer changed hands: an agent took it, or it was released/promoted. */
+    onControlChanged(callback: (event: AndroidControlChanged) => void): () => void
   }
 
   // LLM Connections (provider configurations)

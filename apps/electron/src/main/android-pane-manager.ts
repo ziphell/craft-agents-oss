@@ -34,7 +34,14 @@ import {
   AndroidKeyEventMeta,
   AndroidMotionEventAction,
 } from '@yume-chan/scrcpy'
-import type { AndroidPaneStatus, AndroidStreamFrame, AndroidStreamInput, AndroidStreamStartResult } from '@craft-agent/shared/protocol'
+import type {
+  AndroidControlChanged,
+  AndroidControllerInfo,
+  AndroidPaneStatus,
+  AndroidStreamFrame,
+  AndroidStreamInput,
+  AndroidStreamStartResult,
+} from '@craft-agent/shared/protocol'
 import { mainLog } from './logger'
 import { androidHelper } from './android-helper'
 import { adbProblem, ensureServer, readDisplayMetrics, type DisplayMetrics } from './android-adb'
@@ -209,8 +216,6 @@ export class AndroidPaneManager {
     // chooser). A single authorized phone needs no choice.
     const readyDevices = devices.filter((device) => device.state === 'device')
     const ready = readyDevices.length === 1 ? readyDevices[0] : null
-    const controllerStreamId = ready ? this.controllers.get(ready.serial) : undefined
-    const active = controllerStreamId ? this.sessions.get(controllerStreamId) : undefined
 
     let metrics: DisplayMetrics | null = null
     let problem: string | null = null
@@ -247,7 +252,8 @@ export class AndroidPaneManager {
       physicalHeight: metrics?.height ?? null,
       density: metrics?.density ?? null,
       transport: ready?.transport ?? null,
-      controllerSessionId: active ? active.streamId : null,
+      /** The session driving the phone right now, or `null`. */
+      controller: ready ? this.controllerFor(ready.serial) : null,
       helperReady: ready ? androidHelper.isReady(ready.serial) : false,
       // Reading the foreground package costs a `dumpsys`; a status call must stay cheap.
       foregroundPackage: null,
@@ -258,6 +264,72 @@ export class AndroidPaneManager {
   isController(streamId: string): boolean {
     const session = this.sessions.get(streamId)
     return Boolean(session) && this.controllers.get(session!.serial) === streamId
+  }
+
+  /**
+   * Who is driving a phone, or `null` when its pointer is free.
+   *
+   * An agent stream carries `agent:<sessionId>` as its client; anything else is a person's viewer
+   * window. The pane uses this to say *why* input is blocked, not just that it is.
+   */
+  controllerFor(serial: string): AndroidControllerInfo | null {
+    const streamId = this.controllers.get(serial)
+    const session = streamId ? this.sessions.get(streamId) : undefined
+    if (!session) return null
+    const agentPrefix = 'agent:'
+    if (!session.clientId.startsWith(agentPrefix)) return { kind: 'person' }
+    const sessionId = session.clientId.slice(agentPrefix.length)
+    const label = this.agentLabel(sessionId)
+    return { kind: 'agent', ...(sessionId ? { sessionId } : {}), ...(label ? { label } : {}) }
+  }
+
+  /**
+   * What each agent conversation is doing right now, keyed by session.
+   *
+   * The label is the same "displayName — intent" the browser's chip uses; it is set on a tool
+   * start and cleared at the end of the turn. It only ever reaches a pane when that session is
+   * the one holding the phone.
+   */
+  private readonly agentLabels = new Map<string, { displayName?: string; intent?: string }>()
+
+  /** Record a conversation's current action, or clear it with `null`. */
+  setAgentActivity(
+    sessionId: string,
+    meta: { displayName?: string; intent?: string } | null,
+  ): void {
+    if (meta) this.agentLabels.set(sessionId, { ...meta })
+    else this.agentLabels.delete(sessionId)
+
+    // Only the holder's pane shows the label; when this session is not the controller there is
+    // nothing to redraw and no reason to wake every viewer.
+    const agentPrefix = 'agent:'
+    for (const [serial, streamId] of this.controllers) {
+      const session = this.sessions.get(streamId)
+      if (session?.clientId === `${agentPrefix}${sessionId}`) this.notifyControl(serial)
+    }
+  }
+
+  private agentLabel(sessionId: string): string | undefined {
+    const meta = this.agentLabels.get(sessionId)
+    if (!meta) return undefined
+    if (meta.intent) return `${meta.displayName ?? 'Agent'} — ${meta.intent}`
+    return meta.displayName || undefined
+  }
+
+  private controlListener: ((event: AndroidControlChanged) => void) | null = null
+
+  /** The host forwards this to every pane; the manager itself knows nothing about the transport. */
+  setControlListener(listener: ((event: AndroidControlChanged) => void) | null): void {
+    this.controlListener = listener
+  }
+
+  /** Tell viewers that a phone's pointer moved — taken, released, or promoted to a watcher. */
+  private notifyControl(serial: string): void {
+    this.controlListener?.({
+      serial,
+      streamId: this.controllers.get(serial) ?? null,
+      controller: this.controllerFor(serial),
+    })
   }
 
   /**
@@ -377,9 +449,21 @@ export class AndroidPaneManager {
       },
     }
 
-    // One driver per phone: the first stream on this serial drives, later ones watch.
-    if (!this.controllers.has(target.serial)) this.controllers.set(target.serial, streamId)
+    // One driver per phone: the first stream on this serial drives, later ones watch. The
+    // exception is an agent taking the phone from a person's pane — the pane is a window somebody
+    // opened to watch, not a claim that blocks the work. The person's stream becomes a watcher and
+    // its UI locks; when the agent lets go, `release()` hands the pointer back to it.
     this.sessions.set(streamId, session)
+    const currentController = this.controllers.get(target.serial)
+    const currentHolder = currentController ? this.sessions.get(currentController) : undefined
+    const personHolds = !!currentHolder && !currentHolder.clientId.startsWith('agent:')
+    const takesOver = options.clientId.startsWith('agent:') && personHolds
+    if (currentController === undefined || takesOver) {
+      this.controllers.set(target.serial, streamId)
+      // A pane that is already watching this phone has to learn that an agent (or another
+      // viewer) took the pointer from it. The taking stream itself ignores its own broadcast.
+      this.notifyControl(target.serial)
+    }
 
     void this.pump(session, reader, options)
 
@@ -395,6 +479,9 @@ export class AndroidPaneManager {
       height: meta.height,
       codec,
       controller: this.controllers.get(target.serial) === streamId,
+      // Who was driving when we joined; `null` when that is us. A watcher's pane shows this as a
+      // lock and does not send input at all (the manager would refuse it anyway).
+      heldBy: this.controllers.get(target.serial) === streamId ? null : this.controllerFor(target.serial),
       helperReady: androidHelper.isReady(target.serial),
     }
   }
@@ -441,6 +528,9 @@ export class AndroidPaneManager {
     const next = [...this.sessions.values()].find((other) => other.serial === session.serial)
     if (next) this.controllers.set(session.serial, next.streamId)
     else this.controllers.delete(session.serial)
+    // The watcher that was just promoted (or nobody, when the last stream left) needs to know:
+    // otherwise its pane stays locked and refuses input on a phone that is now free.
+    this.notifyControl(session.serial)
   }
 
   async stop(streamId: string): Promise<void> {

@@ -16,6 +16,7 @@ import type {
   ProjectIdChangedEvent,
   ModeChangedEvent,
   BrowserProfileChangedEvent,
+  AndroidSerialChangedEvent,
   SessionStatusChangedEvent,
   SessionMetadataChangedEvent,
   SessionFlaggedEvent,
@@ -571,6 +572,27 @@ export function handleBrowserProfileChanged(
   return {
     state: {
       session: { ...session, browserProfile: event.profileId ?? undefined },
+      streaming,
+    },
+    effects: [],
+  }
+}
+
+/**
+ * Handle android_serial_changed - sync which phone this conversation drives.
+ *
+ * No notice for the same reason as the browser profile: the pane's chooser is the person's own
+ * action, and echoing it back is noise. A `null` means "the only attached phone" again.
+ */
+export function handleAndroidSerialChanged(
+  state: SessionState,
+  event: AndroidSerialChangedEvent
+): ProcessResult {
+  const { session, streaming } = state
+
+  return {
+    state: {
+      session: { ...session, androidSerial: event.serial ?? undefined },
       streaming,
     },
     effects: [],
