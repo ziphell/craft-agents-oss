@@ -29,6 +29,13 @@ files:
   # `<app>/resources/cli-tools/dist`). A leftover `dist/resources/cli-tools` from an older
   # build would otherwise be packed a second time — ~80 MB of the same bundles and models.
   - "!dist/resources/cli-tools/**"
+  # Same reason, smaller files: `bin/` is already skipped by build:copy, but these three are
+  # copied into dist/resources and *also* shipped through the per-platform `extraResources`
+  # blocks below. Two copies per artifact is 124 KB and, worse, two paths that resolve — the
+  # runtime reads `process.resourcesPath`, so the packed copy is dead weight with a live twin.
+  - "!dist/resources/scrcpy-server"
+  - "!dist/resources/accessibility-helper.apk"
+  - "!dist/resources/accessibility-helper.json"
   - "!**/*.map"
   - package.json
   # Note: Bundled assets (docs, themes, permissions, tool-icons) are in resources/
