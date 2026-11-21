@@ -1,10 +1,10 @@
-# Build output of build_apk.sh. The artifact that ships is
-# resources/accessibility-helper.apk (copied there by hand after a build), so the local copy and
-# its intermediates stay out of git.
+# Build intermediates. The signed APK and its manifest are written straight into
+# apps/electron/resources/ (and committed there), so nothing here ships.
 build/
+# Legacy outputs from the previous layout; build_apk.sh no longer writes these.
 craft-helper.apk
 craft-helper.apk.idsig
 helper_manifest.json
-# Generated on first build by the script; the password is public, so it is not a secret but it is
-# still an artifact rather than source.
+# Old per-machine key. The pinned key is helper.keystore, which IS committed — an APK signed by a
+# different key cannot upgrade one already installed on a phone.
 debug.keystore

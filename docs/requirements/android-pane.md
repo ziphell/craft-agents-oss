@@ -80,7 +80,11 @@
 
 ## 7. 与 helper 的版本契约
 
-APK 的版本写在它旁边的 `accessibility-helper.json`（`version_code` / `sha256`），由 `bun run android:helper:build` 与产物一起生成。
+APK 的版本写在它旁边的 `accessibility-helper.json`（`package` / `version_code` / `version_name` / `sha256`）。产物是**钉住的**：`bun run android:helper:build` 在一个固定的签名 key（`apps/android-helper/helper.keystore`，密码是公开的 `android`）下构建，并**直接写入** `apps/electron/resources/accessibility-helper.{apk,json}`；打包脚本（Windows / macOS / Linux）只读这两个文件、从不重建，所以两个平台并行打包不会互相覆盖。
+
+`bun run android:helper:check` 只校验不写入；`build:validate` 里也会交叉检查 `sha256(apk) === json.sha256` 以及 `json.version_code === app/build.gradle.kts`，不一致就让打包失败。签名 key 必须固定：换 key 后打在手机上会是 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`，只能先卸载。
+
+Windows 上构建用 **Git Bash** 跑（系统自带的 `bash` 可能是 WSL，看不到 Windows 的 SDK/build-tools）；校验和打包都走 Bun，不依赖它。
 
 | 手机 | 本包 | 动作 |
 |---|---|---|

@@ -1,19 +1,55 @@
 #!/usr/bin/env bash
-# Standalone build for craft-helper.apk (no Gradle daemon).
+# Build the accessibility helper APK and stage it into apps/electron/resources/.
 #
-# Outputs, next to this script:
-#   craft-helper.apk   the signed, zipaligned artifact
-#   helper_manifest.json             {version_code, version_name, sha256, built_at}
+# Usage:
+#   bash apps/android-helper/build_apk.sh              build, sign and stage
+#   bash apps/android-helper/build_apk.sh --check      verify staging; never writes
+#   bash apps/android-helper/build_apk.sh --new-key    create helper.keystore, then build
 #
-# `helper_manifest.json` records the version and the artifact hash beside the APK, so a
-# build can be checked against what it shipped instead of trusting a stale binary. It must
-# always be regenerated together with the APK. The version is sourced from
-# app/build.gradle.kts (defaultConfig.versionCode / versionName) so the Gradle
-# build and this script cannot drift.
+# The APK is a **pinned artifact**: it is built deliberately, on one machine, and committed next to
+# its manifest under `apps/electron/resources/`. Packaging (electron-builder on Windows/macOS/Linux)
+# only *reads* those two files, so two platform builds can never race on them.
+#
+# The signing key is committed (`helper.keystore`; password `android` — a public debug credential).
+# An APK signed by a different key cannot upgrade one already installed on a phone
+# (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`), so generating a key per machine would make that failure
+# routine. `--new-key` exists only for the case where the key was genuinely lost, and it means
+# existing installs must be uninstalled once.
+#
+# The manifest has no timestamp. Its identity is `package` + `version_code` + `sha256`, so rebuilding
+# unchanged source does not dirty git — only a real helper change does.
+#
+# Output:
+#   apps/electron/resources/accessibility-helper.apk
+#   apps/electron/resources/accessibility-helper.json
+# (Override the directory with CRAFT_HELPER_OUT for a smoke build outside the repo.)
 set -e
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
+
+OUT_DIR="${CRAFT_HELPER_OUT:-$DIR/../electron/resources}"
+VERSION_FILE="app/build.gradle.kts"
+KEYSTORE="$DIR/helper.keystore"
+
+MODE=build
+NEW_KEY=0
+for arg in "$@"; do
+    case "$arg" in
+        --check) MODE=check ;;
+        --new-key) NEW_KEY=1 ;;
+        *) echo "Unknown argument: $arg (expected --check or --new-key)" >&2; exit 1 ;;
+    esac
+done
+
+# The version lives in one place: app/build.gradle.kts. Both the build and --check read it, so the
+# manifest cannot disagree with the module.
+VERSION_CODE="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$VERSION_FILE" | head -n 1)"
+VERSION_NAME="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$VERSION_FILE" | head -n 1)"
+if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
+    echo "Error: could not read versionCode / versionName from $VERSION_FILE" >&2
+    exit 1
+fi
 
 _to_posix() {
     if command -v cygpath >/dev/null 2>&1; then
@@ -23,7 +59,77 @@ _to_posix() {
     fi
 }
 
-# 1. Locate Android SDK
+# Python packages the DEX, writes the manifest and hashes the APK. Prefer the project venv; the
+# Windows Store "python" stub is on PATH but exits 49.
+find_python() {
+    local candidate
+    for candidate in "${PYTHON:-}" "$DIR/../../.venv/Scripts/python.exe" "$DIR/../../.venv/bin/python" python3 python; do
+        if [ -n "$candidate" ] && "$candidate" -c "import zipfile" >/dev/null 2>&1; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+if ! PYTHON_BIN="$(find_python)"; then
+    echo "Error: python3 not found (needed to package the DEX and write accessibility-helper.json)" >&2
+    exit 1
+fi
+
+# ── --check: verify the staged pair, write nothing ────────────────────────────────────────────────
+if [ "$MODE" = "check" ]; then
+    APK="$OUT_DIR/accessibility-helper.apk"
+    MANIFEST="$OUT_DIR/accessibility-helper.json"
+    failed=0
+
+    if [ ! -f "$APK" ]; then
+        echo "✗ missing $APK — run: bun run android:helper:build" >&2
+        failed=1
+    fi
+    if [ ! -f "$MANIFEST" ]; then
+        echo "✗ missing $MANIFEST — run: bun run android:helper:build" >&2
+        failed=1
+    fi
+    if [ "$failed" -ne 0 ]; then
+        exit 1
+    fi
+
+    ACTUAL_SHA="$("$PYTHON_BIN" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$APK")"
+    "$PYTHON_BIN" - "$MANIFEST" "$ACTUAL_SHA" "$VERSION_CODE" "$VERSION_NAME" <<'PY'
+import json
+import sys
+
+manifest_path, actual_sha, version_code, version_name = sys.argv[1:5]
+try:
+    with open(manifest_path, encoding="utf-8") as fh:
+        manifest = json.load(fh)
+except (OSError, ValueError) as error:
+    print(f"✗ cannot read {manifest_path}: {error}", file=sys.stderr)
+    sys.exit(1)
+
+problems = []
+if manifest.get("package") != "com.craftagent.helper":
+    problems.append(f"package: {manifest.get('package')!r} != 'com.craftagent.helper'")
+if str(manifest.get("version_code")) != str(version_code):
+    problems.append(f"version_code: manifest {manifest.get('version_code')} != module {version_code}")
+if manifest.get("version_name") != version_name:
+    problems.append(f"version_name: manifest {manifest.get('version_name')!r} != module {version_name!r}")
+if manifest.get("sha256") != actual_sha:
+    problems.append(f"sha256: manifest {manifest.get('sha256')} != apk {actual_sha}")
+
+if problems:
+    for problem in problems:
+        print(f"✗ helper manifest disagrees with the staged APK: {problem}", file=sys.stderr)
+    print("  run: bun run android:helper:build", file=sys.stderr)
+    sys.exit(1)
+
+print(f"✓ helper APK matches its manifest ({version_name} / {version_code}, sha256 {actual_sha[:12]}…)")
+PY
+    exit $?
+fi
+
+# ── build: locate the Android toolchain ──────────────────────────────────────────────────────────
 SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 if [ -n "$SDK_ROOT" ]; then
     SDK_ROOT="$(_to_posix "$SDK_ROOT")"
@@ -54,13 +160,11 @@ if [ -z "$BUILD_TOOLS" ] || [ ! -d "$BUILD_TOOLS" ]; then
     echo "Error: No build-tools found under $SDK_ROOT/build-tools" >&2
     exit 1
 fi
-
 if [ -z "$PLATFORM" ] || [ ! -f "$PLATFORM/android.jar" ]; then
     echo "Error: android.jar not found under $SDK_ROOT/platforms" >&2
     exit 1
 fi
 
-# 2. Locate Java compiler and runtime
 if [ -z "$JAVA_HOME" ]; then
     for candidate in \
         "/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
@@ -81,21 +185,6 @@ if ! command -v javac >/dev/null 2>&1; then
     exit 1
 fi
 
-PYTHON_BIN="${PYTHON:-}"
-if [ -z "$PYTHON_BIN" ]; then
-    # The Windows Store "python" stub is on PATH but exits 49; prefer the project venv.
-    for candidate in "$DIR/../../.venv/Scripts/python.exe" "$DIR/../../.venv/bin/python" python3 python; do
-        if "$candidate" -c "import zipfile" >/dev/null 2>&1; then
-            PYTHON_BIN="$candidate"
-            break
-        fi
-    done
-fi
-if [ -z "$PYTHON_BIN" ]; then
-    echo "Error: python3 not found (needed to package the DEX and write helper_manifest.json)" >&2
-    exit 1
-fi
-
 # Build-tools ship as .exe / .bat wrappers on Windows; resolve the right name once.
 _tool() {
     local base="$BUILD_TOOLS/$1"
@@ -113,22 +202,35 @@ D8="$(_tool d8)"
 ZIPALIGN="$(_tool zipalign)"
 APKSIGNER="$(_tool apksigner)"
 
-# 3. Version: single source is app/build.gradle.kts
-VERSION_CODE="$(sed -n 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*\([0-9][0-9]*\).*/\1/p' app/build.gradle.kts | head -n 1)"
-VERSION_NAME="$(sed -n 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' app/build.gradle.kts | head -n 1)"
-if [ -z "$VERSION_CODE" ] || [ -z "$VERSION_NAME" ]; then
-    echo "Error: could not read versionCode / versionName from app/build.gradle.kts" >&2
-    exit 1
+# ── signing key ──────────────────────────────────────────────────────────────────────────────────
+if [ ! -f "$KEYSTORE" ]; then
+    if [ "$NEW_KEY" -eq 1 ]; then
+        echo "Creating $KEYSTORE ..."
+        keytool -genkeypair -v -keystore "$KEYSTORE" \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Craft Helper Debug,O=Craft,C=US"
+        echo "Created a NEW helper key. Commit it, and uninstall the helper once on any phone that"
+        echo "already has the old one — a different signature cannot upgrade it in place."
+    else
+        echo "Error: $KEYSTORE is missing." >&2
+        echo "It is committed on purpose: one key signs every build, so a phone can upgrade in" >&2
+        echo "place. Restore it from git. Only if it is truly lost, run with --new-key (and expect" >&2
+        echo "existing installs to need an uninstall)." >&2
+        exit 1
+    fi
 fi
 
 echo "=================================================="
-echo " Building craft-helper.apk"
+echo " Building accessibility-helper.apk"
 echo " Version:     $VERSION_NAME (code $VERSION_CODE)"
 echo " Build Tools: $(basename "$BUILD_TOOLS")"
 echo " Platform:    $(basename "$PLATFORM")"
 echo " Java:        $(javac -version 2>&1)"
+echo " Output:      $OUT_DIR"
 echo "=================================================="
 
+# ── build ────────────────────────────────────────────────────────────────────────────────────────
 rm -rf build
 mkdir -p build/gen build/obj build/apk build/res_compiled
 
@@ -175,34 +277,31 @@ echo "-> Zipaligning..."
 "$ZIPALIGN" -f -p 4 build/apk/unaligned.apk build/apk/aligned.apk
 
 echo "-> Signing APK..."
-if [ ! -f debug.keystore ]; then
-    echo "Creating persistent debug.keystore..."
-    keytool -genkey -v -keystore debug.keystore \
-        -storepass android -alias androiddebugkey -keypass android \
-        -keyalg RSA -keysize 2048 -validity 10000 \
-        -dname "CN=Craft Helper Debug,O=Craft,C=US"
-fi
-
+mkdir -p "$OUT_DIR"
 "$APKSIGNER" sign \
-    --ks debug.keystore \
+    --ks "$KEYSTORE" \
     --ks-pass pass:android \
     --key-pass pass:android \
     --ks-key-alias androiddebugkey \
-    --out craft-helper.apk \
+    --out "$OUT_DIR/accessibility-helper.apk" \
     build/apk/aligned.apk
 
-echo "-> Writing helper_manifest.json..."
-VERSION_CODE="$VERSION_CODE" VERSION_NAME="$VERSION_NAME" "$PYTHON_BIN" - <<'PY'
-import datetime, hashlib, json, os
-digest = hashlib.sha256(open("craft-helper.apk", "rb").read()).hexdigest()
+echo "-> Writing accessibility-helper.json..."
+VERSION_CODE="$VERSION_CODE" VERSION_NAME="$VERSION_NAME" OUT_DIR="$OUT_DIR" "$PYTHON_BIN" - <<'PY'
+import hashlib
+import json
+import os
+
+out_dir = os.environ["OUT_DIR"]
+apk_path = os.path.join(out_dir, "accessibility-helper.apk")
+digest = hashlib.sha256(open(apk_path, "rb").read()).hexdigest()
 manifest = {
     "package": "com.craftagent.helper",
     "version_code": int(os.environ["VERSION_CODE"]),
     "version_name": os.environ["VERSION_NAME"],
     "sha256": digest,
-    "built_at": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat(),
 }
-with open("helper_manifest.json", "w", encoding="utf-8", newline="\n") as fh:
+with open(os.path.join(out_dir, "accessibility-helper.json"), "w", encoding="utf-8", newline="\n") as fh:
     json.dump(manifest, fh, indent=2)
     fh.write("\n")
 print(json.dumps(manifest, indent=2))
@@ -210,6 +309,7 @@ PY
 
 echo "=================================================="
 echo " Build SUCCESSFUL!"
-echo " Artifact: $DIR/craft-helper.apk"
-ls -lh craft-helper.apk
+echo " APK:      $OUT_DIR/accessibility-helper.apk"
+echo " Manifest: $OUT_DIR/accessibility-helper.json"
+echo " Commit both (and the version bump) together."
 echo "=================================================="
