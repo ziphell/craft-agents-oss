@@ -53,6 +53,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { mediaUrl } from '@/lib/media-url'
+import { isWebUI } from '@/lib/platform'
 import {
   addClip,
   addMarker,
@@ -1779,6 +1780,45 @@ export function EditSurface({
     [commit, t],
   )
 
+  /**
+   * A generated sidecar (SRT / FCPXML) reaches the person.
+   *
+   * The desktop asks where to save it. A browser tab cannot: the hub's disk is not the person's,
+   * so the file is written into the project and downloaded from `/api/media` — the same door the
+   * preview plays media through.
+   */
+  const deliverSidecar = React.useCallback(
+    async (
+      fileName: string,
+      content: string,
+      title: string,
+      filters: Array<{ name: string; extensions: string[] }>,
+      successKey: string,
+    ) => {
+      if (isWebUI) {
+        const target = `${projectFolder.replace(/[\\/]+$/, '')}/reels/exports/${fileName}`
+        await window.electronAPI.writeFile(target, content)
+        const link = document.createElement('a')
+        link.href = mediaUrl(target)
+        link.download = fileName
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        toast.success(t(successKey))
+        return
+      }
+      const answer = await window.electronAPI.saveFileDialog({
+        title,
+        defaultPath: absolute(projectFolder, fileName),
+        filters,
+      })
+      if (answer.canceled || !answer.filePath) return
+      await window.electronAPI.writeFile(answer.filePath, content)
+      toast.success(t(successKey))
+    },
+    [projectFolder, t],
+  )
+
   /** The cut's subtitles as SRT — the same cues `reel_tool subtitles` prints. */
   const exportSubtitles = React.useCallback(async () => {
     const current = docRef.current
@@ -1788,20 +1828,19 @@ export function EditSurface({
       toast.error(t('edit.srtEmpty'))
       return
     }
-    const answer = await window.electronAPI.saveFileDialog({
-      title: t('edit.exportSubtitles'),
-      defaultPath: absolute(projectFolder, `${current.name}.srt`),
-      filters: [{ name: 'SubRip', extensions: ['srt'] }],
-    })
-    if (answer.canceled || !answer.filePath) return
     try {
       // SRT is the one subtitle envelope this app writes; every player and translator takes it.
-      await window.electronAPI.writeFile(answer.filePath, formatSrt(cues))
-      toast.success(t('edit.srtExported'))
+      await deliverSidecar(
+        `${current.name}.srt`,
+        formatSrt(cues),
+        t('edit.exportSubtitles'),
+        [{ name: 'SubRip', extensions: ['srt'] }],
+        'edit.srtExported',
+      )
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     }
-  }, [projectFolder, t])
+  }, [deliverSidecar, t])
 
   /**
    * The cut as FCPXML — the same timeline another editor can open. Each source is named by its
@@ -1814,22 +1853,18 @@ export function EditSurface({
       toast.error(t('edit.projectEmpty'))
       return
     }
-    const answer = await window.electronAPI.saveFileDialog({
-      title: t('edit.exportProject'),
-      defaultPath: absolute(projectFolder, `${current.name}.fcpxml`),
-      filters: [{ name: 'FCPXML', extensions: ['fcpxml'] }],
-    })
-    if (answer.canceled || !answer.filePath) return
     try {
-      await window.electronAPI.writeFile(
-        answer.filePath,
+      await deliverSidecar(
+        `${current.name}.fcpxml`,
         toFcpxml(current, { fileFor: (src) => absolute(projectFolder, src) }),
+        t('edit.exportProject'),
+        [{ name: 'FCPXML', extensions: ['fcpxml'] }],
+        'edit.projectExported',
       )
-      toast.success(t('edit.projectExported'))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     }
-  }, [projectFolder, t])
+  }, [deliverSidecar, projectFolder, t])
 
   /**
    * A 剪映 draft, installed into the editor's own draft folder. The JSON is built here (this is

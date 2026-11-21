@@ -19,12 +19,33 @@ import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { extname, normalize, sep } from 'node:path'
 import { Readable } from 'node:stream'
+import { net } from 'electron'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { localHostOrigin } from '@craft-agent/shared/local-origin'
 import { textResponse } from './local-http'
 
 /** The host label the media lives under. */
 export const MEDIA_HOST = 'media'
+
+/**
+ * The hub a window is pointed at, when it is a remote window.
+ *
+ * Injected at startup from the window manager (this module stays free of window state). The token
+ * stays in this process: the page only ever sees `craft-local://`.
+ */
+export interface RemoteMediaTarget {
+  url: string
+  token: string
+}
+
+let remoteTargetForWindow: ((webContentsId: number) => RemoteMediaTarget | null) | null = null
+
+/** Tell this host how to find a remote window's hub, or take the answer away (`null`). */
+export function configureRemoteMediaTargets(
+  resolve: ((webContentsId: number) => RemoteMediaTarget | null) | null,
+): void {
+  remoteTargetForWindow = resolve
+}
 
 const ROOT = normalize(`${CONFIG_DIR}${sep}workspaces`)
 
@@ -78,6 +99,14 @@ export async function serveMediaRequest(request: Request): Promise<Response | nu
 
   const path = url.searchParams.get('path')
   if (!path) return textResponse(404, 'No path.')
+
+  // A remote window's files live on its hub. The page still asks this host (the viewer is a
+  // client asset, like drawio); the bytes are proxied from the hub with this window's credential.
+  const windowId = Number(url.searchParams.get('window'))
+  if (Number.isInteger(windowId) && windowId > 0) {
+    const target = remoteTargetForWindow?.(windowId)
+    if (target) return proxyHubMedia(request, path, target)
+  }
 
   let size: number
   try {
@@ -135,4 +164,58 @@ export async function serveMediaRequest(request: Request): Promise<Response | nu
       ...allowed,
     },
   })
+}
+
+/** What a media response forwards from the hub: everything a player needs to seek and decode. */
+const PROXIED_HEADERS = [
+  'content-type',
+  'content-length',
+  'content-range',
+  'accept-ranges',
+  'cache-control',
+  'last-modified',
+  'etag',
+]
+
+/**
+ * The hub's own `/api/media`, fetched with this window's credential.
+ *
+ * `net.fetch` rather than Node's `fetch`: the hub is often a self-signed certificate the person
+ * configured, and Chromium's stack already trusts exactly those origins. The token never leaves
+ * this process, and `Range` / `206` pass through untouched — that is what makes the preview seek.
+ */
+async function proxyHubMedia(
+  request: Request,
+  path: string,
+  target: RemoteMediaTarget,
+): Promise<Response> {
+  const upstreamUrl = new URL('/api/media', httpOriginOf(target.url))
+  upstreamUrl.searchParams.set('path', path)
+
+  const headers: Record<string, string> = { authorization: `Bearer ${target.token}` }
+  const range = request.headers.get('range')
+  if (range) headers.range = range
+
+  try {
+    const upstream = await net.fetch(upstreamUrl.toString(), {
+      method: request.method === 'HEAD' ? 'HEAD' : 'GET',
+      headers,
+    })
+    const out = new Headers({ 'access-control-allow-origin': '*' })
+    for (const name of PROXIED_HEADERS) {
+      const value = upstream.headers.get(name)
+      if (value) out.set(name, value)
+    }
+    return new Response(upstream.body, { status: upstream.status, headers: out })
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return textResponse(502, `The hub could not serve this media: ${message}`)
+  }
+}
+
+/** The HTTP origin behind a window's `ws://` or `wss://` hub address. */
+function httpOriginOf(raw: string): string {
+  const url = new URL(raw)
+  url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:'
+  return url.origin
 }

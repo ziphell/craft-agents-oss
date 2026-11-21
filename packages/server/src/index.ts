@@ -30,6 +30,7 @@ import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { createExportDir, storeExport } from '@craft-agent/server-core/services/export-store'
+import { installRenderHostReelHosts } from '@craft-agent/server-core/reel'
 import { version as packageVersion } from '../package.json'
 import { enableDebug } from '@craft-agent/shared/utils/debug'
 import { getBundledAssetsDir } from '@craft-agent/shared/utils'
@@ -280,6 +281,17 @@ const instance = await (async () => {
     } else if (!process.env.GENOFFICE_APP_BIN) {
       console.log('  Printing host: none (no renderer staged; PDF export will be refused by name)')
     }
+
+    /**
+     * A cut's four host questions — probe, one frame, a source's sound, the finished film.
+     *
+     * The hub answers them with the same launcher it prints with, when the image staged one. Left
+     * uninstalled, `reel_tool` refuses each of them in words; the panel's export door says the
+     * same. Nothing here touches the desktop, which installs its own answers in Electron's main.
+     */
+    const reelHost = process.env.CRAFT_RENDER_CLI?.trim() || (existsSync(renderCli) ? renderCli : null)
+    if (reelHost) installRenderHostReelHosts({ command: reelHost })
+    else console.log('  Cut host: none (no renderer staged; reel rendering will be refused by name)')
     /**
      * The launcher as one value, because three callers want the same answer.
      *

@@ -729,6 +729,19 @@ export const RPC_CHANNELS = {
     /** Put one of those versions on disk, where the person says. */
     SAVE_VERSION: 'creations:saveVersion',
   },
+  /**
+   * A cut's render, when the host owns an encoder.
+   *
+   * The panel and `reel_tool export` ask the same question — render this timeline to a file — and
+   * on a hub the answer is produced by the render host, not by the window that asked. Progress is
+   * pushed back to the caller because an encode is minutes, not a request/response.
+   */
+  reel: {
+    /** Render a flattened plan to `outPath`; answers when the file is complete. */
+    EXPORT: 'reel:export',
+    /** The encoder's own 0..1, addressed to the client that started the job. */
+    EXPORT_PROGRESS: 'reel:exportProgress',
+  },
   // The app's bundled drawio editor. It is not a workspace resource — one
   // directory ships with the app and one origin serves it — which is
   // why there is no per-workspace argument to the address below.

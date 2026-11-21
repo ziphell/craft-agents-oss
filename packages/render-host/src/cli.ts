@@ -24,13 +24,17 @@
  * that can be kept.
  */
 
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { stopWorkbookHost } from '@craft-agent/office-host'
 import { frameFileName } from '@craft-agent/shared/recording/sampler-script'
 import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { ChromiumRenderer } from './chromium.ts'
+import {
+  ChromiumRenderer,
+  type ReelExportPageJob,
+  type ReelSnapshotPageJob,
+} from './chromium.ts'
 import { RenderError, type OfficeApp } from './types.ts'
 
 interface ExportRequest {
@@ -422,6 +426,195 @@ async function runAudioExtract(argv: string[]): Promise<number> {
   }
 }
 
+/**
+ * Where the reel page bundles sit: **beside this launcher**, always.
+ *
+ * The build writes `cli.mjs` and `reel-*.js` into the same directory and the server image copies
+ * that directory whole, so there is one place to look. A build missing a page is a broken build,
+ * and `ChromiumRenderer` says which page by name rather than looking elsewhere for one.
+ */
+const pageDir = import.meta.dirname
+
+/** The timeline's own length: the last instant any clip or overlay occupies. */
+function durationOfPlan(job: { clips: Array<Record<string, unknown>>; overlays: Array<Record<string, unknown>> }): number {
+  const endOf = (item: Record<string, unknown>): number => Number(item.start ?? 0) + Number(item.duration ?? 0)
+  return Math.max(0, ...job.clips.map(endOf), ...job.overlays.map(endOf))
+}
+
+/**
+ * A whole cut → a file.
+ *
+ * Chunks are written at their own offsets, because the muxer seeks (MP4 rewrites its header).
+ * Progress is a JSON line per update; the hub reads those to answer `export --status`.
+ */
+async function runReelExport(argv: string[]): Promise<number> {
+  const at = argv.indexOf('--reel-export')
+  const jobPath = argv[at + 1]
+  const out = flagValue(argv, '--out')
+  if (!jobPath || jobPath.startsWith('--') || !out) {
+    return fail('invalid_argument', 'reel-export needs --reel-export <job.json> --out <path>.')
+  }
+
+  let job: ReelExportPageJob
+  try {
+    job = JSON.parse(readFileSync(jobPath, 'utf8')) as ReelExportPageJob
+  } catch (error) {
+    return fail('invalid_argument', `Could not read the cut: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  const target = resolve(out)
+  mkdirSync(dirname(target), { recursive: true })
+  const fd = openSync(target, 'w')
+  let closed = false
+  const close = (): void => {
+    if (closed) return
+    closed = true
+    try {
+      closeSync(fd)
+    } catch {
+      /* already closed by a signal handler */
+    }
+  }
+  // The hub cancels by killing this process; a partial file is not a film, so it goes with it.
+  const onSignal = (): void => {
+    close()
+    try {
+      unlinkSync(target)
+    } catch {
+      /* the write may not have created it */
+    }
+    process.exit(143)
+  }
+  process.once('SIGTERM', onSignal)
+  process.once('SIGINT', onSignal)
+
+  const renderer = new ChromiumRenderer({ reelPagesDir: pageDir })
+  try {
+    const result = await renderer.reelExportPage(job, {
+      onChunk: (data, position) => writeSync(fd, data, 0, data.byteLength, position),
+      onProgress: (ratio) => process.stdout.write(`${JSON.stringify({ event: 'progress', ratio })}\n`),
+    })
+    if (result.cancelled) {
+      close()
+      try { unlinkSync(target) } catch { /* nothing written */ }
+      return fail('cancelled', 'the export was cancelled')
+    }
+    if (result.message) {
+      close()
+      try { unlinkSync(target) } catch { /* nothing written */ }
+      return fail('export_failed', result.message)
+    }
+    if (result.chunks === 0) {
+      close()
+      try { unlinkSync(target) } catch { /* nothing written */ }
+      return fail('no_output', 'the encoder produced no output')
+    }
+    close()
+    process.stdout.write(
+      `${JSON.stringify({
+        command: 'reel-export',
+        status: 'ok',
+        output_path: target,
+        duration: durationOfPlan(job),
+        chunks: result.chunks,
+      })}\n`,
+    )
+    return 0
+  } catch (error) {
+    close()
+    try { unlinkSync(target) } catch { /* nothing written */ }
+    const message = error instanceof Error ? error.message : String(error)
+    return fail(error instanceof RenderError ? error.code.toLowerCase() : 'export_failed', message)
+  } finally {
+    process.removeListener('SIGTERM', onSignal)
+    process.removeListener('SIGINT', onSignal)
+    await renderer.close()
+  }
+}
+
+/** One moment of a cut → a JPEG. */
+async function runReelSnapshot(argv: string[]): Promise<number> {
+  const at = argv.indexOf('--reel-snapshot')
+  const jobPath = argv[at + 1]
+  const out = flagValue(argv, '--out')
+  if (!jobPath || jobPath.startsWith('--') || !out) {
+    return fail('invalid_argument', 'reel-snapshot needs --reel-snapshot <job.json> --out <path>.')
+  }
+
+  let job: ReelSnapshotPageJob
+  try {
+    job = JSON.parse(readFileSync(jobPath, 'utf8')) as ReelSnapshotPageJob
+  } catch (error) {
+    return fail('invalid_argument', `Could not read the cut: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  const renderer = new ChromiumRenderer({ reelPagesDir: pageDir })
+  try {
+    const answer = await renderer.reelSnapshotPage(job)
+    if (!answer.ok || !answer.dataUrl) return fail('draw_failed', answer.message ?? 'the page drew no picture')
+    const comma = answer.dataUrl.indexOf(',')
+    if (!answer.dataUrl.startsWith('data:image/') || comma < 0) {
+      return fail('draw_failed', 'the page answered something that is not a picture')
+    }
+    const target = resolve(out)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, Buffer.from(answer.dataUrl.slice(comma + 1), 'base64'))
+    process.stdout.write(
+      `${JSON.stringify({
+        command: 'reel-snapshot',
+        status: 'ok',
+        output_path: target,
+        width: answer.width,
+        height: answer.height,
+        ...(answer.warnings?.length ? { warnings: answer.warnings } : {}),
+      })}\n`,
+    )
+    return 0
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return fail(error instanceof RenderError ? error.code.toLowerCase() : 'draw_failed', message)
+  } finally {
+    await renderer.close()
+  }
+}
+
+/** A source's level envelope → JSON, for `reel_tool beats`. */
+async function runReelAudio(argv: string[]): Promise<number> {
+  const at = argv.indexOf('--reel-audio')
+  const input = argv[at + 1]
+  if (!input || input.startsWith('--')) {
+    return fail('invalid_argument', 'reel-audio needs --reel-audio <file>.')
+  }
+  if (!existsSync(input)) return fail('missing_input', `No such file: ${input}`)
+
+  const bucket = numberFlag(argv, '--bucket')
+  const renderer = new ChromiumRenderer({ reelPagesDir: pageDir })
+  try {
+    const answer = await renderer.reelAudioPage({
+      path: resolve(input),
+      ...(bucket !== undefined && bucket > 0 ? { bucketSeconds: bucket } : {}),
+    })
+    if (!answer.ok || !answer.rms || !answer.bucketSeconds || !answer.duration) {
+      return fail('audio_failed', answer.message ?? 'the page decoded no sound')
+    }
+    process.stdout.write(
+      `${JSON.stringify({
+        command: 'reel-audio',
+        status: 'ok',
+        duration: answer.duration,
+        bucket_seconds: answer.bucketSeconds,
+        rms: answer.rms,
+      })}\n`,
+    )
+    return 0
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return fail(error instanceof RenderError ? error.code.toLowerCase() : 'audio_failed', message)
+  } finally {
+    await renderer.close()
+  }
+}
+
 function numberFlag(argv: string[], name: string): number | undefined {
   const raw = flagValue(argv, name)
   if (raw === undefined) return undefined
@@ -451,6 +644,9 @@ const HELP = `craft-headless-export — print something, on a host with no edito
                  [--threshold r] [--from ms] [--to ms] [--first] [--last] [--max-edge n]
                                                                frames as numbered JPEGs
   --audio-extract <file> --out <file.wav>                      a recording's sound, 16 kHz mono
+  --reel-export <job.json> --out <path>                       a cut, encoded to mp4 / webm / mp3
+  --reel-snapshot <job.json> --out <path>                     one moment of a cut, as a JPEG
+  --reel-audio <file> [--bucket <s>] [--json]                 a cut source's level envelope
   --probe [--json]                                             start a browser, report it, and say which codecs it can encode and read
   --help
 
@@ -472,6 +668,9 @@ async function main(argv: string[]): Promise<number> {
   if (argv.includes('--probe-video')) return runVideo(argv, true)
   if (argv.includes('--video-frames')) return runVideo(argv, false)
   if (argv.includes('--audio-extract')) return runAudioExtract(argv)
+  if (argv.includes('--reel-export')) return runReelExport(argv)
+  if (argv.includes('--reel-snapshot')) return runReelSnapshot(argv)
+  if (argv.includes('--reel-audio')) return runReelAudio(argv)
 
   const request = parseExport(argv)
   if (!request) {

@@ -166,8 +166,9 @@ import type { EventSink } from '@craft-agent/server-core/transport'
 import { bearerToken } from '@craft-agent/server-core/transport'
 import { validateGitBashPath, checkVCRedistInstalled, ensureWindowsTmpAlias } from '@craft-agent/server-core/services'
 import { registerEditExportIpc } from './edit-export'
+import { configureRemoteMediaTargets } from './media-host'
 import { reelExportJobs } from './edit-export-jobs'
-import { probeReelSources } from './reel-probe'
+import { probeReelSources } from '@craft-agent/shared/reel/probe-node'
 import { snapshotCut } from './edit-snapshot'
 import { readReelAudio } from './edit-audio'
 import { setReelSnapshot } from '@craft-agent/shared/reel/snapshot'
@@ -541,15 +542,37 @@ function isPrivateIpv4(address: string): boolean {
 // person configured (the saved connection and any window target); everything else keeps the
 // standard verification. Without this, wss:// to a self-signed hub fails with
 // ERR_CERT_AUTHORITY_INVALID because Chromium's WebSocket rejects untrusted certs.
-app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
+function trustsHubCertificate(url: string): boolean {
   try {
-    if (trustedServerOrigins.has(normalizeOriginForCert(url))) {
-      event.preventDefault()
-      callback(true)
-      return
-    }
+    return trustedServerOrigins.has(normalizeOriginForCert(url))
   } catch {
-    // URL parse failure — fall through to default rejection
+    // URL parse failure — not a hub origin this install knows.
+    return false
+  }
+}
+
+/**
+ * The same question for a session's certificate proc, which is given a hostname and no port.
+ *
+ * A hub the person saved is trusted as a host; accepting its certificate on another port is a
+ * smaller step than refusing the thumbnails and media of the workspace they configured.
+ */
+function trustsHubHostname(hostname: string): boolean {
+  for (const origin of trustedServerOrigins) {
+    try {
+      if (new URL(origin).hostname === hostname) return true
+    } catch {
+      /* a malformed saved origin is not a trust decision */
+    }
+  }
+  return false
+}
+
+app.on('certificate-error', (event, _webContents, url, _error, _certificate, callback) => {
+  if (trustsHubCertificate(url)) {
+    event.preventDefault()
+    callback(true)
+    return
   }
   callback(false)
 })
@@ -876,6 +899,15 @@ app.whenReady().then(async () => {
   // (the diagram editor).
   registerLocalOriginHandler(session.defaultSession)
 
+  // `net.fetch` (the hub media proxy) runs on this session, where the app-level
+  // `certificate-error` above does not apply. `setCertificateVerifyProc` is the session-level
+  // door: accept the hosts the person configured as hubs, and let Chromium decide everything else
+  // (`-3`). Matching by hostname because the proc is not given the port; a hub hostname is one the
+  // person already trusts for their workspace.
+  session.defaultSession.setCertificateVerifyProc((request, callback) => {
+    callback(trustsHubHostname(request.hostname) ? 0 : -3)
+  })
+
   // Re-apply proxy settings now that Electron sessions are available
   // (first call before app.whenReady only configured Node-level proxy)
   await applyConfiguredProxySettings()
@@ -913,6 +945,9 @@ app.whenReady().then(async () => {
   try {
     // Initialize window manager
     windowManager = new WindowManager()
+    // The player is local (like drawio's editor); the media belongs to the window's workspace.
+    // A remote window's bytes are proxied from its hub, with the hub credential held here.
+    configureRemoteMediaTargets((webContentsId) => windowManager?.getRemoteForWindow(webContentsId) ?? null)
 
     // A link React never saw — a sandboxed preview navigates the top frame — belongs to the
     // workspace's browser in a remote window. Main only asks the renderer; the ordinary open

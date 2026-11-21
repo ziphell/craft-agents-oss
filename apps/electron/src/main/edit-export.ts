@@ -25,14 +25,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { ReelExportInput, ReelExportResult } from '@craft-agent/shared/reel/export-host'
-import type { EditOverlay } from '@craft-agent/shared/reel/overlay'
-import {
-  exportPlanOf,
-  type EditExportClip,
-  type ReelExportPlan,
-} from '@craft-agent/shared/reel/export-job'
-
-export type { EditExportClip }
+import { exportPlanOf, type ReelExportPlan } from '@craft-agent/shared/reel/export-job'
 
 export interface EditExportJob extends ReelExportPlan {
   /** The file's shape: MP4/WebM with picture, or a bare MP3 stream with sound only. */
@@ -140,6 +133,29 @@ export async function exportCutToFile(input: ReelExportInput): Promise<ReelExpor
     plan.overlays.reduce((end, overlay) => Math.max(end, overlay.start + overlay.duration), 0),
   )
   return { ok: true, path: input.outPath, duration }
+}
+
+/**
+ * A flattened plan → a file. The browser panel's door: it has the plan, not the document.
+ *
+ * `writeCutToFile` is the same writer the agent's export uses, so a film rendered from a webui tab
+ * and one rendered by `reel_tool export` are the same encode with the same chunk offsets.
+ */
+export async function exportPlanToFile(
+  plan: ReelExportPlan,
+  request: { outPath: string; container: 'mp4' | 'webm' | 'mp3'; audioOnly?: boolean },
+  options: { onProgress?: (ratio: number) => void; signal?: AbortSignal } = {},
+): Promise<{ ok: boolean; path?: string; cancelled?: boolean; message?: string }> {
+  return writeCutToFile(
+    {
+      ...plan,
+      container: request.container,
+      ...(request.audioOnly ? { audioOnly: true } : {}),
+    },
+    request.outPath,
+    options.onProgress,
+    options.signal,
+  )
 }
 
 async function run(job: EditExportJob): Promise<{
@@ -280,49 +296,16 @@ async function run(job: EditExportJob): Promise<{
 }
 
 /**
- * The renderer's door.
+ * The hidden export page's read door.
  *
- * Chunks are written at their offsets (the muxer seeks), and progress is pushed to the window that
- * asked. The file is created before the job starts so a failed encode leaves an obvious empty file
- * rather than nothing at all.
+ * The page is a `file://` document; a `fetch(file://…)` is blocked there, so its sources arrive
+ * through this handle instead. The panel's own export no longer comes through IPC: it is an RPC
+ * call to whichever machine owns the files (see `reel:export`), which is the hub for a remote
+ * window.
  */
 export function registerEditExportIpc(): void {
-  // The export page is a `file://` document; a `fetch(file://…)` is blocked there. The bytes come
-  // through this door instead, so decoding a source never depends on a permissive origin.
   ipcMain.handle('edit-export:read', async (_event: Electron.IpcMainInvokeEvent, path: string) => {
     const { readFile } = await import('node:fs/promises')
     return new Uint8Array(await readFile(path))
   })
-
-  ipcMain.handle(
-    'edit-export:run',
-    async (
-      event: Electron.IpcMainInvokeEvent,
-      request: {
-        clips: EditExportClip[]
-        overlays: EditOverlay[]
-        width: number
-        height: number
-        fps: number
-        outPath: string
-        container?: 'mp4' | 'webm' | 'mp3'
-        audioOnly?: boolean
-      },
-    ): Promise<{ ok: boolean; path?: string; message?: string }> =>
-      writeCutToFile(
-        {
-          clips: request.clips,
-          overlays: request.overlays ?? [],
-          width: request.width,
-          height: request.height,
-          fps: request.fps,
-          container: request.container ?? 'mp4',
-          audioOnly: request.audioOnly === true,
-        },
-        request.outPath,
-        (ratio) => {
-          if (!event.sender.isDestroyed()) event.sender.send('edit-export:progress', ratio)
-        },
-      ),
-  )
 }

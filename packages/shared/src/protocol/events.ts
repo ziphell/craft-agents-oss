@@ -48,6 +48,8 @@ export interface BroadcastEventMap {
   [RPC_CHANNELS.media.TASK_CHANGED]: [workspaceId: string, event: MediaTaskEvent]
   /** A file the office hosts wrote: an agent's save, so a view of it knows the copy it drew is old. */
   [RPC_CHANNELS.office.FILE_WRITTEN]: [path: string]
+  /** A cut is rendering: the encoder's own 0..1, sent to the client that started the job. */
+  [RPC_CHANNELS.reel.EXPORT_PROGRESS]: [progress: { jobId: string; ratio: number }]
   /** A canvas moved — applied by someone, undone, redone, or its viewport written. */
   [RPC_CHANNELS.canvas.CHANGED]: [workspaceId: string, change: CanvasChange]
   [RPC_CHANNELS.llmConnections.CHANGED]: []

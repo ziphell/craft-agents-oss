@@ -167,12 +167,13 @@ apps/electron/resources/render-host/craft-headless-export --probe --json   # 期
 bun run build:wa-worker
 ```
 
-启动日志应出现三行，缺哪行就是对应产物没就位：
+启动日志应出现四行，缺哪行就是对应产物没就位：
 
 ```
 [webui] drawio editor: <repo>/apps/electron/resources/drawio
 [webui] office editors: <repo>/apps/electron/resources/office
   Printing host: <repo>/apps/electron/resources/render-host/craft-headless-export
+  Cut host: <repo>/apps/electron/resources/render-host/craft-headless-export
 ```
 
 Chromium 的运行时库（libnss3/libgbm/libasound/libatspi 等）Ubuntu 24.04 已自带，不需要再 apt 安装；真正会挡住它的是第 5 节的 `LD_LIBRARY_PATH` 问题。

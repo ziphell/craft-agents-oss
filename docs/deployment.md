@@ -217,10 +217,11 @@ sudo apt install -y fonts-noto-cjk fontconfig libnss3 libnspr4 libatk1.0-0 \
 ## 7. 验收
 
 ```bash
-# 启动日志应有三行
+# 启动日志应有四行
 [webui] drawio editor: .../resources/drawio
 [webui] office editors: .../resources/office
   Printing host: .../resources/render-host/craft-headless-export
+  Cut host: .../resources/render-host/craft-headless-export
 
 curl -I http://127.0.0.1:9100/login          # 200
 # 打印机自检（不经过 UI）

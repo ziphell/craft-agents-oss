@@ -12,9 +12,12 @@ import i18n from 'i18next'
 import { toast } from 'sonner'
 import { openExternalUrl } from '@craft-agent/ui'
 import {
+  CLIENT_CANVAS_REQUEST,
   CLIENT_DOCUMENT_FLUSH,
   CLIENT_OFFICE_APPLY_EDIT,
 } from '@craft-agent/server-core/transport'
+import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
+import type { CanvasEditorReply, CanvasEditorRequest } from '@craft-agent/shared/canvas'
 import { WsRpcClient } from '../../../electron/src/transport/client'
 import { buildClientApi } from '../../../electron/src/transport/build-api'
 import { CHANNEL_MAP } from '../../../electron/src/transport/channel-map'
@@ -107,10 +110,10 @@ export function createWebApi(options: WebApiOptions): {
     },
     // No token — auth is via session cookie sent on WebSocket upgrade
     //
-    // The two office hops are declared here because the server refuses to invoke a capability a
+    // The three page hops are declared here because the server refuses to invoke a capability a
     // client did not advertise (`invokeClientWithTimeout` checks `client.capabilities`). This tab
     // does answer them — the relay below reaches the same page the desktop window uses.
-    clientCapabilities: [CLIENT_OFFICE_APPLY_EDIT, CLIENT_DOCUMENT_FLUSH],
+    clientCapabilities: [CLIENT_OFFICE_APPLY_EDIT, CLIENT_DOCUMENT_FLUSH, CLIENT_CANVAS_REQUEST],
   })
 
   // Build the API proxy from the same channel map the Electron app uses.
@@ -137,18 +140,19 @@ export function createWebApi(options: WebApiOptions): {
    * A tab whose page has no editor open answers "no" rather than leaving the agent's tool call
    * waiting — the same choice the preload makes when nothing subscribed.
    */
-  type OfficeHopResult = { ok: boolean; message?: string }
+  type HopResult = { ok: boolean; message?: string } & Record<string, unknown>
   type OfficeEditPayload = {
     path: string
     edit: { from: number; to: number; expectedText: string; text: string }
   }
   let officeEditHandler: ((id: number, payload: OfficeEditPayload) => void) | null = null
   let documentFlushHandler: ((id: number, path: string) => void) | null = null
+  let canvasRequestHandler: ((id: number, request: CanvasEditorRequest) => void) | null = null
   let hopSeq = 0
-  const pendingHops = new Map<number, (result: OfficeHopResult) => void>()
+  const pendingHops = new Map<number, (result: HopResult) => void>()
 
-  /** Ask the page; a page that never answers is a "no" after the same 30 s the preload waits. */
-  function relayToPage(ask: ((id: number) => void) | null): Promise<OfficeHopResult> {
+  /** Ask the page; a page that never answers is a "no" after the same wait the preload uses. */
+  function relayToPage(ask: ((id: number) => void) | null, timeoutMs = 30_000): Promise<HopResult> {
     return new Promise((resolve) => {
       if (!ask) {
         resolve({ ok: false, message: 'no editor in this window can do that' })
@@ -160,11 +164,11 @@ export function createWebApi(options: WebApiOptions): {
       setTimeout(() => {
         if (!pendingHops.delete(id)) return
         resolve({ ok: false, message: 'the editor did not answer' })
-      }, 30_000)
+      }, timeoutMs)
     })
   }
 
-  function settleHop(id: number, result: OfficeHopResult): void {
+  function settleHop(id: number, result: HopResult): void {
     const resolve = pendingHops.get(id)
     if (!resolve) return
     pendingHops.delete(id)
@@ -176,6 +180,11 @@ export function createWebApi(options: WebApiOptions): {
   )
   client.handleCapability(CLIENT_DOCUMENT_FLUSH, (payload: { path?: string }) =>
     relayToPage(documentFlushHandler ? (id) => documentFlushHandler?.(id, payload?.path ?? '') : null),
+  )
+  // A canvas batch reaches the panel in this tab exactly like an office edit: the page owns the
+  // document while it is open, and the answer carries the revision it landed on.
+  client.handleCapability(CLIENT_CANVAS_REQUEST, (request: CanvasEditorRequest) =>
+    relayToPage(canvasRequestHandler ? (id) => canvasRequestHandler?.(id, request) : null, 8_000),
   )
 
   // Override LOCAL_ONLY methods with web-compatible implementations
@@ -218,6 +227,19 @@ export function createWebApi(options: WebApiOptions): {
       }
     },
     respondDocumentFlush: (id, result) => settleHop(id, result),
+
+    /**
+     * The canvas half of the same hop: the panel subscribes and answers, and the relay above
+     * carries the batch to it. A page with no canvas panel open answers "no" at once.
+     */
+    onCanvasRequest: (handler) => {
+      canvasRequestHandler = handler
+      return () => {
+        if (canvasRequestHandler === handler) canvasRequestHandler = null
+      }
+    },
+    respondCanvasRequest: (id: number, reply: CanvasEditorReply) =>
+      settleHop(id, reply as CanvasEditorReply & Record<string, unknown>),
 
     // File dialogs
     openFileDialog: webFilePicker,
@@ -436,6 +458,33 @@ export function createWebApi(options: WebApiOptions): {
     changeLanguage: () => Promise.resolve(),
   } satisfies Partial<ElectronAPI>
 
+  /**
+   * A cut's render, answered by the hub instead of a hidden window.
+   *
+   * These two are the same pair the Electron preload answers over IPC (`bootstrap.ts`): render a
+   * flattened plan, report progress. The file lands in the project; the hub also publishes a copy
+   * for download, which this tab fetches through the same `/api/exports/<id>` door the office
+   * exports use.
+   */
+  const reelOverrides = {
+    editExport: async (request: Record<string, unknown>): Promise<{ ok: boolean; path?: string; message?: string }> => {
+      const result = (await client.invoke(RPC_CHANNELS.reel.EXPORT, { ...request, download: true })) as {
+        ok: boolean
+        path?: string
+        message?: string
+        download?: { id: string; name: string; size: number; mime: string }
+      }
+      if (result.ok && result.download) {
+        await webOverrides.saveProducedFile(result.download)
+      }
+      return result
+    },
+    onEditExportProgress: (callback: (ratio: number) => void): (() => void) =>
+      client.on(RPC_CHANNELS.reel.EXPORT_PROGRESS, (progress: { ratio?: number } | undefined) => {
+        callback?.(Number(progress?.ratio) || 0)
+      }),
+  }
+
   // OAuth overrides — web-compatible browser opening
   // The Electron preload uses shell.openExternal() which isn't available in browsers.
   const oauthOverrides = {
@@ -552,7 +601,7 @@ export function createWebApi(options: WebApiOptions): {
   const _allApiCovered: AssertNever<UncoveredApi> = true
   void _allApiCovered
 
-  const api = { ...baseApi, ...webOverrides, ...oauthOverrides } as ElectronAPI
+  const api = { ...baseApi, ...webOverrides, ...reelOverrides, ...oauthOverrides } as ElectronAPI
 
   return { api, client }
 }

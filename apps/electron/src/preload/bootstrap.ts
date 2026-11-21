@@ -232,8 +232,12 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
 ;(api as any).getRuntimeEnvironment = (): 'electron' | 'web' => 'electron'
 
 /**
- * A cut, rendered by the app's own hidden window. Direct IPC rather than an RPC channel: the
- * renderer that asks for it is this app's window, and the hub has no browser to draw in.
+ * A cut, rendered by **whichever machine owns the files**.
+ *
+ * Routed, not local IPC: a window pointed at a hub has its project on the hub, so this machine
+ * cannot read those sources and must not try. `client` is the routed client — the hub for a remote
+ * window, this app's own server otherwise — and both machines answer with a host that owns an
+ * encoder. Progress arrives on the same connection that asked.
  */
 ;(api as any).editExport = (request: {
   clips: Array<{ path: string; in: number; duration: number }>
@@ -243,13 +247,18 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
   outPath: string
   container?: 'mp4' | 'webm' | 'mp3'
   audioOnly?: boolean
-}): Promise<{ ok: boolean; path?: string; message?: string }> => ipcRenderer.invoke('edit-export:run', request)
+}): Promise<{ ok: boolean; path?: string; message?: string }> =>
+  // `download: false` — a desktop window writes to its own disk; there is no tab to hand bytes to.
+  client.invoke(RPC_CHANNELS.reel.EXPORT, { ...request, download: false }) as Promise<{
+    ok: boolean
+    path?: string
+    message?: string
+  }>
 
-;(api as any).onEditExportProgress = (callback: (ratio: number) => void): (() => void) => {
-  const listener = (_event: unknown, ratio: number) => callback(ratio)
-  ipcRenderer.on('edit-export:progress', listener)
-  return () => ipcRenderer.removeListener('edit-export:progress', listener)
-}
+;(api as any).onEditExportProgress = (callback: (ratio: number) => void): (() => void) =>
+  client.on(RPC_CHANNELS.reel.EXPORT_PROGRESS, (progress: { ratio?: number } | undefined) => {
+    callback(Number(progress?.ratio) || 0)
+  })
 
 /**
  * A 剪映 draft, installed into the editor's own draft folder. The renderer builds the JSON (it has

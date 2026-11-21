@@ -10,12 +10,15 @@
  */
 
 import { existsSync, unlinkSync } from 'node:fs'
+import { basename } from 'node:path'
 import type {
   ReelExportHost,
   ReelExportJob,
   ReelExportJobInput,
+  ReelExportPlanJobInput,
 } from '@craft-agent/shared/reel/export-host'
-import { exportCutToFile } from './edit-export'
+import type { ReelExportPlan } from '@craft-agent/shared/reel/export-job'
+import { exportCutToFile, exportPlanToFile } from './edit-export'
 
 const jobs = new Map<string, ReelExportJob>()
 /** The abort handle of a running job; absent once it settled. */
@@ -101,6 +104,83 @@ export const reelExportJobs: ReelExportHost = {
     return { ...job }
   },
 
+  /**
+   * A panel's export: the plan is already flattened, so no document is needed.
+   *
+   * It joins the same job table (a webui tab asks the main process that also runs the sessions),
+   * and therefore the same queue inside `exportPlanToFile`. `sessionId` is absent for a tab: these
+   * rows are not quotable by `reel_tool --status`, which is scoped to a conversation.
+   */
+  startPlan(input: ReelExportPlanJobInput): void {
+    const now = Date.now()
+    sequence += 1
+    const job: ReelExportJob = {
+      id: `export-${now.toString(36)}-${sequence.toString(36)}`,
+      sessionId: input.sessionId ?? '',
+      name: input.name ?? basename(input.outPath),
+      outPath: input.outPath,
+      container: input.container,
+      audioOnly: input.audioOnly === true,
+      status: 'running',
+      startedAt: now,
+    }
+    jobs.set(job.id, job)
+    prune(now)
+    const controller = new AbortController()
+    controllers.set(job.id, controller)
+
+    void (async () => {
+      let message: string | undefined
+      let ok = false
+      let cancelled = false
+      try {
+        const result = await exportPlanToFile(
+          input.plan,
+          {
+            outPath: input.outPath,
+            container: input.container,
+            ...(input.audioOnly ? { audioOnly: true } : {}),
+          },
+          {
+            signal: controller.signal,
+            onProgress: (ratio: number) => {
+              job.progress = Math.max(0, Math.min(1, ratio))
+            },
+          },
+        )
+        cancelled = result.cancelled === true || controller.signal.aborted
+        ok = result.ok && !cancelled
+        if (!ok && !cancelled) message = result.message
+      } catch (error) {
+        cancelled = controller.signal.aborted
+        if (!cancelled) message = error instanceof Error ? error.message : String(error)
+      }
+      job.status = cancelled ? 'cancelled' : ok ? 'completed' : 'failed'
+      if (ok) job.duration = durationOfPlan(input.plan)
+      else if (message) job.message = message
+      controllers.delete(job.id)
+      job.completedAt = Date.now()
+      if (cancelled) {
+        try {
+          if (existsSync(job.outPath)) unlinkSync(job.outPath)
+        } catch {
+          /* the encoder may still hold it; the job already says cancelled */
+        }
+      }
+      try {
+        input.onFinished?.({
+          ok,
+          path: input.outPath,
+          ...(job.duration !== undefined ? { duration: job.duration } : {}),
+          ...(cancelled ? { cancelled: true } : {}),
+          ...(message ? { message } : {}),
+        })
+      } catch {
+        /* the tab may be gone; the file is not */
+      }
+    })()
+  },
+
   status(id: string): ReelExportJob | null {
     const job = jobs.get(id.trim())
     return job ? { ...job } : null
@@ -121,4 +201,10 @@ export const reelExportJobs: ReelExportHost = {
     controller.abort()
     return true
   },
+}
+
+/** The timeline's own length, as the export page renders it (gaps included). */
+function durationOfPlan(plan: ReelExportPlan): number {
+  const endOf = (item: { start: number; duration: number }): number => item.start + item.duration
+  return Math.max(0, ...plan.clips.map(endOf), ...plan.overlays.map(endOf))
 }

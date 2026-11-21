@@ -12,6 +12,7 @@
  */
 
 import type { EditDocument } from './document.ts'
+import type { ReelExportPlan } from './export-job.ts'
 
 export type ExportContainer = 'mp4' | 'webm' | 'mp3'
 
@@ -71,9 +72,44 @@ export interface ReelExportJobInput extends ReelExportInput {
   onFinished?: (job: ReelExportJob) => void
 }
 
+/**
+ * A cut already flattened — what a panel sends.
+ *
+ * The panel holds the document and has already turned it into the render plan; the host only needs
+ * the plan, an output path, and the encoder. This is the same plan `reel_tool export` builds, so
+ * the browser's button and the agent's command render one film.
+ */
+export interface ReelExportPlanJobInput {
+  plan: ReelExportPlan
+  outPath: string
+  container: ExportContainer
+  audioOnly?: boolean
+  /** The conversation that asked, when there is one; a browser tab has none. */
+  sessionId?: string
+  /** For the job row (a filename is a fine default). */
+  name?: string
+  onProgress?(ratio: number): void
+  /** Called once the file is complete, cancelled, or the render failed. */
+  onFinished?(result: {
+    ok: boolean
+    path: string
+    duration?: number
+    cancelled?: boolean
+    message?: string
+  }): void
+}
+
 export interface ReelExportHost {
   /** Start the encode and return at once; nobody waits for the file here. */
   start(input: ReelExportJobInput): ReelExportJob
+  /**
+   * Render a plan the caller already flattened (a panel's export).
+   *
+   * Optional: a host that only speaks documents (the hub's render host, which receives a document
+   * from `reel_tool`) omits it. A host that owns the encoder — the desktop — implements it, so a
+   * browser tab served by the same app can export without a second renderer.
+   */
+  startPlan?(input: ReelExportPlanJobInput): void
   status(id: string): ReelExportJob | null
   /** Every job this conversation started, newest first. */
   list(sessionId: string): ReelExportJob[]

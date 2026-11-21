@@ -17,6 +17,7 @@
  * so the desktop uses `webContents.printToPDF` and this uses `page.pdf()`. Same seam, two calls.
  */
 
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -98,6 +99,11 @@ export interface ChromiumRendererOptions {
   timeoutMs?: number
   /** Where the vendored drawio webapp lives. Defaults to the bundled `drawio/` assets. */
   drawioDir?: string
+  /**
+   * Where `reel-export-page.js`, `reel-snapshot-page.js` and `reel-audio-page.js` live.
+   * Defaults to `dist/` beside this module, which is where the build puts them.
+   */
+  reelPagesDir?: string
 }
 
 /**
@@ -149,6 +155,59 @@ const PROBE_CONTAINERS = [
   'audio/webm; codecs="opus"',
   'audio/mpeg',
 ]
+
+/**
+ * A flattened cut — the same shape the panel's "export" sends, so both doors render one film.
+ *
+ * The page, not this file, decides how a clip looks; these types only say what travels.
+ */
+export interface ReelExportPageJob {
+  clips: Array<Record<string, unknown>>
+  overlays: Array<Record<string, unknown>>
+  width: number
+  height: number
+  fps: number
+  container: 'mp4' | 'webm' | 'mp3'
+  audioOnly?: boolean
+}
+
+export interface ReelExportPageHooks {
+  /** A muxed chunk, at its own offset — a muxer seeks, it does not only append. */
+  onChunk(data: Uint8Array, position: number): void
+  /** The encoder's own 0..1. */
+  onProgress?(ratio: number): void
+  /** Cancelling closes the page, which stops the decoder and the encoder together. */
+  signal?: AbortSignal
+}
+
+export interface ReelSnapshotPageJob {
+  clips: Array<Record<string, unknown>>
+  overlays: Array<Record<string, unknown>>
+  width: number
+  height: number
+  at: number
+  maxEdge?: number
+}
+
+export interface ReelSnapshotPageAnswer {
+  ok: boolean
+  dataUrl?: string
+  width?: number
+  height?: number
+  warnings?: string[]
+  message?: string
+}
+
+export interface ReelAudioPageAnswer {
+  ok: boolean
+  duration?: number
+  bucketSeconds?: number
+  rms?: number[]
+  message?: string
+}
+
+/** WebCodecs only exists in a secure context; `file:` is one, `about:blank` is not. */
+const REEL_PAGE_BRIDGE = '__craftReelBridge'
 
 /** A tiny counting gate. Printing is bounded because a browser page is the unit of memory here. */
 class Gate {
@@ -330,6 +389,137 @@ export class ChromiumRenderer implements Renderer {
     } finally {
       await context.close().catch(() => undefined)
     }
+  }
+
+  /**
+   * One cut, rendered to a file — the encoder is this browser's, not the caller's.
+   *
+   * The page is the same bundle the desktop loads (WebCodecs + MediaBunny). What differs is the
+   * bridge: Electron's preload answers `window.editExport`; here an init script forwards the same
+   * four calls over a Playwright binding. Chunks keep their offsets because the muxer seeks.
+   */
+  async reelExportPage(
+    job: ReelExportPageJob,
+    hooks: ReelExportPageHooks,
+  ): Promise<{ cancelled: boolean; message?: string; chunks: number }> {
+    return this.#gate.run(async () => {
+      let chunks = 0
+      /** `undefined` until the page says it is done; `null` means done without a complaint. */
+      let finishMessage: string | null | undefined
+      let finish: () => void = () => undefined
+      const finished = new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      const settle = (message: string | null): void => {
+        finishMessage = message
+        finish()
+      }
+      let cancelled = false
+
+      const opened = await this.#openReelPage('reel-export-page.js', (context) =>
+        this.#installReelBridge(context, async (verb, a, b) => {
+          if (verb === 'readFile') return new Uint8Array(await readFile(String(a)))
+          if (verb === 'sendChunk') {
+            const data = a instanceof Uint8Array ? a : new Uint8Array(a as ArrayBuffer)
+            hooks.onChunk(data, Number(b))
+            chunks += 1
+            return null
+          }
+          if (verb === 'progress') {
+            const ratio = Number(a)
+            hooks.onProgress?.(Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0)
+            return null
+          }
+          if (verb === 'finish') {
+            settle(a === null || a === undefined ? null : String(a))
+            return null
+          }
+          return null
+        }),
+      )
+
+      // Cancelling tears the page down, which stops the decoder and the encoder at once.
+      const onAbort = () => {
+        cancelled = true
+        void opened.page.close().catch(() => undefined)
+        settle(null)
+      }
+      hooks.signal?.addEventListener('abort', onAbort, { once: true })
+
+      try {
+        if (hooks.signal?.aborted) {
+          cancelled = true
+          return { cancelled, chunks }
+        }
+        // The render runs for as long as the cut is long; neither arm may give up while it is
+        // still going. `finished` is the page's own end; the promise settles if the page dies.
+        const rendering = opened.page.evaluate(`window.__render(${JSON.stringify(job)})`).then(
+          () => 'returned' as const,
+          (error: unknown) => {
+            // The page reports its own failure through `finish`; this arm is for a page that died.
+            settle(error instanceof Error ? error.message : String(error))
+            return 'threw' as const
+          },
+        )
+        const first = await Promise.race([
+          finished.then(() => 'finished' as const),
+          rendering,
+        ])
+        // A page that returns without `finish` gets the same grace the desktop gives: the last
+        // write may already be on disk, and reporting success early is worse.
+        if (first !== 'finished') {
+          await Promise.race([finished, new Promise<void>((resolve) => setTimeout(resolve, 5_000))])
+        }
+        if (cancelled || hooks.signal?.aborted) return { cancelled: true, chunks }
+        if (finishMessage) return { cancelled: false, message: finishMessage, chunks }
+        return { cancelled: false, chunks }
+      } finally {
+        hooks.signal?.removeEventListener('abort', onAbort)
+        await opened.dispose()
+      }
+    })
+  }
+
+  /** One frame of a cut: painted by the shared compositor, handed back as a JPEG data URL. */
+  async reelSnapshotPage(job: ReelSnapshotPageJob): Promise<ReelSnapshotPageAnswer> {
+    return this.#gate.run(async () => {
+      const opened = await this.#openReelPage('reel-snapshot-page.js', (context) =>
+        this.#installReelBridge(context, async (verb, a) =>
+          verb === 'readFile' ? new Uint8Array(await readFile(String(a))) : null,
+        ),
+      )
+      try {
+        return await Promise.race([
+          opened.page.evaluate<ReelSnapshotPageAnswer>(`window.__snapshot(${JSON.stringify(job)})`),
+          new Promise<ReelSnapshotPageAnswer>((resolve) =>
+            setTimeout(() => resolve({ ok: false, message: 'drawing took longer than 20s' }), 20_000),
+          ),
+        ])
+      } finally {
+        await opened.dispose()
+      }
+    })
+  }
+
+  /** A source's level envelope, decoded by `AudioContext` in the page. */
+  async reelAudioPage(input: { path: string; bucketSeconds?: number }): Promise<ReelAudioPageAnswer> {
+    return this.#gate.run(async () => {
+      const opened = await this.#openReelPage('reel-audio-page.js', (context) =>
+        this.#installReelBridge(context, async (verb, a) =>
+          verb === 'readFile' ? new Uint8Array(await readFile(String(a))) : null,
+        ),
+      )
+      try {
+        return await Promise.race([
+          opened.page.evaluate<ReelAudioPageAnswer>(`window.__audioLevels(${JSON.stringify(input)})`),
+          new Promise<ReelAudioPageAnswer>((resolve) =>
+            setTimeout(() => resolve({ ok: false, message: 'decoding took longer than 30s' }), 30_000),
+          ),
+        ])
+      } finally {
+        await opened.dispose()
+      }
+    })
   }
 
   async print(source: PrintSource, geometry: PrintGeometry = {}): Promise<Uint8Array> {
@@ -708,6 +898,88 @@ export class ChromiumRenderer implements Renderer {
   }
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────
+
+  /** Where the reel page bundles live — beside the launcher, which is how every build ships them. */
+  #reelPagesDir(): string {
+    return this.options.reelPagesDir ?? import.meta.dirname
+  }
+
+  /**
+   * A reel page, loaded from `file://` so WebCodecs sees a secure context.
+   *
+   * The page's own `<script>` and the sources it reads are all local; `file:` is also what the
+   * desktop uses, so the same bundle behaves the same way in both hosts.
+   */
+  async #openReelPage(
+    bundleName: string,
+    setup?: (context: BrowserContext) => Promise<void>,
+  ): Promise<{ page: Page; dispose: () => Promise<void> }> {
+    const browser = await this.#ensureBrowser()
+    const context = await this.#newContext(browser)
+    const dir = await mkdtemp(join(tmpdir(), 'craft-reel-page-'))
+    try {
+      const bundle = join(this.#reelPagesDir(), bundleName)
+      if (!existsSync(bundle)) {
+        throw new RenderError(
+          'RENDERER_UNAVAILABLE',
+          `${bundleName} is missing from this host, so a cut cannot be rendered here.`,
+        )
+      }
+      if (setup) await setup(context)
+      const html = join(dir, 'page.html')
+      await writeFile(
+        html,
+        `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;background:#000}</style></head>` +
+          `<body><script src="${pathToFileURL(bundle).href}"></script></body></html>`,
+        'utf8',
+      )
+      const page = await context.newPage()
+      await page.goto(pathToFileURL(html).href)
+      return {
+        page,
+        dispose: async () => {
+          await context.close().catch(() => undefined)
+          await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+        },
+      }
+    } catch (error) {
+      await context.close().catch(() => undefined)
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      throw error
+    }
+  }
+
+  /**
+   * The page-side `window.editExport` the desktop preload provides, rebuilt on a binding.
+   *
+   * Every call goes through one binding; the export page's chunks are queued in the page so
+   * `finish` cannot overtake the last write. `readFile` is the only verb the snapshot and audio
+   * pages use.
+   */
+  async #installReelBridge(
+    context: BrowserContext,
+    handler: (verb: string, a: unknown, b: unknown) => Promise<unknown> | unknown,
+  ): Promise<void> {
+    await context.exposeBinding(REEL_PAGE_BRIDGE, (_source: unknown, op: unknown, a: unknown, b: unknown) =>
+      handler(String(op), a, b),
+    )
+    await context.addInitScript(`
+      (() => {
+        const pending = []
+        const call = (op, a, b) => {
+          const p = window.${REEL_PAGE_BRIDGE}(op, a, b)
+          pending.push(p.catch(() => undefined))
+          return p
+        }
+        window.editExport = {
+          readFile: (path) => call('readFile', path),
+          sendChunk: (data, position) => { void call('sendChunk', data, position) },
+          progress: (ratio) => { void call('progress', ratio) },
+          finish: (message) => { Promise.all(pending).then(() => window.${REEL_PAGE_BRIDGE}('finish', message)) },
+        }
+      })()
+    `)
+  }
 
   async #ensureBrowser(): Promise<Browser> {
     if (this.#browser?.isConnected()) return this.#browser

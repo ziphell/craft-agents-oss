@@ -1,0 +1,548 @@
+/**
+ * A cut's host, on a machine with no editor window.
+ *
+ * Four questions `reel_tool` and the panel ask a host — what a source is, one frame of a cut, a
+ * source's sound, and the finished film — are answered by the render host here instead of by
+ * Electron. The seam is the same one the desktop fills (`setReelProbe` and friends); what changes
+ * is who answers: the `craft-headless-export` launcher and its Chromium.
+ *
+ * `probe` needs no browser at all (MediaBunny parses a container in Node), so it runs in-process.
+ * The other three spawn the launcher, one process per call, and read the JSON envelopes it prints.
+ */
+
+import { spawn, type ChildProcess } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { unlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
+import { renderClipsOf } from '@craft-agent/shared/reel/render-clips'
+import { setReelAudio, type ReelAudioReader, type ReelAudioResult } from '@craft-agent/shared/reel/audio'
+import {
+  setReelExportHost,
+  type ExportContainer,
+  type ReelExportHost,
+  type ReelExportJob,
+  type ReelExportJobInput,
+  type ReelExportPlanJobInput,
+} from '@craft-agent/shared/reel/export-host'
+import { exportPlanOf, type ReelExportPlan } from '@craft-agent/shared/reel/export-job'
+import { setReelProbe } from '@craft-agent/shared/reel/probe'
+import { probeReelSources } from '@craft-agent/shared/reel/probe-node'
+import { setReelSnapshot, type ReelSnapshotInput, type ReelSnapshotResult } from '@craft-agent/shared/reel/snapshot'
+
+/** The launcher on the hub (`resources/render-host/craft-headless-export`). */
+export interface ReelLauncher {
+  command: string
+  /** Arguments before the verb, so a test can run the bundle on `node` instead. */
+  prefixArgs?: string[]
+}
+
+export interface RenderHostReelOptions extends ReelLauncher {
+  /** How long one process may take before it is killed. Exports are minutes, not seconds. */
+  exportTimeoutMs?: number
+}
+
+export interface ReelPlanRequest {
+  /** The cut, flattened exactly as the panel flattens it (`exportPlanOf`). */
+  plan: ReelExportPlan
+  outPath: string
+  container: ExportContainer
+  audioOnly?: boolean
+}
+
+export interface ReelPlanHooks {
+  /** The encoder's own 0..1, from the launcher's progress lines. */
+  onProgress?(ratio: number): void
+  signal?: AbortSignal
+}
+
+export interface ReelPlanResult {
+  ok: boolean
+  path?: string
+  duration?: number
+  cancelled?: boolean
+  message?: string
+}
+
+/** Long enough for a feature film, short enough that a hung browser does not hold a job forever. */
+const DEFAULT_EXPORT_TIMEOUT_MS = 60 * 60 * 1000
+
+/**
+ * Give this hub a cut renderer, or take it away.
+ *
+ * Called once at startup, when the image actually staged a render host. A host with none leaves
+ * every seam unset, so `reel_tool` refuses in words rather than handing back a half-made file.
+ */
+export function installRenderHostReelHosts(options: RenderHostReelOptions): () => void {
+  const launcher: ReelLauncher = {
+    command: options.command,
+    ...(options.prefixArgs ? { prefixArgs: options.prefixArgs } : {}),
+  }
+
+  setReelProbe(probeReelSources)
+  setReelSnapshot((input) => snapshotViaHost(launcher, input))
+  setReelAudio(createAudioReader(launcher))
+  setReelExportHost(createExportHost(launcher, options.exportTimeoutMs ?? DEFAULT_EXPORT_TIMEOUT_MS))
+
+  return () => {
+    setReelProbe(null)
+    setReelSnapshot(null)
+    setReelAudio(null)
+    setReelExportHost(null)
+  }
+}
+
+/**
+ * Render one flattened cut. The caller owns the file and the progress display.
+ *
+ * `signal` kills the child and removes the partial file: a cancelled encode is not a film, and a
+ * leftover `.mp4` that cannot play is worse than none.
+ */
+async function renderReelPlan(
+  launcher: ReelLauncher,
+  request: ReelPlanRequest,
+  hooks: ReelPlanHooks = {},
+  timeoutMs = DEFAULT_EXPORT_TIMEOUT_MS,
+): Promise<ReelPlanResult> {
+  const dir = mkdtempSync(join(tmpdir(), 'craft-reel-export-'))
+  const jobPath = join(dir, 'job.json')
+  try {
+    writeFileSync(
+      jobPath,
+      JSON.stringify({
+        clips: request.plan.clips,
+        overlays: request.plan.overlays,
+        width: request.plan.width,
+        height: request.plan.height,
+        fps: request.plan.fps,
+        container: request.container,
+        audioOnly: request.audioOnly === true,
+      }),
+      'utf8',
+    )
+    mkdirSync(dirname(request.outPath), { recursive: true })
+
+    const answer = await runChild(
+      launcher,
+      ['--reel-export', jobPath, '--out', request.outPath],
+      {
+        timeoutMs,
+        ...(hooks.signal ? { signal: hooks.signal } : {}),
+        onLine: (line) => {
+          const event = parseJsonLine(line)
+          if (event?.event === 'progress') {
+            const ratio = Number(event.ratio)
+            if (Number.isFinite(ratio)) hooks.onProgress?.(Math.max(0, Math.min(1, ratio)))
+          }
+        },
+      },
+    )
+
+    if (answer.cancelled) {
+      await removeQuietly(request.outPath)
+      return { ok: false, cancelled: true, message: 'cancelled' }
+    }
+    const last = lastEnvelope(answer.lines)
+    if (last?.status !== 'ok') {
+      await removeQuietly(request.outPath)
+      return {
+        ok: false,
+        message: answer.timeout
+          ? `the render took longer than ${Math.round(timeoutMs / 1000)}s`
+          : String(last?.message ?? last?.error ?? answer.stderr ?? 'the render failed'),
+      }
+    }
+    return {
+      ok: true,
+      path: request.outPath,
+      duration: Number(last.duration) || planDuration(request.plan),
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+/**
+ * `reel_tool export`, as jobs that outlive the tool call.
+ *
+ * The map is the truth (an encode is minutes), and a settled job stays quotable for an hour. The
+ * file is the artifact: a restart loses the row and leaves the `.mp4`.
+ */
+function createExportHost(launcher: ReelLauncher, timeoutMs: number): ReelExportHost {
+  const jobs = new Map<string, ReelExportJob>()
+  const controllers = new Map<string, AbortController>()
+  let sequence = 0
+  const keepFinishedMs = 60 * 60 * 1000
+
+  const prune = (now: number): void => {
+    for (const [id, job] of jobs) {
+      if (job.status !== 'running' && job.completedAt && now - job.completedAt > keepFinishedMs) jobs.delete(id)
+    }
+  }
+
+  /** One row in the table, plus the handle that can stop it. */
+  const begin = (input: {
+    sessionId?: string
+    name?: string
+    outPath: string
+    container: ExportContainer
+    audioOnly?: boolean
+  }): { job: ReelExportJob; controller: AbortController } => {
+    const now = Date.now()
+    sequence += 1
+    const job: ReelExportJob = {
+      id: `export-${now.toString(36)}-${sequence.toString(36)}`,
+      sessionId: input.sessionId ?? '',
+      name: input.name ?? basename(input.outPath),
+      outPath: input.outPath,
+      container: input.container,
+      audioOnly: input.audioOnly === true,
+      status: 'running',
+      startedAt: now,
+    }
+    jobs.set(job.id, job)
+    prune(now)
+    const controller = new AbortController()
+    controllers.set(job.id, controller)
+    return { job, controller }
+  }
+
+  /**
+   * Close a row and remove a cancelled render's partial file.
+   *
+   * A cancelled encode is not a film: leaving the muxer's half-written `.mp4` behind would look
+   * deliverable. A failed one is left where it is — the message says why.
+   */
+  const finish = (
+    job: ReelExportJob,
+    outcome: { ok: boolean; cancelled: boolean; end?: number; message?: string },
+  ): void => {
+    job.status = outcome.cancelled ? 'cancelled' : outcome.ok ? 'completed' : 'failed'
+    if (outcome.ok) job.duration = outcome.end
+    else if (!outcome.cancelled && outcome.message) job.message = outcome.message
+    controllers.delete(job.id)
+    job.completedAt = Date.now()
+    if (outcome.cancelled) {
+      try {
+        if (existsSync(job.outPath)) unlinkSync(job.outPath)
+      } catch {
+        /* the encoder may still hold it; the job already says cancelled */
+      }
+    }
+  }
+
+  /**
+   * Run one plan through the launcher and answer what happened.
+   *
+   * `notify` is for a caller watching this particular render (a browser tab's progress bar); the
+   * job row is for the table `--status` reads. Both get the encoder's own number.
+   */
+  const render = async (
+    job: ReelExportJob,
+    controller: AbortController,
+    plan: ReelExportPlan,
+    notify?: (ratio: number) => void,
+  ): Promise<{ ok: boolean; cancelled: boolean; end?: number; message?: string }> => {
+    const result = await renderReelPlan(
+      launcher,
+      {
+        plan,
+        outPath: job.outPath,
+        container: job.container,
+        ...(job.audioOnly ? { audioOnly: true } : {}),
+      },
+      {
+        signal: controller.signal,
+        onProgress: (ratio) => {
+          const clamped = Math.max(0, Math.min(1, ratio))
+          job.progress = clamped
+          notify?.(clamped)
+        },
+      },
+      timeoutMs,
+    )
+    const cancelled = result.cancelled === true || controller.signal.aborted
+    return { ok: result.ok && !cancelled, cancelled, end: result.duration, message: result.message }
+  }
+
+  return {
+    start(input: ReelExportJobInput): ReelExportJob {
+      const { job, controller } = begin(input)
+      void (async () => {
+        let outcome: { ok: boolean; cancelled: boolean; end?: number; message?: string }
+        try {
+          outcome = await render(job, controller, exportPlanOf(input.document, input.pathOf))
+        } catch (error) {
+          outcome = {
+            ok: false,
+            cancelled: controller.signal.aborted,
+            message: error instanceof Error ? error.message : String(error),
+          }
+        }
+        finish(job, outcome)
+        try {
+          input.onFinished?.({ ...job })
+        } catch {
+          /* the session may be gone; the file is not */
+        }
+      })()
+      return { ...job }
+    },
+
+    /**
+     * A plan the caller already flattened (a browser tab's export).
+     *
+     * Same table and same launcher as `start`; the only difference is that this side did not need
+     * the document. It is the hub's answer to the RPC door — no host falls back to another.
+     */
+    startPlan(input: ReelExportPlanJobInput): void {
+      const { job, controller } = begin(input)
+      void (async () => {
+        let outcome: { ok: boolean; cancelled: boolean; end?: number; message?: string }
+        try {
+          outcome = await render(job, controller, input.plan, input.onProgress)
+        } catch (error) {
+          outcome = {
+            ok: false,
+            cancelled: controller.signal.aborted,
+            message: error instanceof Error ? error.message : String(error),
+          }
+        }
+        finish(job, outcome)
+        try {
+          input.onFinished?.({
+            ok: outcome.ok,
+            path: job.outPath,
+            ...(job.duration !== undefined ? { duration: job.duration } : {}),
+            ...(outcome.cancelled ? { cancelled: true } : {}),
+            ...(job.message ? { message: job.message } : {}),
+          })
+        } catch {
+          /* the tab may be gone; the file is not */
+        }
+      })()
+    },
+
+    status(id: string): ReelExportJob | null {
+      const job = jobs.get(id.trim())
+      return job ? { ...job } : null
+    },
+
+    list(sessionId: string): ReelExportJob[] {
+      return [...jobs.values()]
+        .filter((job) => job.sessionId === sessionId)
+        .sort((a, b) => b.startedAt - a.startedAt)
+        .map((job) => ({ ...job }))
+    },
+
+    cancel(id: string): boolean {
+      const job = jobs.get(id.trim())
+      if (!job || job.status !== 'running') return false
+      const controller = controllers.get(id.trim())
+      if (!controller) return false
+      controller.abort()
+      return true
+    },
+  }
+}
+
+function createAudioReader(launcher: ReelLauncher): ReelAudioReader {
+  return async (path, options): Promise<ReelAudioResult> => {
+    const args = ['--reel-audio', path, '--json']
+    if (options?.bucketSeconds !== undefined) args.push('--bucket', String(options.bucketSeconds))
+    const answer = await runChild(launcher, args, { timeoutMs: 60_000 })
+    const parsed = lastEnvelope(answer.lines)
+    if (parsed?.status !== 'ok' || !Array.isArray(parsed.rms)) {
+      return {
+        ok: false,
+        message: answer.timeout
+          ? 'decoding the sound took longer than 60s'
+          : String(parsed?.message ?? answer.stderr ?? 'the audio decoder failed'),
+      }
+    }
+    return {
+      ok: true,
+      levels: {
+        duration: Number(parsed.duration) || 0,
+        bucketSeconds: Number(parsed.bucket_seconds) || 0.01,
+        rms: Float32Array.from(parsed.rms as number[]),
+      },
+    }
+  }
+}
+
+async function snapshotViaHost(launcher: ReelLauncher, input: ReelSnapshotInput): Promise<ReelSnapshotResult> {
+  const dir = mkdtempSync(join(tmpdir(), 'craft-reel-snapshot-'))
+  const jobPath = join(dir, 'job.json')
+  try {
+    const clips = renderClipsOf(input.document)
+    writeFileSync(
+      jobPath,
+      JSON.stringify({
+        // Sources become absolute here: the page has no project folder and no roots.
+        clips: clips.map((clip) => ({ ...clip, path: input.pathOf(clip.path) })),
+        overlays: input.document.overlays.map((overlay) =>
+          overlay.src ? { ...overlay, src: input.pathOf(overlay.src) } : overlay,
+        ),
+        width: input.document.settings.width,
+        height: input.document.settings.height,
+        at: Math.max(0, input.at),
+        ...(input.maxEdge ? { maxEdge: input.maxEdge } : {}),
+      }),
+      'utf8',
+    )
+    mkdirSync(dirname(input.outPath), { recursive: true })
+    const answer = await runChild(launcher, ['--reel-snapshot', jobPath, '--out', input.outPath], {
+      timeoutMs: 60_000,
+    })
+    const parsed = lastEnvelope(answer.lines)
+    if (parsed?.status !== 'ok') {
+      return {
+        ok: false,
+        message: answer.timeout
+          ? 'drawing the frame took longer than 60s'
+          : String(parsed?.message ?? answer.stderr ?? 'the snapshot host failed'),
+      }
+    }
+    return {
+      ok: true,
+      path: input.outPath,
+      width: Number(parsed.width) || undefined,
+      height: Number(parsed.height) || undefined,
+      ...(Array.isArray(parsed.warnings) && parsed.warnings.length
+        ? { warnings: parsed.warnings.map(String) }
+        : {}),
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+interface ChildAnswer {
+  lines: string[]
+  stderr: string
+  cancelled: boolean
+  timeout: boolean
+}
+
+/** One launcher process; answers every JSON line it printed, plus how it ended. */
+function runChild(
+  launcher: ReelLauncher,
+  args: string[],
+  options: {
+    timeoutMs: number
+    signal?: AbortSignal
+    onLine?(line: string): void
+  },
+): Promise<ChildAnswer> {
+  return new Promise<ChildAnswer>((resolve) => {
+    const lines: string[] = []
+    let stderr = ''
+    let cancelled = false
+    let settled = false
+    let child: ChildProcess | null = null
+
+    const finish = (answer: Omit<ChildAnswer, 'lines' | 'stderr'>): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      options.signal?.removeEventListener('abort', onAbort)
+      resolve({ lines, stderr: stderr.trim(), ...answer })
+    }
+
+    let terminated = false
+    const kill = (): void => {
+      if (!child || terminated) return
+      terminated = true
+      child.kill('SIGTERM')
+      // A browser holding the encoder can ignore SIGTERM; the page is gone either way.
+      setTimeout(() => {
+        if (child && child.exitCode === null) child.kill('SIGKILL')
+      }, 2_000).unref?.()
+    }
+
+    const onAbort = (): void => {
+      cancelled = true
+      kill()
+      finish({ cancelled: true, timeout: false })
+    }
+
+    const timer = setTimeout(() => {
+      kill()
+      finish({ cancelled: false, timeout: true })
+    }, options.timeoutMs)
+    timer.unref?.()
+
+    try {
+      child = spawn(launcher.command, [...(launcher.prefixArgs ?? []), ...args], { stdio: ['ignore', 'pipe', 'pipe'] })
+    } catch (error) {
+      stderr = error instanceof Error ? error.message : String(error)
+      finish({ cancelled: false, timeout: false })
+      return
+    }
+
+    if (options.signal) {
+      if (options.signal.aborted) onAbort()
+      else options.signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    let buffered = ''
+    child.stdout?.on('data', (chunk: Buffer) => {
+      buffered += chunk.toString('utf8')
+      let at = buffered.indexOf('\n')
+      while (at >= 0) {
+        const line = buffered.slice(0, at).trim()
+        buffered = buffered.slice(at + 1)
+        if (line) {
+          lines.push(line)
+          options.onLine?.(line)
+        }
+        at = buffered.indexOf('\n')
+      }
+    })
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8')
+    })
+    child.on('error', (error) => {
+      stderr += `\n${error.message}`
+      finish({ cancelled, timeout: false })
+    })
+    child.on('close', () => {
+      const line = buffered.trim()
+      if (line) {
+        lines.push(line)
+        options.onLine?.(line)
+      }
+      finish({ cancelled, timeout: false })
+    })
+  })
+}
+
+function parseJsonLine(line: string): Record<string, unknown> | null {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    return JSON.parse(trimmed) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+/** The last JSON line that carries a status — progress lines are JSON too. */
+function lastEnvelope(lines: string[]): Record<string, unknown> | null {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const parsed = parseJsonLine(lines[index]!)
+    if (parsed && typeof parsed.status === 'string') return parsed
+  }
+  return null
+}
+
+function planDuration(plan: ReelExportPlan): number {
+  const endOf = (item: { start: number; duration: number }): number => item.start + item.duration
+  return Math.max(0, ...plan.clips.map(endOf), ...plan.overlays.map(endOf))
+}
+
+async function removeQuietly(path: string): Promise<void> {
+  if (!existsSync(path)) return
+  await unlink(path).catch(() => undefined)
+}

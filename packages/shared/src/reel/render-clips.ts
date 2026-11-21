@@ -7,8 +7,53 @@
  * read the mapping from here, so a frame the agent photographs cannot disagree with the player.
  */
 
-import type { RenderClip } from './canvas-compositor.ts'
-import { masksForClip, type EditDocument } from './document.ts'
+import type {
+  ClipTransform,
+  CropRect,
+  EditDocument,
+  EditMask,
+  TransformKeyframe,
+  TransitionKind,
+} from './document.ts'
+import { masksForClip } from './document.ts'
+import type { ClipEffect } from './effects.ts'
+
+/**
+ * The clip fields the painter needs — `ExportClip` and `EditClip` both satisfy this.
+ *
+ * Declared here rather than in `canvas-compositor` so a host that only maps a document to clips
+ * (a hub's snapshot host) does not pull the painting code — and its DOM types — into a Node build.
+ */
+export interface RenderClip {
+  /** Source path; only used by the caller's picture source. */
+  path: string
+  in: number
+  duration: number
+  /** Where this piece sits on the timeline. */
+  start: number
+  kind: 'video' | 'image' | 'audio'
+  /** Higher tracks cover lower ones when pictures overlap. */
+  track: number
+  transform?: ClipTransform
+  /** 0..1; omitted means fully opaque. */
+  opacity?: number
+  /** Placement over time. When present these replace `transform`/`opacity` for this clip. */
+  keyframes?: TransformKeyframe[]
+  /** A window onto the source, in fractions of its frame. */
+  crop?: CropRect
+  /** A held frame: the source time stays at `in` for the whole clip. */
+  freeze?: true
+  /** Colour grading, as the same filter string CSS and canvas understand. */
+  effect?: ClipEffect
+  /** The transition that brings this clip in from the clip immediately before it. */
+  transition?: { kind: TransitionKind; duration: number }
+  /** Playback speed; not painted, but a frame source needs it to run the element at the rate. */
+  speed?: number
+  /** The track is hidden: its sound is mixed, its picture is not drawn. */
+  hidden?: boolean
+  /** Shape masks over this clip, combined in order (normal adds, inverted subtracts). */
+  masks?: EditMask[]
+}
 
 const STILL = /\.(png|jpe?g|webp|gif|avif|bmp|tiff?|svg)$/i
 

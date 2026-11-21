@@ -1,16 +1,17 @@
 /**
  * A source's duration and picture size, read from its container — no window, no decoder.
  *
- * MediaBunny parses containers in plain Node, so this runs in the main process. That matters for a
- * batch: `add_clip` may name ten files with no durations, and opening ten hidden windows would
- * cost ten seconds where reading ten headers costs milliseconds.
+ * MediaBunny parses containers in plain Node, so this runs in the host process (the desktop's main
+ * process, a hub's server). That matters for a batch: `add_clip` may name ten files with no
+ * durations, and opening ten hidden windows would cost ten seconds where reading ten headers costs
+ * milliseconds.
  *
  * A file that cannot be parsed answers `duration: null` with the reason, never an exception — the
  * tool reports it beside the clip that needed it.
  */
 
 import { ALL_FORMATS, FilePathSource, Input } from 'mediabunny'
-import type { ReelProbe, ReelSourceInfo } from '@craft-agent/shared/reel/probe'
+import type { ReelProbe, ReelSourceInfo } from './probe.ts'
 
 export const probeReelSources: ReelProbe = async (
   paths: string[],

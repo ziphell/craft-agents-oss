@@ -307,6 +307,10 @@ if (existsSync(join(RES, 'office-native', 'xlsx-sidecar'))) {
 if (isStale(join(ROOT, 'packages', 'render-host', 'dist', 'cli.mjs'), [
   'packages/render-host/src',
   'packages/shared/src',
+  'apps/electron/src/main/edit-export-page.ts',
+  'apps/electron/src/main/edit-export-timing.ts',
+  'apps/electron/src/main/edit-snapshot-page.ts',
+  'apps/electron/src/main/edit-audio-page.ts',
 ])) {
   await build('render-host', ['bun', 'run', '--cwd', 'packages/render-host', 'build:cli'])
 } else {
@@ -447,6 +451,10 @@ mkdirSync(join(OUT, 'resources', 'render-host'), { recursive: true })
 cpSync(join(ROOT, 'packages', 'render-host', 'dist', 'cli.mjs'), join(OUT, 'resources', 'render-host', 'cli.mjs'))
 cpSync(join(ROOT, 'packages', 'render-host', 'dist', 'craft-headless-export'), join(OUT, 'resources', 'render-host', 'craft-headless-export'))
 chmodSync(join(OUT, 'resources', 'render-host', 'craft-headless-export'), 0o755)
+// A cut is rendered by these three pages, beside the launcher that loads them.
+for (const page of ['reel-export-page.js', 'reel-snapshot-page.js', 'reel-audio-page.js']) {
+  cpSync(join(ROOT, 'packages', 'render-host', 'dist', page), join(OUT, 'resources', 'render-host', page))
+}
 cpSync(PLAYWRIGHT_CACHE, join(OUT, 'resources', 'playwright'), { recursive: true })
 mkdirSync(join(OUT, 'vendor', 'node', 'bin'), { recursive: true })
 cpSync(nodePath, join(OUT, 'vendor', 'node', 'bin', 'node'))

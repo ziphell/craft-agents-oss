@@ -163,6 +163,7 @@ RUN node node_modules/playwright-core/cli.js install chromium-headless-shell && 
     mkdir -p /app/resources/render-host && \
     cp /app/packages/render-host/dist/cli.mjs /app/resources/render-host/ && \
     cp /app/packages/render-host/dist/craft-headless-export /app/resources/render-host/ && \
+    cp /app/packages/render-host/dist/reel-*.js /app/resources/render-host/ && \
     chmod +x /app/resources/render-host/craft-headless-export
 
 # Build the Pi agent server (bundled CJS — required by runtime-resolver.ts)

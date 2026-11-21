@@ -38,4 +38,33 @@ await writeFile(
 )
 await chmod(launcher, 0o755)
 
+/**
+ * The three reel pages, bundled beside the launcher.
+ *
+ * Their sources live with the desktop app because that is where they were written, and the hub
+ * runs the *same* bundle — a cut must render identically wherever it is asked for. MediaBunny and
+ * wasm-media-encoders are the repo's own dependencies (root `package.json`); they are bundled
+ * into the page, so the server image needs no extra runtime packages for them.
+ */
+const PAGE_SOURCES = [
+  { entry: 'edit-export-page.ts', naming: 'reel-export-page.js' },
+  { entry: 'edit-snapshot-page.ts', naming: 'reel-snapshot-page.js' },
+  { entry: 'edit-audio-page.ts', naming: 'reel-audio-page.js' },
+]
+
+for (const page of PAGE_SOURCES) {
+  const result = await Bun.build({
+    entrypoints: [join(import.meta.dir, '..', '..', '..', 'apps', 'electron', 'src', 'main', page.entry)],
+    outdir: outDir,
+    naming: page.naming,
+    target: 'browser',
+    format: 'iife',
+  })
+  if (!result.success) {
+    for (const log of result.logs) console.error(log)
+    process.exit(1)
+  }
+  console.log(`${page.naming} built`)
+}
+
 console.log(`built ${join('dist', 'cli.mjs')} and the launcher beside it`)

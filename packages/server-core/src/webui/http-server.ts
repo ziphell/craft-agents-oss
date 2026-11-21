@@ -548,6 +548,17 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       })
     }
 
+    // ── Project media: a url a <video> can seek, not a data URL ──
+    // A browser tab brings its session cookie; a remote window's main process brings a hub
+    // credential as a bearer header (it proxies the bytes, so the token never reaches the page).
+    if (path === '/api/media') {
+      const authorized = !!await validateSession(req.headers.get('cookie'), sessionKey)
+        || !!await authorizeBearer?.(req.headers.get('authorization'))
+      if (!authorized) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+      const mediaResponse = await serveMediaRoute(req, path)
+      if (mediaResponse) return mediaResponse
+    }
+
     // ── Everything below requires a valid session cookie ──
     const cookieHeader = req.headers.get('cookie')
     const session = await validateSession(cookieHeader, sessionKey)
@@ -562,12 +573,6 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         return new Response(null, { status: 302, headers: { Location: '/login' } })
       }
       return Response.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    // ── Project media: a url a <video> can seek, not a data URL ──
-    if (path === '/api/media') {
-      const mediaResponse = await serveMediaRoute(req, path)
-      if (mediaResponse) return mediaResponse
     }
 
     // ── The bundled drawio editor, on this app's own origin ──
