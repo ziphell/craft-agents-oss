@@ -226,8 +226,16 @@ win:
   # See: https://github.com/electron-userland/electron-builder/issues/8250
   extraResources:
     # adb for this platform only (8-19 MB): see the macOS block for why the app carries its own.
+    # Only adb and the files it loads — `win32-x64` also holds uv, which the Python runtime
+    # block below copies to its own location; without this filter the same directory is
+    # packaged twice.
     - from: resources/bin/win32-x64
       to: bin/win32-x64
+      filter:
+        - adb.exe
+        - AdbWinApi.dll
+        - AdbWinUsbApi.dll
+        - NOTICE.txt
     # The pinned scrcpy server (3.3.3, 90 KB). The phone cannot host it: scrcpy's CleanUp deletes
     # it after every session, so the android pane pushes this copy on each start.
     - from: resources/scrcpy-server
@@ -267,6 +275,8 @@ win:
     # are Bun bundles in `resources/cli-tools`. Removing this breaks Python, not the tools.
     - from: resources/bin/win32-x64
       to: app/resources/bin/win32-x64
+      filter:
+        - uv.exe
     - from: vendor/bun/bun.exe
       to: app/vendor/bun/bun.exe
     # WhatsApp worker subprocess (self-contained; Baileys bundled in).
@@ -323,8 +333,13 @@ linux:
   artifactName: "Craft-Agents-${arch}.${ext}"
   extraResources:
     # adb for this platform only (8-19 MB): see the macOS block for why the app carries its own.
+    # Only the binary and its notice — the same directory also holds uv, which the Python
+    # runtime block below copies to its own location.
     - from: resources/bin/linux-x64
       to: bin/linux-x64
+      filter:
+        - adb
+        - NOTICE.txt
     # The pinned scrcpy server (3.3.3, 90 KB). The phone cannot host it: scrcpy's CleanUp deletes
     # it after every session, so the android pane pushes this copy on each start.
     - from: resources/scrcpy-server
@@ -359,6 +374,8 @@ linux:
     # are Bun bundles in `resources/cli-tools`. Removing this breaks Python, not the tools.
     - from: resources/bin/linux-${arch}
       to: app/resources/bin/linux-${arch}
+      filter:
+        - uv
     - from: vendor/bun/bun
       to: app/vendor/bun/bun
     # Pi agent server subprocess (for Pi SDK sessions).

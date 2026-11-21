@@ -104,6 +104,30 @@ export function checkAssets(electronDir: string): AssetCheck[] {
     `bun run fetch:uv ${hostPlatform} ${hostArch}`,
   )
 
+  // adb is how the Android pane reaches a phone. electron-builder drops a missing
+  // `extraResources` source silently, so its absence has to fail here too — otherwise the
+  // package is built and the pane only works on machines that already have platform-tools.
+  // macOS ships one universal binary in `bin/darwin`; Windows and Linux are x64.
+  const adbDir = hostPlatform === 'darwin' ? 'darwin' : `${hostPlatform}-x64`
+  const adbName = hostPlatform === 'win32' ? 'adb.exe' : 'adb'
+  addPath(
+    `resources/bin/${adbDir}/${adbName}`,
+    join(resources, 'bin', adbDir, adbName),
+    true,
+    `bun run fetch:adb ${hostPlatform}`,
+  )
+  if (hostPlatform === 'win32') {
+    // adb.exe does not run without these two; a half-staged win32 dir is not a usable one.
+    for (const dll of ['AdbWinApi.dll', 'AdbWinUsbApi.dll']) {
+      addPath(
+        `resources/bin/${adbDir}/${dll}`,
+        join(resources, 'bin', adbDir, dll),
+        true,
+        `bun run fetch:adb win32`,
+      )
+    }
+  }
+
   // ── local speech recognition: optional, and only the tiny VAD model ships ──
   // Without it a recording is transcribed as one chunk: subtitles still come out, their boundaries
   // just stop following the pauses. The ASR model itself (SenseVoice) is the

@@ -13,7 +13,8 @@ import {
   lstatSync,
   readdirSync,
 } from 'fs';
-import { join } from 'path';
+import { homedir } from 'os';
+import { dirname, join } from 'path';
 import { createHash } from 'crypto';
 import { preparePhotonWasm, reportPhotonWasm } from './photon-wasm';
 
@@ -278,6 +279,152 @@ export async function downloadUv(config: BuildConfig): Promise<void> {
     }
 
     console.log(`  uv installed to ${targetPath} ✓`);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Where staged adb lives under `resources/bin`.
+ *
+ * macOS carries one universal binary, so its directory is just `darwin`; the Windows and Linux
+ * packages this build ships are x64. `android-adb.ts` resolves `bin/<platform>-<arch>` first and
+ * `bin/<platform>` second, and `electron-builder.yml` copies to exactly these directory names.
+ */
+export function getAdbPlatformDir(platform: Platform): string {
+  return platform === 'darwin' ? 'darwin' : `${platform}-x64`;
+}
+
+/** The files that make adb runnable on a platform, copied out of `platform-tools`. */
+const ADB_FILE_NAMES: Record<Platform, readonly string[]> = {
+  darwin: ['adb', 'NOTICE.txt'],
+  linux: ['adb', 'NOTICE.txt'],
+  win32: ['adb.exe', 'AdbWinApi.dll', 'AdbWinUsbApi.dll', 'NOTICE.txt'],
+};
+
+/**
+ * platform-tools is host-specific, so a cross-build downloads the *target's* archive.
+ *
+ * Google publishes no checksum next to this stable URL (the checksums live in the repository XML,
+ * which changes with every release), so unlike Bun/uv there is nothing to verify against. A local
+ * SDK copy is preferred whenever this build runs on the platform it packages.
+ */
+const ADB_PLATFORM_TOOLS_URL: Record<Platform, string> = {
+  darwin: 'https://dl.google.com/android/repository/platform-tools-latest-darwin.zip',
+  linux: 'https://dl.google.com/android/repository/platform-tools-latest-linux.zip',
+  win32: 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip',
+};
+
+/** The host's own platform-tools directory, or `null` when this machine has no adb. */
+function hostAdbDir(): string | null {
+  const override = process.env.ANDROID_ADB_PATH;
+  if (override && existsSync(override)) return dirname(override);
+
+  const exe = process.platform === 'win32' ? 'adb.exe' : 'adb';
+  try {
+    const found = execSync(process.platform === 'win32' ? 'where adb' : 'which adb', {
+      encoding: 'utf8',
+    })
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find(Boolean);
+    if (found && existsSync(found)) return dirname(found);
+  } catch {
+    // No adb on PATH is normal; the SDK candidates below are the next answer.
+  }
+
+  const roots = [
+    process.env.ANDROID_SDK_ROOT,
+    process.env.ANDROID_HOME,
+    join(homedir(), 'AppData', 'Local', 'Android', 'Sdk'),
+    join(homedir(), 'Library', 'Android', 'sdk'),
+    join(homedir(), 'Android', 'Sdk'),
+  ].filter((root): root is string => Boolean(root));
+
+  for (const root of roots) {
+    const dir = join(root, 'platform-tools');
+    if (existsSync(join(dir, exe))) return dir;
+  }
+  return null;
+}
+
+/** Copy the runnable pieces of `platform-tools` from one directory to another. */
+function copyAdbFiles(sourceDir: string, targetDir: string, platform: Platform): string | null {
+  const adbName = platform === 'win32' ? 'adb.exe' : 'adb';
+  let copied: string | null = null;
+  for (const name of ADB_FILE_NAMES[platform]) {
+    const source = join(sourceDir, name);
+    if (!existsSync(source)) continue;
+    const target = join(targetDir, name);
+    copyFileSync(source, target);
+    if (name === adbName) copied = target;
+  }
+  return copied;
+}
+
+/**
+ * Stage adb into `resources/bin/<platform>` so the packaged app can reach a phone.
+ *
+ * Skipped when already staged, which is what makes a local release build offline after the first
+ * run. `electron-builder` only logs a missing `extraResources` source, so a package without adb
+ * would otherwise be built and the failure discovered when someone opens the phone pane.
+ */
+export async function stageAdb(config: BuildConfig): Promise<void> {
+  const { platform, electronDir } = config;
+  const adbName = platform === 'win32' ? 'adb.exe' : 'adb';
+  const targetDir = join(electronDir, 'resources', 'bin', getAdbPlatformDir(platform));
+  const targetPath = join(targetDir, adbName);
+
+  if (existsSync(targetPath)) {
+    console.log(`adb already present at ${targetPath}`);
+    return;
+  }
+
+  const hostPlatform: Platform =
+    process.platform === 'darwin' ? 'darwin' : process.platform === 'win32' ? 'win32' : 'linux';
+
+  if (platform === hostPlatform) {
+    const local = hostAdbDir();
+    if (local) {
+      mkdirSync(targetDir, { recursive: true });
+      copyAdbFiles(local, targetDir, platform);
+      console.log(`✓ adb staged from ${local} — ${targetPath}`);
+      return;
+    }
+  }
+
+  console.log(`Downloading Android platform-tools for ${platform}...`);
+  const tempDir = join(electronDir, '.adb-download-temp');
+  rmSync(tempDir, { recursive: true, force: true });
+  mkdirSync(tempDir, { recursive: true });
+
+  try {
+    const url = ADB_PLATFORM_TOOLS_URL[platform];
+    const zipPath = join(tempDir, 'platform-tools.zip');
+    const extractDir = join(tempDir, 'extract');
+    mkdirSync(extractDir, { recursive: true });
+
+    console.log(`  Downloading ${url}...`);
+    await $`curl -fsSL --retry 3 --retry-delay 2 -o ${zipPath} ${url}`;
+
+    console.log('  Extracting...');
+    if (process.platform === 'win32') {
+      await $`powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath '${zipPath}' -DestinationPath '${extractDir}' -Force"`;
+    } else {
+      await $`unzip -o ${zipPath} -d ${extractDir}`.quiet();
+    }
+
+    const extracted = findFileRecursive(extractDir, adbName);
+    if (!extracted) {
+      throw new Error(`Unable to locate ${adbName} in ${url}`);
+    }
+
+    mkdirSync(targetDir, { recursive: true });
+    copyAdbFiles(dirname(extracted), targetDir, platform);
+    if (platform !== 'win32' && process.platform !== 'win32') {
+      await $`chmod +x ${targetPath}`.quiet();
+    }
+    console.log(`✓ adb installed to ${targetPath}`);
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
