@@ -1,8 +1,11 @@
 /**
  * ToolsSettingsPage
  *
- * What this machine lets the agent drive: the built-in browser (with the profiles its windows sign
- * into), desktop control, and the attached phone.
+ * The built-in browser (with the profiles its windows sign into) and nothing else.
+ *
+ * Desktop control and the attached phone used to share a "Device access" section here; they are
+ * now settings entries of their own (Settings → Desktop control / Android phone), because each has a
+ * scope and a check that the browser switch does not.
  *
  * The profile registry used to be a page of its own while the built-in-browser switch lived under
  * App → Tools. Both answer one question — which tools this machine offers — so they live together
@@ -40,8 +43,6 @@ export default function ToolsSettingsPage() {
 
   // Tools state
   const [browserToolEnabled, setBrowserToolEnabled] = useState(true)
-  const [computerUseEnabled, setComputerUseEnabled] = useState(false)
-  const [androidUseEnabled, setAndroidUseEnabled] = useState(false)
 
   // Profile editor state
   const [newName, setNewName] = useState('')
@@ -58,15 +59,9 @@ export default function ToolsSettingsPage() {
     let cancelled = false
     void (async () => {
       try {
-        const [browserOn, computerOn, androidOn] = await Promise.all([
-          window.electronAPI.getBrowserToolEnabled(),
-          window.electronAPI.getComputerUseEnabled(),
-          window.electronAPI.getAndroidUseEnabled(),
-        ])
+        const browserOn = await window.electronAPI.getBrowserToolEnabled()
         if (cancelled) return
         setBrowserToolEnabled(browserOn)
-        setComputerUseEnabled(computerOn)
-        setAndroidUseEnabled(androidOn)
       } catch (cause) {
         console.error('Failed to load tool settings:', cause)
       }
@@ -79,19 +74,6 @@ export default function ToolsSettingsPage() {
   const handleBrowserToolEnabledChange = useCallback(async (enabled: boolean) => {
     setBrowserToolEnabled(enabled)
     await window.electronAPI.setBrowserToolEnabled(enabled)
-  }, [])
-
-  const handleComputerUseEnabledChange = useCallback(async (enabled: boolean) => {
-    // Main is told as part of this call: turning it off releases a held desktop now, and turning
-    // it on makes the driver probe while still withholding every OS permission prompt until the
-    // first real command.
-    setComputerUseEnabled(enabled)
-    await window.electronAPI.setComputerUseEnabled(enabled)
-  }, [])
-
-  const handleAndroidUseEnabledChange = useCallback(async (enabled: boolean) => {
-    setAndroidUseEnabled(enabled)
-    await window.electronAPI.setAndroidUseEnabled(enabled)
   }, [])
 
   const run = useCallback(
@@ -279,30 +261,6 @@ export default function ToolsSettingsPage() {
                       'Deleting a profile leaves its cookies on disk. Anything still pointing at it falls back to Default.',
                     )}
                   </p>
-                </SettingsCard>
-              </SettingsSection>
-
-              {/* Desktop and phone */}
-              <SettingsSection
-                title={t('settings.tools.deviceAccess', 'Device access')}
-                description={t(
-                  'settings.tools.deviceAccessDesc',
-                  "Let the agent drive this computer's windows or the phone attached to it.",
-                )}
-              >
-                <SettingsCard>
-                  <SettingsToggle
-                    label={t('settings.tools.desktopControl')}
-                    description={t('settings.tools.desktopControlDesc')}
-                    checked={computerUseEnabled}
-                    onCheckedChange={handleComputerUseEnabledChange}
-                  />
-                  <SettingsToggle
-                    label={t('settings.tools.androidDevice')}
-                    description={t('settings.tools.androidDeviceDesc')}
-                    checked={androidUseEnabled}
-                    onCheckedChange={handleAndroidUseEnabledChange}
-                  />
                 </SettingsCard>
               </SettingsSection>
             </div>

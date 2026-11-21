@@ -4,7 +4,7 @@
  * Its own door, like `computer_tool`: this drives the phone attached to **this** machine, which is
  * a pane here, not a `device` (that word means another Electron install lending itself).
  *
- * Registered only while Settings → Tools → *Android device* is on — and even then, a phone
+ * Registered only while Settings → *Android phone* is on — and even then, a phone
  * that is not attached refuses by name rather than disappearing, because "the person turned it off"
  * and "nothing is plugged in" are different answers and the second one is worth a sentence.
  */

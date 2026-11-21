@@ -663,6 +663,11 @@ export const RPC_CHANNELS = {
     DEVICES_CHANGED: 'android-pane:devices-changed',
     /** What a pane shows before it has a stream: is a phone attached, and who is driving it. */
     STATUS: 'android-pane:status',
+    /**
+     * The settings page's device check: adb, USB presence, authorization, developer options and
+     * the USB debugging switch. Slower than `status` (it asks the phone), so it is on demand.
+     */
+    DIAGNOSE: 'android-pane:diagnose',
   },
   automations: {
     GET: 'automations:get',

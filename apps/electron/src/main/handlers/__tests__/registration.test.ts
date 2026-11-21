@@ -114,6 +114,7 @@ async function getExpectedChannels(): Promise<Set<string>> {
     tweaks,
     decisions,
     browserProfiles,
+    reel,
   ] = await Promise.all([
     import('@craft-agent/server-core/handlers/rpc/auth'),
     import('@craft-agent/server-core/handlers/rpc/automations'),
@@ -138,6 +139,7 @@ async function getExpectedChannels(): Promise<Set<string>> {
     import('@craft-agent/server-core/handlers/rpc/tweaks'),
     import('@craft-agent/server-core/handlers/rpc/decisions'),
     import('@craft-agent/server-core/handlers/rpc/browser-profiles'),
+    import('@craft-agent/server-core/handlers/rpc/reel'),
     import('@craft-agent/server-core/handlers/rpc/asr'),
     import('@craft-agent/server-core/handlers/rpc/bot'),
     import('@craft-agent/server-core/handlers/rpc/canvas'),
@@ -191,6 +193,7 @@ async function getExpectedChannels(): Promise<Set<string>> {
     ...tweaks.HANDLED_CHANNELS,
     ...decisions.HANDLED_CHANNELS,
     ...browserProfiles.HANDLED_CHANNELS,
+    ...reel.HANDLED_CHANNELS,
     ...browser.HANDLED_CHANNELS,
     ...android.HANDLED_CHANNELS,
     ...guiSystem.GUI_HANDLED_CHANNELS,

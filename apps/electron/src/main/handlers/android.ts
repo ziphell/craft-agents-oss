@@ -20,6 +20,7 @@ import { androidPaneManager } from '../android-pane-manager'
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.androidPane.STATUS,
+  RPC_CHANNELS.androidPane.DIAGNOSE,
   RPC_CHANNELS.androidPane.STREAM_START,
   RPC_CHANNELS.androidPane.STREAM_STOP,
   RPC_CHANNELS.androidPane.STREAM_INPUT,
@@ -38,6 +39,7 @@ export function registerAndroidHandlers(server: RpcServer, _deps: HandlerDeps): 
   })
 
   server.handle(RPC_CHANNELS.androidPane.STATUS, async () => androidPaneManager.status())
+  server.handle(RPC_CHANNELS.androidPane.DIAGNOSE, async () => androidPaneManager.diagnose())
 
   server.handle(
     RPC_CHANNELS.androidPane.STREAM_START,

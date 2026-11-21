@@ -291,6 +291,8 @@ import type {
   BrowserStreamStartRequest,
   BrowserStreamStartResult,
   AndroidDeviceInfo,
+  AndroidDeviceDiagnostics,
+  AndroidDiagnostics,
   AndroidPaneStatus,
   AndroidControlChanged,
   AndroidDevicesChanged,
@@ -1514,6 +1516,8 @@ export interface ElectronAPI {
   androidPane: {
     /** Device presence and who is driving it, for a pane open without a stream. */
     status(): Promise<AndroidPaneStatus>
+    /** The settings page's device check: adb, USB, authorization, developer options. */
+    diagnose(): Promise<AndroidDiagnostics>
     /** Watch the phone. A missing `serial` means the only attached device. */
     streamStart(input: AndroidStreamStartRequest): Promise<AndroidStreamStartResult>
     streamStop(streamId: string): Promise<void>

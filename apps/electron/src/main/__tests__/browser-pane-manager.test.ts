@@ -475,6 +475,11 @@ mock.module('electron', () => ({
   dialog: {
     showOpenDialog: mock(async () => ({ canceled: true, filePaths: [] })),
   },
+  // `local-origin-router` imports `media-host`, which proxies hub media through
+  // Electron's `net.fetch`. These tests never proxy, but the import must resolve.
+  net: {
+    fetch: mock(async () => new Response(null, { status: 204 })),
+  },
   Menu: {
     buildFromTemplate: mock(() => ({
       popup: mock(() => {}),

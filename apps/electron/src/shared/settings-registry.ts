@@ -41,6 +41,8 @@ export const SETTINGS_PAGES = [
   { id: 'input' as const, labelKey: 'settings.input.title', descriptionKey: 'settings.input.description' },
   { id: 'workspace' as const, labelKey: 'settings.workspace.title', descriptionKey: 'settings.workspace.description' },
   { id: 'tools' as const, labelKey: 'settings.tools.title', descriptionKey: 'settings.tools.description' },
+  { id: 'desktop' as const, labelKey: 'settings.desktop.title', descriptionKey: 'settings.desktop.description' },
+  { id: 'android' as const, labelKey: 'settings.android.title', descriptionKey: 'settings.android.description' },
   { id: 'permissions' as const, labelKey: 'settings.permissions.title', descriptionKey: 'settings.permissions.description' },
   { id: 'labels' as const, labelKey: 'settings.labels.title', descriptionKey: 'settings.labels.description' },
   { id: 'messaging' as const, labelKey: 'settings.messaging.title', descriptionKey: 'settings.messaging.description' },

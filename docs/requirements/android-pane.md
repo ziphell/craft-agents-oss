@@ -50,6 +50,7 @@
 | 通道 | 方向 | 载荷 |
 |---|---|---|
 | `android-pane:status` | 请求 | 设备是否存在、租约持有者、中文是否可用、**以及不可用的原因** |
+| `android-pane:diagnose` | 请求 | 设置页的设备检测：adb、USB、授权、开发者选项与 USB 调试开关 |
 | `android-pane:stream-start` | 请求 | 开启采集，或**加入**该设备已在跑的那一路 |
 | `android-pane:stream-stop` | 请求 | 观看者离开；最后一个离开才结束采集 |
 | `android-pane:stream-input` | 请求 | 一批 touch / scroll / key / text |
@@ -162,6 +163,7 @@ Windows 上构建用 **Git Bash** 跑（系统自带的 `bash` 可能是 WSL，�
 | `apps/electron/src/main/handlers/android.ts` | RPC 面 |
 | `apps/electron/src/renderer/components/device/AndroidStreamViewer.tsx` | canvas、WebCodecs、指针、键盘 |
 | `apps/electron/src/renderer/components/device/AndroidTopBarControl.tsx` | 顶栏手机菜单：当前手机、设备列表、打开画面 |
+| `apps/electron/src/renderer/pages/settings/AndroidControlSettingsPage.tsx` | 设置 → 安卓手机控制：开关与设备检测 |
 | `apps/android-helper/` | helper 的源码与构建脚本 |
 
 ## 10. 已验证

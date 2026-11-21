@@ -481,6 +481,7 @@ export const CHANNEL_MAP = {
   'browserPane.onStreamEnded': listener(RPC_CHANNELS.browserPane.STREAM_ENDED),
   // Android pane: the phone on this machine, watched as a pane (same rules as a browser stream).
   'androidPane.status': invoke(RPC_CHANNELS.androidPane.STATUS),
+  'androidPane.diagnose': invoke(RPC_CHANNELS.androidPane.DIAGNOSE),
   'androidPane.streamStart': invoke(RPC_CHANNELS.androidPane.STREAM_START),
   'androidPane.streamStop': invoke(RPC_CHANNELS.androidPane.STREAM_STOP),
   'androidPane.streamInput': invoke(RPC_CHANNELS.androidPane.STREAM_INPUT),

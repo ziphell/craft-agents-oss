@@ -1737,6 +1737,41 @@ export interface AndroidDeviceInfo {
   transport: 'usb' | 'tcp'
 }
 
+/**
+ * One attached phone plus the phone-side settings that decide whether adb may drive it.
+ *
+ * Only an authorized phone (`state === 'device'`) can be asked these questions, so the three
+ * settings are `null` while it is unauthorized or offline.
+ */
+export interface AndroidDeviceDiagnostics extends AndroidDeviceInfo {
+  /** `ro.build.version.release`, when readable. */
+  androidVersion: string | null
+  /** `development_settings_enabled` — developer options on the phone. */
+  developerOptionsEnabled: boolean | null
+  /** `adb_enabled` — the phone's USB debugging switch. */
+  usbDebuggingEnabled: boolean | null
+}
+
+/**
+ * The result of a settings-page device check.
+ *
+ * This is separate from `AndroidPaneStatus`: status is read per frame and stays cheap, while a
+ * check also asks the phone for its developer settings. The settings page runs it on demand and
+ * when the attached-phone list changes.
+ */
+export interface AndroidDiagnostics {
+  /** adb exists on this machine (`adbVersion` says which one). */
+  adbAvailable: boolean
+  /** First line of `adb version`, or `null` when it could not be read. */
+  adbVersion: string | null
+  /** Why adb cannot be used right now, or `null` when it can. */
+  adbProblem: string | null
+  /** Every phone adb can see, with the settings readable on each. */
+  devices: AndroidDeviceDiagnostics[]
+  /** When the check ran (epoch ms). */
+  checkedAt: number
+}
+
 /** What a pane can show before it has a stream. */
 export interface AndroidPaneStatus {
   /**

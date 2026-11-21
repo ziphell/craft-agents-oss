@@ -37,8 +37,10 @@ import {
 import type {
   AndroidControlChanged,
   AndroidControllerInfo,
+  AndroidDeviceDiagnostics,
   AndroidDevicesChanged,
   AndroidDeviceInfo,
+  AndroidDiagnostics,
   AndroidPaneStatus,
   AndroidStreamFrame,
   AndroidStreamInput,
@@ -47,7 +49,15 @@ import type {
 import { mainLog } from './logger'
 import { androidHelper } from './android-helper'
 import { deviceListSignature } from './android-device-state'
-import { adbProblem, ensureServer, readDisplayMetrics, type DisplayMetrics } from './android-adb'
+import {
+  adbExec,
+  adbProblem,
+  adbShell,
+  ensureServer,
+  readDisplayMetrics,
+  resolveAdbBinary,
+  type DisplayMetrics,
+} from './android-adb'
 
 const log = mainLog
 
@@ -95,6 +105,14 @@ export function logicalToPicture(
 function captureLongEdge(metrics: DisplayMetrics): number {
   const target = Math.max(metrics.logicalWidth, metrics.logicalHeight) * CAPTURE_SCALE
   return Math.max(MIN_CAPTURE, Math.min(MAX_CAPTURE, Math.round(target)))
+}
+
+/** `settings get` answers `1` / `0`; anything else (including `null`) means "could not read". */
+function androidBoolean(value: string): boolean | null {
+  const trimmed = value.trim()
+  if (trimmed === '1' || trimmed.toLowerCase() === 'true') return true
+  if (trimmed === '0' || trimmed.toLowerCase() === 'false') return false
+  return null
 }
 
 /** Android key codes we send. Literals, not enum members, so the names stay documented here. */
@@ -254,6 +272,61 @@ export class AndroidPaneManager {
       return this.deviceWatcher.current.map((device) => this.toDeviceInfo(device))
     }
     return this.listDevices()
+  }
+
+  /**
+   * The settings page's device check.
+   *
+   * `status()` stays cheap because a pane reads it often; this costs one `adb version` plus three
+   * phone-side reads per authorized device, and answers the questions a person troubleshooting a
+   * cable actually has: is adb here, is anything on USB, did the phone authorize this computer,
+   * and are developer options / USB debugging on. Nothing here needs the feature switch — checking
+   * a phone before turning control on is the point.
+   */
+  async diagnose(): Promise<AndroidDiagnostics> {
+    const [binary, problem, devices] = await Promise.all([
+      resolveAdbBinary(),
+      adbProblem(),
+      this.listDevices(),
+    ])
+    const adbVersion = binary
+      ? (await adbExec(['version']).catch(() => '')).split(/\r?\n/)[0]?.trim() || null
+      : null
+
+    const details: AndroidDeviceDiagnostics[] = []
+    for (const device of devices) {
+      let androidVersion: string | null = null
+      let developerOptionsEnabled: boolean | null = null
+      let usbDebuggingEnabled: boolean | null = null
+      // An unauthorized phone refuses every shell command, so only an authorized one is asked.
+      if (device.state === 'device') {
+        const [release, developer, debugging] = await Promise.all([
+          adbShell(device.serial, 'getprop ro.build.version.release').catch(() => ''),
+          adbShell(
+            device.serial,
+            'settings get global development_settings_enabled',
+          ).catch(() => ''),
+          adbShell(device.serial, 'settings get global adb_enabled').catch(() => ''),
+        ])
+        androidVersion = release.trim() || null
+        developerOptionsEnabled = androidBoolean(developer)
+        usbDebuggingEnabled = androidBoolean(debugging)
+      }
+      details.push({
+        ...device,
+        androidVersion,
+        developerOptionsEnabled,
+        usbDebuggingEnabled,
+      })
+    }
+
+    return {
+      adbAvailable: binary !== null,
+      adbVersion,
+      adbProblem: problem,
+      devices: details,
+      checkedAt: Date.now(),
+    }
   }
 
   private deviceListener: ((event: AndroidDevicesChanged) => void) | null = null
