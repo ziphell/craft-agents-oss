@@ -122,11 +122,16 @@ export async function executeAndroidToolCommand(options: {
                 ? ` (panel ${status.physicalWidth}×${status.physicalHeight} px @${status.density}dpi)`
                 : '')
             : 'size unknown'
+        // The helper line teaches what it is for: it is not "Chinese only", it is the element
+        // tree *and* any-script text. Without it, adb still gives a picture and coordinates.
+        const helper = status.helperReady
+          ? 'helper: ready — element tree and any-script text'
+          : 'helper: not set up — element tree and non-ASCII text need it; run: helper'
         lines.push(
           [
             `${status.model ?? status.serial} (${status.serial})`,
             size,
-            status.helperReady ? 'text: any script' : 'text: ASCII only — run: helper',
+            helper,
           ].join('\n'),
         )
         break
@@ -201,8 +206,8 @@ export async function executeAndroidToolCommand(options: {
         const helper = await options.fns.prepareHelper()
         lines.push(
           helper.installed
-            ? 'Helper installed and enabled — non-ASCII text can be typed now.'
-            : 'Helper is already set up.',
+            ? 'Helper installed and enabled — the element tree and any-script text are available now.'
+            : 'Helper is already set up — element tree and any-script text work.',
         )
         break
       }

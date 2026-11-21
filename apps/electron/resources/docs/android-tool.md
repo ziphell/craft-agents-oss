@@ -10,6 +10,21 @@ typing into it is a permission, not a convenience.
 A phone that is not attached refuses by name (`No Android device is attached to this machine.`)
 rather than disappearing — "turned off" and "nothing plugged in" are different answers.
 
+## Two channels
+
+They cover different things, and knowing which is which is what `status` is for:
+
+- **scrcpy's control channel** — the picture, coordinates, keys and ASCII text. `screenshot`, `tap`,
+  `swipe`, `scroll`, `key` and `launch` need nothing else.
+- **The accessibility helper** — what adb cannot do: the **element tree** (`snapshot`) and text in
+  **any script** (`type` with Chinese, Japanese, emoji …). adb's keyboard map carries no Chinese, so
+  without the helper those characters cannot be sent at all.
+
+`helper` installs and enables it; `status` says whether it is ready. Opening the phone pane also
+tries once in the background, but a conversation should not count on that. The helper is an
+accessibility service, so a person (or the phone) can turn it off in 设置 → 无障碍 — `status` is how
+you find out instead of guessing why Chinese will not type.
+
 ## Two ways to look, and when to use each
 
 | command | answers | cost |
@@ -27,14 +42,14 @@ agent that asked for "tap then type" should not type into whatever happened to b
 
 | command | notes |
 | --- | --- |
-| `status` | model, size, and whether any script can be typed |
-| `snapshot [--query <text>]` | the element list; `--query` keeps only matching elements, which is how you check a value that was just typed |
+| `status` | model, size, and whether the helper (element tree + any-script text) is ready |
+| `snapshot [--query <text>]` | the element list (**needs the helper**); `--query` keeps only matching elements, which is how you check a value that was just typed |
 | `screenshot [--out <path>]` | with `--out` the reply names the file instead of carrying the picture; the file is the same 1× picture |
 | `tap <eN>` / `tap <x> <y>` | prefer the token |
 | `swipe <x1> <y1> <x2> <y2> [ms]` | one finger, straight line |
 | `scroll up\|down [n]` | a flick at the middle of the screen; `n` is 1–10 |
 | `helper` | installs/enables the accessibility helper — what `type` needs for non-ASCII |
-| `type <text>` | **appends** to the focused field; any script |
+| `type <text>` | **appends** to the focused field; non-ASCII (**Chinese**) needs the helper |
 | `key back\|home\|recents\|power\|enter\|del` | |
 | `launch <package>` | starts an app by package name |
 | `stop` | gives the phone back now |
@@ -51,13 +66,15 @@ the point to pass.
 
 ## Text
 
-- ASCII and any other script both work — non-ASCII is written into the focused field by the
-  accessibility helper rather than sent as keystrokes.
+- ASCII travels over the control channel, so it types with or without the helper.
+- Non-ASCII is written into the focused field by the accessibility helper, because adb's keyboard
+  map has no Chinese; without the helper `type` refuses those characters and `status` says so.
 - `type` **appends**. To replace a field, focus it, then use `key del` per character or clear it on
   the phone.
-- If `status` says *ASCII only*, run `helper`: it installs or enables the accessibility helper.
-  The picture and the taps work without it; only other scripts are refused. Some ROMs refuse a
-  silent install — the reply then names the APK copied to the phone for a manual install.
+- If `status` says *helper: not set up*, run `helper`: it installs or enables the accessibility
+  helper. The picture and the taps work without it; the element tree and other scripts do not.
+  Some ROMs refuse a silent install — the reply then names the APK copied to the phone for a manual
+  install.
 
 ## When nothing happens
 

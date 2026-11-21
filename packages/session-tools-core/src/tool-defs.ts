@@ -871,11 +871,17 @@ that refuse input (locked, remote). \`status\` answers what this session can do 
   android_tool: `Drive the phone attached to this machine — read its screen as an element list or a
 picture, and act by the token that snapshot printed.
 
-Read **docs/android-tool.md** before the first call: the command table, what each of the three input
-paths covers, and the device states that swallow input without saying so. \`status\` answers what
+Two channels do the work, and they cover different things. scrcpy's control channel carries the
+picture, coordinates, keys and ASCII text. The **accessibility helper** carries what adb cannot:
+the element tree, and text in any script (adb's keyboard map has no Chinese). \`status\` says
+whether the helper is ready; \`helper\` installs and enables it if it is not.
+
+Read **docs/android-tool.md** before the first call: the command table, which commands need the
+helper, and the device states that swallow input without saying so. \`status\` answers what
 this session can do before you plan.
 
   android_tool "status"
+  android_tool "helper"
   android_tool "snapshot"
   android_tool ["tap e3", "type hello", "key back"]
 

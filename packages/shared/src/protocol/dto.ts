@@ -1641,7 +1641,10 @@ export interface AndroidStreamStartResult {
   codec: string
   /** Whether this viewer may send input; one session drives the phone at a time. */
   controller: boolean
-  /** Whether non-ASCII text can be typed (the accessibility helper is set up). */
+  /**
+   * Whether the accessibility helper is set up. It is what produces the element tree and text in
+   * any script (adb's keyboard map has no Chinese); picture, taps and keys work without it.
+   */
   helperReady: boolean
 }
 
@@ -1675,7 +1678,9 @@ export interface AndroidPaneStatus {
   transport: 'usb' | 'tcp' | null
   /** The session driving the phone right now, or `null`. */
   controllerSessionId: string | null
-  /** Whether non-ASCII text can be typed (the accessibility helper is set up). */
+  /**
+   * Whether the accessibility helper is set up — the element tree and any-script text need it.
+   */
   helperReady: boolean
   /** Best-effort: the phone's foreground package, `null` when it was not read. */
   foregroundPackage: string | null

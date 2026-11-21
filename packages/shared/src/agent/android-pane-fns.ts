@@ -34,7 +34,7 @@ export interface AndroidPaneStatusFns {
   physicalHeight: number | null
   /** Effective dpi (160 = 1×). */
   density: number | null
-  /** Whether non-ASCII text can be typed (the accessibility helper is set up). */
+  /** Whether the accessibility helper is set up — the element tree and any-script text need it. */
   helperReady: boolean
   /** Why the device is not usable, or `null`. */
   problem: string | null

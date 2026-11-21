@@ -32,7 +32,7 @@
 | 件 | 是否随包 | 说明 |
 |---|---|---|
 | `scrcpy-server` 3.3.3（90 KB） | ✅ `resources/scrcpy-server` | **每场会话都要重推**：scrcpy 的 `CleanUp` 会在会话结束后删掉它 |
-| Craft Helper APK（33 KB） | ✅ `resources/accessibility-helper.{apk,json}` | 只为非 ASCII 文字；按需安装/升级 |
+| Craft Helper APK（33 KB） | ✅ `resources/accessibility-helper.{apk,json}` | 无障碍通道：**元素树**（`snapshot`）与 **Unicode 文字**（adb 的键盘映射没有中文）；按需安装/升级，失败时推到手机手动装 |
 | `adb`（platform-tools） | ✅ `resources/bin/<platform>/` | win 8.1 MB / linux 10.6 MB / darwin 18.8 MB，各自只进对应平台产物 |
 
 **用哪个 adb**：`ANDROID_ADB_PATH` → PATH → SDK → **自带的**。自带那份是"这台机器从没装过 platform-tools"的兜底，**不替换**用户已有的：新 client 指向旧 server 会让 adb 杀掉并重启那个 server，等于把人家编辑器的设备连接弄断。
@@ -102,7 +102,7 @@ Windows 上构建用 **Git Bash** 跑（系统自带的 `bash` 可能是 WSL，�
 | `packages/shared/src/protocol/{channels,dto}.ts` | `androidPane` 通道组与线格式 |
 | `apps/electron/src/main/android-adb.ts` | 选二进制、共享 server、把失败说成人话 |
 | `apps/electron/src/main/android-pane-manager.ts` | 采集、租约、帧泵、输入 |
-| `apps/electron/src/main/android-helper.ts` | helper 的安装/启用/token/文字 |
+| `apps/electron/src/main/android-helper.ts` | helper 的安装/启用/token/元素树/文字 |
 | `apps/electron/src/main/handlers/android.ts` | RPC 面 |
 | `apps/electron/src/renderer/components/device/AndroidStreamViewer.tsx` | canvas、WebCodecs、指针、键盘 |
 | `apps/android-helper/` | helper 的源码与构建脚本 |
