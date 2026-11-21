@@ -130,7 +130,7 @@ export class AndroidHelper {
     if (!answered) {
       throw new Error(
         'The accessibility helper did not answer. Turn its service on in 设置 → 无障碍 ' +
-          '(「Craft Helper」), then reopen this pane.',
+          '(「Craft Helper」), then run helper again (or reopen the phone pane).',
       )
     }
 
@@ -298,13 +298,49 @@ export class AndroidHelper {
       )
       return
     } catch (error) {
+      // Two common refusals land here, and they need different words:
+      // - a ROM (or a setting) withholding install-over-USB from the shell user — the person can
+      //   still tap the APK;
+      // - a helper already on the phone signed by another key (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`)
+      //   — it cannot be replaced in place, so the copy must be preceded by an uninstall.
       const remote = '/sdcard/Download/craft-helper.apk'
-      await adbExec(['-s', serial, 'push', apk, remote]).catch(() => {})
+      let pushError: string | null = null
+      try {
+        await adbExec(['-s', serial, 'push', apk, remote])
+      } catch (failure) {
+        pushError = failure instanceof Error ? failure.message : String(failure)
+      }
+
+      const installMessage = [
+        error instanceof Error ? error.message : String(error),
+        (error as { stderr?: string } | null)?.stderr ?? '',
+      ]
+        .join('\n')
+        .trim()
+      const installDetail = installMessage ? ` (${installMessage.slice(0, 160)})` : ''
+      const signatureMismatch =
+        /INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match/i.test(installMessage)
+
+      const action = installed === null ? 'installed' : 'updated'
+      const reason = signatureMismatch
+        ? 'The helper already on this phone is signed with a different key, so it cannot be ' +
+          'replaced in place. Uninstall 「Craft Helper」 on the phone (设置 → 应用), then run ' +
+          'helper again.'
+        : `This phone does not allow installing the helper over USB, so it could not be ${action} ` +
+          'automatically.'
+
+      if (pushError) {
+        throw new Error(
+          `${reason} Copying the APK to the phone also failed (${pushError.slice(0, 160)}). ` +
+            'Check the USB connection, then run helper again.' +
+            installDetail,
+        )
+      }
       throw new Error(
-        `This phone does not allow installing over USB, so the helper could not be ` +
-          `${installed === null ? 'installed' : 'updated'}. It was copied to ${remote} — open ` +
-          '文件管理 on the phone, tap it to install, then reopen this pane.' +
-          (error instanceof Error ? ` (${String(error.message).slice(0, 160)})` : ''),
+        `${reason} A copy is at ${remote} — on the phone, open 文件管理 (or 下载) and tap it` +
+          `${signatureMismatch ? ' after uninstalling' : ''}; then run helper again to finish the ` +
+          'setup (enables the service and hands it a token).' +
+          installDetail,
       )
     }
   }

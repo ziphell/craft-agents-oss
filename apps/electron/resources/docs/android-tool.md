@@ -73,8 +73,9 @@ the point to pass.
   the phone.
 - If `status` says *helper: not set up*, run `helper`: it installs or enables the accessibility
   helper. The picture and the taps work without it; the element tree and other scripts do not.
-  Some ROMs refuse a silent install — the reply then names the APK copied to the phone for a manual
-  install.
+  Some ROMs withhold install-over-USB from the shell: `helper` then copies the APK to
+  `/sdcard/Download/craft-helper.apk` and says so — the person installs it once from 文件管理 (or
+  下载), and running `helper` again finishes the setup.
 
 ## When nothing happens
 
