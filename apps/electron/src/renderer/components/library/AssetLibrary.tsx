@@ -65,6 +65,14 @@ const DRAFT_KIND_LABEL_KEY: Record<DraftKind, string> = {
   text: 'canvas.addText',
 }
 
+/** What a draft card is, as a name — the action label above names the menu item, not the card. */
+const DRAFT_KIND_TITLE_KEY: Record<DraftKind, string> = {
+  image: 'canvas.imageNode',
+  video: 'canvas.videoNode',
+  audio: 'canvas.audioNode',
+  text: 'canvas.textNode',
+}
+
 const KINDS: AssetKind[] = ['text', 'image', 'video', 'audio', 'other']
 
 const joinPath = (folder: string, relative: string): string =>
@@ -1250,45 +1258,13 @@ export function AssetLibrary({
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder={t('library.search')}
-              className="h-8 pl-8 text-xs"
+              className="h-8 rounded-[8px] pl-8 text-xs"
             />
           </div>
         ) : (
           <div className="min-w-[160px] flex-1" />
         )}
-        {/* Starting a card is a library action, not the board's: the menu offers the four kinds
-            the composer can write, and the card appears right here in the grid. */}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="secondary" size="sm" className="h-8 gap-1.5 px-2.5 text-xs">
-              <Sparkles className="h-3.5 w-3.5" />
-              {t('canvas.generate')}
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-40">
-            {DRAFT_KINDS.map((draftKind) => {
-              const Icon = DRAFT_ICON[draftKind]
-              return (
-                <DropdownMenuItem
-                  key={draftKind}
-                  className="gap-2 text-xs"
-                  onSelect={() => {
-                    // The new card is the thing to look at: filters that would hide it are not a
-                    // useful answer to "start a picture".
-                    setKind('all')
-                    setTag(null)
-                    setQuery('')
-                    createDraft(draftKind, view === 'board' ? (boardCenterRef.current ?? undefined) : undefined)
-                  }}
-                >
-                  <Icon className="h-3.5 w-3.5" />
-                  {t(DRAFT_KIND_LABEL_KEY[draftKind])}
-                </DropdownMenuItem>
-              )
-            })}
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <div className="flex h-8 items-center rounded-[8px] border border-border/60 p-0.5">
+        <div className="flex h-8 items-center rounded-[8px] border border-border/60 p-px">
           <button
             type="button"
             title={t('library.viewGrid')}
@@ -1346,9 +1322,54 @@ export function AssetLibrary({
             />
           </label>
         )}
-        <Button variant="ghost" size="sm" className="h-8 w-8 p-0" onClick={() => void load()} title={t('library.refresh')}>
+        {/* Starting a card is the library's primary action, so it sits after upload (the other
+            "put something in" button) and is filled: a neutral chip here read as one more
+            selected toggle beside the grid/board switch. */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            {/* A plain chip rather than the shared Button: every control in this row is 32px
+                high, 8px radius, 14px icon, and Button's base icon size would make this one
+                the odd button out. */}
+            <button
+              type="button"
+              className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-foreground px-3 text-xs font-medium text-background transition-colors hover:bg-foreground/90"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              {t('canvas.generate')}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-40">
+            {DRAFT_KINDS.map((draftKind) => {
+              const Icon = DRAFT_ICON[draftKind]
+              return (
+                <DropdownMenuItem
+                  key={draftKind}
+                  className="gap-2 text-xs"
+                  onSelect={() => {
+                    // The new card is the thing to look at: filters that would hide it are not a
+                    // useful answer to "start a picture".
+                    setKind('all')
+                    setTag(null)
+                    setQuery('')
+                    createDraft(draftKind, view === 'board' ? (boardCenterRef.current ?? undefined) : undefined)
+                  }}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {t(DRAFT_KIND_LABEL_KEY[draftKind])}
+                </DropdownMenuItem>
+              )
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <button
+          type="button"
+          className="inline-flex size-8 items-center justify-center rounded-[8px] text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+          onClick={() => void load()}
+          title={t('library.refresh')}
+          aria-label={t('library.refresh')}
+        >
           <RefreshCw className="h-3.5 w-3.5" />
-        </Button>
+        </button>
       </div>
 
       {view === 'grid' ? (
@@ -2000,7 +2021,7 @@ function DraftTile({
 }) {
   const { t } = useTranslation()
   const Icon = DRAFT_ICON[draft.kind]
-  const label = t(DRAFT_KIND_LABEL_KEY[draft.kind])
+  const label = t(DRAFT_KIND_TITLE_KEY[draft.kind])
   // The prompt names the card while there is one; a card that only carries a file says the file.
   const attached = draft.firstFrame ?? draft.lastFrame ?? draft.textSource ?? draft.references[0]
   const title = draft.prompt.trim() || attached?.split(/[\\/]/).pop() || label
@@ -2027,7 +2048,11 @@ function DraftTile({
       </div>
       <div className="min-w-0 px-0.5">
         <div className="truncate text-xs font-medium">{title}</div>
-        <div className="mt-0.5 truncate text-[10px] text-muted-foreground">{label}</div>
+        {/* A card that has no name yet already says what it is; repeating the kind under it is
+            the same word twice. */}
+        {title !== label && (
+          <div className="mt-0.5 truncate text-[10px] text-muted-foreground">{label}</div>
+        )}
       </div>
     </button>
   )

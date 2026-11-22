@@ -2744,7 +2744,6 @@ export function AssetBoard({
     }
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border/70 text-sm text-muted-foreground">
-        <Upload className="h-6 w-6 opacity-40" />
         <span>{t('canvas.emptyBoardHint')}</span>
         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-[8px] bg-background px-3 py-1.5 text-xs font-medium shadow-minimal transition-colors hover:bg-foreground/[0.03]">
           <Upload className="h-3.5 w-3.5" />
@@ -3032,12 +3031,12 @@ export function AssetBoard({
               label={draftTitleOf(
                 draft,
                 draft.kind === 'image'
-                  ? t('canvas.addImage')
+                  ? t('canvas.imageNode')
                   : draft.kind === 'video'
-                    ? t('canvas.addVideo')
+                    ? t('canvas.videoNode')
                     : draft.kind === 'audio'
-                      ? t('canvas.addAudio')
-                      : t('canvas.addText'),
+                      ? t('canvas.audioNode')
+                      : t('canvas.textNode'),
               )}
               selected={selectedDraftId === draft.id || selectedDraftIds.has(draft.id)}
               onPointerDown={(event) => startDraftDrag(event, draft)}
