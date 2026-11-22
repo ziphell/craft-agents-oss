@@ -4,9 +4,9 @@
  * A tab is **a path**. Not a kind, not an id: a project's canvas is `canvas.json` and a file is a
  * file, so "what is open" is one list of paths and the renderer decides per path what to draw
  * (`classifyFile` for files, the name for a canvas). Storing a kind would be a second place to
- * keep in sync with the first. The one exception is the project tab
- * (`PROJECT_DETAIL_PATH`): it is not a file, but it is always first — the panel's floor — and the
- * body draws the project's detail page for it.
+ * keep in sync with the first. The one exception is the library tab
+ * (`PROJECT_ASSETS_PATH`): it is not a file, but it is always first — the panel's floor — and the
+ * body draws the project's asset library for it.
  *
  * **View state, not project state** — the same rule as the panel's open/closed flag
  * (`canvas-layout.ts`): the project folder is a deliverable a person hands over, and "I had a
@@ -25,24 +25,31 @@ import { atom } from 'jotai'
 export interface SidePanelState {
   /** Absolute paths, in tab order. */
   paths: string[]
-  /** The path in front — the project tab when no file is. */
+  /** The path in front — the library tab when no file is. */
   active: string | null
 }
 
 /**
- * The panel's first tab: the project itself. It is a path so the strip stays one list, but nothing
- * on disk answers to it — the body draws the project's detail page instead of a file.
- */
-export const PROJECT_DETAIL_PATH = '__project_detail__'
-
-/**
- * The asset library's own tab.
+ * The panel's first tab: the project's asset library.
  *
  * The library is the project's media, and the board is one of its views — not a document of its
- * own (`assets/.index.json` holds the layout). So it is a tab without a path on disk, like the
- * project tab: the body draws `AssetLibrary`, and the grid/board switch lives inside it.
+ * own (`assets/.index.json` holds the layout). So it is a tab without a path on disk: the strip
+ * keeps one list of paths, and the body draws `AssetLibrary` for this one, with the grid/board
+ * switch living inside it.
+ *
+ * It is the floor rather than a document somebody opens: always first, never closable, and what
+ * is in front when nothing else is.
  */
 export const PROJECT_ASSETS_PATH = '__project_assets__'
+
+/**
+ * The floor tab's old identity.
+ *
+ * The first tab used to be the project's detail page. That page is no longer a tab this panel
+ * mounts — the project has its own surface for it — so a stored list that still names it drops it
+ * on read instead of falling through to the file viewer.
+ */
+const LEGACY_DETAIL_PATH = '__project_detail__'
 
 /**
  * The suffix cuts used before `.reel`.
@@ -62,19 +69,20 @@ export const sidePanelMapAtom = atomWithStorage<Record<string, SidePanelState>>(
 export function normalizeSidePanelState(state: SidePanelState | undefined): SidePanelState {
   const stored = Array.isArray(state?.paths)
     ? state.paths.filter(
-        // `PROJECT_DETAIL_PATH` is added back below; a stored `.../assets` tab addressed the folder
-        // as if it were a file (the library now has its own tab, `PROJECT_ASSETS_PATH`); and a
-        // legacy cut tab would show as JSON.
+        // The floor tab is added back below, so a stored copy of it is a duplicate; the detail page
+        // it used to be is no longer a tab at all; a stored `.../assets` tab addressed the folder
+        // as if it were a file; and a legacy cut tab would show as JSON.
         (path) =>
-          path !== PROJECT_DETAIL_PATH &&
+          path !== PROJECT_ASSETS_PATH &&
+          path !== LEGACY_DETAIL_PATH &&
           !path.replace(/\\/g, '/').endsWith('/assets') &&
           !path.toLowerCase().endsWith(LEGACY_EDIT_SUFFIX),
       )
     : []
-  // The project is the panel's floor, not a tab somebody opens: it is always first, and it is what
+  // The library is the panel's floor, not a tab somebody opens: it is always first, and it is what
   // is in front when nothing else is.
-  const paths = [PROJECT_DETAIL_PATH, ...stored]
-  if (stored.length === 0) return { paths, active: PROJECT_DETAIL_PATH }
+  const paths = [PROJECT_ASSETS_PATH, ...stored]
+  if (stored.length === 0) return { paths, active: PROJECT_ASSETS_PATH }
   const active = state?.active && paths.includes(state.active) ? state.active : stored[stored.length - 1]!
   return { paths, active }
 }
@@ -104,20 +112,20 @@ export function useSidePanel(projectId: string | null | undefined) {
 
   const close = useCallback(
     (path: string) => {
-      // The project tab is the panel's floor: it has no close button, and a request to close it is
+      // The library tab is the panel's floor: it has no close button, and a request to close it is
       // not a request to empty the panel.
-      if (path === PROJECT_DETAIL_PATH) return
+      if (path === PROJECT_ASSETS_PATH) return
       update((current) => {
         const index = current.paths.indexOf(path)
         if (index === -1) return current
         const remaining = current.paths.filter(
-          (candidate) => candidate !== path && candidate !== PROJECT_DETAIL_PATH,
+          (candidate) => candidate !== path && candidate !== PROJECT_ASSETS_PATH,
         )
-        const paths = [PROJECT_DETAIL_PATH, ...remaining]
+        const paths = [PROJECT_ASSETS_PATH, ...remaining]
         if (current.active !== path) return { paths, active: current.active }
         // Closing the front tab brings the one to its right forward (or its left, at the end); the
-        // project tab is what is left when there are no files.
-        const next = remaining[Math.min(Math.max(index - 1, 0), remaining.length - 1)] ?? PROJECT_DETAIL_PATH
+        // library is what is left when there are no files.
+        const next = remaining[Math.min(Math.max(index - 1, 0), remaining.length - 1)] ?? PROJECT_ASSETS_PATH
         return { paths, active: next }
       })
     },

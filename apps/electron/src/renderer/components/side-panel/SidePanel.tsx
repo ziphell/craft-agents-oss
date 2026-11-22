@@ -1,12 +1,11 @@
 /**
- * The side panel: one panel holding the project's detail page, its asset library and its files, as
- * tabs.
+ * The side panel: one panel holding the project's asset library and its files, as tabs.
  *
- * The first tab is the project itself (`PROJECT_DETAIL_PATH`) — fixed, always there, and drawn as
- * `ProjectInfoPage`. The library has its own tab (`PROJECT_ASSETS_PATH`): the grid and the board are
- * two views of it, so neither is a document to open. Every other tab is a **path** (see
- * `atoms/side-panel.ts`), and is whatever `classifyFile` says it is. Nothing here guesses a format
- * twice.
+ * The first tab is the project's asset library (`PROJECT_ASSETS_PATH`) — fixed, always there, and
+ * never closable. The grid and the board are two views of it, so neither is a document to open.
+ * Every other tab is a **path** (see `atoms/side-panel.ts`), and is whatever `classifyFile` says it
+ * is. Nothing here guesses a format twice. The project's own detail page is not a tab: it has its
+ * own surface elsewhere, and the panel keeps its first slot for the thing people come here for.
  *
  * What it deliberately is not: a second editor. A text file goes to `SourceFilePane`, which is the
  * same pane the overlays use, so the save machinery, the conflict answer and the external-change
@@ -22,7 +21,7 @@ import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useSetAtom } from 'jotai'
-import { Code2, Eye, FileAudio, FileText, Film, FolderKanban, Globe, Images, Loader2, Maximize2, Minimize2, PanelRightClose, Pencil, Scissors, PanelsTopLeft, Plus, Search, Trash2, Workflow, X } from 'lucide-react'
+import { Code2, Eye, FileAudio, FileText, Film, Globe, Images, Loader2, Maximize2, Minimize2, PanelRightClose, Pencil, Scissors, PanelsTopLeft, Plus, Search, Trash2, Workflow, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   classifyFile,
@@ -39,13 +38,12 @@ import { emptyDocument, isReelPath, REEL_EXTENSION, reelNameOf } from '@craft-ag
 import { mediaKindOfFile } from '@craft-agent/shared/media/file-kind'
 import type { SessionFile } from '@craft-agent/shared/protocol'
 import { requestFileEditorAtom } from '@/atoms/file-editor'
-import { PROJECT_ASSETS_PATH, PROJECT_DETAIL_PATH, useSidePanel } from '@/atoms/side-panel'
+import { PROJECT_ASSETS_PATH, useSidePanel } from '@/atoms/side-panel'
 import { EditSurface } from '@/components/edit/EditSurface'
 import { AssetLibrary } from '@/components/library/AssetLibrary'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { mediaUrl } from '@/lib/media-url'
-import ProjectInfoPage from '@/pages/ProjectInfoPage'
 
 export interface SidePanelProps {
   workspaceId: string
@@ -246,15 +244,16 @@ export function SidePanel({ workspaceId, project, sessionId, onClose, focused, o
 <div className="flex h-full min-h-0 flex-col">
       {/* The strip *is* the title bar: the tabs say what is open, and nothing says "side panel".
           Canvas support has been removed; legacy canvas paths are filtered out. */}
-      <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-border/50 pl-2.5 pr-1.5">
+      <div className="flex h-[42px] shrink-0 items-center gap-1 border-b border-border/50 pl-2.5 pr-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
           {state.paths.filter((path) => !isCanvasPath(path, project.folderPath)).map((path) => (
             <div
               key={path}
               className={cn(
                 'group flex shrink-0 items-center gap-1.5 rounded-md pl-2 py-1 text-[12px] transition-colors',
-                // The project tab has no close button, so its label needs the padding the X would take.
-                path === PROJECT_DETAIL_PATH ? 'pr-2' : 'pr-1',
+                // The library is the panel's floor and has no close button, so its label needs the
+                // padding the X would take.
+                path === PROJECT_ASSETS_PATH ? 'pr-2' : 'pr-1',
                 path === active ? 'bg-foreground/[0.07] text-foreground' : 'text-muted-foreground hover:bg-foreground/[0.04]',
               )}
             >
@@ -262,31 +261,19 @@ export function SidePanel({ workspaceId, project, sessionId, onClose, focused, o
                 type="button"
                 className="flex items-center gap-1.5"
                 onClick={() => setActive(path)}
-                title={
-                  path === PROJECT_DETAIL_PATH
-                    ? project.config.name
-                    : path === PROJECT_ASSETS_PATH
-                      ? t('sidePanel.assetsLibrary')
-                      : path
-                }
+                title={path === PROJECT_ASSETS_PATH ? t('sidePanel.assetsLibrary') : path}
               >
-                {path === PROJECT_DETAIL_PATH ? (
-                  <FolderKanban className="h-3.5 w-3.5 opacity-60" />
-                ) : path === PROJECT_ASSETS_PATH ? (
+                {path === PROJECT_ASSETS_PATH ? (
                   <Images className="h-3.5 w-3.5 opacity-60" />
                 ) : (
                   <FileText className="h-3.5 w-3.5 opacity-60" />
                 )}
                 <span className="max-w-[200px] truncate">
-                  {path === PROJECT_DETAIL_PATH
-                    ? project.config.name
-                    : path === PROJECT_ASSETS_PATH
-                      ? t('sidePanel.assetsLibrary')
-                      : nameOf(path)}
+                  {path === PROJECT_ASSETS_PATH ? t('sidePanel.assetsLibrary') : nameOf(path)}
                 </span>
               </button>
-              {/* The project tab is the panel's floor: it is always there and has nothing to close. */}
-              {path !== PROJECT_DETAIL_PATH && (
+              {/* The library is the panel's floor: it is always there and has nothing to close. */}
+              {path !== PROJECT_ASSETS_PATH && (
                 <button
                   type="button"
                   className="rounded p-1 opacity-0 transition-opacity group-hover:opacity-70 hover:bg-foreground/[0.08] hover:opacity-100"
@@ -316,16 +303,19 @@ export function SidePanel({ workspaceId, project, sessionId, onClose, focused, o
             <Plus className="h-4 w-4" />
           </button>
         </div>
-        {/* Closing the panel sits beside expanding it, so opening and closing stay one place. */}
+        {/* Closing the panel sits beside expanding it, so opening and closing stay one place.
+            Both controls are drawn exactly like the `+` beside them — same 26px chip, same
+            `bg-background shadow-minimal` edge, same 16px icon — so the strip reads as one row
+            of equal buttons instead of one bordered button and two bare glyphs. */}
         {onClose && (
           <button
             type="button"
             onClick={onClose}
             title={t('chat.panelClose')}
             aria-label={t('chat.panelClose')}
-            className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+            className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground shadow-minimal transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
           >
-            <PanelRightClose className="h-3.5 w-3.5" />
+            <PanelRightClose className="h-4 w-4" />
           </button>
         )}
         {onToggleFocus && (
@@ -335,9 +325,9 @@ export function SidePanel({ workspaceId, project, sessionId, onClose, focused, o
             title={focused ? t('sidePanel.collapse') : t('sidePanel.expand')}
             aria-label={focused ? t('sidePanel.collapse') : t('sidePanel.expand')}
             aria-pressed={focused}
-            className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
+            className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground shadow-minimal transition-colors hover:bg-foreground/[0.06] hover:text-foreground"
           >
-            {focused ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+            {focused ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
           </button>
         )}
       </div>
@@ -349,20 +339,8 @@ export function SidePanel({ workspaceId, project, sessionId, onClose, focused, o
             style={{ position: 'fixed', left: menuAt.left, top: menuAt.top }}
             className="z-[60] w-72 overflow-hidden rounded-lg border border-border/60 bg-popover p-1 shadow-modal-small"
           >
-            {/* The library is a destination, not a file: it is the first thing offered, because
-                "the project's media" is what a person opens this menu for most often. */}
-            <button
-              type="button"
-              onClick={() => {
-                open(PROJECT_ASSETS_PATH)
-                setMenuOpen(false)
-              }}
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-foreground/[0.06]"
-            >
-              <Images className="h-3.5 w-3.5 text-muted-foreground" />
-              {t('sidePanel.assetsLibrary')}
-            </button>
-            <div className="my-1 border-t border-border/60" />
+            {/* The library is the floor tab, so it is always on screen: it has no business in a menu
+                of things to open. What the menu offers is cuts and files. */}
             {cutFiles.length > 0 ? (
               <>
                 <div className="px-2 pb-1 pt-2 text-[10px] uppercase tracking-wide text-muted-foreground/70">{t('sidePanel.edits')}</div>
@@ -456,11 +434,7 @@ export function SidePanel({ workspaceId, project, sessionId, onClose, focused, o
             if (fileTab && path !== active && !mountedFiles.includes(path)) return null
             return (
             <div key={path} className={cn('absolute inset-0', path === active ? 'block' : 'hidden')}>
-              {path === PROJECT_DETAIL_PATH ? (
-                <div className="h-full min-h-0">
-                  <ProjectInfoPage projectSlug={project.config.slug} embedded />
-                </div>
-              ) : path === PROJECT_ASSETS_PATH ? (
+              {path === PROJECT_ASSETS_PATH ? (
                 <AssetLibrary
                   workspaceId={workspaceId}
                   projectId={projectId}
