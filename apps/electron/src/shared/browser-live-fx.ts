@@ -10,9 +10,9 @@ export interface BrowserLiveFxCornerRadii {
 export const BROWSER_LIVE_FX_BORDER = {
   width: '1.5px',
   style: 'solid',
-  color: 'var(--accent)',
+  color: 'color-mix(in srgb, var(--foreground) 30%, transparent)',
   boxShadow:
-    'inset 0 0 0 1px color-mix(in oklab, var(--accent) 45%, transparent), inset 0 0 20px color-mix(in oklab, var(--accent) 28%, transparent)',
+    'inset 0 0 0 1px color-mix(in srgb, var(--foreground) 14%, transparent), inset 0 0 20px color-mix(in srgb, var(--foreground) 10%, transparent)',
 } as const
 
 /**
@@ -73,14 +73,14 @@ export function resolvePagePanelShadow(isDark: boolean): string {
 }
 
 /**
- * Return border color + boxShadow with a concrete accent color value.
+ * Return border color + boxShadow with a concrete ink color value.
  * Use this when injecting styles into a foreign DOM (e.g. CDP overlay)
- * where `var(--accent)` would resolve against the page's stylesheet.
+ * where `var(--foreground)` would resolve against the page's stylesheet.
  */
-export function resolveBrowserLiveFxBorder(accentColor: string): { color: string; boxShadow: string } {
+export function resolveBrowserLiveFxBorder(inkColor: string): { color: string; boxShadow: string } {
   return {
-    color: accentColor,
-    boxShadow: `inset 0 0 0 1px color-mix(in oklab, ${accentColor} 45%, transparent), inset 0 0 20px color-mix(in oklab, ${accentColor} 28%, transparent)`,
+    color: `color-mix(in srgb, ${inkColor} 30%, transparent)`,
+    boxShadow: `inset 0 0 0 1px color-mix(in srgb, ${inkColor} 14%, transparent), inset 0 0 20px color-mix(in srgb, ${inkColor} 10%, transparent)`,
   }
 }
 

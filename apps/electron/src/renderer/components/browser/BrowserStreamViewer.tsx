@@ -1816,10 +1816,11 @@ export function BrowserStreamViewer({ workspaceId }: BrowserStreamViewerProps) {
 
             {/*
               The agent's frame, the same shape the local browser window draws: a 1.5px
-              accent line around the page's rectangle with the glow inside it, and what the
-              conversation is doing in the top-right corner. The layer also takes input —
-              a tab an agent holds takes none from the person — and lifting it is the chip
-              (the same take-over the rail's lock performs).
+              foreground line around the page's rectangle with the glow inside it, and what
+              the conversation is doing in the top-right corner — its current tool call, in
+              words. The layer also takes input — a tab an agent holds takes none from the
+              person. That corner states the intent, and the lock beside it is the take-over
+              (the same action the rail's lock performs).
             */}
             {watchedHeld && currentInstance && currentTab && (
               <div className="absolute inset-0 z-20 cursor-not-allowed touch-none" aria-label={t('browser.tabInUse')}>
@@ -1833,25 +1834,30 @@ export function BrowserStreamViewer({ workspaceId }: BrowserStreamViewerProps) {
                       borderRadius: getBrowserLiveFxCornerRadii().topLeft,
                     }}
                   >
-                    <button
-                      type="button"
-                      onClick={() => { void takeOver(currentInstance.id, currentTab.id) }}
-                      title={t('browser.takeOverTab')}
-                      aria-label={t('browser.takeOverTab')}
-                      className="pointer-events-auto absolute right-2 top-2 flex max-w-[calc(100%-16px)] items-center gap-1.5 rounded-[7px] bg-[rgba(2,6,23,0.82)] py-1 pl-2 pr-1 text-[11px] leading-[1.2] transition-colors hover:bg-[rgba(2,6,23,0.92)]"
+                    <div
+                      className="pointer-events-none absolute right-2 top-2 flex max-w-[calc(100%-16px)] items-center gap-1.5 rounded-[7px] bg-[rgba(2,6,23,0.82)] py-0.5 pl-0.5 pr-2 text-[11px] leading-[1.2]"
                       style={{
                         color: 'rgba(236, 254, 255, 0.95)',
                         backdropFilter: 'blur(4px)',
                       }}
                     >
-                      <Lock className="h-3 w-3 shrink-0 text-accent" />
-                      <span className="min-w-0 truncate">{currentInstance.agentControlLabel || t('browser.tabInUse')}</span>
-                      {/* The action says itself: this chip *is* the unlock, so it has to read
-                          as a button rather than as a caption. */}
-                      <span className="shrink-0 whitespace-nowrap rounded-[5px] bg-accent/20 px-1.5 py-0.5 font-medium text-accent">
-                        {t('browser.takeOverTab')}
+                      {/* The intent is what the conversation is doing here — a short description
+                          of its current tool call. The lock beside it is the control: one click
+                          unlocks the tab and hands the page back, the same action the rail's
+                          lock performs. The text itself is not a button. */}
+                      <button
+                        type="button"
+                        onClick={() => { void takeOver(currentInstance.id, currentTab.id) }}
+                        title={t('browser.takeOverTab')}
+                        aria-label={t('browser.takeOverTab')}
+                        className="pointer-events-auto grid h-4 w-4 shrink-0 place-items-center rounded-[4px] text-accent transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      >
+                        <Lock className="h-3 w-3" />
+                      </button>
+                      <span className="min-w-0 truncate">
+                        {currentInstance.agentControlLabel || t('browser.tabInUse')}
                       </span>
-                    </button>
+                    </div>
                   </div>
                 )}
               </div>
