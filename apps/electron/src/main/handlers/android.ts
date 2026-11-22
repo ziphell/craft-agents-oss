@@ -11,12 +11,14 @@
 
 import {
   RPC_CHANNELS,
+  type AndroidInputResult,
   type AndroidStreamInput,
   type AndroidStreamStartRequest,
 } from "../../shared/types";
 import { pushTyped, type RpcServer } from "@craft-agent/server-core/transport";
 import type { HandlerDeps } from "./handler-deps";
 import { androidPaneManager } from "../android-pane-manager";
+import { AndroidInputError } from "../android-helper";
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.androidPane.STATUS,
@@ -40,6 +42,11 @@ export function registerAndroidHandlers(
       { to: "all" },
       event,
     );
+  });
+  // The phone's keyboard is shared property: whoever holds it, every pane showing that phone should
+  // say the same thing about it.
+  androidPaneManager.setStateListener((event) => {
+    pushTyped(server, RPC_CHANNELS.androidPane.STATE_CHANGED, { to: "all" }, event);
   });
   // Availability changes are global too: a pane in any window has to hear that the phone it was
   // showing was unplugged, or that the one it was waiting for came back.
@@ -98,12 +105,45 @@ export function registerAndroidHandlers(
   );
 
   server.handle(
+    RPC_CHANNELS.androidPane.OPEN_TEXT_SETUP,
+    async (_ctx, serial: string) => androidPaneManager.openTextSetup(serial),
+  );
+
+  server.handle(
+    RPC_CHANNELS.androidPane.OPEN_ACCESSIBILITY_SETTINGS,
+    async (_ctx, serial: string) => androidPaneManager.openAccessibilitySettings(serial),
+  );
+
+  server.handle(
+    RPC_CHANNELS.androidPane.OPEN_IME_SETTINGS,
+    async (_ctx, serial: string) => androidPaneManager.openImeSettings(serial),
+  );
+
+  server.handle(
     RPC_CHANNELS.androidPane.STREAM_INPUT,
-    async (_ctx, streamId: string, events: AndroidStreamInput[]) => {
+    async (
+      _ctx,
+      streamId: string,
+      events: AndroidStreamInput[],
+    ): Promise<AndroidInputResult> => {
       // A pointer burst arrives as a batch; the order is the gesture, so they are applied in it.
       for (const event of Array.isArray(events) ? events : []) {
-        await androidPaneManager.input(streamId, event);
+        try {
+          await androidPaneManager.input(streamId, event);
+        } catch (error) {
+          void error;
+          // A refused write is an answer, not a fault: the pane turns the case into its own words
+          // instead of showing the host's English to someone reading a Chinese interface.
+          if (error instanceof AndroidInputError) {
+            return { refusal: error.refusal, detail: error.message };
+          }
+          throw error;
+        }
       }
+      // A paste replaced whatever the phone had on its clipboard; the pane says so once.
+      return androidPaneManager.takePasted(streamId)
+        ? { refusal: null, via: "paste" }
+        : { refusal: null };
     },
   );
 }

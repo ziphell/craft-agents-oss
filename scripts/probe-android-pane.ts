@@ -23,7 +23,14 @@ import {
 
 const SERIAL = process.env.SERIAL ?? 'S2D7N18C28010103'
 const JAR = process.env.SCRCPY_SERVER ?? 'apps/electron/resources/scrcpy-server'
-const REMOTE = '/data/local/tmp/craft-scrcpy.jar'
+/**
+ * A name per run, for the same reason the manager uses one: scrcpy's `CleanUp` deletes the jar it
+ * was started with a moment *after* the session ends. With a fixed name, a run that is killed
+ * leaves a CleanUp that deletes the *next* run's copy — and `app_process` then prints "Aborted"
+ * while the client waits for a video socket that will never open. Measured on the Xiaomi: the
+ * probe hung there until the timeout.
+ */
+const REMOTE = `/data/local/tmp/craft-probe-${Date.now().toString(36)}.jar`
 
 const ok = (label: string, pass: boolean, detail = '') =>
   console.log(`${pass ? 'PASS' : 'FAIL'}  ${label}${detail ? ` — ${detail}` : ''}`)

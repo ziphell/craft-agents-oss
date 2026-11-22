@@ -15,6 +15,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useAtomValue } from 'jotai'
+import { androidViewOpenAtom } from '@/atoms/android-pane'
 import { useTranslation } from 'react-i18next'
 import * as Icons from 'lucide-react'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@craft-agent/ui'
@@ -58,6 +59,7 @@ export function AndroidTopBarControl({
 }) {
   const { t } = useTranslation()
   const session = useAtomValue(sessionAtomFamily(sessionId ?? ''))
+  const paneOpen = useAtomValue(androidViewOpenAtom)
   const [devices, setDevices] = useState<AndroidDeviceInfo[]>([])
   /** The reason no phone is usable, as a token the copy is chosen from — not adb's sentence. */
   const [problemKind, setProblemKind] = useState<AndroidPaneStatus['problemKind']>(null)
@@ -89,6 +91,13 @@ export function AndroidTopBarControl({
       setLoaded(true)
     }
   }, [])
+
+  useEffect(() => {
+    // The hint belongs to the trigger, and the pane covers that trigger. A covered element gets no
+    // `pointerleave`, so the hint stayed up over the picture until the pointer finally moved
+    // (用户报告). Opening the pane is the end of the hint, state or no state.
+    if (paneOpen) setTipOpen(false)
+  }, [paneOpen])
 
   useEffect(() => {
     // No status read on mount: `status` starts the adb watcher, and the top bar is always up. A

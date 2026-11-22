@@ -69,7 +69,7 @@ agent that asked for "tap then type" should not type into whatever happened to b
 
 | command | notes |
 | --- | --- |
-| `status` | model, size, whether the helper is ready, and the attached phones |
+| `status` | model, size, `helper` (`ready` / `off` / `outdated`), `input` (`controller` / `helper`), `keyboard` (`craft` / `system`), and the attached phones |
 | `use <serial>` | with several phones attached, which one this session drives |
 | `snapshot [--query <text>]` | the element list (**needs the helper**); `--query` keeps only matching elements, which is how you check a value that was just typed |
 | `screenshot [--out <path>]` | with `--out` the reply names the file instead of carrying the picture; the file is the same 1× picture |
@@ -77,10 +77,31 @@ agent that asked for "tap then type" should not type into whatever happened to b
 | `swipe <x1> <y1> <x2> <y2> [ms]` | one finger, straight line |
 | `scroll up\|down [n]` | a flick at the middle of the screen; `n` is 1–10 |
 | `helper` | installs/enables the accessibility helper — what `type` needs for non-ASCII |
-| `type <text>` | **appends** to the focused field; non-ASCII (**Chinese**) needs the helper |
-| `key back\|home\|recents\|power\|enter\|del` | |
+| `type <text>` | **appends** to the focused field. ASCII goes as keystrokes; anything else is committed through Craft's input method on the phone (which is why no keyboard shows up), falling back to the helper's field write and then to a paste |
+| `key back\|home\|recents\|power\|enter\|del` | with `input: helper` only back/home/recents exist — the rest answer an error that says why |
 | `launch <package>` | starts an app by package name |
 | `stop` | gives the phone back now |
+
+## Input: two ways a touch can travel
+
+`status.input` says which one this phone uses, and it changes what you can aim.
+
+| | `controller` | `helper` |
+| --- | --- | --- |
+| how | a real pointer through scrcpy | one accessibility gesture per press |
+| drag | follows the finger as it moves | a straight line between two points |
+| scroll | a wheel event | a short flick (direction and roughly distance, no momentum) |
+| keys | all of them | back / home / recents only |
+| latency | immediate | a beat behind, and `tap` resolves before the screen has changed |
+
+`helper` is what a ROM gives when it withholds `INJECT_EVENTS` from its shell — MIUI does, unless
+「USB debugging (Security settings)」 is on. It is not a fault to work around: on that phone a real
+pointer is simply unavailable. So prefer `tap` on a snapshot token, keep drags short and
+axis-aligned, and after a `tap` read the screen again instead of assuming the next frame is the
+result (with `helper` the gesture completes before the UI settles).
+
+`input: helper` also means **the helper is not optional**: it is the only way to touch the phone.
+If `status.helper` is `off` there, the phone can be watched and nothing else.
 
 ## Tokens, not coordinates
 
@@ -95,8 +116,17 @@ the point to pass.
 ## Text
 
 - ASCII travels over the control channel, so it types with or without the helper.
-- Non-ASCII is written into the focused field by the accessibility helper, because adb's keyboard
-  map has no Chinese; without the helper `type` refuses those characters and `status` says so.
+- Non-ASCII leaves adb behind: `injectText` maps characters through the phone's key map, which has
+  no Chinese, so the text is committed through **Craft's input method** on the phone — the same
+  door typing uses, which means *every* field takes it and no keyboard appears over the screen.
+- `status.keyboard` says which method is in play. `craft` is that input method (as above).
+  `system` is the phone's own keyboard: most apps still take text, but a few fields refuse writes
+  — a browser's address bar is the measured case — and the keyboard covers part of the screen.
+  When a field refuses the input method too, the text is pasted, which replaces whatever the phone
+  had on its clipboard.
+- The input method is switched by Craft when it drives and handed back when it stops. If you see
+  `system` while a run is in progress, the phone's shell withheld the switch (some ROMs do); typing
+  then depends on the helper alone.
 - `type` **appends**. To replace a field, focus it, then use `key del` per character or clear it on
   the phone.
 - If `status` says *helper: not set up*, run `helper`: it installs or enables the accessibility

@@ -58,6 +58,49 @@ function readJsonObject(path: string): Record<string, unknown> | null {
 }
 
 /**
+ * The protocol number exists twice — in the helper's Java and in this build's TypeScript — and the
+ * two must agree.
+ *
+ * Bumping one is invisible until someone types: the phone answers every ping while the host refuses
+ * every call, so the picture works and text does not (measured: the helper shipped as 3 while the
+ * host still said 2). Cheaper to fail here than to explain a badge that says "Craft 输入法" over a
+ * phone where typing is dead.
+ */
+function helperProtocolCheck(electronDir: string): AssetCheck {
+  const label = 'helper protocol (java ↔ host)'
+  const javaPath = join(
+    electronDir,
+    '..',
+    'android-helper',
+    'app',
+    'src',
+    'main',
+    'java',
+    'com',
+    'craftagent',
+    'helper',
+    'CraftAccessibilityService.java',
+  )
+  const hostPath = join(electronDir, 'src', 'main', 'android-helper.ts')
+  try {
+    const java = /PROTOCOL_VERSION\s*=\s*(\d+)/.exec(readFileSync(javaPath, 'utf8'))?.[1]
+    const host = /HELPER_PROTOCOL\s*=\s*(\d+)/.exec(readFileSync(hostPath, 'utf8'))?.[1]
+    if (java === undefined || host === undefined) {
+      return { label, path: hostPath, ok: false, required: true, hint: 'one of the constants moved' }
+    }
+    return {
+      label,
+      path: hostPath,
+      ok: java === host,
+      required: true,
+      hint: `java says ${java}, host says ${host} — bump both, then rebuild the APK`,
+    }
+  } catch (error) {
+    return { label, path: hostPath, ok: false, required: true, hint: String(error) }
+  }
+}
+
+/**
  * The helper APK and its manifest are one fact in two files.
  *
  * The app reads the manifest to decide whether the phone's copy is old enough to replace, so a
@@ -231,6 +274,7 @@ export function checkAssets(electronDir: string): AssetCheck[] {
       join(electronDir, '..', 'android-helper', 'app', 'build.gradle.kts'),
     ),
   )
+  checks.push(helperProtocolCheck(electronDir))
 
   // ── local speech recognition: optional, and only the tiny VAD model ships ──
   // Without it a recording is transcribed as one chunk: subtitles still come out, their boundaries

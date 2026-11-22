@@ -217,6 +217,12 @@ public class CommandServer extends Thread {
 
             String token = headerToken != null ? headerToken : query.get("token");
             boolean authed = TokenStore.matches(token);
+            if (authed) {
+                // Any authenticated request — a ping included — is Craft being here. This is what
+                // keeps the input method invisible; silence is what brings the person's keyboard
+                // back (see `CraftImeService.onCreateInputView`).
+                ImeBridge.hostContact();
+            }
 
             if (path.equals("/ping") || path.equals("/")) {
                 sendJson(output, 200, buildPing(authed).toString());
@@ -270,6 +276,8 @@ public class CommandServer extends Thread {
             } else if (!authed) {
                 resp = unauthorizedJson();
             } else {
+                // The host is talking; while it does, the input method stays out of the way.
+                ImeBridge.hostContact();
                 resp = executeCommand(cmd, json);
             }
             byte[] bytes = resp.toString().getBytes(StandardCharsets.UTF_8);
@@ -289,6 +297,16 @@ public class CommandServer extends Thread {
     // ------------------------------------------------------------------ //
     // Commands
     // ------------------------------------------------------------------ //
+
+    /** Whether this input method is the one the system is currently using. */
+    private boolean isCraftImeSelected() {
+        String current = android.provider.Settings.Secure.getString(
+                service.getContentResolver(),
+                android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
+        return current != null
+                && current.startsWith(service.getPackageName() + "/")
+                && current.contains("CraftImeService");
+    }
 
     private JSONObject executeCommand(String cmd, JSONObject params) {
         JSONObject resp = new JSONObject();
@@ -357,6 +375,28 @@ public class CommandServer extends Thread {
                 case "clipboard":
                     resp.put("success", GestureController.setClipboard(service, params.optString("text", "")));
                     break;
+                case "ime_status":
+                    resp.put("success", true);
+                    resp.put("available", ImeBridge.available());
+                    resp.put("host_present", ImeBridge.hostPresent());
+                    resp.put("selected", isCraftImeSelected());
+                    break;
+                case "ime_commit":
+                    // The connection is the answer: no field focused means no connection, and that
+                    // is a fact to report rather than a reason to retry.
+                    resp.put("success", ImeBridge.commit(params.optString("text", "")));
+                    break;
+                case "ime_key":
+                    String key = params.optString("key", "");
+                    if ("del".equals(key)) {
+                        resp.put("success", ImeBridge.deleteBack());
+                    } else if ("enter".equals(key)) {
+                        resp.put("success", ImeBridge.sendKey(android.view.KeyEvent.KEYCODE_ENTER));
+                    } else {
+                        resp.put("success", false);
+                        resp.put("error", "Unknown key: " + key);
+                    }
+                    break;
                 case "global":
                     String action = params.optString("action", "");
                     resp.put("success", GestureController.performGlobalAction(service, action));
@@ -381,6 +421,22 @@ public class CommandServer extends Thread {
      * to upgrade, and token_set to decide whether to push its token. The
      * foreground package and activity are only disclosed to an authenticated caller.
      */
+    /**
+     * What this build can do, by name.
+     *
+     * The host used to require an equal `protocol_version`, which means a bump for one feature
+     * refused every other one: a newer app told an older helper it could not type Chinese at all
+     * (用户报告). Names age better than a number — a host uses what is here and degrades the rest,
+     * and a command that was never added is simply absent from this list.
+     */
+    private static final String[] FEATURES = {
+        "snapshot",  // the element tree, in the forms /snapshot and /dump answer
+        "gestures",  // tap / long_press / swipe / double_tap
+        "type",      // ACTION_SET_TEXT into the focused field
+        "clipboard", // write the device clipboard
+        "ime",       // ime_status / ime_commit / ime_key through CraftImeService
+    };
+
     private JSONObject buildPing(boolean authed) throws Exception {
         JSONObject r = new JSONObject();
         r.put("success", true);
@@ -388,10 +444,32 @@ public class CommandServer extends Thread {
         r.put("version_code", service.getVersionCode());
         r.put("version_name", service.getVersionName());
         r.put("protocol_version", CraftAccessibilityService.PROTOCOL_VERSION);
+        org.json.JSONArray features = new org.json.JSONArray();
+        for (String feature : FEATURES) {
+            features.put(feature);
+        }
+        r.put("features", features);
         r.put("port", port);
         r.put("auth_required", true);
         r.put("token_set", TokenStore.isSet());
         r.put("authenticated", authed);
+        // A picture of a sleeping or locked phone is a black rectangle with a status bar, and the
+        // pane cannot tell that from a broken stream. These two flags are free to ask for.
+        try {
+            android.os.PowerManager power =
+                    (android.os.PowerManager) service.getSystemService(android.content.Context.POWER_SERVICE);
+            r.put("screen_awake", power != null && power.isInteractive());
+            android.app.KeyguardManager keyguard =
+                    (android.app.KeyguardManager) service.getSystemService(android.content.Context.KEYGUARD_SERVICE);
+            r.put("screen_locked", keyguard != null && keyguard.isKeyguardLocked());
+            // A swipe-only keyguard can be dismissed by the app that owns the foreground window; a
+            // credential lock is not ours to bypass. The host needs to tell them apart, or it says
+            // "please unlock" for a lock it could have removed itself.
+            r.put("screen_secure", keyguard != null && keyguard.isKeyguardSecure());
+        } catch (Throwable t) {
+            r.put("screen_awake", org.json.JSONObject.NULL);
+            r.put("screen_locked", org.json.JSONObject.NULL);
+        }
         if (authed) {
             r.put("package", service.getCurrentPackageName());
             r.put("activity", service.getCurrentActivityName());

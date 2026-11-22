@@ -21,6 +21,7 @@ import type {
   AndroidStreamFrame,
   AndroidPaneStatus,
   AndroidControlChanged,
+  AndroidPhoneStateChanged,
   AndroidDevicesChanged,
   DeepLinkNavigation,
   TaskGenerateResult,
@@ -92,6 +93,7 @@ export interface BroadcastEventMap {
   [RPC_CHANNELS.androidPane.STREAM_ENDED]: [streamId: string, reason: string]
   /** The phone's pointer changed hands; every pane on that serial reacts. */
   [RPC_CHANNELS.androidPane.CONTROL_CHANGED]: [event: AndroidControlChanged]
+  [RPC_CHANNELS.androidPane.STATE_CHANGED]: [event: AndroidPhoneStateChanged]
   /** The attached phone list settled; panes re-read `status`. */
   [RPC_CHANNELS.androidPane.DEVICES_CHANGED]: [event: AndroidDevicesChanged]
   /** Device presence and who is driving it, for a pane that is open without a stream. */

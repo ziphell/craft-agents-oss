@@ -36,6 +36,8 @@ import {
 } from "@yume-chan/scrcpy";
 import type {
   AndroidControlChanged,
+  AndroidHelperState,
+  AndroidPhoneStateChanged,
   AndroidControllerInfo,
   AndroidDeviceDiagnostics,
   AndroidDevicesChanged,
@@ -48,7 +50,7 @@ import type {
   AndroidStreamStartResult,
 } from "@craft-agent/shared/protocol";
 import { mainLog } from "./logger";
-import { androidHelper } from "./android-helper";
+import { AndroidInputError, androidHelper } from "./android-helper";
 import { deviceListSignature } from "./android-device-state";
 import {
   adbExec,
@@ -108,6 +110,31 @@ export function logicalToPicture(
   };
 }
 
+/**
+ * Logical points to **device pixels** — the space the accessibility service draws gestures in.
+ *
+ * `dispatchGesture` takes real screen pixels, and the tool, the viewer and the manager all speak
+ * logical ones. On a phone where the two are the same number this is an identity; on the Xiaomi
+ * they differ by 2.75×, so skipping it put every tap near the top-left corner (用户报告).
+ */
+export function logicalToDevice(
+  x: number,
+  y: number,
+  size: {
+    deviceWidth: number;
+    deviceHeight: number;
+    logicalWidth: number;
+    logicalHeight: number;
+  },
+): { x: number; y: number } {
+  const logicalWidth = size.logicalWidth || size.deviceWidth;
+  const logicalHeight = size.logicalHeight || size.deviceHeight;
+  return {
+    x: Math.round((x * size.deviceWidth) / logicalWidth),
+    y: Math.round((y * size.deviceHeight) / logicalHeight),
+  };
+}
+
 function captureLongEdge(metrics: DisplayMetrics): number {
   const target =
     Math.max(metrics.logicalWidth, metrics.logicalHeight) * CAPTURE_SCALE;
@@ -115,6 +142,77 @@ function captureLongEdge(metrics: DisplayMetrics): number {
 }
 
 /** Android key codes we send. Literals, not enum members, so the names stay documented here. */
+/**
+ * Whether the server refused to build a controller, rather than failing for another reason.
+ *
+ * Only this case is worth a second attempt: the retry asks for less, so any other failure would be
+ * repeated with the same result. The server names it exactly — "Injecting input events requires
+ * the caller ... INJECT_EVENTS permission" — so the check is on that, not on a guess about the ROM.
+ */
+/** The server writes one line per message; its complaint about INJECT_EVENTS is one of them. */
+const NEWLINE = String.fromCharCode(10);
+
+function refusedControl(error: unknown): boolean {
+  const output = (error as { output?: unknown } | null)?.output;
+  const lines = Array.isArray(output) ? output.join(NEWLINE) : String(output ?? "");
+  const message = error instanceof Error ? error.message : String(error);
+  return /INJECT_EVENTS/.test(lines) || /INJECT_EVENTS/.test(message);
+}
+
+/**
+ * Paste into the focused field: clipboard first, then a real Ctrl+V.
+ *
+ * Key events have no return value, so the result is read back from the field itself — "sent" and
+ * "arrived" are different claims and only one of them is worth making. A paste that did not land
+ * throws, so a field that refuses both ways still says so instead of pretending.
+ */
+async function pasteInto(
+  serial: string,
+  controller: { injectKeyCode: (message: never) => Promise<void> },
+  text: string,
+): Promise<void> {
+  await androidHelper.setClipboard(serial, text);
+  for (const action of [AndroidKeyEventAction.Down, AndroidKeyEventAction.Up]) {
+    await controller.injectKeyCode({
+      action,
+      keyCode: 50, // KEYCODE_V
+      repeat: 0,
+      metaState: AndroidKeyEventMeta.Ctrl,
+    } as never);
+  }
+
+  // The tree trails the screen by a frame or two: reading at once sees the field as it was.
+  let observed = false;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    const current = await androidHelper.focusedText(serial);
+    if (current === null) break;
+    if (current.includes(text)) return;
+    // A field that reports nothing at all cannot testify either way. Measured on MIUI: a system
+    // dialog's `EditText` accepts the text and still dumps `text=""`, so treating silence as
+    // failure would report a write that worked. Verification is only worth having where the phone
+    // exposes what it holds — everywhere else the screen is the witness, not this code.
+    if (current !== "") observed = true;
+  }
+  if (!observed) {
+    log.info(
+      `paste on ${serial}: the field does not expose its text, so the result could not be read back`,
+    );
+    return;
+  }
+  throw new AndroidInputError(
+    "field-refuses",
+    "The field refused both the direct write and the paste.",
+  );
+}
+
+/** The keys an accessibility service can perform, by Android key code. */
+const GLOBAL_KEY: Record<number, string> = {
+  3: "home", // KEYCODE_HOME
+  4: "back", // KEYCODE_BACK
+  187: "recents", // KEYCODE_APP_SWITCH
+};
+
 const KEY = {
   HOME: 3,
   BACK: 4,
@@ -139,15 +237,30 @@ interface Session {
   /** The logical screen — the space callers send points in. */
   logicalWidth: number;
   logicalHeight: number;
+  /** The physical screen — what the accessibility service's gestures are drawn in. */
+  deviceWidth: number;
+  deviceHeight: number;
   codec: string;
   /** Who asked for it: `agent:<sessionId>`, or the viewer client's id. */
   clientId: string;
-  /** Held only to close the control channel; input does not go through it — see `input()`. */
-  controller: ScrcpyControlMessageWriter;
+  /**
+   * The control channel, when the phone allowed one. `null` on ROMs that refuse injected events:
+   * input then goes through the accessibility service (see `gestureInput`).
+   */
+  controller: ScrcpyControlMessageWriter | null;
   /** A pointer gesture in progress. Kept so `up` can carry the last point the viewer saw. */
   gesture: Gesture | null;
+  /**
+   * Set when a batch of input had to paste to get through.
+   *
+   * Kept on the session rather than returned from `input`: that answers one event at a time, while
+   * the fact belongs to the batch — and the handler reads it once the loop is done.
+   */
+  pasted?: boolean;
   stop: () => Promise<void>;
   lastTouchedAt: number;
+  /** How input reaches the phone: the control channel, or the accessibility service. */
+  inputVia: "controller" | "helper";
 }
 
 /**
@@ -219,6 +332,10 @@ function codecString(
 
 export class AndroidPaneManager {
   private readonly sessions = new Map<string, Session>();
+  /** What the phone's input method was before the pane took it, per device. */
+  private readonly imePrevious = new Map<string, string | null>();
+  /** One liveness ping per device while any pane or agent capture is open on it. */
+  private readonly heartbeats = new Map<string, ReturnType<typeof setInterval>>();
   /**
    * Who may send input, **per phone** (`serial → streamId`).
    *
@@ -356,8 +473,36 @@ export class AndroidPaneManager {
    * Same work `ensure()` does on first use, run early from a person's click — see
    * `AndroidHelper.setup` for why that distinction matters.
    */
+  /** Open the phone's input-method settings — the switch only a person can make on some ROMs. */
+  async openImeSettings(serial: string): Promise<boolean> {
+    return androidHelper.openInputMethodSettings(serial);
+  }
+
+  /**
+   * Take the person to the next step for text: the installer, the accessibility switch, or nothing
+   * when the phone is only missing wiring (which `ensure` repairs).
+   */
+  async openTextSetup(serial: string): Promise<"installer" | "accessibility" | "ready"> {
+    return androidHelper.openTextSetup(serial);
+  }
+
+  /** Open the phone's page for this accessibility service, where its switch is. */
+  async openAccessibilitySettings(serial: string): Promise<boolean> {
+    return androidHelper.openAccessibilitySettings(serial);
+  }
+
   async setupHelper(serial: string): Promise<AndroidHelperSetupResult> {
-    return androidHelper.setup(serial);
+    const result = await androidHelper.setup(serial);
+    // Installing is not the same as being usable: `setup` puts the APK on the phone and enables the
+    // service, while `ensure` forwards the port, hands over a token and waits for an answer. Doing
+    // both is what makes the badge that offered this actually go away.
+    await androidHelper.ensure(serial).catch((error) => {
+      log.warn(
+        `helper installed on ${serial} but not answering yet: ` +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    });
+    return result;
   }
 
   private deviceListener: ((event: AndroidDevicesChanged) => void) | null =
@@ -631,6 +776,27 @@ export class AndroidPaneManager {
   private controlListener: ((event: AndroidControlChanged) => void) | null =
     null;
 
+  private stateListener: ((event: AndroidPhoneStateChanged) => void) | null = null;
+
+  /** The input method each phone is on, as last observed — what makes a change a change. */
+  private readonly imeActive = new Map<string, boolean>();
+  /** How the helper stands, per phone — the one state the panes are told. */
+  private readonly helperStateOf = new Map<string, AndroidHelperState>();
+  /** Screen state per phone, so a change is only sent when it is one. */
+  private readonly screenOf = new Map<
+    string,
+    { awake: boolean | null; locked: boolean | null; secure: boolean | null }
+  >();
+  /** Whether the helper package existed at the last tick, per phone. */
+  private readonly installedOf = new Map<string, boolean | null>();
+  /** When recovery was last attempted, per phone — the helper is not set up on every tick. */
+  private readonly recoveryAt = new Map<string, number>();
+
+  /** The host forwards this to every pane; the manager knows nothing about the transport. */
+  setStateListener(listener: ((event: AndroidPhoneStateChanged) => void) | null): void {
+    this.stateListener = listener;
+  }
+
   /** The host forwards this to every pane; the manager itself knows nothing about the transport. */
   setControlListener(
     listener: ((event: AndroidControlChanged) => void) | null,
@@ -696,12 +862,31 @@ export class AndroidPaneManager {
 
     // Chinese needs the accessibility helper; video, touch and keys do not. A phone without it
     // still gives a usable pane, so this is a downgrade rather than a reason to fail the start.
-    await androidHelper.ensure(target.serial).catch((error) => {
-      log.warn(
-        `accessibility helper unavailable on ${target.serial}: ` +
-          (error instanceof Error ? error.message : String(error)),
-      );
-    });
+    const helperSync = await androidHelper
+      .ensure(target.serial)
+      .catch((error) => {
+        log.warn(
+          `accessibility helper unavailable on ${target.serial}: ` +
+            (error instanceof Error ? error.message : String(error)),
+        );
+        return { upgradedFrom: null, version: null };
+      });
+
+    // Typing goes through Craft's input method while the pane is open: it reaches every field,
+    // including the ones that refuse accessibility actions, and it has no keyboard to cover the
+    // picture. What it displaced is remembered so it can be handed back on the way out.
+    const ime = await androidHelper
+      .ensureIme(target.serial)
+      .catch((error) => {
+        log.warn(
+          `input method not switched on ${target.serial}: ` +
+            (error instanceof Error ? error.message : String(error)),
+        );
+        return { switched: false, previous: null, blocked: true };
+      });
+    // A second session on the same phone finds it already switched and displaces nothing, so the
+    // first session's answer is what gets handed back at the end.
+    if (ime.previous !== null) this.imePrevious.set(target.serial, ime.previous);
 
     // The logical screen decides the capture: at 1× the picture an agent looks at is the space
     // its taps are expressed in, so nothing has to be rescaled between seeing and acting.
@@ -722,17 +907,28 @@ export class AndroidPaneManager {
       remoteJar,
     );
 
-    const scrcpy = await AdbScrcpyClient.start(
-      adb as never,
-      remoteJar,
-      new AdbScrcpyOptions3_3_3(
-        {
-          video: true,
-          audio: false,
-          control: true,
-          maxSize,
-          maxFps: MAX_FPS,
-          videoBitRate: VIDEO_BIT_RATE,
+    /**
+     * Start the session, giving up the control channel if the ROM will not have one.
+     *
+     * MIUI without 「USB debugging (Security settings)」 refuses `INJECT_EVENTS` to the scrcpy
+     * server, which makes it exit — and with `control=true` that takes the video down with it. The
+     * phone then answers "no picture" to a request for "picture and touch", so the second attempt
+     * asks for what it can actually give and the pane drives input through the accessibility
+     * service instead. Measured on the M2011J18C: control=true → server exits; control=false →
+     * frames arrive.
+     */
+    const startScrcpy = (control: boolean) =>
+      AdbScrcpyClient.start(
+        adb as never,
+        remoteJar,
+        new AdbScrcpyOptions3_3_3(
+          {
+            video: true,
+            audio: false,
+            control,
+            maxSize,
+            maxFps: MAX_FPS,
+            videoBitRate: VIDEO_BIT_RATE,
           // Keep the panel on while somebody is watching: without this the screen sleeps on its
           // own timer and the stream goes black, which reads as "the pane broke".
           stayAwake: true,
@@ -740,6 +936,44 @@ export class AndroidPaneManager {
         {},
       ) as never,
     );
+
+    // Decided from a fact, not from a failure: a phone that withholds INJECT_EVENTS from its shell
+    // gives the scrcpy server a video socket and then kills it when it builds the controller — so
+    // the session starts, the picture plays, and every tap is silently lost. Asked up front, on a
+    // key that changes nothing.
+    let inputVia: "controller" | "helper" = "controller";
+    const canControl = await androidHelper.canInjectEvents(target.serial).catch(() => true);
+    if (!canControl) {
+      inputVia = "helper";
+      log.warn(
+        `${target.serial} does not allow injected input (MIUI: 「USB 调试（安全设置）」is off); ` +
+          "streaming video and driving input through the accessibility service",
+      );
+    }
+
+    let scrcpy: Awaited<ReturnType<typeof startScrcpy>>;
+    try {
+      log.info(`scrcpy start on ${target.serial} (control=${canControl})`);
+      scrcpy = await startScrcpy(canControl);
+      log.info(`scrcpy started on ${target.serial} (control=${canControl})`);
+    } catch (error) {
+      // The probe can be wrong (a ROM may grant the shell and still refuse the server), so the
+      // failure is still handled: give up the control channel rather than the whole session.
+      if (canControl && refusedControl(error)) {
+        log.warn(`${target.serial} refused the control channel mid-start; retrying without it`);
+        inputVia = "helper";
+        scrcpy = await startScrcpy(false);
+      } else {
+        // Say what the server said: this is the one failure mode whose message is only visible
+        // inside the library's exception, and "no picture" alone explains nothing.
+        log.error(
+          `scrcpy failed on ${target.serial}: ` +
+            (error instanceof Error ? error.message : String(error)) +
+            ` | output: ${JSON.stringify((error as { output?: unknown } | null)?.output ?? null).slice(0, 400)}`,
+        );
+        throw error;
+      }
+    }
 
     const video = (await (scrcpy.videoStream as never)) as {
       metadata: Promise<{
@@ -760,9 +994,12 @@ export class AndroidPaneManager {
       meta.codec?.level,
     );
     const controller = scrcpy.controller;
-    if (!controller) {
+    if (!controller && inputVia === "controller") {
+      // Only unexpected when a control channel was asked for: then the phone gave a picture and
+      // nothing else, and the pane would be silently read-only. When `inputVia` is `helper` the
+      // absence is the plan, and input goes through the accessibility service instead.
       throw new Error(
-        "scrcpy started without a control channel, so the pane would be read-only.",
+        "scrcpy answered with a video stream but no control channel, which was not asked for.",
       );
     }
 
@@ -779,9 +1016,12 @@ export class AndroidPaneManager {
       height: meta.height,
       logicalWidth: metrics.logicalWidth,
       logicalHeight: metrics.logicalHeight,
+      deviceWidth: metrics.width,
+      deviceHeight: metrics.height,
       codec,
       clientId: options.clientId,
       controller: controller as never,
+      inputVia,
       gesture: null,
       lastTouchedAt: Date.now(),
       stop: async () => {
@@ -795,6 +1035,19 @@ export class AndroidPaneManager {
     // opened to watch, not a claim that blocks the work. The person's stream becomes a watcher and
     // its UI locks; when the agent lets go, `release()` hands the pointer back to it.
     this.sessions.set(streamId, session);
+
+    // Say "still here" while the pane is open. The input method hides itself on contact and shows
+    // its way out after a minute of silence, so silence here would hand the phone's keyboard back
+    // mid-session — and after a crash it would leave one there, which is the trap this avoids.
+    this.imeActive.set(target.serial, ime.switched);
+    if (!this.heartbeats.has(target.serial)) {
+      this.heartbeats.set(
+        target.serial,
+        setInterval(() => {
+          void this.observePhone(target.serial);
+        }, 10_000),
+      );
+    }
     const currentController = this.controllers.get(target.serial);
     const currentHolder = currentController
       ? this.sessions.get(currentController)
@@ -825,6 +1078,16 @@ export class AndroidPaneManager {
       height: metrics.logicalHeight,
       codec,
       controller: this.controllers.get(target.serial) === streamId,
+      inputVia,
+      imeSwitched: ime.switched,
+      // Told only when a switch was wanted and the ROM refused: on MIUI `ime set` needs the same
+      // USB-debugging security switch as injected events, so text falls back to field writes.
+      imeBlocked: ime.blocked,
+      helperState: await androidHelper.helperState(target.serial).catch(() => "off" as const),
+      helperUpgraded:
+        helperSync.upgradedFrom !== null && helperSync.version !== null
+          ? { from: helperSync.upgradedFrom, to: helperSync.version }
+          : null,
       // Who was driving when we joined; `null` when that is us. A watcher's pane shows this as a
       // lock and does not send input at all (the manager would refuse it anyway).
       heldBy:
@@ -905,9 +1168,204 @@ export class AndroidPaneManager {
         (other) => other.serial === session.serial,
       )
     ) {
+      const beat = this.heartbeats.get(session.serial);
+      if (beat !== undefined) {
+        clearInterval(beat);
+        this.heartbeats.delete(session.serial);
+      }
+      this.imeActive.delete(session.serial);
+      this.helperStateOf.delete(session.serial);
+      this.screenOf.delete(session.serial);
+      this.installedOf.delete(session.serial);
+      this.recoveryAt.delete(session.serial);
+      const previous = this.imePrevious.get(session.serial) ?? null;
+      await androidHelper.restoreIme(session.serial, previous);
+      this.imePrevious.delete(session.serial);
       await androidHelper.release(session.serial);
     }
     log.info(`stream ${streamId} stopped`);
+  }
+
+  /** Tell the panes which keyboard types on this phone now, without waiting for the next tick. */
+  private announceIme(serial: string, active: boolean): void {
+    this.imeActive.set(serial, active);
+    const screen = this.screenOf.get(serial) ?? { awake: null, locked: null, secure: null };
+    this.stateListener?.({
+      serial,
+      imeActive: active,
+      helperState: this.helperStateOf.get(serial) ?? "off",
+      screenAwake: screen.awake,
+      screenLocked: screen.locked,
+      screenSecure: screen.secure,
+      helperInstalled: this.installedOf.get(serial) ?? null,
+    });
+  }
+
+  /**
+   * Whether the last batch of input had to paste, clearing the mark as it answers.
+   *
+   * Read-once on purpose: the notice belongs to the batch that caused it, not to every call after.
+   */
+  takePasted(streamId: string): boolean {
+    const session = this.sessions.get(streamId);
+    if (session?.pasted !== true) return false;
+    session.pasted = false;
+    return true;
+  }
+
+  /**
+   * Input through the accessibility service, for phones that refuse a controller.
+   *
+   * A pointer burst becomes one gesture: the pane sends down/move/up, the service can only play a
+   * tap or a drag. So the shape is decided at `up` — a press that barely moved is a tap (exact),
+   * anything else is a swipe between the two ends (a straight line, which is what a gesture can
+   * hold). Text has its own ladder and is left alone.
+   */
+  private async gestureInput(session: Session, event: AndroidStreamInput): Promise<void> {
+    // The service draws in device pixels; the event arrived in logical ones.
+    const toDevice = (x: number, y: number) => logicalToDevice(x, y, session);
+
+    if (event.type === "touch") {
+      if (event.action === "down") {
+        session.gesture = {
+          startX: event.x,
+          startY: event.y,
+          lastX: event.x,
+          lastY: event.y,
+          startedAt: Date.now(),
+        };
+        return;
+      }
+      if (event.action === "move") {
+        if (session.gesture) {
+          session.gesture.lastX = event.x;
+          session.gesture.lastY = event.y;
+        }
+        return;
+      }
+      const gesture = session.gesture;
+      session.gesture = null;
+      if (!gesture) return;
+      const dx = gesture.lastX - gesture.startX;
+      const dy = gesture.lastY - gesture.startY;
+      const travelled = Math.hypot(dx, dy);
+      const held = Date.now() - gesture.startedAt;
+      if (travelled < 12 && held < 400) {
+        const point = toDevice(gesture.startX, gesture.startY);
+        await androidHelper.tapAt(session.serial, point.x, point.y);
+        return;
+      }
+      await androidHelper.swipeAcross(
+        session.serial,
+        toDevice(gesture.startX, gesture.startY),
+        toDevice(gesture.lastX, gesture.lastY),
+        held,
+      );
+      return;
+    }
+
+    if (event.type === "scroll") {
+      // A flick: the service has no wheel, so the scroll becomes a short drag from the middle of
+      // the point the viewer is over. Direction and distance are preserved, momentum is not.
+      // A flick in device pixels: the logical distance is scaled with the point, so a scroll moves
+      // the same fraction of the screen on a phone of any density.
+      const distance = Math.max(-240, Math.min(240, -event.vScroll));
+      const from = toDevice(event.x, event.y);
+      const to = toDevice(event.x, event.y + distance);
+      await androidHelper.swipeAcross(session.serial, from, to, 160);
+      return;
+    }
+
+    if (event.type === "key") {
+      if (event.action !== "down") return;
+      const name = GLOBAL_KEY[event.keyCode];
+      if (name !== undefined) {
+        await androidHelper.globalAction(session.serial, name);
+        return;
+      }
+      // The service can dispatch gestures and edit fields, but it cannot synthesize arbitrary key
+      // events — that needs INJECT_EVENTS, which is the permission this phone withheld in the first
+      // place. Saying so is better than a key that silently does nothing.
+      throw new AndroidInputError(
+        "refused",
+        "This phone does not allow injected key events (USB debugging security settings are off), " +
+          "so only back, home and recents are available as keys.",
+      );
+    }
+  }
+
+  /**
+   * Look at the phone once and say what changed.
+   *
+   * Two things come out of one tick: the ping that keeps Craft's input method out of the way, and
+   * the active input method itself. The second is not decoration — a person can pick the phone up
+   * and switch keyboards mid-session, and a pane that kept saying "Craft 输入法" after that would
+   * be describing a state that ended. Ten seconds is the resolution; a phone that changes faster
+   * than that is being driven by hand, and the badge catches up on the next tick.
+   */
+  private async observePhone(serial: string): Promise<void> {
+    let state = await androidHelper.helperState(serial).catch(() => "off" as const);
+
+    // Gone is not the same as finished. Turning the accessibility service off and on restarts the
+    // helper and wipes the token it was handed, so a session that only noticed would stay dead
+    // until the pane was reopened. Setting it up again is bounded to once a minute: it installs,
+    // re-enables and re-pushes a token, which is not something to do on every tick.
+    if (state !== "ready") {
+      const lastAttempt = this.recoveryAt.get(serial) ?? 0;
+      if (Date.now() - lastAttempt > 60_000) {
+        this.recoveryAt.set(serial, Date.now());
+        androidHelper.markLost(serial);
+        await androidHelper.ensure(serial).catch((error) => {
+          log.warn(
+            `helper recovery on ${serial} failed: ` +
+              (error instanceof Error ? error.message : String(error)),
+          );
+        });
+        state = await androidHelper.helperState(serial).catch(() => "off" as const);
+      }
+    }
+
+    const active = await androidHelper.imeSelected(serial).catch(() => null);
+    let screen = await androidHelper.screenState(serial).catch(() => null);
+    // A locked phone with no credential has nothing to protect: clearing it is what the person
+    // would do by hand, and it unblocks input nobody had to be asked about. A secure lock is left
+    // alone — that decision is theirs, not a convenience we may take.
+    if (screen?.locked === true && screen.secure === false) {
+      await androidHelper.dismissSwipeKeyguard(serial).catch(() => false);
+      screen = await androidHelper.screenState(serial).catch(() => screen);
+    }
+    const installed = await androidHelper.isInstalled(serial).catch(() => null);
+
+    const previous = this.screenOf.get(serial);
+    const changedHelper = this.helperStateOf.get(serial) !== state;
+    const changedIme = active !== null && this.imeActive.get(serial) !== active;
+    const changedScreen =
+      screen !== null &&
+      (previous === undefined ||
+        previous.awake !== screen.awake ||
+        previous.locked !== screen.locked ||
+        previous.secure !== screen.secure);
+    const changedInstalled = this.installedOf.get(serial) !== installed;
+
+    if (!changedHelper && !changedIme && !changedScreen && !changedInstalled) return;
+    if (active !== null) this.imeActive.set(serial, active);
+    this.helperStateOf.set(serial, state);
+    if (screen !== null) this.screenOf.set(serial, screen);
+    this.installedOf.set(serial, installed);
+    this.stateListener?.({
+      serial,
+      imeActive: active ?? this.imeActive.get(serial) ?? false,
+      helperState: state,
+      screenAwake: screen?.awake ?? previous?.awake ?? null,
+      screenLocked: screen?.locked ?? previous?.locked ?? null,
+      screenSecure: screen?.secure ?? previous?.secure ?? null,
+      helperInstalled: installed,
+    });
+    log.info(
+      `phone ${serial}: keyboard ${active ? "craft" : "system"}, helper ${state}, ` +
+        `screen ${screen === null ? "unknown" : screen.awake ? "on" : "off"}` +
+        `${screen?.locked === true ? " (locked)" : ""}`,
+    );
   }
 
   /**
@@ -930,6 +1388,20 @@ export class AndroidPaneManager {
     }
     session.lastTouchedAt = Date.now();
     const { controller } = session;
+    if (controller === null) {
+      // Cannot be reached with `inputVia: "controller"` (`start` refuses that combination), and the
+      // helper path returned above — but naming the type beats a null dereference in a callback.
+      throw new Error("This stream takes input through the accessibility service, not the pointer.");
+    }
+    const channel = controller;
+
+    // Everything below this line talks to the control channel, and on a phone that refuses one
+    // there is nothing to talk to — so the answer to "how does input travel" comes first, not after
+    // the first `controller.injectTouch` has already thrown.
+    if (session.inputVia === "helper" && event.type !== "text") {
+      await this.gestureInput(session, event);
+      return;
+    }
 
     // The one conversion in the system: every caller speaks the logical screen, the control
     // channel speaks the picture the encoder produced. It lives here so neither a viewer nor a
@@ -949,7 +1421,7 @@ export class AndroidPaneManager {
         session.gesture.lastX = event.x;
         session.gesture.lastY = event.y;
       }
-      await controller.injectTouch({
+      await channel.injectTouch({
         action:
           event.action === "down"
             ? AndroidMotionEventAction.Down
@@ -969,7 +1441,7 @@ export class AndroidPaneManager {
     }
 
     if (event.type === "scroll") {
-      await controller.injectScroll({
+      await channel.injectScroll({
         pointerX: toPicture(event.x, event.y).x,
         pointerY: toPicture(event.x, event.y).y,
         videoWidth: session.width,
@@ -982,7 +1454,7 @@ export class AndroidPaneManager {
     }
 
     if (event.type === "key") {
-      await controller.injectKeyCode({
+      await channel.injectKeyCode({
         action:
           event.action === "down"
             ? AndroidKeyEventAction.Down
@@ -997,11 +1469,67 @@ export class AndroidPaneManager {
     // ASCII travels as keystrokes, which is what makes typing feel like typing. Anything else has
     // to be written by the field's own node action: `injectText` maps characters through
     // KeyCharacterMap, so Chinese cannot travel that way at all.
-    if (/^[\x20-\x7E]*$/.test(event.text)) {
-      await controller.injectText(event.text);
+    if (/^[\x20-\x7E]*$/.test(event.text) && session.inputVia === "controller") {
+      await channel.injectText(event.text);
       return;
     }
-    await androidHelper.typeText(session.serial, event.text);
+
+    // The input method first: it commits through the field's own `InputConnection`, so it works
+    // where an accessibility action does not, and it never needed the tree.
+    if (await androidHelper.imeCommit(session.serial, event.text)) {
+      return;
+    }
+
+    // Not selected — the person may have taken the phone back. Taking it again is visible (the
+    // notification and the pane badge both say so) and reversible with one tap, where the paste
+    // below spends something they cannot get back. So the keyboard is reclaimed before the
+    // clipboard is touched.
+    if (!(await androidHelper.imeSelected(session.serial).catch(() => true))) {
+      const reclaimed = await androidHelper
+        .ensureIme(session.serial)
+        .catch(() => ({ switched: false, previous: null }));
+      if (reclaimed.previous !== null) {
+        // What it displaced is what belongs back on the way out — the person's newest choice.
+        this.imePrevious.set(session.serial, reclaimed.previous);
+      }
+      if (reclaimed.switched) {
+        this.announceIme(session.serial, true);
+        if (await androidHelper.imeCommit(session.serial, event.text)) {
+          return;
+        }
+      }
+    }
+
+    try {
+      await androidHelper.typeText(session.serial, event.text);
+      return;
+    } catch (error) {
+      // An input-method window in front is not a dead end: BACK clears it, and the write is worth
+      // one more attempt before anyone is asked to pick up the phone. What is deliberately not
+      // done is pressing 「允许 / 同意」 on that dialog — consent is not ours to give.
+      if (error instanceof AndroidInputError && error.refusal === "ime-window") {
+        const cleared = await androidHelper.dismissImeWindow(session.serial).catch(() => false);
+        if (cleared) {
+          try {
+            await androidHelper.typeText(session.serial, event.text);
+            return;
+          } catch {
+            // fall through to the refusal the phone gave: cleared window, still refused
+          }
+        }
+      }
+      // A field that refuses `ACTION_SET_TEXT` — Chrome's address bar is the measured case — still
+      // accepts a real paste, because that is the view's own clipboard handling rather than an
+      // accessibility action. Measured on the Huawei: the same Chinese the field refuses to have
+      // written into it arrives through clipboard + Ctrl+V, code points intact.
+      if (!(error instanceof AndroidInputError) || error.refusal !== "field-refuses") {
+        throw error;
+      }
+      await pasteInto(session.serial, channel, event.text);
+      // Recorded on the session, not returned: `input` answers one event at a time and the caller
+      // is a loop over them. The handler reads this once the batch is done.
+      session.pasted = true;
+    }
   }
 
   /** A named hardware key, for the pane's toolbar buttons. */
@@ -1017,6 +1545,8 @@ export class AndroidPaneManager {
     for (const streamId of [...this.sessions.keys()]) {
       await this.stop(streamId).catch(() => {});
     }
+    for (const beat of this.heartbeats.values()) clearInterval(beat);
+    this.heartbeats.clear();
     // `stop` releases the helper only for serials that still had a stream; a session that only
     // ran `snapshot` ensured it without opening one. Nothing we created should outlive us.
     await androidHelper.releaseAll();

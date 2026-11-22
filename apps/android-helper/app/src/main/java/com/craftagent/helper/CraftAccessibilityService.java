@@ -7,6 +7,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
@@ -30,8 +31,9 @@ public class CraftAccessibilityService extends AccessibilityService {
     /**
      * Bumped whenever the HTTP contract changes in a way an older host cannot use.
      * 2: token authentication, byte-accurate bodies, visible-only dumps, fields=.
+     * 3: input method commands (ime_status / ime_commit / ime_key).
      */
-    public static final int PROTOCOL_VERSION = 2;
+    public static final int PROTOCOL_VERSION = 3;
     // Channel importance is frozen by Android once a channel exists, so a quieter
     // channel needs a new id; the pre-1.1.3 channel is deleted on start.
     private static final String LEGACY_CHANNEL_ID = "craft_helper_channel";
@@ -39,6 +41,9 @@ public class CraftAccessibilityService extends AccessibilityService {
     private static final int NOTIFICATION_ID = 18888;
 
     private static volatile CraftAccessibilityService instance;
+    /** Whether `startForeground` has been called, so a refresh never starts a service twice. */
+    private volatile boolean foregroundStarted = false;
+    private android.content.BroadcastReceiver imeChangeReceiver;
 
     private volatile String currentPackageName = "";
     private volatile String currentActivityName = "";
@@ -87,6 +92,8 @@ public class CraftAccessibilityService extends AccessibilityService {
 
         // 1. Start foreground service to resist low-memory killer on aggressive custom ROMs
         startForegroundNotification();
+        watchInputMethod();
+        ScreenKeeper.start(this);
 
         // 2. Dynamically enforce flags to guarantee compatibility across custom OEM ROMs
         try {
@@ -156,15 +163,30 @@ public class CraftAccessibilityService extends AccessibilityService {
                 builder = new Notification.Builder(this);
             }
 
-            builder.setContentTitle("Craft helper is running")
-                    .setContentText("Lets Craft read this screen and type text you enter on your computer.")
-                    .setStyle(new Notification.BigTextStyle().bigText(
-                            "Installed by Craft to read the screen layout and to write text you "
-                            + "type on your computer. It answers only on this device (127.0.0.1:"
-                            + DEFAULT_PORT + "), only to the computer connected over USB debugging "
-                            + "that holds the session token, and it sends nothing anywhere. Remove "
-                            + "it any time from Settings > Apps."))
-                    .setSmallIcon(android.R.drawable.stat_notify_sync)
+            boolean craftIme = isCraftImeSelected();
+            if (craftIme) {
+                // The phone's keyboard is Craft's right now. That is a change to something the
+                // person uses all day and they may want it back mid-session, so the notification
+                // says it and taps through to the input-method settings — the one place the
+                // change can be undone without Craft's help.
+                builder.setContentTitle("Craft 正在使用自己的输入法")
+                        .setContentText("打字由 Craft 输入法提交。此通知通往输入法设置。")
+                        .setStyle(new Notification.BigTextStyle().bigText(
+                                "Craft 用这个输入法把你在电脑上打的字送到手机输入框，因此手机键盘"
+                                + "不会遮挡画面。想换回自己的键盘：从这条通知进入设置，启用并选择"
+                                + "另一个；Craft 不会把它改回来。"))
+                        .setContentIntent(inputMethodSettingsIntent());
+            } else {
+                builder.setContentTitle("Craft helper is running")
+                        .setContentText("Lets Craft read this screen and type text you enter on your computer.")
+                        .setStyle(new Notification.BigTextStyle().bigText(
+                                "Installed by Craft to read the screen layout and to write text you "
+                                + "type on your computer. It answers only on this device (127.0.0.1:"
+                                + DEFAULT_PORT + "), only to the computer connected over USB debugging "
+                                + "that holds the session token, and it sends nothing anywhere. Remove "
+                                + "it any time from Settings > Apps."));
+            }
+            builder.setSmallIcon(android.R.drawable.stat_notify_sync)
                     .setOngoing(true);
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                 builder.setPriority(Notification.PRIORITY_MIN);
@@ -177,14 +199,51 @@ public class CraftAccessibilityService extends AccessibilityService {
             } else {
                 startForeground(NOTIFICATION_ID, builder.build());
             }
+            foregroundStarted = true;
             Log.i(TAG, "Foreground keep-alive notification active");
         } catch (Throwable t) {
             Log.w(TAG, "Foreground notification start skipped or deferred: " + t.getMessage());
         }
     }
 
+    /** Whether the phone is currently typing through Craft's input method. */
+    private boolean isCraftImeSelected() {
+        try {
+            String current = android.provider.Settings.Secure.getString(
+                    getContentResolver(),
+                    android.provider.Settings.Secure.DEFAULT_INPUT_METHOD);
+            return current != null
+                    && current.startsWith(getPackageName() + "/")
+                    && current.contains("CraftImeService");
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** Straight to the screen where another keyboard can be chosen. */
+    private android.app.PendingIntent inputMethodSettingsIntent() {
+        Intent settings = new Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS);
+        settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                ? android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE
+                : android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+        return android.app.PendingIntent.getActivity(this, NOTIFICATION_ID, settings, flags);
+    }
+
+    /**
+     * Redraw the notification for the current input method.
+     *
+     * Called when the platform reports a change and whenever the host talks: between those two,
+     * the notification and the phone agree about who is typing, whichever way it was switched.
+     */
+    public void refreshNotification() {
+        if (!foregroundStarted) return;
+        startForegroundNotification();
+    }
+
     @SuppressWarnings("deprecation")
     private void stopForegroundNotification() {
+        foregroundStarted = false;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE);
@@ -192,6 +251,32 @@ public class CraftAccessibilityService extends AccessibilityService {
                 stopForeground(true);
             }
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Follow the input method as the person changes it.
+     *
+     * The pane is not the only hand on this phone: someone may pick it up mid-session and switch
+     * back to their own keyboard — possibly a different one than Craft displaced. Listening is how
+     * the notification stays true instead of describing the state the pane started with.
+     */
+    private void watchInputMethod() {
+        try {
+            imeChangeReceiver = new android.content.BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    refreshNotification();
+                }
+            };
+            IntentFilter filter = new IntentFilter(Intent.ACTION_INPUT_METHOD_CHANGED);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(imeChangeReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(imeChangeReceiver, filter);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "could not watch input method changes: " + t.getMessage());
+        }
     }
 
     @Override
@@ -214,6 +299,13 @@ public class CraftAccessibilityService extends AccessibilityService {
     public void onDestroy() {
         super.onDestroy();
         Log.i(TAG, "CraftAccessibilityService destroyed");
+        ScreenKeeper.stop();
+        if (imeChangeReceiver != null) {
+            try {
+                unregisterReceiver(imeChangeReceiver);
+            } catch (Throwable ignored) {}
+            imeChangeReceiver = null;
+        }
         stopForegroundNotification();
         if (server != null) {
             server.shutdown();

@@ -342,6 +342,24 @@ function buildAndroidPaneFns(options: {
         selected && selected.serial !== status.serial
           ? await readDisplayMetrics(selected.serial).catch(() => null)
           : null
+      // One state, the same one the pane shows: 'off' and 'outdated' are different problems and
+      // only one of them is fixed by installing.
+      const helper = selected
+        ? await androidHelper.helperState(selected.serial).catch(() => "off" as const)
+        : null
+      const helperReady = helper === "ready"
+      const imeSelected = selected
+        ? await androidHelper.imeSelected(selected.serial).catch(() => false)
+        : false
+      // Whether the pointer is a pointer. A phone that refuses injected events (MIUI without
+      // USB-debugging security settings) still takes taps and drags, but through the accessibility
+      // service: one gesture at a time, straight lines only, and keys limited to back/home/recents.
+      // An agent that does not know this aims a drag it cannot land.
+      const input = selected
+        ? (await androidHelper.canInjectEvents(selected.serial).catch(() => true))
+          ? ("controller" as const)
+          : ("helper" as const)
+        : null
       return {
         serial: selected?.serial ?? null,
         model: selected?.model ?? null,
@@ -352,11 +370,13 @@ function buildAndroidPaneFns(options: {
         physicalWidth: selected ? (metrics?.width ?? status.physicalWidth) : null,
         physicalHeight: selected ? (metrics?.height ?? status.physicalHeight) : null,
         density: selected ? (metrics?.density ?? status.density) : null,
-        helperReady: selected
-          ? selected.serial === status.serial
-            ? status.helperReady
-            : androidHelper.isReady(selected.serial)
-          : false,
+        helper,
+        helperReady,
+        input,
+        // How text will reach the phone. `craft` needs both halves: the method selected *and* the
+        // helper answering, because the commit travels through the helper's server. `system` is the
+        // phone's own keyboard, where some fields refuse text and the keyboard covers the screen.
+        keyboard: selected ? (imeSelected && helperReady ? "craft" : "system") : null,
         problem: ready.length === 0 ? status.problem : null,
         capturing: selected !== null && streamId !== null && captureSerial === selected.serial,
       }

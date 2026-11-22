@@ -1953,6 +1953,43 @@ export interface AndroidControllerInfo {
   label?: string;
 }
 
+/**
+ * Pushed when the phone's active input method changes while a pane is open.
+ *
+ * The pane is not the only hand on that phone: someone can pick it up and switch back to their own
+ * keyboard, or to a third one. The badge has to follow that, or it describes a state that ended.
+ */
+export interface AndroidPhoneStateChanged {
+  serial: string;
+  /** True while Craft's input method is the one typing on the phone. */
+  imeActive: boolean;
+  /** The single answer the pane shows and the write paths obey. */
+  helperState: AndroidHelperState;
+  /**
+   * Whether the display is on. A sleeping phone streams black frames with a status bar on top, and
+   * that is indistinguishable from a broken session unless somebody says which it is.
+   */
+  screenAwake: boolean | null;
+  /** Whether the keyguard is up. */
+  screenLocked: boolean | null;
+  /**
+   * Whether that keyguard needs a credential.
+   *
+   * A swipe lock protects nothing: Craft clears it the way the person would. A secure one is a
+   * decision only they can make — the pane asks rather than pretends it cannot be helped, and does
+   * not claim the picture is blocked when it is merely the lock screen being shown.
+   */
+  screenSecure: boolean | null;
+  /**
+   * Whether the helper package exists on the phone.
+   *
+   * A sleeping screen needs the helper to be woken at all — the wake lock is held by it — so when
+   * the screen is off *and* the helper is missing, the pane must offer the installer rather than
+   * telling someone to press the power button.
+   */
+  helperInstalled: boolean | null;
+}
+
 /** Pushed when a phone's pointer changes hands: a stream takes it, or the holder goes away. */
 export interface AndroidControlChanged {
   serial: string;
@@ -1989,6 +2026,22 @@ export interface AndroidStreamStartResult {
   /** Whether this viewer may send input; one session drives the phone at a time. */
   controller: boolean;
   /**
+   * Whether typing now goes through Craft's input method on the phone.
+   *
+   * True means every field takes text *and* nothing covers the picture — and that the phone's own
+   * keyboard is Craft's until the pane closes. The pane says so, because a switched input method
+   * is something the person should learn from the app rather than from picking up the phone.
+   */
+  imeSwitched?: boolean;
+  /**
+   * Set when the input method could not be switched at all — the ROM refuses it.
+   *
+   * MIUI needs 「USB 调试（安全设置）」 for `ime set`, the same switch it needs for injected events.
+   * Without it Chinese still travels, through the helper's field write, but a field that refuses
+   * that has nothing left. Saying which is the case beats an unexplained absence.
+   */
+  imeBlocked?: boolean;
+  /**
    * Who held the pointer when this stream started, when it was somebody else (`null` when this
    * stream drives, or nobody did). The pane shows this as a lock and blocks its own input.
    */
@@ -1998,6 +2051,23 @@ export interface AndroidStreamStartResult {
    * any script (adb's keyboard map has no Chinese); picture, taps and keys work without it.
    */
   helperReady: boolean;
+  /** The same answer the tick reports, so the badge never starts believing something else. */
+  helperState: AndroidHelperState;
+  /**
+   * Set when this start upgraded the helper on the phone, so the pane can say so once.
+   *
+   * An upgrade replaces what their phone was running a second ago; saying it is cheaper than
+   * being asked about it later.
+   */
+  helperUpgraded?: { from: number; to: string } | null;
+  /**
+   * How input reaches the phone.
+   *
+   * `helper` means the ROM refused the control channel (MIUI without USB-debugging security
+   * settings): video still arrives, and taps and drags go through the accessibility service —
+   * one gesture at a time instead of a live pointer.
+   */
+  inputVia: "controller" | "helper";
 }
 
 /**
@@ -2019,6 +2089,77 @@ export type AndroidStreamInput =
   | { type: "key"; action: "down" | "up"; keyCode: number }
   /** Non-ASCII goes through the accessibility helper; ASCII through the control channel. */
   | { type: "text"; text: string };
+
+/**
+ * Why an input did not land, as a token rather than a sentence.
+ *
+ * The reasons are enumerated because each one asks the person for something different, and the two
+ * readers want different prose: a person reading a pane needs their own language and a next step,
+ * a model reading a tool result needs the English account. So the host names the case, and each
+ * side says it in its own words — the rule `AndroidPaneStatus.problemKind` already follows.
+ */
+export type AndroidInputRefusal =
+  /** The helper APK is missing, disabled, or has not finished starting. */
+  | "helper-not-ready"
+  /**
+   * The helper on the phone lacks something this build asks for — it is too old.
+   *
+   * Not "protocol mismatch": two numbers differing says nothing about what works. The refusal is
+   * about a missing capability, and the phone's helper is what gets updated.
+   */
+  | "helper-outdated"
+  /** The screen is off; every injection is dropped. */
+  | "asleep"
+  /** 防误触模式: proximity blocked, all input is swallowed. */
+  | "mistouch"
+  /** The input method's own window (keyboard or a dialog it raised) is in front. */
+  | "ime-window"
+  /** Nothing on the phone has focus, so there is nowhere to write. */
+  | "no-focus"
+  /**
+   * A focused field exists, but it refuses `ACTION_SET_TEXT`.
+   *
+   * Measured on Chrome: the accessibility tree carries a focused `EditText`, and the same write
+   * lands in a normal app's field — so this is the field, not the focus. Clicking again cannot
+   * help, and a message that says it can is worse than no message.
+   */
+  | "field-refuses"
+  /** Refused with no state to blame. */
+  | "refused";
+
+/**
+ * How the helper on a phone stands, as the pane and the write paths both see it.
+ *
+ * One predicate, because two is how the pane came to advertise typing on a phone where typing was
+ * already dead (用户报告): the badge asked "does the server answer", while every write asked "did
+ * `ensure` succeed" — and a protocol mismatch satisfies the first and fails the second.
+ */
+export type AndroidHelperState =
+  /** Installed, enabled, answering, and speaking this build's protocol. */
+  | "ready"
+  /** Not installed, not enabled, not answering, or refusing the token. */
+  | "off"
+  /**
+   * Answering, but without something this build asks for — the phone's helper is too old.
+   *
+   * Not "mismatched": the numbers differing proves nothing. What matters is a feature the helper
+   * does not advertise, and updating it is the fix.
+   */
+  | "outdated";
+
+/** What an input call came to. `refusal: null` means every event landed. */
+export interface AndroidInputResult {
+  refusal: AndroidInputRefusal | null;
+  /** The host's own account, for the log and for the pane's "details" when nothing else fits. */
+  detail?: string;
+  /**
+   * How the text reached the field, when it is worth saying.
+   *
+   * `paste` is the one that matters: it replaced whatever the phone had on its clipboard, and a
+   * person who copies something on their phone and later finds it gone deserves to have been told.
+   */
+  via?: "paste";
+}
 
 /** One phone adb can see, as `status` lists it. */
 export interface AndroidDeviceInfo {

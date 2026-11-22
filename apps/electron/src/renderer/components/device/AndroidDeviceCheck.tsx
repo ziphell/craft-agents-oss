@@ -74,6 +74,27 @@ export function AndroidDeviceCheck() {
     });
   }, [runCheck]);
 
+  /** A jump to a system page; nothing changes on this screen, so the reply says where to look. */
+  const [opened, setOpened] = useState<{ serial: string; text: string } | null>(null)
+
+  const openOnPhone = useCallback(
+    async (serial: string, what: 'accessibility' | 'ime') => {
+      const ok =
+        what === 'accessibility'
+          ? await window.electronAPI.androidPane.openAccessibilitySettings(serial)
+          : await window.electronAPI.androidPane.openImeSettings(serial)
+      setOpened({
+        serial,
+        text: ok
+          ? what === 'accessibility'
+            ? t('settings.android.opened.a11y', '已在手机上打开无障碍设置')
+            : t('settings.android.opened.ime', '已在手机上打开输入法设置')
+          : t('settings.android.opened.failed', '无法在手机上打开该设置，请手动进入'),
+      })
+    },
+    [t],
+  )
+
   const setupHelper = useCallback(
     async (serial: string) => {
       setHelperSetup((prev) => ({ ...prev, [serial]: { busy: true } }));
@@ -186,9 +207,10 @@ export function AndroidDeviceCheck() {
             {diagnostics.devices.map((device) => {
               const usable = device.state === "device";
               const setup = helperSetup[device.serial] ?? { busy: false };
-              // A listed phone has USB debugging on by definition — adb drops it the moment that
-              // switch (or Developer options) goes off — so a hint only explains the other states,
-              // or what first use will do about the helper.
+              // A hint is for a state the person has to act on and no button here can fix. It is
+              // not a place to promise what will happen later: the row already says "助手: 未安装"
+              // and offers the button that installs it, so a line saying "首次使用会自动安装" was
+              // the same fact a third time — in amber, pushing the button down (用户报告).
               const hint = !usable
                 ? device.state === "unauthorized"
                   ? t(
@@ -204,17 +226,7 @@ export function AndroidDeviceCheck() {
                         "settings.android.state.unavailableHint",
                         "请重新连接手机后再检测",
                       )
-                : device.helperInstalled === false
-                  ? t(
-                      "settings.android.helper.installHint",
-                      "首次使用手机控制时会自动安装",
-                    )
-                  : device.helperServiceEnabled === false
-                    ? t(
-                        "settings.android.helper.enableHint",
-                        "首次使用时会自动开启；部分手机需在「设置 → 无障碍」中手动开启",
-                      )
-                    : null;
+                : null;
 
               // A copy older than this build looks healthy and then quietly fails on text, so the
               // version is compared here rather than discovered from a failed write later.
@@ -334,8 +346,12 @@ export function AndroidDeviceCheck() {
                       {hint}
                     </p>
                   )}
-                  {needsHelperSetup && (
-                    <div className="mt-1.5 pl-6">
+                  {/* Three separate errands, each one thing: install, the accessibility switch, and
+                      the keyboard. One "smart" button that guessed between them was worse to read
+                      than three that say what they do (用户报告). */}
+                  {usable && (
+                    <div className="mt-1.5 flex flex-wrap gap-2 pl-6">
+                    {needsHelperSetup && (
                       <button
                         type="button"
                         onClick={() => void setupHelper(device.serial)}
@@ -356,7 +372,43 @@ export function AndroidDeviceCheck() {
                                   "开启无障碍服务",
                                 )}
                       </button>
+                    )}
+                      <button
+                        type="button"
+                        onClick={() => void openOnPhone(device.serial, "accessibility")}
+                        disabled={device.helperInstalled !== true}
+                        title={
+                          device.helperInstalled === true
+                            ? undefined
+                            : t(
+                                "settings.android.open.a11yNeedsHelper",
+                                "先安装无障碍助手，手机里才会有可开启的服务",
+                              )
+                        }
+                        className="h-7 inline-flex items-center rounded-md border border-border px-2 text-[12px] hover:bg-foreground/[0.03] disabled:opacity-40"
+                      >
+                        {t("settings.android.open.a11y", "无障碍设置")}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void openOnPhone(device.serial, "ime")}
+                        disabled={device.helperInstalled !== true}
+                        title={
+                          device.helperInstalled === true
+                            ? undefined
+                            : t(
+                                "settings.android.open.imeNeedsHelper",
+                                "装好无障碍助手之后才有「Craft 输入法」可选",
+                              )
+                        }
+                        className="h-7 inline-flex items-center rounded-md border border-border px-2 text-[12px] hover:bg-foreground/[0.03] disabled:opacity-40"
+                      >
+                        {t("settings.android.open.ime", "输入法设置")}
+                      </button>
                     </div>
+                  )}
+                  {opened?.serial === device.serial && (
+                    <p className="mt-1 pl-6 text-[12px] text-muted-foreground">{opened.text}</p>
                   )}
                   {setupNote && (
                     <p

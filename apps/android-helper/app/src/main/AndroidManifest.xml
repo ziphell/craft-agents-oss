@@ -6,6 +6,10 @@
         android:minSdkVersion="24"
         android:targetSdkVersion="35" />
 
+    <!-- Keeps the display on while Craft drives it: the scrcpy server's own request needs
+         WRITE_SECURE_SETTINGS, which MIUI withholds from the shell, and the phone then sleeps
+         mid-session (measured: black frames with only a status bar). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -30,6 +34,44 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Craft remote control: reads the screen and types text" />
+        </service>
+
+        <!-- No launcher icon: the way back is the quick-settings tile and the ongoing
+             notification, both of which the person already uses. This activity exists only to host
+             the platform's input-method chooser, which refuses to appear unless a window of ours is
+             in front — so it is translucent and leaves no trace in recents. -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- The tile: one switch in the shade that puts the keyboard chooser on screen. -->
+        <service
+            android:name=".ImeTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_keyboard"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- The input method Craft types through. No input view: the pane is the keyboard, and a
+             soft keyboard here would only cover the picture. Registered as a plain input method
+             (BIND_INPUT_METHOD), so only the system may bind it. -->
+        <service
+            android:name=".CraftImeService"
+            android:label="@string/ime_name"
+            android:permission="android.permission.BIND_INPUT_METHOD"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
         </service>
 
         <!-- Session token drop: only a sender holding DUMP can deliver this broadcast,

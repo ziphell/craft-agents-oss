@@ -526,6 +526,11 @@ export const CHANNEL_MAP = {
   "androidPane.status": invoke(RPC_CHANNELS.androidPane.STATUS),
   "androidPane.diagnose": invoke(RPC_CHANNELS.androidPane.DIAGNOSE),
   "androidPane.setupHelper": invoke(RPC_CHANNELS.androidPane.SETUP_HELPER),
+  "androidPane.openImeSettings": invoke(RPC_CHANNELS.androidPane.OPEN_IME_SETTINGS),
+  "androidPane.openAccessibilitySettings": invoke(
+    RPC_CHANNELS.androidPane.OPEN_ACCESSIBILITY_SETTINGS,
+  ),
+  "androidPane.openTextSetup": invoke(RPC_CHANNELS.androidPane.OPEN_TEXT_SETUP),
   "androidPane.streamStart": invoke(RPC_CHANNELS.androidPane.STREAM_START),
   "androidPane.streamStop": invoke(RPC_CHANNELS.androidPane.STREAM_STOP),
   "androidPane.streamInput": invoke(RPC_CHANNELS.androidPane.STREAM_INPUT),
@@ -537,6 +542,7 @@ export const CHANNEL_MAP = {
   "androidPane.onDevicesChanged": listener(
     RPC_CHANNELS.androidPane.DEVICES_CHANGED,
   ),
+  "androidPane.onStateChanged": listener(RPC_CHANNELS.androidPane.STATE_CHANGED),
   "browserPane.emptyStateLaunch": invoke(RPC_CHANNELS.browserPane.LAUNCH),
   "browserPane.onStateChanged": listener(
     RPC_CHANNELS.browserPane.STATE_CHANGED,

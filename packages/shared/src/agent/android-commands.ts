@@ -26,20 +26,38 @@ export interface AndroidToolResult {
 
 const USAGE = `android_tool — one command per call (string, or an array run in order):
 
-  status                    what the phone is and whether it can be typed into
+  status                    the phone, how typing reaches it (see below), and what blocks it
   use <serial>              choose which attached phone this session drives
   snapshot [--query <text>] the element list with eN tokens (prefer these over coordinates)
   screenshot [--out <path>] an image of the screen; with --out the reply names the file
   tap <eN> | tap <x> <y>    press an element or a point (x,y are screenshot pixels, 1×)
   swipe <x1> <y1> <x2> <y2> [ms]   a drag between two screenshot points
   scroll up|down [n]        a flick at the middle of the screen
-  helper                    install/enable the text helper (needed for non-ASCII type)
-  type <text>               append to the focused field (any script)
+  helper                    install/enable the helper: element tree, text, and the input method
+  type <text>               append to the focused field (any script, see below)
   key <back|home|recents|power|enter|del>
   launch <package>          start an app by package name
   stop                      give the phone back
 
-Coordinates are 1× screen units: the x,y you read off a screenshot are the ones to pass.`
+Coordinates are 1× screen units: the x,y you read off a screenshot are the ones to pass.
+
+Typing: ASCII travels as keystrokes. Anything else goes through Craft's input method on the phone
+when one is in use, which reaches every field and shows no keyboard (\`status.keyboard: craft\`);
+otherwise it is written into the focused field by the helper, and a field that refuses that is
+handled by pasting — which replaces whatever the phone had on its clipboard (\`status.keyboard:
+system\`). Text needs the helper; ASCII does not.
+
+Input: \`status.input\` says how touches travel. \`controller\` is a real pointer: drags follow your
+finger and every key works. \`helper\` means the phone refuses injected events (MIUI without
+"USB debugging (Security settings)"), so touches go through the accessibility service — one gesture
+per press, drags are straight lines between two points, scrolling is a short flick, and only
+back/home/recents exist as keys. Plan drags and long text entry accordingly, and prefer \`tap\` on a
+snapshot token over coordinates.
+
+When \`status.helper\` is \`off\` (not installed or not enabled) or \`outdated\` (an older helper than
+this app needs), text cannot be typed at all: run \`helper\`. On a ROM that refuses installing over
+USB the APK is copied to the phone's Download folder, and a person has to install and enable it
+once — say so plainly rather than retrying.`
 
 function fail(message: string): never {
   throw new Error(`${message}\n\n${USAGE}`)

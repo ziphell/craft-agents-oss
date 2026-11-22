@@ -659,6 +659,8 @@ export const RPC_CHANNELS = {
      * promoted. Viewers use it to show "agent is driving" and to block their own input.
      */
     CONTROL_CHANGED: "android-pane:control-changed",
+    /** Something the pane shows changed on the phone: keyboard, helper, or screen state. */
+    STATE_CHANGED: "android-pane:state-changed",
     /** The attached phone list settled; panes re-read `status`. */
     DEVICES_CHANGED: "android-pane:devices-changed",
     /** What a pane shows before it has a stream: is a phone attached, and who is driving it. */
@@ -673,6 +675,9 @@ export const RPC_CHANNELS = {
      * Downloads when the phone refuses a USB install. Run by a person ahead of time, so a phone
      * that cannot auto-install does not first show up as an agent failure.
      */
+    OPEN_IME_SETTINGS: "android-pane:open-ime-settings",
+    OPEN_ACCESSIBILITY_SETTINGS: "android-pane:open-accessibility-settings",
+    OPEN_TEXT_SETUP: "android-pane:open-text-setup",
     SETUP_HELPER: "android-pane:setup-helper",
   },
   automations: {

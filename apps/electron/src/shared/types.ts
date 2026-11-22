@@ -365,8 +365,12 @@ import type {
   AndroidHelperSetupResult,
   AndroidPaneStatus,
   AndroidControlChanged,
+  AndroidPhoneStateChanged,
   AndroidDevicesChanged,
   AndroidStreamFrame,
+  AndroidHelperState,
+  AndroidInputRefusal,
+  AndroidInputResult,
   AndroidStreamInput,
   AndroidStreamStartRequest,
   AndroidStreamStartResult,
@@ -2053,13 +2057,26 @@ export interface ElectronAPI {
     diagnose(): Promise<AndroidDiagnostics>;
     /** Install the accessibility helper now, or leave a copy in the phone's Downloads. */
     setupHelper(serial: string): Promise<AndroidHelperSetupResult>;
+    /** Open the phone's input-method settings, where a person can switch it by hand. */
+    openImeSettings(serial: string): Promise<boolean>;
+    /** Open the phone's page for this accessibility service, where its switch is. */
+    openAccessibilitySettings(serial: string): Promise<boolean>;
+    /**
+     * Take the phone to the next step for text — the installer, or the accessibility switch —
+     * chosen from its own state. Called from a button, never on failure.
+     */
+    openTextSetup(serial: string): Promise<'installer' | 'accessibility' | 'ready'>;
     /** Watch the phone. A missing `serial` means the only attached device. */
     streamStart(
       input: AndroidStreamStartRequest,
     ): Promise<AndroidStreamStartResult>;
     streamStop(streamId: string): Promise<void>;
     /** Pointer/keyboard/text back to the phone. Coordinates are device pixels of the frame. */
-    streamInput(streamId: string, events: AndroidStreamInput[]): Promise<void>;
+    /**
+     * Send input. A refusal comes back as a token rather than a thrown error: it is an answer
+     * about the phone, and the pane is what says it in the person's language.
+     */
+    streamInput(streamId: string, events: AndroidStreamInput[]): Promise<AndroidInputResult>;
     /** Frames for the stream this client started. Returns cleanup. */
     onStreamFrame(callback: (frame: AndroidStreamFrame) => void): () => void;
     /** The stream ended without being asked — the device was unplugged, or capture died. */
@@ -2067,6 +2084,8 @@ export interface ElectronAPI {
       callback: (streamId: string, reason: string) => void,
     ): () => void;
     /** The phone's pointer changed hands: an agent took it, or it was released/promoted. */
+    /** Follow what the pane shows about the phone: keyboard, helper, and screen state. */
+    onStateChanged(callback: (event: AndroidPhoneStateChanged) => void): () => void;
     onControlChanged(
       callback: (event: AndroidControlChanged) => void,
     ): () => void;

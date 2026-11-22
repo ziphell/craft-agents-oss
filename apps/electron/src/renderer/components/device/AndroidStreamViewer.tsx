@@ -16,11 +16,16 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Lock } from 'lucide-react'
+import { ChevronRight, Keyboard, Lock } from 'lucide-react'
 import { PreviewHeader, Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
-import { paneProblemText } from './device-copy'
-import type { AndroidControllerInfo, AndroidDeviceInfo, AndroidStreamInput } from '../../../shared/types'
+import { inputRefusalText, paneProblemText } from './device-copy'
+import type {
+  AndroidControllerInfo,
+  AndroidDeviceInfo,
+  AndroidHelperState,
+  AndroidStreamInput,
+} from '../../../shared/types'
 
 /** Android key codes the toolbar sends. */
 const KEY = { BACK: 4, HOME: 3, RECENTS: 187 } as const
@@ -31,7 +36,23 @@ type Phase =
       kind: 'live'
       model: string
       serial: string
-      helperReady: boolean
+      /** Whether typing can reach the phone, and why not when it cannot. */
+      helperState: AndroidHelperState
+      /** Set when this start replaced the helper on the phone. */
+      helperUpgraded?: { from: number; to: string } | null
+      /** `helper` means the ROM refused a controller: taps go through the service instead. */
+      inputVia: 'controller' | 'helper'
+      /** A switch was wanted and the ROM refused; text goes through field writes instead. */
+      imeBlocked?: boolean
+      /** `null` when the helper is too old to say — the pane then stays quiet. */
+      screenAwake: boolean | null
+      screenLocked: boolean | null
+      /** Whether that lock needs a credential; `null` when the helper is too old to say. */
+      screenSecure: boolean | null
+      /** `null` while unknown — the banner then offers nothing rather than the wrong thing. */
+      helperInstalled: boolean | null
+      /** Typing goes through Craft's input method on the phone (see the badge below). */
+      imeSwitched: boolean
       width: number
       height: number
       codec: string
@@ -117,11 +138,54 @@ export function AndroidStreamViewer({
   const [heldBy, setHeldBy] = useState<AndroidControllerInfo | null>(null)
   /** The same holder, readable inside pointer callbacks without waiting for a render. */
   const heldRef = useRef<AndroidControllerInfo | null>(null)
+  /**
+   * The last thing the pane has to say about itself — a refused input, or a change it made on the
+   * phone. Two tones, one slot: both are sentences about this pane, and a second place to look
+   * would be a second thing to miss.
+   */
+  const [notice, setNotice] = useState<{ message: string; tone: 'warn' | 'info' } | null>(null)
+  const inputErrorTimer = useRef<number | null>(null)
+  /**
+   * Where the composition caret sits, in viewport pixels: the last place the person touched the
+   * picture. A desktop IME draws its candidate list at the caret, and a sink pinned to the pane's
+   * corner would put that list in the corner instead of next to what is being typed into.
+   */
+  const [caret, setCaret] = useState<{ x: number; y: number } | null>(null)
+  /** A setup run is under way; the badge says so rather than looking dead. */
+  const [fixing, setFixing] = useState(false)
+  /** The clipboard notice is worth saying once per session, not once per pasted word. */
+  const pasteNoticeShown = useRef(false)
   const setHolder = useCallback((info: AndroidControllerInfo | null) => {
     heldRef.current = info
     setHeldBy(info)
   }, [])
   const [fps, setFps] = useState(0)
+
+  /**
+   * The keyboard's home, taken as soon as there is a picture.
+   *
+   * The pane is opened in order to drive the phone, so the first keystroke should reach it — not
+   * be spent discovering that the picture has to be clicked first (用户报告). Live is the first
+   * moment the keys can go anywhere, so that is when the sink takes focus.
+   */
+  useEffect(() => {
+    if (phase.kind !== 'live') return
+    inputRef.current?.focus({ preventScroll: true })
+  }, [phase.kind])
+
+  /**
+   * Coming back to this window, with nothing else holding focus, means the person wants the phone
+   * again — the sink is where that focus belongs. Anything deliberately focused (a device picker,
+   * a button) is left alone.
+   */
+  useEffect(() => {
+    const restore = () => {
+      const active = document.activeElement
+      if (!active || active === document.body) inputRef.current?.focus({ preventScroll: true })
+    }
+    window.addEventListener('focus', restore)
+    return () => window.removeEventListener('focus', restore)
+  }, [])
 
   const draw = useCallback((frame: VideoFrame) => {
     const canvas = canvasRef.current
@@ -295,6 +359,26 @@ export function AndroidStreamViewer({
       setHolder(event.streamId === streamIdRef.current ? null : event.controller)
     })
 
+    // The person can pick the phone up and switch keyboards mid-session — to their own, or to a
+    // third one. The badge follows the phone rather than the state this pane started in, so it
+    // never claims "Craft 输入法" for a phone that is no longer typing through it.
+    const offState = window.electronAPI.androidPane.onStateChanged((event) => {
+      if (event.serial !== selectedSerial) return
+      setPhase((current) =>
+        current.kind === 'live'
+          ? {
+              ...current,
+              imeSwitched: event.imeActive,
+              helperState: event.helperState,
+              screenAwake: event.screenAwake,
+              screenLocked: event.screenLocked,
+              screenSecure: event.screenSecure,
+              helperInstalled: event.helperInstalled,
+            }
+          : current,
+      )
+    })
+
     void (async () => {
       try {
         const started = await window.electronAPI.androidPane.streamStart({ serial: selectedSerial })
@@ -310,7 +394,16 @@ export function AndroidStreamViewer({
           kind: 'live',
           model: started.model,
           serial: started.serial,
-          helperReady: started.helperReady,
+          helperState: started.helperState,
+          helperUpgraded: started.helperUpgraded ?? null,
+          inputVia: started.inputVia,
+          // The tick reports this within ten seconds; until then the picture is the best evidence.
+          screenAwake: null,
+          screenLocked: null,
+          screenSecure: null,
+          helperInstalled: null,
+          imeSwitched: started.imeSwitched === true,
+          imeBlocked: started.imeBlocked === true,
           width: started.width,
           height: started.height,
           codec: started.codec,
@@ -325,6 +418,7 @@ export function AndroidStreamViewer({
       offFrame()
       offEnded()
       offControl()
+      offState()
       if (streamId) void window.electronAPI.androidPane.streamStop(streamId).catch(() => {})
       streamIdRef.current = null
       decoderRef.current?.close()
@@ -332,15 +426,180 @@ export function AndroidStreamViewer({
     }
   }, [decode, selectedSerial, setHolder, targetReady, t])
 
+  /** Say why input did not land, and take it back after a while — it describes one attempt. */
+  const showNotice = useCallback((message: string, tone: 'warn' | 'info' = 'warn') => {
+    setNotice({ message, tone })
+    if (inputErrorTimer.current) window.clearTimeout(inputErrorTimer.current)
+    inputErrorTimer.current = window.setTimeout(() => setNotice(null), tone === 'info' ? 8000 : 6000)
+  }, [])
+  const showInputProblem = useCallback((message: string) => showNotice(message, 'warn'), [showNotice])
+
+  const upgradedHelper = phase.kind === 'live' ? (phase.helperUpgraded ?? null) : null
+  // An upgrade is a change to software on the person's phone. Saying it once, in the pane, is the
+  // difference between "Craft did that" and "my phone is different and I do not know why".
+  useEffect(() => {
+    if (!upgradedHelper) return
+    showNotice(
+      t(
+        'androidPane.helperUpgraded',
+        '手机上的无障碍助手已从 v{{from}} 升级到 {{to}}，中文输入已可用。',
+        { from: upgradedHelper.from, to: upgradedHelper.to },
+      ),
+      'info',
+    )
+  }, [upgradedHelper, showNotice, t])
+
+
+  /**
+   * Send the person to the phone's input-method settings.
+   *
+   * Nothing happens on the desktop, so the report has to say where to look — otherwise a click
+   * that changes nothing on this screen reads as a dead button.
+   */
+  const openImeSettings = useCallback(
+    async (serial: string) => {
+      const opened = await window.electronAPI.androidPane
+        .openImeSettings(serial)
+        .catch(() => false)
+      showNotice(
+        opened
+          ? t(
+              'androidPane.imeSettingsOpened',
+              '已在手机上打开输入法设置：启用并选择「Craft 输入法」后，中文不再需要键盘。',
+            )
+          : t('androidPane.imeSettingsFailed', '无法在手机上打开输入法设置，请在手机上手动进入。'),
+        opened ? 'info' : 'warn',
+      )
+    },
+    [showNotice, t],
+  )
+
+  /**
+   * Turn text on for this phone, from the badge that says it is off.
+   *
+   * The same call the settings page makes, so the two cannot drift: install or upgrade the helper,
+   * enable the service, push a token. What comes back is reported as it is — a ROM that refuses the
+   * install leaves a copy in Downloads and says so, and that is the sentence a person needs next.
+   */
+  const enableText = useCallback(
+    async (serial: string) => {
+      if (fixing) return
+      setFixing(true)
+      try {
+        // Where the next step is depends on the phone: an installer to run, or a switch to turn on.
+        // The host knows which, so the button asks rather than guessing — and nothing jumps on its
+        // own, because an unexplained trip to system settings reads as the app acting behind the
+        // person's back (用户报告).
+        const destination = await window.electronAPI.androidPane
+          .openTextSetup(serial)
+          .catch(() => 'accessibility' as const)
+        if (destination === 'installer') {
+          showNotice(
+            t(
+              'androidPane.setupInstaller',
+              '已在手机上打开安装程序：装好之后返回，从同一处开启无障碍即可。',
+            ),
+            'info',
+          )
+          return
+        }
+        if (destination === 'ready') {
+          // The host repaired the wiring; the tick confirms it within ten seconds, and the badge
+          // clears then. Saying "ready" here from a value nobody read back would be a guess.
+          return
+        }
+        showNotice(
+          t(
+            'androidPane.setupAccessibility',
+            '已在手机上打开无障碍设置：开启「Craft Helper」后即可输入中文。',
+          ),
+          'info',
+        )
+        return
+      } finally {
+        setFixing(false)
+      }
+    },
+    [fixing, showInputProblem, t],
+  )
+
+  /** Kept for the settings page's own setup path, which still installs and reports as before. */
+  const runSetup = useCallback(
+    async (serial: string) => {
+      if (fixing) return
+      setFixing(true)
+      try {
+        const result = await window.electronAPI.androidPane.setupHelper(serial)
+        if (result.outcome === 'current') {
+          showInputProblem(t('settings.android.helper.newerNote', '这台手机上的版本比当前应用更新，已保留，无需操作。'))
+          return
+        }
+        if (result.outcome === 'installed') {
+          const ready = await window.electronAPI.androidPane.status().catch(() => null)
+          setPhase((current) =>
+            current.kind === 'live'
+              ? { ...current, helperReady: ready?.helperReady ?? true }
+              : current,
+          )
+          showInputProblem(
+            t(
+              'settings.android.helper.installedNote',
+              '已安装。若无障碍服务没有自动开启，请在「设置 → 无障碍」中打开 Craft Helper。',
+            ),
+          )
+          return
+        }
+        // `pushed`: the phone took the file but not the install, and only a person can finish it.
+        showInputProblem(
+          result.needsUninstall
+            ? t(
+                'settings.android.helper.pushedNoteUninstall',
+                '已复制到手机的下载目录。请先卸载手机上的旧版 Craft Helper，再打开下载目录里的安装包，最后在「设置 → 无障碍」中开启。',
+              )
+            : t(
+                'settings.android.helper.pushedNote',
+                '已复制到手机的下载目录。请在手机上打开并安装它，然后在「设置 → 无障碍」中开启。',
+              ),
+        )
+      } catch (error) {
+        showInputProblem(error instanceof Error ? error.message : String(error))
+      } finally {
+        setFixing(false)
+      }
+    },
+    [fixing, showInputProblem, t],
+  )
+
   const send = useCallback((events: AndroidStreamInput[]) => {
     // Somebody else holds the pointer: this pane watches, so nothing is even sent to be refused.
     if (heldRef.current) return
     const streamId = streamIdRef.current
     if (!streamId || events.length === 0) return
-    void window.electronAPI.androidPane.streamInput(streamId, events).catch(() => {})
-  }, [])
+    void window.electronAPI.androidPane
+      .streamInput(streamId, events)
+      .then((result) => {
+        if (result?.refusal) {
+          showInputProblem(inputRefusalText(result.refusal, t))
+          return
+        }
+        // The phone's own clipboard now holds what was just typed. Said once — a person who copies
+        // something on their phone and finds it replaced deserves to know where it went.
+        if (result?.via === 'paste' && !pasteNoticeShown.current) {
+          pasteNoticeShown.current = true
+          showInputProblem(
+            t(
+              'androidPane.pastedNotice',
+              '本次文字通过粘贴送入，手机剪贴板已被替换。Craft 输入法不会有此代价。',
+            ),
+          )
+        }
+      })
+      .catch((error: unknown) => {
+        // Not a refusal: something broke between here and the phone.
+        showInputProblem(error instanceof Error ? error.message : String(error))
+      })
+  }, [showInputProblem, t])
 
-  /** A pointer position as device pixels of the frame — what scrcpy scales by. */
   /**
    * A pointer position as a place on the phone's screen.
    *
@@ -389,13 +648,13 @@ export function AndroidStreamViewer({
   // else the pane knows is diagnostic, so it is grouped in a table behind the name rather than
   // strung along the bar. (Separating facts with a middot is what a string looks like before
   // somebody decides what it is for.)
-  const badge = phase.kind === 'live' && !phase.helperReady
+  const badge = phase.kind === 'live' && phase.helperState !== 'ready'
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-black">
       <PreviewHeader onClose={onClose}>
         {phase.kind === 'error' ? (
-          <span className="text-xs text-destructive">{phase.message}</span>
+          <span className="text-xs text-foreground/60">{t('androidPane.noPicture', '无画面')}</span>
         ) : phase.kind === 'choose' ? (
           <span className="text-xs text-foreground/70">
             {t('androidPane.chooseDevice', '选择要操作的手机')}
@@ -457,17 +716,214 @@ export function AndroidStreamViewer({
               </span>
             )}
 
-            {/* Only the missing capability speaks. A badge that is always there stops being read. */}
-            {badge && (
-              <span className="rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/60">
-                {t('androidPane.asciiOnly', '仅英文')}
-              </span>
+            {/* The phone's keyboard is Craft's while this pane is open. That is a change to
+                something the person uses all day, so it is said here rather than discovered by
+                picking the phone up; closing the pane hands the old one back. The badge is shown
+                only while the helper answers — an input method nobody can reach types nothing, and
+                the "仅英文" badge below is then the honest description. */}
+            {phase.kind === 'live' && phase.imeSwitched && phase.helperState === 'ready' && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="flex cursor-default items-center gap-1 rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/70">
+                    <Keyboard className="h-3 w-3" />
+                    {t('androidPane.imeActive', 'Craft 输入法')}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {t(
+                    'androidPane.imeActiveHint',
+                    '打字由 Craft 输入法提交，因此手机键盘不会遮挡画面。关闭面板后自动换回原输入法。',
+                  )}
+                </TooltipContent>
+              </Tooltip>
+            )}
+
+            {/* The phone's own keyboard stays in front because the ROM will not let an app switch
+                it (MIUI: `ime set` needs USB-debugging security settings, like injected events).
+                Text still arrives, written into the field — but saying why there is no
+                「Craft 输入法」 badge is cheaper than leaving the absence unexplained (用户报告). */}
+            {phase.kind === 'live' && phase.imeBlocked && !phase.imeSwitched && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => void openImeSettings(phase.serial)}
+                    className="flex cursor-pointer items-center gap-1 rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/70 hover:bg-white/20"
+                  >
+                    {t('androidPane.imeBlocked', '输入法未切换')}
+                    {/* A chevron says "this leads somewhere"; a middle dot only separates words. */}
+                    <ChevronRight className="h-3 w-3 opacity-70" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-64">
+                  {t(
+                    'androidPane.imeBlockedHint',
+                    '这台手机不允许应用切换输入法，所以文字改为直接写入输入框，手机键盘仍会出现遮挡画面。可在手机的输入法设置里手动启用并选择「Craft 输入法」。',
+                  )}
+                </TooltipContent>
+              </Tooltip>
+            )}
+
+            {/* A degraded pointer is worth saying once, not apologising for: taps still land, drags
+                become one straight line, and keys are limited to back/home/recents. Silence would
+                make the phone look broken; a sentence makes it look like what it is. */}
+            {phase.kind === 'live' && phase.inputVia === 'helper' && phase.helperState === 'ready' && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="cursor-default rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/60">
+                    {t('androidPane.inputViaHelper', '触摸经无障碍')}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-64">
+                  {t(
+                    'androidPane.inputViaHelperHint',
+                    '这台手机不允许注入按键与指针事件，因此触摸与滑动经无障碍手势送达：拖动会被拉成直线，按键只有返回、主屏、多任务。恢复原样需在开发者选项中开启「USB 调试（安全设置）」并重启手机。',
+                  )}
+                </TooltipContent>
+              </Tooltip>
+            )}
+
+            {/* Only the missing capability speaks. A badge that is always there stops being read.
+
+                Three drafts got this wrong before landing here. "仅英文" named the mechanism and
+                left the reader to work out the cost. "中文无法输入" named the cost but read as a
+                limit of the product itself (用户报告) — a sentence about what Craft cannot do,
+                when the truth is that a switch on this phone is off. So the badge says the state,
+                and it *is* the switch: pressing it installs or enables the helper. */}
+            {badge && phase.kind === 'live' && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  {phase.inputVia === 'helper' && phase.helperState !== 'ready' ? (
+                    // The phone refuses injected events, so the accessibility service is the only
+                    // way in — and it is not there. Saying "中文输入未启用" would understate it:
+                    // nothing can be touched or typed.
+                    <span className="cursor-default rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
+                      {t('androidPane.viewOnly', '仅画面')}
+                    </span>
+                  ) : phase.helperState === 'outdated' ? (
+                    // Installing cannot fix a version gap: the bundle on this machine is the other
+                    // side of it. Said as a plain label so it does not look like a button that
+                    // would do nothing.
+                    <span className="cursor-default rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
+                      {t('androidPane.helperOutdated', '助手版本过低')}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={fixing}
+                      onClick={() => void enableText(phase.serial)}
+                      className="cursor-pointer rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300 hover:bg-amber-500/25 disabled:cursor-wait disabled:opacity-60"
+                    >
+                      {fixing
+                        ? t('androidPane.textEnabling', '正在启用…')
+                        : t('androidPane.textDisabled', '中文输入未启用')}
+                    </button>
+                  )}
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-64">
+                  {phase.inputVia === 'helper' && phase.helperState !== 'ready'
+                    ? t(
+                        'androidPane.viewOnlyHint',
+                        phase.helperInstalled === true
+                          ? '这台手机不允许注入按键与指针事件，操作只能经由无障碍助手；它未启用，因此目前仅能查看画面。按下去会打开手机的无障碍设置，开启「Craft Helper」即可。'
+                          : '这台手机不允许注入按键与指针事件，操作只能经由无障碍助手；它还没安装，因此目前仅能查看画面。按下去会调起手机的安装程序。',
+                      )
+                    : phase.helperState === 'outdated'
+                    ? t(
+                        'androidPane.helperOutdatedHint',
+                        '手机上的无障碍助手版本低于本应用，缺少本应用需要的能力。升级它即可恢复。',
+                      )
+                    : t(
+                        'androidPane.textDisabledHint',
+                        phase.helperInstalled === true
+                          ? '手机上的无障碍助手未启用，所以中文等字符无法输入；英文不受影响。按下去会打开手机的无障碍设置，开启「Craft Helper」即可。'
+                          : '手机上的无障碍助手还没安装，所以中文等字符无法输入；英文不受影响。按下去会调起手机的安装程序。',
+                      )}
+                </TooltipContent>
+              </Tooltip>
             )}
           </span>
         )}
       </PreviewHeader>
 
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+        {/* Under the title bar, where a sentence about the whole pane belongs — but floating over
+            the picture rather than pushing it. In the flow it took height away from the canvas,
+            which re-centres the phone: the picture jumped the moment a message appeared
+            (用户报告), and a picture that moves under the pointer is worse than one with a strip
+            over its status bar. `pointer-events-none` because that strip still belongs to the
+            phone: taps have to reach it. */}
+        {/*
+          A black picture has three causes and the pane can name this one: the phone's screen is
+          off, or its keyguard is up. Craft wakes the display by itself (the helper holds a wake
+          lock), so an "off" that persists means even that failed — and only the person can
+          unlock. Either way, saying it beats letting them think the stream broke.
+        */}
+        {phase.kind === 'live' &&
+          ((phase.screenLocked === true && phase.screenSecure !== false) ||
+            phase.screenAwake === false) && (
+          <div className="absolute inset-x-0 top-0 z-20 flex flex-col items-center gap-1.5 bg-amber-500/20 px-3 py-2 text-center text-xs leading-relaxed text-amber-100 backdrop-blur-sm">
+            {phase.screenLocked === true && phase.screenSecure !== false ? (
+              <span>
+                {t(
+                  'androidPane.phoneLocked',
+                  '手机已锁定，画面显示的是锁屏。解锁后画面会自动接续。',
+                )}
+              </span>
+            ) : phase.helperState !== 'ready' ? (
+              // A sleeping phone is woken by the helper's wake lock — without the helper there is
+              // no lock and nothing Craft can do. So the banner offers the step that unblocks it,
+              // and says which step that is: the APK may not even be installed.
+              <>
+                <span>
+                  {t(
+                    'androidPane.phoneAsleepNoHelper',
+                    '手机屏幕已关闭，无障碍助手未就绪，因此无法自动唤醒。',
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void enableText(phase.serial)}
+                  className="flex cursor-pointer items-center gap-1 rounded bg-amber-500/25 px-2 py-1 text-[11px] text-amber-50 hover:bg-amber-500/35"
+                >
+                  {phase.helperInstalled === true
+                    ? t('androidPane.enableHelper', '启用无障碍')
+                    : t('androidPane.installHelper', '安装助手')}
+                  <ChevronRight className="h-3 w-3 opacity-70" />
+                </button>
+              </>
+            ) : (
+              <span>
+                {t(
+                  'androidPane.phoneAsleep',
+                  '手机屏幕已关闭。已尝试自动唤醒；若仍为黑屏，请在手机上唤醒屏幕。',
+                )}
+              </span>
+            )}
+          </div>
+        )}
+
+        {(notice || phase.kind === 'error') && (
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col gap-1.5 bg-gradient-to-b from-black/80 to-transparent px-3 pb-6 pt-2">
+            {notice && (
+              <div
+                className={cn(
+                  'rounded-md px-3 py-2 text-xs leading-relaxed backdrop-blur-sm',
+                  notice.tone === 'warn'
+                    ? 'bg-amber-500/20 text-amber-100'
+                    : 'bg-white/15 text-white/90',
+                )}
+              >
+                {notice.message}
+              </div>
+            )}
+            {phase.kind === 'error' && (
+              <div className="rounded-md bg-destructive/25 px-3 py-2 text-xs leading-relaxed text-destructive-foreground backdrop-blur-sm">
+                {phase.message}
+              </div>
+            )}
+          </div>
+        )}
         {/* Several phones (or a bound one that is gone): the pane lists what is attached and a
             click picks it. The top bar is behind this overlay, so the choice has to be reachable
             here — pointing at a control the overlay covers is how a picker looks broken. */}
@@ -522,6 +978,12 @@ export function AndroidStreamViewer({
             if (!point) return
             pressedRef.current = true
             event.currentTarget.setPointerCapture(event.pointerId)
+            // Without this the keyboard is dead: `focus()` succeeds inside the handler, then the
+            // pointerdown's default action runs, finds the canvas unfocusable and drops focus on
+            // `body` — measured in this very engine. Every key after that goes to nothing, which is
+            // why the phone could only be typed into by tapping its own keyboard.
+            event.preventDefault()
+            setCaret({ x: event.clientX, y: event.clientY })
             inputRef.current?.focus({ preventScroll: true })
             send([{ type: 'touch', action: 'down', x: point.x, y: point.y }])
           }}
@@ -556,13 +1018,32 @@ export function AndroidStreamViewer({
         <textarea
           ref={inputRef}
           aria-hidden
-          className="pointer-events-none absolute h-0 w-0 opacity-0"
+          style={caret ? { left: caret.x, top: caret.y } : undefined}
+          className="pointer-events-none fixed h-px w-px opacity-0"
           onCompositionStart={() => {
             composingRef.current = true
           }}
           onCompositionEnd={(event) => {
             composingRef.current = false
+            inputRef.current!.value = ''
             if (event.data) send([{ type: 'text', text: event.data }])
+          }}
+          // Ctrl/⌘+V. A real textarea would swallow the clipboard into itself, where nothing reads
+          // it; the text has to go to the phone instead. `clipboardData` needs no permission — it is
+          // the paste the person just performed.
+          onPaste={(event) => {
+            event.preventDefault()
+            const text = event.clipboardData.getData('text/plain')
+            if (text) send([{ type: 'text', text }])
+          }}
+          // An input method that commits without firing compositionend (or a paste that reaches
+          // this element anyway) leaves text here; forward it rather than let it pile up unseen.
+          onInput={(event) => {
+            if (composingRef.current) return
+            const text = event.currentTarget.value
+            if (!text) return
+            event.currentTarget.value = ''
+            send([{ type: 'text', text }])
           }}
           onKeyDown={(event) => {
             if (composingRef.current) return
@@ -589,11 +1070,7 @@ export function AndroidStreamViewer({
           }}
         />
 
-        {phase.kind === 'error' && (
-          <div className="absolute inset-x-6 bottom-6 rounded-lg bg-destructive/15 px-3 py-2 text-xs text-destructive-foreground">
-            {phase.message}
-          </div>
-        )}
+
       </div>
 
       {/* The toolbar replaces an address bar: there is no URL, there are system keys. */}
@@ -612,6 +1089,10 @@ export function AndroidStreamViewer({
             key={key}
             disabled={!!heldBy}
             className="rounded-md px-3 py-1.5 text-xs text-white/80 hover:bg-white/10 disabled:cursor-not-allowed disabled:text-white/30 disabled:hover:bg-transparent"
+            onPointerDown={(event) => {
+              // Focus must not move to this button: the keystroke after 返回 belongs to the phone.
+              event.preventDefault()
+            }}
             onClick={() => press(code)}
           >
             {t(key, fallback)}

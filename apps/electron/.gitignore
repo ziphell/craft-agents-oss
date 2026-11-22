@@ -8,6 +8,9 @@ packages/
 release/
 node_modules/@anthropic-ai/
 
+# APK signature sidecar written next to the helper by `apksigner` (build output, not shipped)
+*.apk.idsig
+
 # Platform-specific binaries (uv, adb) staged during build — scripts/fetch-uv.ts, scripts/fetch-adb.ts
 resources/bin/darwin/
 resources/bin/darwin-arm64/
