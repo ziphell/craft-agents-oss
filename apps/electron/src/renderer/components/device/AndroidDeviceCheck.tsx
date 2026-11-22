@@ -351,6 +351,18 @@ export function AndroidDeviceCheck() {
                           : t("settings.android.helper.notInstalled", "未安装")}
                       </span>
                     )}
+                    {/* The keyboard is the other half of "can I type on this phone": one is the
+                        tree and the field write, the other is whether the phone's own keyboard
+                        covers the picture. Shown only when the helper exists — before that our
+                        input method is not installed and "not selected" would read as a fault. */}
+                    {usable && device.imeSelected !== null && (
+                      <span>
+                        {t("settings.android.device.ime", "输入法")}:{" "}
+                        {device.imeSelected
+                          ? t("settings.android.device.imeCraft", "Craft 输入法")
+                          : t("settings.android.device.imeOther", "其他输入法")}
+                      </span>
+                    )}
                   </div>
                   {hint && (
                     <p className="mt-1 pl-6 text-[12px] text-amber-600 dark:text-amber-400">

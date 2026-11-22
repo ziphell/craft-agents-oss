@@ -2199,6 +2199,15 @@ export interface AndroidDeviceDiagnostics extends AndroidDeviceInfo {
   helperInstalled: boolean | null;
   /** The helper's accessibility service is turned on. */
   helperServiceEnabled: boolean | null;
+  /**
+   * Whether the phone's **current input method is Craft's**.
+   *
+   * The IME ships inside the helper, so this is `null` until the helper is installed — there is
+   * nothing to select before then. `false` with the helper installed means another keyboard is
+   * active: text still travels (written into the field), but the phone's own keyboard will cover
+   * the picture.
+   */
+  imeSelected: boolean | null;
   /** The helper's versionCode on the phone, when installed and readable. */
   helperVersion: number | null;
   /** The helper's versionCode this app ships, when it ships one. */

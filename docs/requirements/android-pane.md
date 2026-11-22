@@ -87,6 +87,13 @@
 - **`scid` 不能设**。scrcpy 3.3.3 服务端按十进制 `parseInt` 解析，而库拼 socket 名时把值当字符串 `padStart(8,'0')`，两边对不上——传任何值都让服务端 `NumberFormatException` 退出。
 - **jar 每场唯一**。`CleanUp` 删的是它启动时那个文件名，晚一拍执行；固定文件名会删到下一场刚推上去的那份，`app_process` 于是无类可加载（`Aborted`）。
 
+### 今天新踩的两个坑（2026-11-22）
+
+| 坑 | 现象 | 规则 |
+|---|---|---|
+| **内联默认值被语言包遮住** | 改了半天文案，界面仍是旧句子 | `t('key', '默认')` 的默认只在键不存在时生效；`packages/shared/src/i18n/locales/*.json` 里已有的键说了算。改文案前先查 JSON（中英同步） |
+| **`am start` 的退出码不可信** | 组件不存在时打印 `Error type 3` 却仍返回 0，跳转"成功"了但什么都没发生 | 判断要看它的那句话，不看退出码（`startOnPhone()` 已统一处理，成功与失败都记日志） |
+
 ## 7. 坐标空间：逻辑像素为准
 
 **唯一权威是设备的逻辑像素**（这台机器是 360×780），因为它是设备的属性；编码器产出多少是传输的属性。若以画面为准，`CAPTURE_SCALE` 或 clamp 一改，每个坐标的含义就静默变了。
@@ -287,7 +294,8 @@ pane 关闭  → ime set 回原输入法
 | 表面 | 如何保持真实 |
 |---|---|
 | 手机通知 | helper 监听 `ACTION_INPUT_METHOD_CHANGED`（实测本 ROM 投递）+ 每次宿主联系时刷新；Craft 被换掉后文案立刻退回中性 |
-| pane 徽章 | `AndroidImeChanged` 事件：manager 每 10 秒的心跳里顺带读一次 `default_input_method`，变了才推 `{ active }`，viewer 更新 live phase；**不沿用启动时的值** |
+| pane 徽章的判据 | **当前输入法是不是 Craft 的**（实时），而不是"启动时有没有被 ROM 拒绝"——后者只是提示里的原因 |
+| pane 徽章 | `AndroidPhoneStateChanged` 事件：手机侧 `/state` 长轮询按它自己的广播回答（输入法变化、屏幕开关、解锁），viewer 更新 live phase；**不沿用启动时的值** |
 | 关闭时还原 | `restoreIme` 先确认当前仍是 Craft；用户手选的（哪怕是第三个输入法）不覆盖 |
 | 无障碍被关掉/进程被杀 | 心跳同时是存活探测：探测失败 → 徽章退成「仅英文」、`status.keyboard` 退成 `system`；**每 60 秒尝试一次自愈**（`markLost` 清掉 ready 标记 → `ensure` 重装/重启用/重推 token），成功则下一拍恢复 |
 
@@ -324,12 +332,34 @@ Windows 上构建用 **Git Bash** 跑（系统自带的 `bash` 可能是 WSL，�
 
 | 手机 | 本包 | 动作 |
 |---|---|---|
-| 没装 | 有 APK | 安装 |
-| v8 | v9 | 升级（`adb install -r`） |
-| v9 | v8 | **保留手机的**——降级会被拒，且新版本来就能用 |
+| 没装 | 有 APK | 安装（ROM 允许时自动） |
+| 旧版（例 v23） | v28 | 升级（`adb install -r`）——**但若服务正在使用且本机不允许写回设置，则不升级**（见下方护栏） |
+| 新版（例 v29） | v28 | **保留手机的**——降级会被拒，且新版本来就能用 |
 | — | 无 APK | 只 warn：没中文，画面照常 |
 
-`/ping` 回报 `protocol_version`；不匹配时报**版本问题**，绝不报成"没有输入框"——两者在一次失败的写入上长得一样，而只有一个是"点一下输入框"能解决的。
+**兼容性由能力决定，不由版本号决定。** `/ping` 的 `features` 名单（`snapshot` / `gestures` / `type` / `clipboard` / `ime`）说明它能做什么；`protocol_version` 只写日志。曾经要求两者相等，结果加输入法时把所有旧助手的机器同时失去中文。缺 `type` 才算**版本过低**，缺 `ime` 只是退回字段写入。
+
+**升级护栏**：替换包会把被替换的包从 `enabled_accessibility_services` 移除。若「服务当前开着」且「本机不允许 shell 写回设置」，就不自动升级——只把新 APK 推到下载目录并说明原因。服务本来就关着时照常升级，因为不会损失任何东西。
+
+**当前线格式**（helper v28 / 1.6.0，protocol 3）：
+
+| 端点 | 用途 |
+|---|---|
+| `/ping` | 存活、版本、`features`、屏幕与输入法状态 |
+| `/state?since=&timeout=` | **长轮询**：版本变了立刻回答，否则等满窗口（见 §"状态更新的时效"） |
+| `/action` | `type` / `tap` / `swipe` / `global`（含 `lock`）/ `ime_*` / `clipboard` / **`watch`（有人在看）** |
+
+### 观察模型（2026-11-22 定稿）
+
+三件事被分开，各自有自己的时钟：
+
+| 问题 | 机制 | 周期 |
+|---|---|---|
+| 手机还活着吗（输入法不弹"已断开"面板） | `/ping`；60 秒沉默视为离开 | 跟随事件，最长一个长轮询窗口 |
+| 面板上的状态变了吗（输入法/屏幕/锁屏） | `/state` 长轮询；手机自己的广播推动版本号 | 事件驱动，空闲 15 秒一窗 |
+| 此刻屏幕亮不亮（用于措辞一次提示） | `openTextSetup` 当场读 | 不缓存 |
+
+**"有人在看"是显式状态**：流的开始置 true、最后一个流结束立刻置 false（`/action {cmd:"watch"}`）。早先是从"60 秒内有过联系"推断的，于是关掉面板后屏幕还会被点亮一分钟。
 
 ## 9. 文件位置
 
@@ -345,7 +375,15 @@ Windows 上构建用 **Git Bash** 跑（系统自带的 `bash` 可能是 WSL，�
 | `apps/electron/src/renderer/components/device/AndroidStreamViewer.tsx` | canvas、WebCodecs、指针、键盘 |
 | `apps/electron/src/renderer/components/device/AndroidTopBarControl.tsx` | 顶栏手机菜单：当前手机、设备列表、打开画面 |
 | `apps/electron/src/renderer/components/device/AndroidDeviceCheck.tsx` | 设置 → 工具 → 安卓手机：开关旁的设备检测 |
+| `apps/electron/src/renderer/components/device/device-copy.ts` | 拒绝原因与设备状态的统一措辞 |
 | `apps/android-helper/` | helper 的源码与构建脚本 |
+| `…/CraftAccessibilityService.java` | 无障碍服务：元素树、写字段、手势、通知、广播监听 |
+| `…/CraftImeService.java` + `ImeBridge.java` | 无键盘输入法；提交走 `InputConnection` |
+| `…/ImeTileService.java` | 控制中心快捷开关（弹出系统选择器） |
+| `…/MainActivity.java` | 无 launcher 图标；只为"跳到系统页"提供前台窗口 |
+| `…/ScreenKeeper.java` | 唤醒锁：有人看就保亮，熄屏立刻点亮 |
+| `…/CommandServer.java` | HTTP 面：`/ping`、`/state`（长轮询）、`/action` |
+| `docs/requirements/android-capability-matrix.md` | 判断条件 / 文案 / 下一步的一页对照 |
 
 ## 10. 已验证
 
@@ -366,13 +404,23 @@ Windows 上构建用 **Git Bash** 跑（系统自带的 `bash` 可能是 WSL，�
 - **关闭→重开**：固定 jar 名时 6 次里失败 1 次（`scrcpy server exited prematurely`）；每场唯一 jar 名后 6/6
 - 坐标换算单测 4 条（`apps/electron/src/main/__tests__/android-coordinates.test.ts`）
 
+2026-11-22，Xiaomi M2011J18C / Android 13 / MIUI V816（无注入权限、无 `ime set`、`adb install` 被拒）：
+
+- **画面在 `control=true` 下会静默失败**：`start` 362ms 正常返回，服务端随后因 `INJECT_EVENTS` 退出，点按全部无效。判据因此改为**启动前**探测（`input keyevent 0`），`control=false` 实测 20 帧 / 7392 字节
+- **手势点按**：设备 (281,1148) → 逻辑 (102,417) → 回算 (281,1147)，打开 `Settings$WifiSettingsActivity`
+- **中文**：`ACTION_SET_TEXT` 落进系统对话框的 SIM 卡名称字段（该 EditText 在树里 `text=""`，所以要靠回读之外的证据）
+- **输入法**：`ime_commit` 把「输入法直达」写进 Chrome 地址栏且**无键盘**（手动选中 Craft 输入法后）
+- **唤醒**：v24 下 helper 在跑、持续 ping，8 秒仍 `Asleep`；v25 同条件 **2 秒 Awake**；v27 改为 `ACTION_SCREEN_OFF` 事件驱动
+- **长轮询**：无变化 3000ms 窗口实际 3009ms；有变化 1.3 秒返回
+- **watching 开关**：`watch on` 持有 `SCREEN_DIM`，`watch off` 后 5 秒内释放
+
 `scripts/probe-android-pane.ts` 在任何已连设备上跑帧/触摸/按键三条；**防误触模式在时它拒绝测输入**，因为那时的答案是假的。
 
 ## 11. 未做
 
 - **只在 Windows 上验证过。** macOS / Linux 的二进制已打包，但本机只有 Windows，未实机跑过。
-- **没有真机窗口里的人工验收。** 全部验证都是在命令行等价操作 + RPC 端到端上做的，canvas 渲染与 IME 输入框没有真人点过一次。
-- **没有 agent 工具。** 真要做，照桌面控制的 fail-closed 广告：设置开关（默认**关**）、adb 能解析、有设备处于 `device` 状态——而且**每条会话重新判定**，因为手机会随一根线插拔，driver 不会。
+- **人工验收是零散的。** 面板的画布点击、徽章与跳转由用户实机用过并逐条反馈；但**输入法组合输入**（中文经 PC 输入法落到隐藏 textarea 再提交）没有一次完整的人工确认，只验证了 `ime_commit` 本身。
+- **agent 工具已存在**（`android_tool`，fail-closed：设置开关默认关、无设备时拒绝并说明、Explore 模式拦截）。它没有独立验收：本会话的所有实测都走命令行与 RPC，工具的 `status` / `snapshot` / `type` 没有被一个真实会话调用过（该走会话级工具表，重启才可见）。
 - **顶栏按钮不跟设备状态。** 现在无条件显示，而不是跟着 `AdbServerClient.trackDevices()` 出现/消失。
 - **只支持本机。** 连到另一台机器的观看者看不到这台手机：设备能力是请求-响应，没有帧通道。浏览器有同样的限制。
 - **无音频**（Android 10 早于 scrcpy 的音频支持）、**无无线**（`adb connect`）。helper 已固定用仓库内的 `helper.keystore` 签名（见 §8）；换 key 意味着已装设备必须先卸载。

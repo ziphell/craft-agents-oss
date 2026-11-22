@@ -439,6 +439,7 @@ export class AndroidPaneManager {
       let helperServiceEnabled: boolean | null = null;
       let helperVersion: number | null = null;
       let helperLatestVersion: number | null = null;
+      let imeSelected: boolean | null = null;
       // An unauthorized phone refuses every shell command, so only an authorized one is asked.
       if (device.state === "device") {
         const [release, helper] = await Promise.all([
@@ -453,6 +454,11 @@ export class AndroidPaneManager {
           helperServiceEnabled = helper.serviceEnabled;
           helperVersion = helper.versionCode;
           helperLatestVersion = helper.latestVersionCode;
+          // Only meaningful once the package exists: before that our keyboard is not installed at
+          // all, and "not selected" would read as a fault the person could fix.
+          if (helper.installed) {
+            imeSelected = await androidHelper.imeSelected(device.serial).catch(() => null);
+          }
         }
       }
       details.push({
@@ -462,6 +468,7 @@ export class AndroidPaneManager {
         helperServiceEnabled,
         helperVersion,
         helperLatestVersion,
+        imeSelected,
       });
     }
 
