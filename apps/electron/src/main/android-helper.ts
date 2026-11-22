@@ -19,7 +19,7 @@
  */
 
 import { join } from "node:path";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import type {
   AndroidHelperSetupResult,
@@ -106,6 +106,22 @@ interface HelperSync {
 /** Line separator for joining command output; spelled once so an escape cannot go missing. */
 const NEWLINE = String.fromCharCode(10);
 const IME_SERVICE = "CraftImeService";
+
+/**
+ * Where a copy the person may have to install by hand lives.
+ *
+ * The version is in the name on purpose. A fixed `craft-helper.apk` cannot answer "is this the
+ * one the app is talking about?" — measured: a v12 file sat in Downloads while the phone ran v28,
+ * and tapping it fails with a downgrade refusal that reads as "the helper is broken". A named
+ * file also means we never overwrite something the person put there.
+ */
+function installerPath(): string {
+  const version = resolveHelperManifest()?.version_name;
+  const stamp = version ? `-${version}` : "";
+  return `/sdcard/Download/craft-helper${stamp}.apk`;
+}
+
+/** Whether the phone's helper is older than the one this build ships. */
 const IME_ID = `${PACKAGE}/.${IME_SERVICE}`;
 const TOKEN_ACTION = `${PACKAGE}.SET_TOKEN`;
 const DEVICE_PORT = 18888;
@@ -213,6 +229,7 @@ export class AndroidHelper {
   private readonly token = randomBytes(8).toString("hex");
   private readonly ports = new Map<string, number>();
   private readonly ready = new Set<string>();
+
   private nextPort = FIRST_LOCAL_PORT;
 
   isReady(serial: string): boolean {
@@ -632,6 +649,29 @@ export class AndroidHelper {
   }
 
   /**
+   * Make sure a current copy exists in Downloads, right now, and answer its path.
+   *
+   * Called at the moment somebody is about to be pointed at that file — not on a schedule. Two
+   * reasons, both learned the hard way: a remembered "this phone cannot install over USB" is a fact
+   * the person can change in settings a second later, and a fixed filename cannot say whether it is
+   * the build the app is talking about (measured: a v12 file in Downloads while the phone ran v28).
+   * So nothing is remembered and nothing is overwritten: the name carries the version, and a copy
+   * that is already there with the right size is left alone.
+   */
+  private async ensureInstallerFile(serial: string): Promise<string> {
+    const remote = installerPath();
+    const apk = resolveHelperApk();
+    if (!apk) return remote;
+    const reported = await adbShell(serial, `stat -c %s ${remote} 2>/dev/null`).catch(() => "");
+    const size = Number(reported.trim());
+    const localSize = statSync(apk).size;
+    if (Number.isFinite(size) && size === localSize) return remote;
+    await adbExec(["-s", serial, "push", apk, remote]).catch(() => {});
+    mainLog.info(`placed ${remote} on ${serial}`);
+    return remote;
+  }
+
+  /**
    * Take the person to whatever this phone needs next for text to work — and nothing more.
    *
    * Two very different steps hide behind "text is off": the APK may not be installed (a ROM that
@@ -656,7 +696,7 @@ export class AndroidHelper {
     if (installed === null) {
       await this.startOnPhone(
         serial,
-        "-a android.intent.action.VIEW -d file:///sdcard/Download/craft-helper.apk " +
+        `-a android.intent.action.VIEW -d file://${await this.ensureInstallerFile(serial)} ` +
           "-t application/vnd.android.package-archive",
         "the package installer",
       );
@@ -1092,7 +1132,7 @@ export class AndroidHelper {
       const needsUninstall = /INSTALL_FAILED_UPDATE_INCOMPATIBLE|signatures do not match/i.test(
         message,
       );
-      const remote = "/sdcard/Download/craft-helper.apk";
+      const remote = installerPath();
       await adbExec(["-s", serial, "push", apk, remote]);
       mainLog.info(`android helper pushed to ${remote} on ${serial}`);
       return { outcome: "pushed", path: remote, needsUninstall };
@@ -1141,13 +1181,13 @@ export class AndroidHelper {
           serial,
           "push",
           apkForPerson,
-          "/sdcard/Download/craft-helper.apk",
+          installerPath(),
         ]).catch(() => {});
       }
       mainLog.warn(
         `android helper on ${serial} is v${installed}, this build ships v${bundled}; not upgrading ` +
           "automatically: installing would switch the accessibility service off, and this ROM " +
-          "does not let us switch it back on — a copy is at /sdcard/Download/craft-helper.apk",
+          `does not let us switch it back on — a copy is at ${installerPath()}`,
       );
       return { upgradedFrom: null, version: null };
     }
@@ -1182,7 +1222,7 @@ export class AndroidHelper {
         version: mine?.version_name ?? (now === null ? null : `v${now}`),
       };
     } catch (error) {
-      const remote = "/sdcard/Download/craft-helper.apk";
+      const remote = installerPath();
       let pushError: string | null = null;
       try {
         await adbExec(["-s", serial, "push", apk, remote]);
