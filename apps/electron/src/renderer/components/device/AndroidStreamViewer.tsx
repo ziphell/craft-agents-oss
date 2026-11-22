@@ -458,9 +458,18 @@ export function AndroidStreamViewer({
    */
   const openImeSettings = useCallback(
     async (serial: string) => {
-      const opened = await window.electronAPI.androidPane
-        .openImeSettings(serial)
-        .catch(() => false)
+      const opened = await Promise.resolve()
+        .then(() => window.electronAPI.androidPane.openImeSettings(serial))
+        .catch((error: unknown) => {
+          showInputProblem(
+            t(
+              'androidPane.setupFailed',
+              '无法在手机上打开该页面：{{reason}}',
+              { reason: error instanceof Error ? error.message : String(error) },
+            ),
+          )
+          return false
+        })
       showNotice(
         opened
           ? t(
@@ -484,21 +493,41 @@ export function AndroidStreamViewer({
   const enableText = useCallback(
     async (serial: string) => {
       if (fixing) return
+      // Only meaningful while a stream is live, and the notice is only shown from there.
+      const screenOff = phase.kind === 'live' && phase.screenAwake === false
       setFixing(true)
       try {
         // Where the next step is depends on the phone: an installer to run, or a switch to turn on.
         // The host knows which, so the button asks rather than guessing — and nothing jumps on its
         // own, because an unexplained trip to system settings reads as the app acting behind the
         // person's back (用户报告).
-        const destination = await window.electronAPI.androidPane
-          .openTextSetup(serial)
-          .catch(() => 'accessibility' as const)
+        // Whatever goes wrong here — a channel the running bundle does not have, an adb that
+        // refuses, a helper that is gone — has to reach the screen. A click that changes nothing
+        // and says nothing is the one outcome a person cannot diagnose.
+        const destination = await Promise.resolve()
+          .then(() => window.electronAPI.androidPane.openTextSetup(serial))
+          .catch((error: unknown) => {
+            showInputProblem(
+              t(
+                'androidPane.setupFailed',
+                '无法在手机上打开该页面：{{reason}}',
+                { reason: error instanceof Error ? error.message : String(error) },
+              ),
+            )
+            return null
+          })
+        if (destination === null) return
         if (destination === 'installer') {
           showNotice(
-            t(
-              'androidPane.setupInstaller',
-              '已在手机上打开安装程序：装好之后返回，从同一处开启无障碍即可。',
-            ),
+            screenOff
+              ? t(
+                  'androidPane.setupInstallerAsleep',
+                  '已在手机上打开安装程序，但手机屏幕是关闭的，点亮后才会看到。',
+                )
+              : t(
+                  'androidPane.setupInstaller',
+                  '已在手机上打开安装程序：装好之后返回，从同一处开启无障碍即可。',
+                ),
             'info',
           )
           return
@@ -509,10 +538,15 @@ export function AndroidStreamViewer({
           return
         }
         showNotice(
-          t(
-            'androidPane.setupAccessibility',
-            '已在手机上打开无障碍设置：开启「Craft Helper」后即可输入中文。',
-          ),
+          screenOff
+            ? t(
+                'androidPane.setupAccessibilityAsleep',
+                '已在手机上打开无障碍设置，但手机屏幕是关闭的，点亮后才会看到。',
+              )
+            : t(
+                'androidPane.setupAccessibility',
+                '已在手机上打开无障碍设置：开启「Craft Helper」后即可输入中文。',
+              ),
           'info',
         )
         return
@@ -648,11 +682,45 @@ export function AndroidStreamViewer({
   // else the pane knows is diagnostic, so it is grouped in a table behind the name rather than
   // strung along the bar. (Separating facts with a middot is what a string looks like before
   // somebody decides what it is for.)
+  /**
+   * Actions for the header, where actions belong.
+   *
+   * A badge is a status: making one clickable made the status and the button the same object, and
+   * a reader cannot tell whether the chip is telling them something or asking them to do something
+   * (用户报告). So the chip states, and this button acts — with a verb, in the slot the header keeps
+   * for actions.
+   */
+  const headerActions =
+    phase.kind === 'live' ? (
+      phase.helperState !== 'ready' ? (
+        <button
+          type="button"
+          disabled={fixing}
+          onClick={() => void enableText(phase.serial)}
+          className="h-7 rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04] disabled:opacity-40"
+        >
+          {fixing
+            ? t('androidPane.textEnabling', '正在处理…')
+            : phase.helperInstalled === true
+              ? t('androidPane.actionEnable', '启用无障碍')
+              : t('androidPane.actionInstall', '安装助手')}
+        </button>
+      ) : phase.imeBlocked && !phase.imeSwitched ? (
+        <button
+          type="button"
+          onClick={() => void openImeSettings(phase.serial)}
+          className="h-7 rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04]"
+        >
+          {t('androidPane.actionIme', '输入法设置')}
+        </button>
+      ) : null
+    ) : null
+
   const badge = phase.kind === 'live' && phase.helperState !== 'ready'
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-black">
-      <PreviewHeader onClose={onClose}>
+      <PreviewHeader onClose={onClose} rightActions={headerActions}>
         {phase.kind === 'error' ? (
           <span className="text-xs text-foreground/60">{t('androidPane.noPicture', '无画面')}</span>
         ) : phase.kind === 'choose' ? (
@@ -745,20 +813,14 @@ export function AndroidStreamViewer({
             {phase.kind === 'live' && phase.imeBlocked && !phase.imeSwitched && (
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={() => void openImeSettings(phase.serial)}
-                    className="flex cursor-pointer items-center gap-1 rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/70 hover:bg-white/20"
-                  >
+                  <span className="rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/60">
                     {t('androidPane.imeBlocked', '输入法未切换')}
-                    {/* A chevron says "this leads somewhere"; a middle dot only separates words. */}
-                    <ChevronRight className="h-3 w-3 opacity-70" />
-                  </button>
+                  </span>
                 </TooltipTrigger>
                 <TooltipContent side="bottom" className="max-w-64">
                   {t(
                     'androidPane.imeBlockedHint',
-                    '这台手机不允许应用切换输入法，所以文字改为直接写入输入框，手机键盘仍会出现遮挡画面。可在手机的输入法设置里手动启用并选择「Craft 输入法」。',
+                    '这台手机不允许应用切换输入法，所以文字改为直接写入输入框，手机键盘仍会遮挡画面。在手机的输入法设置里启用并选择「Craft 输入法」即可恢复。',
                   )}
                 </TooltipContent>
               </Tooltip>
@@ -808,16 +870,9 @@ export function AndroidStreamViewer({
                       {t('androidPane.helperOutdated', '助手版本过低')}
                     </span>
                   ) : (
-                    <button
-                      type="button"
-                      disabled={fixing}
-                      onClick={() => void enableText(phase.serial)}
-                      className="cursor-pointer rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300 hover:bg-amber-500/25 disabled:cursor-wait disabled:opacity-60"
-                    >
-                      {fixing
-                        ? t('androidPane.textEnabling', '正在启用…')
-                        : t('androidPane.textDisabled', '中文输入未启用')}
-                    </button>
+                    <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
+                      {t('androidPane.textDisabled', '中文输入未启用')}
+                    </span>
                   )}
                 </TooltipTrigger>
                 <TooltipContent side="bottom" className="max-w-64">
@@ -825,8 +880,8 @@ export function AndroidStreamViewer({
                     ? t(
                         'androidPane.viewOnlyHint',
                         phase.helperInstalled === true
-                          ? '这台手机不允许注入按键与指针事件，操作只能经由无障碍助手；它未启用，因此目前仅能查看画面。按下去会打开手机的无障碍设置，开启「Craft Helper」即可。'
-                          : '这台手机不允许注入按键与指针事件，操作只能经由无障碍助手；它还没安装，因此目前仅能查看画面。按下去会调起手机的安装程序。',
+                          ? '这台手机不允许注入按键与指针事件，操作只能经由无障碍助手；它未启用，因此目前仅能查看画面。开启「Craft Helper」后即可操作。'
+                          : '这台手机不允许注入按键与指针事件，操作只能经由无障碍助手；它还没安装，因此目前仅能查看画面。安装并开启后才能操作。',
                       )
                     : phase.helperState === 'outdated'
                     ? t(
@@ -836,8 +891,8 @@ export function AndroidStreamViewer({
                     : t(
                         'androidPane.textDisabledHint',
                         phase.helperInstalled === true
-                          ? '手机上的无障碍助手未启用，所以中文等字符无法输入；英文不受影响。按下去会打开手机的无障碍设置，开启「Craft Helper」即可。'
-                          : '手机上的无障碍助手还没安装，所以中文等字符无法输入；英文不受影响。按下去会调起手机的安装程序。',
+                          ? '手机上的无障碍助手未启用，所以中文等字符无法输入；英文不受影响。开启「Craft Helper」后即可输入中文。'
+                          : '手机上的无障碍助手还没安装，所以中文等字符无法输入；英文不受影响。安装并开启后即可输入中文。',
                       )}
                 </TooltipContent>
               </Tooltip>

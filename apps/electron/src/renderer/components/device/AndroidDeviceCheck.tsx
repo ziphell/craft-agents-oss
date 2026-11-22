@@ -106,6 +106,17 @@ export function AndroidDeviceCheck() {
         }));
         // The check is what shows the new truth — installed, or still not enabled — so read again.
         void runCheck();
+        // …and if nothing could be enabled from here (a ROM that withholds the settings write),
+        // the one remaining step is on the phone. Opening it is the difference between "installed"
+        // and "installed and usable"; the buttons next to this one used to make the person work
+        // that out themselves.
+        if (result.outcome === "installed") {
+          const after = await window.electronAPI.androidPane.diagnose().catch(() => null);
+          const now = after?.devices.find((entry) => entry.serial === serial);
+          if (now && now.helperServiceEnabled === false) {
+            await window.electronAPI.androidPane.openAccessibilitySettings(serial).catch(() => false);
+          }
+        }
       } catch (cause) {
         setHelperSetup((prev) => ({
           ...prev,
@@ -346,9 +357,11 @@ export function AndroidDeviceCheck() {
                       {hint}
                     </p>
                   )}
-                  {/* Three separate errands, each one thing: install, the accessibility switch, and
-                      the keyboard. One "smart" button that guessed between them was worse to read
-                      than three that say what they do (用户报告). */}
+                  {/* One action, named for what is missing. Two buttons — 「开启无障碍服务」 and
+                      「无障碍设置」 — appeared side by side for the same goal, and the person had to
+                      work out which one actually turns the service on (用户报告). The action runs
+                      the setup, and when the ROM will not let it finish, it opens the page itself;
+                      「输入法设置」 stays separate because it is a different destination. */}
                   {usable && (
                     <div className="mt-1.5 flex flex-wrap gap-2 pl-6">
                     {needsHelperSetup && (
@@ -373,38 +386,18 @@ export function AndroidDeviceCheck() {
                                 )}
                       </button>
                     )}
-                      <button
-                        type="button"
-                        onClick={() => void openOnPhone(device.serial, "accessibility")}
-                        disabled={device.helperInstalled !== true}
-                        title={
-                          device.helperInstalled === true
-                            ? undefined
-                            : t(
-                                "settings.android.open.a11yNeedsHelper",
-                                "先安装无障碍助手，手机里才会有可开启的服务",
-                              )
-                        }
-                        className="h-7 inline-flex items-center rounded-md border border-border px-2 text-[12px] hover:bg-foreground/[0.03] disabled:opacity-40"
-                      >
-                        {t("settings.android.open.a11y", "无障碍设置")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void openOnPhone(device.serial, "ime")}
-                        disabled={device.helperInstalled !== true}
-                        title={
-                          device.helperInstalled === true
-                            ? undefined
-                            : t(
-                                "settings.android.open.imeNeedsHelper",
-                                "装好无障碍助手之后才有「Craft 输入法」可选",
-                              )
-                        }
-                        className="h-7 inline-flex items-center rounded-md border border-border px-2 text-[12px] hover:bg-foreground/[0.03] disabled:opacity-40"
-                      >
-                        {t("settings.android.open.ime", "输入法设置")}
-                      </button>
+                      {/* The input method ships inside the helper: without the package there is
+                          nothing to select, so the entry waits for it instead of opening an empty
+                          list. */}
+                      {device.helperInstalled === true && (
+                        <button
+                          type="button"
+                          onClick={() => void openOnPhone(device.serial, "ime")}
+                          className="h-7 inline-flex items-center rounded-md border border-border px-2 text-[12px] hover:bg-foreground/[0.03]"
+                        >
+                          {t("settings.android.open.ime", "输入法设置")}
+                        </button>
+                      )}
                     </div>
                   )}
                   {opened?.serial === device.serial && (

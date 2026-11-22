@@ -488,40 +488,45 @@ export class AndroidHelper {
   }
 
   /**
-   * Hand the phone's keyboard back to whatever had it before the pane — unless the person already
-   * took it.
+   * Run an `am start` and decide whether it actually started something.
    *
-   * Someone may pick the phone up mid-session and choose their own keyboard, possibly a different
-   * one than Craft displaced. Writing `previous` over that choice would undo a decision they just
-   * made by hand, so the choice is checked first and left alone when they made it.
+   * `am start` answers 0 for several failures — a missing activity prints
+   * `Error type 3 … does not exist` and exits happily — so the exit code proves nothing. The
+   * sentence is what decides, and it is logged either way: a jump nobody can see is otherwise
+   * indistinguishable from a click that never left the pane (用户报告).
    */
-  async openAccessibilitySettings(serial: string): Promise<boolean> {
+  private async startOnPhone(serial: string, intent: string, what: string): Promise<boolean> {
     try {
-      await adbShell(
-        serial,
-        `am start -n ${PACKAGE}/.MainActivity --es craft.action a11y`,
-      );
+      const output = await adbShell(serial, `am start ${intent}`);
+      if (/Error|does not exist|Exception|not found/i.test(output)) {
+        mainLog.warn(`could not open ${what} on ${serial}: ${output.trim().slice(0, 200)}`);
+        return false;
+      }
+      mainLog.info(`opened ${what} on ${serial}`);
       return true;
     } catch (error) {
       mainLog.warn(
-        `could not open accessibility settings on ${serial}: ` +
+        `could not open ${what} on ${serial}: ` +
           (error instanceof Error ? error.message : String(error)),
       );
       return false;
     }
   }
 
+  async openAccessibilitySettings(serial: string): Promise<boolean> {
+    return this.startOnPhone(
+      serial,
+      `-n ${PACKAGE}/.MainActivity --es craft.action a11y`,
+      "accessibility settings",
+    );
+  }
+
   async openInputMethodSettings(serial: string): Promise<boolean> {
-    try {
-      await adbShell(serial, "am start -a android.settings.INPUT_METHOD_SETTINGS");
-      return true;
-    } catch (error) {
-      mainLog.warn(
-        `could not open input-method settings on ${serial}: ` +
-          (error instanceof Error ? error.message : String(error)),
-      );
-      return false;
-    }
+    return this.startOnPhone(
+      serial,
+      "-a android.settings.INPUT_METHOD_SETTINGS",
+      "input-method settings",
+    );
   }
 
   /**
@@ -561,20 +566,13 @@ export class AndroidHelper {
   async openTextSetup(serial: string): Promise<"installer" | "accessibility" | "ready"> {
     const installed = await this.installedVersionCode(serial).catch(() => null);
     if (installed === null) {
-      try {
-        await adbShell(
-          serial,
-          "am start -a android.intent.action.VIEW -d file:///sdcard/Download/craft-helper.apk " +
-            "-t application/vnd.android.package-archive",
-        );
-        return "installer";
-      } catch (error) {
-        mainLog.warn(
-          `could not open the installer on ${serial}: ` +
-            (error instanceof Error ? error.message : String(error)),
-        );
-        return "installer";
-      }
+      await this.startOnPhone(
+        serial,
+        "-a android.intent.action.VIEW -d file:///sdcard/Download/craft-helper.apk " +
+          "-t application/vnd.android.package-archive",
+        "the package installer",
+      );
+      return "installer";
     }
 
     const enabled = await adbShell(
@@ -591,6 +589,14 @@ export class AndroidHelper {
     return "accessibility";
   }
 
+  /**
+   * Hand the phone's keyboard back to whatever had it before the pane — unless the person already
+   * took it.
+   *
+   * Someone may pick the phone up mid-session and choose their own keyboard, possibly a different
+   * one than Craft displaced. Writing `previous` over that choice would undo a decision they just
+   * made by hand, so the choice is checked first and left alone when they made it.
+   */
   /**
    * Hand the phone's keyboard back to whatever had it before the pane — unless the person already
    * took it.
