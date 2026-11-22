@@ -265,11 +265,20 @@ export function AndroidStreamViewer({
   // adb tells us when the attached list settles. Availability is all this changes: a missing phone
   // becomes a chooser or an error, a returning one reopens the stream, and the conversation's
   // target is never silently swapped for another phone.
+  //
+  // Only *this* phone's state restarts anything. The event fires for every device set — plugging
+  // in a second phone would otherwise tear down a healthy stream (jar re-push, helper re-ensure,
+  // wake lock churn) to learn nothing about the phone being watched (用户报告).
+  const targetSerial = serial ?? localSerial
+  const lastDeviceState = useRef<string | null>(null)
   useEffect(() => {
-    return window.electronAPI.androidPane.onDevicesChanged(() => {
+    return window.electronAPI.androidPane.onDevicesChanged((event) => {
+      const state = event.devices.find((device) => device.serial === targetSerial)?.state ?? null
+      if (state === lastDeviceState.current) return
+      lastDeviceState.current = state
       setDeviceTick((tick) => tick + 1)
     })
-  }, [])
+  }, [targetSerial])
 
   // Ask first: "no adb installed", "no device" and "not authorised" have different fixes, and
   // starting a stream only to catch its failure loses that distinction in a generic error.
