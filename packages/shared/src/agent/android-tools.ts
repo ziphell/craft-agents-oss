@@ -4,15 +4,17 @@
  * Its own door, like `computer_tool`: this drives the phone attached to **this** machine, which is
  * a pane here, not a `device` (that word means another Electron install lending itself).
  *
- * Registered only while Settings → Tools → *Android phone* is on — and even then, a phone
- * that is not attached refuses by name rather than disappearing, because "the person turned it off"
- * and "nothing is plugged in" are different answers and the second one is worth a sentence.
+ * Brought in when Settings → Tools → *Android phone* is on, and kept in the list until the next
+ * compaction after it is turned off (the call itself refuses in the meantime). A phone that is not
+ * attached also refuses by name rather than disappearing, because "the person turned it off" and
+ * "nothing is plugged in" are different answers and the second one is worth a sentence.
  */
 
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { TOOL_DESCRIPTIONS, AndroidToolSchema } from '@craft-agent/session-tools-core'
 import { executeAndroidToolCommand } from './android-commands.ts'
 import type { AndroidPaneFns } from './android-pane-fns.ts'
+import { getAndroidUseEnabled } from '../config/storage.ts'
 
 export interface AndroidToolOptions {
   sessionId: string
@@ -42,6 +44,11 @@ export function createAndroidTools(options: AndroidToolOptions) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       AndroidToolSchema.shape as any,
       async (input) => {
+        // The door stays in the tool list until the next compaction, but the switch is still the
+        // answer: a call made after it was turned off must be refused, not routed to the phone.
+        if (!getAndroidUseEnabled()) {
+          return errorResult('The phone door is turned off in Settings → Tools → Android phone.')
+        }
         const args = input as { command?: string | string[] }
         let fns: AndroidPaneFns | undefined
         try {

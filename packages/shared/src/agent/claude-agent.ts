@@ -35,6 +35,7 @@ import { estimateTokensDensityAware, guardLargeResult, tokenLimitFor } from '../
 import { PendingSteers } from './backend/claude/pending-steers.ts';
 import type { RedirectMetadata, PendingSteer } from './backend/types.ts';
 import { SourceActivationDrainController } from './source-activation-drain.ts';
+import { getToolSurfaceSignature, getToolSurfaceState } from './tool-surface.ts';
 import { resolveKeepBackgroundTasksAlive, createPushableInputStream, type PushableInputStream } from './backend/claude/persistent-input.ts';
 import { classifyClaudeTaskNotification } from './backend/claude/task-notification.ts';
 import {
@@ -565,6 +566,11 @@ export class ClaudeAgent extends BaseAgent {
    * or it is unknown (an update failed or timed out and may still land), so the next turn applies.
    */
   private persistentThinkingKey: string | null = null;
+  /**
+   * The tool surface the live persistent query was built with. The query reads `mcpServers` only
+   * at creation, so this is what the post-compaction swap compares against.
+   */
+  private persistentToolSurfaceSignature: string | null = null;
   /** True while the single always-on consumer loop is running. */
   /** The iterator the running consumer drains; a consumer only ever serves its own query. */
   private persistentConsumerIterator: AsyncIterator<SDKMessage> | null = null;
@@ -598,6 +604,7 @@ export class ClaudeAgent extends BaseAgent {
     this.persistentIterator = null;
     this.persistentAbortController = null;
     this.persistentThinkingKey = null;
+    this.persistentToolSurfaceSignature = null;
     this.activeTurnChannel = null;
     this.activeTurnState = null;
   }
@@ -612,15 +619,23 @@ export class ClaudeAgent extends BaseAgent {
    *
    * The query reads its options only when it is created, so a later turn's
    * thinking (the session level, or a per-turn override) is applied to the live
-   * query before its message is pushed.
+   * query before its message is pushed. The tool surface is the same kind of
+   * creation-time input; it is recorded so a post-compaction change can be
+   * detected and pushed onto the live query.
    */
-  private async beginPersistentTurn(prompt: SDKUserMessage, options: Options, thinking: Partial<Options>): Promise<AsyncIterable<SDKMessage>> {
+  private async beginPersistentTurn(
+    prompt: SDKUserMessage,
+    options: Options,
+    thinking: Partial<Options>,
+    toolSurfaceSignature: string,
+  ): Promise<AsyncIterable<SDKMessage>> {
     if (!this.persistentInput || !this.currentQuery) {
       // First turn: create the persistent query + consumer.
       this.persistentInput = createPushableInputStream<SDKUserMessage>();
       this.persistentAbortController = this.currentQueryAbortController;
       this.currentQuery = query({ prompt: this.persistentInput.stream, options });
       this.persistentThinkingKey = claudeThinkingKey(thinking);
+      this.persistentToolSurfaceSignature = toolSurfaceSignature;
       this.persistentIterator = this.currentQuery[Symbol.asyncIterator]();
       this.startPersistentConsumer();
     } else {
@@ -1140,34 +1155,9 @@ export class ClaudeAgent extends BaseAgent {
       // Mini agents: only session tools (config_validate) to minimize token usage
       // Regular agents: full set including preferences, docs, and user sources
 
-      // Build per-source proxy servers from centralized MCP pool (if available)
-      const sourceProxies = this.config.mcpPool ? createSourceProxyServers(this.config.mcpPool) : {};
-      const sourceProxyCount = Object.keys(sourceProxies).length;
-      if (sourceProxyCount > 0) {
-        debug('[chat] Source proxy servers created for', sourceProxyCount, 'sources');
-      }
-
-      // Build full MCP servers set first, then filter for mini agents
-      const fullMcpServers: Options['mcpServers'] = {
-        // Session-scoped tools (SubmitPlan, source_test, update_user_preferences, transform_data, etc.)
-        // A conversation without a project is not offered media/library/cut tools at all.
-        session: getSessionScopedTools(
-          sessionId,
-          this.workspaceRootPath,
-          undefined,
-          Boolean(this.config.session?.projectId),
-        ),
-        // Per-source proxy servers from centralized MCP pool (MCP + API sources)
-        // Each source gets its own SDK server keyed by slug (e.g., 'linear', 'github', 'gmail')
-        // so the SDK produces correct tool names: mcp__{slug}__{toolName}
-        ...sourceProxies,
-      };
-
-      // Mini agents: filter to minimal set using centralized keys
-      // Regular agents: use full set including docs and user sources
-      const mcpServers: Options['mcpServers'] = miniConfig.enabled
-        ? this.filterMcpServersForMiniAgent(fullMcpServers, miniConfig.mcpServerKeys)
-        : fullMcpServers;
+      const mcpServers: Options['mcpServers'] = this.buildMcpServers(sessionId);
+      // Record what the query is being built with; a post-compaction release is compared to it.
+      const currentToolSurface: string = getToolSurfaceSignature(sessionId);
       
       // Configure SDK options
       // Model is always set by caller via connection config
@@ -1301,6 +1291,9 @@ export class ClaudeAgent extends BaseAgent {
                 undefined, // backendName
                 this.pinnedIncludeCoAuthoredBy ?? undefined,
                 this.pinnedProjectContext ?? undefined,
+                // The session's latched door, not the live switch: the append is a snapshot, and
+                // a switch flipped off must not rewrite it (the next compaction releases it).
+                getToolSurfaceState(sessionId).browser,
               ),
             },
         // Use sdkCwd for SDK session storage - this is set once at session creation and never changes.
@@ -1738,11 +1731,11 @@ This is a branched conversation. All prior messages in this conversation are par
           message: { role: 'user', content: trimmedMessage },
           parent_tool_use_id: null,
         };
-        turnMessageSource = await this.beginPersistentTurn(sdkMessage, optionsWithAbort, thinkingOptions);
+        turnMessageSource = await this.beginPersistentTurn(sdkMessage, optionsWithAbort, thinkingOptions, currentToolSurface);
         persistentTurn = this.activeTurnState;
       } else if (this.keepBackgroundTasksAlive && !isSlashCommand) {
         const sdkMessage = this.buildSDKUserMessage(effectiveUserMessage, attachments);
-        turnMessageSource = await this.beginPersistentTurn(sdkMessage, optionsWithAbort, thinkingOptions);
+        turnMessageSource = await this.beginPersistentTurn(sdkMessage, optionsWithAbort, thinkingOptions, currentToolSurface);
         persistentTurn = this.activeTurnState;
       } else if (isSlashCommand) {
         // Send slash commands directly to SDK without context wrapping.
@@ -1884,9 +1877,11 @@ This is a branched conversation. All prior messages in this conversation are par
               }
             }
 
-            // Reset prerequisite state on compaction (LLM loses guide content)
+            // Reset prerequisite state on compaction (LLM loses guide content). The same moment
+            // releases latched tool doors; a live query needs the new list pushed onto it.
             if (event.type === 'info' && event.message === 'Compacted Conversation') {
               this.resetPrerequisiteState();
+              await this.applyReleasedToolSurfaceToLiveQuery();
             }
 
             // Intercept large/binary/media-rich tool results for the session's copy: save assets
@@ -3042,6 +3037,73 @@ This is a branched conversation. All prior messages in this conversation are par
       mcpServerKeys: enabled ? MINI_AGENT_MCP_KEYS : [],
       minimizeThinking: enabled,
     };
+  }
+
+  /**
+   * The MCP servers a query for this conversation sees right now.
+   *
+   * One builder for both query creation and the post-compaction swap: a live query must not end up
+   * with a different set from a freshly created one.
+   */
+  private buildMcpServers(sessionId: string): NonNullable<Options['mcpServers']> {
+    // Build per-source proxy servers from centralized MCP pool (if available)
+    const sourceProxies = this.config.mcpPool ? createSourceProxyServers(this.config.mcpPool) : {};
+    const sourceProxyCount = Object.keys(sourceProxies).length;
+    if (sourceProxyCount > 0) {
+      debug('[chat] Source proxy servers created for', sourceProxyCount, 'sources');
+    }
+
+    // Build full MCP servers set first, then filter for mini agents
+    const fullMcpServers: NonNullable<Options['mcpServers']> = {
+      // Session-scoped tools (SubmitPlan, source_test, update_user_preferences, transform_data, etc.)
+      // A conversation without a project is not offered media/library/cut tools at all.
+      session: getSessionScopedTools(
+        sessionId,
+        this.workspaceRootPath,
+        undefined,
+        Boolean(this.config.session?.projectId),
+      ),
+      // Per-source proxy servers from centralized MCP pool (MCP + API sources)
+      // Each source gets its own SDK server keyed by slug (e.g., 'linear', 'github', 'gmail')
+      // so the SDK produces correct tool names: mcp__{slug}__{toolName}
+      ...sourceProxies,
+    };
+
+    const miniConfig = this.getMiniAgentConfig();
+    // Mini agents: filter to minimal set using centralized keys
+    // Regular agents: use full set including docs and user sources
+    return miniConfig.enabled
+      ? this.filterMcpServersForMiniAgent(fullMcpServers, miniConfig.mcpServerKeys)
+      : fullMcpServers;
+  }
+
+  /**
+   * Push a released tool surface onto the live persistent query.
+   *
+   * The query read `mcpServers` once, at creation. Compaction has just rewritten the prefix and the
+   * surface may have dropped a door that was switched off earlier; swapping the servers here makes
+   * that drop real without killing the query (and its background tasks). When the surface is
+   * unchanged — the normal case — nothing is sent.
+   */
+  private async applyReleasedToolSurfaceToLiveQuery(): Promise<void> {
+    if (!this.keepBackgroundTasksAlive || !this.currentQuery || !this.persistentInput) return;
+    const sessionId = this.config.session?.id;
+    if (!sessionId) return;
+    const next = getToolSurfaceSignature(sessionId);
+    if (next === this.persistentToolSurfaceSignature) return;
+    try {
+      const result = await this.currentQuery.setMcpServers(this.buildMcpServers(sessionId));
+      this.persistentToolSurfaceSignature = next;
+      debug('[chat] Tool surface changed after compaction; MCP servers swapped', {
+        sessionId,
+        added: result?.added,
+        removed: result?.removed,
+      });
+    } catch (error) {
+      // Keep the old list: it is still the one this query was built with, and the next natural
+      // query creation picks the released surface up.
+      this.debug(`[chat] Could not apply the post-compaction tool surface: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   // getMiniSystemPrompt() and filterMcpServersForMiniAgent() are inherited from BaseAgent

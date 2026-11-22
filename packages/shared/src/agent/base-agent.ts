@@ -54,6 +54,7 @@ import { PathProcessor } from './core/path-processor.ts';
 import { ConfigWatcherManager, type ConfigWatcherManagerCallbacks } from './core/config-watcher-manager.ts';
 import { UsageTracker, type UsageUpdate } from './core/usage-tracker.ts';
 import { PrerequisiteManager } from './core/prerequisite-manager.ts';
+import { releaseToolSurfaceForCompaction } from './tool-surface.ts';
 
 // Automation system for agent events
 import type { AutomationSystem } from '../automations/automation-system.ts';
@@ -527,11 +528,21 @@ export abstract class BaseAgent implements AgentBackend {
    * here: the mode block now rides user messages, and compaction rolls the earlier ones into a
    * summary — so without this the model would come out of compaction with no mode at all. The
    * block is re-injected once on the next user message (see PromptBuilder.resetInjectedSessionMode).
+   *
+   * It also releases the tool-surface latches: compaction is the only moment a door may leave the
+   * tool list without rewriting a cached prefix, so a switch turned off (or a resource removed)
+   * since it was first offered takes effect here.
    */
   resetPrerequisiteState(): void {
     this.prerequisiteManager.resetReadState();
     this.sourceManager.resetSeenSources();
     this.promptBuilder.resetInjectedSessionMode();
+    // Compaction is the one moment a door may be taken away for free: the cached prefix has just
+    // been rewritten. Doors whose switch is still on (or whose resource is still configured) come
+    // back on the next read; only the ones switched off or removed since their latch leave.
+    // `_sessionId` is the app session id the surface is keyed by — `getSessionId()` is the SDK
+    // session id in both backends, which is not what the doors are stored under.
+    releaseToolSurfaceForCompaction(this._sessionId);
   }
 
   /**

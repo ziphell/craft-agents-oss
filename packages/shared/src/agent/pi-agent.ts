@@ -844,9 +844,10 @@ export class PiAgent extends BaseAgent {
   /**
    * The proxy-tool surface this conversation should offer right now.
    *
-   * Read per turn, not once at spawn: a switch, a host capability, or the first device/account
-   * changes what is offered. The subprocess builds each prompt's tool list from the last
-   * registration, so this is also what `refreshSessionToolDefs` re-sends.
+   * Read per turn, not once at spawn: a switch turned on, a host capability, or the first
+   * device/account changes what is offered; a switch turned off only does so after a compaction
+   * release. The subprocess builds each prompt's tool list from the last registration, so this is
+   * also what `refreshSessionToolDefs` re-sends.
    */
   private buildSessionToolDefs(): SessionToolProxyDef[] {
     const surface = getToolSurfaceState(this._sessionId);
@@ -901,8 +902,9 @@ export class PiAgent extends BaseAgent {
    * Re-register the proxy tools when the surface differs from what the subprocess holds.
    *
    * Called before every prompt. The subprocess reads the last registration when it builds the
-   * next prompt's tool list, so that prompt is exactly where a flipped switch must appear — and a
-   * turn that changed nothing (pairing a device is not a definition change) sends nothing extra.
+   * next prompt's tool list, so that prompt is exactly where a switch turned on (or a door released
+   * by compaction) must appear — and a turn that changed nothing (pairing a device is not a
+   * definition change) sends nothing extra.
    */
   private refreshSessionToolDefs(): void {
     // Before the spawn has computed the surface there is nothing to compare against; the spawn
@@ -2920,6 +2922,9 @@ export class PiAgent extends BaseAgent {
         'Craft Agents Backend', // backendName
         this.pinnedIncludeCoAuthoredBy ?? undefined,
         this.pinnedProjectContext ?? undefined,
+        // The session's latched door, not the live switch: a switch turned off mid-conversation
+        // must not rewrite this cached prefix. The next compaction releases it.
+        getToolSurfaceState(this._sessionId).browser,
       );
 
       // Build context from sources

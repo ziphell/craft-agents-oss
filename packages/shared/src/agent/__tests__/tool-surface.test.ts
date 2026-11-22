@@ -10,8 +10,10 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import {
   clearToolSurfaceState,
   getToolSurfaceState,
+  releaseToolSurfaceForCompaction,
   setAndroidHostState,
   setComputerHostState,
+  switchDoorOffered,
   toolSurfaceSignature,
   type ToolSurfaceState,
 } from '../tool-surface.ts'
@@ -114,5 +116,52 @@ describe('getToolSurfaceState', () => {
     // Forgetting the last device is not a definition change: the door stays for this session.
     paired = false
     expect(getToolSurfaceState(SESSION).devices).toBe(true)
+  })
+
+  it('compaction re-judges a latched door that is gone', () => {
+    clearToolSurfaceState(SESSION)
+    let paired = true
+    registerSessionScopedToolCallbacks(SESSION, { hasDevicesFn: () => paired })
+    expect(getToolSurfaceState(SESSION).devices).toBe(true)
+
+    paired = false
+    expect(getToolSurfaceState(SESSION).devices).toBe(true)
+
+    releaseToolSurfaceForCompaction(SESSION)
+    expect(getToolSurfaceState(SESSION).devices).toBe(false)
+  })
+
+  it('compaction keeps a latched door whose resource is still there', () => {
+    clearToolSurfaceState(SESSION)
+    registerSessionScopedToolCallbacks(SESSION, { hasDevicesFn: () => true })
+    expect(getToolSurfaceState(SESSION).devices).toBe(true)
+
+    releaseToolSurfaceForCompaction(SESSION)
+    expect(getToolSurfaceState(SESSION).devices).toBe(true)
+  })
+})
+
+describe('switch doors', () => {
+  it('the switch brings the door in, and turning it off does not take it out', () => {
+    const seen = new Set<string>()
+
+    expect(switchDoorOffered(SESSION, seen, false, true)).toBe(false)
+
+    // On: the deliberate request lands on the next read.
+    expect(switchDoorOffered(SESSION, seen, true, true)).toBe(true)
+
+    // Off again: remembered until compaction, so the cached prefix is not rewritten.
+    expect(switchDoorOffered(SESSION, seen, false, true)).toBe(true)
+  })
+
+  it('a host that cannot serve the door never gets it, even if the switch is on', () => {
+    const seen = new Set<string>()
+    expect(switchDoorOffered(SESSION, seen, true, false)).toBe(false)
+    expect(seen.has(SESSION)).toBe(false)
+  })
+
+  it('the host gate also wins over an earlier memory', () => {
+    const seen = new Set<string>(['tool-surface-test'])
+    expect(switchDoorOffered(SESSION, seen, true, false)).toBe(false)
   })
 })

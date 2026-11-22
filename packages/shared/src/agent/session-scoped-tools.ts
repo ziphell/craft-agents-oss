@@ -252,11 +252,12 @@ export function getSessionScopedTools(
    */
   hasProject: boolean,
 ): ReturnType<typeof createSdkMcpServer> {
-  // The surface this list is built for. Read per call rather than cached with the tool list, so an
-  // explicit switch flipped in Settings applies from the next message on. The signature is part of
-  // the cache key for exactly that reason: a build for a different surface must not be reused.
-  // Runtime registries (paired devices, media accounts, speech setup) enter the signature only
-  // through their latch — they flip it once, then their later changes leave the list alone.
+  // The surface this list is built for. Read per call rather than cached with the tool list, so a
+  // switch turned on in Settings applies from the next message on. The signature is part of the
+  // cache key for exactly that reason: a build for a different surface must not be reused.
+  // A switch turned *off* does not change the signature until the next compaction, and runtime
+  // registries (paired devices, media accounts, speech setup) enter it only through their latch —
+  // so the list changes only at the moments the cached prefix is being rewritten anyway.
   const surface = getToolSurfaceState(sessionId);
   const hasDevices = surface.devices;
   const cacheKey = `${sessionId}::${workspaceRootPath}::${hasProject ? 'project' : 'session'}::${toolSurfaceSignature(surface)}`;

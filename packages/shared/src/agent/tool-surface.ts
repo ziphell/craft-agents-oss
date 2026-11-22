@@ -17,6 +17,11 @@
  * - A door with no switch (devices, media accounts, speech setup) is off until something has been
  *   configured, then on. That first appearance is the only definition change; afterwards the latch
  *   keeps the door through forget/remove/offline changes, so the cached prompt prefix survives.
+ *
+ * Both kinds stay in once they are in. A switch does not take its door out either: dropping a tool
+ * (and its system-prompt section) mid-conversation rewrites the cached prefix. So the switch only
+ * *adds*, and the door leaves at the next compaction — the one moment a definition change is free.
+ * Until then the call itself refuses while the switch is off, so "off" still means off.
  */
 
 import {
@@ -33,13 +38,13 @@ import { readMediaChannels, isLegacyChatChannel } from '../media/channels.ts'
 import { asrReady } from '../media/asr.ts'
 
 export interface ToolSurfaceState {
-  /** `browser_tool`: the switch is on *and* this host has a browser to drive. */
+  /** `browser_tool`: the switch is on (or was, earlier in this session) and this host has a browser. */
   browser: boolean
   /** `recording_tool`: this host can decode frames, whether or not a pane exists. */
   recording: boolean
-  /** `computer_tool`: this host has a desktop provider *and* the person turned the door on. */
+  /** `computer_tool`: this host has a desktop provider *and* the switch is on (or was). */
   computer: boolean
-  /** `android_tool`: this host has a phone provider *and* the person turned the door on. */
+  /** `android_tool`: this host has a phone provider *and* the switch is on (or was). */
   android: boolean
   /** `device_tool`: a device has been paired at some point during this session. */
   devices: boolean
@@ -81,6 +86,11 @@ const deviceToolLatches = new Set<string>()
 const mediaToolLatches = new Set<string>()
 const asrToolLatches = new Set<string>()
 
+/** Sessions whose switch already brought a browser / desktop / phone door in. */
+const browserToolLatches = new Set<string>()
+const computerToolLatches = new Set<string>()
+const androidToolLatches = new Set<string>()
+
 /**
  * On the first answer that says "there is something", remember it for the rest of the session.
  *
@@ -94,13 +104,45 @@ function latch(sessionId: string, seen: Set<string>, present: boolean): boolean 
   return seen.has(sessionId)
 }
 
+/**
+ * A switch-controlled door: the switch brings it in, and compaction is what takes it out.
+ *
+ * Turning the switch on is a deliberate request, so the door appears on the next read. Turning it
+ * off does not remove it: the tool list and the system-prompt section are part of the cached
+ * prefix, and rewriting them mid-conversation throws that cache away. The door leaves at the next
+ * compaction, when the prefix is already being rewritten. Until then the tool refuses at call time
+ * while the switch is off, so the surface can be stale without the feature being on.
+ *
+ * The host gate stays absolute in both directions: a host that cannot serve the door never offers
+ * it, whatever the switch or an earlier memory says.
+ */
+export function switchDoorOffered(sessionId: string, seen: Set<string>, switchOn: boolean, hostServes: boolean): boolean {
+  if (!hostServes) return false
+  if (switchOn) seen.add(sessionId)
+  return seen.has(sessionId)
+}
+
+/**
+ * Let every door be judged again. Called when a conversation is compacted.
+ *
+ * Compaction rewrites the prefix, so this is the only moment a definition may be taken away for
+ * free. Doors whose switch is still on, or whose device/account/speech is still configured, come
+ * straight back on the next read; only the ones that are genuinely off or gone disappear.
+ */
+export function releaseToolSurfaceForCompaction(sessionId: string): void {
+  browserToolLatches.delete(sessionId)
+  computerToolLatches.delete(sessionId)
+  androidToolLatches.delete(sessionId)
+  deviceToolLatches.delete(sessionId)
+  mediaToolLatches.delete(sessionId)
+  asrToolLatches.delete(sessionId)
+}
+
 /** Drop the host answers and latches for a session that is going away. */
 export function clearToolSurfaceState(sessionId: string): void {
   computerHostStates.delete(sessionId)
   androidHostStates.delete(sessionId)
-  deviceToolLatches.delete(sessionId)
-  mediaToolLatches.delete(sessionId)
-  asrToolLatches.delete(sessionId)
+  releaseToolSurfaceForCompaction(sessionId)
 }
 
 /**
@@ -116,10 +158,10 @@ export function getToolSurfaceState(sessionId: string): ToolSurfaceState {
   // changes the latch exists to ignore.
   const hasMediaAccount = readMediaChannels().channels.some((channel) => !isLegacyChatChannel(channel))
   return {
-    browser: getBrowserToolEnabled() && hasBrowser,
+    browser: switchDoorOffered(sessionId, browserToolLatches, getBrowserToolEnabled(), hasBrowser),
     recording: getRecordingHostState(sessionId) ?? hasBrowser,
-    computer: getComputerUseEnabled() && getComputerHostState(sessionId) !== false,
-    android: getAndroidUseEnabled() && getAndroidHostState(sessionId) !== false,
+    computer: switchDoorOffered(sessionId, computerToolLatches, getComputerUseEnabled(), getComputerHostState(sessionId) !== false),
+    android: switchDoorOffered(sessionId, androidToolLatches, getAndroidUseEnabled(), getAndroidHostState(sessionId) !== false),
     devices: latch(sessionId, deviceToolLatches, hasDevices),
     media: latch(sessionId, mediaToolLatches, hasMediaAccount),
     asr: latch(sessionId, asrToolLatches, asrReady()),
@@ -129,7 +171,8 @@ export function getToolSurfaceState(sessionId: string): ToolSurfaceState {
 /**
  * A comparable signature of a surface.
  *
- * The three latched fields flip at most once per session; the rest are switches and host capability.
+ * A field only reaches "on" at most once per conversation segment: a switch adding its door, or a
+ * resource appearing for the first time. It can only go back to "off" at a compaction release.
  * Nothing else a conversation can be offered changes its definition.
  */
 export function toolSurfaceSignature(state: ToolSurfaceState): string {

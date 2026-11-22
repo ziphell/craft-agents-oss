@@ -1629,12 +1629,11 @@ async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): P
 }
 
 function handleRegisterTools(msg: Extract<InboundMessage, { type: 'register_tools' }>): void {
-  // Merge: replace existing tools by name, add new ones
-  const incoming = new Map(msg.tools.map(t => [t.name, t]));
-  proxyToolDefs = [
-    ...proxyToolDefs.filter(t => !incoming.has(t.name)),
-    ...msg.tools,
-  ];
+  // Every registration carries the complete surface (session tools + pool source tools), so
+  // replace it wholesale. Merging by name would keep a tool the host has just dropped — e.g. a
+  // door released after compaction — and the subprocess would advertise it for the rest of the
+  // conversation.
+  proxyToolDefs = msg.tools;
   // Must happen even when no session exists yet: a build that is already in
   // flight has its own snapshot and will see the mismatch when it finishes.
   proxyToolDefsVersion++;

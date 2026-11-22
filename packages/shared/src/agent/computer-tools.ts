@@ -14,6 +14,7 @@ import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { TOOL_DESCRIPTIONS, ComputerToolSchema } from '@craft-agent/session-tools-core'
 import { executeComputerToolCommand } from './computer-commands.ts'
 import type { ComputerPaneFns } from './computer-pane.ts'
+import { getComputerUseEnabled } from '../config/storage.ts'
 
 export interface ComputerToolOptions {
   sessionId: string
@@ -39,6 +40,11 @@ export function createComputerTools(options: ComputerToolOptions) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       ComputerToolSchema.shape as any,
       async (input) => {
+        // The door stays in the tool list until the next compaction, but the switch is still the
+        // answer: a call made after it was turned off must be refused, not routed to the desktop.
+        if (!getComputerUseEnabled()) {
+          return errorResult('Desktop control is turned off in Settings → Tools → Desktop control.')
+        }
         const args = input as { command?: string | string[] }
         let fns: ComputerPaneFns | undefined
         try {

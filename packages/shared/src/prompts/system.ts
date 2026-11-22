@@ -406,6 +406,9 @@ Use config_validate to verify changes match the expected schema.
  * @param preset - System prompt preset ('default' | 'mini' | custom string)
  * @param backendName - Backend name for "powered by X" text (default: 'Claude Code')
  * @param projectContext - Bound workspace project, when the session has one
+ * @param browserToolsOffered - Whether this conversation was offered the browser door. Callers pass
+ *   the session's latched surface, so turning the switch off does not rewrite this cached prefix;
+ *   omitted means "ask the live switch" for one-off renders.
  */
 export function getSystemPrompt(
   pinnedPreferencesPrompt?: string,
@@ -416,6 +419,7 @@ export function getSystemPrompt(
   backendName?: string,
   includeCoAuthoredBy?: boolean,
   projectContext?: ProjectPromptContext,
+  browserToolsOffered?: boolean,
 ): string {
   // Use mini agent prompt for quick edits (pass workspace root for config paths)
   if (preset === 'mini') {
@@ -442,7 +446,7 @@ export function getSystemPrompt(
   // Safe Mode context is also in user messages for the same reason.
   // The session's work mode (`goal`/`spec`/`plan`) is injected the same way — see PromptBuilder —
   // so that setting or changing it never re-stamps (and so never invalidates) this cached prefix.
-  const basePrompt = getCraftAssistantPrompt(workspaceRootPath, backendName, resolvedIncludeCoAuthoredBy);
+  const basePrompt = getCraftAssistantPrompt(workspaceRootPath, backendName, resolvedIncludeCoAuthoredBy, browserToolsOffered);
   const fullPrompt = `${basePrompt}${preferences}${projectBlock}${debugContext}${projectContextFiles}`;
 
   debug('[getSystemPrompt] full prompt length:', fullPrompt.length);
@@ -622,7 +626,12 @@ Mode switching is normal. Apply the latest \`<session_state>\` immediately; \`mo
 **Path rule:** In Explore mode, do not write to \`.copilot-config/\`, \`session-state/\`, the session root, or arbitrary workspace paths. Use only the exact folders from \`<session_state>\`.`;
 }
 
-function getCraftAssistantPrompt(workspaceRootPath?: string, backendName: string = 'Claude Code', includeCoAuthoredBy: boolean = true): string {
+function getCraftAssistantPrompt(
+  workspaceRootPath?: string,
+  backendName: string = 'Claude Code',
+  includeCoAuthoredBy: boolean = true,
+  browserToolsOffered?: boolean,
+): string {
   // Default to ${APP_ROOT}/workspaces/{id} if no path provided
   const workspacePath = workspaceRootPath || `${APP_ROOT}/workspaces/{id}`;
 
@@ -640,7 +649,10 @@ function getCraftAssistantPrompt(workspaceRootPath?: string, backendName: string
 
   // Decision layer (Jev): Settings switch + feature toggle, evaluated per prompt build.
   const decideToolActive = isDecisionFeatureActive('decideTool');
-  const browserToolsSection = getBrowserToolEnabled() ? `
+  // A session's offered surface, when it was passed: the section is part of the cached prefix and
+  // must not disappear just because the switch was turned off mid-conversation.
+  const browserTools = browserToolsOffered ?? getBrowserToolEnabled();
+  const browserToolsSection = browserTools ? `
 ## Browser Tools
 
 Browser work has one command line and two doors onto it. Use it for one-off or UI-driven browser tasks, or as a fallback when source setup/API coverage is fragile.
