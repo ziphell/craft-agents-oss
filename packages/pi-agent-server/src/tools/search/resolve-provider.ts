@@ -2,7 +2,7 @@
  * Resolves the best web search provider based on the user's LLM connection.
  *
  * Priority:
- *   1. Provider-native search (OpenAI, ChatGPT, OpenRouter, Google) — best quality
+ *   1. Provider-native search (OpenAI, ChatGPT, OpenRouter, Google, DeepSeek) — best quality
  *   2. DuckDuckGo — universal fallback, no API key required
  *
  * To add a new Responses API-compatible provider:
@@ -109,7 +109,7 @@ export function resolveSearchProvider(
     return new GoogleSearchProvider(apiKey);
   };
 
-  // DeepSeek → its own search tool API (billed per request)
+  // DeepSeek → native `deepseek_web_search` server tool (free; token-billed only)
   const deepSeekSearch = (key: string | undefined): WebSearchProvider | undefined =>
     key ? new DeepSeekSearchProvider(key) : undefined;
 

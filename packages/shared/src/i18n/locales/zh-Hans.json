@@ -1952,7 +1952,7 @@
   "settings.ai.validationFailed": "验证失败",
   "settings.ai.webSearch.auto": "跟随连接",
   "settings.ai.webSearch.autoDesc": "用当前连接自带的搜索，没有就用 DuckDuckGo。",
-  "settings.ai.webSearch.deepseekDesc": "按次计费，使用下面保存的 Key。",
+  "settings.ai.webSearch.deepseekDesc": "官方联网搜索，免费，只计模型 Token。使用下面保存的 Key。",
   "settings.ai.webSearch.deepseekFetchKey": "DeepSeek 抓取 Key",
   "settings.ai.webSearch.deepseekFetchKeyDesc": "只用于抓取。",
   "settings.ai.webSearch.deepseekKey": "DeepSeek 搜索 Key",

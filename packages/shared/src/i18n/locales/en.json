@@ -1952,7 +1952,7 @@
   "settings.ai.validationFailed": "Validation failed",
   "settings.ai.webSearch.auto": "Follow the connection",
   "settings.ai.webSearch.autoDesc": "The connection's own search; DuckDuckGo when it has none.",
-  "settings.ai.webSearch.deepseekDesc": "Billed per search; uses the key below.",
+  "settings.ai.webSearch.deepseekDesc": "Free native web search; only model tokens are billed. Uses the key below.",
   "settings.ai.webSearch.deepseekFetchKey": "DeepSeek fetch key",
   "settings.ai.webSearch.deepseekFetchKeyDesc": "Only used for fetching.",
   "settings.ai.webSearch.deepseekKey": "DeepSeek search key",
