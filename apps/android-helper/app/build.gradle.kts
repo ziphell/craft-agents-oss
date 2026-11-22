@@ -10,8 +10,8 @@ android {
         applicationId = "com.craftagent.helper"
         minSdk = 24
         targetSdk = 35
-        versionCode = 23
-        versionName = "1.5.5"
+        versionCode = 28
+        versionName = "1.6.0"
     }
 
     buildTypes {

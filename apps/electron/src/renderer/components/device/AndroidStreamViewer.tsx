@@ -493,8 +493,6 @@ export function AndroidStreamViewer({
   const enableText = useCallback(
     async (serial: string) => {
       if (fixing) return
-      // Only meaningful while a stream is live, and the notice is only shown from there.
-      const screenOff = phase.kind === 'live' && phase.screenAwake === false
       setFixing(true)
       try {
         // Where the next step is depends on the phone: an installer to run, or a switch to turn on.
@@ -517,12 +515,15 @@ export function AndroidStreamViewer({
             return null
           })
         if (destination === null) return
-        if (destination === 'installer') {
+        // The screen's state is read by the host at this very moment: a phone switched on a second
+        // ago must not be described as dark because the last tick saw it dark (用户报告).
+        const screenOff = destination.screenAwake === false
+        if (destination.destination === 'installer') {
           showNotice(
             screenOff
               ? t(
                   'androidPane.setupInstallerAsleep',
-                  '已在手机上打开安装程序，但手机屏幕是关闭的，点亮后才会看到。',
+                  '已在手机上打开安装程序。手机屏幕当前关闭，需点亮屏幕后查看。',
                 )
               : t(
                   'androidPane.setupInstaller',
@@ -532,7 +533,7 @@ export function AndroidStreamViewer({
           )
           return
         }
-        if (destination === 'ready') {
+        if (destination.destination === 'ready') {
           // The host repaired the wiring; the tick confirms it within ten seconds, and the badge
           // clears then. Saying "ready" here from a value nobody read back would be a guess.
           return
@@ -541,7 +542,7 @@ export function AndroidStreamViewer({
           screenOff
             ? t(
                 'androidPane.setupAccessibilityAsleep',
-                '已在手机上打开无障碍设置，但手机屏幕是关闭的，点亮后才会看到。',
+                '已在手机上打开无障碍设置。手机屏幕当前关闭，需点亮屏幕后查看。',
               )
             : t(
                 'androidPane.setupAccessibility',
@@ -705,7 +706,7 @@ export function AndroidStreamViewer({
               ? t('androidPane.actionEnable', '启用无障碍')
               : t('androidPane.actionInstall', '安装助手')}
         </button>
-      ) : phase.imeBlocked && !phase.imeSwitched ? (
+      ) : !phase.imeSwitched ? (
         <button
           type="button"
           onClick={() => void openImeSettings(phase.serial)}
@@ -810,7 +811,11 @@ export function AndroidStreamViewer({
                 it (MIUI: `ime set` needs USB-debugging security settings, like injected events).
                 Text still arrives, written into the field — but saying why there is no
                 「Craft 输入法」 badge is cheaper than leaving the absence unexplained (用户报告). */}
-            {phase.kind === 'live' && phase.imeBlocked && !phase.imeSwitched && (
+            {/* Not ours, whatever the reason: the ROM refused the switch, or the person switched
+                back on the phone. `imeBlocked` describes the first case only — it is a start-time
+                fact — so gating the badge on it made the chip vanish when someone switched away
+                mid-session, leaving no sign at all (用户报告). */}
+            {phase.kind === 'live' && phase.helperState === 'ready' && !phase.imeSwitched && (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span className="rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/60">
@@ -820,7 +825,9 @@ export function AndroidStreamViewer({
                 <TooltipContent side="bottom" className="max-w-64">
                   {t(
                     'androidPane.imeBlockedHint',
-                    '这台手机不允许应用切换输入法，所以文字改为直接写入输入框，手机键盘仍会遮挡画面。在手机的输入法设置里启用并选择「Craft 输入法」即可恢复。',
+                    phase.imeBlocked
+                      ? '这台手机不允许应用切换输入法，所以文字改为直接写入输入框，手机键盘仍会遮挡画面。在手机的输入法设置里启用并选择「Craft 输入法」即可恢复。'
+                      : '当前不是 Craft 输入法，文字改为直接写入输入框，手机键盘仍会遮挡画面。在手机的输入法设置里选择「Craft 输入法」即可恢复。',
                   )}
                 </TooltipContent>
               </Tooltip>

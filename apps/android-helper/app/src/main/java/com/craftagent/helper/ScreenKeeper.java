@@ -26,6 +26,8 @@ public final class ScreenKeeper {
 
     private static Handler handler;
     private static PowerManager.WakeLock wakeLock;
+    /** Whether the held lock is the kind that turns a dark screen back on. */
+    private static boolean wakeLockCanWake = false;
     private static boolean watching = false;
 
     private ScreenKeeper() {}
@@ -47,6 +49,26 @@ public final class ScreenKeeper {
         });
     }
 
+    /**
+     * Wake the display now, without waiting for the next tick.
+     *
+     * The tick runs every five seconds, so a screen that went dark just after one would stay dark
+     * until the next — up to ten seconds, which reads as "it will not wake any more" (用户报告).
+     * The phone already tells us the moment it sleeps (the same broadcast that redraws the
+     * notification), so the wake is driven by that event and the tick becomes only a safety net.
+     */
+    public static void wakeNow(Context context) {
+        try {
+            if (!CommandServer.isWatching() || !ImeBridge.hostPresent()) return;
+            PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (power == null || power.isInteractive()) return;
+            release();
+            acquireWake(context, power);
+        } catch (Throwable t) {
+            Log.w(TAG, "immediate wake failed: " + t.getMessage());
+        }
+    }
+
     /** Stop watching and let the screen behave normally again. */
     public static synchronized void stop() {
         watching = false;
@@ -65,40 +87,64 @@ public final class ScreenKeeper {
      */
     private static void sync(Context context) {
         try {
-            boolean wanted = ImeBridge.hostPresent();
-            if (wanted) {
-                acquire(context);
-            } else {
+            // Both: a pane says it is watching, and the host is still alive to say so. The second
+            // half only covers a desktop that died without telling us.
+            if (!CommandServer.isWatching() || !ImeBridge.hostPresent()) {
                 release();
+                return;
+            }
+            PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (power == null) return;
+            boolean interactive = power.isInteractive();
+            boolean held = wakeLock != null && wakeLock.isHeld();
+            // The decision is re-made every tick, from what the display is doing *now*.
+            //
+            // This used to short-circuit on "a lock is already held", which meant a dim lock taken
+            // while the screen was on stayed the only lock forever: the person pressed power, the
+            // display went dark, and every later tick saw a held lock and did nothing. Measured:
+            // eight seconds of pings with a dark screen and no wake (用户报告). The lock has to be
+            // *upgraded* when the screen goes off, so "held" is not the question — "held and able
+            // to wake" is.
+            if (interactive) {
+                if (held && !wakeLockCanWake) return;
+                release();
+                acquireDim(context, power);
+            } else {
+                if (held && wakeLockCanWake) return;
+                release();
+                acquireWake(context, power);
             }
         } catch (Throwable t) {
             Log.w(TAG, "screen keeper step failed: " + t.getMessage());
         }
     }
 
+    /** Screen already on: enough to keep it from timing out, without forcing brightness up. */
     @SuppressWarnings("deprecation")
-    private static void acquire(Context context) {
-        if (wakeLock != null && wakeLock.isHeld()) return;
-        PowerManager power = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
-        if (power == null) return;
-        if (power.isInteractive()) {
-            // Screen already on: SCREEN_DIM is enough to keep it from timing out, and it does not
-            // force full brightness on top of what the person was doing.
-            wakeLock = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "craft:driving");
-        } else {
-            // Asleep: this is the one that turns it back on.
-            wakeLock = power.newWakeLock(
-                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
-                    "craft:wake");
-        }
+    private static void acquireDim(Context context, PowerManager power) {
+        wakeLock = power.newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "craft:driving");
+        wakeLockCanWake = false;
         wakeLock.setReferenceCounted(false);
         wakeLock.acquire();
         Log.i(TAG, "screen kept on while Craft drives");
     }
 
+    /** Screen dark: this is the one that turns it back on. */
+    @SuppressWarnings("deprecation")
+    private static void acquireWake(Context context, PowerManager power) {
+        wakeLock = power.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "craft:wake");
+        wakeLockCanWake = true;
+        wakeLock.setReferenceCounted(false);
+        wakeLock.acquire();
+        Log.i(TAG, "screen woken because Craft is driving");
+    }
+
     private static void release() {
         PowerManager.WakeLock lock = wakeLock;
         wakeLock = null;
+        wakeLockCanWake = false;
         if (lock == null) return;
         try {
             if (lock.isHeld()) {

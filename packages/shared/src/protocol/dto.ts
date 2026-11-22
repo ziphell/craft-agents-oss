@@ -2147,6 +2147,19 @@ export type AndroidHelperState =
    */
   | "outdated";
 
+/** Where a "fix text input" request sent the phone, and what the screen was doing then. */
+export interface AndroidTextSetupResult {
+  destination: "installer" | "accessibility" | "ready";
+  /**
+   * Read at the moment of the request, not from the pane's ten-second tick.
+   *
+   * The pane used to word its notice from cached state, so a phone whose screen had just been
+   * switched on was still described as dark (用户报告). A decision the person is making now needs
+   * the answer now.
+   */
+  screenAwake: boolean | null;
+}
+
 /** What an input call came to. `refusal: null` means every event landed. */
 export interface AndroidInputResult {
   refusal: AndroidInputRefusal | null;

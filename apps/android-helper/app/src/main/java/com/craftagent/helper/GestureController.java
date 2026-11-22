@@ -125,7 +125,12 @@ public final class GestureController {
             case "recents":
                 actionId = AccessibilityService.GLOBAL_ACTION_RECENTS;
                 break;
-            case "notifications":
+            case "lock":
+                // API 28+. Used by the pane as "lock the phone", and by anyone testing what the
+                // screen keeper does when the display goes dark.
+                actionId = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                        ? AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN
+                        : AccessibilityService.GLOBAL_ACTION_POWER_DIALOG;
                 actionId = AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS;
                 break;
             case "quick_settings":

@@ -371,6 +371,7 @@ import type {
   AndroidHelperState,
   AndroidInputRefusal,
   AndroidInputResult,
+  AndroidTextSetupResult,
   AndroidStreamInput,
   AndroidStreamStartRequest,
   AndroidStreamStartResult,
@@ -2065,7 +2066,7 @@ export interface ElectronAPI {
      * Take the phone to the next step for text — the installer, or the accessibility switch —
      * chosen from its own state. Called from a button, never on failure.
      */
-    openTextSetup(serial: string): Promise<'installer' | 'accessibility' | 'ready'>;
+    openTextSetup(serial: string): Promise<AndroidTextSetupResult>;
     /** Watch the phone. A missing `serial` means the only attached device. */
     streamStart(
       input: AndroidStreamStartRequest,

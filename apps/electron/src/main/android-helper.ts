@@ -447,14 +447,94 @@ export class AndroidHelper {
     serial: string,
   ): Promise<{ awake: boolean | null; locked: boolean | null; secure: boolean | null } | null> {
     const port = this.ports.get(serial);
+    const ping = port === undefined ? null : await this.readPing(port);
+    if (ping !== null) {
+      return {
+        awake: typeof ping.screen_awake === "boolean" ? ping.screen_awake : null,
+        locked: typeof ping.screen_locked === "boolean" ? ping.screen_locked : null,
+        secure: typeof ping.screen_secure === "boolean" ? ping.screen_secure : null,
+      };
+    }
+    // The helper is the thing whose absence causes the black picture, so asking it is useless in
+    // exactly the case that matters: "helper off + screen asleep" is the pane with nothing to show
+    // and nobody able to wake it. The shell can still read the display, and that is enough to say
+    // so. Keyguard state needs the helper's own API — `null` here, not a guess.
+    const power = await adbShell(serial, "dumpsys power | grep -m1 mWakefulness").catch(() => "");
+    if (!power) return null;
+    return { awake: /mWakefulness=Awake/.test(power), locked: null, secure: null };
+  }
+
+  /**
+   * Wait for the phone to say something changed, or for the window to close.
+   *
+   * `null` means the helper does not have `/state` (older than v24) — the caller then falls back to
+   * timed polling. A response whose version equals `since` is the timeout: nothing happened, ask
+   * again.
+   */
+  async waitForState(
+    serial: string,
+    since: number,
+    timeoutMs: number,
+  ): Promise<{ version: number; screenAwake: boolean | null; screenLocked: boolean | null; screenSecure: boolean | null; imeSelected: boolean } | null> {
+    const port = this.ports.get(serial);
     if (port === undefined) return null;
-    const ping = await this.readPing(port);
-    if (ping === null) return null;
-    return {
-      awake: typeof ping.screen_awake === "boolean" ? ping.screen_awake : null,
-      locked: typeof ping.screen_locked === "boolean" ? ping.screen_locked : null,
-      secure: typeof ping.screen_secure === "boolean" ? ping.screen_secure : null,
-    };
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${port}/state?since=${since}&timeout=${timeoutMs}`,
+        {
+          headers: { [TOKEN_HEADER]: this.token },
+          signal: AbortSignal.timeout(timeoutMs + 5_000),
+        },
+      );
+      if (!response.ok) return null;
+      const body = (await response.json().catch(() => null)) as {
+        version?: number;
+        screen_awake?: boolean;
+        screen_locked?: boolean;
+        screen_secure?: boolean;
+        ime_selected?: boolean;
+      } | null;
+      if (!body || typeof body.version !== "number") return null;
+      return {
+        version: body.version,
+        screenAwake: typeof body.screen_awake === "boolean" ? body.screen_awake : null,
+        screenLocked: typeof body.screen_locked === "boolean" ? body.screen_locked : null,
+        screenSecure: typeof body.screen_secure === "boolean" ? body.screen_secure : null,
+        imeSelected: body.ime_selected === true,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /** The display's state right now — for wording a notice, not for a periodic decision. */
+  private async awakeNow(serial: string): Promise<boolean | null> {
+    const state = await this.screenState(serial).catch(() => null);
+    return state?.awake ?? null;
+  }
+
+  /**
+   * Tell the phone whether a pane is watching it.
+   *
+   * This is what the screen keeper obeys, so it has to be exact in both directions: `true` when a
+   * stream starts, `false` the moment the last one ends. Inferring it from traffic left the display
+   * waking for a minute after the pane was closed (用户报告).
+   */
+  async setWatching(serial: string, on: boolean): Promise<boolean> {
+    const port = this.ports.get(serial);
+    if (!this.ready.has(serial) || port === undefined) return false;
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/action`, {
+        method: "POST",
+        headers: { [TOKEN_HEADER]: this.token, "content-type": "application/json" },
+        body: JSON.stringify({ cmd: "watch", on }),
+        signal: AbortSignal.timeout(4_000),
+      });
+      const answer = (await response.json().catch(() => null)) as { success?: boolean } | null;
+      return answer?.success === true;
+    } catch {
+      return false;
+    }
   }
 
   /** Whether the phone's helper declares a feature — asked before offering what depends on it. */
@@ -563,8 +643,16 @@ export class AndroidHelper {
    * Called from a button, never on failure: an unexplained jump to system settings reads as the app
    * doing something behind the person's back.
    */
-  async openTextSetup(serial: string): Promise<"installer" | "accessibility" | "ready"> {
+  async openTextSetup(serial: string): Promise<{
+    destination: "installer" | "accessibility" | "ready";
+    screenAwake: boolean | null;
+  }> {
     const installed = await this.installedVersionCode(serial).catch(() => null);
+    // Logged on arrival, before any decision, so a click that did nothing can be told apart from
+    // a click that never reached the host.
+    mainLog.info(
+      `text setup asked on ${serial}: helper v${installed === null ? "not installed" : installed}`,
+    );
     if (installed === null) {
       await this.startOnPhone(
         serial,
@@ -572,7 +660,7 @@ export class AndroidHelper {
           "-t application/vnd.android.package-archive",
         "the package installer",
       );
-      return "installer";
+      return { destination: "installer", screenAwake: await this.awakeNow(serial) };
     }
 
     const enabled = await adbShell(
@@ -582,11 +670,11 @@ export class AndroidHelper {
     if (enabled.includes(SERVICE)) {
       // Installed and switched on: whatever is wrong is wiring, and `ensure` is what fixes wiring.
       await this.ensure(serial).catch(() => {});
-      return "ready";
+      return { destination: "ready", screenAwake: await this.awakeNow(serial) };
     }
 
     await this.openAccessibilitySettings(serial).catch(() => false);
-    return "accessibility";
+    return { destination: "accessibility", screenAwake: await this.awakeNow(serial) };
   }
 
   /**

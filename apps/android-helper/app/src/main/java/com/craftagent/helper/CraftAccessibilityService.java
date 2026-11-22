@@ -266,9 +266,25 @@ public class CraftAccessibilityService extends AccessibilityService {
                 @Override
                 public void onReceive(Context context, Intent intent) {
                     refreshNotification();
+                    // The same events that redraw the notification also end a waiting `/state`
+                    // request, which is what makes a switch visible in the pane at once instead of
+                    // at the next poll.
+                    CommandServer.stateChanged();
+                    // A screen that just went dark is woken here rather than at the next tick: the
+                    // tick is every five seconds, and ten seconds of blackness is indistinguishable
+                    // from a keeper that stopped working.
+                    if (Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) {
+                        ScreenKeeper.wakeNow(context);
+                    }
                 }
             };
             IntentFilter filter = new IntentFilter(Intent.ACTION_INPUT_METHOD_CHANGED);
+            // Screen and keyguard changes arrive the same way, and they drive the same badge and
+            // the same banner — one counter covers both.
+            filter.addAction(Intent.ACTION_SCREEN_ON);
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
+            filter.addAction(Intent.ACTION_USER_PRESENT);
+            filter.addAction(Intent.ACTION_SCREEN_OFF);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 registerReceiver(imeChangeReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
             } else {

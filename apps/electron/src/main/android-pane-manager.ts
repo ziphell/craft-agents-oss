@@ -334,8 +334,15 @@ export class AndroidPaneManager {
   private readonly sessions = new Map<string, Session>();
   /** What the phone's input method was before the pane took it, per device. */
   private readonly imePrevious = new Map<string, string | null>();
-  /** One liveness ping per device while any pane or agent capture is open on it. */
-  private readonly heartbeats = new Map<string, ReturnType<typeof setInterval>>();
+  /**
+   * One liveness ping per device while any pane or agent capture is open on it.
+   *
+   * Scheduled one step at a time rather than on a fixed interval, because the right period depends
+   * on what the last step saw (see `scheduleObservation`).
+   */
+  private readonly heartbeats = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Devices with a live `/state` waiter, so two are never started for one phone. */
+  private readonly observerRunning = new Set<string>();
   /**
    * Who may send input, **per phone** (`serial → streamId`).
    *
@@ -482,7 +489,10 @@ export class AndroidPaneManager {
    * Take the person to the next step for text: the installer, the accessibility switch, or nothing
    * when the phone is only missing wiring (which `ensure` repairs).
    */
-  async openTextSetup(serial: string): Promise<"installer" | "accessibility" | "ready"> {
+  async openTextSetup(serial: string): Promise<{
+    destination: "installer" | "accessibility" | "ready";
+    screenAwake: boolean | null;
+  }> {
     return androidHelper.openTextSetup(serial);
   }
 
@@ -1040,13 +1050,13 @@ export class AndroidPaneManager {
     // its way out after a minute of silence, so silence here would hand the phone's keyboard back
     // mid-session — and after a crash it would leave one there, which is the trap this avoids.
     this.imeActive.set(target.serial, ime.switched);
-    if (!this.heartbeats.has(target.serial)) {
-      this.heartbeats.set(
-        target.serial,
-        setInterval(() => {
-          void this.observePhone(target.serial);
-        }, 10_000),
-      );
+    // A pane is watching from this moment: the helper may keep the display on for it.
+    await androidHelper.setWatching(target.serial, true).catch(() => false);
+    if (!this.observerRunning.has(target.serial)) {
+      this.observerRunning.add(target.serial);
+      void this.observeByWaiting(target.serial).finally(() => {
+        this.observerRunning.delete(target.serial);
+      });
     }
     const currentController = this.controllers.get(target.serial);
     const currentHolder = currentController
@@ -1170,14 +1180,18 @@ export class AndroidPaneManager {
     ) {
       const beat = this.heartbeats.get(session.serial);
       if (beat !== undefined) {
-        clearInterval(beat);
+        clearTimeout(beat);
         this.heartbeats.delete(session.serial);
       }
+      this.observerRunning.delete(session.serial);
       this.imeActive.delete(session.serial);
       this.helperStateOf.delete(session.serial);
       this.screenOf.delete(session.serial);
       this.installedOf.delete(session.serial);
       this.recoveryAt.delete(session.serial);
+      // Nobody is watching any more: stop keeping the display awake before anything else, so a
+      // lock after this moment behaves like a normal phone's.
+      await androidHelper.setWatching(session.serial, false).catch(() => false);
       const previous = this.imePrevious.get(session.serial) ?? null;
       await androidHelper.restoreIme(session.serial, previous);
       this.imePrevious.delete(session.serial);
@@ -1292,6 +1306,101 @@ export class AndroidPaneManager {
           "so only back, home and recents are available as keys.",
       );
     }
+  }
+
+  /**
+   * When to look at a phone again.
+   *
+   * Two different jobs share this timer, and they want different periods:
+   *
+   * - **Liveness.** The helper's input method hides itself only while the host keeps talking (60 s
+   *   window), so silence must never last that long. That is the floor, not a target.
+   * - **State the pane is showing.** Polling is the only way here — the phone has no channel back
+   *   to us — but a banner that appears ten seconds after the screen went dark reads as broken.
+   *
+   * So the period follows the last reading: three seconds while anything is wrong (helper off,
+   * screen dark, keyguard up), fifteen while everything is fine. The idle case costs a quarter of
+   * the traffic and a still phone is not worth watching closely.
+   */
+  private scheduleObservation(serial: string, delayMs: number): void {
+    const handle = setTimeout(() => {
+      this.heartbeats.delete(serial);
+      void this.observePhone(serial)
+        .catch(() => {})
+        .finally(() => {
+          if (!this.observerWanted(serial)) return;
+          // The helper can come back (`ensure` repairs it); when it does, waiting is better than
+          // timing again, so the next step is a waiter rather than a shorter timer.
+          if ((this.helperStateOf.get(serial) ?? "off") === "ready") {
+            if (!this.observerRunning.has(serial)) {
+              this.observerRunning.add(serial);
+              void this.observeByWaiting(serial).finally(() => {
+                this.observerRunning.delete(serial);
+              });
+            }
+            return;
+          }
+          this.scheduleObservation(serial, this.observerPeriod(serial));
+        });
+    }, delayMs);
+    this.heartbeats.set(serial, handle);
+  }
+
+  /**
+   * Follow the phone by waiting on it, not by waking up on a timer.
+   *
+   * The helper bumps a version when its own broadcasts fire (input method, screen, keyguard), so a
+   * held request answers within milliseconds of the change — the pane's badge no longer lags behind
+   * a switch the person just made on the phone. A quiet phone costs one request per window.
+   *
+   * Falls back to the timer when the helper is older than `/state`, or when the route disappears
+   * (a phone whose helper is off cannot be waited on at all).
+   */
+  private async observeByWaiting(serial: string): Promise<void> {
+    let since = 0;
+    while (this.observerWanted(serial)) {
+      const state = await androidHelper.waitForState(serial, since, 15_000).catch(() => null);
+      if (state === null) {
+        // No `/state` here: the old cadence still works, it is just less prompt.
+        if (this.observerWanted(serial)) this.scheduleObservation(serial, 1_000);
+        return;
+      }
+      const changed = state.version !== since;
+      since = state.version;
+      if (changed) {
+        await this.observePhone(serial).catch(() => {});
+        continue;
+      }
+      // The window closed with nothing new: one liveness step, then wait again.
+      await androidHelper.heartbeat(serial).catch(() => false);
+      const alive = await androidHelper.helperState(serial).catch(() => "off" as const);
+      const screen = { awake: state.screenAwake, locked: state.screenLocked, secure: state.screenSecure };
+      const active = state.imeSelected;
+      const previousScreen = this.screenOf.get(serial);
+      const changedNow =
+        this.helperStateOf.get(serial) !== alive ||
+        this.imeActive.get(serial) !== active ||
+        previousScreen === undefined ||
+        previousScreen.awake !== screen.awake ||
+        previousScreen.locked !== screen.locked;
+      if (changedNow) await this.observePhone(serial).catch(() => {});
+    }
+    this.heartbeats.delete(serial);
+  }
+
+  /** Still any stream open on this phone? */
+  private observerWanted(serial: string): boolean {
+    return [...this.sessions.values()].some((session) => session.serial === serial);
+  }
+
+  /** Three seconds while the pane has something to explain, fifteen when it does not. */
+  private observerPeriod(serial: string): number {
+    const screen = this.screenOf.get(serial);
+    const unhappy =
+      (this.helperStateOf.get(serial) ?? "off") !== "ready" ||
+      screen?.awake === false ||
+      screen?.locked === true;
+    return unhappy ? 3_000 : 15_000;
   }
 
   /**
@@ -1545,7 +1654,7 @@ export class AndroidPaneManager {
     for (const streamId of [...this.sessions.keys()]) {
       await this.stop(streamId).catch(() => {});
     }
-    for (const beat of this.heartbeats.values()) clearInterval(beat);
+    for (const beat of this.heartbeats.values()) clearTimeout(beat);
     this.heartbeats.clear();
     // `stop` releases the helper only for serials that still had a stream; a session that only
     // ran `snapshot` ensured it without opening one. Nothing we created should outlive us.

@@ -49,6 +49,41 @@ public class CommandServer extends Thread {
     private ServerSocket serverSocket;
     private final ExecutorService clientExecutor = Executors.newCachedThreadPool();
 
+    /**
+     * A version that moves whenever something the pane shows changes.
+     *
+     * The phone cannot call the desktop, but it *does* receive its own broadcasts — input method
+     * changed, screen on, screen off, user present. Bumping a counter there and letting a waiting
+     * request answer immediately turns "poll every N seconds" into "answer when it happens", which
+     * is the difference between a badge that lags and one that is simply right.
+     */
+    private static final java.util.concurrent.atomic.AtomicLong STATE_VERSION =
+            new java.util.concurrent.atomic.AtomicLong(1L);
+    private static final Object STATE_LOCK = new Object();
+
+    /**
+     * Whether a pane is actually watching this phone right now.
+     *
+     * The screen keeper used to infer this from "the host talked recently" (a 60 second window),
+     * so closing the pane left it waking the display for another minute — the phone would light up
+     * on a lock nobody was watching (用户报告). Contact is a crash-detection fallback, not the
+     * question: the host says when it is watching, and says so the moment it stops.
+     */
+    private static final java.util.concurrent.atomic.AtomicBoolean WATCHING =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    public static boolean isWatching() {
+        return WATCHING.get();
+    }
+
+    /** Called from anywhere on the phone when a state the pane shows may have changed. */
+    public static void stateChanged() {
+        synchronized (STATE_LOCK) {
+            STATE_VERSION.incrementAndGet();
+            STATE_LOCK.notifyAll();
+        }
+    }
+
     public CommandServer(CraftAccessibilityService service, int port) {
         super("CraftCommandServer");
         this.service = service;
@@ -234,6 +269,38 @@ public class CommandServer extends Thread {
             }
 
             // Route endpoints
+            if (path.equals("/state")) {
+                // Long poll: answer at once if something changed since `since`, otherwise wait up
+                // to `timeout` (capped), then answer with the version unchanged. The client repeats,
+                // so a change is reported in milliseconds and an idle phone costs one quiet request
+                // per window.
+                long since = 0L;
+                long timeoutMs = 15_000L;
+                try {
+                    since = Long.parseLong(query.getOrDefault("since", "0"));
+                    timeoutMs = Math.min(30_000L, Math.max(1_000L,
+                            Long.parseLong(query.getOrDefault("timeout", "15000"))));
+                } catch (Exception ignored) {}
+                long version = STATE_VERSION.get();
+                if (version <= since) {
+                    long deadline = System.currentTimeMillis() + timeoutMs;
+                    synchronized (STATE_LOCK) {
+                        while (STATE_VERSION.get() <= since) {
+                            long left = deadline - System.currentTimeMillis();
+                            if (left <= 0L) break;
+                            try {
+                                STATE_LOCK.wait(left);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                                break;
+                            }
+                        }
+                    }
+                    version = STATE_VERSION.get();
+                }
+                sendJson(output, 200, buildState(version).toString());
+                return;
+            }
             if (path.equals("/snapshot")) {
                 HierarchyDumper.DumpOptions options = HierarchyDumper.DumpOptions.forSnapshot().apply(query);
                 JSONObject json = HierarchyDumper.dumpAtomicSnapshot(service, options);
@@ -397,6 +464,12 @@ public class CommandServer extends Thread {
                         resp.put("error", "Unknown key: " + key);
                     }
                     break;
+                case "watch":
+                    WATCHING.set(params.optBoolean("on", false));
+                    CommandServer.stateChanged();
+                    resp.put("success", true);
+                    resp.put("watching", WATCHING.get());
+                    break;
                 case "global":
                     String action = params.optString("action", "");
                     resp.put("success", GestureController.performGlobalAction(service, action));
@@ -474,6 +547,27 @@ public class CommandServer extends Thread {
             r.put("package", service.getCurrentPackageName());
             r.put("activity", service.getCurrentActivityName());
         }
+        return r;
+    }
+
+    private JSONObject buildState(long version) throws Exception {
+        JSONObject r = new JSONObject();
+        r.put("success", true);
+        r.put("version", version);
+        try {
+            android.os.PowerManager power = (android.os.PowerManager)
+                    service.getSystemService(android.content.Context.POWER_SERVICE);
+            r.put("screen_awake", power != null && power.isInteractive());
+            android.app.KeyguardManager keyguard = (android.app.KeyguardManager)
+                    service.getSystemService(android.content.Context.KEYGUARD_SERVICE);
+            r.put("screen_locked", keyguard != null && keyguard.isKeyguardLocked());
+            r.put("screen_secure", keyguard != null && keyguard.isKeyguardSecure());
+        } catch (Throwable t) {
+            r.put("screen_awake", org.json.JSONObject.NULL);
+            r.put("screen_locked", org.json.JSONObject.NULL);
+            r.put("screen_secure", org.json.JSONObject.NULL);
+        }
+        r.put("ime_selected", isCraftImeSelected());
         return r;
     }
 
