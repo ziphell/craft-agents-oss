@@ -63,9 +63,6 @@ export const BrowserTabBadge = forwardRef<HTMLButtonElement, BrowserTabBadgeProp
         the "it is working here" cue lives in the top bar, where the window is.
       */}
       {instance.agentControlActive && <span aria-hidden className="browser-badge-orbit" />}
-      {/* The badge shows the active tab's title, which is not necessarily the tab an agent is
-          driving — the sweep stays on the driven row itself, in the dropdown and the rail. */}
-      <span className="truncate ml-0.5 leading-[12px]">{displayLabel}</span>
       <span className={`shrink-0 flex items-center justify-center ${isDarkThemeColor ? 'h-3.5 w-3.5' : 'h-3 w-3'}`}>
         {instance.isLoading ? (
           <Spinner className="text-[9px] leading-none" />
