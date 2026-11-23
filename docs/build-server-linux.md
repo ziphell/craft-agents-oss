@@ -186,29 +186,20 @@ tar -czf dist/craft-server-<ver>-linux-x64.tar.gz \
 
 ## 6. 体积与裁剪
 
-只保留 linux-x64 制品（约省 530 MB）：
+只保留 linux-x64 制品：
 
 ```bash
 cd dist/server/node_modules
-rm -rf @github/copilot-linuxmusl-x64 \
-       @anthropic-ai/claude-agent-sdk-linux-x64-musl \
+rm -rf @anthropic-ai/claude-agent-sdk-linux-x64-musl \
        @img/sharp-linuxmusl-x64 @img/sharp-libvips-linuxmusl-x64 \
-       @earendil-works/pi-tui/native/darwin @earendil-works/pi-tui/native/win32 \
-       @github/copilot/prebuilds/darwin-arm64 @github/copilot/prebuilds/darwin-x64 \
-       @github/copilot/prebuilds/linux-arm64 @github/copilot/prebuilds/win32-arm64 \
-       @github/copilot/prebuilds/win32-x64 \
-       @github/copilot/ripgrep/bin/darwin-arm64 @github/copilot/ripgrep/bin/darwin-x64 \
-       @github/copilot/ripgrep/bin/linux-arm64 @github/copilot/ripgrep/bin/win32-arm64 \
-       @github/copilot/ripgrep/bin/win32-x64
+       @earendil-works/pi-tui/native/darwin @earendil-works/pi-tui/native/win32
 ```
-
-保留 `@github/copilot` 本体（JS bundle + 自带 sharp wasm），它运行时按平台选 prebuilds，删掉本平台那份会坏。
 
 当前包体构成：
 
 | 部分 | 大小 |
 |---|---:|
-| `node_modules` | 1.2 GB（`@anthropic-ai` 237 MB、`@github` 196 MB + 其他） |
+| `node_modules` | `@anthropic-ai` 237 MB + 其他（GitHub Copilot SDK 依赖已移除） |
 | `resources/playwright` | 278 MB |
 | `resources/cli-tools` | 122 MB |
 | `resources/office` + `cli` + `office-engine` + `office-native` | ~157 MB |

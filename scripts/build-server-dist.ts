@@ -57,22 +57,11 @@ const PACKAGES = [
 
 /** Binaries whose contents other platforms' copies are useless for ours. */
 const FOREIGN_ARTIFACTS = [
-  '@github/copilot-linuxmusl-x64',
   '@anthropic-ai/claude-agent-sdk-linux-x64-musl',
   '@img/sharp-linuxmusl-x64',
   '@img/sharp-libvips-linuxmusl-x64',
   '@earendil-works/pi-tui/native/darwin',
   '@earendil-works/pi-tui/native/win32',
-  '@github/copilot/prebuilds/darwin-arm64',
-  '@github/copilot/prebuilds/darwin-x64',
-  '@github/copilot/prebuilds/linux-arm64',
-  '@github/copilot/prebuilds/win32-arm64',
-  '@github/copilot/prebuilds/win32-x64',
-  '@github/copilot/ripgrep/bin/darwin-arm64',
-  '@github/copilot/ripgrep/bin/darwin-x64',
-  '@github/copilot/ripgrep/bin/linux-arm64',
-  '@github/copilot/ripgrep/bin/win32-arm64',
-  '@github/copilot/ripgrep/bin/win32-x64',
 ]
 
 /** Env the packaged launcher needs (server:build does not know about these). */
