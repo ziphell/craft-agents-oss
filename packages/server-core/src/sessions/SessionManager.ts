@@ -9554,11 +9554,24 @@ export class SessionManager implements ISessionManager {
     //    Do NOT also emit it in the `else` branch: the gateway handles events
     //    concurrently (`renderer.handle(...)` is fire-and-forget), so a second
     //    emit would send every reply twice.
+    // The text the renderer should end on, read from the message this turn
+    // actually produced (never from an earlier turn — `didReceiveNewFinalMessage`
+    // proves the id belongs to this turn).
+    const finalText = didReceiveNewFinalMessage && currentFinalMessageId
+      ? managed.messages.find(m => m.id === currentFinalMessageId)?.content
+      : undefined
+
     this.sendEvent({
       type: 'complete',
       sessionId,
       tokenUsage: managed.tokenUsage,
       hasUnread: managed.hasUnread,  // Propagate unread state to renderer
+      // The turn's final text, only when this turn produced a new final message
+      // (`didReceiveNewFinalMessage` already scopes it — a turn that ended on a
+      // tool call must not re-send an earlier turn's reply). The renderer uses
+      // it to settle a message whose `text_complete` never arrived instead of
+      // finalizing the half sentence its last delta stopped at.
+      ...(didReceiveNewFinalMessage && finalText ? { finalText } : {}),
       // WS2: when keep-alive keeps the persistent query open across turns, the
       // turn ending does NOT kill background sub-agents. Tell the renderer so its
       // chip orphan-backstop does not falsely flip live tasks to `orphaned`; a

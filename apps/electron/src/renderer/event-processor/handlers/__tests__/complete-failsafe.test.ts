@@ -47,6 +47,64 @@ describe('handleComplete — assistant text fail-safe', () => {
     })
   })
 
+  it('settles a truncated fragment with the complete event’s final text', () => {
+    // text_complete never arrived (dropped while the window was hidden and the
+    // replay window no longer covered it), so the message still holds only the
+    // part its deltas reached.
+    const partial: Message = {
+      id: 'm1',
+      role: 'assistant',
+      content: 'Here is the first half',
+      timestamp: 1,
+      isStreaming: true,
+      isPending: true,
+      turnId: 't1',
+    }
+
+    const complete = {
+      ...completeEvent(),
+      finalText: 'Here is the first half, and here is the rest.',
+    }
+
+    const { state } = handleComplete(makeState([partial]), complete)
+
+    expect(state.session.messages[0]).toMatchObject({
+      id: 'm1',
+      content: 'Here is the first half, and here is the rest.',
+      isStreaming: false,
+      isPending: false,
+    })
+  })
+
+  it('does not overwrite a fragment the final text does not extend', () => {
+    // A late delta opened a second message after the real reply was settled.
+    // Its text is not a prefix of this turn’s final text, so patching it would
+    // print the whole reply twice.
+    const lateFragment: Message = {
+      id: 'm2',
+      role: 'assistant',
+      content: 'the rest of the sentence.',
+      timestamp: 2,
+      isStreaming: true,
+      isPending: true,
+      turnId: 't1',
+    }
+
+    const complete = {
+      ...completeEvent(),
+      finalText: 'Here is the first half, and here is the rest.',
+    }
+
+    const { state } = handleComplete(makeState([lateFragment]), complete)
+
+    expect(state.session.messages[0]).toMatchObject({
+      id: 'm2',
+      content: 'the rest of the sentence.',
+      isStreaming: false,
+      isPending: false,
+    })
+  })
+
   it('leaves a finished message untouched', () => {
     const finished: Message = {
       id: 'm1',

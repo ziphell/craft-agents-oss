@@ -102,11 +102,26 @@ export function handleComplete(
   )
 
   if (hasUnfinishedAssistantText) {
-    updatedMessages = updatedMessages.map(m =>
-      m.role === 'assistant' && (m.isStreaming || m.isPending)
-        ? { ...m, isStreaming: false, isPending: false }
-        : m
+    // `finalText` is the server's text for the message this turn produced. The
+    // unfinished fragment is a prefix of it whenever `text_complete` was simply
+    // missed; a late delta that opened a second, unrelated message is not, and
+    // must not be overwritten with the whole reply (that would print it twice).
+    const lastPending = [...updatedMessages].reverse().find(
+      m => m.role === 'assistant' && (m.isStreaming || m.isPending) && !m.isIntermediate
     )
+    const settledText = event.finalText && lastPending && event.finalText.startsWith(lastPending.content)
+      ? event.finalText
+      : undefined
+
+    updatedMessages = updatedMessages.map(m => {
+      if (m.role !== 'assistant' || (!m.isStreaming && !m.isPending)) return m
+      return {
+        ...m,
+        isStreaming: false,
+        isPending: false,
+        ...(m.id === lastPending?.id && settledText !== undefined ? { content: settledText } : {}),
+      }
+    })
   }
 
   // Queued bubbles stay queued until the backend says otherwise: either a

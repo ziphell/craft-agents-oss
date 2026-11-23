@@ -587,6 +587,14 @@ export type SessionEvent =
       tokenUsage?: Session["tokenUsage"];
       hasUnread?: boolean;
       backgroundTasksAlive?: boolean;
+      /**
+       * The turn's authoritative final assistant text, set only when this turn
+       * produced a new final message. The renderer falls back to it when the
+       * `text_complete` that carries the same text never arrived (a dropped
+       * event, or a reconnect replay that no longer covers it), so a completed
+       * turn can never settle on the partial text its deltas stopped at.
+       */
+      finalText?: string;
     }
   | {
       type: "interrupted";

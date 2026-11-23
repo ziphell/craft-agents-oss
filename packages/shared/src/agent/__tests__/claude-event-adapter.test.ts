@@ -641,6 +641,42 @@ describe('ClaudeEventAdapter', () => {
     it('should return null when nothing pending', () => {
       expect(adapter.flushPending()).toBeNull();
     });
+
+    it('emits the pending text before the result batch that carries complete', async () => {
+      // The SDK sent the finished assistant block but skipped the message_delta
+      // that normally emits text_complete. The consumer stops reading at
+      // `complete`, so a flush after the loop can never reach the transcript.
+      await adapter.adapt({
+        type: 'assistant',
+        message: {
+          content: [{ type: 'text', text: 'half a sentence' }],
+          usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        },
+        parent_tool_use_id: null,
+        session_id: 'sess-1',
+        isReplay: false,
+      } as any);
+
+      const events = await adapter.adapt({
+        type: 'result',
+        subtype: 'success',
+        usage: {
+          input_tokens: 10,
+          output_tokens: 5,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+        },
+        modelUsage: {},
+        session_id: 'sess-1',
+      } as any);
+
+      expect(events.map(e => e.type)).toEqual(['text_complete', 'complete']);
+      expect(events[0]).toMatchObject({
+        type: 'text_complete',
+        text: 'half a sentence',
+        isIntermediate: false,
+      });
+    });
   });
 
   describe('unknown message types', () => {

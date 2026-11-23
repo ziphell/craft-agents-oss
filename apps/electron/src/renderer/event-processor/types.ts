@@ -116,6 +116,12 @@ export interface CompleteEvent {
   /** Explicit unread flag - set by main process based on viewing state */
   hasUnread?: boolean
   /**
+   * The turn's authoritative final assistant text (set only when this turn
+   * produced one). Used when the `text_complete` that normally settles the
+   * message never arrived, so the reply cannot end on a half sentence.
+   */
+  finalText?: string
+  /**
    * WS2 keep-alive: true when the session's persistent query stays open across
    * turns (`CRAFT_KEEP_BG_AGENTS_ALIVE`). When set, the turn ending does NOT tear
    * down background sub-agents — so the chip orphan-backstop must NOT fire on this

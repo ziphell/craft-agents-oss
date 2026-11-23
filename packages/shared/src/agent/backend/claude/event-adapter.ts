@@ -514,6 +514,16 @@ export class ClaudeEventAdapter extends BaseEventAdapter {
   private adaptResult(message: SDKMessage, events: AgentEvent[]): void {
     const msg = message as any;
 
+    // The consumer stops reading this generator at `complete` (SessionManager
+    // returns from its for-await on that event), so nothing queued after the
+    // batch that carries `complete` can ever reach the transcript. A finished
+    // text block still waiting for the `message_delta` that normally emits
+    // `text_complete` must therefore be flushed *before* the result is adapted —
+    // otherwise the reply ends where the streamed deltas stopped, while the
+    // completion notice still fires.
+    const flushedText = this.flushPending();
+    if (flushedText) events.push(flushedText);
+
     // Debug logging
     console.error(
       `[ClaudeAdapter] result message: subtype=${msg.subtype}, errors=${'errors' in msg ? JSON.stringify(msg.errors) : 'none'}`,
