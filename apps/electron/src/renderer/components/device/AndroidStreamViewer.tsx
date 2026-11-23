@@ -867,9 +867,8 @@ export function AndroidStreamViewer({
           onClick={() => void startRecording()}
           disabled={recordingBusy}
           title={t('androidPane.recordingStartHint', '录制手机画面')}
-          className="flex h-7 items-center gap-1.5 rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04] disabled:opacity-40"
+          className="flex h-7 items-center rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04] disabled:opacity-40"
         >
-          <span className="h-1.5 w-1.5 rounded-full bg-red-500/80" />
           {t('androidPane.actionRecord', '录制')}
         </button>
       )
