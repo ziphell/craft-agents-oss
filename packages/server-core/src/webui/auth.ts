@@ -14,7 +14,18 @@ import { createHmac } from 'node:crypto'
 // JWT helpers (via jose library)
 // ---------------------------------------------------------------------------
 
-const JWT_EXPIRY_SECONDS = 86_400 // 24 hours
+// How long a signed-in browser stays signed in. Long enough that a phone or laptop is not asked
+// for the token every day ("remember this device"), short enough that an abandoned browser
+// eventually forgets. The cookie's Max-Age is the same value, so the two cannot drift apart.
+const JWT_EXPIRY_SECONDS = 30 * 24 * 60 * 60 // 30 days
+
+/**
+ * Renew a session cookie once it is older than this. A session is written only at login, so
+ * without renewal a browser used every day would still hit the 30-day expiry; renewing on use
+ * makes the cookie last as long as the browser keeps coming back, not as long as it has been
+ * since the one login.
+ */
+export const SESSION_REFRESH_AFTER_SECONDS = 24 * 60 * 60 // 1 day
 
 /**
  * The key that signs session cookies: HMAC(server token, "webui-session\0" + Web UI password).
@@ -184,6 +195,14 @@ export class RateLimiter {
 // ---------------------------------------------------------------------------
 // Session validator (used by both HTTP and WebSocket)
 // ---------------------------------------------------------------------------
+
+/** Whether an already-valid session should get a fresh cookie, extending its lifetime. */
+export function sessionNeedsRefresh(
+  payload: JwtPayload,
+  now = Math.floor(Date.now() / 1000),
+): boolean {
+  return now - payload.iat >= SESSION_REFRESH_AFTER_SECONDS
+}
 
 export async function validateSession(
   cookieHeader: string | null,

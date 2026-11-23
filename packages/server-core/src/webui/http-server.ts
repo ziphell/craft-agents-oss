@@ -18,6 +18,7 @@ import {
   createSessionToken,
   deriveWebuiSessionKey,
   validateSession,
+  sessionNeedsRefresh,
   buildSessionCookie,
   buildLogoutCookie,
   sessionCookieName,
@@ -346,7 +347,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
     return 'direct'
   }
 
-  async function fetch(req: Request): Promise<Response> {
+  async function handleRequest(req: Request): Promise<Response> {
     const url = new URL(req.url)
     const path = url.pathname
     const useSecureCookies = shouldUseSecureCookies(req, secureCookies)
@@ -616,6 +617,34 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
     }
 
     return new Response(webuiDir ? 'Not Found' : 'Web UI is not built', { status: 404 })
+  }
+
+  /**
+   * Rewrite a valid session at most once a day, so a browser that keeps coming back never hits
+   * the expiry it was issued with. Only page/API requests are considered (static assets would
+   * duplicate the same Set-Cookie for no gain), and responses that already set a cookie — login,
+   * logout — are left as they are.
+   */
+  async function fetch(req: Request): Promise<Response> {
+    const response = await handleRequest(req)
+    const path = new URL(req.url).pathname
+    if (response.headers.has('set-cookie') || (path !== '/' && !path.startsWith('/api/'))) {
+      return response
+    }
+
+    const session = await validateSession(req.headers.get('cookie'), sessionKey)
+    if (!session || !sessionNeedsRefresh(session)) return response
+
+    const jwt = await createSessionToken(sessionKey)
+    response.headers.append(
+      'Set-Cookie',
+      buildSessionCookie(
+        jwt,
+        shouldUseSecureCookies(req, secureCookies),
+        sessionCookieName(req.headers.get('host')),
+      ),
+    )
+    return response
   }
 
   return {

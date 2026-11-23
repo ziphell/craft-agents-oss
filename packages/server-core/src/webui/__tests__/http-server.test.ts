@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { requestUsesExternalAddress, resolveWebSocketUrl, startWebuiHttpServer } from '../http-server'
-import { deriveWebuiSessionKey, sessionCookieName, buildSessionCookie, createSessionToken, validateSession } from '../auth'
+import { deriveWebuiSessionKey, sessionCookieName, buildSessionCookie, createSessionToken, signJwt, validateSession } from '../auth'
 import { storeExport } from '../../services/export-store'
 
 const SECRET = 'test-server-secret'
@@ -115,6 +115,40 @@ describe('session cookies across ports', () => {
     expect(await validateSession(both, 'secret-a')).not.toBeNull()
     expect(await validateSession(both, 'secret-b')).not.toBeNull()
     expect(await validateSession(`craft_session_9100=${tokenA}`, 'secret-b')).toBeNull()
+  })
+})
+
+describe('session refresh', () => {
+  const key = deriveWebuiSessionKey(HUB_TOKEN, PASSWORD)
+
+  it('rewrites a session that has been in use for more than a day', async () => {
+    const { baseUrl } = await createServer()
+    const now = Math.floor(Date.now() / 1000)
+    const old = await signJwt(
+      { sub: 'webui', iat: now - 2 * 24 * 60 * 60, exp: now + 28 * 24 * 60 * 60 },
+      key,
+    )
+
+    const res = await fetch(`${baseUrl}/api/config`, {
+      headers: { cookie: `craft_session=${old}` },
+    })
+
+    expect(res.status).toBe(200)
+    const fresh = extractSessionCookie(res).split('=')[1]!
+    expect(fresh).not.toBe(old)
+    expect(await validateSession(`craft_session=${fresh}`, key)).not.toBeNull()
+  })
+
+  it('leaves a session issued today alone', async () => {
+    const { baseUrl } = await createServer()
+    const token = await createSessionToken(key)
+
+    const res = await fetch(`${baseUrl}/api/config`, {
+      headers: { cookie: `craft_session=${token}` },
+    })
+
+    expect(res.status).toBe(200)
+    expect(res.headers.get('set-cookie')).toBeNull()
   })
 })
 
