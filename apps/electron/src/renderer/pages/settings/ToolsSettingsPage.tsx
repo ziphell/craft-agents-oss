@@ -364,7 +364,7 @@ export default function ToolsSettingsPage() {
               </div>
 
               {/* Desktop control */}
-              <SettingsSection title={t("settings.desktop.title", "Desktop")}>
+              <SettingsSection title={t("settings.desktop.title", "Computer control")}>
                 <SettingsCard>
                   <SettingsToggle
                     label={t("settings.tools.desktopControl")}
