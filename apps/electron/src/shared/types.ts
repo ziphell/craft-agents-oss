@@ -368,6 +368,8 @@ import type {
   AndroidPhoneStateChanged,
   AndroidDevicesChanged,
   AndroidStreamFrame,
+  AndroidPaneRecordStart,
+  AndroidPaneRecordStop,
   AndroidHelperState,
   AndroidInputRefusal,
   AndroidInputResult,
@@ -2072,6 +2074,12 @@ export interface ElectronAPI {
       input: AndroidStreamStartRequest,
     ): Promise<AndroidStreamStartResult>;
     streamStop(streamId: string): Promise<void>;
+    /**
+     * The person's record button: this client's own picture into the app's records folder.
+     * The agent's `android_tool record-start` is a different door (a conversation's file).
+     */
+    recordStart(streamId: string): Promise<AndroidPaneRecordStart>;
+    recordStop(streamId: string): Promise<AndroidPaneRecordStop | null>;
     /** Pointer/keyboard/text back to the phone. Coordinates are device pixels of the frame. */
     /**
      * Send input. A refusal comes back as a token rather than a thrown error: it is an answer

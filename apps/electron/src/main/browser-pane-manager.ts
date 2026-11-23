@@ -26,6 +26,7 @@ import { readChallengeVerdict } from './browser-challenge'
 import { extractAudioFile, sampleFrames } from './recording-decoder'
 import * as drawioRender from './drawio-render'
 import { TabRecorder, type TabRecordingState } from './tab-recorder'
+import { getPersonRecordsDir } from './person-records'
 import {
   RECORDING_OBSERVER_KEY,
   RECORDING_SIGNAL_PREFIX,
@@ -48,7 +49,7 @@ import {
   type BrowserEmptyStateLaunchResult,
   type BrowserInstanceInfo,
 } from '../shared/types'
-import { BACKGROUND_HEX, DEFAULT_THEME, getBackgroundColor, loadAppTheme, getAllowRemoteEvaluate, loadPreferences, CONFIG_DIR, DEFAULT_BROWSER_PROFILE_ID, getBrowserProfiles, getClientConfig, getServerConfig } from '@craft-agent/shared/config'
+import { BACKGROUND_HEX, DEFAULT_THEME, getBackgroundColor, loadAppTheme, getAllowRemoteEvaluate, loadPreferences, DEFAULT_BROWSER_PROFILE_ID, getBrowserProfiles, getClientConfig, getServerConfig } from '@craft-agent/shared/config'
 import { browserWorkspaceKey } from '@craft-agent/shared/config/client-config'
 import { isBrowserUrl } from '@craft-agent/shared/utils/url-safety'
 import {
@@ -1342,18 +1343,6 @@ interface LastBrowserAction {
 }
 
 let instanceCounter = 0
-
-/**
- * Where the person's recordings go: **one fixed folder**, not configurable.
- *
- * It is the app's own (`~/.craft-agent/records/`, or wherever `CRAFT_CONFIG_DIR` points), which is
- * what keeps a recording — and now the clicks and typed values beside it — out of a folder people
- * pass files around in. The toolbar says where the file went, and hovering that chip gives the
- * whole path, so nothing has to be guessed.
- */
-function getPersonRecordsDir(): string {
-  return join(CONFIG_DIR, 'records')
-}
 
 /**
  * How one remembered window is identified in the tabs file.

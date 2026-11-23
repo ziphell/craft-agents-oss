@@ -86,6 +86,8 @@ export function AndroidStreamViewer({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const decoderRef = useRef<VideoDecoder | null>(null)
+  /** The size the decoder was configured for. A rotation changes it and needs a fresh decoder. */
+  const decoderSizeRef = useRef<{ width: number; height: number } | null>(null)
   /** SPS/PPS from the stream's `config` packet, waiting for the next key frame. */
   const configRef = useRef<Uint8Array | null>(null)
   const streamIdRef = useRef<string | null>(null)
@@ -95,6 +97,16 @@ export function AndroidStreamViewer({
   const framesRef = useRef({ count: 0, since: 0 })
 
   const [phase, setPhase] = useState<Phase>({ kind: 'connecting' })
+  /** The person's recording of this pane, while one is running. */
+  const [recording, setRecording] = useState<{
+    file: string
+    startedAt: number
+    ttlMs: number
+  } | null>(null)
+  /** A start or stop press is in flight; the button says so instead of taking a second click. */
+  const [recordingBusy, setRecordingBusy] = useState(false)
+  /** The clock the elapsed label reads; it ticks once a second while recording. */
+  const [recordingNow, setRecordingNow] = useState(() => Date.now())
   /** A pick that has nowhere to be remembered (the pane was opened outside a conversation). */
   const [localSerial, setLocalSerial] = useState<string | null>(null)
   /**
@@ -233,6 +245,20 @@ export function AndroidStreamViewer({
         configRef.current = null
       }
 
+      // A rotation restarts scrcpy's encoder at a new size, and the stream keeps going: the new
+      // SPS arrives as a config packet and the key frame after it is the first at the new size.
+      // A decoder configured for the old size cannot be asked to grow, so it is replaced.
+      const previousSize = decoderSizeRef.current
+      if (previousSize && (previousSize.width !== width || previousSize.height !== height)) {
+        try {
+          decoderRef.current?.close()
+        } catch {
+          // Already closed: nothing to release.
+        }
+        decoderRef.current = null
+      }
+      decoderSizeRef.current = { width, height }
+
       if (!decoderRef.current || decoderRef.current.state === 'closed') {
         decoderRef.current = new VideoDecoder({
           output: draw,
@@ -347,18 +373,32 @@ export function AndroidStreamViewer({
     let cancelled = false
     let streamId: string | null = null
     setPhase({ kind: 'connecting' })
+    // A recording belongs to the stream it was started on; a new stream has none yet.
+    setRecording(null)
     // A lock belongs to the stream that was watched; the new one starts from what the server says.
     setHolder(null)
 
     const offFrame = window.electronAPI.androidPane.onStreamFrame((frame) => {
       if (frame.streamId !== streamIdRef.current) return
+      // A rotation changes the logical screen too (the axes swap). The frame carries the one the
+      // host is converting points into, so the pointer mapping follows it instead of keeping the
+      // orientation the stream started in.
+      if (frame.logicalWidth && frame.logicalHeight) {
+        const size = sizeRef.current
+        if (!size || size.width !== frame.logicalWidth || size.height !== frame.logicalHeight) {
+          sizeRef.current = { width: frame.logicalWidth, height: frame.logicalHeight }
+        }
+      }
       // Deliberately not the frame's size: the pane sends logical points, and the manager turns
       // them into the picture. Letting the frame define the space would move the boundary the
       // moment the encoder aligned differently.
       decode(frame.kind, base64ToBytes(frame.data), frame.codec, frame.width, frame.height, frame.atMs)
     })
     const offEnded = window.electronAPI.androidPane.onStreamEnded((ended, reason) => {
-      if (ended === streamIdRef.current) setPhase({ kind: 'error', message: reason })
+      if (ended !== streamIdRef.current) return
+      // The capture took the recording with it; the file is finished in the records folder.
+      setRecording(null)
+      setPhase({ kind: 'error', message: reason })
     })
     // Control can change hands while the pane watches: an agent takes the pointer (lock), or it
     // finishes and this pane is promoted (unlock). A push for another phone, or for our own start
@@ -432,6 +472,8 @@ export function AndroidStreamViewer({
       streamIdRef.current = null
       decoderRef.current?.close()
       decoderRef.current = null
+      decoderSizeRef.current = null
+      configRef.current = null
     }
   }, [decode, selectedSerial, setHolder, targetReady, t])
 
@@ -442,6 +484,105 @@ export function AndroidStreamViewer({
     inputErrorTimer.current = window.setTimeout(() => setNotice(null), tone === 'info' ? 8000 : 6000)
   }, [])
   const showInputProblem = useCallback((message: string) => showNotice(message, 'warn'), [showNotice])
+
+  /**
+   * The person's record button.
+   *
+   * It records **this pane's own picture** into the app's records folder — not a conversation's.
+   * The phone's recording and a conversation's are separate files on separate captures, so a
+   * person and an agent can each record at the same time without stepping on the other.
+   */
+  const startRecording = useCallback(async () => {
+    const streamId = streamIdRef.current
+    if (!streamId || recordingBusy) return
+    setRecordingBusy(true)
+    try {
+      const started = await window.electronAPI.androidPane.recordStart(streamId)
+      if (!started.started) {
+        showNotice(
+          started.reason === 'already-recording'
+            ? t('androidPane.recordingAlready', '已有一次录制在进行')
+            : t('androidPane.recordingNoCapture', '画面已断开，无法录制'),
+        )
+        return
+      }
+      setRecording({ file: started.file, startedAt: started.startedAt, ttlMs: started.ttlMs })
+      showNotice(
+        t('androidPane.recordingStarted', '正在录制到 {{file}}', { file: started.file }),
+        'info',
+      )
+    } catch (error) {
+      showNotice(
+        t('androidPane.recordingFailed', '录制未能开始：{{reason}}', {
+          reason: error instanceof Error ? error.message : String(error),
+        }),
+      )
+    } finally {
+      setRecordingBusy(false)
+    }
+  }, [recordingBusy, showNotice, t])
+
+  const stopRecording = useCallback(
+    async (auto = false) => {
+      const streamId = streamIdRef.current
+      setRecording(null)
+      if (!streamId) return
+      setRecordingBusy(true)
+      try {
+        const finished = await window.electronAPI.androidPane.recordStop(streamId)
+        if (!finished || finished.files.length === 0) {
+          showNotice(t('androidPane.recordingEmpty', '没有录到画面'))
+          return
+        }
+        const first = finished.files[0]!
+        if (finished.files.length > 1) {
+          showNotice(
+            t(
+              'androidPane.recordingSavedMultiple',
+              '手机转过屏，共 {{count}} 个文件，从 {{file}} 开始',
+              { count: finished.files.length, file: first.file },
+            ),
+            'info',
+          )
+          return
+        }
+        showNotice(
+          auto
+            ? t('androidPane.recordingSavedFull', '已录满 10 分钟，保存到 {{file}}', {
+                file: first.file,
+              })
+            : t('androidPane.recordingSaved', '已保存到 {{file}}', { file: first.file }),
+          'info',
+        )
+      } catch (error) {
+        showNotice(
+          t('androidPane.recordingSaveFailed', '录制已结束，但无法确认保存位置：{{reason}}', {
+            reason: error instanceof Error ? error.message : String(error),
+          }),
+        )
+      } finally {
+        setRecordingBusy(false)
+      }
+    },
+    [showNotice, t],
+  )
+
+  // The button's clock, and the ceiling every recording has: the pane stops it at `ttlMs` even
+  // if nobody presses Stop. The host has the same deadline; whichever arrives first, `recordStop`
+  // still answers with the files (see the manager's `lastRecording`).
+  useEffect(() => {
+    if (!recording) return
+    setRecordingNow(Date.now())
+    const tick = window.setInterval(() => setRecordingNow(Date.now()), 1000)
+    const remaining = Math.max(0, recording.startedAt + recording.ttlMs - Date.now())
+    const deadline = window.setTimeout(() => {
+      void stopRecording(true)
+    }, remaining)
+    return () => {
+      window.clearInterval(tick)
+      window.clearTimeout(deadline)
+    }
+  }, [recording, stopRecording])
 
   const upgradedHelper = phase.kind === 'live' ? (phase.helperUpgraded ?? null) : null
   // An upgrade is a change to software on the person's phone. Saying it once, in the pane, is the
@@ -700,30 +841,67 @@ export function AndroidStreamViewer({
    * (用户报告). So the chip states, and this button acts — with a verb, in the slot the header keeps
    * for actions.
    */
+  const recordedSeconds = recording
+    ? Math.max(0, Math.floor((recordingNow - recording.startedAt) / 1000))
+    : 0
+  const recordedClock =
+    `${Math.floor(recordedSeconds / 60)}:${String(recordedSeconds % 60).padStart(2, '0')}`
+
+  const recordButton =
+    phase.kind === 'live' ? (
+      recording ? (
+        <button
+          type="button"
+          onClick={() => void stopRecording()}
+          disabled={recordingBusy}
+          title={t('androidPane.recordingHint', '正在录制画面，点击停止。')}
+          className="flex h-7 items-center gap-1.5 rounded-md border border-red-500/40 bg-red-500/10 px-2 text-[11px] text-red-200 hover:bg-red-500/15 disabled:opacity-40"
+        >
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
+          {t('androidPane.recordingStop', '停止')}
+          <span className="tabular-nums text-red-200/70">{recordedClock}</span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => void startRecording()}
+          disabled={recordingBusy}
+          title={t('androidPane.recordingStartHint', '录制手机画面')}
+          className="flex h-7 items-center gap-1.5 rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04] disabled:opacity-40"
+        >
+          <span className="h-1.5 w-1.5 rounded-full bg-red-500/80" />
+          {t('androidPane.actionRecord', '录制')}
+        </button>
+      )
+    ) : null
+
   const headerActions =
     phase.kind === 'live' ? (
-      phase.helperState !== 'ready' ? (
-        <button
-          type="button"
-          disabled={fixing}
-          onClick={() => void enableText(phase.serial)}
-          className="h-7 rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04] disabled:opacity-40"
-        >
-          {fixing
-            ? t('androidPane.textEnabling', '正在处理…')
-            : phase.helperInstalled === true
-              ? t('androidPane.actionEnable', '启用无障碍')
-              : t('androidPane.actionInstall', '安装助手')}
-        </button>
-      ) : !phase.imeSwitched ? (
-        <button
-          type="button"
-          onClick={() => void openImeSettings(phase.serial)}
-          className="h-7 rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04]"
-        >
-          {t('androidPane.actionIme', '输入法设置')}
-        </button>
-      ) : null
+      <>
+        {recordButton}
+        {phase.helperState !== 'ready' ? (
+          <button
+            type="button"
+            disabled={fixing}
+            onClick={() => void enableText(phase.serial)}
+            className="h-7 rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04] disabled:opacity-40"
+          >
+            {fixing
+              ? t('androidPane.textEnabling', '正在处理…')
+              : phase.helperInstalled === true
+                ? t('androidPane.actionEnable', '启用无障碍')
+                : t('androidPane.actionInstall', '安装助手')}
+          </button>
+        ) : !phase.imeSwitched ? (
+          <button
+            type="button"
+            onClick={() => void openImeSettings(phase.serial)}
+            className="h-7 rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04]"
+          >
+            {t('androidPane.actionIme', '输入法设置')}
+          </button>
+        ) : null}
+      </>
     ) : null
 
   const badge = phase.kind === 'live' && phase.helperState !== 'ready'
@@ -979,7 +1157,7 @@ export function AndroidStreamViewer({
             {notice && (
               <div
                 className={cn(
-                  'rounded-md px-3 py-2 text-xs leading-relaxed backdrop-blur-sm',
+                  'rounded-md px-3 py-2 text-xs leading-relaxed break-words backdrop-blur-sm',
                   notice.tone === 'warn'
                     ? 'bg-amber-500/20 text-amber-100'
                     : 'bg-white/15 text-white/90',

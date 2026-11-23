@@ -10,7 +10,7 @@ import { hostname } from 'node:os'
 import { existsSync } from 'fs'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import { randomUUID } from 'node:crypto'
-  import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, type ComputerPaneFns, type AndroidPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive, resolveToolName, setBrowserProfilePromptState, setBrowserHostState, setRecordingHostState, clearBrowserProfilePromptState, clearBrowserHostState, clearRecordingHostState, setAndroidPhonePromptState, clearAndroidPhonePromptState, setComputerHostState, setAndroidHostState, clearToolSurfaceState, type DeviceToolFns, type DeviceToolInfo, type DeviceExecArgs, type DeviceExecResult, type DeviceFsArgs, type DeviceFsResult } from '@craft-agent/shared/agent'
+  import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, type ComputerPaneFns, type AndroidPaneFns, type AndroidFinishedRecording, generateConversationSummary, resolveKeepBackgroundTasksAlive, resolveToolName, setBrowserProfilePromptState, setBrowserHostState, setRecordingHostState, clearBrowserProfilePromptState, clearBrowserHostState, clearRecordingHostState, setAndroidPhonePromptState, clearAndroidPhonePromptState, setComputerHostState, setAndroidHostState, clearToolSurfaceState, type DeviceToolFns, type DeviceToolInfo, type DeviceExecArgs, type DeviceExecResult, type DeviceFsArgs, type DeviceFsResult } from '@craft-agent/shared/agent'
 import type { BrowserTabInfo } from '@craft-agent/shared/agent/browser-pane'
 import type { BrowserInstanceInfo, BrowserTabSummary, TabBelongsTo, ConnectedClientInfo } from '@craft-agent/shared/protocol'
 import { sameTask, workOfSession } from '@craft-agent/shared/protocol'
@@ -1909,7 +1909,73 @@ export class SessionManager implements ISessionManager {
   setAndroidPaneFns(
     provider: ((sessionId: string) => Promise<AndroidPaneFns | undefined>) | null,
   ): void {
-    this.androidPaneFnsForSession = provider
+    if (!provider) {
+      this.androidPaneFnsForSession = null
+      return
+    }
+    // Wrap the door so a recording that was started without `--wait` still reaches the
+    // conversation when it ends. The tool itself cannot do this: it answers once, and the file
+    // lands minutes later. The same two forms the browser has (`--wait` answers; without it, the
+    // end is a hidden message), kept at the layer that owns conversations.
+    this.androidPaneFnsForSession = async (sessionId) => {
+      const fns = await provider(sessionId)
+      if (!fns?.startRecording) return fns
+      const startRecording = fns.startRecording
+      return {
+        ...fns,
+        startRecording: async (options) => {
+          const result = await startRecording(options)
+          if (result.started && !options.wait) {
+            void result.finished
+              .then((finished) => {
+                if (finished) this.reportAndroidRecording(sessionId, finished)
+              })
+              .catch(() => {
+                // The phone, or the whole runtime, went away with the recording in it.
+              })
+          }
+          return result
+        },
+      }
+    }
+  }
+
+  /** Tell the conversation what a recording it started left on disk. */
+  private reportAndroidRecording(
+    sessionId: string,
+    finished: AndroidFinishedRecording,
+  ): void {
+    if (!this.sessions.get(sessionId)) return
+    const sidecar = (file: string): string => file.replace(/\.[^./\\]+$/, '.events.jsonl')
+    const lines =
+      finished.files.length === 0
+        ? [
+            `[recording-finished] The phone recording ended (${finished.reason}) but produced no file:`,
+            'the screen sent no picture before it ended.',
+          ]
+        : [
+            `[recording-finished] The phone recording has finished (${finished.seconds}s) — ` +
+              `${finished.files.length} file(s), ended because: ${finished.reason}.`,
+            ...finished.files.flatMap((file) => [
+              `- ${file.file} (${file.width}×${file.height}, ${file.bytes} bytes, ${file.seconds}s)`,
+              `  sidecar: ${sidecar(file.file)} — taps, swipes, keys and typed length, with ms; read it first.`,
+            ]),
+            ...(finished.files.length > 1
+              ? ['A rotation started a new file; play them in order.']
+              : []),
+            `To understand one: recording_tool understand ${finished.files[0]!.file} --prompt "<question>" ` +
+              '(no sound, so no transcript).',
+          ]
+
+    // The completion belongs to the work that started it, so it must not wait behind the person's
+    // queued next request — the same rule the browser's recording follows.
+    void this.sendMessage(sessionId, lines.join('\n'), [], [], {
+      hidden: true,
+      origin: 'system',
+      midStreamDelivery: 'steer',
+    }).catch(() => {
+      // A session that is being torn down has nobody left to tell.
+    })
   }
 
   private async requireAndroidPaneFns(sessionId: string): Promise<AndroidPaneFns | undefined> {

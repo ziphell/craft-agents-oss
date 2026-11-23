@@ -12,6 +12,8 @@
 import {
   RPC_CHANNELS,
   type AndroidInputResult,
+  type AndroidPaneRecordStart,
+  type AndroidPaneRecordStop,
   type AndroidStreamInput,
   type AndroidStreamStartRequest,
 } from "../../shared/types";
@@ -19,6 +21,10 @@ import { pushTyped, type RpcServer } from "@craft-agent/server-core/transport";
 import type { HandlerDeps } from "./handler-deps";
 import { androidPaneManager } from "../android-pane-manager";
 import { AndroidInputError } from "../android-helper";
+import { getPersonRecordsDir } from "../person-records";
+
+/** The person's record button has a ceiling like every other recording (the command's own). */
+const PERSON_RECORDING_TTL_MS = 10 * 60_000;
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.androidPane.STATUS,
@@ -27,6 +33,8 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.androidPane.STREAM_START,
   RPC_CHANNELS.androidPane.STREAM_STOP,
   RPC_CHANNELS.androidPane.STREAM_INPUT,
+  RPC_CHANNELS.androidPane.RECORD_START,
+  RPC_CHANNELS.androidPane.RECORD_STOP,
 ];
 
 export function registerAndroidHandlers(
@@ -101,6 +109,49 @@ export function registerAndroidHandlers(
     async (_ctx, streamId: string) => {
       // One stream belongs to the client that opened it; closing it gives that capture back.
       await androidPaneManager.stop(streamId);
+    },
+  );
+
+  server.handle(
+    RPC_CHANNELS.androidPane.RECORD_START,
+    async (ctx, streamId: string): Promise<AndroidPaneRecordStart> => {
+      // The pane records the picture it opened — not somebody else's stream.
+      if (!androidPaneManager.ownsStream(streamId, ctx.clientId)) {
+        return { started: false, reason: "no-capture" };
+      }
+      const started = await androidPaneManager.startRecording(streamId, {
+        dir: getPersonRecordsDir(),
+        ttlMs: PERSON_RECORDING_TTL_MS,
+        // A person pressing Record is a deliberate start; asking for a key frame now keeps even
+        // a short recording from being an empty file, even when an agent currently holds the pointer.
+        requestKeyframe: true,
+      });
+      if (!started.started) {
+        return {
+          started: false,
+          reason: started.reason === "already-recording" ? "already-recording" : "no-capture",
+        };
+      }
+      return {
+        started: true,
+        file: started.recording.file,
+        startedAt: started.recording.startedAt,
+        ttlMs: PERSON_RECORDING_TTL_MS,
+      };
+    },
+  );
+
+  server.handle(
+    RPC_CHANNELS.androidPane.RECORD_STOP,
+    async (ctx, streamId: string): Promise<AndroidPaneRecordStop | null> => {
+      if (!androidPaneManager.ownsStream(streamId, ctx.clientId)) return null;
+      const finished = await androidPaneManager.stopRecording(streamId, "asked");
+      if (!finished) return null;
+      return {
+        files: finished.files.map(({ file, seconds, bytes }) => ({ file, seconds, bytes })),
+        seconds: finished.seconds,
+        reason: finished.reason,
+      };
     },
   );
 

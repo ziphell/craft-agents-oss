@@ -887,10 +887,16 @@ this session can do before you plan.
   android_tool "helper"
   android_tool "snapshot"
   android_tool ["tap e3", "type hello", "key back"]
+  android_tool "record-start --ttl 1m"
 
 Prefer \`snapshot\` and tokens over coordinates: a token lands on what was read, a pixel guessed
 from a picture lands wherever the layout happened to be. \`screenshot\` is for canvases that have
-no tree, and for showing a person.`,
+no tree, and for showing a person.
+
+\`record-start --ttl <dur>\` records the picture this session is driving (no sound), with a
+\`<file>.events.jsonl\` beside it. It ends on its own after <dur>, or with \`record-stop\`; a
+rotation closes the file and starts the next one. Without \`--wait\` it answers at the start and
+the end is reported to you later; with it, the answer already lists the files.`,
 
   reel_tool: `A conversation's cuts — a timeline the person and you both edit, stored as one JSON document at <project>/reels/<slug>.reel.
 

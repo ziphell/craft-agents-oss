@@ -72,7 +72,7 @@ agent that asked for "tap then type" should not type into whatever happened to b
 | `status` | model, size, `helper` (`ready` / `off` / `outdated`), `input` (`controller` / `helper`), `keyboard` (`craft` / `system`), and the attached phones |
 | `use <serial>` | with several phones attached, which one this session drives |
 | `snapshot [--query <text>]` | the element list (**needs the helper**); `--query` keeps only matching elements, which is how you check a value that was just typed |
-| `screenshot [--out <path>]` | with `--out` the reply names the file instead of carrying the picture; the file is the same 1× picture |
+| `screenshot [--out <dir\|file>]` | with `--out` the reply names the file instead of carrying the picture; the file is the same 1× picture. A directory gets the next free `screenshot-0001.png` (an existing capture is not overwritten); a file name is written exactly there, always as PNG; a relative path counts from the workspace root |
 | `tap <eN>` / `tap <x> <y>` | prefer the token |
 | `swipe <x1> <y1> <x2> <y2> [ms]` | one finger, straight line |
 | `scroll up\|down [n]` | a flick at the middle of the screen; `n` is 1–10 |
@@ -80,7 +80,25 @@ agent that asked for "tap then type" should not type into whatever happened to b
 | `type <text>` | **appends** to the focused field. ASCII goes as keystrokes; anything else is committed through Craft's input method on the phone (which is why no keyboard shows up), falling back to the helper's field write and then to a paste |
 | `key back\|home\|recents\|power\|enter\|del` | with `input: helper` only back/home/recents exist — the rest answer an error that says why |
 | `launch <package>` | starts an app by package name |
+| `record-start --ttl <dur> [--wait]` | records the picture for at most `<dur>` (e.g. `30s`, `2m`); a rotation starts a new file |
+| `record-stop` | ends the recording early |
 | `stop` | gives the phone back now |
+
+## Recording
+
+`record-start --ttl 1m` records the picture this session is driving. The file lands in the
+conversation's `records/`, named by when it started, and a `<file>.events.jsonl` sits beside it
+with what was tapped, dragged, pressed and how much text was typed — on the file's own clock.
+
+- **No sound.** The stream is video only, so `recording_tool audio` (a transcript) does not apply;
+  `recording_tool understand <file> --prompt "<question>"` does.
+- **A rotation starts a new file.** An mp4 track cannot change size, and scrcpy restarts its
+  encoder when the phone rotates; the recording closes one file and opens the next rather than
+  writing a file no player agrees on. The report lists every file, in order.
+- **It is bound to this session's capture.** It keeps running while nobody looks, and ends when
+  the session gives the phone back, the cable goes away, or the `--ttl` deadline arrives.
+- `--wait` holds the call until the end and answers with the files. Without it the call answers
+  at the start, and the end is reported to the conversation afterwards.
 
 ## Input: two ways a touch can travel
 

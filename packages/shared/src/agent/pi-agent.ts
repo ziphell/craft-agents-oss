@@ -2162,6 +2162,7 @@ export class PiAgent extends BaseAgent {
             command: (args.command as string | string[]) ?? '',
             fns,
             workspaceRootPath: this.config.workspace.rootPath,
+            sessionId: this._sessionId,
           })
           return { content: this.withCommandImages(result.output, result), isError: false }
         } catch (error) {

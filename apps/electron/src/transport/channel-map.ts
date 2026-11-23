@@ -533,6 +533,8 @@ export const CHANNEL_MAP = {
   "androidPane.openTextSetup": invoke(RPC_CHANNELS.androidPane.OPEN_TEXT_SETUP),
   "androidPane.streamStart": invoke(RPC_CHANNELS.androidPane.STREAM_START),
   "androidPane.streamStop": invoke(RPC_CHANNELS.androidPane.STREAM_STOP),
+  "androidPane.recordStart": invoke(RPC_CHANNELS.androidPane.RECORD_START),
+  "androidPane.recordStop": invoke(RPC_CHANNELS.androidPane.RECORD_STOP),
   "androidPane.streamInput": invoke(RPC_CHANNELS.androidPane.STREAM_INPUT),
   "androidPane.onStreamFrame": listener(RPC_CHANNELS.androidPane.STREAM_FRAME),
   "androidPane.onStreamEnded": listener(RPC_CHANNELS.androidPane.STREAM_ENDED),

@@ -51,16 +51,46 @@ export type RecordingEvent =
   | { type: 'click'; target: ElementRef }
   /** Somebody filled a field in. `value` is what they typed — except where the field says it is a secret. */
   | { type: 'fill'; target: ElementRef; value?: string }
+  /** A phone: one press, in the logical screen's points. */
+  | { type: 'tap'; x: number; y: number }
+  /** A phone: a drag between two logical points. */
+  | { type: 'swipe'; from: { x: number; y: number }; to: { x: number; y: number }; durationMs: number }
+  /** A phone: a wheel/flick at a logical point. */
+  | { type: 'scroll'; x: number; y: number; dx: number; dy: number }
+  /** A phone: a named key (back, home, recents, power, enter, del). */
+  | { type: 'key'; key: string }
+  /**
+   * A phone: text was typed. Only its length is recorded.
+   *
+   * A phone field cannot be asked whether it is a password the way a page's input can, and the
+   * file sits beside a video people hand around — so the characters stay out of it.
+   */
+  | { type: 'type'; chars: number }
 
 /** `<…>.mp4` → `<…>.events.jsonl`. Beside the film, same stem. */
 export function sidecarPathFor(recordingFile: string): string {
   return recordingFile.replace(/\.[^./\\]+$/, '.events.jsonl')
 }
 
-/** Claim the file and write its first line — the one that defines the clock every `ms` is from. */
-export function openSidecar(options: { file: string; startedAt: number; tabId: string }): void {
+/**
+ * Claim the file and write its first line — the one that defines the clock every `ms` is from.
+ *
+ * A browser recording is named by its tab; a phone recording by its serial. Whichever the caller
+ * has is what the line carries, so a reader can tell what the film is a film of.
+ */
+export function openSidecar(options: {
+  file: string
+  startedAt: number
+  tabId?: string
+  device?: string
+}): void {
   try {
-    const line = JSON.stringify({ type: 'start', startedAt: options.startedAt, tabId: options.tabId })
+    const line = JSON.stringify({
+      type: 'start',
+      startedAt: options.startedAt,
+      ...(options.tabId ? { tabId: options.tabId } : {}),
+      ...(options.device ? { device: options.device } : {}),
+    })
     writeFileSync(options.file, `${line}\n`, 'utf-8')
   } catch {
     // A recording without a sidecar is still a recording.

@@ -76,6 +76,51 @@ export interface AndroidScreenshotResult {
   height: number
 }
 
+/** One finished file. A rotation makes a new one, so a recording is a list. */
+export interface AndroidRecordingFile {
+  file: string
+  bytes: number
+  seconds: number
+  width: number
+  height: number
+}
+
+/** A recording in flight: the file being written now, plus the segments already closed. */
+export interface AndroidRecordingState {
+  serial: string
+  /** The file being written right now. */
+  file: string
+  startedAt: number
+  bytes: number
+  /** Closed segments, in order. Empty until the first rotation (or the end). */
+  files: AndroidRecordingFile[]
+}
+
+/** What an ended recording left on disk. */
+export interface AndroidFinishedRecording {
+  serial: string
+  files: AndroidRecordingFile[]
+  /** Wall-clock length of the whole recording, including every segment. */
+  seconds: number
+  reason: string
+}
+
+/**
+ * Starting a recording.
+ *
+ * The recording is bound to the session's capture, so it keeps running while nobody is looking
+ * and ends with that capture (the conversation releasing the phone, the cable going away).
+ */
+export type AndroidStartRecordingResult =
+  | {
+      started: true
+      recording: AndroidRecordingState
+      /** Resolves however the recording ends — a deadline, `record-stop`, or the capture going away. */
+      finished: Promise<AndroidFinishedRecording | null>
+    }
+  | { started: false; reason: 'already-recording'; recording: AndroidRecordingState }
+  | { started: false; reason: 'no-capture'; message: string }
+
 export interface AndroidPaneFns {
   status: () => Promise<AndroidPaneStatusFns>
   /**
@@ -115,6 +160,22 @@ export interface AndroidPaneFns {
   typeText: (text: string) => Promise<void>
   pressKey: (key: string) => Promise<void>
   launch: (packageName: string) => Promise<void>
+  /**
+   * Record the phone's picture while this session works.
+   *
+   * Optional, like the browser's: a host that cannot write a video says so by not offering it.
+   * `ttlMs` is the hard ceiling; the file lands under `dir` (the door decides that convention).
+   * A rotation closes the current file and starts the next one, so the result is a list.
+   * `wait` is the caller's promise to hold the turn: the host uses it to decide whether the end
+   * of the recording still needs to be reported to the conversation afterwards.
+   */
+  startRecording?: (options: {
+    dir: string
+    ttlMs: number
+    wait: boolean
+  }) => Promise<AndroidStartRecordingResult>
+  /** End this session's recording early, answering what it left on disk. */
+  stopRecording?: () => Promise<AndroidFinishedRecording | null>
   /** Give the phone back: ends this session's capture. */
   stop: () => Promise<void>
 }

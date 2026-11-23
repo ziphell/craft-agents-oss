@@ -66,6 +66,7 @@ export function createAndroidTools(options: AndroidToolOptions) {
           const result = await executeAndroidToolCommand({
             command: args.command ?? '',
             fns,
+            sessionId: options.sessionId,
             ...(options.workspaceRootPath ? { workspaceRootPath: options.workspaceRootPath } : {}),
           })
           const content: ToolResult['content'] = [{ type: 'text', text: result.output }]

@@ -26,15 +26,16 @@
  */
 
 import { spawn } from 'node:child_process'
-import { writeFileSync, mkdirSync } from 'node:fs'
-import { dirname, extname } from 'node:path'
 import { nativeImage } from 'electron'
 import type {
   AndroidAttachedDevice,
   AndroidElement,
+  AndroidFinishedRecording,
   AndroidPaneFns,
   AndroidSnapshot,
+  AndroidStartRecordingResult,
 } from '@craft-agent/shared/agent/android-pane-fns'
+import { writeScreenshotBytes } from '@craft-agent/shared/agent/screenshot-file'
 import { androidPaneManager } from './android-pane-manager'
 import { androidHelper } from './android-helper'
 import { adbExec, readDisplayMetrics, resolveAdbBinary } from './android-adb'
@@ -278,6 +279,18 @@ function buildAndroidPaneFns(options: {
 
   /** The logical screen — the space every coordinate is in. Read from the device. */
   async function logicalSpace(): Promise<Size> {
+    // The cached space belongs to the orientation it was read in. A rotation changes the logical
+    // screen (the axes swap), and this cheap fact is how the cache finds out without two adb
+    // reads per call.
+    if (streamId && capture) {
+      const current = androidPaneManager.streamSpace(streamId)
+      if (current && (current.width !== capture.width || current.height !== capture.height)) {
+        capture = current
+        space = null
+        // Tokens were minted in the old space; after a rotation they point at the wrong place.
+        tokens.clear()
+      }
+    }
     if (space) return space
     const metrics = await readDisplayMetrics(await serial())
     space = { width: metrics.logicalWidth, height: metrics.logicalHeight }
@@ -315,7 +328,8 @@ function buildAndroidPaneFns(options: {
     })
     streamId = started.streamId
     captureSerial = started.serial
-    // The stream's size is video pixels; input is converted into it, never reported to the agent.
+    // `started.width/height` are the **logical** screen (the manager's answer to every caller),
+    // not the encoded picture's size. Input is converted inside the manager, never here.
     capture = { width: started.width, height: started.height }
     return started.streamId
   }
@@ -457,11 +471,12 @@ function buildAndroidPaneFns(options: {
       space = size
 
       if (out) {
-        const path = out.match(/[\\/]$|[\\/][^.]*$/) && !extname(out) ? `${out}screenshot.png` : out
-        mkdirSync(dirname(path), { recursive: true })
-        writeFileSync(path, bytes)
+        // The same `--out` rules every other door follows (`screenshot-file.ts`): a directory
+        // receives the next free `screenshot-NNNN.png`, an explicit file is written exactly there
+        // (its extension corrected to the real format), and a relative path counts from the
+        // workspace. The picture is always PNG here — `screencap` gives one and nothing re-encodes.
+        const path = writeScreenshotBytes(bytes, 'image/png', out, workspaceRootPath)
         mainLog.info(`android screenshot written to ${path} (${size.width}x${size.height}, logical size)`)
-        void workspaceRootPath
         return { path, width: size.width, height: size.height }
       }
       return {
@@ -558,6 +573,23 @@ function buildAndroidPaneFns(options: {
       streamId = null
       capture = null
       captureSerial = null
+    },
+
+    async startRecording({
+      dir,
+      ttlMs,
+    }: {
+      dir: string
+      ttlMs: number
+    }): Promise<AndroidStartRecordingResult> {
+      // Recording is bound to this session's capture, so opening it is part of asking.
+      const id = await session()
+      return await androidPaneManager.startRecording(id, { dir, ttlMs })
+    },
+
+    async stopRecording(): Promise<AndroidFinishedRecording | null> {
+      if (!streamId) return null
+      return await androidPaneManager.stopRecording(streamId)
     },
   }
 }

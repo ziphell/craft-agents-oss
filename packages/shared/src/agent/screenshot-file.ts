@@ -1,10 +1,11 @@
 /**
  * Where `--out` puts a screenshot, and writing it there.
  *
- * Two doors capture pictures — `browser_tool` and `computer_tool` — and both answer the same way:
- * with `--out` the file **is** the answer, and the reply carries its path instead of an image. One
- * owner, one answer: the process that wrote the bytes is the one that says where they went, so a
- * caller never has to reconcile a file against a second copy of the same capture.
+ * Three doors capture pictures — `browser_tool`, `computer_tool` and `android_tool` — and all
+ * answer the same way: with `--out` the file **is** the answer, and the reply carries its path
+ * instead of an image. One owner, one answer: the process that wrote the bytes is the one that
+ * says where they went, so a caller never has to reconcile a file against a second copy of the
+ * same capture.
  *
  * The path rules are `media_tool --out`'s, so every door behaves the same: a directory gets the next
  * `screenshot-0001.ext`, anything that reads as a file is written exactly there (its extension

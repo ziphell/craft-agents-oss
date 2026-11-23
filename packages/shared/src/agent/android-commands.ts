@@ -14,9 +14,20 @@
  *   canvases with no tree; the tree is what an action can be aimed with, and it is far cheaper.
  */
 
-import type { AndroidElement, AndroidPaneFns, AndroidSnapshot } from './android-pane-fns.ts'
+import type {
+  AndroidElement,
+  AndroidFinishedRecording,
+  AndroidPaneFns,
+  AndroidSnapshot,
+} from './android-pane-fns.ts'
 
-import type { BrowserCommandImage } from './command-cli.ts'
+import { join } from 'node:path'
+import { getSessionPath } from '../sessions/storage.ts'
+import {
+  type BrowserCommandImage,
+  formatBytes,
+  requiredDurationOption,
+} from './command-cli.ts'
 
 export interface AndroidToolResult {
   output: string
@@ -29,7 +40,7 @@ const USAGE = `android_tool — one command per call (string, or an array run in
   status                    the phone, how typing reaches it (see below), and what blocks it
   use <serial>              choose which attached phone this session drives
   snapshot [--query <text>] the element list with eN tokens (prefer these over coordinates)
-  screenshot [--out <path>] an image of the screen; with --out the reply names the file
+  screenshot [--out <dir|file>]   an image of the screen; --out writes it there and names the file
   tap <eN> | tap <x> <y>    press an element or a point (x,y are screenshot pixels, 1×)
   swipe <x1> <y1> <x2> <y2> [ms]   a drag between two screenshot points
   scroll up|down [n]        a flick at the middle of the screen
@@ -37,9 +48,15 @@ const USAGE = `android_tool — one command per call (string, or an array run in
   type <text>               append to the focused field (any script, see below)
   key <back|home|recents|power|enter|del>
   launch <package>          start an app by package name
+  record-start --ttl <dur> [--wait]   record the picture for at most <dur>
+  record-stop               end the recording early
   stop                      give the phone back
 
 Coordinates are 1× screen units: the x,y you read off a screenshot are the ones to pass.
+
+Screenshot files: \`--out\` naming a directory receives the next free \`screenshot-0001.png\`; a file
+name is written exactly there (always PNG, the extension is corrected). A relative path counts
+from the workspace root.
 
 Typing: ASCII travels as keystrokes. Anything else goes through Craft's input method on the phone
 when one is in use, which reaches every field and shows no keyboard (\`status.keyboard: craft\`);
@@ -57,7 +74,15 @@ snapshot token over coordinates.
 When \`status.helper\` is \`off\` (not installed or not enabled) or \`outdated\` (an older helper than
 this app needs), text cannot be typed at all: run \`helper\`. On a ROM that refuses installing over
 USB the APK is copied to the phone's Download folder, and a person has to install and enable it
-once — say so plainly rather than retrying.`
+once — say so plainly rather than retrying.
+
+Recording: \`record-start --ttl <dur>\` writes the picture this session is driving, with a
+\`<file>.events.jsonl\` beside it (taps, swipes, keys, and how much text was typed). It stops on
+its own after <dur>, or with \`record-stop\`; \`--wait\` holds the call until then and answers with
+the files. A rotation closes the current file and starts the next one — say so when you report
+it, because the recording is then more than one file. Read a finished file with
+\`recording_tool understand <file> --prompt "<question>"\`; it has no sound, so a transcript is
+not available.`
 
 function fail(message: string): never {
   throw new Error(`${message}\n\n${USAGE}`)
@@ -99,6 +124,36 @@ function renderSnapshot(snapshot: AndroidSnapshot, query?: string): string {
   return `${header}\n\n${body}${note}`
 }
 
+/** `<…>.mp4` → `<…>.events.jsonl`. The writer is `recording-sidecar.ts`; this only names it. */
+function sidecarPathFor(file: string): string {
+  return file.replace(/\.[^./\\]+$/, '.events.jsonl')
+}
+
+/** What a finished recording left, in the form a caller can act on. */
+function renderRecording(finished: AndroidFinishedRecording): string {
+  if (finished.files.length === 0) {
+    return (
+      `Nothing was recorded: the screen produced no picture before it ended ` +
+      `(${finished.reason}).`
+    )
+  }
+  const rows = finished.files.flatMap((file, index) => [
+    `  ${index + 1}. ${file.file} (${file.width}×${file.height}, ${formatBytes(file.bytes)}, ${file.seconds}s)`,
+    `     sidecar: ${sidecarPathFor(file.file)}`,
+  ])
+  return [
+    `Recorded ${finished.seconds}s — ${finished.files.length} file(s), ended because: ${finished.reason}.`,
+    ...rows,
+    ...(finished.files.length > 1
+      ? [
+          'The picture changed size (the phone rotated), so it is more than one file — play them in order.',
+        ]
+      : []),
+    `To understand one: recording_tool understand ${finished.files[0]!.file} --prompt "<question>" ` +
+      '(these have no sound, so a transcript is not available).',
+  ].join('\n')
+}
+
 /**
  * Run the commands in order and answer with whatever they printed.
  *
@@ -109,6 +164,8 @@ export async function executeAndroidToolCommand(options: {
   command: string | string[]
   fns: AndroidPaneFns
   workspaceRootPath?: string
+  /** Needed only for `record-start`: the conversation's `records/` is where recordings land. */
+  sessionId?: string
 }): Promise<AndroidToolResult> {
   const commands = (Array.isArray(options.command) ? options.command : [options.command])
     .map((entry) => entry.trim())
@@ -194,6 +251,9 @@ export async function executeAndroidToolCommand(options: {
 
       case 'screenshot': {
         const outIndex = args.indexOf('--out')
+        if (outIndex >= 0 && (!args[outIndex + 1] || args[outIndex + 1]!.startsWith('--'))) {
+          fail('screenshot --out needs a directory or file path.')
+        }
         const out = outIndex >= 0 ? args[outIndex + 1] : undefined
         const shot = await options.fns.screenshot({ out, workspaceRootPath: options.workspaceRootPath })
         if (shot.path) lines.push(`Saved: ${shot.path} (${shot.width}×${shot.height} px, 1× logical)`)
@@ -279,6 +339,63 @@ export async function executeAndroidToolCommand(options: {
         if (!packageName) fail('launch needs a package name.')
         await options.fns.launch(packageName)
         lines.push(`Launched ${packageName}`)
+        break
+      }
+
+      case 'record-start': {
+        const ttlMs = requiredDurationOption(args, '--ttl', 'record-start --ttl 30s')
+        if (!options.fns.startRecording) {
+          throw new Error('Recording is not available in this runtime.')
+        }
+        // Where a recording lands is a convention, not an option: the conversation's own
+        // `records/`, computed here so there is one place that decides it.
+        if (!options.workspaceRootPath || !options.sessionId) {
+          throw new Error(
+            'Recording needs to know where this conversation keeps its files, and this runtime did not say.',
+          )
+        }
+        const dir = join(getSessionPath(options.workspaceRootPath, options.sessionId), 'records')
+        const wait = args.includes('--wait')
+        const started = await options.fns.startRecording({ dir, ttlMs, wait })
+
+        if (!started.started) {
+          if (started.reason === 'already-recording') {
+            lines.push(
+              `Already recording into ${started.recording.file} — let it run out, or stop it with ` +
+                '"record-stop".',
+            )
+            break
+          }
+          throw new Error(
+            `The recording could not start, so nothing was recorded: ${started.message}`,
+          )
+        }
+
+        const seconds = Math.round(ttlMs / 1000)
+        if (args.includes('--wait')) {
+          const finished = await started.finished
+          lines.push(finished ? renderRecording(finished) : 'The recording produced no report.')
+          break
+        }
+
+        lines.push(
+          [
+            `Recording into ${started.recording.file}.`,
+            `It stops on its own after ${seconds}s, or earlier with "record-stop".`,
+            'You do not have to wait for it: keep working, and it is reported when it ends.',
+            'A rotation closes that file and starts a new one — the report lists every file.',
+            `Sidecar beside it: ${sidecarPathFor(started.recording.file)} — taps, swipes, keys and typed length, with ms.`,
+          ].join('\n'),
+        )
+        break
+      }
+
+      case 'record-stop': {
+        if (!options.fns.stopRecording) {
+          throw new Error('Recording is not available in this runtime.')
+        }
+        const finished = await options.fns.stopRecording()
+        lines.push(finished ? renderRecording(finished) : 'Nothing was being recorded.')
         break
       }
 

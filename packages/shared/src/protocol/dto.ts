@@ -1920,6 +1920,13 @@ export interface AndroidStreamFrame {
   /** Encoded video pixels — the pane's pointer space, not device or logical pixels. */
   width: number;
   height: number;
+  /**
+   * The logical screen at the moment the frame was sent — the space the pane's pointer
+   * coordinates are in. It follows a rotation (the picture's own width/height do too), so a pane
+   * that maps clicks by fraction of the screen does not keep aiming at the old orientation.
+   */
+  logicalWidth?: number;
+  logicalHeight?: number;
   /** `avc1.PPCCLL` read from the SPS (e.g. `avc1.42C020`), for `VideoDecoder.configure`. */
   codec: string;
   /** When the device captured it (ms since epoch). */
@@ -1932,6 +1939,29 @@ export interface AndroidStreamStartRequest {
    * serial is required (the manager has no "first one" rule — that choice belongs to a person).
    */
   serial?: string;
+}
+
+/**
+ * Starting a person's recording from the phone pane.
+ *
+ * A person's file is their own (`~/.craft-agent/records/`), not a conversation's, so this answer
+ * is only what the button has to draw: where it is going and when its ceiling arrives.
+ */
+export type AndroidPaneRecordStart =
+  | { started: true; file: string; startedAt: number; ttlMs: number }
+  | { started: false; reason: "already-recording" | "no-capture" };
+
+export interface AndroidPaneRecordedFile {
+  file: string;
+  seconds: number;
+  bytes: number;
+}
+
+/** What a person's recording left on disk when the button stopped it. */
+export interface AndroidPaneRecordStop {
+  files: AndroidPaneRecordedFile[];
+  seconds: number;
+  reason: string;
 }
 
 /**

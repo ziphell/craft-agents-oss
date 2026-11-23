@@ -650,6 +650,13 @@ export const RPC_CHANNELS = {
     STREAM_INPUT: "android-pane:stream-input",
     STREAM_FRAME: "android-pane:stream-frame",
     /**
+     * The person's record button. It records **this client's own stream** into the app's records
+     * folder; the agent's `record-start` is a separate door (its file belongs to a conversation),
+     * and both may run at once on their own captures.
+     */
+    RECORD_START: "android-pane:record-start",
+    RECORD_STOP: "android-pane:record-stop",
+    /**
      * The stream ended without the viewer asking — the device was unplugged, the capture died,
      * or the lease moved. Without it the viewer would sit on its last frame forever.
      */

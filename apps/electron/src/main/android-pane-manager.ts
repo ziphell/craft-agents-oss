@@ -22,7 +22,7 @@
  * with `DataError: A key frame is required after configure()`.
  */
 
-import { createReadStream, existsSync } from "fs";
+import { createReadStream, existsSync, mkdirSync } from "fs";
 import { Readable } from "node:stream";
 import { join } from "path";
 import { AdbServerClient } from "@yume-chan/adb";
@@ -49,6 +49,12 @@ import type {
   AndroidStreamInput,
   AndroidStreamStartResult,
 } from "@craft-agent/shared/protocol";
+import type {
+  AndroidFinishedRecording,
+  AndroidStartRecordingResult,
+} from "@craft-agent/shared/agent/android-pane-fns";
+import { AndroidRecorder } from "./android-recorder";
+import { codecString, trackFromConfig } from "./android-video";
 import { mainLog } from "./logger";
 import { AndroidInputError, androidHelper } from "./android-helper";
 import { deviceListSignature } from "./android-device-state";
@@ -261,6 +267,21 @@ interface Session {
   lastTouchedAt: number;
   /** How input reaches the phone: the control channel, or the accessibility service. */
   inputVia: "controller" | "helper";
+  /**
+   * The last config packet the stream sent (SPS/PPS).
+   *
+   * Kept so a recording can start on a key frame whose parameter sets arrived before the
+   * recording did — otherwise a short recording could produce no file at all.
+   */
+  lastConfig: Uint8Array | null;
+  /** The recording bound to this capture, when one is running. */
+  recording: AndroidRecorder | null;
+  /** What the last recording left, so a stop that arrives after its deadline still answers. */
+  lastRecording: AndroidFinishedRecording | null;
+  /** The deadline that ends a recording on its own. */
+  recordingTimer: ReturnType<typeof setTimeout> | null;
+  /** True while the logical/device sizes are being re-read after a rotation. */
+  refreshingSize: boolean;
 }
 
 /**
@@ -308,26 +329,6 @@ function resolveServerJar(): string | null {
     join(__dirname, "../resources/scrcpy-server"),
   ].filter((c): c is string => Boolean(c));
   return candidates.find((path) => existsSync(path)) ?? null;
-}
-
-function codecString(
-  profile: number | undefined,
-  compatibility: number | undefined,
-  level: number | undefined,
-): string {
-  if (
-    typeof profile !== "number" ||
-    typeof compatibility !== "number" ||
-    typeof level !== "number"
-  ) {
-    return "avc1.42C020";
-  }
-  return (
-    "avc1." +
-    [profile, compatibility, level]
-      .map((value) => (value | 0).toString(16).padStart(2, "0").toUpperCase())
-      .join("")
-  );
 }
 
 export class AndroidPaneManager {
@@ -620,7 +621,9 @@ export class AndroidPaneManager {
     // controller and the helper forward are not held by a stream nobody can use. The conversation's
     // saved serial is untouched: the next action refuses by name instead of landing somewhere else.
     for (const [streamId, session] of [...this.sessions]) {
-      if (!usable.has(session.serial)) void this.stop(streamId).catch(() => {});
+      if (!usable.has(session.serial)) {
+        void this.stop(streamId, "the phone went away").catch(() => {});
+      }
     }
     this.deviceListener?.({ devices: info });
   }
@@ -1002,6 +1005,8 @@ export class AndroidPaneManager {
         type: "configuration" | "data";
         data: Uint8Array;
         keyframe?: boolean;
+        /** Device presentation time, microseconds. */
+        pts?: bigint;
       }>;
     };
     const meta = await video.metadata;
@@ -1041,6 +1046,11 @@ export class AndroidPaneManager {
       inputVia,
       gesture: null,
       lastTouchedAt: Date.now(),
+      lastConfig: null,
+      recording: null,
+      lastRecording: null,
+      recordingTimer: null,
+      refreshingSize: false,
       stop: async () => {
         await reader.cancel().catch(() => {});
         await scrcpy.controller?.close().catch(() => {});
@@ -1122,6 +1132,7 @@ export class AndroidPaneManager {
       type: "configuration" | "data";
       data: Uint8Array;
       keyframe?: boolean;
+      pts?: bigint;
     }>,
     options: StartOptions,
   ): Promise<void> {
@@ -1131,6 +1142,36 @@ export class AndroidPaneManager {
         if (done) break;
         if (!value) continue;
         const bytes: Uint8Array = value.data;
+        const atMs = Date.now();
+
+        if (value.type === "configuration") {
+          // The stream header names a size only once. After a rotation the encoder restarts and
+          // the new size exists only in this packet's SPS — read it, or input keeps aiming at
+          // the old orientation and a recording keeps the old track size.
+          session.lastConfig = new Uint8Array(bytes);
+          const track = trackFromConfig(bytes);
+          if (track && (track.width !== session.width || track.height !== session.height)) {
+            log.info(
+              `phone ${session.serial} picture is now ${track.width}x${track.height} ` +
+                `(was ${session.width}x${session.height})`,
+            );
+            session.width = track.width;
+            session.height = track.height;
+            session.codec = track.codec;
+            void this.refreshLogicalSize(session);
+          }
+        }
+
+        // The recorder sees the packet as it arrived. It is never awaited: a slow disk must not
+        // slow the picture the pane and the agent are acting on.
+        session.recording?.push({
+          type: value.type,
+          data: bytes,
+          ...(value.keyframe ? { keyframe: true } : {}),
+          ...(value.pts !== undefined ? { pts: value.pts } : {}),
+          atMs,
+        });
+
         options.onFrame({
           streamId: session.streamId,
           data: Buffer.from(bytes).toString("base64"),
@@ -1142,8 +1183,11 @@ export class AndroidPaneManager {
                 : "delta",
           width: session.width,
           height: session.height,
+          ...(session.logicalWidth > 0 && session.logicalHeight > 0
+            ? { logicalWidth: session.logicalWidth, logicalHeight: session.logicalHeight }
+            : {}),
           codec: session.codec,
-          atMs: Date.now(),
+          atMs,
         });
       }
       options.onEnded(session.streamId, "capture-ended");
@@ -1156,10 +1200,61 @@ export class AndroidPaneManager {
     }
   }
 
+  /**
+   * Re-read the spaces that are not in the stream: logical and device pixels.
+   *
+   * The video size is known from the SPS at once; these two need two adb reads, so they follow
+   * asynchronously. Input keeps working in between with the old ratio (a rotation's brief
+   * mismatch), then lands in the new one.
+   */
+  private async refreshLogicalSize(session: Session): Promise<void> {
+    if (session.refreshingSize) return;
+    session.refreshingSize = true;
+    try {
+      // A second rotation can land while the two adb reads are in flight; the read then describes
+      // an orientation the picture has already left. One more round settles it.
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const picture = `${session.width}x${session.height}`;
+        const metrics = await readDisplayMetrics(session.serial);
+        session.logicalWidth = metrics.logicalWidth;
+        session.logicalHeight = metrics.logicalHeight;
+        session.deviceWidth = metrics.width;
+        session.deviceHeight = metrics.height;
+        if (`${session.width}x${session.height}` === picture) break;
+      }
+    } catch (error) {
+      log.warn(
+        `could not re-read ${session.serial}'s display after a resize: ` +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    } finally {
+      session.refreshingSize = false;
+    }
+  }
+
+  /**
+   * The logical screen of a capture — the space its callers send points in.
+   *
+   * A tool keeps `space` between calls to save two adb reads; a rotation makes that cache stale,
+   * and this is the cheap fact it compares against to know it is.
+   */
+  streamSpace(streamId: string): { width: number; height: number } | null {
+    const session = this.sessions.get(streamId);
+    return session ? { width: session.logicalWidth, height: session.logicalHeight } : null;
+  }
+
+  /** Whether this client started the capture — a pane may only touch the stream it opened. */
+  ownsStream(streamId: string, clientId: string): boolean {
+    return this.sessions.get(streamId)?.clientId === clientId;
+  }
+
   private release(streamId: string): void {
     const session = this.sessions.get(streamId);
     this.sessions.delete(streamId);
     if (!session) return;
+    // A recording belongs to the capture: when the capture ends, so does it. Not awaited — the
+    // pump's caller has nothing left to do with the phone.
+    void this.endRecording(session, "the capture ended");
     if (this.controllers.get(session.serial) !== streamId) return;
     // Hand this phone's pointer to whoever is still watching it, so a closed window does not leave
     // that phone un-drivable until the next start. Another phone's controller is untouched.
@@ -1173,9 +1268,16 @@ export class AndroidPaneManager {
     this.notifyControl(session.serial);
   }
 
-  async stop(streamId: string): Promise<void> {
+  /**
+   * Stop watching. `reason` is what a recording on this capture is told; the caller's own stop
+   * says "asked", a phone going away says so.
+   */
+  async stop(streamId: string, reason = "asked"): Promise<void> {
     const session = this.sessions.get(streamId);
     if (!session) return;
+    // A recording is bound to this capture: close it before the reader is cancelled, so the last
+    // frame that arrived is in the file and the reported length is the recording's own clock.
+    await this.endRecording(session, reason);
     await session.stop();
     this.release(streamId);
     // The helper's forward belongs to the device, not to one stream: give it back only when no
@@ -1205,6 +1307,105 @@ export class AndroidPaneManager {
       await androidHelper.release(session.serial);
     }
     log.info(`stream ${streamId} stopped`);
+  }
+
+  /**
+   * Record this capture's picture into `dir`.
+   *
+   * Bound to the capture, not to a pane: an agent with no viewer records the same stream its
+   * taps are converted into, so "what I recorded" and "what I was acting on" are one picture.
+   * The `ttlMs` deadline is set here rather than by the caller — a recording with no end is the
+   * one shape this deliberately has no entrance for.
+   */
+  async startRecording(
+    streamId: string,
+    options: { dir: string; ttlMs: number; requestKeyframe?: boolean },
+  ): Promise<AndroidStartRecordingResult> {
+    const session = this.sessions.get(streamId);
+    if (!session) {
+      return {
+        started: false,
+        reason: "no-capture",
+        message: "This session has no phone picture open, so there is nothing to record.",
+      };
+    }
+    if (session.recording) {
+      return { started: false, reason: "already-recording", recording: session.recording.state() };
+    }
+
+    mkdirSync(options.dir, { recursive: true });
+    const recording = new AndroidRecorder({
+      serial: session.serial,
+      dir: options.dir,
+      width: session.width,
+      height: session.height,
+      codec: session.codec,
+      ...(session.lastConfig ? { seedConfig: session.lastConfig } : {}),
+    });
+    session.recording = recording;
+    // The last one's answer belongs to its own end; a new recording is not it.
+    session.lastRecording = null;
+    // A recording is somebody using the phone: the idle sweep must not take the capture away
+    // from under it (see `expired`).
+    session.lastTouchedAt = Date.now();
+
+    const timer = setTimeout(() => {
+      void this.stopRecording(streamId, "deadline");
+    }, options.ttlMs);
+    timer.unref?.();
+    session.recordingTimer = timer;
+
+    // Ask the encoder for a fresh key frame now. scrcpy sends one at least every ten seconds
+    // anyway, but a recording shorter than that would otherwise be a file with no picture in it.
+    // A watcher asks only when the caller says so (a person pressing record on their own pane is
+    // a deliberate start); an agent's watcher must not restart somebody else's encoder.
+    const mayAsk = options.requestKeyframe ?? this.controllers.get(session.serial) === streamId;
+    if (session.controller && mayAsk) {
+      void session.controller.resetVideo().catch((error) => {
+        log.warn(
+          `could not ask ${session.serial} for a key frame: ` +
+            (error instanceof Error ? error.message : String(error)),
+        );
+      });
+    }
+
+    return { started: true, recording: recording.state(), finished: recording.finished() };
+  }
+
+  /** End a recording early. The capture stays open; the session keeps working on the phone. */
+  async stopRecording(
+    streamId: string,
+    reason = "asked",
+  ): Promise<AndroidFinishedRecording | null> {
+    const session = this.sessions.get(streamId);
+    if (!session) return null;
+    if (session.recording) return await this.endRecording(session, reason);
+    // Its deadline may have ended it a moment before this stop arrived. The answer is still
+    // owed — "where did it go" is exactly what a button pressed at 9:59 needs.
+    const last = session.lastRecording;
+    session.lastRecording = null;
+    return last;
+  }
+
+  /** Close a capture's recording once, whoever asked (a stop, a deadline, the capture ending). */
+  private async endRecording(
+    session: Session,
+    reason: string,
+  ): Promise<AndroidFinishedRecording | null> {
+    if (session.recordingTimer) {
+      clearTimeout(session.recordingTimer);
+      session.recordingTimer = null;
+    }
+    const recording = session.recording;
+    if (!recording) return null;
+    session.recording = null;
+    const finished = await recording.stop(reason);
+    session.lastRecording = finished;
+    log.info(
+      `android recording on ${session.serial} ended (${reason}): ` +
+        `${finished?.files.length ?? 0} file(s)`,
+    );
+    return finished;
   }
 
   /** Tell the panes which keyboard types on this phone now, without waiting for the next tick. */
@@ -1493,8 +1694,20 @@ export class AndroidPaneManager {
    * Down/move/up go out as they arrive, which is the point of the control channel over
    * `adb shell input`: `input` has no pointer stream, so a drag could only be replayed after the
    * finger lifted, and the list would never follow it.
+   *
+   * The wrapper is also where a recording's sidecar sees input: one hook covers a person's pane
+   * and an agent, because both arrive here.
    */
   async input(streamId: string, event: AndroidStreamInput): Promise<void> {
+    const session = this.sessions.get(streamId);
+    const gesture = session?.gesture ? { ...session.gesture } : null;
+    await this.sendInput(streamId, event);
+    const after = this.sessions.get(streamId) ?? session;
+    if (after?.recording) this.noteInput(after, event, gesture);
+  }
+
+  /** The send itself, without the recording's bookkeeping. */
+  private async sendInput(streamId: string, event: AndroidStreamInput): Promise<void> {
     const session = this.sessions.get(streamId);
     if (!session) throw new Error(`No such stream: ${streamId}`);
     if (this.controllers.get(session.serial) !== streamId) {
@@ -1648,6 +1861,64 @@ export class AndroidPaneManager {
     }
   }
 
+  /**
+   * Add one input to the recording's sidecar, in the terms a person reading it would use.
+   *
+   * A drag becomes a swipe and a press becomes a tap — the finger's individual moves are how the
+   * stream is driven, not what somebody meant to do. Text keeps its length and not its characters:
+   * a phone field cannot be asked whether it is a password the way a page input can.
+   */
+  private noteInput(
+    session: Session,
+    event: AndroidStreamInput,
+    gesture: Gesture | null,
+  ): void {
+    const recording = session.recording;
+    if (!recording) return;
+
+    if (event.type === "touch") {
+      if (event.action !== "up" || !gesture) return;
+      const dx = gesture.lastX - gesture.startX;
+      const dy = gesture.lastY - gesture.startY;
+      if (Math.hypot(dx, dy) < 8) {
+        recording.noteEvent({
+          type: "tap",
+          x: Math.round(gesture.startX),
+          y: Math.round(gesture.startY),
+        });
+      } else {
+        recording.noteEvent({
+          type: "swipe",
+          from: { x: Math.round(gesture.startX), y: Math.round(gesture.startY) },
+          to: { x: Math.round(gesture.lastX), y: Math.round(gesture.lastY) },
+          durationMs: Math.max(0, Date.now() - gesture.startedAt),
+        });
+      }
+      return;
+    }
+
+    if (event.type === "scroll") {
+      recording.noteEvent({
+        type: "scroll",
+        x: Math.round(event.x),
+        y: Math.round(event.y),
+        dx: event.hScroll,
+        dy: event.vScroll,
+      });
+      return;
+    }
+
+    if (event.type === "key") {
+      // One line per key, not one per down/up pair.
+      if (event.action !== "down") return;
+      const name = Object.entries(KEY).find(([, code]) => code === event.keyCode)?.[0];
+      recording.noteEvent({ type: "key", key: (name ?? String(event.keyCode)).toLowerCase() });
+      return;
+    }
+
+    recording.noteEvent({ type: "type", chars: event.text.length });
+  }
+
   /** A named hardware key, for the pane's toolbar buttons. */
   async pressKey(streamId: string, key: AndroidManualKey): Promise<void> {
     const code = KEY[key.toUpperCase() as keyof typeof KEY];
@@ -1704,7 +1975,9 @@ export class AndroidPaneManager {
   /** Whether a lease has gone quiet and should be surrendered. */
   expired(streamId: string): boolean {
     const session = this.sessions.get(streamId);
-    return Boolean(session) && Date.now() - session!.lastTouchedAt > LEASE_MS;
+    // A recording is work being done on the phone even when nothing is tapped: it must not be
+    // swept out from under, or a five-minute recording dies when a second conversation opens.
+    return Boolean(session) && !session!.recording && Date.now() - session!.lastTouchedAt > LEASE_MS;
   }
 }
 
