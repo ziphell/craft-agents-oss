@@ -498,7 +498,7 @@ export interface ElectronAPI {
     storedAttachments?: StoredAttachmentType[],
     options?: SendMessageOptions,
   ): Promise<void>;
-  /** Replace the live conversation with a fresh one (the `/replace` command). Rejects while a turn runs. */
+  /** Replace the live conversation with a fresh one (the `/reset` command). Rejects while a turn runs. */
   newConversation(sessionId: string): Promise<NewConversationResult>;
   /** Every stretch of a session's conversation, newest first. */
   listConversations(sessionId: string): Promise<SessionConversation[]>;

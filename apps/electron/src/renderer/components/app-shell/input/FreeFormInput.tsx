@@ -967,7 +967,7 @@ export function FreeFormInput({
     if (!isProcessing) onSubmit('/compact', undefined)
   }, [isProcessing, onSubmit])
 
-  // `/replace` archives this conversation and starts an empty one in the same session.
+  // `/reset` archives this conversation and starts an empty one in the same session.
   // Selecting it submits the command; App's send handler intercepts it before any
   // message row is created.
   const handleNewConversationClick = React.useCallback(() => {
@@ -975,7 +975,7 @@ export function FreeFormInput({
       toast.error(t('chat.newConversationUnavailable'))
       return
     }
-    onSubmit('/replace', undefined)
+    onSubmit('/reset', undefined)
   }, [isProcessing, onSubmit, t])
 
   // Handle slash command selection (`/` offers the layer and the commands that
@@ -986,7 +986,7 @@ export function FreeFormInput({
       if (sessionId) window.electronAPI.sessionCommand(sessionId, { type: 'setMode', mode: commandId })
     }
     else if (commandId === 'compact') handleCompactClick()
-    else if (commandId === 'replace') handleNewConversationClick()
+    else if (commandId === 'reset') handleNewConversationClick()
   }, [handleCompactClick, handleNewConversationClick, sessionId])
 
   // Handle folder selection from slash command menu
@@ -1360,7 +1360,7 @@ export function FreeFormInput({
 
     // Starting a conversation swaps which transcript the session shows, which a
     // running turn has no answer for. Same rule, same reason as compaction.
-    if (isProcessing && /^\/replace(\s|$)/i.test(input.trim())) {
+    if (isProcessing && /^\/reset(\s|$)/i.test(input.trim())) {
       toast.error(t('chat.newConversationUnavailable'))
       return false
     }

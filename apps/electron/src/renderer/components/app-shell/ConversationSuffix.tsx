@@ -23,7 +23,7 @@ export function ConversationSuffix({ sessionId, conversationId }: ConversationSu
   const { t } = useTranslation()
   const [conversations, setConversations] = React.useState<SessionConversation[]>([])
 
-  // Refetch when the live stretch changes (a `/replace` or a switch), since the
+  // Refetch when the live stretch changes (a `/reset` or a switch), since the
   // marker's numerator follows it.
   React.useEffect(() => {
     let cancelled = false

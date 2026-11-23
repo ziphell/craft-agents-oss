@@ -14,7 +14,7 @@ import { DEFAULT_PERMISSION_MODES, PERMISSION_MODE_CONFIG, PERMISSION_MODE_ORDER
 export const LAYER_COMMAND_IDS = ['goal', 'spec', 'plan'] as const
 export type LayerCommandId = (typeof LAYER_COMMAND_IDS)[number]
 
-export type SlashCommandId = PermissionMode | 'compact' | 'replace' | LayerCommandId
+export type SlashCommandId = PermissionMode | 'compact' | 'reset' | LayerCommandId
 
 /** Union type for all item types in the slash menu */
 export type SlashItemType = 'command' | 'folder'
@@ -109,9 +109,9 @@ const compactCommand: SlashCommand = {
 }
 
 const newConversationCommand: SlashCommand = {
-  id: 'replace',
-  label: 'Replace Conversation',
-  description: 'Swap in a fresh conversation; the current one is kept and can be switched back to',
+  id: 'reset',
+  label: 'Reset Conversation',
+  description: 'Start a fresh conversation; the current one is kept and can be switched back to',
   icon: <Replace className={MENU_ICON_SIZE} />,
 }
 
@@ -148,7 +148,7 @@ export const LAYER_COMMANDS: SlashCommand[] = layerCommands
  */
 export const COMPACT_COMMAND: SlashCommand = compactCommand
 
-/** The `/new` command, for surfaces that offer it outside the `/` list. */
+/** The `/reset` command, for surfaces that offer it outside the `/` list. */
 export const NEW_CONVERSATION_COMMAND: SlashCommand = newConversationCommand
 
 export const DEFAULT_SLASH_COMMANDS: SlashCommand[] = [

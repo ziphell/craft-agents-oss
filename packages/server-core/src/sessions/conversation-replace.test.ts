@@ -1,5 +1,5 @@
 /**
- * `/replace`: the server side of a conversation swap, on a real session folder.
+ * `/reset`: the server side of a conversation swap, on a real session folder.
  *
  * The storage helpers are covered in `@craft-agent/shared/sessions`; this test
  * covers the SessionManager glue — idle guard, archiving, per-stretch reset and

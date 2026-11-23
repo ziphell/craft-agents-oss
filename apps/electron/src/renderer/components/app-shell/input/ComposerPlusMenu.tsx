@@ -108,7 +108,7 @@ export function ComposerPlusMenu({
     if (item.id === 'compact') {
       return { label: COMPACT_COMMAND.label, icon: COMPACT_COMMAND.icon }
     }
-    if (item.id === 'replace') {
+    if (item.id === 'reset') {
       return { label: NEW_CONVERSATION_COMMAND.label, icon: NEW_CONVERSATION_COMMAND.icon }
     }
     const command = layerCommandsById.get(item.id)
@@ -120,7 +120,7 @@ export function ComposerPlusMenu({
   const handleSelect = (item: ComposerMenuItem) => {
     if (item.id === 'attach') onAttach()
     else if (item.id === 'compact') onCompact()
-    else if (item.id === 'replace') onNewConversation()
+    else if (item.id === 'reset') onNewConversation()
     // The menu sets the layer; it never unsets one. Clearing stays where the
     // layer is shown — the X on the input's layer chip.
     else onSelectLayer(item.id)

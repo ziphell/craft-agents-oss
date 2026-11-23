@@ -7927,7 +7927,7 @@ export class SessionManager implements ISessionManager {
     const managed = this.requireIdleSession(sessionId, 'start a new conversation')
     await this.ensureMessagesLoaded(managed)
 
-    // Nothing to archive: `/replace` on an already-empty conversation keeps the one
+    // Nothing to archive: `/reset` on an already-empty conversation keeps the one
     // it has, rather than minting a second (empty) stretch every time it is typed.
     if (!managed.messages.some(m => m.role !== 'status')) {
       return {

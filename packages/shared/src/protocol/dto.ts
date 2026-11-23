@@ -193,7 +193,7 @@ export interface SessionConversation {
 }
 
 /**
- * What `/replace` did, returned to the caller that asked for it.
+ * What `/reset` did, returned to the caller that asked for it.
  *
  * The broadcast (`conversation_changed`) carries the same facts for every other
  * window, but only the initiating client gets a confirmation — a toast driven by

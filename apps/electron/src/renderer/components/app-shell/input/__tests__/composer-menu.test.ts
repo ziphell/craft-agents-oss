@@ -5,12 +5,12 @@ const LAYERS = ['goal', 'spec', 'plan'] as const
 
 describe('buildComposerMenuItems', () => {
   describe('order and grouping', () => {
-    it('offers attach first and replace last', () => {
+    it('offers attach first and reset last', () => {
       const items = buildComposerMenuItems({ layers: LAYERS, isProcessing: false })
 
-      expect(items.map(i => i.id)).toEqual(['attach', 'goal', 'spec', 'plan', 'compact', 'replace'])
+      expect(items.map(i => i.id)).toEqual(['attach', 'goal', 'spec', 'plan', 'compact', 'reset'])
       expect(items[0]!.id).toBe('attach')
-      expect(items.at(-1)!.id).toBe('replace')
+      expect(items.at(-1)!.id).toBe('reset')
     })
 
     it('puts the first item in no group of its own', () => {
@@ -22,7 +22,7 @@ describe('buildComposerMenuItems', () => {
     it('draws no separator when there are no layers to separate', () => {
       const items = buildComposerMenuItems({ layers: [], isProcessing: false })
 
-      expect(items.map(i => i.id)).toEqual(['attach', 'compact', 'replace'])
+      expect(items.map(i => i.id)).toEqual(['attach', 'compact', 'reset'])
       expect(items.map(i => i.separatorBefore)).toEqual([false, false, false])
     })
   })
@@ -31,7 +31,7 @@ describe('buildComposerMenuItems', () => {
     it('offers no layer for a conversation that belongs to no project', () => {
       const items = buildComposerMenuItems({ layers: [], layerMode: null, isProcessing: false })
 
-      expect(items.filter(i => i.id !== 'attach' && i.id !== 'compact' && i.id !== 'replace')).toEqual([])
+      expect(items.filter(i => i.id !== 'attach' && i.id !== 'compact' && i.id !== 'reset')).toEqual([])
     })
 
     it('marks the conversation\u2019s current layer, and only that one', () => {
@@ -69,8 +69,8 @@ describe('buildComposerMenuItems', () => {
     it('is the only maintenance item a turn disables', () => {
       const items = buildComposerMenuItems({ layers: LAYERS, isProcessing: true })
 
-      // `replace` swaps the transcript, so it is refused mid-turn like `compact`.
-      expect(items.filter(i => i.disabled).map(i => i.id)).toEqual(['compact', 'replace'])
+      // `reset` swaps the transcript, so it is refused mid-turn like `compact`.
+      expect(items.filter(i => i.disabled).map(i => i.id)).toEqual(['compact', 'reset'])
     })
   })
 

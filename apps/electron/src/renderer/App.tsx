@@ -1501,10 +1501,10 @@ export default function App() {
     let optimisticMessageId: string | undefined
     try {
 
-      // `/replace` swaps in a fresh conversation in this session. It is a command,
+      // `/reset` swaps in a fresh conversation in this session. It is a command,
       // not a message: no bubble, no attachment work, and a rejection is a toast
       // rather than a transcript error row.
-      if (/^\/replace(\s|$)/i.test(message.trim())) {
+      if (/^\/reset(\s|$)/i.test(message.trim())) {
         try {
           const result = await window.electronAPI.newConversation(sessionId)
           if (result.previousMessageCount > 0) {
