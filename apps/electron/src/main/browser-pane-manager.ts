@@ -6202,8 +6202,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
          It shares the resting line's box — one pixel *outside* the page, radius one larger, so
          its arcs stay concentric with the page's corner — and then its border is 2.5px: the
-         outer 1px lands in the gutter the resting line lives in (so the frame's ink reaches
-         all the way to the chrome, with no sliver of surface left beside it) and the inner
+         outer 1px lands in the gutter the resting line lives in (so the accent reaches all
+         the way to the chrome, with no sliver of surface left beside it) and the inner
          1.5px covers the page's own edge, corners included. Covering the edge matters: the
          page's corner is cut by its view, a hard edge that nothing outside the page can
          hide — and the overlay is over the page at that moment, so ink here can. */
@@ -6621,14 +6621,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const surface = `color-mix(in srgb, ${getBackgroundColor(nativeTheme.shouldUseDarkColors)} 50%, transparent)`
     const ring = resolvePagePanelRing(nativeTheme.shouldUseDarkColors)
     const frameShadow = resolvePagePanelShadow(nativeTheme.shouldUseDarkColors)
-    // The held frame is the foreground, not the accent: it states that the page is held,
-    // and the moving light lives in the tab's title. Same ink the app's own panel edges are
-    // mixed from, only heavier than the resting hairline.
-    const foregroundRgb = nativeTheme.shouldUseDarkColors
-      ? PAGE_PANEL_RING.foregroundRgb.dark
-      : PAGE_PANEL_RING.foregroundRgb.light
-    const lockedInk = `rgba(${foregroundRgb}, 0.30)`
-    const lockedGlow = `inset 0 0 0 1px rgba(${foregroundRgb}, 0.14), inset 0 0 24px rgba(${foregroundRgb}, 0.10)`
+    const accent = this.getResolvedAccentColor()
+    const lockedGlow = `inset 0 0 0 1px color-mix(in oklab, ${accent} 45%, transparent), inset 0 0 24px color-mix(in oklab, ${accent} 28%, transparent)`
     // The gutter the panel is drawn in, restated on every update: its left edge moves when the
     // rail is folded away or brought back (`pagePanelInsets`), and it is the one piece of this
     // document's geometry that is not fixed for the window's life.
@@ -6680,7 +6674,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       frame.style.boxShadow = ${JSON.stringify(frameShadow)};
 
       lock.style.display = locked ? 'block' : 'none';
-      lock.style.borderColor = ${JSON.stringify(lockedInk)};
+      lock.style.borderColor = ${JSON.stringify(accent)};
       lock.style.boxShadow = ${JSON.stringify(lockedGlow)};
       lock.style.background = 'rgba(2, 6, 23, 0.03)';
 

@@ -1152,69 +1152,53 @@ html.dark[data-scenic] .fullscreen-overlay-background {
 }
 
 /* Browser badge orbit — an accent light travelling around the top bar's browser badge while
-   the agent drives that window. Drawn as a masked conic ring outside the button's box, over
-   the 1px its `shadow-minimal` ring already draws, so the arc and the ring are one line. A
-   quarter of the circle is lit and the rest is nothing, which is what makes it read as one
-   light going round rather than as a lit outline with a bright spot on it.
+   the agent drives that window. Drawn as a dashed stroke on the badge's own outline.
 
-   It is 1.5px, not 1: on a 108×26 chip with a 1px line the lit part was a smudge on one edge.
-   The wider line over the badge's own edge is the same idea, with enough weight to be seen. */
-@property --browser-badge-orbit-angle {
-  syntax: '<angle>';
-  inherits: false;
-  initial-value: 0deg;
-}
-
-@keyframes browser-badge-orbit-spin {
-  to { --browser-badge-orbit-angle: 360deg; }
-}
-
+   It used to be a rotating conic gradient. That turns at a constant *angle*, but the badge
+   is a wide pill: a degree covers much more of the long top and bottom than of the short
+   ends, so the light raced along the edges and crawled round the caps. A dash on the actual
+   path moves at a constant distance per second, so the light keeps one speed all the way
+   round. `pathLength` is normalised to 100, which keeps the lit fraction of the outline the
+   same whatever the badge's width. */
 .browser-badge-orbit {
   position: absolute;
-  inset: -1.5px;
-  border-radius: inherit;
-  padding: 1.5px;
-  background: conic-gradient(
-    from var(--browser-badge-orbit-angle),
-    transparent 0deg,
-    color-mix(in oklab, var(--accent) 50%, transparent) 18deg,
-    var(--accent) 36deg,
-    var(--accent) 90deg,
-    color-mix(in oklab, var(--accent) 50%, transparent) 106deg,
-    transparent 128deg,
-    transparent 360deg
-  );
-  -webkit-mask:
-    linear-gradient(#fff 0 0) content-box,
-    linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
   pointer-events: none;
-  animation: browser-badge-orbit-spin 2.2s linear infinite;
+}
+
+.browser-badge-orbit rect {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5px;
+  stroke-linecap: round;
+  stroke-dasharray: 16 84;
+  animation: browser-badge-orbit-run 2.2s linear infinite;
+}
+
+@keyframes browser-badge-orbit-run {
+  to { stroke-dashoffset: -100; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   /* Still: the badge keeps an accent outline that means "working", rather than an animated
      hint at it. */
-  .browser-badge-orbit {
+  .browser-badge-orbit rect {
     animation: none;
-    background: var(--accent);
+    stroke-dasharray: none;
   }
 }
 
 /* The agent's frame over a streamed page (remote browser window / web UI): the same
-   1.5px line and inner glow the local browser window's overlay draws, plus the dim it
-   puts under the ink, so a held tab reads the same in both places.
-
-   Drawn in the foreground, not the accent: this line means "someone else is holding
-   the page", and a neutral line reads as a state of the window rather than as a
-   second, coloured thing lying on top of it. The light in the title is what moves;
-   the frame only states the hold. */
+   1.5px accent line and inner glow the local browser window's overlay draws, plus the
+   dim it puts under the ink, so a held tab reads the same in both places. */
 .browser-live-fx-frame {
-  border: 1.5px solid color-mix(in srgb, var(--foreground) 30%, transparent);
+  border: 1.5px solid var(--accent);
   box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--foreground) 14%, transparent),
-    inset 0 0 20px color-mix(in srgb, var(--foreground) 10%, transparent);
+    inset 0 0 0 1px color-mix(in oklab, var(--accent) 45%, transparent),
+    inset 0 0 20px color-mix(in oklab, var(--accent) 28%, transparent);
   background: rgba(2, 6, 23, 0.03);
 }
 
