@@ -665,14 +665,19 @@ export function handleUserMessage(
     // We deliberately do NOT swap `m.id` to the backend's canonical id here.
     // ChatDisplay's `getTurnKey` keys user-message bubbles by id, and a swap
     // would unmount/remount the UserMessageBubble — wiping its local timer
-    // state and dropping the queued chip mid-flight. The canonical backend
-    // id is irrelevant to subsequent events: they all use
-    // `event.optimisticMessageId` for routing (see the findIndex above).
+    // state and dropping the queued chip mid-flight. Subsequent events all use
+    // `event.optimisticMessageId` for routing (see the findIndex above); the
+    // canonical id is recorded alongside instead, for the two readers that
+    // address a turn by the server's id (the turn rail and search).
     updatedMessages = session.messages.map((m, i) => {
       if (i === existingIndex) {
         return {
           ...m,
           ...(status === 'processing' ? { timestamp: message.timestamp } : {}),
+          // Keep the bubble under its optimistic id, but remember the id the
+          // server persisted it under: the turn rail and search address turns by
+          // that one, and would otherwise match nothing in the transcript.
+          ...(message.id !== m.id ? { serverMessageId: message.id } : {}),
           isPending: false,
           isQueued: status === 'queued',
         }

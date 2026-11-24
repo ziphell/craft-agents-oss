@@ -815,6 +815,9 @@ export const revealSessionMessageAtom = atom(
     const existing = get(sessionAtomFamily(sessionId))
     if (!existing) return false
     if (existing.messages.some(message => message.id === messageId)) return true
+    // A message sent from this client is mounted under its optimistic id while
+    // the caller (rail, search) addresses the id the server persisted.
+    if (existing.messages.some(message => message.serverMessageId === messageId)) return true
 
     const oldest = existing.messages[0]
     if (!oldest) return false

@@ -295,6 +295,17 @@ export interface Message {
   isPending?: boolean;
   // Queued: user message that is waiting to be processed (sent during ongoing response)
   isQueued?: boolean;
+  /**
+   * The backend's id for this user message, when it differs from `id`.
+   *
+   * The composer renders an optimistic bubble under its own id and the server
+   * persists the message under one it generated; the confirmation event carries
+   * both. `id` stays the optimistic one (see `handleUserMessage` — swapping it
+   * remounts the bubble and drops its local state), so anything addressed by a
+   * *server* id — the turn rail's question list, search hits — has to resolve
+   * through this field to find the element the transcript actually mounted.
+   */
+  serverMessageId?: string;
   // Intermediate text (commentary between tool calls, not final response)
   isIntermediate?: boolean;
   // Model reasoning (chain-of-thought) for this assistant message. Always paired

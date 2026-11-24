@@ -44,6 +44,26 @@ describe('handleUserMessage queued replay', () => {
     expect(messages[0]!.timestamp).toBe(100)
   })
 
+  it('keeps the optimistic id but records the id the server persisted it under', () => {
+    // The turn rail and search address a turn by the server's id, while the
+    // bubble stays mounted under the composer's optimistic id.
+    const state = makeState([
+      { id: 'optimistic-1', role: 'user', content: 'question', timestamp: 100, isPending: true },
+    ])
+    const event: UserMessageEvent = {
+      ...acceptedEvent(120),
+      message: { id: 'server-1', role: 'user', content: 'question', timestamp: 120 },
+      optimisticMessageId: 'optimistic-1',
+    }
+
+    const next = handleUserMessage(state, event)
+    const message = next.state.session.messages[0]!
+
+    expect(message.id).toBe('optimistic-1')
+    expect(message.serverMessageId).toBe('server-1')
+    expect(message.isPending).toBe(false)
+  })
+
   it('places the replayed turn after the completed prior answer', () => {
     const state = makeState([
       { id: 'initial-user', role: 'user', content: 'question', timestamp: 100 },

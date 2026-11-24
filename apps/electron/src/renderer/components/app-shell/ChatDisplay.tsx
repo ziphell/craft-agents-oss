@@ -815,9 +815,29 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     byMessageId: new Map(),
   })
 
+  /**
+   * A turn is addressed by the id the server persisted it under — the rail's
+   * question list and search hits both speak that language. A message sent from
+   * this composer is mounted under its own optimistic id, so one has to be
+   * resolved to the other or a jump finds nothing in the transcript.
+   */
+  const localIdByServerId = React.useMemo(() => {
+    const map = new Map<string, string>()
+    for (const message of session?.messages ?? []) {
+      if (message.role === 'user' && message.serverMessageId) {
+        map.set(message.serverMessageId, message.id)
+      }
+    }
+    return map
+  }, [session?.messages])
+  const localIdByServerIdRef = React.useRef(localIdByServerId)
+  localIdByServerIdRef.current = localIdByServerId
+
   /** Which mounted turn a hit belongs to, or null while that part is unloaded. */
   const turnKeyForMessage = React.useCallback((messageId: string, role: string): string | null => {
-    if (role === 'user') return `user-${messageId}`
+    if (role === 'user') {
+      return `user-${localIdByServerIdRef.current.get(messageId) ?? messageId}`
+    }
     if (role === 'error' || role === 'info' || role === 'warning') return `system-${messageId}`
     const { allTurns, byMessageId } = turnsRef.current
     const index = byMessageId.get(messageId)
@@ -2084,9 +2104,14 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // the mounted turns remain the fallback for callers that have no such source.
   const railItems = useMemo(
     () => (questions.length > 0
-      ? buildTurnRailItemsFromQuestions(questions)
+      ? buildTurnRailItemsFromQuestions(
+          questions,
+          // The server's question id may be the canonical id of a message this
+          // client mounted optimistically; tick the element that exists.
+          id => `user-${localIdByServerId.get(id) ?? id}`,
+        )
       : buildTurnRailItems(allTurns, getTurnKey)),
-    [questions, allTurns],
+    [questions, allTurns, localIdByServerId],
   )
   const railKeys = useMemo(() => new Set(railItems.map((item) => item.key)), [railItems])
 
