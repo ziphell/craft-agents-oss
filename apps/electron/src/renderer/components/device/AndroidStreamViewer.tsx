@@ -1166,7 +1166,7 @@ export function AndroidStreamViewer({
               </div>
             )}
             {phase.kind === 'error' && (
-              <div className="rounded-md bg-destructive/25 px-3 py-2 text-xs leading-relaxed text-destructive-foreground backdrop-blur-sm">
+              <div className="rounded-md bg-destructive/30 px-3 py-2 text-xs leading-relaxed text-red-100 backdrop-blur-sm">
                 {phase.message}
               </div>
             )}
