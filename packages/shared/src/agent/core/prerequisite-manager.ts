@@ -64,6 +64,9 @@ const BROWSER_TOOLS_DOC_PATH = resolve(join(CONFIG_DIR, 'docs', 'browser-tools.m
 /** Global drawio docs path required before `drawio_tool` usage. */
 const DRAWIO_TOOLS_DOC_PATH = resolve(join(CONFIG_DIR, 'docs', 'drawio-tools.md'));
 
+/** Global mind-map guide required before `xmind_tool` usage. */
+const XMIND_TOOLS_DOC_PATH = resolve(join(CONFIG_DIR, 'docs', 'xmind-tools.md'));
+
 /** Global document guide required before `office_tool` usage. */
 
 
@@ -161,6 +164,20 @@ const RULES: PrerequisiteRule[] = [
     },
     blockMessage:
       'You must read the drawio guide before using drawio_tool. Please read the file at {filePath} first, then retry.',
+    strict: true,
+  },
+
+  // Built-in mind-map door: same silent-failure argument as drawio. A `.xmind` saves ids,
+  // styles and fields this app does not model, and an op aimed at a guessed id edits another
+  // topic; the guide is where "read first, edit by id" is stated.
+  {
+    toolMatcher: (toolName: string) =>
+      toolName === 'xmind_tool' || toolName === 'mcp__session__xmind_tool',
+    resolveRequiredPath: () => {
+      return existsSync(XMIND_TOOLS_DOC_PATH) ? XMIND_TOOLS_DOC_PATH : null;
+    },
+    blockMessage:
+      'You must read the mind-map guide before using xmind_tool. Please read the file at {filePath} first, then retry.',
     strict: true,
   },
 

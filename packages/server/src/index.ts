@@ -41,6 +41,7 @@ import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { configureOfficePrint, createCliPrint } from './office-print.ts'
 import { createHubExporter } from './office-export.ts'
 import { configureOfficePageCapture, configureOfficeWebShot } from './office-capture.ts'
+import { configureXmindRender } from './xmind-capture.ts'
 import { getWorkspaces } from '@craft-agent/shared/config'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { createMessagingBootstrap, type MessagingBootstrapHandle } from '@craft-agent/messaging-gateway'
@@ -176,6 +177,8 @@ if (serverToken) {
     webuiDir,
     // Served same-origin so the web UI's editor sits behind the session cookie.
     drawioDir: getBundledAssetsDir('drawio') ?? undefined,
+    // Same arrangement for the mind-map editor.
+    xmindDir: getBundledAssetsDir('xmind') ?? undefined,
     // Same arrangement for the office editors: the hub is the only thing that can serve them an
     // origin, and same-origin is what puts them behind the session cookie.
     officeDir: getBundledAssetsDir('office') ?? undefined,
@@ -316,6 +319,8 @@ const instance = await (async () => {
     configureOfficePageCapture(printLauncher)
     // `html_tool shot`: the same launcher draws a page — its scripts run, after they paint.
     configureOfficeWebShot(printLauncher)
+    // `xmind_tool render`: the same launcher photographs a workbook in the bundled mind-map editor.
+    configureXmindRender(printLauncher)
     const hubExport = printLauncher ? createHubExporter(createCliPrint({ command: printLauncher })) : null
 
     return await bootstrapServer<SessionManager, HandlerDeps>({

@@ -36,6 +36,7 @@ export type DisablablePreviewBlock =
   | 'pdf-preview'
   | 'image-preview'
   | 'drawio-preview'
+  | 'xmind-preview'
 
 /** The names above, as the set the fence dispatch tests. */
 const DISABLABLE_PREVIEW_BLOCKS = new Set<DisablablePreviewBlock>([
@@ -45,6 +46,7 @@ const DISABLABLE_PREVIEW_BLOCKS = new Set<DisablablePreviewBlock>([
   'pdf-preview',
   'image-preview',
   'drawio-preview',
+  'xmind-preview',
 ])
 
 /**

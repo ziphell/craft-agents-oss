@@ -73,6 +73,14 @@ export interface SurfaceRequest {
   /** A paint after `prepare` finishes. Defaults to 250 ms; a caller that already waited passes 0. */
   settleMs?: number
   /**
+   * How much ink counts as a picture.
+   *
+   * A document is mostly white and still clears the default floor; a small mind map is mostly
+   * white and may not, while still being exactly the map its file holds. A caller that knows its
+   * page draws only when it has content lowers this, rather than having a true cover discarded.
+   */
+  minInk?: number
+  /**
    * Take the picture again after this long, keeping whichever frame carries more ink.
    *
    * A page whose scripts paint *after* its own skeleton is a picture taken too early: the skeleton
@@ -140,9 +148,9 @@ function inkFraction(image: NativeImage): number {
 }
 
 /** A picture worth keeping: not empty, not one colour, and with more on it than a loading label. */
-function isPicture(image: NativeImage): boolean {
+function isPicture(image: NativeImage, minInk = MIN_INK): boolean {
   if (image.isEmpty()) return false
-  return inkFraction(image) >= MIN_INK
+  return inkFraction(image) >= minInk
 }
 
 export interface SurfaceCapture {
@@ -167,6 +175,7 @@ const RETRY_WAITS_MS = [500, 1200, 2200]
 export async function captureSurface(request: SurfaceRequest): Promise<SurfaceCapture | null> {
   const size = request.size ?? DEFAULT_SIZE
   const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const minInk = request.minInk ?? MIN_INK
   const webPreferences: WebPreferences = {
     sandbox: true,
     nodeIntegration: false,
@@ -238,7 +247,7 @@ export async function captureSurface(request: SurfaceRequest): Promise<SurfaceCa
       ? await win.webContents.capturePage(clip)
       : await win.webContents.capturePage()
     for (const wait of RETRY_WAITS_MS) {
-      if (isPicture(image)) break
+      if (isPicture(image, minInk)) break
       if (process.env.CRAFT_CAPTURE_PROBE === '1') {
         console.log(`[capture] not a picture yet, retry in ${wait} ms`)
       }
@@ -251,19 +260,19 @@ export async function captureSurface(request: SurfaceRequest): Promise<SurfaceCa
       const size = image.getSize()
       console.log(
         `[capture] window ${bounds.width}x${bounds.height} clip ${JSON.stringify(clip)} ` +
-          `image ${size.width}x${size.height} ink ${(inkFraction(image) * 100).toFixed(1)}%${isPicture(image) ? '' : ' NOT A PICTURE'}`,
+          `image ${size.width}x${size.height} ink ${(inkFraction(image) * 100).toFixed(1)}%${isPicture(image, minInk) ? '' : ' NOT A PICTURE'}`,
       )
     }
     // A picture that was still being drawn: look one more time, and keep the fuller frame. Only the
     // caller that knows its page may still be painting asks for this (a document editor has its own
     // readiness signals above).
-    if (request.confirmAfterMs && isPicture(image)) {
+    if (request.confirmAfterMs && isPicture(image, minInk)) {
       await driver.settle(request.confirmAfterMs)
       const later = clip ? await win.webContents.capturePage(clip) : await win.webContents.capturePage()
       if (inkFraction(later) >= inkFraction(image)) image = later
     }
 
-    if (!isPicture(image)) return null
+    if (!isPicture(image, minInk)) return null
     return { png: image.toPNG(), clip }
   } finally {
     if (!win.isDestroyed()) win.destroy()

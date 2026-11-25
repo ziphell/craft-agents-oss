@@ -124,6 +124,15 @@ export {
   type DrawioOverlayProps,
 } from './components/drawio'
 
+// xmind — the mind-map frame, its full-size window, and the editor they point at
+export {
+  XmindFrame,
+  XmindOverlay,
+  type XmindFrameHandle,
+  type XmindFrameProps,
+  type XmindOverlayProps,
+} from './components/xmind'
+
 // UI primitives
 export {
   Spinner,

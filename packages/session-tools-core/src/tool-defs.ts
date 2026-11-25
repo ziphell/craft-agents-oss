@@ -245,6 +245,13 @@ export const DrawioToolSchema = z.object({
   ]).describe('Drawio command as a string (e.g., "export flow.drawio --to flow.png --format png") or array (e.g., ["export", "flow.drawio", "--to", "flow.png", "--format", "png"]). One command per call — batches are not supported here.'),
 });
 
+export const XmindToolSchema = z.object({
+  command: z.union([
+    z.string(),
+    z.array(z.string()),
+  ]).describe('Mind-map command as a string (e.g., "outline mind/plan.xmind") or array (e.g., ["apply", "mind/plan.xmind", "--ops", "ops.json"]). One command per call — batches are not supported here.'),
+});
+
 export const MediaToolSchema = z.object({
   command: z.union([
     z.string(),
@@ -1069,6 +1076,44 @@ Examples:
 - \`export flows/checkout.drawio --to out/checkout.png --format png --scale 2\`
 - \`render flows/checkout.drawio\``,
 
+  xmind_tool: `Read, create and edit mind maps (XMind \`.xmind\` workbooks) — one command per call.
+
+A \`.xmind\` is a zip whose document is \`content.json\`: one or more **sheets** (the canvases at the
+bottom), each with a tree of topics. \`xmind_tool\` reads the document, changes the one thing an
+op names, and writes every other byte back — ids, styles and fields this app does not model yet
+survive. It never asks you to write the zip's JSON by hand.
+
+\`info <file.xmind>\` lists the sheets, their root topics and their sizes.
+\`read <file.xmind> [--sheet <name>]\` prints the tree as JSON with each topic's stable id —
+\`apply\` addresses nodes by that id, so read before you edit.
+\`outline <file.xmind> [--sheet <name>]\` prints the same tree as Markdown.
+\`create --from <outline.md|spec.json> --out <file.xmind> [--sheet <name>] [--force]\` builds a new
+workbook from headings/bullets or from a JSON spec. It refuses to overwrite without \`--force\`.
+\`apply <file.xmind> --ops <ops.json> [--force]\` runs structured ops: set-text, add, remove, move,
+reorder, set-notes, set-href, set-collapse, set-structure, set-style, add/remove-label,
+add/remove-marker, add/rename/remove/move-tab, set-theme, add/remove-relationship,
+add/remove-summary, add/remove-boundary. Each op names a sheet when it is not the first one.
+\`export <file.xmind> --to <path> [--format json|md|xmind] [--sheet <name>]\` writes the document
+or its outline.
+\`render <file.xmind> [--sheet <name>]\` draws the sheet as a picture in the reply and writes
+nothing — the way to see a tree that is correct but does not read well.
+
+**A save is guarded.** If the file changed on disk after it was read, \`apply\` refuses unless
+\`--force\` is given — that is what stops an edit from replacing a person's open work. Do not assume
+your write will stick while the same workbook is open in an editor.
+
+Paths count from the conversation's content root (the project folder, or the session folder).
+Read \`docs/xmind-tools.md\` before your first command: it has the file shape, the op list and the
+rules that fail silently.
+
+Examples:
+- \`info mind/plan.xmind\`
+- \`outline mind/plan.xmind\`
+- \`create --from docs/plan.md --out mind/plan.xmind\`
+- \`apply mind/plan.xmind --ops ops.json\`
+- \`export mind/plan.xmind --to mind/plan.md --format md\`
+- \`render mind/plan.xmind\``,
+
   call_llm: `Invoke a secondary LLM for focused subtasks. Use for:
 - Cost optimization: the session's fast model answers, not the main one
 - Structured output: JSON schema compliance via prompt instructions
@@ -1267,6 +1312,8 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   // The phone door — this machine's own hardware, gated by Settings → Tools (default off).
   { name: 'android_tool', description: TOOL_DESCRIPTIONS.android_tool, inputSchema: AndroidToolSchema, executionMode: 'backend', safeMode: 'block', handler: null },
   { name: 'drawio_tool', description: TOOL_DESCRIPTIONS.drawio_tool, inputSchema: DrawioToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
+  // Mind map (backend — the workbook is a file; the tool reads and edits its native JSON)
+  { name: 'xmind_tool', description: TOOL_DESCRIPTIONS.xmind_tool, inputSchema: XmindToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // HTML tool (backend — the element vocabulary the visual editor patches by)
   { name: 'html_tool', description: TOOL_DESCRIPTIONS.html_tool, inputSchema: HtmlToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // Reel tool (registry — a cut is a file; this reads and writes it without an editor open)

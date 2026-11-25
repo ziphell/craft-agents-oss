@@ -39,6 +39,7 @@ export type FenceDrawing =
   | 'mindmap'
   | 'latex'
   | 'drawio-preview'
+  | 'xmind-preview'
   | 'html-preview'
   | 'office-preview'
   | 'pdf-preview'
@@ -211,6 +212,13 @@ const BUILT_IN_FENCES: readonly FenceSpec[] = [
     scaffold: '{"src": "diagram.drawio", "title": "Diagram"}',
   },
   {
+    name: 'xmind-preview',
+    kind: 'preview',
+    title: 'Mind map',
+    description: 'A .xmind workbook, drawn by the mind-map editor',
+    scaffold: '{"src": "mind/plan.xmind", "title": "Plan"}',
+  },
+  {
     name: 'html-preview',
     kind: 'preview',
     title: 'Web page',
@@ -361,6 +369,7 @@ const DRAWING_NAMES = [
   'mindmap',
   'latex',
   'drawio-preview',
+  'xmind-preview',
   'html-preview',
   'office-preview',
   'pdf-preview',
@@ -379,6 +388,7 @@ const DRAWING_NAMES = [
  */
 export const PREVIEW_BLOCK_LANGUAGES = [
   'drawio-preview',
+  'xmind-preview',
   'html-preview',
   // `office-preview` is absent on purpose: retired, see `RETIRED_FENCES`.
   'pdf-preview',

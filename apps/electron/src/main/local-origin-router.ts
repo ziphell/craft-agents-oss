@@ -13,6 +13,7 @@
 
 import { LOCAL_ORIGIN_SCHEME } from '@craft-agent/shared/local-origin'
 import { serveDrawioRequest } from './drawio-host'
+import { serveXmindRequest } from './xmind-host'
 import { serveOfficeRequest } from './office-origin'
 import { serveMediaRequest } from './media-host'
 import { textResponse, type ProtocolHostSession } from './local-http'
@@ -29,6 +30,7 @@ export function registerLocalOriginHandler(ses: ProtocolHostSession): void {
   ses.protocol.handle(LOCAL_ORIGIN_SCHEME, async (request) => {
     const response =
       (await serveDrawioRequest(request)) ??
+      (await serveXmindRequest(request)) ??
       (await serveOfficeRequest(request)) ??
       (await serveMediaRequest(request))
     return response ?? textResponse(404, `Nothing is served at ${request.url}.`)

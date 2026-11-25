@@ -25,6 +25,7 @@ import {
 } from './auth'
 import { createDefaultWebuiRuntime, type WebuiRuntime } from './runtime'
 import { DRAWIO_ROUTE_BASE, serveDrawioRoute } from './drawio'
+import { XMIND_ROUTE_BASE, serveXmindRoute } from './xmind'
 import { OFFICE_ROUTE_BASE, serveOfficeRoute } from './office'
 import { serveMediaRoute } from './media'
 import { findExport } from '../services/export-store'
@@ -213,6 +214,12 @@ export interface WebuiHandlerOptions {
    */
   drawioDir?: string
   /**
+   * The vendored mind-map editor directory, when this hub has one.
+   *
+   * Served at `/xmind/` on the app's own origin, for the same reasons as `drawioDir`.
+   */
+  xmindDir?: string
+  /**
    * The vendored GenOffice editors directory, when this hub has one.
    *
    * Served at `/office/` on the app's own origin, for the same reasons as `drawioDir`: the
@@ -291,6 +298,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
   const {
     webuiDir,
     drawioDir,
+    xmindDir,
     officeDir,
     password,
     serverToken,
@@ -315,6 +323,12 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
     logger.info(`[webui] drawio editor: ${drawioDir}`)
   } else {
     logger.warn('[webui] drawio editor not installed (resources/drawio missing)')
+  }
+
+  if (xmindDir) {
+    logger.info(`[webui] mind-map editor: ${xmindDir}`)
+  } else {
+    logger.warn('[webui] mind-map editor not installed (resources/xmind missing)')
   }
 
   // Same reason: a missing bundle is a 404 the frame cannot explain by itself.
@@ -585,6 +599,15 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       }
       const drawioResponse = await serveDrawioRoute(req, path, { dir: drawioDir, runtime })
       if (drawioResponse) return drawioResponse
+    }
+
+    // ── The bundled mind-map editor, likewise same-origin and behind the session ──
+    if (path === XMIND_ROUTE_BASE || path.startsWith(`${XMIND_ROUTE_BASE}/`)) {
+      if (!xmindDir) {
+        return new Response('The bundled mind-map editor is not installed on this hub.', { status: 404 })
+      }
+      const xmindResponse = await serveXmindRoute(req, path, { dir: xmindDir, runtime })
+      if (xmindResponse) return xmindResponse
     }
 
     // ── The bundled office editors, likewise same-origin and behind the session ──

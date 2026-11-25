@@ -233,6 +233,12 @@ if (existsSync(join(RES, 'drawio', 'index.html'))) {
   await build('drawio', ['bun', 'run', 'electron:fetch:drawio'])
 }
 
+if (existsSync(join(RES, 'xmind', 'simpleMindMap.esm.min.js'))) {
+  console.log('  ✓ xmind')
+} else {
+  await build('xmind', ['bun', 'run', 'electron:fetch:xmind'])
+}
+
 if (existsSync(join(RES, 'office', 'docs', 'index.html'))) {
   console.log('  ✓ office editors')
 } else {
@@ -324,6 +330,7 @@ requirePaths(ROOT, [
   ['apps/webui/dist/index.html', 'Web UI'],
   ['packages/render-host/dist/cli.mjs', 'render host bundle'],
   ['apps/electron/resources/drawio/index.html', 'drawio editor'],
+  ['apps/electron/resources/xmind/simpleMindMap.esm.min.js', 'mind-map editor'],
   ['apps/electron/resources/office/docs/index.html', 'office editor'],
   ['apps/electron/resources/office-engine/pptx.cjs', 'office engine'],
   ['apps/electron/resources/cli/genoffice.cjs', 'GenOffice CLI'],
@@ -484,6 +491,7 @@ requirePaths(OUT, [
   ['webui/index.html', 'Web UI'],
   ['resources/render-host/craft-headless-export', 'printing host'],
   ['resources/drawio/index.html', 'drawio editor'],
+  ['resources/xmind/simpleMindMap.esm.min.js', 'mind-map editor'],
   ['resources/office/docs/index.html', 'office editor'],
   ['resources/office-engine/pptx.cjs', 'office engine'],
   ['resources/cli/genoffice.cjs', 'GenOffice CLI'],

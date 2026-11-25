@@ -13,7 +13,7 @@
  * not: a page belongs in the workspace's browser window, opened from its own path — see
  * `useLinkInterceptor`, which is the only thing that reads this.
  */
-export type FilePreviewType = 'image' | 'code' | 'markdown' | 'json' | 'text' | 'pdf' | 'drawio' | 'html' | 'office' | 'reel'
+export type FilePreviewType = 'image' | 'code' | 'markdown' | 'json' | 'text' | 'pdf' | 'drawio' | 'xmind' | 'html' | 'office' | 'reel'
 
 export interface FileClassification {
   /** The preview type, or null if no in-app preview is available */
@@ -87,6 +87,13 @@ const HTML_EXTENSIONS = new Set(['html', 'htm'])
 const DRAWIO_EXTENSIONS = new Set(['drawio'])
 
 /**
+ * Mind-map workbooks — opened in the app's own mind-map window, which draws the workbook and
+ * lets a person edit it. Its own type rather than `text`/`code`: the zip's JSON is the storage,
+ * not the document.
+ */
+const XMIND_EXTENSIONS = new Set(['xmind'])
+
+/**
  * Office documents — opened by the vendored GenOffice editors in an overlay (`office-preview`
  * blocks draw the same frame inline). They used to be `EXTERNAL_EXTENSIONS`: the app had no
  * reader for them, so a click went to whatever Word the machine had.
@@ -155,6 +162,7 @@ export function classifyFile(filePath: string): FileClassification {
   if (TEXT_EXTENSIONS.has(ext))     return { type: 'text', canPreview: true }
   if (PDF_EXTENSIONS.has(ext))      return { type: 'pdf', canPreview: true }
   if (DRAWIO_EXTENSIONS.has(ext))   return { type: 'drawio', canPreview: true }
+  if (XMIND_EXTENSIONS.has(ext))    return { type: 'xmind', canPreview: true }
   if (HTML_EXTENSIONS.has(ext))     return { type: 'html', canPreview: true }
   if (OFFICE_EXTENSIONS.has(ext))   return { type: 'office', canPreview: true }
 
@@ -174,6 +182,7 @@ export const FILE_EXTENSIONS_PATTERN = [
   ...TEXT_EXTENSIONS,
   ...PDF_EXTENSIONS,
   ...DRAWIO_EXTENSIONS,
+  ...XMIND_EXTENSIONS,
   ...HTML_EXTENSIONS,
   ...OFFICE_EXTENSIONS,
   ...EXTERNAL_EXTENSIONS,

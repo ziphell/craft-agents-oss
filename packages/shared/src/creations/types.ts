@@ -37,6 +37,7 @@ export type CreationFormat =
   | 'md'
   | 'html'
   | 'drawio'
+  | 'xmind'
   | 'docx'
   | 'xlsx'
   | 'pptx'

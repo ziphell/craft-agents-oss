@@ -14,6 +14,8 @@ apps/electron/release-check/
 apps/electron/resources/pi-agent-server/
 # Fetched and pruned by scripts/fetch-drawio-assets.ts — see that file for why.
 apps/electron/resources/drawio/
+# Fetched by scripts/fetch-xmind-assets.ts — the vendored simple-mind-map editor.
+apps/electron/resources/xmind/
 # Built from a GenOffice checkout and copied in by scripts/build-office-assets.ts.
 apps/electron/resources/office/
 

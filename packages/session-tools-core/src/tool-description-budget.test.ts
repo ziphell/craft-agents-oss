@@ -18,6 +18,8 @@ const BUDGETS: Record<string, number> = {
   pdf_tool: 450,
   convert_tool: 400,
   drawio_tool: 750,
+  // A workbook is a zip with a JSON document; the brief is the command index and the op names.
+  xmind_tool: 900,
   // `media_tool` is the account door: generation and tasks. The brief is a verb index
   // (the flag detail lives in `media_tool --help`).
   media_tool: 900,

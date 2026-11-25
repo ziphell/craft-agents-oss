@@ -119,6 +119,7 @@ import { createDesktopControlIndicator, type DesktopControlIndicator } from './d
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
 import { registerPrivilegedSchemes, registerThumbnailHandler } from './thumbnail-protocol'
 import { drawioOriginUrl } from './drawio-host'
+import { xmindOriginUrl } from './xmind-host'
 import { officeOriginUrl } from './office-origin'
 import { writeOfficePages, writeOfficePdf } from './office-export'
 import { writeOfficePagePng } from './office-page-capture'
@@ -175,6 +176,8 @@ import { setReelSnapshot } from '@craft-agent/shared/reel/snapshot'
 import { setReelAudio } from '@craft-agent/shared/reel/audio'
 import { setReelExportHost } from '@craft-agent/shared/reel/export-host'
 import { setReelProbe } from '@craft-agent/shared/reel/probe'
+import { setXmindRender } from '@craft-agent/shared/xmind'
+import { renderXmindPoster } from './xmind-render'
 import { registerJianyingIpc } from './jianying-draft'
 import { createWebuiHandler, nodeHttpAdapter, validateSession, deriveWebuiSessionKey, type WebuiHandler } from '@craft-agent/server-core/webui'
 
@@ -593,6 +596,12 @@ setOfficePrint((input, outPath) => writeOfficePdf(input, outPath ?? input.path.r
 setOfficePageCapture(async ({ app, path, page, outDir, target }) =>
   writeOfficePagePng(app, path, outDir, page, target),
 )
+// `xmind_tool render`: the same hidden window a creations poster uses, so the picture a model
+// checks is the one the app would show — not a second renderer's idea of a mind map.
+setXmindRender(async ({ bytes, sheet }) => {
+  const png = await renderXmindPoster(bytes, sheet)
+  return png ? new Uint8Array(png) : null
+})
 // A poster window's one verb: read a file a document names, inside a workspace.
 installPosterBridge()
 
@@ -1455,6 +1464,7 @@ app.whenReady().then(async () => {
             // The editor is a vendored dependency of the app, not of a workspace, so
             // this answer is install-wide and needs no arguments.
             drawioOrigin: drawioOriginUrl,
+            xmindOrigin: xmindOriginUrl,
             // Same terms as drawio: one directory per editor ships with the app, so the
             // answer is install-wide (null when the build has never been copied in).
             officeOrigin: officeOriginUrl,

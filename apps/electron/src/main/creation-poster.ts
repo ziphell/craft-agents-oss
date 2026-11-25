@@ -192,6 +192,8 @@ export type PosterSource =
   | { kind: 'web-page' }
   /** drawio's engine document — the same one a `drawio_tool` render uses. */
   | { kind: 'drawio-engine' }
+  /** The mind-map editor canvas, photographed after the workbook finishes rendering. */
+  | { kind: 'xmind-engine' }
   /**
    * The file is already a picture. Unreachable while the library excludes images; kept as the other
    * half of that switch, so a format that comes back needs no new pipeline.
@@ -215,6 +217,8 @@ export function posterSourceFor(format: string): PosterSource {
       return { kind: 'markdown' }
     case 'drawio':
       return { kind: 'drawio-engine' }
+    case 'xmind':
+      return { kind: 'xmind-engine' }
     case 'image':
       return { kind: 'image' }
     default:

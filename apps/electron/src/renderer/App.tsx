@@ -82,6 +82,7 @@ import {
   MarkdownFileOverlay,
   JSONPreviewOverlay,
   DrawioOverlay,
+  XmindOverlay,
   HTMLPreviewOverlay,
   classifyFile,
   applyOfficeEdit,
@@ -2518,6 +2519,11 @@ export default function App() {
     onGetDrawioOrigin: () => isWebUI
       ? Promise.resolve(`${window.location.origin}/drawio`)
       : window.electronAPI.getDrawioOrigin(),
+    // The mind-map editor is served the same way: the hub at `/xmind`, the desktop at a
+    // `craft-local://` label only its main process can hand out.
+    onGetXmindOrigin: () => isWebUI
+      ? Promise.resolve(`${window.location.origin}/xmind`)
+      : window.electronAPI.getXmindOrigin(),
     // The origin the vendored office editors are served at (used by OfficeFrame). Same split
     // as drawio: the hub serves them at `/office/` on its own origin, the desktop app at a
     // `craft-local://` label only its main process can hand out.
@@ -3056,6 +3062,19 @@ function FilePreviewRenderer({
         />
       )
     }
+
+    case 'xmind':
+      /* The editor reads the workbook itself; this case carries no bytes and no XML fallback.
+         A file that is gone or unreadable is reported inside the frame. */
+      return (
+        <XmindOverlay
+          key={state.filePath}
+          isOpen
+          onClose={onClose}
+          filePath={state.filePath}
+          theme={theme}
+        />
+      )
 
     case 'drawio':
       /* A diagram that could not be read has nothing to draw, so the read error is shown as the

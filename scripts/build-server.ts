@@ -147,7 +147,7 @@ function assembleResources(config: ServerBuildConfig): void {
   //
   // `models` carries the Silero VAD model (~1.8 MB) that local speech recognition uses to split a
   // recording on silence. Without it transcription still works, but the whole file is one chunk.
-  for (const dir of ['docs', 'themes', 'permissions', 'tool-icons', 'drawio', 'models']) {
+  for (const dir of ['docs', 'themes', 'permissions', 'tool-icons', 'drawio', 'xmind', 'models']) {
     const src = join(srcResources, dir);
     if (existsSync(src)) {
       cpSync(src, join(destResources, dir), { recursive: true });

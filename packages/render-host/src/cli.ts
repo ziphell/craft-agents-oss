@@ -109,6 +109,47 @@ async function runDrawio(argv: string[]): Promise<number> {
   }
 }
 
+/**
+ * `--xmind`: a `.xmind` workbook → a PNG, photographed in the mind-map editor.
+ *
+ * The same launcher answers this for the same reason it answers `--drawio`: it already owns a
+ * browser, and the editor is the vendored bundle the image ships beside the app. `--size` is the
+ * page the map is drawn on; the picture is the editor's canvas, cropped to the map's container.
+ */
+async function runXmind(argv: string[]): Promise<number> {
+  const at = argv.indexOf('--xmind')
+  const input = argv[at + 1]
+  const out = flagValue(argv, '--out')
+  if (!input || input.startsWith('--') || !out) {
+    return fail('invalid_argument', 'xmind needs --xmind <file.xmind> --out <path>.')
+  }
+  if (!existsSync(input)) return fail('missing_input', `No such file: ${input}`)
+
+  const sheet = flagValue(argv, '--sheet')
+  const renderer = new ChromiumRenderer()
+  try {
+    const png = await renderer.renderXmind({
+      path: resolve(input),
+      bytes: new Uint8Array(await readFile(input)),
+      ...(sheet ? { sheet } : {}),
+    })
+    mkdirSync(dirname(resolve(out)), { recursive: true })
+    await writeFile(resolve(out), png)
+    process.stdout.write(
+      `${JSON.stringify({ command: 'xmind', status: 'ok', summary: 'xmind → png', output_path: resolve(out), bytes: png.length })}\n`,
+    )
+    return 0
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return fail(error instanceof RenderError ? error.code.toLowerCase() : 'draw_failed', message, {
+      input,
+      ...(sheet ? { sheet } : {}),
+    })
+  } finally {
+    await renderer.close()
+  }
+}
+
 function flagValue(argv: string[], name: string): string | undefined {
   const at = argv.indexOf(name)
   return at >= 0 ? argv[at + 1] : undefined
@@ -635,6 +676,7 @@ const HELP = `craft-headless-export — print something, on a host with no edito
 
   --headless-export <input> --to <pdf> --out <path> [--json]   answer the GenOffice CLI's contract
   --drawio <file> --format <fmt> --out <path> [--page] [--scale] [--theme]   draw a diagram
+  --xmind <file.xmind> --out <path> [--sheet]                    photograph a mind map
   --capture-page <file> --out <dir> [--page <n>] [--sheet] [--range] [--json]
                                                                one page as a PNG, photographed
   --capture-url <file> --out <dir> [--width n] [--height n] [--json]
@@ -663,6 +705,7 @@ async function main(argv: string[]): Promise<number> {
   }
   if (argv.includes('--probe')) return runProbe()
   if (argv.includes('--drawio')) return runDrawio(argv)
+  if (argv.includes('--xmind')) return runXmind(argv)
   if (argv.includes('--capture-page')) return runCapturePage(argv)
   if (argv.includes('--capture-url')) return runCaptureUrl(argv)
   if (argv.includes('--probe-video')) return runVideo(argv, true)

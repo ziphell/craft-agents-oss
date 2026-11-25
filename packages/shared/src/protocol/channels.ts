@@ -772,6 +772,12 @@ export const RPC_CHANNELS = {
     /** The origin the vendored editor is served at; throws when it is not installed. */
     GET_ORIGIN: "drawio:getOrigin",
   },
+  // The bundled mind-map editor. Same shape as drawio: one directory ships with the app and one
+  // origin serves it, so the only thing a caller cannot work out is the address.
+  xmind: {
+    /** The origin the vendored editor is served at; throws when it is not installed. */
+    GET_ORIGIN: "xmind:getOrigin",
+  },
   // The vendored GenOffice editors (docs/sheets/slides/pdf). Same shape as drawio: one
   // directory per editor ships with the app, so the only thing a caller cannot work out
   // for itself is the origin its label derives.

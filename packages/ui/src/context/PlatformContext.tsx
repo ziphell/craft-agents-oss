@@ -161,6 +161,14 @@ export interface PlatformActions {
   onGetDrawioOrigin?: () => Promise<string>
 
   /**
+   * The origin the vendored mind-map editor is served at, and where `XmindFrame` points.
+   *
+   * Same shape as `onGetDrawioOrigin`: absent when the host cannot serve an origin, rejecting
+   * when the build has not fetched the editor. The reader is told which of the two it is.
+   */
+  onGetXmindOrigin?: () => Promise<string>
+
+  /**
    * The origin the vendored office editors are served at, and where `OfficeFrame` points.
    *
    * Absent on a host that cannot serve an origin at all, and rejecting when the build is not

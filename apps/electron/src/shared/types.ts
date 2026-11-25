@@ -2213,6 +2213,12 @@ export interface ElectronAPI {
   getDrawioOrigin(): Promise<string>;
 
   /**
+   * The origin the vendored mind-map editor is served at. Rejects when the build is not
+   * installed, or when this host cannot serve an origin at all.
+   */
+  getXmindOrigin(): Promise<string>;
+
+  /**
    * The origin the vendored GenOffice editors are served at. Rejects when the build is not
    * installed, or when this host cannot serve an origin at all.
    */

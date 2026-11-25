@@ -38,6 +38,7 @@ import { createComputerTools } from './computer-tools.ts';
 import { createAndroidTools } from './android-tools.ts';
 import { createDeviceTools } from './device-tools.ts';
 import { createDrawioTools } from './drawio-tools.ts';
+import { createXmindTools } from './xmind-tools.ts';
 import { createMarkdownTools } from './markdown-tools.ts';
 import { createHtmlTools } from './html-tools.ts';
 import { createMediaTools } from './media-tools.ts';
@@ -92,6 +93,7 @@ export const CLAUDE_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'browser_tool',
   'device_tool',
   'drawio_tool',
+  'xmind_tool',
   'markdown_tool',
   'html_tool',
   'media_tool',
@@ -500,6 +502,16 @@ export function getSessionScopedTools(
         // A hub has no pane to draw in: this is the launcher that drives the same drawio in a
         // headless browser, and it is what makes `drawio_tool` work with nobody signed in.
         getDrawioFns: () => getSessionScopedToolCallbacks(sessionId)?.drawioRenderFns,
+      }),
+      // A mind map is a file with a JSON document inside; reading and editing it needs the disk,
+      // not a window. The tool is the same on the desktop and on a hub.
+      ...createXmindTools({
+        sessionId,
+        workspaceRootPath,
+        getSessionInfo: () => {
+          const callbacks = getSessionScopedToolCallbacks(sessionId);
+          return callbacks?.getSessionInfoFn?.() ?? null;
+        },
       }),
     );
 

@@ -12,6 +12,7 @@
  * | pdf | its own page one, drawn by pdfium — no window at all |
  * | html | the page, **served from its own folder with its scripts run**, photographed after they paint |
  * | drawio | the bundled viewer draws it on the app's own origin, then the window is captured |
+ * | xmind | the bundled mind-map editor renders it, then the canvas is captured |
  * | md | the source's own first lines, set as a page (see `creation-poster.ts`: a poster, not a |
  * | | rendering — the app's markdown renderer lives in the renderer process) |
  *
@@ -65,6 +66,7 @@ import { captureMarkdownPoster } from './markdown-poster'
 import { captureOfficePage } from './office-page-capture'
 import { renderPagePng } from '@craft-agent/office-host'
 import { renderDrawio } from './drawio-render'
+import { renderXmindPoster } from './xmind-render'
 
 const JPEG_QUALITY = 82
 /**
@@ -205,6 +207,9 @@ async function captureSource(input: CreationThumbInput): Promise<Buffer | null> 
 
     case 'drawio-engine':
       return captureDrawio(await readFile(input.path, 'utf8'))
+
+    case 'xmind-engine':
+      return renderXmindPoster(new Uint8Array(await readFile(input.path)))
   }
 }
 
@@ -341,8 +346,8 @@ export function createCreationThumbnailer(log: (message: string) => void): Creat
     // Everything fills the card from the top: a page laid on the card at its width, a slide that is
     // already 16:9 (so it fits exactly), a screenshot cut at the fold. The one exception is a
     // diagram, which is shown whole — its shape is its content, and a drawing cut down the middle
-    // is not a smaller diagram, it is a wrong one.
-    const jpeg = await toPosterJpeg(source, input.format === 'drawio')
+    // is not a smaller diagram, it is a wrong one. A mind map is the same kind of picture.
+    const jpeg = await toPosterJpeg(source, input.format === 'drawio' || input.format === 'xmind')
     await mkdir(dir, { recursive: true })
     await writeFile(file, jpeg)
     // One document, one picture: the version this replaces is garbage the moment this exists.

@@ -131,6 +131,7 @@ RUN bun run fetch:ocr-models && \
 # than ship an image whose documents, diagrams or printing are silently missing.
 RUN for path in \
       apps/electron/resources/drawio \
+      apps/electron/resources/xmind \
       apps/electron/resources/office \
       apps/electron/resources/office-engine \
       apps/electron/resources/cli \
@@ -151,6 +152,7 @@ RUN mkdir -p /app/resources && \
           /app/resources/ && \
     cp /app/apps/electron/resources/config-defaults.json /app/resources/ && \
     cp -R /app/apps/electron/resources/drawio /app/resources/ && \
+    cp -R /app/apps/electron/resources/xmind /app/resources/ && \
     cp -R /app/apps/electron/resources/office /app/resources/ && \
     cp -R /app/apps/electron/resources/office-engine /app/resources/ && \
     cp -R /app/apps/electron/resources/cli /app/resources/ && \

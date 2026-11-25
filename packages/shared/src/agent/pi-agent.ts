@@ -119,6 +119,7 @@ import { executeBrowserToolCommand } from './browser-commands.ts';
 import type { BrowserCommandImage } from './command-cli.ts';
 import { executeRecordingToolCommand } from './recording-commands.ts';
 import { executeDrawioToolCommand } from './drawio-commands.ts';
+import { executeXmindToolCommand } from './xmind-commands.ts';
 import { executeOfficeToolCommand } from './office-commands.ts';
 import { executeMarkdownToolCommand } from './markdown-commands.ts';
 import { executeHtmlToolCommand } from './html-commands.ts'
@@ -138,6 +139,7 @@ export const PI_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'browser_tool',
   'device_tool',
   'drawio_tool',
+  'xmind_tool',
   'markdown_tool',
   'html_tool',
   'media_tool',
@@ -167,9 +169,36 @@ function officeDoor(toolName: string) {
   return (args: Parameters<typeof executeOfficeToolCommand>[0]) => executeOfficeToolCommand({ ...args, tool: toolName })
 }
 
+/** The mind-map door takes the same command context but needs no browser pane. */
+async function xmindDoor(args: Parameters<typeof executeBrowserToolCommand>[0]) {
+  const result = await executeXmindToolCommand({
+    command: args.command,
+    workspaceRootPath: args.workspaceRootPath,
+    sessionId: args.sessionId,
+    projectId: args.projectId,
+    sessionWorkingDirectory: args.sessionWorkingDirectory,
+  })
+  return {
+    output: result.output,
+    appendReleaseHint: false,
+    // `render` on this backend: the picture is saved into the session folder and pointed at with
+    // an `image-preview` block — the same way the pane doors show a screenshot.
+    ...(result.image
+      ? {
+          image: {
+            data: result.image.data,
+            mimeType: 'image/png' as const,
+            sizeBytes: result.image.sizeBytes,
+          },
+        }
+      : {}),
+  }
+}
+
 const PANE_TOOL_EXECUTORS: Record<string, typeof executeBrowserToolCommand> = {
   browser_tool: executeBrowserToolCommand,
   drawio_tool: executeDrawioToolCommand,
+  xmind_tool: xmindDoor,
   docx_tool: officeDoor('docx_tool'),
   xlsx_tool: officeDoor('xlsx_tool'),
   pptx_tool: officeDoor('pptx_tool'),
@@ -2206,7 +2235,10 @@ export class PiAgent extends BaseAgent {
           toolName !== 'markdown_tool' &&
           toolName !== 'html_tool' &&
           toolName !== 'media_tool' &&
-          toolName !== 'asr_tool'
+          toolName !== 'asr_tool' &&
+          // A workbook is a file, not a page: reading, creating and editing need the disk alone.
+          // Only `render` needs a renderer, and the command refuses by name where there is none.
+          toolName !== 'xmind_tool'
         ) {
           return { content: 'Browser window controls are not available. This tool requires the desktop app.', isError: true };
         }

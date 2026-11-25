@@ -45,8 +45,11 @@ import {
   type AudioExtractReply,
 } from '@craft-agent/shared/recording/audio-script'
 import { OFFICE_PAGE_WINDOW, officePageDriver } from '@craft-agent/office-host'
+import { XMIND_EDITOR_PATH } from '@craft-agent/shared/xmind/editor-shell'
+import type { XmindRenderRequest } from '@craft-agent/shared/xmind'
 import { OfficeOrigin } from './office-origin.ts'
 import { DrawioOrigin } from './drawio-origin.ts'
+import { XmindOrigin } from './xmind-origin.ts'
 import { createDocumentAnswerer } from './document-answers.ts'
 import {
   RenderError,
@@ -66,6 +69,9 @@ import {
  * because `/dev/shm` is 64 MB in Docker and a document with images will exhaust it; the last two
  * pin text rendering, which is the part a PDF is judged on.
  */
+/** The page a mind map is drawn on: the same shape a creations poster uses. */
+const XMIND_POSTER_WINDOW = { width: 1600, height: 900 }
+
 const LAUNCH_ARGS = [
   '--no-sandbox',
   '--disable-dev-shm-usage',
@@ -99,6 +105,8 @@ export interface ChromiumRendererOptions {
   timeoutMs?: number
   /** Where the vendored drawio webapp lives. Defaults to the bundled `drawio/` assets. */
   drawioDir?: string
+  /** Where the vendored mind-map editor lives. Defaults to the bundled `xmind/` assets. */
+  xmindDir?: string
   /**
    * Where `reel-export-page.js`, `reel-snapshot-page.js` and `reel-audio-page.js` live.
    * Defaults to `dist/` beside this module, which is where the build puts them.
@@ -272,6 +280,7 @@ export class ChromiumRenderer implements Renderer {
   #launching: Promise<Browser> | null = null
   #office: OfficeOrigin | null = null
   #drawio: DrawioOrigin | null = null
+  #xmind: XmindOrigin | null = null
   #info: RendererInfo = { kind: 'chromium' }
   #gate: Gate
 
@@ -703,6 +712,96 @@ export class ChromiumRenderer implements Renderer {
   }
 
   /**
+   * A `.xmind` photographed in the mind-map editor — the same widget a person opens the file in.
+   *
+   * The editor is a DOM application, so this is a capture, not an export: load the shell, hand it
+   * the workbook through the same `craft-xmind/v1` bridge a conversation uses, wait for the render,
+   * enlarge the map to the canvas, and cut the container out of the page.
+   */
+  async renderXmind(request: XmindRenderRequest): Promise<Uint8Array> {
+    return this.#gate.run(async () => {
+      const browser = await this.#ensureBrowser()
+      const origin = await this.#ensureXmind()
+      const context = await this.#newContext(browser, { allowedOrigins: [origin.baseUrl] }, XMIND_POSTER_WINDOW)
+      const page = await context.newPage()
+      try {
+        await page.goto(`${origin.baseUrl}${XMIND_EDITOR_PATH}?readonly=1`, { waitUntil: 'load' })
+        const base64 = Buffer.from(request.bytes).toString('base64')
+        // `loaded` is posted as soon as the workbook reaches the editor; the render follows it, and
+        // the editor also emits `rendered` for its blank first canvas — so a settle after `loaded`
+        // is what distinguishes the workbook's picture from that placeholder.
+        const settled = await page.evaluate<string>(`(function () {
+          var binary = atob(${JSON.stringify(base64)});
+          var array = new Uint8Array(binary.length);
+          for (var i = 0; i < binary.length; i++) array[i] = binary.charCodeAt(i);
+          return new Promise(function (resolve, reject) {
+            var timer = setTimeout(function () {
+              cleanup();
+              reject(new Error('The mind-map editor did not finish drawing in time.'));
+            }, 15000);
+            var loaded = null;
+            function cleanup() {
+              clearTimeout(timer);
+              if (loaded) clearTimeout(loaded);
+              window.removeEventListener('message', onMessage);
+            }
+            function onMessage(event) {
+              var message = event.data;
+              if (!message || message.protocol !== 'craft-xmind/v1') return;
+              if (message.type === 'loaded' && !loaded) {
+                loaded = setTimeout(function () {
+                  cleanup();
+                  resolve('ok');
+                }, 1200);
+              }
+              if (message.type === 'error') {
+                cleanup();
+                reject(new Error(message.message || 'The mind-map editor could not open the workbook.'));
+              }
+            }
+            window.addEventListener('message', onMessage);
+            window.postMessage({
+              protocol: 'craft-xmind/v1',
+              type: 'load',
+              bytes: array.buffer,
+              fileName: 'render.xmind',
+              sheet: ${JSON.stringify(request.sheet ?? '')}
+            }, '*', [array.buffer]);
+          });
+        })()`)
+        if (settled !== 'ok') throw new Error('The mind-map editor did not report the workbook as loaded.')
+        // The same enlargement a poster takes: `fit` only shrinks, so a small map would be a stamp
+        // in the middle of a mostly-white picture.
+        await page.evaluate(`window.postMessage({ protocol: 'craft-xmind/v1', type: 'cover' }, '*')`)
+        await page.waitForTimeout(400)
+        const bounds = await page.evaluate<string>(`(function () {
+          var el = document.getElementById('mindMapContainer');
+          if (!el) return '';
+          var rect = el.getBoundingClientRect();
+          return JSON.stringify({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
+        })()`)
+        const clip = bounds
+          ? (JSON.parse(bounds) as { x: number; y: number; width: number; height: number })
+          : null
+        const png = await page.screenshot({
+          type: 'png',
+          ...(clip && clip.width > 0 && clip.height > 0 ? { clip } : {}),
+        })
+        return new Uint8Array(png)
+      } catch (error) {
+        if (error instanceof RenderError) throw error
+        throw new RenderError('PRINT_FAILED', `Drawing ${request.path} failed: ${messageOf(error)}`, {
+          cause: error,
+        })
+      } finally {
+        await page.close().catch(() => undefined)
+        await context.close().catch(() => undefined)
+      }
+    })
+  }
+
+
+  /**
    * An html file as a PNG — the hub's half of `html_tool shot`.
    *
    * **The page's scripts run**, because every picture of a page now does: the desktop serves a
@@ -889,12 +988,15 @@ export class ChromiumRenderer implements Renderer {
     const browser = this.#browser
     const office = this.#office
     const drawio = this.#drawio
+    const xmind = this.#xmind
     this.#browser = null
     this.#office = null
     this.#drawio = null
+    this.#xmind = null
     if (browser) await browser.close().catch(() => undefined)
     if (office) await office.stop().catch(() => undefined)
     if (drawio) await drawio.stop().catch(() => undefined)
+    if (xmind) await xmind.stop().catch(() => undefined)
   }
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────
@@ -1105,6 +1207,22 @@ export class ChromiumRenderer implements Renderer {
     const origin = new DrawioOrigin({ dir })
     await origin.start()
     this.#drawio = origin
+    return origin
+  }
+
+  /** The origin the mind-map editor is served from, started on first use. */
+  async #ensureXmind(): Promise<XmindOrigin> {
+    if (this.#xmind) return this.#xmind
+    const dir = this.options.xmindDir ?? getBundledAssetsDir('xmind')
+    if (!dir) {
+      throw new RenderError(
+        'PRINT_FAILED',
+        'The bundled mind-map editor is not installed, so no mind map can be drawn (run: bun scripts/fetch-xmind-assets.ts).',
+      )
+    }
+    const origin = new XmindOrigin({ dir })
+    await origin.start()
+    this.#xmind = origin
     return origin
   }
 

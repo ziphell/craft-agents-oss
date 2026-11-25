@@ -28,6 +28,7 @@ import { registerSettingsHandlers } from './settings'
 import { registerProjectsHandlers } from './projects'
 import { registerReelHandlers } from './reel'
 import { registerDrawioHandlers } from './drawio'
+import { registerXmindHandlers } from './xmind'
 import { registerOfficeHandlers } from './office'
 import { registerTweaksHandlers } from './tweaks'
 import { registerCreationsHandlers } from './creations'
@@ -67,6 +68,7 @@ export function registerCoreRpcHandlers(
   registerProjectsHandlers(server, deps)
   registerReelHandlers(server, deps)
   registerDrawioHandlers(server, deps)
+  registerXmindHandlers(server, deps)
   registerOfficeHandlers(server, deps)
   registerTweaksHandlers(server, deps)
   registerCreationsHandlers(server, deps)

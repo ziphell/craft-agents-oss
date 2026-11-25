@@ -98,6 +98,16 @@ interface DrawioPreview {
 }
 
 /**
+ * A `.xmind` workbook, opened by the mind-map editor.
+ *
+ * The editor reads the zip itself (the file is binary), so this state carries only the path.
+ */
+interface XmindPreview {
+  type: 'xmind'
+  filePath: string
+}
+
+/**
  * An HTML file, read before the window opens for the same reason a diagram is: the window draws
  * what it is handed rather than fetching it, and a file that cannot be read has an error to show
  * instead of an empty box.
@@ -144,6 +154,7 @@ export type FilePreviewState =
   | JSONPreview
   | TextPreview
   | DrawioPreview
+  | XmindPreview
   | HTMLPreview
   | OfficePreview
   | ReelPreview
@@ -241,6 +252,12 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     // A cut is a timeline, not text: the editor loads and saves the document itself.
     if (type === 'reel') {
       setPreviewState({ type: 'reel', filePath: path })
+      return
+    }
+
+    // A workbook is a zip the editor reads itself; there is no text to carry into the window.
+    if (type === 'xmind') {
+      setPreviewState({ type: 'xmind', filePath: path })
       return
     }
 
@@ -355,6 +372,8 @@ function buildInitialTextState(type: FilePreviewType, path: string): FilePreview
       return { type: 'text', filePath: path, content: null }
     case 'drawio':
       return { type: 'drawio', filePath: path, content: null }
+    case 'xmind':
+      return { type: 'xmind', filePath: path }
     case 'html':
       return { type: 'html', filePath: path, content: null }
     case 'reel':

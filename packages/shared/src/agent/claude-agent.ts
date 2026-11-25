@@ -165,6 +165,7 @@ const CONVERTIBLE_FILE_HINTS: Record<string, string> = {
   docx: 'docx_tool read', doc: 'docx_tool read', odt: 'docx_tool read',
   xlsx: 'xlsx_tool read', xls: 'xlsx_tool read', ods: 'xlsx_tool read',
   pptx: 'pptx_tool read', ppt: 'pptx_tool read', odp: 'pptx_tool read',
+  xmind: 'xmind_tool read',
   ics: 'ical-tool read',
 };
 

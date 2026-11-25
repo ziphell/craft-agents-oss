@@ -27,6 +27,10 @@ describe('how a format gets its picture', () => {
     expect(posterSourceFor('drawio')).toEqual({ kind: 'drawio-engine' })
   })
 
+  it('photographs a mind map in the editor that draws it', () => {
+    expect(posterSourceFor('xmind')).toEqual({ kind: 'xmind-engine' })
+  })
+
   it('draws a page and a markdown file on their own routes', () => {
     expect(posterSourceFor('html')).toEqual({ kind: 'web-page' })
     expect(posterSourceFor('md')).toEqual({ kind: 'markdown' })
@@ -42,7 +46,7 @@ describe('how a format gets its picture', () => {
   it('names a route for every format the library lists as a work', () => {
     // `WORK_FORMATS` in the shared package — kept here as a list rather than imported, so adding a
     // work format without a route fails in this file instead of in a card with no picture.
-    for (const format of ['md', 'html', 'drawio', 'docx', 'xlsx', 'pptx', 'pdf']) {
+    for (const format of ['md', 'html', 'drawio', 'xmind', 'docx', 'xlsx', 'pptx', 'pdf']) {
       expect(posterSourceFor(format)).not.toBeNull()
     }
   })

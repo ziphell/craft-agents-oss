@@ -143,6 +143,29 @@ export function extractArtifacts(toolName: string, input: unknown): ArtifactHit[
     return hits
   }
 
+  // The mind-map door writes `--out` (create/read), `--to` (export), and edits its positional
+  // with `apply` — the same three facts the document doors have, in one command line.
+  if (toolName === 'xmind_tool') {
+    const tokens = splitCommand(args.command ?? args.args)
+    if (!tokens.length) return hits
+    const verb = tokens[0]!.toLowerCase()
+    for (const raw of outFlags(tokens)) {
+      hits.push({ raw, role: 'created', explicit: true, tool: toolName })
+    }
+    for (let i = 0; i < tokens.length; i++) {
+      const token = tokens[i]!
+      const target = token === '--to' ? tokens[i + 1] : /^--to=(.*)$/.exec(token)?.[1]
+      if (target && !target.startsWith('-')) {
+        hits.push({ raw: target, role: 'created', explicit: true, tool: toolName })
+      }
+    }
+    if (verb === 'apply') {
+      const positional = firstPositional(tokens)
+      if (positional) hits.push({ raw: positional, role: 'modified', explicit: false, tool: toolName })
+    }
+    return hits
+  }
+
   // The app's own tools take a command line rather than named arguments.
   if (OFFICE_DOC_TOOLS.has(toolName) || toolName === 'drawio_tool' || toolName === 'browser_tool') {
     const tokens = splitCommand(args.command ?? args.args)
@@ -192,6 +215,7 @@ export const ARTIFACT_TOOLS: readonly string[] = [
   ...Object.keys(FILE_PATH_TOOLS),
   ...OFFICE_DOC_TOOLS,
   'drawio_tool',
+  'xmind_tool',
   'browser_tool',
   'media_tool',
   'transform_data',

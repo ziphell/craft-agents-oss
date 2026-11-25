@@ -491,6 +491,7 @@ const EXPECTED_CHANNELS: string[] = [
   'workspaces:checkSlug',
   'workspaces:create',
   'workspaces:get',
+  'xmind:getOrigin',
 ]
 const EXPECTED_COUNT = EXPECTED_CHANNELS.length
 // End auto-generated

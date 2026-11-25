@@ -588,6 +588,7 @@ export const CHANNEL_MAP = {
   onProjectsChanged: listener(RPC_CHANNELS.projects.CHANGED),
 
   getDrawioOrigin: invoke(RPC_CHANNELS.drawio.GET_ORIGIN),
+  getXmindOrigin: invoke(RPC_CHANNELS.xmind.GET_ORIGIN),
   getOfficeOrigin: invoke(RPC_CHANNELS.office.GET_ORIGIN),
   exportOfficePdf: invoke(RPC_CHANNELS.office.EXPORT_PDF),
   exportOfficePages: invoke(RPC_CHANNELS.office.EXPORT_PAGES),

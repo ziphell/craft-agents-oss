@@ -50,6 +50,9 @@ export interface HandlerDeps<
    */
   drawioOrigin?: () => string | null
 
+  /** The mind-map editor's origin, on the same terms as `drawioOrigin`. */
+  xmindOrigin?: () => string | null
+
   /**
    * The origin the vendored GenOffice editors are served at, from a host that can serve one.
    *

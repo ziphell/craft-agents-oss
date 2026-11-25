@@ -24,6 +24,7 @@ import { MarkdownJsonBlock } from './MarkdownJsonBlock'
 import { MarkdownLatexBlock } from './MarkdownLatexBlock'
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock'
 import { MarkdownMindmapBlock } from './MarkdownMindmapBlock'
+import { MarkdownXmindBlock } from './MarkdownXmindBlock'
 import { MarkdownOfficeBlock } from './MarkdownOfficeBlock'
 import { MarkdownPdfBlock } from './MarkdownPdfBlock'
 import { MarkdownSpreadsheetBlock } from './MarkdownSpreadsheetBlock'
@@ -93,6 +94,7 @@ const FENCE_COMPONENTS: Record<FenceDrawing, FenceRenderer> = {
   'drawio-preview': ({ code, className, ctx }) => (
     <MarkdownDrawioBlock code={code} className={className} interactive={ctx.interactive ?? true} />
   ),
+  'xmind-preview': ({ code, className }) => <MarkdownXmindBlock code={code} className={className} />,
   'html-preview': ({ code, className }) => <MarkdownHtmlBlock code={code} className={className} />,
   'office-preview': ({ code, className }) => <MarkdownOfficeBlock code={code} className={className} />,
   'pdf-preview': ({ code, className }) => <MarkdownPdfBlock code={code} className={className} />,
