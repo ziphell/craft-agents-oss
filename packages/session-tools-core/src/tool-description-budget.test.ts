@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { OFFICE_DOMAINS } from './office-domains.ts'
 import { TOOL_DESCRIPTIONS } from './tool-defs.ts'
 
@@ -12,11 +14,11 @@ import { TOOL_DESCRIPTIONS } from './tool-defs.ts'
  * five doors now, and the ceiling below is what keeps each of them from growing back into a manual.
  */
 const BUDGETS: Record<string, number> = {
-  docx_tool: 500,
-  xlsx_tool: 500,
-  pptx_tool: 550,
-  pdf_tool: 450,
-  convert_tool: 400,
+  docx_tool: 100,
+  xlsx_tool: 100,
+  pptx_tool: 120,
+  pdf_tool: 100,
+  convert_tool: 90,
   drawio_tool: 750,
   // A workbook is a zip with a JSON document; the brief is the command index and the op names.
   xmind_tool: 900,
@@ -71,4 +73,24 @@ describe('tool description budgets', () => {
       }
     }
   })
+})
+
+/**
+ * The guides are the other half of the budget: a brief may stay short only because the guide it names
+ * holds the detail. The bundled folder is the source of truth — `~/.craft-agent/docs` is synced from
+ * it on every launch — so a guide that lost a command, or still names the pre-split `office_tool`, is
+ * a door whose brief points at an answer that is not there.
+ */
+const GUIDES_DIR = resolve(import.meta.dir, '../../../apps/electron/resources/docs')
+
+describe('document guides', () => {
+  for (const door of OFFICE_DOMAINS) {
+    it(`${door.docFile} documents every command ${door.toolName} answers`, () => {
+      const guide = readFileSync(join(GUIDES_DIR, door.docFile), 'utf8')
+      expect(guide).not.toContain('office_tool')
+      for (const command of door.commands) {
+        expect(guide).toMatch(new RegExp(`${door.toolName}\\s+${command}\\b`))
+      }
+    })
+  }
 })

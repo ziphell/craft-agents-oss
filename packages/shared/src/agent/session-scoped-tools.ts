@@ -423,6 +423,16 @@ export function getSessionScopedTools(
     // The surface latches the first appearance, so adding, disabling or removing an account later
     // does not change the list — and a machine that never set either up does not pay for the briefs.
     tools.push(
+      // The document doors — five tools, one dispatcher. Each is its own door so a session pays
+      // for the format it holds rather than four it does not (see `office-domains.ts`).
+      ...createOfficeTools({
+        sessionId,
+        workspaceRootPath,
+        getSessionInfo: () => {
+          const callbacks = getSessionScopedToolCallbacks(sessionId);
+          return callbacks?.getSessionInfoFn?.() ?? null;
+        },
+      }),
       ...createHtmlTools({
         sessionId,
         workspaceRootPath,

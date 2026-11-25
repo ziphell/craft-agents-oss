@@ -1,13 +1,13 @@
 # PDF: reading it, and assembling pages
 
-`office_tool pdf …` never needs a renderer — pdfium and pdf-lib do the work in this process.
-The commands themselves are the `pdf_tool` brief; this is the detail behind them.
+`pdf_tool pdf …` never needs a renderer — pdfium and pdf-lib do the work in this process.
+This is the whole guide: every command, and the rules behind them.
 
 ## Reading it
 
 ```bash
-office_tool pdf report.pdf --range 1-5          # the text layer, page by page
-office_tool pdf help                            # every page-and-mark command
+pdf_tool pdf report.pdf --range 1-5          # the text layer, page by page
+pdf_tool pdf help                            # every page-and-mark command
 ```
 
 The text layer, page by page (1-based), with the page size and the document's title/author. Reads
@@ -18,10 +18,10 @@ model is for what the page means.
 ## Scanned pages — one page at a time
 
 ```bash
-office_tool pdf ocr scan.pdf --page 3                      # the words on page 3
-office_tool pdf ocr scan.pdf --page 3 --json               # + line boxes and confidence
-office_tool pdf ocr scan.pdf --page 3 --out page-3.md      # write .txt / .md / .json
-office_tool pdf ocr report.pdf --page 3 --force            # read the pixels even though it has text
+pdf_tool pdf ocr scan.pdf --page 3                      # the words on page 3
+pdf_tool pdf ocr scan.pdf --page 3 --json               # + line boxes and confidence
+pdf_tool pdf ocr scan.pdf --page 3 --out page-3.md      # write .txt / .md / .json
+pdf_tool pdf ocr report.pdf --page 3 --force            # read the pixels even though it has text
 ```
 
 `pdf ocr` draws the one page you name with pdfium and reads it with the bundled PP-OCR model — no
@@ -41,19 +41,29 @@ goes through the recogniser: no text at all, **or** one picture across 70% of th
 the scanned sheet whose letterhead is the only real text, which used to be mistaken for a text page.
 `--force` reads the pixels regardless; `textLayerChars` and `imageCoverage` ride every answer.
 
+## Looking at a page
+
+```bash
+pdf_tool render report.pdf --page 2                      # the page, in the reply
+pdf_tool render report.pdf --page 2 --scale 2 --out shots/   # keep the picture
+```
+
+`render` draws the page with pdfium — no window, no renderer. Pages count from 1; `--scale 2` is
+144 dpi. Without `--out` the page goes into the reply and nothing is kept on disk.
+
 ## Pages and marks — one file in, one file out, `--out` required:
 
 ```bash
-office_tool pdf info report.pdf                                     # pages, sizes, metadata, form fields
-office_tool pdf split report.pdf --pages "1-3,7" --out part.pdf      # keep those pages
-office_tool pdf reorder report.pdf --order "3,1,2" --out fixed.pdf   # same pages, that order
-office_tool pdf merge cover.pdf body.pdf --out report.pdf            # one file, that order
-office_tool pdf rotate scan.pdf --angle 90 --out upright.pdf
-office_tool pdf crop scan.pdf --rect "0.05,0.05,0.95,0.95" --out trimmed.pdf
-office_tool pdf watermark draft.pdf --text "CONFIDENTIAL" --opacity 0.12 --out draft-marked.pdf
-office_tool pdf header-footer report.pdf --text "内部资料 {page}" --out numbered.pdf
-office_tool pdf from-image shot1.png shot2.jpg --out shots.pdf       # one page per image
-office_tool pdf fill-form form.pdf --data values.json --out filled.pdf
+pdf_tool pdf info report.pdf                                     # pages, sizes, metadata, form fields
+pdf_tool pdf split report.pdf --pages "1-3,7" --out part.pdf      # keep those pages
+pdf_tool pdf reorder report.pdf --order "3,1,2" --out fixed.pdf   # same pages, that order
+pdf_tool pdf merge cover.pdf body.pdf --out report.pdf            # one file, that order
+pdf_tool pdf rotate scan.pdf --angle 90 --out upright.pdf
+pdf_tool pdf crop scan.pdf --rect "0.05,0.05,0.95,0.95" --out trimmed.pdf
+pdf_tool pdf watermark draft.pdf --text "CONFIDENTIAL" --opacity 0.12 --out draft-marked.pdf
+pdf_tool pdf header-footer report.pdf --text "内部资料 {page}" --out numbered.pdf
+pdf_tool pdf from-image shot1.png shot2.jpg --out shots.pdf       # one page per image
+pdf_tool pdf fill-form form.pdf --data values.json --out filled.pdf
 ```
 
 - Pages count from **1**, everywhere; `--rect` is fractions of the page (0–1).

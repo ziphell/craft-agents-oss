@@ -417,117 +417,38 @@ export const TOOL_DESCRIPTIONS = {
   // The five document doors. The table in `office-domains.ts` says which tool answers what;
   // the briefs live here with every other tool's, because a brief is prompt text and this is where
   // prompt text is kept.
-  docx_tool: `Make and change **Word** documents. One command per call — string or array input, no batching. A flag this tool does not
-read is an error, never a silent default; a relative path counts from the session.
+  docx_tool: `Make and change **Word** \`.docx\` files. One command per call — string or array input, no batching.
 
-A \`.docx\` is a file, not a reply: reach for it when the deliverable is something a person opens in
-Word or in the app's own editor. **You never write its bytes** — it is a zip of XML parts that must
-agree, and a file that half-agrees opens in one program and not the next, days later. The engine
-writes it; this is the door. Read \`docs/docx-tools.md\` before your first command.
+You never write its bytes; the engine does. Read \`docs/docx-tools.md\` before your first command: it
+is the command index and the rules that keep a file opening everywhere.
 
-\`create <source.md> --out <file.docx> [--force]\` — write the Markdown first; headings, lists, tables,
-code and links carry over, and an existing \`--out\` is refused without \`--force\`.
-\`read <file.docx>\` — its blocks, numbered. Those ids are what \`apply\` addresses: a guessed index
-lands in the wrong paragraph without complaint.
-\`apply <file.docx> --ops <ops.json> [--dry-run] [--track]\` — structured edits in place; \`--track\`
-makes them revisions of an author a person accepts or rejects, which is the right call on a document
-you did not write. Only what you change is rewritten.
-\`edit-selection <file> --from N --to M --expect "…" --text "…"\` — one span, changed **inside the
-editor showing the file**: one undo step, nothing on disk until the person saves.
-\`merge <template.docx> --data <json|file> --out <file>\` — fill \`{{key}}\` placeholders.
-\`compare <a.docx> <b.docx> --out <redline.docx>\` — the difference, as tracked revisions.
-\`check <file.docx>\` — stale TOC, broken refs, leftover placeholders; changes nothing.
-\`render <file.docx> [--page n]\` — a page as a picture, drawn by the document's own editor (no print, no PDF).
+Commands: \`create\`, \`read\`, \`apply\`, \`edit-selection\`, \`merge\`, \`compare\`, \`check\`, \`render\`.`,
+  xlsx_tool: `Make and change **Excel** workbooks. One command per call — string or array input, no batching.
 
-Another format is another tool: \`.xlsx\` → \`xlsx_tool\`, \`.pptx\` → \`pptx_tool\`, \`.pdf\` → \`pdf_tool\`.
-Turning one format into another, including \`--to pdf\`, is \`convert_tool\`.`,
-  xlsx_tool: `Make and change **Excel** workbooks. One command per call — string or array input, no batching. A flag this tool does not
-read is an error, never a silent default; a relative path counts from the session.
+You never write its bytes; the engine does. Read \`docs/xlsx-tools.md\` before your first command: it
+has the input shapes, the ops, and the fingerprints that stop a block you did not read from being
+overwritten.
 
-A \`.xlsx\` is a file, not a reply, and **you never write its bytes** — the engine does, through the
-same write path the app's editor uses. Read \`docs/xlsx-tools.md\` before your first command.
+Commands: \`create\`, \`sheets\`, \`read\`, \`apply\`, \`write-range\`, \`merge\`, \`check\`, \`shot\`.`,
+  pptx_tool: `Make and change **PowerPoint** decks. One command per call — string or array input, no batching.
 
-\`create <source.csv|source.json> --out <file.xlsx> [--header] [--force]\` — the first row is the
-header; a \`.json\` is a 2-D array of rows or \`{"sheets":[{"name","rows"}]}\`, and a string starting
-with \`=\` is a formula. **A Markdown table is not read** — write the CSV first.
-\`sheets from <file.md|file.html> --out <file.xlsx>\` — the tables a document holds, one sheet each.
-\`read <file.xlsx> [--sheet <n>] [--stats]\` — sheets, used ranges, formulas; cells as \`A1:B2\`.
-\`apply <file.xlsx> --ops <ops.json> [--dry-run] [--track]\` — cell, range and sheet ops.
-\`write-range <file.xlsx> --range A1:B2 --values <rows.json> [--expect-empty | --expect <rows.json>]\`
-— one block of cells, written **inside the editor showing the workbook**: one undoable step, and the
-fingerprint is required, because a block that no longer holds what you read must not be overwritten.
-\`merge <template.xlsx> --data <json|file> --out <file>\` — fill \`{{key}}\` placeholders.
-\`check <file.xlsx>\` — formula errors and broken names; changes nothing.
-\`shot <file.xlsx> [--sheet <name>] [--range A1] [--out <file>]\` — a picture of the grid in the reply: column widths, conditional colours, whether it reads as a table. It scrolls to that cell and photographs the window; a sheet has no pages, so this is not \`render\` and the picture is not the whole sheet.
+You never write its bytes; the engine does, and it will not choose a layout for you. Read
+\`docs/pptx-tools.md\` before your first command: the page format, the staged build and the checks.
 
-Another format is another tool: \`.docx\` → \`docx_tool\`, \`.pptx\` → \`pptx_tool\`, \`.pdf\` → \`pdf_tool\`;
-conversions are \`convert_tool\`.`,
-  pptx_tool: `Make and change **PowerPoint** decks. One command per call — string or array input, no batching. A flag this tool does not
-read is an error, never a silent default; a relative path counts from the session.
+Commands: \`create\`, \`read\`, \`apply\`, \`replace-slide-text\`, \`merge\`, \`check\`, \`render\`,
+\`deck_start\`, \`deck_page\`, \`deck_build\`, \`deck_replace\`.`,
+  pdf_tool: `Read, split and mark **PDF** files. One command per call — string or array input, no batching.
 
-A \`.pptx\` is a file, not a reply, and **you never write its bytes** — the engine does. Prose is not a
-deck: the builder will not decide a layout for you. Read \`docs/pptx-tools.md\` before your first
-command.
+Needs no renderer: pdfium and pdf-lib work in this process. Read \`docs/pdf-tools.md\` before your
+first command: the text layer, local OCR, the page-and-mark verbs and the fonts a page can carry.
 
-\`create --ops <ops.json> --out <file.pptx>\` — a JSON array of slide ops (\`guide slides\` prints them).
-\`create --spec <spec.json|dir> --out <file.pptx>\` — pages of px-positioned elements on a 1280×720
-canvas (\`guide slides spec\`). Up to about five slides, one \`create\` is enough.
-\`read <file.pptx> [--slide n]\` — slides and element ids; those ids are what \`apply\` addresses.
-\`apply <file.pptx> --ops <ops.json> [--dry-run]\` — text, element, table and slide ops.
-\`replace-slide-text <file.pptx> --slide N --find "…" --replace "…" --count <n>\` — one phrase, changed
-**inside the editor showing the deck**: one undo step, formatting kept, and \`--count\` is the
-fingerprint that stops a half-replacement.
-\`merge <template.pptx> --data <json|file> --out <file>\` — fill \`{{key}}\` placeholders.
-\`check <file.pptx>\` — overflow, out-of-bounds, overlaps; changes nothing.
-\`render <file.pptx> [--slide n]\` — a slide as a picture, drawn by the deck editor's own slideshow (no print, no PDF).
+Commands: \`pdf\`, \`render\`.`,
+  convert_tool: `Turn one document format into another. One command per call — string or array input, no batching.
 
-A deck someone will present is built in stages, one page at a time, and the folder is the state:
-\`deck_start <dir> --style <style.md> --outline <outline.json>\`, then \`deck_page <dir> --index <n>
---page <page.json>\` per page, then \`deck_build <dir>\`; \`deck_replace\` rebuilds one slide. A page
-that fails its check is not kept. The staged flow is in the guide.
+Read \`docs/convert-tools.md\` before your first command: it is the matrix, and it names the directions
+that do not exist. The output format decides which door owns the file afterwards.
 
-Another format is another tool, and conversions are \`convert_tool\`.`,
-  pdf_tool: `Read, split and mark **PDF** files. One command per call — string or array input, no batching. A flag this tool does not
-read is an error, never a silent default; a relative path counts from the session.
-
-None of this needs a renderer: pdfium and pdf-lib do the work in this process, so a host with no
-Chromium can still read and assemble pages. Read \`docs/pdf-tools.md\` before your first command.
-
-\`pdf <file.pdf> [--page n | --range a-b] [--password <pw>]\` — the text layer, page by page (1-based),
-with the page size and title. A scanned page comes back empty: that is a scan — ask \`pdf ocr\` for
-one page, or a vision model for what it means.
-\`pdf ocr <file.pdf> --page n [--json] [--out <file>] [--force]\` — the words on one page, read by this
-machine's OCR (no upload). One page per call; \`--out\` writes .txt, .md or .json. A page whose own
-text layer already says enough is answered with that text instead (\`engine: "text-layer"\`), and only
-a scan — no text, or one picture across most of the page — is read from its pixels; \`--force\` reads
-them anyway.
-\`pdf help\` — every page-and-mark verb: \`info\`, \`split\`, \`reorder\`, \`duplicate\`, \`crop\`, \`nup\`,
-\`merge\`, \`rotate\`, \`watermark\`, \`header-footer\`, \`from-image\`, \`fill-form\`. One file in, one file
-out, \`--out\` required, pages counted from 1.
-\`render <file.pdf> [--page n] [--scale n]\` — a page as a picture, from pdfium, no window.
-
-A form's fields are \`pdf info\` and \`pdf fill-form\`; text this tool *draws* (a watermark, a header)
-uses a standard Latin-1 font, so Chinese comes back as \`?\` — the app's editor embeds your fonts and
-is the way to get Chinese onto a page. No encryption writing and no redaction here; those are the
-app's.
-
-Making a PDF from something else is \`convert_tool\`'s job, not this one.`,
-  convert_tool: `Turn one document format into another. One command per call — string or array input, no batching. A flag this tool does not
-read is an error, never a silent default; a relative path counts from the session.
-
-\`convert <file> --to pdf|docx|xlsx|pptx|md|html|csv [--out <file>] [--sheet <n>] [--password <pw>]\`
-
-This is the one door whose source and target disagree, which is why conversions live here and not in
-the format tools: whichever way you go, there is nothing to look up. Read \`docs/convert-tools.md\`
-before your first command — it is the matrix, and it names the directions that do not exist.
-
-What runs where: \`md\`, \`csv\` and the other text targets are engine work and run anywhere. \`--to pdf\`,
-and \`--to html\` from a Word file, are **prints** — something has to lay the document out, and that is
-the app on a desktop or a headless Chromium on a hub. When this host has neither, the command says
-so by name instead of half-doing it.
-
-The output format also decides who reads the result next: a \`.xlsx\` you just made is \`xlsx_tool\`'s to
-change, a \`.docx\` is \`docx_tool\`'s.`,
+Command: \`convert\`.`,
   SubmitPlan: `Submit a plan for user review.
 
 Call this after you have written your plan to a markdown file using the Write tool.
