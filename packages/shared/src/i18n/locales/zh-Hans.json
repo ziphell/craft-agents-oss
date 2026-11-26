@@ -1694,6 +1694,8 @@
   "projectFlow.session": "查看对话",
   "projectFlow.to": "往哪去",
   "projectFlow.toEmpty": "还没有东西由它生成。",
+  "projectInfo.agentEditing": "Agent 剪辑",
+  "projectInfo.agentEditingHint": "允许 agent 在这个项目里剪辑视频：它会编辑面板正在看的那条时间线。默认关闭。",
   "projectInfo.assetUploaded": "已上传 {{name}}",
   "projectInfo.browserProfile": "浏览器 Profile",
   "projectInfo.browserProfileHint": "这个项目里的对话默认使用的浏览器 Profile；留空则使用工作区默认。",

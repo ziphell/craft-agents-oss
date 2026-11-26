@@ -253,6 +253,13 @@ export function getSessionScopedTools(
    * follows the content root.
    */
   hasProject: boolean,
+  /**
+   * Whether this project lets the agent cut video (`reel_tool`).
+   *
+   * A project setting, off unless the project turned it on. A conversation in no project has
+   * nowhere to put a cut, so this is only ever true beside `hasProject`.
+   */
+  agentEditing: boolean,
 ): ReturnType<typeof createSdkMcpServer> {
   // The surface this list is built for. Read per call rather than cached with the tool list, so a
   // switch turned on in Settings applies from the next message on. The signature is part of the
@@ -262,7 +269,7 @@ export function getSessionScopedTools(
   // so the list changes only at the moments the cached prefix is being rewritten anyway.
   const surface = getToolSurfaceState(sessionId);
   const hasDevices = surface.devices;
-  const cacheKey = `${sessionId}::${workspaceRootPath}::${hasProject ? 'project' : 'session'}::${toolSurfaceSignature(surface)}`;
+  const cacheKey = `${sessionId}::${workspaceRootPath}::${hasProject ? 'project' : 'session'}::${agentEditing ? 'cut' : '-'}::${toolSurfaceSignature(surface)}`;
 
   // Return cached tools if available, but always create a fresh MCP server wrapper
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -316,6 +323,9 @@ export function getSessionScopedTools(
       hasDevices,
     })
       .filter(def => def.handler !== null) // Skip backend-specific tools (call_llm)
+      // Cutting is a project's opt-in: the door is in the registry either way, so the switch
+      // belongs here rather than in the core filter (which also classifies safe-mode behaviour).
+      .filter(def => agentEditing || def.name !== 'reel_tool')
       .map(def => registryTool(def.name, def.inputSchema.shape));
 
     // Add call_llm — backend-specific (not in registry handler)

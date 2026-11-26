@@ -252,6 +252,20 @@ export function loadProjectById(
 }
 
 /**
+ * Whether a project lets the agent cut video (`reel_tool`).
+ *
+ * Off unless the project says so, and off for a conversation that is in no project: a cut lives in
+ * the project's own `reels/` folder, which is the only place one belongs.
+ */
+export function isAgentEditingEnabled(
+  workspaceRootPath: string,
+  projectId: string | undefined,
+): boolean {
+  if (!projectId) return false;
+  return loadProjectById(workspaceRootPath, projectId)?.config.agentEditing === true;
+}
+
+/**
  * Load all projects for a workspace.
  */
 export function loadWorkspaceProjects(workspaceRootPath: string): LoadedProject[] {

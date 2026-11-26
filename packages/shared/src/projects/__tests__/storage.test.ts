@@ -11,6 +11,7 @@ import { estimateTokensDensityAware } from '../../utils/large-response.ts';
 import {
   createProject,
   getProjectMemoryPath,
+  isAgentEditingEnabled,
   loadProjectConfig,
   loadProjectMemory,
   sanitizeAssetFilename,
@@ -111,6 +112,29 @@ describe('updateProject', () => {
     updateProject(workspaceRoot, slug, { name: 'Renamed' });
 
     expect(loadProjectConfig(workspaceRoot, slug)?.workingDirectory).toBe(before as string);
+  });
+});
+
+describe('agentEditing', () => {
+  it('is off for a project that never turned it on, and for a conversation in no project', () => {
+    const slug = makeProjectSlug();
+    const config = loadProjectConfig(workspaceRoot, slug);
+
+    expect(config?.agentEditing).toBeUndefined();
+    expect(isAgentEditingEnabled(workspaceRoot, config?.id)).toBe(false);
+    expect(isAgentEditingEnabled(workspaceRoot, undefined)).toBe(false);
+  });
+
+  it('follows the project switch, and a boolean false is stored rather than dropped', () => {
+    const slug = makeProjectSlug();
+    const id = loadProjectConfig(workspaceRoot, slug)!.id;
+
+    updateProject(workspaceRoot, slug, { agentEditing: true });
+    expect(isAgentEditingEnabled(workspaceRoot, id)).toBe(true);
+
+    updateProject(workspaceRoot, slug, { agentEditing: false });
+    expect(loadProjectConfig(workspaceRoot, slug)?.agentEditing).toBe(false);
+    expect(isAgentEditingEnabled(workspaceRoot, id)).toBe(false);
   });
 });
 

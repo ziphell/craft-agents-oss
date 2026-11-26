@@ -46,6 +46,13 @@ export interface ProjectConfig {
    * Optional: empty means "follow the workspace default". A conversation can still pick its own.
    */
   browserProfile?: string;
+  /**
+   * Whether the agent may cut video in this project (`reel_tool`).
+   *
+   * Off unless stated: cutting is a specialised, long-running kind of work, and every conversation
+   * in the project would otherwise carry the tool's brief and the cut's rules in its prompt.
+   */
+  agentEditing?: boolean;
   /** Free-form text injected into the system prompt as project context */
   details?: string;
   /** Optional color theme ID for project-branded UI */

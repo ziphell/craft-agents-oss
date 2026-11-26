@@ -23,7 +23,7 @@ import {
 import type { McpClientPool } from '../mcp/mcp-pool.ts';
 import { proxyToolName } from '../mcp/proxy-tool-name.ts';
 import { loadPlanFromPath, type SessionConfig as Session } from '../sessions/storage.ts';
-import { loadProjectById, getProjectAssetsPath, listProjectAssets, getProjectMemoryPath, loadProjectMemory } from '../projects/storage.ts';
+import { loadProjectById, getProjectAssetsPath, listProjectAssets, getProjectMemoryPath, loadProjectMemory, isAgentEditingEnabled } from '../projects/storage.ts';
 import { DEFAULT_MODEL, isClaudeModel, isAdaptiveThinkingAlwaysOnModel, getDefaultSummarizationModel, getModelContextWindow } from '../config/models.ts';
 import { getCredentialManager } from '../credentials/index.ts';
 import { loadPreferences, formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
@@ -3063,6 +3063,8 @@ This is a branched conversation. All prior messages in this conversation are par
         this.workspaceRootPath,
         undefined,
         Boolean(this.config.session?.projectId),
+        // A project setting, off unless the project turned it on.
+        isAgentEditingEnabled(this.workspaceRootPath, this.config.session?.projectId),
       ),
       // Per-source proxy servers from centralized MCP pool (MCP + API sources)
       // Each source gets its own SDK server keyed by slug (e.g., 'linear', 'github', 'gmail')

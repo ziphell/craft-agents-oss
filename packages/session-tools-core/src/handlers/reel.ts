@@ -712,6 +712,11 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
   if (!roots.projectDir) {
     return fail('剪辑需要一个项目：这个会话还没有绑定项目。先在项目里开始一个会话，再创建剪辑。')
   }
+  // The project's own switch, off unless it was turned on. A host that does not resolve it sends
+  // nothing, and the visibility rule in the backend has already kept the tool out of the list.
+  if (info?.agentEditing === false) {
+    return fail('这个项目没有开启「让 agent 剪辑」：在项目设置的开关里打开，再来。')
+  }
   const projectDir = roots.projectDir
   const cuts = cutsOf(projectDir)
 

@@ -61,6 +61,23 @@ describe('reel_tool outside a project', () => {
   })
 })
 
+describe('reel_tool when the project has it off', () => {
+  test('refuses a write and names the switch', async () => {
+    const off = {
+      sessionId: 's1',
+      workspacePath: workspace,
+      workingDirectory: project,
+      getSessionInfo: () => ({ projectId: 'p1', agentEditing: false }),
+    } as unknown as SessionToolContext
+
+    const result = await handleReelTool(off, { command: 'create --name 预告' })
+
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toContain('没有开启')
+    expect(existsSync(join(project, 'reels', '预告.reel'))).toBe(false)
+  })
+})
+
 describe('reel_tool help', () => {
   test('the short reference points at `help all`, which carries every op shape', async () => {
     const short = textOf(await handleReelTool(ctx(project), { command: 'help' }))

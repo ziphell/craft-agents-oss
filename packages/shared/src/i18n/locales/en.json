@@ -1694,6 +1694,8 @@
   "projectFlow.session": "Open the conversation",
   "projectFlow.to": "Used in",
   "projectFlow.toEmpty": "Nothing has been made from it yet.",
+  "projectInfo.agentEditing": "Agent editing",
+  "projectInfo.agentEditingHint": "Let the agent cut video in this project: it can edit the same timelines the panel shows. Off by default.",
   "projectInfo.assetUploaded": "Uploaded {{name}}",
   "projectInfo.browserProfile": "Browser Profile",
   "projectInfo.browserProfileHint": "Conversations in this project use this browser profile by default. Leave empty to follow the workspace default.",

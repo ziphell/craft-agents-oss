@@ -30,6 +30,7 @@ export {
   loadProject,
   loadProjectById,
   loadWorkspaceProjects,
+  isAgentEditingEnabled,
   // Create/update/delete
   generateProjectSlug,
   createProject,

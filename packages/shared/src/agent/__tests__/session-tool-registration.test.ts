@@ -41,11 +41,17 @@ function setupConfigDir(): { configDir: string; workspaceRoot: string } {
 }
 
 /** Build the Claude session server in a subprocess and answer the tool names it registered. */
-function registeredToolNames(configDir: string, workspaceRoot: string): string[] {
+function registeredToolNames(
+  configDir: string,
+  workspaceRoot: string,
+): { on: string[]; off: string[] } {
   const script = `
     const { getSessionScopedTools } = await import(${JSON.stringify(SESSION_TOOLS_PATH)});
-    const server = getSessionScopedTools('session-test', ${JSON.stringify(workspaceRoot)}, 'ws-test', true);
-    console.log(Object.keys(server.instance._registeredTools).sort().join('\\n'));
+    const build = (agentEditing) => Object.keys(
+      getSessionScopedTools('session-test', ${JSON.stringify(workspaceRoot)}, 'ws-test', true, agentEditing)
+        .instance._registeredTools,
+    ).sort();
+    console.log(JSON.stringify({ on: build(true), off: build(false) }));
   `
   const run = Bun.spawnSync([process.execPath, '--eval', script], {
     env: { ...process.env, CRAFT_CONFIG_DIR: configDir },
@@ -55,16 +61,19 @@ function registeredToolNames(configDir: string, workspaceRoot: string): string[]
   if (run.exitCode !== 0) {
     throw new Error(`session tool build failed (exit ${run.exitCode})\nstderr:\n${run.stderr.toString()}`)
   }
-  return run.stdout.toString().trim().split('\n').filter(Boolean)
+  return JSON.parse(run.stdout.toString().trim())
 }
 
 describe('Claude session tool registration', () => {
   let names: string[] = []
+  let off: string[] = []
 
   beforeAll(() => {
     const { configDir, workspaceRoot } = setupConfigDir()
-    names = registeredToolNames(configDir, workspaceRoot)
-  })
+    const built = registeredToolNames(configDir, workspaceRoot)
+    names = built.on
+    off = built.off
+  }, 30_000)
 
   it('registers every document door, not just the name in the parity list', () => {
     expect(names).toEqual(expect.arrayContaining([...OFFICE_TOOL_NAMES]))
@@ -72,5 +81,10 @@ describe('Claude session tool registration', () => {
 
   it('registers the doors that need no switch or host capability', () => {
     expect(names).toEqual(expect.arrayContaining(['drawio_tool', 'xmind_tool', 'markdown_tool', 'html_tool']))
+  })
+
+  it('offers the cutting door only when the project turned it on', () => {
+    expect(names).toContain('reel_tool')
+    expect(off).not.toContain('reel_tool')
   })
 })

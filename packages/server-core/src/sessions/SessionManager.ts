@@ -55,7 +55,7 @@ import {
 } from '@craft-agent/shared/config'
 import type { ActiveSessionInfo, ContextUsageSnapshot, PermissionRisk, SessionProcessingStatus } from '@craft-agent/core/types'
 import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
-import { loadProjectById, loadProjectConfig } from '@craft-agent/shared/projects'
+import { loadProjectById, loadProjectConfig, isAgentEditingEnabled } from '@craft-agent/shared/projects'
 import { formatChildReport, type ChildReportEntry } from './child-report'
 import { formatRunReport, type RunReportEntry } from './run-report'
 import type { RunSettledInfo } from '../tasks/TaskRunner'
@@ -6259,6 +6259,11 @@ export class SessionManager implements ISessionManager {
             createdAt: session.createdAt ?? 0,
             workingDirectory: session.workingDirectory,
             projectId: session.projectId,
+            // A project setting, off unless the project turned it on. Resolved here so a call that
+            // outlives the switch still refuses instead of writing a cut the project does not want.
+            agentEditing: session.projectId
+              ? isAgentEditingEnabled(managed.workspace.rootPath, session.projectId)
+              : false,
             llmConnection: session.llmConnection,
             model: session.model,
             isActive: session.agent != null,

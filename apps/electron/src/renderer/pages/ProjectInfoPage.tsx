@@ -39,6 +39,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 import { PROJECT_COLOR_PALETTE } from '@/utils/project-colors'
@@ -80,6 +81,7 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
   const [editDescription, setEditDescription] = useState('')
   const [editWorkingDir, setEditWorkingDir] = useState('')
   const [editBrowserProfile, setEditBrowserProfile] = useState('')
+  const [editAgentEditing, setEditAgentEditing] = useState(false)
   const [editDetails, setEditDetails] = useState('')
   const [editColor, setEditColor] = useState<string>('')
   const [saving, setSaving] = useState(false)
@@ -111,6 +113,7 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
       setEditDescription(loaded.config.description ?? '')
       setEditWorkingDir(loaded.config.workingDirectory ?? '')
       setEditBrowserProfile(loaded.config.browserProfile ?? '')
+      setEditAgentEditing(loaded.config.agentEditing === true)
       setEditDetails(loaded.config.details ?? '')
       setEditColor(loaded.config.color ?? '')
     } catch (err) {
@@ -185,6 +188,9 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
         description: editDescription.trim(),
         workingDirectory: editWorkingDir.trim(),
         browserProfile: editBrowserProfile.trim(),
+        // The switch is a boolean, so it travels as one: `false` is a real answer here, and the
+        // writer keeps it (unlike the text fields, where '' is the clear).
+        agentEditing: editAgentEditing,
         details: editDetails.trim(),
         color: editColor.trim(),
       })
@@ -195,7 +201,7 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
     } finally {
       setSaving(false)
     }
-  }, [workspaceId, project, editName, editDescription, editWorkingDir, editBrowserProfile, editDetails, editColor, t])
+  }, [workspaceId, project, editName, editDescription, editWorkingDir, editBrowserProfile, editAgentEditing, editDetails, editColor, t])
 
   const handleDeleteProject = useCallback(async () => {
     if (!workspaceId || !project) return
@@ -336,6 +342,18 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
                   >
                     {t('settings.browser.manageProfiles', 'Manage profiles')}
                   </button>
+                </Field>
+                <Field
+                  label={t('projectInfo.agentEditing')}
+                  hint={t('projectInfo.agentEditingHint')}
+                >
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      checked={editAgentEditing}
+                      onCheckedChange={setEditAgentEditing}
+                      aria-label={t('projectInfo.agentEditing')}
+                    />
+                  </div>
                 </Field>
                 <Field
                   label={t('projectInfo.color')}

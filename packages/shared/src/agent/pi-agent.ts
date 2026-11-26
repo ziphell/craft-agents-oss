@@ -49,7 +49,7 @@ import { EventQueue } from './backend/event-queue.ts';
 import { getSystemPrompt } from '../prompts/system.ts';
 import { PromptDriftNotices, collectPromptDrift, formatPromptDriftNotice } from './core/prompt-drift.ts';
 import { formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
-import { loadProjectById, getProjectAssetsPath, listProjectAssets, getProjectMemoryPath, loadProjectMemory } from '../projects/storage.ts';
+import { loadProjectById, getProjectAssetsPath, listProjectAssets, getProjectMemoryPath, loadProjectMemory, isAgentEditingEnabled } from '../projects/storage.ts';
 import type { LoadedProject, ProjectPromptContext } from '../projects/types.ts';
 
 // Credential manager for token storage
@@ -914,6 +914,12 @@ export class PiAgent extends BaseAgent {
     }
     if (!surface.asr) {
       defs = defs.filter(d => d.name !== 'mcp__session__asr_tool');
+    }
+
+    // Cutting is a project's opt-in (default off). The registry carries the door either way; this
+    // is the same visibility rule the Claude factory applies.
+    if (!isAgentEditingEnabled(this.config.workspace.rootPath, this.config.session?.projectId)) {
+      defs = defs.filter(d => d.name !== 'mcp__session__reel_tool');
     }
 
     // Patch call_llm description with provider-specific model hint.
