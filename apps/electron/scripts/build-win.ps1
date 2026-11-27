@@ -314,6 +314,25 @@ try {
     Pop-Location
 }
 
+# Build the browser / mobile WebUI.
+# copy-assets.ts ships `apps/webui/dist` as `dist/resources/webui`, and the server hands that
+# to browser and phone clients on the RPC port (the desktop app itself never reads it). Skipping
+# this step is silent: the desktop app works, and only the phone says "Web UI is not built".
+# `bun run electron:build` already does this — this script builds the steps by hand, so it has
+# to ask for it explicitly.
+Write-Host "  Building WebUI (browser/mobile clients)..."
+Push-Location $RootDir
+try {
+    bun run webui:build
+    if ($LASTEXITCODE -ne 0) { throw "WebUI build failed" }
+    if (-not (Test-Path "$RootDir\apps\webui\dist\index.html")) {
+        throw "WebUI build verification failed: apps/webui/dist/index.html not found"
+    }
+    Write-Host "  WebUI build verified: $RootDir\apps\webui\dist" -ForegroundColor Green
+} finally {
+    Pop-Location
+}
+
 # Copy all resources and bundled assets using the shared script.
 # Single source of truth — matches Mac/Linux build (bun run build:copy).
 # Copies: resources (icons, DMG bg), docs, tool-icons, themes, permissions, config-defaults.
