@@ -176,6 +176,15 @@ export function checkAssets(electronDir: string): AssetCheck[] {
   // ── the app itself ──
   addPath('dist/main.cjs', join(dist, 'main.cjs'), true, 'bun run electron:build:main')
   addPath('dist/renderer/index.html', join(dist, 'renderer', 'index.html'), true, 'bun run electron:build:renderer')
+  // The WebUI the server hands to browser and phone clients. Nothing on the desktop reads it, so a
+  // package without it works perfectly on a Mac/PC and answers `404 Web UI is not built` on a
+  // phone — required here so a release fails instead of shipping that.
+  addPath(
+    'dist/resources/webui/index.html',
+    join(dist, 'resources', 'webui', 'index.html'),
+    true,
+    'bun run electron:build:assets',
+  )
 
   // ── assets the Bun tools read by name ──
   addPath('cli-tools/img-tool.mjs', join(resources, 'cli-tools', 'dist', 'img-tool.mjs'), true, 'bun run build:cli-tools')

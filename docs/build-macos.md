@@ -89,7 +89,7 @@ Require stack:
 
    ```text
    bun run scripts/stage-claude-sdk-binaries.ts darwin arm64 x64
-     && bun run webui:build && bun run electron:build
+     && bun run electron:build
      && cd apps/electron && electron-builder --config electron-builder.yml --mac
    ```
 

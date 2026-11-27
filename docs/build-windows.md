@@ -9,6 +9,7 @@ electron-builder 的 `files` / `extraResources` 相对路径**都以配置文件
 | 路径（相对 `apps/electron/`） | 用途 | 谁准备 |
 | --- | --- | --- |
 | `dist/**/*` | main.cjs / preload / renderer | `electron:build` |
+| `dist/resources/webui/**` | 浏览器 / 手机客户端的 Web UI（服务端在 RPC 端口上直接发它） | `electron:build:assets`（内含 `webui:build`）；`build-win.ps1` 显式跑一步 |
 | `resources/pi-agent-server/index.js` | Pi 子进程（win 段 extraResources） | `electron:build:main` 自动 stage（同 build-win.ps1） |
 | `vendor/bun/bun.exe` | bun 运行时（extraResources，Pi 子进程依赖） | 只有 `build-win.ps1`（固定下载 bun-v1.3.14 baseline） |
 | `packages/shared/src/unified-network-interceptor.ts` 等 4 个 ts | interceptor（`files` 段） | `electron:build:main` 自动 stage（同 build-win.ps1） |
@@ -65,7 +66,7 @@ bun run electron:dist:dev:win    # dev 运行时（CRAFT_DEV_RUNTIME=1，走本�
 实际等价于：
 
 ```text
-bun run electron:build   # main + preload + renderer + resources + assets（构建到 apps/electron/dist/）
+bun run electron:build   # main + preload + renderer + resources + webui + assets（构建到 apps/electron/dist/）
 cd apps/electron && electron-builder --config electron-builder.yml --win
 ```
 

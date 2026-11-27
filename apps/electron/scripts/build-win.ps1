@@ -318,8 +318,8 @@ try {
 # copy-assets.ts ships `apps/webui/dist` as `dist/resources/webui`, and the server hands that
 # to browser and phone clients on the RPC port (the desktop app itself never reads it). Skipping
 # this step is silent: the desktop app works, and only the phone says "Web UI is not built".
-# `bun run electron:build` already does this — this script builds the steps by hand, so it has
-# to ask for it explicitly.
+# `bun run electron:build:assets` already does this (and `electron:build` runs that step) — this
+# script runs the individual steps by hand, so it has to ask for it explicitly.
 Write-Host "  Building WebUI (browser/mobile clients)..."
 Push-Location $RootDir
 try {
