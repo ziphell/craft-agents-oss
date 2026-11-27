@@ -109,6 +109,39 @@ describe('conversation replace', () => {
     managed.isProcessing = false
   })
 
+  it('carries a summary into the new stretch when asked, once', async () => {
+    const id = 'replace-summary'
+    const managed = await seedSession(id)
+    // The summarizer is one model call; this test is about what happens around it.
+    ;(sm as unknown as { summarizeSessionConversation: () => Promise<string> }).summarizeSessionConversation =
+      async () => 'The cart refactor is half done.'
+
+    const result = await sm.startNewConversation(id, { withSummary: true })
+
+    expect(result.carriedSummary).toBe(true)
+    expect(result.previousMessageCount).toBe(2)
+    expect(managed.transferredSessionSummary).toBe('The cart refactor is half done.')
+    expect(managed.transferredSessionSummaryKind).toBe('reset')
+    expect(managed.transferredSessionSummaryApplied).toBe(false)
+  })
+
+  it('leaves the conversation alone when the summary cannot be written', async () => {
+    const id = 'replace-summary-failed'
+    const managed = await seedSession(id)
+    ;(sm as unknown as { summarizeSessionConversation: () => Promise<null> }).summarizeSessionConversation =
+      async () => null
+
+    await expect(sm.startNewConversation(id, { withSummary: true })).rejects.toMatchObject({
+      code: 'CONVERSATION_SUMMARY_FAILED',
+    })
+
+    // Nothing was archived, cleared or carried: the person still has the conversation they had.
+    expect(managed.messages.map(m => m.id)).toEqual(['m1', 'm2'])
+    expect(managed.conversationId).toBe(id)
+    expect(existsSync(getConversationFilePath(tmpRoot, id, id))).toBe(false)
+    expect(managed.transferredSessionSummary).toBeUndefined()
+  })
+
   it('switches back to the archived stretch with its own SDK session', async () => {
     const id = 'replace-2'
     const managed = await seedSession(id)
@@ -120,5 +153,20 @@ describe('conversation replace', () => {
     expect(managed.messages.map(m => m.id)).toEqual(['m1', 'm2'])
     expect(managed.sdkSessionId).toBe('sdk-old')
     expect(managed.conversationId).toBe(id)
+  })
+
+  it('drops an unused carried summary when the new stretch is left', async () => {
+    const id = 'replace-3'
+    const managed = await seedSession(id)
+    ;(sm as unknown as { summarizeSessionConversation: () => Promise<string> }).summarizeSessionConversation =
+      async () => 'A summary of the first stretch.'
+    await sm.startNewConversation(id, { withSummary: true })
+
+    // No turn was sent, so the summary was never applied; switching back must not hand it to the
+    // stretch it was written about.
+    await sm.switchConversation(id, id)
+
+    expect(managed.transferredSessionSummary).toBeUndefined()
+    expect(managed.transferredSessionSummaryKind).toBeUndefined()
   })
 })

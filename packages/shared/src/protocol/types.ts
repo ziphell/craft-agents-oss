@@ -201,6 +201,8 @@ export type ErrorCode =
   | 'COMPACTION_UNAVAILABLE'
   /** Starting or switching a conversation needs an idle session. */
   | 'CONVERSATION_UNAVAILABLE'
+  /** `/reset --summary` could not summarize, so nothing was archived. */
+  | 'CONVERSATION_SUMMARY_FAILED'
   | 'ARTIFACT_NOT_PORTABLE'
   | 'TRANSFER_TOO_LARGE'
   | 'TRANSFER_TIMEOUT'
@@ -227,6 +229,7 @@ const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   'SESSION_ID_CONFLICT',
   'COMPACTION_UNAVAILABLE',
   'CONVERSATION_UNAVAILABLE',
+  'CONVERSATION_SUMMARY_FAILED',
   'ARTIFACT_NOT_PORTABLE',
   'TRANSFER_TOO_LARGE',
   'TRANSFER_TIMEOUT',

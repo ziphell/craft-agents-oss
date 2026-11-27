@@ -263,8 +263,11 @@ export interface CoreBackendConfig {
   /** Callback invoked after branch seed context has been injected. */
   markBranchSeedApplied?: () => void;
 
-  /** One-shot hidden summary to inject on the first turn of a transferred session. */
-  getTransferredSessionSummary?: () => string | null;
+  /**
+   * One-shot hidden context to inject on the first turn of a conversation that starts with a
+   * summary — a transferred session, or one reset after being summarized.
+   */
+  getTransferredSessionSummary?: () => import('../conversation-summary.ts').CarriedContext | null;
 
   /** Callback invoked after transferred session summary has been injected. */
   markTransferredSessionSummaryApplied?: () => void;

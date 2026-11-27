@@ -244,8 +244,8 @@ export interface ClaudeAgentConfig {
   getBranchSeedMessages?: () => RecoveryMessage[];
   /** Mark branch seed as applied (called after first injection). */
   markBranchSeedApplied?: () => void;
-  /** Get transferred session summary for cross-server session context. */
-  getTransferredSessionSummary?: () => string | null;
+  /** Get the one-shot carried context (transfer or reset summary) for the first turn. */
+  getTransferredSessionSummary?: () => import('./conversation-summary.ts').CarriedContext | null;
   /** Mark transferred session summary as applied. */
   markTransferredSessionSummaryApplied?: () => void;
   isHeadless?: boolean;        // Running in headless mode (disables interactive tools)

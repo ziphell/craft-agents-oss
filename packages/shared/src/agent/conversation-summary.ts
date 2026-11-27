@@ -44,5 +44,40 @@ export async function generateConversationSummary(
 }
 
 export function buildTransferredSessionContext(summary: string): string {
-  return `<session_transfer_summary>\nThis session was transferred from another workspace. The original conversation was summarized before transfer.\nUse the summary below as prior context for the next turn.\n\n${summary}\n</session_transfer_summary>`;
+  return buildCarriedContext({ kind: 'transfer', summary });
+}
+
+/** Why a conversation starts with a summary in front of it. */
+export type CarriedContextKind = 'transfer' | 'reset';
+
+export interface CarriedContext {
+  kind: CarriedContextKind;
+  summary: string;
+}
+
+/**
+ * The hidden block a summarized conversation starts with.
+ *
+ * Two ways to arrive with prior context, and they must not say the same thing: a **transfer**
+ * moved the work from another workspace, while a **reset** kept the same session and folded the
+ * earlier conversation into a summary. The transfer wording is unchanged so existing handoffs read
+ * exactly as before.
+ */
+export function buildCarriedContext(carried: CarriedContext): string {
+  if (carried.kind === 'reset') {
+    return `<carried_context>
+This conversation was reset, and the one before it was summarized first. Treat the summary below
+as prior context for this turn. The earlier conversation is still in this session's history and can
+be switched back to.
+
+${carried.summary}
+</carried_context>`;
+  }
+
+  return `<session_transfer_summary>
+This session was transferred from another workspace. The original conversation was summarized before transfer.
+Use the summary below as prior context for the next turn.
+
+${carried.summary}
+</session_transfer_summary>`;
 }

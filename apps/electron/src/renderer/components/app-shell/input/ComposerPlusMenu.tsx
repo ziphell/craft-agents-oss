@@ -13,7 +13,7 @@ import {
   StyledDropdownMenuSubTrigger,
   StyledDropdownMenuSubContent,
 } from '@/components/ui/styled-dropdown'
-import { COMPACT_COMMAND, LAYER_COMMANDS, NEW_CONVERSATION_COMMAND, type SlashCommand } from '@/components/ui/slash-command-menu'
+import { COMPACT_COMMAND, LAYER_COMMANDS, NEW_CONVERSATION_COMMAND, RESET_WITH_SUMMARY_COMMAND, type SlashCommand } from '@/components/ui/slash-command-menu'
 import { FreeFormInputContextBadge } from './FreeFormInputContextBadge'
 import { buildComposerMenuItems, type ComposerMenuItem } from './composer-menu'
 import { cn } from '@/lib/utils'
@@ -58,6 +58,8 @@ export interface ComposerPlusMenuProps {
   onCompact: () => void
   /** Start a fresh conversation stretch in this session (the current one is kept). */
   onNewConversation: () => void
+  /** The same swap, carrying a summary of the archived stretch into the new one. */
+  onNewConversationWithSummary: () => void
   'data-tutorial'?: string
 }
 
@@ -72,6 +74,7 @@ export function ComposerPlusMenu({
   onSelectLayer,
   onCompact,
   onNewConversation,
+  onNewConversationWithSummary,
   'data-tutorial': dataTutorial,
 }: ComposerPlusMenuProps) {
   const { t } = useTranslation()
@@ -111,6 +114,9 @@ export function ComposerPlusMenu({
     if (item.id === 'reset') {
       return { label: NEW_CONVERSATION_COMMAND.label, icon: NEW_CONVERSATION_COMMAND.icon }
     }
+    if (item.id === 'reset-summary') {
+      return { label: RESET_WITH_SUMMARY_COMMAND.label, icon: RESET_WITH_SUMMARY_COMMAND.icon }
+    }
     const command = layerCommandsById.get(item.id)
     return command
       ? { label: command.label, icon: command.icon }
@@ -121,6 +127,7 @@ export function ComposerPlusMenu({
     if (item.id === 'attach') onAttach()
     else if (item.id === 'compact') onCompact()
     else if (item.id === 'reset') onNewConversation()
+    else if (item.id === 'reset-summary') onNewConversationWithSummary()
     // The menu sets the layer; it never unsets one. Clearing stays where the
     // layer is shown — the X on the input's layer chip.
     else onSelectLayer(item.id)

@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import type { AgentEvent } from '@craft-agent/core/types';
 import type { FileAttachment } from '../utils/files.ts';
 import { expandPath } from '../utils/paths.ts';
-import { buildTransferredSessionContext } from './conversation-summary.ts';
+import { buildCarriedContext } from './conversation-summary.ts';
 import type { ThinkingLevel } from './thinking-levels.ts';
 import { DEFAULT_THINKING_LEVEL, normalizeThinkingLevel } from './thinking-levels.ts';
 import type { PermissionMode } from './mode-manager.ts';
@@ -1026,18 +1026,16 @@ ${formattedMessages}
       this.config.markBranchSeedApplied?.();
     }
 
-    const transferredSessionSummary = this.config.getTransferredSessionSummary?.();
-    const transferredSessionContext = transferredSessionSummary
-      ? buildTransferredSessionContext(transferredSessionSummary)
-      : null;
-    if (transferredSessionContext) {
+    const carriedContext = this.config.getTransferredSessionSummary?.();
+    const carriedContextBlock = carriedContext ? buildCarriedContext(carriedContext) : null;
+    if (carriedContextBlock) {
       this.config.markTransferredSessionSummaryApplied?.();
     }
 
     // Prepend read directive to the message so the model reads SKILL.md first. Host guidance for
     // this turn goes last, after mention parsing, so it can never register a skill or source.
     const directive = this.formatSkillDirective(skillPaths);
-    const messageParts = [branchSeedContext, transferredSessionContext, directive, cleanMessage, options?.turnContext].filter(Boolean);
+    const messageParts = [branchSeedContext, carriedContextBlock, directive, cleanMessage, options?.turnContext].filter(Boolean);
     const effectiveMessage = messageParts.join('\n\n');
 
     // Capture the raw user message for source-activation auto-retry. `cleanMessage`

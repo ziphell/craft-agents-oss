@@ -36,6 +36,7 @@ import {
   Check,
   Bot,
   Replace,
+  FileStack,
   MessagesSquare,
 } from 'lucide-react'
 import { useMenuComponents } from '@/components/ui/menu-context'
@@ -164,6 +165,12 @@ export function SessionMenu({
       <MenuItem onClick={() => void actions.newConversation()} disabled={item.isProcessing}>
         <Replace className="h-3.5 w-3.5" />
         <span className="flex-1">{t("sessionMenu.newConversation")}</span>
+      </MenuItem>
+
+      {/* The same swap, with the archived stretch summarized into the new one */}
+      <MenuItem onClick={() => void actions.newConversationWithSummary()} disabled={item.isProcessing}>
+        <FileStack className="h-3.5 w-3.5" />
+        <span className="flex-1">{t("sessionMenu.newConversationWithSummary")}</span>
       </MenuItem>
 
       {/* Only meaningful once the session has been cut into more than one stretch */}

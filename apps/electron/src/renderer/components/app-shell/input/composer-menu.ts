@@ -16,7 +16,7 @@ import type { SessionMode } from '@craft-agent/shared/protocol'
  */
 
 /** Everything the menu can offer: attaching a file, the layer, compacting, or a fresh conversation. */
-export type ComposerMenuItemId = 'attach' | SessionMode | 'compact' | 'reset'
+export type ComposerMenuItemId = 'attach' | SessionMode | 'compact' | 'reset' | 'reset-summary'
 
 export interface ComposerMenuItem {
   id: ComposerMenuItemId
@@ -75,6 +75,14 @@ export function buildComposerMenuItems({
     separatorBefore: false,
     active: false,
     // Swapping which transcript the session shows is refused mid-turn too.
+    disabled: isProcessing,
+  })
+
+  items.push({
+    id: 'reset-summary',
+    separatorBefore: false,
+    active: false,
+    // Summarizing takes a model call before the swap, so a turn in flight rules it out too.
     disabled: isProcessing,
   })
 

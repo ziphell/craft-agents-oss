@@ -1,6 +1,7 @@
 import { describe, expect, it, mock } from 'bun:test'
 
 import {
+  buildCarriedContext,
   buildConversationSummaryPrompt,
   buildConversationSummaryTranscript,
   buildTransferredSessionContext,
@@ -53,5 +54,14 @@ Use the summary below as prior context for the next turn.
 
 Keep the remote workspace aligned.
 </session_transfer_summary>`)
+  })
+
+  it('a reset says the earlier conversation was summarized, not transferred', () => {
+    const block = buildCarriedContext({ kind: 'reset', summary: 'The cart refactor is half done.' })
+
+    expect(block).toContain('<carried_context>')
+    expect(block).toContain('switched back to')
+    expect(block).toContain('The cart refactor is half done.')
+    expect(block).not.toContain('transferred')
   })
 })

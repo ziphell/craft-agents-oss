@@ -50,6 +50,8 @@ export interface SessionMenuActions {
   openSharedInBrowser: () => void
   /** Start a fresh conversation stretch inside this session (archives the current one). */
   newConversation: () => Promise<void>
+  /** The same swap, carrying a summary of the archived stretch into the new one. */
+  newConversationWithSummary: () => Promise<void>
   /** Copy the session's published share URL to the clipboard (no-op if not shared). */
   copySharedLink: () => Promise<void>
   /** Re-publish the share to bump the snapshot. */
@@ -196,6 +198,26 @@ export function useSessionMenuActions({
     }
   }, [sessionId, t])
 
+  const newConversationWithSummary = React.useCallback(async () => {
+    try {
+      const result = await window.electronAPI.newConversation(sessionId, { withSummary: true })
+      if (result.previousMessageCount > 0) {
+        toast.success(t('chat.newConversationWithSummaryStarted', { count: result.previousMessageCount }), {
+          id: `replace-conversation:${sessionId}`,
+        })
+      }
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code
+      toast.error(
+        code === 'CONVERSATION_UNAVAILABLE'
+          ? t('chat.newConversationUnavailable')
+          : code === 'CONVERSATION_SUMMARY_FAILED'
+            ? t('chat.newConversationSummaryFailed')
+            : t('chat.newConversationFailed'),
+      )
+    }
+  }, [sessionId, t])
+
   const copySharedLink = React.useCallback(async () => {
     if (!sharedUrl) return
     await navigator.clipboard.writeText(sharedUrl)
@@ -232,6 +254,7 @@ export function useSessionMenuActions({
     openInNewPanel,
     openSharedInBrowser,
     newConversation,
+    newConversationWithSummary,
     copySharedLink,
     updateShare,
     revokeShare,

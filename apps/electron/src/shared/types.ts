@@ -498,8 +498,11 @@ export interface ElectronAPI {
     storedAttachments?: StoredAttachmentType[],
     options?: SendMessageOptions,
   ): Promise<void>;
-  /** Replace the live conversation with a fresh one (the `/reset` command). Rejects while a turn runs. */
-  newConversation(sessionId: string): Promise<NewConversationResult>;
+  /**
+   * Replace the live conversation with a fresh one (the `/reset` command). Rejects while a turn
+   * runs. `withSummary` first summarizes the stretch being archived and carries it into the new one.
+   */
+  newConversation(sessionId: string, options?: { withSummary?: boolean }): Promise<NewConversationResult>;
   /** Every stretch of a session's conversation, newest first. */
   listConversations(sessionId: string): Promise<SessionConversation[]>;
   /** Make an archived conversation the live one again. Rejects while a turn runs. */

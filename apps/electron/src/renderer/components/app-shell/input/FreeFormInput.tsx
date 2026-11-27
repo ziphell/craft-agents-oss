@@ -978,6 +978,16 @@ export function FreeFormInput({
     onSubmit('/reset', undefined)
   }, [isProcessing, onSubmit, t])
 
+  // The same swap, with the archived stretch summarized first. Also a command, so App decides
+  // what the flag means.
+  const handleNewConversationWithSummaryClick = React.useCallback(() => {
+    if (isProcessing) {
+      toast.error(t('chat.newConversationUnavailable'))
+      return
+    }
+    onSubmit('/reset --summary', undefined)
+  }, [isProcessing, onSubmit, t])
+
   // Handle slash command selection (`/` offers the layer and the commands that
   // act on this conversation — not the permission modes, which have their own
   // badge above the composer).
@@ -987,7 +997,8 @@ export function FreeFormInput({
     }
     else if (commandId === 'compact') handleCompactClick()
     else if (commandId === 'reset') handleNewConversationClick()
-  }, [handleCompactClick, handleNewConversationClick, sessionId])
+    else if (commandId === 'reset-summary') handleNewConversationWithSummaryClick()
+  }, [handleCompactClick, handleNewConversationClick, handleNewConversationWithSummaryClick, sessionId])
 
   // Handle folder selection from slash command menu
   const handleSlashFolderSelect = React.useCallback((path: string) => {
@@ -1985,6 +1996,7 @@ export function FreeFormInput({
             onSelectLayer={selectLayer}
             onCompact={handleCompactClick}
             onNewConversation={handleNewConversationClick}
+            onNewConversationWithSummary={handleNewConversationWithSummaryClick}
           />
           {onSourcesChange && (
             <div className="relative shrink min-w-0">
@@ -2085,6 +2097,7 @@ export function FreeFormInput({
             onSelectLayer={selectLayer}
             onCompact={handleCompactClick}
             onNewConversation={handleNewConversationClick}
+            onNewConversationWithSummary={handleNewConversationWithSummaryClick}
             data-tutorial="composer-plus-menu"
           />
 

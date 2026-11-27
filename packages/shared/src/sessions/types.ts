@@ -54,8 +54,9 @@ export const SESSION_PERSISTENT_FIELDS = [
   'branchFromSessionPath',
   'branchFromSdkCwd',
   'branchFromSdkTurnId',
-  // Remote transfer handoff
+  // Remote transfer handoff / reset-with-summary handoff
   'transferredSessionSummary',
+  'transferredSessionSummaryKind',
   'transferredSessionSummaryApplied',
   // Automation origin
   'triggeredBy',
@@ -263,9 +264,14 @@ export interface SessionConfig {
    * - Pi: session entry ID (used with SessionManager.branch(anchor))
    */
   branchFromSdkTurnId?: string;
-  /** One-shot hidden summary injected on the first turn after a remote transfer. */
+  /** One-shot hidden summary injected on the first turn after a transfer or a summarized reset. */
   transferredSessionSummary?: string;
-  /** Whether the transferred-session summary has already been injected. */
+  /**
+   * Why that summary is here. `transfer` (the default) is a handoff from another workspace;
+   * `reset` is this session's earlier conversation, folded up so the next stretch starts with it.
+   */
+  transferredSessionSummaryKind?: 'transfer' | 'reset';
+  /** Whether the carried summary has already been injected. */
   transferredSessionSummaryApplied?: boolean;
   /** Metadata for sessions created by automations */
   triggeredBy?: {
@@ -401,9 +407,14 @@ export interface SessionHeader {
   isArchived?: boolean;
   /** Timestamp when session was archived (for retention policy) */
   archivedAt?: number;
-  /** One-shot hidden summary injected on the first turn after a remote transfer. */
+  /** One-shot hidden summary injected on the first turn after a transfer or a summarized reset. */
   transferredSessionSummary?: string;
-  /** Whether the transferred-session summary has already been injected. */
+  /**
+   * Why that summary is here. `transfer` (the default) is a handoff from another workspace;
+   * `reset` is this session's earlier conversation, folded up so the next stretch starts with it.
+   */
+  transferredSessionSummaryKind?: 'transfer' | 'reset';
+  /** Whether the carried summary has already been injected. */
   transferredSessionSummaryApplied?: boolean;
   /** Metadata for sessions created by automations */
   triggeredBy?: {

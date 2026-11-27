@@ -192,8 +192,12 @@ export interface ISessionManager {
   // Conversation stretches (one live per session, the rest archived)
   // ---------------------------------------------------------------------------
 
-  /** Start a fresh conversation in this session's folder; rejects while busy. */
-  startNewConversation(sessionId: string): Promise<NewConversationResult>
+  /**
+   * Start a fresh conversation in this session's folder; rejects while busy.
+   *
+   * `withSummary` summarizes the stretch being archived and carries that summary into the new one.
+   */
+  startNewConversation(sessionId: string, options?: { withSummary?: boolean }): Promise<NewConversationResult>
   /** Make an archived conversation the live one; rejects while busy. */
   switchConversation(sessionId: string, conversationId: string): Promise<SessionConversation>
   /** Every stretch of a session's conversation, newest first. */

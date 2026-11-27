@@ -1002,6 +1002,9 @@ interface ManagedSession {
   branchSeedApplied?: boolean
   // One-shot hidden summary injected on the first turn after a remote transfer.
   transferredSessionSummary?: string
+  // Why that summary is there: `transfer` from another workspace, or `reset` for this session's
+  // own earlier conversation (see `startNewConversation`). Absent reads as `transfer`.
+  transferredSessionSummaryKind?: 'transfer' | 'reset'
   // Whether the transferred-session summary has already been injected.
   transferredSessionSummaryApplied?: boolean
   // Token refresh manager for OAuth token refresh with rate limiting
@@ -3140,6 +3143,7 @@ export class SessionManager implements ISessionManager {
       if (managed.sharedUrl === undefined) managed.sharedUrl = stored.sharedUrl
       if (managed.sharedId === undefined) managed.sharedId = stored.sharedId
       if (managed.transferredSessionSummary === undefined) managed.transferredSessionSummary = stored.transferredSessionSummary
+      if (managed.transferredSessionSummaryKind === undefined) managed.transferredSessionSummaryKind = stored.transferredSessionSummaryKind
       if (managed.transferredSessionSummaryApplied === undefined) managed.transferredSessionSummaryApplied = stored.transferredSessionSummaryApplied
 
       // Queue recovery: find orphaned queued messages from crash/restart and re-queue them.
@@ -3619,6 +3623,7 @@ export class SessionManager implements ISessionManager {
       }
       // Sync transferred session summary state from disk
       managed.transferredSessionSummary = storedSession.transferredSessionSummary
+      managed.transferredSessionSummaryKind = storedSession.transferredSessionSummaryKind
       managed.transferredSessionSummaryApplied = storedSession.transferredSessionSummaryApplied
       sessionLog.debug(`Lazy-loaded ${managed.messages.length} messages for session ${managed.id}`)
 
@@ -4634,6 +4639,8 @@ export class SessionManager implements ISessionManager {
         const summary = managed.transferredSessionSummaryApplied ? null : (managed.transferredSessionSummary ?? null)
         sessionLog.info(`[transfer-context] getTransferredSessionSummary for ${managed.id}: applied=${managed.transferredSessionSummaryApplied}, has_summary=${!!managed.transferredSessionSummary}, returning=${summary ? `${summary.length} chars` : 'null'}`)
         return summary
+          ? { kind: managed.transferredSessionSummaryKind ?? 'transfer', summary }
+          : null
       }
 
       const markTransferredSessionSummaryApplied = () => {
@@ -7927,8 +7934,16 @@ export class SessionManager implements ISessionManager {
    * Only the transcript resets: the current stretch is archived, a new empty one
    * becomes live, and the SDK session id is dropped so the next turn opens a model
    * conversation from zero rather than resuming the archived one.
+   *
+   * With `withSummary`, the live stretch is summarized first and that summary is carried into the
+   * new one — one hidden injection on its first turn. The summary is generated **before** anything
+   * is archived, so a failure leaves the conversation exactly as it was rather than trading a
+   * working transcript for an empty one.
    */
-  async startNewConversation(sessionId: string): Promise<NewConversationResult> {
+  async startNewConversation(
+    sessionId: string,
+    options?: { withSummary?: boolean },
+  ): Promise<NewConversationResult> {
     const managed = this.requireIdleSession(sessionId, 'start a new conversation')
     await this.ensureMessagesLoaded(managed)
 
@@ -7945,6 +7960,25 @@ export class SessionManager implements ISessionManager {
       }
     }
 
+    // Summarize before the swap: a summary that could not be written must not cost the person
+    // the transcript they still have. A thrown summarizer (no model, no connection) is the same
+    // answer as an empty one.
+    let carriedSummary: string | null = null
+    if (options?.withSummary) {
+      try {
+        carriedSummary = await this.summarizeSessionConversation(managed)
+      } catch (error) {
+        sessionLog.warn(`[reset] Summary failed for ${sessionId}:`, error)
+        carriedSummary = null
+      }
+      if (!carriedSummary) {
+        throw new CodedError(
+          'CONVERSATION_SUMMARY_FAILED',
+          "Couldn't summarize this conversation, so it was left as it was.",
+        )
+      }
+    }
+
     const liveIdBeforeSwap = await this.swapPrecondition(managed)
     const previousMessageCount = managed.messages.length
 
@@ -7957,6 +7991,14 @@ export class SessionManager implements ISessionManager {
     const now = Date.now()
     const conversationId = generateConversationId(now)
     this.resetConversationState(managed, conversationId, now)
+
+    // Carried into the new stretch: `base-agent` prefixes it to the first turn, then marks it
+    // applied. The wording differs from a transfer — see `buildCarriedContext`.
+    if (carriedSummary) {
+      managed.transferredSessionSummary = carriedSummary
+      managed.transferredSessionSummaryKind = 'reset'
+      managed.transferredSessionSummaryApplied = false
+    }
 
     // The archived file is on disk; writing the empty live one completes the swap
     // (and is what crash recovery restores if we stop here).
@@ -7977,6 +8019,7 @@ export class SessionManager implements ISessionManager {
       conversation: liveConversationSummary(conversationId, now, managed),
       previousConversationId,
       previousMessageCount,
+      ...(carriedSummary ? { carriedSummary: true } : {}),
     }
   }
 
@@ -8033,6 +8076,14 @@ export class SessionManager implements ISessionManager {
     managed.lastMessageRole = header.lastMessageRole
     managed.lastFinalMessageId = header.lastFinalMessageId
     managed.wasInterrupted = false
+
+    // A summary that has not been used yet belongs to the stretch being left (`/reset --summary`
+    // with no turn sent afterwards). The restored conversation starts from its own transcript, so
+    // it must not receive a summary of a different stretch.
+    if (!managed.transferredSessionSummaryApplied) {
+      managed.transferredSessionSummary = undefined
+      managed.transferredSessionSummaryKind = undefined
+    }
 
     // Rewrite the live header from in-memory state so session-level fields the
     // person changed while the other stretch was live (name, labels, model, …)
@@ -11966,7 +12017,13 @@ export class SessionManager implements ISessionManager {
   // Export / Import / Dispatch
   // ============================================
 
-  private async generateRemoteTransferSummary(managed: ManagedSession): Promise<string | null> {
+  /**
+   * Summarize this session's live conversation with a throwaway mini agent.
+   *
+   * Shared by the two handoffs that start a conversation from a summary: a remote transfer and
+   * `/reset --summary`. Answers null when there is nothing to summarize or no model answered.
+   */
+  private async summarizeSessionConversation(managed: ManagedSession): Promise<string | null> {
     await this.ensureMessagesLoaded(managed)
 
     const messages = managed.messages
@@ -12048,7 +12105,7 @@ export class SessionManager implements ISessionManager {
     this.persistSession(managed)
     await sessionPersistenceQueue.flush(sessionId)
 
-    const summary = await this.generateRemoteTransferSummary(managed)
+    const summary = await this.summarizeSessionConversation(managed)
     if (!summary) {
       sessionLog.warn(`[dispatch] Failed to generate remote transfer summary for ${sessionId}`)
       return null
@@ -12203,6 +12260,7 @@ export class SessionManager implements ISessionManager {
       thinkingLevel: header.thinkingLevel,
       hidden: header.hidden,
       transferredSessionSummary: header.transferredSessionSummary,
+      transferredSessionSummaryKind: header.transferredSessionSummaryKind,
       transferredSessionSummaryApplied: header.transferredSessionSummaryApplied,
       messages: bundle.session.messages,
       tokenUsage: header.tokenUsage ?? DEFAULT_TOKEN_USAGE,

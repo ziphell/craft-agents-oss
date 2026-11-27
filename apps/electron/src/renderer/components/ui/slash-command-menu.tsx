@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { useTranslation } from "react-i18next"
 import { Command as CommandPrimitive } from 'cmdk'
-import { Check, Minimize2, Target, FileText, ListChecks, Replace } from 'lucide-react'
+import { Check, Minimize2, Target, FileText, ListChecks, Replace, FileStack } from 'lucide-react'
 import { Icon_Folder } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 import { DEFAULT_PERMISSION_MODES, PERMISSION_MODE_CONFIG, PERMISSION_MODE_ORDER, isPermissionMode, type PermissionMode } from '@craft-agent/shared/agent/modes'
@@ -14,7 +14,7 @@ import { DEFAULT_PERMISSION_MODES, PERMISSION_MODE_CONFIG, PERMISSION_MODE_ORDER
 export const LAYER_COMMAND_IDS = ['goal', 'spec', 'plan'] as const
 export type LayerCommandId = (typeof LAYER_COMMAND_IDS)[number]
 
-export type SlashCommandId = PermissionMode | 'compact' | 'reset' | LayerCommandId
+export type SlashCommandId = PermissionMode | 'compact' | 'reset' | 'reset-summary' | LayerCommandId
 
 /** Union type for all item types in the slash menu */
 export type SlashItemType = 'command' | 'folder'
@@ -115,6 +115,17 @@ const newConversationCommand: SlashCommand = {
   icon: <Replace className={MENU_ICON_SIZE} />,
 }
 
+/**
+ * The same swap, but the archived stretch is summarized and that summary rides along into the new
+ * one — the way to shed context without losing the thread.
+ */
+const resetWithSummaryCommand: SlashCommand = {
+  id: 'reset-summary',
+  label: 'Reset with Summary',
+  description: 'Start a fresh conversation carrying a summary of this one; the current one is kept',
+  icon: <FileStack className={MENU_ICON_SIZE} />,
+}
+
 // The three project layers. Labels stay in English on purpose: unlike the
 // permission modes these name the layer a conversation works on (goal.md /
 // *.spec.md / *.plan.md), not a UI noun that should follow the locale.
@@ -151,10 +162,14 @@ export const COMPACT_COMMAND: SlashCommand = compactCommand
 /** The `/reset` command, for surfaces that offer it outside the `/` list. */
 export const NEW_CONVERSATION_COMMAND: SlashCommand = newConversationCommand
 
+/** The summary-carrying variant of `/reset`, for the same surfaces. */
+export const RESET_WITH_SUMMARY_COMMAND: SlashCommand = resetWithSummaryCommand
+
 export const DEFAULT_SLASH_COMMANDS: SlashCommand[] = [
   ...permissionModeCommands,
   compactCommand,
   newConversationCommand,
+  resetWithSummaryCommand,
 ]
 
 export const DEFAULT_SLASH_COMMAND_GROUPS: CommandGroup[] = [

@@ -1504,20 +1504,28 @@ export default function App() {
 
       // `/reset` swaps in a fresh conversation in this session. It is a command,
       // not a message: no bubble, no attachment work, and a rejection is a toast
-      // rather than a transcript error row.
+      // rather than a transcript error row. `--summary` folds the archived stretch
+      // into a summary that rides into the new one.
       if (/^\/reset(\s|$)/i.test(message.trim())) {
+        const withSummary = /(^|\s)--summary(\s|$)/i.test(message.trim())
         try {
-          const result = await window.electronAPI.newConversation(sessionId)
+          const result = await window.electronAPI.newConversation(sessionId, { withSummary })
           if (result.previousMessageCount > 0) {
-            toast.success(t('chat.newConversationStarted', { count: result.previousMessageCount }), {
-              id: `replace-conversation:${sessionId}`,
-            })
+            toast.success(
+              withSummary && result.carriedSummary
+                ? t('chat.newConversationWithSummaryStarted', { count: result.previousMessageCount })
+                : t('chat.newConversationStarted', { count: result.previousMessageCount }),
+              { id: `replace-conversation:${sessionId}` },
+            )
           }
         } catch (error) {
+          const code = (error as { code?: string } | null)?.code
           toast.error(
-            (error as { code?: string } | null)?.code === 'CONVERSATION_UNAVAILABLE'
+            code === 'CONVERSATION_UNAVAILABLE'
               ? t('chat.newConversationUnavailable')
-              : t('chat.conversationSwitchFailed'),
+              : code === 'CONVERSATION_SUMMARY_FAILED'
+                ? t('chat.newConversationSummaryFailed')
+                : t('chat.conversationSwitchFailed'),
           )
         }
         return

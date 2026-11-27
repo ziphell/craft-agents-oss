@@ -41,6 +41,7 @@ import {
   Flag,
   FlagOff,
   FolderKanban,
+  FileStack,
   FolderOpen,
   Globe,
   Link2Off,
@@ -319,7 +320,8 @@ export function CompactSessionMenu({
               onShare={closeAfter(actions.share)}
               onOpenShareSub={() => setView('share')}
               isProcessing={item.isProcessing === true}
-              onNewConversation={closeAfter(actions.newConversation)}
+                          onNewConversation={closeAfter(actions.newConversation)}
+              onNewConversationWithSummary={closeAfter(actions.newConversationWithSummary)}
               onSendToWorkspace={closeAfter(onSendToWorkspace)}
               onOpenMessagingSub={() => setView('messaging')}
               onOpenStatusSub={() => setView('status')}
@@ -415,6 +417,8 @@ interface RootPaneProps {
   /** Whether a turn is running — a new conversation must wait for it. */
   isProcessing: boolean
   onNewConversation?: () => void
+  /** The same swap, carrying a summary of the archived stretch into the new one. */
+  onNewConversationWithSummary?: () => void
   onSendToWorkspace?: () => void
   onOpenMessagingSub: () => void
   onOpenStatusSub: () => void
@@ -451,6 +455,7 @@ function RootPane({
   onOpenShareSub,
   isProcessing,
   onNewConversation,
+  onNewConversationWithSummary,
   onSendToWorkspace,
   onOpenMessagingSub,
   onOpenStatusSub,
@@ -485,6 +490,14 @@ function RootPane({
         icon={<Replace className="h-4 w-4" />}
         label={t('sessionMenu.newConversation')}
         onTap={onNewConversation}
+        disabled={isProcessing}
+      />
+
+      {/* The same swap, with the archived stretch summarized into the new one */}
+      <Row
+        icon={<FileStack className="h-4 w-4" />}
+        label={t('sessionMenu.newConversationWithSummary')}
+        onTap={onNewConversationWithSummary}
         disabled={isProcessing}
       />
 

@@ -204,6 +204,11 @@ export interface NewConversationResult {
   previousConversationId?: string;
   /** Messages the archived stretch kept; 0 means there was nothing to archive. */
   previousMessageCount: number;
+  /**
+   * The summary of the archived stretch was carried into the new one (only when `withSummary`
+   * was asked for). Absent means no summary was requested or there was nothing to summarize.
+   */
+  carriedSummary?: boolean;
 }
 
 export interface CreateSessionOptions {

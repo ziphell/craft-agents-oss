@@ -266,11 +266,18 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     return sessionManager.deleteSession(sessionId)
   })
 
-  // Start a fresh conversation inside an existing session (the `/new` command).
+  // Start a fresh conversation inside an existing session (the `/reset` command).
   // The session folder, its memory and its settings stay; only the transcript
   // resets. Rejects while a turn runs — see `requireIdleSession`.
-  server.handle(RPC_CHANNELS.sessions.NEW_CONVERSATION, async (_ctx, sessionId: string) => {
-    return sessionManager.startNewConversation(sessionId)
+  //
+  // `options.withSummary` first summarizes the stretch being archived and carries it into the new
+  // one; a summary that cannot be generated fails the command and changes nothing.
+  server.handle(RPC_CHANNELS.sessions.NEW_CONVERSATION, async (
+    _ctx,
+    sessionId: string,
+    options?: { withSummary?: boolean },
+  ) => {
+    return sessionManager.startNewConversation(sessionId, options)
   })
 
   // Every stretch of a session's conversation, newest first (for the switcher).
