@@ -29,13 +29,13 @@ export type MediaChannelProtocol =
  * left "which account should speak this" undecidable — the one question a setting has to answer.
  * Transcription is not here: it lives in `asr-tool`, which is not an account.
  */
-export type MediaKind = 'image' | 'video' | 'music' | 'tts'
+export type MediaKind = 'image' | 'video' | 'music' | 'audio' | 'tts'
 
-/** The kinds whose output is a sound file. A tts and a music account both answer with audio. */
-export const SOUND_KINDS: readonly MediaKind[] = ['music', 'tts']
+/** The kinds whose output is a sound file. Speech, composed sounds and songs all answer with audio. */
+export const SOUND_KINDS: readonly MediaKind[] = ['audio', 'music', 'tts']
 
 export const isSoundKind = (kind: string | null | undefined): boolean =>
-  kind === 'tts' || kind === 'music'
+  kind === 'tts' || kind === 'music' || kind === 'audio'
 
 /** What a reference file is. References are inputs, so they keep the file-ish name `audio`. */
 export type MediaInputKind = 'image' | 'video' | 'audio'
@@ -521,17 +521,15 @@ export function withPreset(channel: MediaChannel): MediaChannel {
   } as MediaChannel
   // A preset may declare several capabilities, or one (in which case its legacy fields are that
   // one). Per-kind defaults are merged underneath the channel's own endpoints, so a saved file
-  // holds what the person chose while paths keep following the preset. Both sides are read through
-  // `mediaKindOfDeclaration` first: a file saved while speech was still called `audio` must still
-  // find the preset endpoint it belongs to.
-  const kindOf = (endpoint: MediaEndpoint, fallbackShape?: MediaBodyShape): MediaKind | null =>
-    mediaKindOfDeclaration(endpoint.kind, endpoint.bodyShape ?? fallbackShape)
+  // holds what the person chose while paths keep following the preset.
+  const kindOf = (endpoint: MediaEndpoint): MediaKind | null =>
+    mediaKindOfDeclaration(endpoint.kind)
   const presetEndpoints = endpointsOf(presetChannel).flatMap((endpoint) => {
-    const kind = kindOf(endpoint, presetChannel.bodyShape)
+    const kind = kindOf(endpoint)
     return kind ? [{ ...endpoint, kind }] : []
   })
   const ownEndpoints = (channel.endpoints ?? []).flatMap((endpoint) => {
-    const kind = kindOf(endpoint, channel.bodyShape)
+    const kind = kindOf(endpoint)
     return kind ? [{ ...endpoint, kind }] : []
   })
   const endpoints = ownEndpoints.length
@@ -552,13 +550,9 @@ export function withPreset(channel: MediaChannel): MediaChannel {
     taskIdPath: or(channel.taskIdPath, defaults.taskIdPath),
     statusPath: or(channel.statusPath, defaults.statusPath),
     resultPath: or(channel.resultPath, defaults.resultPath),
-    // A channel saved while speech was still called `audio` is read as the capability its wire
-    // describes; the kind is part of what a preset may correct.
+    // The kind is part of what a preset may correct.
     kind:
-      mediaKindOfDeclaration(
-        or(channel.kind, defaults.kind) ?? 'image',
-        or(channel.bodyShape, defaults.bodyShape),
-      ) ?? undefined,
+      mediaKindOfDeclaration(or(channel.kind, defaults.kind) ?? 'image') ?? undefined,
     providerType: or(channel.providerType, defaults.providerType),
     modelIdSource: or(channel.modelIdSource, defaults.modelIdSource),
     modelCatalogId: or(channel.modelCatalogId, defaults.modelCatalogId),
@@ -575,57 +569,36 @@ export function withPreset(channel: MediaChannel): MediaChannel {
   } as MediaChannel
 }
 
-/** Body shapes that read text aloud; every other audio shape composes sound. */
-const SPEECH_SHAPES: ReadonlySet<MediaBodyShape> = new Set<MediaBodyShape>([
-  'openai-speech',
-  'volcengine-audio',
-  'volcengine-tts-3',
-  'minimax-tts',
-])
+const KNOWN_KINDS: readonly MediaKind[] = ['image', 'video', 'music', 'audio', 'tts']
 
-const KNOWN_KINDS: readonly MediaKind[] = ['image', 'video', 'music', 'tts']
-
-/**
- * The kind a declaration really means.
- *
- * Channels and presets written before speech and music were separate say `audio`; the body shape
- * says which of the two it was, because a speech endpoint and a composition endpoint do not share a
- * wire. An audio declaration with no recognisable speech shape is composition — the older default.
- */
-export function mediaKindOfDeclaration(
-  kind: unknown,
-  bodyShape?: MediaBodyShape,
-): MediaKind | null {
-  if (typeof kind === 'string' && (KNOWN_KINDS as readonly string[]).includes(kind)) {
-    return kind as MediaKind
-  }
-  if (kind !== 'audio') return null
-  return bodyShape && SPEECH_SHAPES.has(bodyShape) ? 'tts' : 'music'
+/** The kind a declaration names, or null for a word this app does not run. */
+export function mediaKindOfDeclaration(kind: unknown): MediaKind | null {
+  return typeof kind === 'string' && (KNOWN_KINDS as readonly string[]).includes(kind)
+    ? (kind as MediaKind)
+    : null
 }
 
 /**
  * A stored channel read as the capabilities it means.
  *
- * A file written before transcription moved to `asr-tool` may still hold a `transcribe` endpoint: it
- * is dropped rather than carried around, because nothing behind this module makes words from a
- * channel. `audio` is split into `tts` and `music` by what its wire does. A declaration that means
- * nothing we can run disappears, and with it a channel that only offered that.
+ * A file that still holds a `transcribe` endpoint has it dropped rather than carried around,
+ * because nothing behind this module makes words from a channel. A declaration that means nothing
+ * we can run disappears, and with it a channel that only offered that.
  */
 function normalizeDeclaredKinds(channel: MediaChannel): MediaChannel | null {
   if (channel.endpoints?.length) {
     const seen = new Set<MediaKind>()
     const endpoints: MediaEndpoint[] = []
     for (const endpoint of channel.endpoints) {
-      const kind = mediaKindOfDeclaration(endpoint?.kind, endpoint?.bodyShape ?? channel.bodyShape)
-      // Two declarations may collapse onto one kind (`audio` beside an explicit `tts`); the first
-      // one is the one the file meant, and a duplicate would only make lookups ambiguous.
+      const kind = mediaKindOfDeclaration(endpoint?.kind)
+      // A duplicate kind would only make lookups ambiguous; the first declaration is the one kept.
       if (!kind || seen.has(kind)) continue
       seen.add(kind)
       endpoints.push({ ...endpoint, kind })
     }
     return endpoints.length ? { ...channel, endpoints } : null
   }
-  const kind = mediaKindOfDeclaration(channel.kind ?? 'image', channel.bodyShape)
+  const kind = mediaKindOfDeclaration(channel.kind ?? 'image')
   return kind ? { ...channel, kind } : null
 }
 

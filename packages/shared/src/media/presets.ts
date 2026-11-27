@@ -108,6 +108,13 @@ const VOLCENGINE_AUDIO_PARAMS: MediaParamSpec[] = [
   { key: 'sample_rate', type: 'number' },
 ]
 
+const VOLCENGINE_AUDIO_GEN_PARAMS: MediaParamSpec[] = [
+  // No `voice` here on purpose: a speaker reference is what makes the prompt words to read. This
+  // capability describes a sound instead, so the request must leave `references` empty.
+  { key: 'format', type: 'select', options: ['wav', 'mp3', 'pcm', 'ogg_opus'], default: 'wav' },
+  { key: 'sample_rate', type: 'number' },
+]
+
 const VOLCENGINE_TTS3_PARAMS: MediaParamSpec[] = [
   {
     key: 'voice',
@@ -582,7 +589,7 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
   },
   {
     id: 'volcengine-audio',
-    name: '火山引擎豆包语音（音频生成 / TTS）',
+    name: '火山引擎豆包语音合成（Seed-Audio）',
     providerType: 'volcengine',
     modelIdSource: 'registered',
     modelCatalogId: { 'seed-audio-1.0': 'seed-audio-1.0' },
@@ -619,15 +626,16 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
     paramSpecs: VOLCENGINE_TTS3_PARAMS,
   },
   {
-    id: 'volcengine-music',
-    name: '火山豆包音频生成（音乐 / 音效）',
+    id: 'volcengine-audio-gen',
+    name: '火山豆包音频生成（音效 / 环境声）',
     providerType: 'volcengine',
     modelIdSource: 'registered',
-    // The same model composes sound as it does speech; the prompt is where the difference lives.
+    // The same model composes sound as it does speech; a speaker reference is where the difference
+    // lives. This preset carries none, so the prompt is a description of the sound to make.
     modelCatalogId: { 'seed-audio-1.0': 'seed-audio-1.0' },
     docs: 'https://docs.volcengine.com/docs/doubao-voice/audio-generation-http?lang=zh',
     protocol: 'openai-image',
-    kind: 'music',
+    kind: 'audio',
     baseUrl: 'https://openspeech.bytedance.com/api',
     submitPath: '/v3/tts/create',
     bodyShape: 'volcengine-audio',
@@ -635,7 +643,7 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
     auth: { header: 'X-Api-Key', prefix: '' },
     models: ['seed-audio-1.0'],
     defaultModel: 'seed-audio-1.0',
-    paramSpecs: VOLCENGINE_AUDIO_PARAMS,
+    paramSpecs: VOLCENGINE_AUDIO_GEN_PARAMS,
   },
   {
     id: 'openai-tts',

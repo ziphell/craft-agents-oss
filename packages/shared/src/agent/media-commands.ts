@@ -80,7 +80,7 @@ const say = (output: string, failed = false): BrowserCommandResult => ({
 })
 
 /** What `generate` may make. Transcription is not generation: it has its own tool. */
-const GENERATE_KINDS = ['image', 'video', 'music', 'tts'] as const
+const GENERATE_KINDS = ['image', 'video', 'music', 'audio', 'tts'] as const
 
 /** What a task may be, for `tasks --status`. Mirrors `MediaTaskStatus`. */
 const TASK_STATUSES = [
@@ -142,10 +142,10 @@ function noteGeneration(
 }
 
 export function mediaHelp(): string {
-  return `Generate an image, a clip, music or speech through a channel this machine is configured with.
+  return `Generate an image, a clip, music, a sound or speech through a channel this machine is configured with.
 
 \`generate --prompt <text|@file> [--out <path>] [flags]\`
-\`task --out <path>\` | \`detach --out <path>\` | \`tasks [--kind image|video|music|tts] [--status <s>]\`
+\`task --out <path>\` | \`detach --out <path>\` | \`tasks [--kind image|video|music|audio|tts] [--status <s>]\`
 \`channels\` | \`models --channel <id> [--kind <k>] [--model <m>]\`
 
 - \`--out\`  where the file goes: an absolute path, or a handle — \`assets/x.png\` relative to this
@@ -164,8 +164,9 @@ export function mediaHelp(): string {
 - \`--channel\` which account to use, by id. Omitted: the first one that makes this kind. One
   account may make several kinds, so the same id can appear under \`--kind video\` and \`--kind image\`.
 - \`--model\`   a model name that channel lists. Omitted: the channel's own default.
-- \`--kind\`    \`image\` (default), \`video\`, \`music\` or \`tts\`. A speech channel reads text aloud;
-  a music channel composes sound. Neither is a reference kind: \`--input\` still takes audio files.
+- \`--kind\`    \`image\` (default), \`video\`, \`music\`, \`audio\` or \`tts\`. A speech channel reads text
+  aloud; a music channel composes a song; an audio channel generates a sound from the prompt.
+  None is a reference kind: \`--input\` still takes audio files.
 - \`--duration\`, \`--quality\`, \`--ratio\`, \`--voice\`, \`--format\`  the choices \`channels\` lists for
   that account. Omitted: the channel's own default. A model marked \`video edit\` is the one exception:
   it takes exactly one \`--input\` video, nothing else beside it, and keeps that video's length, so

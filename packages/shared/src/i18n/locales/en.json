@@ -1346,6 +1346,7 @@
   "mediaChannels.keyPlaceholderNew": "Paste the key from your provider",
   "mediaChannels.keyStored": "Key saved",
   "mediaChannels.kind": "Purpose",
+  "mediaChannels.kindAudio": "Audio",
   "mediaChannels.kindImage": "Image",
   "mediaChannels.kindMusic": "Music",
   "mediaChannels.kindTts": "Speech",

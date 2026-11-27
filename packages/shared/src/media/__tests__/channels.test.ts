@@ -225,40 +225,13 @@ describe('the body a task submission sends', () => {
   })
 })
 
-describe('kinds saved before speech and music split', () => {
-  test('an audio declaration is read as the capability its wire describes', () => {
-    expect(mediaKindOfDeclaration('audio', 'minimax-tts')).toBe('tts')
-    expect(mediaKindOfDeclaration('audio', 'openai-speech')).toBe('tts')
-    // Composition is the older default: an audio endpoint with no speech shape makes sound, not words.
-    expect(mediaKindOfDeclaration('audio', 'audio-generation')).toBe('music')
-    expect(mediaKindOfDeclaration('audio', undefined)).toBe('music')
+describe('capability declarations', () => {
+  test('a known kind is kept, including audio, and an unknown one is dropped', () => {
+    expect(mediaKindOfDeclaration('audio')).toBe('audio')
+    expect(mediaKindOfDeclaration('music')).toBe('music')
+    expect(mediaKindOfDeclaration('tts')).toBe('tts')
     // Transcription is not a media capability any more.
-    expect(mediaKindOfDeclaration('transcribe', undefined)).toBeNull()
-    expect(mediaKindOfDeclaration('tts', undefined)).toBe('tts')
-  })
-
-  test('an old endpoint finds the preset endpoint it belongs to', () => {
-    const channel = withPreset({
-      id: 'mm',
-      name: 'MiniMax',
-      protocol: 'openai-image',
-      baseUrl: '',
-      models: [],
-      preset: 'minimax-account',
-      // Cast: a file on disk may still say `audio`, which the type no longer offers. The saved
-      // endpoint carries the wire it was written with, which is what names the capability.
-      endpoints: [
-        {
-          kind: 'audio' as never,
-          bodyShape: 'minimax-tts',
-          models: ['speech-2.8-hd'],
-          defaultModel: 'speech-2.8-hd',
-        },
-      ],
-    })
-    const speech = channelForKind(channel, 'tts')
-    expect(speech?.submitPath).toBe('/v1/t2a_v2')
-    expect(speech?.bodyShape).toBe('minimax-tts')
+    expect(mediaKindOfDeclaration('transcribe')).toBeNull()
   })
 })
 

@@ -231,16 +231,17 @@ function normalizeTask(parsed: Partial<MediaTask>): MediaTask | null {
     outPath: parsed.outPath,
     finalPath: typeof parsed.finalPath === 'string' ? parsed.finalPath : undefined,
     channelId: parsed.channelId,
-    // A task saved while speech and music shared `audio` is read as a sound file. `advanceMediaTask`
-    // also accepts a speech channel for it, so an old task still lands.
+    // A sound task keeps the capability it was submitted as: speech, composed sound or music.
     kind:
       savedKind === 'video'
         ? 'video'
         : savedKind === 'tts'
           ? 'tts'
-          : savedKind === 'music' || savedKind === 'audio'
-            ? 'music'
-            : 'image',
+          : savedKind === 'audio'
+            ? 'audio'
+            : savedKind === 'music'
+              ? 'music'
+              : 'image',
     prompt: typeof parsed.prompt === 'string' ? parsed.prompt : '',
     references: Array.isArray(parsed.references)
       ? parsed.references.filter((item): item is string => typeof item === 'string')

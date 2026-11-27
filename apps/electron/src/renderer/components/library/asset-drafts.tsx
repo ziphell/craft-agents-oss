@@ -31,10 +31,15 @@ import { useOptionalAppShellContext } from '@/context/AppShellContext'
 
 export type DraftKind = 'image' | 'video' | 'audio' | 'text'
 
+/** What an audio card is for. One card covers speech, generated sound and music. */
+export type AudioDraftKind = 'tts' | 'audio' | 'music'
+
 export interface Draft {
   /** A session-local key; never written anywhere. */
   id: string
   kind: DraftKind
+  /** The capability an audio card asks for; absent means `audio`. Other cards ignore it. */
+  mediaKind?: AudioDraftKind
   x: number
   y: number
   w: number
@@ -87,7 +92,7 @@ export type MediaChannel = Awaited<ReturnType<typeof window.electronAPI.mediaCha
 export interface MediaCapability {
   id: string
   name: string
-  kind: DraftKind
+  kind: MediaKind
   models: string[]
   defaultModel?: string
   paramSpecs?: ReturnType<typeof paramSpecsOf>
@@ -110,6 +115,10 @@ function draftCacheKey(projectFolder: string): string {
 
 function isDraftKind(value: unknown): value is DraftKind {
   return value === 'image' || value === 'video' || value === 'audio' || value === 'text'
+}
+
+function isAudioDraftKind(value: unknown): value is AudioDraftKind {
+  return value === 'tts' || value === 'audio' || value === 'music'
 }
 
 function readDraftParams(value: unknown): Record<string, string | number> {
@@ -161,6 +170,12 @@ function readDraftCache(key: string): Draft[] {
       drafts.push({
         id,
         kind: record.kind,
+        mediaKind:
+          record.kind === 'audio'
+            ? isAudioDraftKind(record.mediaKind)
+              ? record.mediaKind
+              : 'audio'
+            : undefined,
         x: Math.max(-100_000, Math.min(100_000, finite(record.x, 0))),
         y: Math.max(-100_000, Math.min(100_000, finite(record.y, 0))),
         w: Math.min(2400, Math.max(160, finite(record.w, size.w))),
@@ -195,6 +210,7 @@ function writeDraftCache(key: string, drafts: readonly Draft[]): void {
         ({
           id,
           kind,
+          mediaKind,
           x,
           y,
           w,
@@ -211,6 +227,7 @@ function writeDraftCache(key: string, drafts: readonly Draft[]): void {
         }) => ({
           id,
           kind,
+          mediaKind,
           x,
           y,
           w,
@@ -242,16 +259,16 @@ function writeDraftCache(key: string, drafts: readonly Draft[]): void {
 /**
  * The generation kind a card asks for.
  *
- * An `audio` card is a music card: speech is the TTS flow beside the library, not a media
- * generation. `text` asks a language model, which is a different door entirely.
+ * An `audio` card carries its own choice of speech, generated sound or music, and never substitutes
+ * one for another: if the chosen capability has no account, the card says so. `text` asks a language
+ * model, which is a different door entirely.
  */
-const mediaKindOfDraft = (kind: DraftKind): MediaKind | null =>
-  kind === 'text' ? null : kind === 'audio' ? 'music' : kind
+export const mediaKindOfDraft = (draft: Pick<Draft, 'kind' | 'mediaKind'>): MediaKind | null =>
+  draft.kind === 'text' ? null : draft.kind === 'audio' ? (draft.mediaKind ?? 'audio') : draft.kind
 
 /** One account as the draft's kind sees it: its endpoint, flattened. */
-export function capabilityFor(channel: MediaChannel, kind: DraftKind): MediaCapability | null {
-  const wanted = mediaKindOfDraft(kind)
-  if (!wanted) return null
+export function capabilityFor(channel: MediaChannel, kind: MediaKind | null): MediaCapability | null {
+  if (!kind) return null
   const endpoints = channel.endpoints?.length
     ? channel.endpoints
     : [
@@ -266,7 +283,7 @@ export function capabilityFor(channel: MediaChannel, kind: DraftKind): MediaCapa
           textRole: channel.textRole,
         },
       ]
-  const endpoint = endpoints.find((entry) => entry.kind === wanted)
+  const endpoint = endpoints.find((entry) => entry.kind === kind)
   if (!endpoint) return null
   return {
     id: channel.id,
@@ -443,6 +460,9 @@ export function useAssetDrafts({
         {
           id,
           kind,
+          // Audio starts as generated sound; the card's picker is where speech or music is chosen.
+          // An account that cannot make it leaves the card empty rather than substituting another.
+          ...(kind === 'audio' ? { mediaKind: 'audio' as const } : {}),
           x: Math.round(at.x - size.w / 2 + offset),
           y: Math.round(at.y - size.h / 2 + offset),
           w: size.w,
@@ -580,8 +600,9 @@ export function useAssetDrafts({
   // A new draft gets the first account that can make its kind (and has a key).
   React.useEffect(() => {
     if (!selectedDraft) return
+    const wanted = mediaKindOfDraft(selectedDraft)
     const usable = channels
-      .map((channel) => ({ channel, capability: capabilityFor(channel, selectedDraft.kind) }))
+      .map((channel) => ({ channel, capability: capabilityFor(channel, wanted) }))
       .filter((entry): entry is { channel: MediaChannel; capability: MediaCapability } => !!entry.capability)
     if (!usable.length) return
     if (usable.some((entry) => entry.channel.id === selectedDraft.channelId)) return
@@ -767,10 +788,11 @@ export function useAssetDrafts({
         toast.error(t('canvas.promptRequired'))
         return
       }
+      const mediaKind = mediaKindOfDraft(draft)
       const channel =
         channels.find((candidate) => candidate.id === draft.channelId) ??
-        channels.find((candidate) => capabilityFor(candidate, draft.kind))
-      const capability = channel ? capabilityFor(channel, draft.kind) : null
+        channels.find((candidate) => capabilityFor(candidate, mediaKind))
+      const capability = channel ? capabilityFor(channel, mediaKind) : null
       if (!channel || !capability) {
         toast.error(t('canvas.noChannel'))
         return
@@ -888,7 +910,7 @@ export function useAssetDrafts({
         const reply = await window.electronAPI.mediaGenerate({
           channelId: channel.id,
           model,
-          kind: draft.kind === 'audio' ? 'music' : draft.kind,
+          kind: mediaKind ?? 'image',
           prompt: composedPrompt,
           params: effectiveParams,
           ...(images.length ? { images } : {}),

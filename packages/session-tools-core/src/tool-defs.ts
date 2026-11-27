@@ -852,12 +852,12 @@ Reading a **picture** or a **recording** is not this door's: what a picture *sho
 Local pixel changes (crop, rotate, flip, resize, convert, watermark, composite) are \`img-tool\`'s.
 
 \`task --out <path>\` — how the task behind that file is doing: running, failed with its reason, or gone because the file landed.
-\`tasks [--kind image|video|music|tts] [--status <s>]\` — every unfinished job under the conversation's content root, with the path each will land at, so a path can be found again.
+\`tasks [--kind image|video|music|audio|tts] [--status <s>]\` — every unfinished job under the conversation's content root, with the path each will land at, so a path can be found again.
 \`detach --out <path>\` — stop waiting. Most providers cannot stop a job they already accepted, so the file may still arrive later; this only changes whether anything is watching.
 
 \`--channel\` an id from \`channels\`; omitted, the first account that makes this kind. One account may make several kinds, so the same id can answer for a picture and for a clip.
 \`--model\`   a model that channel lists; omitted, the channel's default.
-\`--kind\`    \`image\` (default), \`video\`, \`music\` or \`tts\`. A speech channel reads text aloud through an account that offers it; without one, \`tts\` is refused.
+\`--kind\`    \`image\` (default), \`video\`, \`music\`, \`audio\` or \`tts\`. A speech channel reads text aloud through an account that offers it; a music channel composes a song; an audio channel generates a sound from the prompt.
 \`--duration\`, \`--quality\`, \`--ratio\`, \`--lyrics\`, \`--voice\`, \`--format\` — the choices \`channels\` lists for that account. Omitted: its default. \`--lyrics\` is \`--kind music\` only and takes text or \`@song.txt\`; the prompt is the style brief.
 \`--param\`   a parameter the model lists, \`key=value\`, repeatable; \`channels\` prints the names and values each one accepts.
 

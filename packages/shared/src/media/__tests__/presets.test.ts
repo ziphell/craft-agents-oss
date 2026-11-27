@@ -58,20 +58,22 @@ describe('channel presets', () => {
     expect(findChannelPreset('volcengine-asr')).toBeNull()
   })
 
-  test('the Doubao music preset composes sound through the audio-generation endpoint', () => {
+  test('the Doubao audio preset composes sound without a voice', () => {
     const channel = withPreset({
-      id: 'music',
-      name: '豆包音乐',
+      id: 'sound',
+      name: '豆包音频',
       protocol: 'openai-image',
       baseUrl: '',
       models: [],
-      preset: 'volcengine-music',
+      preset: 'volcengine-audio-gen',
     })
-    expect(channel.kind).toBe('music')
-    const capability = channelForKind(channel, 'music')
+    expect(channel.kind).toBe('audio')
+    const capability = channelForKind(channel, 'audio')
     expect(capability?.submitPath).toBe('/v3/tts/create')
     expect(capability?.bodyShape).toBe('volcengine-audio')
     expect(capability?.auth?.header).toBe('X-Api-Key')
+    // A speaker is what turns the prompt into words to read; this capability must not offer one.
+    expect(capability?.paramSpecs?.some((spec) => spec.key === 'voice')).toBe(false)
   })
 
   test('the Doubao Seed-TTS 3.0 preset streams audio from the voice path', () => {

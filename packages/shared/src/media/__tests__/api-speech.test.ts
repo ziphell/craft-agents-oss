@@ -114,6 +114,22 @@ describe('speech bodies', () => {
     })
   })
 
+  test('Volcengine without a speaker describes a sound instead of reading text', () => {
+    const body = speechBodyFor({
+      baseUrl: '',
+      apiKey: '',
+      model: 'seed-audio-1.0',
+      text: '雨落在铁皮屋顶上',
+      bodyShape: 'volcengine-audio',
+      params: { format: 'wav' },
+    })
+    expect(body).toEqual({
+      model: 'seed-audio-1.0',
+      text_prompt: '雨落在铁皮屋顶上',
+      audio_config: { format: 'wav' },
+    })
+  })
+
   test('Bailian Fun-Music nests the prompt, lyrics and switches under input', () => {
     const body = speechBodyFor({
       baseUrl: 'https://workspace.cn-beijing.maas.aliyuncs.com',

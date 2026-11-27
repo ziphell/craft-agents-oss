@@ -62,7 +62,6 @@ import {
   normalizeMediaSettings,
   readMediaSettings,
   writeMediaSettings,
-  type MediaBodyShape,
   type MediaChannel,
   type MediaEndpoint,
   type MediaKind,
@@ -509,14 +508,8 @@ export function registerMediaHandlers(server: RpcServer, deps: HandlerDeps): voi
         for (const raw of rawEndpoints ?? []) {
           if (!raw || typeof raw !== 'object') continue
           const endpoint = raw as Record<string, unknown>
-          // A page saved while speech and music were still `audio` is read as the capability its
-          // wire describes, so an old form cannot write a kind nothing can select.
-          const kind = mediaKindOfDeclaration(
-            endpoint.kind,
-            typeof endpoint.bodyShape === 'string'
-              ? (endpoint.bodyShape as MediaBodyShape)
-              : undefined,
-          )
+          // A capability this app does not run is not written back, so a bad form cannot save it.
+          const kind = mediaKindOfDeclaration(endpoint.kind)
           if (!kind) continue
           byKind.set(kind, {
             ...(previousEndpoints.find((candidate) => candidate.kind === kind) ?? {}),

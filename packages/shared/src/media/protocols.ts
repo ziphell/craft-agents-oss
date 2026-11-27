@@ -125,7 +125,7 @@ export const MEDIA_PROTOCOLS: MediaProtocol[] = [
   {
     id: 'volcengine-audio',
     name: '火山音频生成（同步）',
-    kinds: ['tts', 'music'],
+    kinds: ['tts', 'audio'],
     wire: {
       submitPath: '/v3/tts/create',
       bodyShape: 'volcengine-audio',

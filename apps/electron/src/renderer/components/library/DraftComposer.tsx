@@ -19,9 +19,11 @@ import { useOptionalAppShellContext } from '@/context/AppShellContext'
 import {
   capabilityFor,
   imageModelsFor,
+  mediaKindOfDraft,
   modelIdsOf,
   pickTextConnection,
   DRAFT_ICON,
+  type AudioDraftKind,
   type Draft,
   type LlmConnection,
   type MediaCapability,
@@ -151,8 +153,9 @@ export function DraftComposer({
   const { t } = useTranslation()
   const workspaceDefaultLlmConnection = useOptionalAppShellContext()?.workspaceDefaultLlmConnection
 
+  const draftMediaKind = mediaKindOfDraft(draft)
   const usableChannels = channels
-    .map((channel) => ({ channel, capability: capabilityFor(channel, draft.kind) }))
+    .map((channel) => ({ channel, capability: capabilityFor(channel, draftMediaKind) }))
     .filter(
       (entry): entry is { channel: MediaChannel; capability: MediaCapability } => !!entry.capability,
     )
@@ -575,9 +578,31 @@ export function DraftComposer({
           ) : (
             <span className="text-[11px] text-muted-foreground">{t('canvas.noChannel')}</span>
           )
-        ) : usableChannels.length > 0 && selectedCapability ? (
+        ) : (
           <>
-            <select
+            {isAudioDraft ? (
+              <select
+                value={draft.mediaKind ?? 'audio'}
+                aria-label={t('mediaChannels.kind')}
+                title={t('mediaChannels.kind')}
+                onChange={(event) => {
+                  onUpdate(draft.id, {
+                    mediaKind: event.target.value as AudioDraftKind,
+                    channelId: null,
+                    modelId: null,
+                    params: {},
+                  })
+                }}
+                className="h-8 rounded-md border border-border/60 bg-background px-2 text-xs outline-none"
+              >
+                <option value="tts">{t('mediaChannels.kindTts')}</option>
+                <option value="audio">{t('mediaChannels.kindAudio')}</option>
+                <option value="music">{t('mediaChannels.kindMusic')}</option>
+              </select>
+            ) : null}
+            {usableChannels.length > 0 && selectedCapability ? (
+              <>
+                <select
               value={draft.channelId ?? usableChannels[0]?.channel.id ?? ''}
               onChange={(event) => {
                 const next = usableChannels.find((entry) => entry.channel.id === event.target.value)
@@ -630,9 +655,11 @@ export function DraftComposer({
                 </option>
               ))}
             </select>
+              </>
+            ) : (
+              <span className="text-[11px] text-muted-foreground">{t('canvas.noChannel')}</span>
+            )}
           </>
-        ) : (
-          <span className="text-[11px] text-muted-foreground">{t('canvas.noChannel')}</span>
         )}
 
         {isTextDraft && hasAudioVideo && !omniModel ? (

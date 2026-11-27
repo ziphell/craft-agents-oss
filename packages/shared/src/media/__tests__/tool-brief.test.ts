@@ -29,7 +29,7 @@ describe('what media_tool says it can do', () => {
     const brief = briefFor([channel('image')])
     expect(brief).toContain('`generate --prompt')
     expect(brief).toContain('`--kind` is `image` only here')
-    expect(brief).toContain('video, music and tts are not configured')
+    expect(brief).toContain('video, music, audio and tts are not configured')
     expect(brief).toContain('`--quality`')
     expect(brief).not.toContain('`--size`')
     expect(brief).not.toContain('`--resolution`')
@@ -40,7 +40,7 @@ describe('what media_tool says it can do', () => {
   test('image + video names both and still refuses to advertise sound', () => {
     const brief = briefFor([channel('image', 'video')])
     expect(brief).toContain('`--kind` is `image` / `video` here')
-    expect(brief).toContain('music and tts are not configured')
+    expect(brief).toContain('music, audio and tts are not configured')
     expect(brief).toContain('`--duration`')
     expect(brief).not.toContain('`--voice`')
   })
@@ -50,6 +50,13 @@ describe('what media_tool says it can do', () => {
     expect(brief).toContain('`--lyrics`')
     expect(brief).not.toContain('`--quality`')
     expect(brief).not.toContain('`--duration`')
+  })
+
+  test('an audio account advertises a format, not lyrics or a voice', () => {
+    const brief = briefFor([channel('audio')])
+    expect(brief).toContain('`--format`')
+    expect(brief).not.toContain('`--lyrics`')
+    expect(brief).not.toContain('`--voice`')
   })
 
   test('the legacy chat row is not a capability', () => {
@@ -65,8 +72,8 @@ describe('what media_tool says it can do', () => {
   })
 
   test('capabilities read every endpoint of an account', () => {
-    expect(mediaCapabilities([channel('image', 'video', 'music')])).toEqual({
-      generate: ['image', 'video', 'music'],
+    expect(mediaCapabilities([channel('image', 'video', 'music', 'audio')])).toEqual({
+      generate: ['image', 'video', 'music', 'audio'],
     })
     // Two accounts add up the same way one account with two endpoints does.
     expect(mediaCapabilities([channel('image'), channel('video')]).generate).toEqual([
@@ -76,8 +83,8 @@ describe('what media_tool says it can do', () => {
   })
 
   test('the fullest brief stays inside the description budget', () => {
-    const brief = briefFor([channel('image', 'video', 'music', 'tts')])
+    const brief = briefFor([channel('image', 'video', 'music', 'audio', 'tts')])
     expect(tokens(brief)).toBeLessThanOrEqual(1050)
-    for (const kind of ['image', 'video', 'music', 'tts']) expect(brief).toContain(`\`${kind}\``)
+    for (const kind of ['image', 'video', 'music', 'audio', 'tts']) expect(brief).toContain(`\`${kind}\``)
   })
 })

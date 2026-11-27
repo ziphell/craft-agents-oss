@@ -29,18 +29,19 @@ import { findMediaProtocol, protocolsForKind } from '@craft-agent/shared/media/p
 import type { MediaMode } from '@craft-agent/shared/media/modes'
 import { ModelCapabilitySummary } from '@/components/media/ModelCapabilitySummary'
 
-type Kind = 'image' | 'video' | 'music' | 'tts'
+type Kind = 'image' | 'video' | 'music' | 'audio' | 'tts'
 
 const selectClass =
   'h-9 w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring'
 
 /** The order capabilities are shown in: pictures, films, then sound out. */
-const KIND_ORDER: Kind[] = ['image', 'video', 'music', 'tts']
+const KIND_ORDER: Kind[] = ['image', 'video', 'music', 'audio', 'tts']
 
 const KIND_LABEL: Record<Kind, string> = {
   image: 'mediaChannels.kindImage',
   video: 'mediaChannels.kindVideo',
   music: 'mediaChannels.kindMusic',
+  audio: 'mediaChannels.kindAudio',
   tts: 'mediaChannels.kindTts',
 }
 
@@ -49,6 +50,7 @@ const KIND_STYLE: Record<Kind, string> = {
   image: 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300',
   video: 'border-violet-500/30 bg-violet-500/10 text-violet-700 dark:text-violet-300',
   music: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
+  audio: 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300',
   tts: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
 }
 

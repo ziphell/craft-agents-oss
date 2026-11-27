@@ -22,7 +22,7 @@ export interface MediaCapabilities {
   generate: MediaKind[]
 }
 
-const GENERATIVE: MediaKind[] = ['image', 'video', 'music', 'tts']
+const GENERATIVE: MediaKind[] = ['image', 'video', 'music', 'audio', 'tts']
 
 /**
  * Read off the same channel list a generation would use.
@@ -57,7 +57,9 @@ function choiceFlags(generate: MediaKind[]): string[] {
         ? ['--duration', '--quality', '--ratio']
         : kind === 'music'
           ? ['--format', '--lyrics']
-          : ['--voice', '--format']) {
+          : kind === 'audio'
+            ? ['--format']
+            : ['--voice', '--format']) {
       available.add(flag)
     }
   }
