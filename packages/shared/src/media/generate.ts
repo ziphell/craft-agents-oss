@@ -266,8 +266,8 @@ function taskBodyFor(
   }
   if (
     shape === 'openai-speech' ||
-    shape === 'dashscope-tts' ||
     shape === 'volcengine-audio' ||
+    shape === 'volcengine-tts-3' ||
     shape === 'minimax-tts' ||
     shape === 'minimax-music' ||
     shape === 'dashscope-music' ||
@@ -493,16 +493,27 @@ export async function generateMedia(request: MediaGenerateRequest): Promise<Medi
   // Sound answers in one request: speech now, or a music clip if the provider makes it quickly.
   // A provider that needs minutes for a song names a poll path, and the branch above takes it.
   if (isSoundKind(channel.kind)) {
+    // A voice the vendor wants in the path (Seed-TTS 3.0) cannot be a body field: fill it here,
+    // from the same resolved params the body would otherwise carry.
+    if (channel.submitPath?.includes('{voice}') && (wire.voice === undefined || wire.voice === '')) {
+      throw new MediaFailure('generate', '这个渠道把音色写在地址里，请先选一个音色。', {
+        code: 'invalid_request',
+        field: 'voice',
+      })
+    }
+    const submitPath = (channel.submitPath ?? '')
+      .replace('{model}', encodeURIComponent(model))
+      .replace('{voice}', encodeURIComponent(String(wire.voice ?? '')))
     const result = await synthesizeSpeechOverApi({
       baseUrl: channel.baseUrl,
       apiKey,
       model,
       text: request.prompt,
-      submitPath: channel.submitPath,
+      submitPath,
       bodyShape:
         channel.bodyShape === 'openai-speech' ||
-        channel.bodyShape === 'dashscope-tts' ||
         channel.bodyShape === 'volcengine-audio' ||
+        channel.bodyShape === 'volcengine-tts-3' ||
         channel.bodyShape === 'minimax-tts' ||
         channel.bodyShape === 'minimax-music' ||
         channel.bodyShape === 'dashscope-music' ||

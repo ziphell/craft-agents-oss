@@ -579,7 +579,7 @@ export function MediaChannelsSection() {
    *
    * A connection is one account: one host and one key. Everything a provider sells from that host
    * under that key is folded into one entry — Volcengine's image and video, MiniMax's four uses,
-   * or Bailian's image, video and speech.
+   * or Bailian's image and video.
    */
   const providerGroups = React.useMemo((): ProviderGroup[] => {
     // One host plus one key is one account: every capability that talks to the same host with the
@@ -604,7 +604,7 @@ export function MediaChannelsSection() {
       // Badges read in the page's own order, whatever order the presets were written in.
       const kinds = KIND_ORDER.filter((kind) => declared.some((entry) => entry.kind === kind))
       // A connection made of presets named after different capabilities takes the vendor's name:
-      // "阿里云百炼 Qwen-TTS" + "阿里云百炼 万相" is the account "阿里云百炼". An all-in-one
+      // "阿里云百炼 Qwen-Image" + "阿里云百炼 万相" is the account "阿里云百炼". An all-in-one
       // preset already names the account ("MiniMax 官方"), so that name wins.
       const stripped = ordered.map((preset) => (preset.name ?? id).replace(/\s*[（(][^）)]*[）)]\s*$/, ''))
       const heads = stripped.map((name) => name.split(/\s+/)[0])

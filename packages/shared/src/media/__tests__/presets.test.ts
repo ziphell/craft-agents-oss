@@ -74,6 +74,25 @@ describe('channel presets', () => {
     expect(capability?.auth?.header).toBe('X-Api-Key')
   })
 
+  test('the Doubao Seed-TTS 3.0 preset streams audio from the voice path', () => {
+    const channel = withPreset({
+      id: 'tts3',
+      name: '豆包 3.0',
+      protocol: 'openai-image',
+      baseUrl: '',
+      models: [],
+      preset: 'volcengine-tts-3',
+    })
+    expect(channel.kind).toBe('tts')
+    const capability = channelForKind(channel, 'tts')
+    expect(capability?.baseUrl).toBe('https://voice.cn-beijing.volces.com')
+    expect(capability?.submitPath).toBe('/api/v3/text-to-speech/{voice}/streaming')
+    expect(capability?.bodyShape).toBe('volcengine-tts-3')
+    expect(capability?.responseShape).toBe('jsonl')
+    expect(capability?.auth?.header).toBe('X-Api-Key')
+    expect(capability?.models).toEqual(['doubao-seed-tts-3.0'])
+  })
+
   test('the Bailian video preset queues a task and carries its async header', () => {
     const channel = withPreset({
       id: 'wan',
@@ -91,7 +110,7 @@ describe('channel presets', () => {
     expect(capability?.resultPath).toBe('output.video_url')
   })
 
-  test('one Bailian account holds image, video and speech, with per-model protocols', () => {
+  test('one Bailian account holds image and video, with per-model protocols', () => {
     const channel = withPreset({
       id: 'bailian',
       name: '百炼',
@@ -101,7 +120,7 @@ describe('channel presets', () => {
       apiKey: 'sk-test',
       preset: 'bailian-account',
     })
-    expect(mediaChannelKinds(channel).sort()).toEqual(['image', 'tts', 'video'])
+    expect(mediaChannelKinds(channel).sort()).toEqual(['image', 'video'])
     // The capability's default is the synchronous Qwen-Image door, with every image model listed.
     const image = channelForKind(channel, 'image')
     expect(image?.baseUrl).toBe('https://dashscope.aliyuncs.com/compatible-mode/v1')

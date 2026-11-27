@@ -108,15 +108,32 @@ const VOLCENGINE_AUDIO_PARAMS: MediaParamSpec[] = [
   { key: 'sample_rate', type: 'number' },
 ]
 
-const BAILIAN_TTS_PARAMS: MediaParamSpec[] = [
+const VOLCENGINE_TTS3_PARAMS: MediaParamSpec[] = [
   {
     key: 'voice',
     type: 'select',
-    options: ['Cherry', 'Serena', 'Ethan', 'Chelsie', 'Dylan', 'Jada', 'Sunny'],
-    default: 'Cherry',
+    // Seed-TTS 3.0's own speakers. The id also goes into the URL path, which is why the list holds
+    // the vendor's ids rather than display names; a cloned voice stays allowed.
+    options: [
+      'multi_female_tuanzi_v3_uranus_bigtts',
+      'multi_male_taocheng_v3_uranus_bigtts',
+      'multi_male_m191_v3_uranus_bigtts',
+      'multi_female_zhixingnv_v3_uranus_bigtts',
+      'multi_female_xinlingjitang_v3_uranus_bigtts',
+      'multi_male_jamie_v3_uranus_bigtts',
+      'multi_female_wenrouxiaoya_v3_uranus_bigtts',
+      'multi_male_youyoujunzi_v3_uranus_bigtts',
+      'multi_female_wenroushunv_v3_uranus_bigtts',
+      'multi_male_yangguangqingnian_v3_uranus_bigtts',
+    ],
+    default: 'multi_female_tuanzi_v3_uranus_bigtts',
     allowCustom: true,
   },
-  { key: 'format', type: 'select', options: ['mp3', 'wav', 'pcm', 'opus'], default: 'mp3' },
+  { key: 'format', type: 'select', options: ['mp3', 'pcm', 'ogg_opus'], default: 'mp3' },
+  { key: 'sample_rate', type: 'number', min: 8000, max: 48000 },
+  { key: 'speed', type: 'number', min: 0.5, max: 2 },
+  { key: 'volume', type: 'number', min: 0.5, max: 2 },
+  { key: 'pitch', type: 'number', min: -12, max: 12 },
   { key: 'language', type: 'text' },
 ]
 
@@ -432,37 +449,7 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
           },
         ],
       },
-      {
-        kind: 'tts',
-        models: ['qwen3-tts-flash'],
-        defaultModel: 'qwen3-tts-flash',
-        modelCatalogId: { 'qwen3-tts-flash': 'qwen3-tts-flash' },
-        submitPath: '/services/aigc/multimodal-generation/generation',
-        bodyShape: 'dashscope-tts',
-        resultPath: 'output.audio.url',
-        paramSpecs: BAILIAN_TTS_PARAMS,
-        params: { voice: 'Cherry' },
-      },
     ],
-  },
-  {
-    id: 'bailian-tts',
-    name: '阿里云百炼 Qwen-TTS（语音合成）',
-    providerType: 'bailian',
-    modelIdSource: 'registered',
-    modelCatalogId: { 'qwen3-tts-flash': 'qwen3-tts-flash' },
-    docs: 'https://help.aliyun.com/zh/model-studio/qwen-tts-api',
-    protocol: 'openai-image',
-    kind: 'tts',
-    baseUrl: 'https://dashscope.aliyuncs.com/api/v1',
-    submitPath: '/services/aigc/multimodal-generation/generation',
-    bodyShape: 'dashscope-tts',
-    resultPath: 'output.audio.url',
-    models: ['qwen3-tts-flash'],
-    defaultModel: 'qwen3-tts-flash',
-    paramSpecs: BAILIAN_TTS_PARAMS,
-    // The API requires a voice; without one the request is refused. Cherry is the documented default.
-    params: { voice: 'Cherry' },
   },
   {
     id: 'bailian-image',
@@ -610,6 +597,26 @@ export const CHANNEL_PRESETS: ChannelPreset[] = [
     models: ['seed-audio-1.0'],
     defaultModel: 'seed-audio-1.0',
     paramSpecs: VOLCENGINE_AUDIO_PARAMS,
+  },
+  {
+    id: 'volcengine-tts-3',
+    name: '火山引擎豆包语音合成 3.0（Seed-TTS）',
+    providerType: 'volcengine',
+    modelIdSource: 'registered',
+    modelCatalogId: { 'doubao-seed-tts-3.0': 'doubao-seed-tts-3-0' },
+    docs: 'https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-http-streaming?lang=zh',
+    protocol: 'openai-image',
+    kind: 'tts',
+    baseUrl: 'https://voice.cn-beijing.volces.com',
+    // The voice is a path segment, not a body field; `generate.ts` fills it from the chosen voice.
+    submitPath: '/api/v3/text-to-speech/{voice}/streaming',
+    bodyShape: 'volcengine-tts-3',
+    // The answer is JSON lines: ready, base64 audio chunks, then final.
+    responseShape: 'jsonl',
+    auth: { header: 'X-Api-Key', prefix: '' },
+    models: ['doubao-seed-tts-3.0'],
+    defaultModel: 'doubao-seed-tts-3.0',
+    paramSpecs: VOLCENGINE_TTS3_PARAMS,
   },
   {
     id: 'volcengine-music',

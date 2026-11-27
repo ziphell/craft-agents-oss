@@ -4,9 +4,8 @@
  * Two answer shapes cover the providers people actually use:
  *
  * - **the body is the file** (OpenAI's `/audio/speech`): write what came back;
- * - **the body is a payload** with a URL or base64 inside it (DashScope's Qwen-TTS and the Model
- *   Studio audio-generation service): read the path the channel names, then download while the URL
- *   is still alive.
+ * - **the body is a payload** with a URL or base64 inside it (the Model Studio audio-generation
+ *   service): read the path the channel names, then download while the URL is still alive.
  *
  * Making the request is smaller than the image path because the input is text: there is no size, no
  * reference picture and no `n`. What varies is where the text sits in the body, which is why the
@@ -18,8 +17,8 @@ import { readPath } from './api-task.ts'
 
 export type AudioBodyShape =
   | 'openai-speech'
-  | 'dashscope-tts'
   | 'volcengine-audio'
+  | 'volcengine-tts-3'
   | 'minimax-tts'
   | 'minimax-music'
   | 'dashscope-music'
@@ -34,7 +33,7 @@ export interface SpeechSynthesisRequest {
   text: string
   submitPath?: string
   bodyShape?: AudioBodyShape
-  responseShape?: 'json' | 'binary'
+  responseShape?: 'json' | 'binary' | 'jsonl'
   /** Where the audio URL or base64 sits in a JSON answer. Defaults to `output.audio.url`. */
   resultPath?: string
   auth?: { header: string; prefix?: string }
@@ -51,12 +50,13 @@ export interface SpeechSynthesisResult {
   filename: string
   /** The provider's own duration, when it says one. */
   durationSeconds?: number
-  via: 'binary' | 'url' | 'b64'
+  via: 'binary' | 'url' | 'b64' | 'stream'
 }
 
 const AUDIO_MIME_BY_EXTENSION: Record<string, string> = {
   mp3: 'audio/mpeg',
   wav: 'audio/wav',
+  pcm: 'audio/pcm',
   ogg: 'audio/ogg',
   opus: 'audio/ogg',
   flac: 'audio/flac',
@@ -82,8 +82,10 @@ export function fileNameForMime(path: string, mimeType: string): string {
     ? 'mp3'
     : mime.includes('wav')
       ? 'wav'
-      : mime.includes('ogg') || mime.includes('opus')
-        ? 'ogg'
+      : mime.includes('pcm')
+        ? 'pcm'
+        : mime.includes('ogg') || mime.includes('opus')
+          ? 'ogg'
         : mime.includes('flac')
           ? 'flac'
           : mime.includes('mp4')
@@ -101,6 +103,7 @@ export function fileNameForMime(path: string, mimeType: string): string {
 
 function extensionFor(mimeType: string): string {
   if (mimeType.includes('wav')) return 'wav'
+  if (mimeType.includes('pcm')) return 'pcm'
   if (mimeType.includes('ogg')) return 'ogg'
   if (mimeType.includes('flac')) return 'flac'
   if (mimeType.includes('mp4')) return 'm4a'
@@ -147,20 +150,6 @@ export function speechBodyFor(request: SpeechSynthesisRequest): Record<string, u
       response_format: format ?? 'mp3',
     }
   }
-  if (shape === 'dashscope-tts') {
-    const { voice, format, language, ...rest } = params
-    // The words go in last: a parameter named `text` must not replace the brief.
-    return {
-      model: request.model,
-      input: {
-        ...rest,
-        text: request.text,
-        ...(voice ? { voice } : {}),
-        ...(language ? { language_type: language } : {}),
-        ...(format ? { format } : {}),
-      },
-    }
-  }
   if (shape === 'audio-generation') {
     return {
       model: request.model,
@@ -191,6 +180,30 @@ export function speechBodyFor(request: SpeechSynthesisRequest): Record<string, u
         ...(pitch_rate !== undefined ? { pitch_rate } : {}),
         ...rest,
       },
+    }
+  }
+  if (shape === 'volcengine-tts-3') {
+    // `voice` is already in the URL path; the rest of the card's fields sit in the two nested
+    // objects this API expects.
+    const { voice: _voice, format, sample_rate, bit_rate, speed, volume, pitch, language, ...rest } =
+      params
+    const settings = {
+      ...(speed !== undefined ? { speed: Number(speed) } : {}),
+      ...(volume !== undefined ? { volume: Number(volume) } : {}),
+      ...(pitch !== undefined ? { pitch: Number(pitch) } : {}),
+    }
+    const output = {
+      ...(format ? { format: String(format) } : {}),
+      ...(sample_rate !== undefined ? { sample_rate: Number(sample_rate) } : {}),
+      ...(bit_rate !== undefined ? { bit_rate: Number(bit_rate) } : {}),
+    }
+    return {
+      ...rest,
+      text: request.text,
+      model_id: request.model,
+      ...(language ? { language_code: String(language) } : {}),
+      ...(Object.keys(output).length ? { output_format: output } : {}),
+      ...(Object.keys(settings).length ? { voice_settings: settings } : {}),
     }
   }
   if (shape === 'dashscope-music') {
@@ -296,6 +309,102 @@ async function describeFailure(response: Response): Promise<string> {
   return trimmed ? `${head}：${trimmed}` : head
 }
 
+/** The MIME an output format implies, for a stream whose bytes carry no header to sniff. */
+function audioMimeForFormat(format: unknown): string {
+  const value = typeof format === 'string' ? format.toLowerCase() : ''
+  if (value === 'pcm') return 'audio/pcm'
+  if (value === 'ogg_opus' || value === 'ogg') return 'audio/ogg'
+  if (value === 'wav') return 'audio/wav'
+  return 'audio/mpeg'
+}
+
+/**
+ * Seed-TTS 3.0 answers with JSON lines: `ready`, `audio` chunks, `final`, or `error`.
+ *
+ * One HTTP chunk may hold half a line or several, so text is decoded incrementally and only
+ * complete lines are parsed; each `audio` payload is base64 and the decoded bytes are joined in
+ * arrival order. The stream ends at `final`, and an `error` event is the provider's refusal.
+ */
+async function readJsonLinesAudio(
+  response: Response,
+  request: SpeechSynthesisRequest,
+): Promise<SpeechSynthesisResult> {
+  const body = response.body
+  if (!body) throw new MediaFailure('generate', '生成失败：接口没有返回音频流')
+
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  let buffered = ''
+  let stopped = false
+  let failure: string | null = null
+
+  const consume = (line: string): void => {
+    if (stopped || !line.trim()) return
+    let event: Record<string, unknown>
+    try {
+      event = JSON.parse(line) as Record<string, unknown>
+    } catch {
+      return
+    }
+    if (event.event === 'error') {
+      const error = event.error as Record<string, unknown> | undefined
+      const message = typeof error?.message === 'string' ? error.message : ''
+      const code = typeof error?.code === 'string' ? error.code : ''
+      failure = message || code || '未知错误'
+      stopped = true
+      return
+    }
+    if (event.event === 'final') {
+      stopped = true
+      return
+    }
+    if (event.event === 'audio' && typeof event.audio === 'string') {
+      const bytes = Uint8Array.from(Buffer.from(event.audio, 'base64'))
+      if (bytes.length) {
+        chunks.push(bytes)
+        total += bytes.length
+      }
+    }
+  }
+
+  try {
+    while (!stopped) {
+      const step = await reader.read()
+      if (step.done) break
+      buffered += decoder.decode(step.value, { stream: true })
+      let newline = buffered.indexOf('\n')
+      while (newline !== -1) {
+        consume(buffered.slice(0, newline))
+        buffered = buffered.slice(newline + 1)
+        if (stopped) break
+        newline = buffered.indexOf('\n')
+      }
+    }
+    if (!stopped) consume(buffered + decoder.decode())
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
+
+  if (failure) throw new MediaFailure('generate', `生成失败：${failure}`)
+  if (!total) throw new MediaFailure('generate', '生成失败：接口返回了空音频')
+
+  const bytes = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset)
+    offset += chunk.length
+  }
+  const mimeType = sniffAudio(bytes) ?? audioMimeForFormat(request.params?.format)
+  return {
+    bytes,
+    mimeType,
+    filename: `audio-${Date.now().toString(36)}.${extensionFor(mimeType)}`,
+    via: 'stream',
+  }
+}
+
 export async function synthesizeSpeechOverApi(
   request: SpeechSynthesisRequest,
 ): Promise<SpeechSynthesisResult> {
@@ -328,6 +437,9 @@ export async function synthesizeSpeechOverApi(
     }
 
     if (!response.ok) throw new MediaFailure('generate', await describeFailure(response))
+
+    // Seed-TTS 3.0 streams JSON lines regardless of `Content-Type`, so the shape decides first.
+    if (request.responseShape === 'jsonl') return await readJsonLinesAudio(response, request)
 
     const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() ?? ''
     if (

@@ -950,7 +950,7 @@ export interface ElectronAPI {
           string,
           import("@craft-agent/shared/media").MediaModelWire
         >;
-        responseShape?: "json" | "binary";
+        responseShape?: import("@craft-agent/shared/media").MediaResponseShape;
       }>;
     }>;
     /** The catalogue a person may add from, so nothing has to be typed from a README. */
@@ -997,7 +997,7 @@ export interface ElectronAPI {
           string,
           import("@craft-agent/shared/media").MediaModelWire
         >;
-        responseShape?: "json" | "binary";
+        responseShape?: import("@craft-agent/shared/media").MediaResponseShape;
       }>;
     }>;
     problem?: string;

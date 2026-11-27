@@ -238,6 +238,17 @@ export const MEDIA_MODEL_CATALOG: readonly MediaModelCatalogEntry[] = [
         'voice 是豆包音色 ID（也可用参考音频代替）；text_prompt 是自然语言描述，纯文本、不解析 SSML；speed 是 0.5-2 的倍速，会换算成 speech_rate；输出不超过 120 秒。',
     },
   },
+  {
+    id: 'doubao-seed-tts-3-0',
+    kind: 'tts',
+    aliases: ['doubao-seed-tts-3.0', 'seed-tts-3.0'],
+    capabilities: { maxPromptCharacters: 10000 },
+    guide: {
+      params: ['voice', 'format', 'sample_rate', 'speed', 'volume', 'pitch', 'language'],
+      usage:
+        'voice 是 3.0 音色 ID，同时会写进接口路径；正文是纯文本，可带情感标签；format 选 mp3/pcm/ogg_opus，speed、volume 是 0.5-2 的倍率，pitch 是 -12..12 的半音偏移，language 写语种或方言代码（如 zh-CN-x-sichuan）。',
+    },
+  },
 
   // OpenAI
   {
@@ -273,12 +284,6 @@ export const MEDIA_MODEL_CATALOG: readonly MediaModelCatalogEntry[] = [
   { id: 'grok-imagine-image', kind: 'image', aliases: ['grok-imagine-image'] },
 
   // Alibaba
-  {
-    id: 'qwen3-tts-flash',
-    kind: 'tts',
-    aliases: ['qwen3-tts-flash'],
-    guide: { params: ['voice'], usage: '正文是纯文本，不解析 SSML；音色只能从 voice 里选，不写就用 Cherry。' },
-  },
   {
     id: 'qwen-image-3.0-pro',
     kind: 'image',

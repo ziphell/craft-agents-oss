@@ -33,21 +33,6 @@ describe('speech bodies', () => {
     })
   })
 
-  test('DashScope Qwen-TTS nests text and voice under input', () => {
-    const body = speechBodyFor({
-      baseUrl: '',
-      apiKey: '',
-      model: 'qwen3-tts-flash',
-      text: '你好',
-      bodyShape: 'dashscope-tts',
-      params: { voice: 'Cherry', language: 'zh' },
-    })
-    expect(body).toEqual({
-      model: 'qwen3-tts-flash',
-      input: { text: '你好', voice: 'Cherry', language_type: 'zh' },
-    })
-  })
-
   test('audio generation names the prompt text_prompt', () => {
     const body = speechBodyFor({
       baseUrl: '',
@@ -64,16 +49,6 @@ describe('speech bodies', () => {
   })
 
   test('a parameter cannot replace the words in any shape', () => {
-    const dashscope = speechBodyFor({
-      baseUrl: '',
-      apiKey: '',
-      model: 'qwen3-tts-flash',
-      text: '你好',
-      bodyShape: 'dashscope-tts',
-      params: { text: 'other' },
-    })
-    expect((dashscope.input as Record<string, unknown>).text).toBe('你好')
-
     const generation = speechBodyFor({
       baseUrl: '',
       apiKey: '',
@@ -110,6 +85,32 @@ describe('speech bodies', () => {
       text_prompt: '你好',
       references: [{ speaker: 'zh_female_x' }],
       audio_config: { format: 'mp3', speech_rate: 10, pitch_rate: -2 },
+    })
+  })
+
+  test('Doubao Seed-TTS 3.0 keeps the voice out of the body and nests the settings', () => {
+    const body = speechBodyFor({
+      baseUrl: '',
+      apiKey: '',
+      model: 'doubao-seed-tts-3.0',
+      text: '你好',
+      bodyShape: 'volcengine-tts-3',
+      params: {
+        voice: 'multi_female_tuanzi_v3_uranus_bigtts',
+        format: 'mp3',
+        sample_rate: 24000,
+        speed: 1.2,
+        volume: 1,
+        pitch: -2,
+        language: 'zh-CN',
+      },
+    })
+    expect(body).toEqual({
+      text: '你好',
+      model_id: 'doubao-seed-tts-3.0',
+      language_code: 'zh-CN',
+      output_format: { format: 'mp3', sample_rate: 24000 },
+      voice_settings: { speed: 1.2, volume: 1, pitch: -2 },
     })
   })
 
@@ -203,6 +204,61 @@ describe('speech responses', () => {
     expect(fileNameForMime('clip.mp3', 'application/json')).toBe('clip.mp3')
   })
 
+  test('Seed-TTS 3.0 joins the base64 audio events of a JSONL stream', async () => {
+    const first = new Uint8Array([0x49, 0x44, 0x33, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    const second = new Uint8Array([0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15])
+    const lines =
+      [
+        JSON.stringify({ event: 'ready', session_id: 's1' }),
+        JSON.stringify({ event: 'audio', audio: Buffer.from(first).toString('base64') }),
+        JSON.stringify({ event: 'audio', audio: Buffer.from(second).toString('base64') }),
+        JSON.stringify({ event: 'final', is_final: true, reason: 'TTS_STREAM_FINAL_REASON_CLOSED' }),
+      ].join('\n') + '\n'
+    const payload = new TextEncoder().encode(lines)
+    // One HTTP chunk may hold half a line: split in the middle of the first audio event.
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(payload.slice(0, 60))
+        controller.enqueue(payload.slice(60))
+        controller.close()
+      },
+    })
+    const result = await call(
+      async () =>
+        new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        }),
+      {
+        model: 'doubao-seed-tts-3.0',
+        bodyShape: 'volcengine-tts-3',
+        responseShape: 'jsonl',
+        submitPath: '/api/v3/text-to-speech/v/streaming',
+        params: { voice: 'v', format: 'mp3' },
+      },
+    )
+    expect(result.via).toBe('stream')
+    expect(result.mimeType).toBe('audio/mpeg')
+    expect([...result.bytes]).toEqual([...first, ...second])
+  })
+
+  test('Seed-TTS 3.0 reports an error event as the provider refusal', async () => {
+    const line =
+      JSON.stringify({
+        event: 'error',
+        error: { type: 'validation_error', code: 'invalid_voice', message: '音色不存在', request_id: 'r1' },
+      }) + '\n'
+    const attempt = call(
+      async () =>
+        new Response(new TextEncoder().encode(line), {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        }),
+      { model: 'doubao-seed-tts-3.0', bodyShape: 'volcengine-tts-3', responseShape: 'jsonl' },
+    )
+    await expect(attempt).rejects.toThrow('音色不存在')
+  })
+
   test('a binary answer is the file, with the MIME the provider sent', async () => {
     const bytes = new Uint8Array([0x49, 0x44, 0x33, 1, 2, 3, 4, 5, 6, 7, 8, 9])
     const result = await call(async () =>
@@ -233,8 +289,8 @@ describe('speech responses', () => {
         })
       },
       {
-        model: 'qwen3-tts-flash',
-        bodyShape: 'dashscope-tts',
+        model: 'music-1',
+        bodyShape: 'audio-generation',
         submitPath: '/services/aigc/multimodal-generation/generation',
         resultPath: 'output.audio.url',
       },

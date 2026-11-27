@@ -62,8 +62,8 @@ export type MediaBodyShape =
   | 'content'
   | 'gemini'
   | 'openai-speech'
-  | 'dashscope-tts'
   | 'volcengine-audio'
+  | 'volcengine-tts-3'
   | 'minimax-tts'
   | 'minimax-image'
   | 'minimax-h3-image'
@@ -73,8 +73,12 @@ export type MediaBodyShape =
   | 'dashscope-image'
   | 'audio-generation'
 
-/** What comes back: a file as the body, or JSON with a url/base64 found through `resultPath`. */
-export type MediaResponseShape = 'json' | 'binary'
+/**
+ * What comes back. `binary` means the response body *is* the file (OpenAI's `/audio/speech`);
+ * `json` means a payload with a URL or base64 inside it, found through `resultPath`; `jsonl` means
+ * a stream of JSON lines carrying base64 audio chunks (Seed-TTS 3.0).
+ */
+export type MediaResponseShape = 'json' | 'binary' | 'jsonl'
 
 /** Where a local reference is uploaded before the generation, when an id is wanted. */
 export interface MediaUpload {
@@ -306,9 +310,10 @@ export interface MediaChannel {
   modelWires?: Record<string, MediaModelWire>
   /**
    * What comes back. `binary` means the response body *is* the file (OpenAI's `/audio/speech`);
-   * `json` means a payload with a URL or base64 inside it, found through `resultPath`.
+   * `json` means a payload with a URL or base64 inside it, found through `resultPath`; `jsonl`
+   * means a stream of JSON lines carrying base64 audio chunks.
    */
-  responseShape?: 'json' | 'binary'
+  responseShape?: MediaResponseShape
   /**
    * Where a local reference is uploaded before the generation, when the provider wants an id
    * rather than inline bytes. A channel that omits this takes references inline.
@@ -573,8 +578,8 @@ export function withPreset(channel: MediaChannel): MediaChannel {
 /** Body shapes that read text aloud; every other audio shape composes sound. */
 const SPEECH_SHAPES: ReadonlySet<MediaBodyShape> = new Set<MediaBodyShape>([
   'openai-speech',
-  'dashscope-tts',
   'volcengine-audio',
+  'volcengine-tts-3',
   'minimax-tts',
 ])
 

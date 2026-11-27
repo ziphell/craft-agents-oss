@@ -117,16 +117,6 @@ export const MEDIA_PROTOCOLS: MediaProtocol[] = [
     },
   },
   {
-    id: 'dashscope-tts',
-    name: '百炼语音合成（同步）',
-    kinds: ['tts'],
-    wire: {
-      submitPath: '/services/aigc/multimodal-generation/generation',
-      bodyShape: 'dashscope-tts',
-      resultPath: 'output.audio.url',
-    },
-  },
-  {
     id: 'minimax-tts',
     name: 'MiniMax 语音合成（同步）',
     kinds: ['tts'],
@@ -140,6 +130,16 @@ export const MEDIA_PROTOCOLS: MediaProtocol[] = [
       submitPath: '/v3/tts/create',
       bodyShape: 'volcengine-audio',
       resultPath: 'url',
+    },
+  },
+  {
+    id: 'volcengine-tts-3',
+    name: '火山 Seed-TTS 3.0（流式 JSONL）',
+    kinds: ['tts'],
+    wire: {
+      submitPath: '/api/v3/text-to-speech/{voice}/streaming',
+      bodyShape: 'volcengine-tts-3',
+      responseShape: 'jsonl',
     },
   },
   {
