@@ -91,7 +91,7 @@ import { AppShellProvider, type AppShellContextType } from "@/context/AppShellCo
 import { EscapeInterruptProvider, useEscapeInterrupt } from "@/context/EscapeInterruptContext"
 import { useTheme } from "@/context/ThemeContext"
 import { getResizeGradientStyle } from "@/hooks/useResizeGradient"
-import { useAction, useActionLabel } from "@/actions"
+import { useAction, useActionLabel, useHotkeyLabel } from "@/actions"
 import { useFocusZone } from "@/hooks/keyboard"
 import { useFocusContext } from "@/context/FocusContext"
 import { getSessionTitle } from "@/utils/session"
@@ -957,8 +957,15 @@ function AppShellContent({
     setSearchQuery('')
   }, [navFilterKey])
 
-  // Cmd+F to activate search
-  useAction('app.search', () => setSearchActive(true))
+  // Cmd+F to activate search. The search input lives in the session-list navigator, so from the
+  // board — which replaces that navigator — the shortcut has to bring the list back first;
+  // otherwise it just flips a flag nobody is looking at.
+  const openSessionSearch = React.useCallback(() => {
+    if (isBoardView) navigate(routes.view.allSessions())
+    setSearchActive(true)
+  }, [isBoardView])
+  useAction('app.search', openSessionSearch)
+  const searchHotkey = useHotkeyLabel('app.search')
 
   // Unified sidebar keyboard navigation state
   // Load expanded folders from localStorage (default: all collapsed)
@@ -1951,6 +1958,7 @@ function AppShellContent({
     // Search state for ChatDisplay highlighting
     sessionListSearchQuery: searchActive ? searchQuery : undefined,
     isSearchModeActive: searchActive,
+    openSessionSearch,
     chatDisplayRef,
     onChatMatchInfoChange: handleChatMatchInfoChange,
     onTestAutomation: handleTestAutomation,
@@ -1960,7 +1968,7 @@ function AppShellContent({
     automationTestResults,
     getAutomationHistory,
     onReplayAutomation: handleReplayAutomation,
-  }), [contextValue, handleDeleteSession, sources, skills, activeSessionWorkingDirectory, displayLabelConfigs, handleSessionLabelsChange, enabledModes, effectiveSessionStatuses, handleSessionSourcesChange, handleJumpToTaskSessions, isAutoCompact, searchActive, searchQuery, handleChatMatchInfoChange, handleTestAutomation, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, automationTestResults, getAutomationHistory, handleReplayAutomation])
+  }), [contextValue, handleDeleteSession, sources, skills, activeSessionWorkingDirectory, displayLabelConfigs, handleSessionLabelsChange, enabledModes, effectiveSessionStatuses, handleSessionSourcesChange, handleJumpToTaskSessions, isAutoCompact, searchActive, searchQuery, openSessionSearch, handleChatMatchInfoChange, handleTestAutomation, handleToggleAutomation, handleDuplicateAutomation, handleDeleteAutomation, automationTestResults, getAutomationHistory, handleReplayAutomation])
 
   // Persist expanded folders to localStorage (workspace-scoped)
   React.useEffect(() => {
@@ -3122,6 +3130,17 @@ function AppShellContent({
                       onChange={view => {
                         if (view === 'board') navigate(routes.view.board())
                       }}
+                    />
+                  )}
+                  {/* Session search — one click, beside the view switch.
+                      It used to be the last item of the filter dropdown, whose own input searches
+                      statuses & labels, so the two searches were easy to confuse. */}
+                  {isSessionsNavigation(navState) && (
+                    <HeaderIconButton
+                      icon={<Search className="h-4 w-4" />}
+                      aria-label={t("sidebar.search")}
+                      tooltip={searchHotkey ? `${t("sidebar.search")} · ${searchHotkey}` : t("sidebar.search")}
+                      onClick={openSessionSearch}
                     />
                   )}
                   {/* Filter dropdown - available in ALL chat views.

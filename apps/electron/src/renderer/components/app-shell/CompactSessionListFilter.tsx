@@ -211,6 +211,21 @@ export function CompactSessionListFilter({
           )}
         </DrawerHeader>
 
+        {/* Session search sits at the top. The input below filters statuses & labels — a different
+            thing — and this row used to be under every section, so it read as if it wasn't there. */}
+        <div className="px-4 pb-3">
+          <DrawerClose asChild>
+            <button
+              type="button"
+              onClick={onOpenSearch}
+              className="w-full flex items-center gap-3 px-3 h-11 rounded-[10px] bg-foreground/5 hover:bg-foreground/10 active:bg-foreground/[0.12] transition-colors text-left"
+            >
+              <Search className="h-4 w-4 text-muted-foreground shrink-0" />
+              <span className="flex-1 text-sm font-medium">{t('sidebar.search')}</span>
+            </button>
+          </DrawerClose>
+        </div>
+
         <div className="px-4 pb-2">
           <label className="bg-foreground/5 rounded-[8px] px-3 h-10 flex items-center gap-2">
             <Search className="h-4 w-4 text-muted-foreground shrink-0" />
@@ -324,20 +339,6 @@ export function CompactSessionListFilter({
             </Section>
           )}
 
-          {!isSearching && (
-            <div className="px-2 pt-2">
-              <DrawerClose asChild>
-                <button
-                  type="button"
-                  onClick={onOpenSearch}
-                  className="w-full flex items-center gap-3 px-3 py-3 rounded-[10px] hover:bg-foreground/5 active:bg-foreground/10 transition-colors text-left"
-                >
-                  <Search className="h-4 w-4 text-muted-foreground shrink-0" />
-                  <span className="text-sm font-medium">{t('sidebar.search')}</span>
-                </button>
-              </DrawerClose>
-            </div>
-          )}
         </div>
       </DrawerContent>
     </Drawer>

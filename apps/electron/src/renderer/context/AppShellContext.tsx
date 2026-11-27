@@ -164,6 +164,12 @@ export interface AppShellContextType {
   isSearchModeActive?: boolean
   /** Callback to update session list search query */
   setSessionListSearchQuery?: (query: string) => void
+  /**
+   * Open the session search panel from anywhere. The search box lives in the session-list
+   * navigator, which the board view replaces — so opening search from the board also brings
+   * the list back. Callers do not have to know that.
+   */
+  openSessionSearch?: () => void
   /** Ref to ChatDisplay for navigation between matches */
   chatDisplayRef?: React.RefObject<ChatDisplayHandle>
   /** Callback when ChatDisplay match info changes (for immediate UI updates) */

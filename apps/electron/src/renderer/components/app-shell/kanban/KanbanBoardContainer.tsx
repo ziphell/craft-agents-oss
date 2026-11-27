@@ -1,9 +1,10 @@
 import * as React from 'react'
-import { Plus } from 'lucide-react'
+import { Plus, Search } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAtom, useAtomValue, useSetAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
 import { useAppShellContext } from '@/context/AppShellContext'
+import { useHotkeyLabel } from '@/actions'
 import { sessionMetaMapAtom, updateSessionMetaAtom, type SessionMeta } from '@/atoms/sessions'
 import { projectsAtom } from '@/atoms/projects'
 import { kanbanProjectFilterAtom, kanbanColumnStatusAtom, kanbanEditorTargetAtom } from '@/atoms/kanban'
@@ -95,9 +96,17 @@ function buildModelCatalog(connections: LlmConnectionWithStatus[]): {
  * the status badge is independent from the column.
  */
 export function KanbanBoardContainer() {
-  const { activeWorkspaceId, llmConnections, sessionStatuses, onCreateSession, onSendMessage, onJumpToTaskSessions } =
-    useAppShellContext()
+  const {
+    activeWorkspaceId,
+    llmConnections,
+    sessionStatuses,
+    onCreateSession,
+    onSendMessage,
+    onJumpToTaskSessions,
+    openSessionSearch,
+  } = useAppShellContext()
   const { t } = useTranslation()
+  const searchHotkey = useHotkeyLabel('app.search')
   const metaMap = useAtomValue(sessionMetaMapAtom)
   const projects = useAtomValue(projectsAtom)
   const [projectFilter, setProjectFilter] = useAtom(kanbanProjectFilterAtom)
@@ -608,6 +617,19 @@ export function KanbanBoardContainer() {
           )}
         </div>
         <div className="flex items-center gap-2">
+          {/* Session search, same entry as the list header. The board replaces the session-list
+              navigator, so this one also brings the list back (see openSessionSearch). */}
+          {openSessionSearch && (
+            <button
+              type="button"
+              onClick={openSessionSearch}
+              title={searchHotkey ? `${t('sidebar.search')} · ${searchHotkey}` : t('sidebar.search')}
+              aria-label={t('sidebar.search')}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-card text-foreground/70 transition-colors hover:bg-foreground/[0.03] hover:text-foreground"
+            >
+              <Search className="h-3.5 w-3.5" strokeWidth={2} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setEditorTarget({ mode: 'create', initialProjectId: projectFilter[0] })}
