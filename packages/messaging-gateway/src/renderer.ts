@@ -12,10 +12,15 @@
  *     and sends on each `text_complete`.
  *
  *   - `progress` (default): one evolving message per run. Posts
- *     "💭 thinking…" on first activity, edits to "🔧 <tool>…" on each
- *     `tool_start`, back to "💭 thinking…" on `tool_result`, and replaces
+ *     "💭 正在处理…" on first activity, edits to "🔧 正在执行第 N 步…" on each
+ *     `tool_start` (the tool's own name only when the binding sets
+ *     `showToolActivity`), keeps that label on `tool_result`, and replaces
  *     the whole bubble with the final text on `complete`. Intermediate
  *     assistant text (`text_complete` with `isIntermediate`) is dropped.
+ *     The bubble is then closed through `adapter.finishMessage` — WeCom
+ *     finishes its stream there, because a finished stream can never be
+ *     edited again and a close guessed from silence split one run into a
+ *     bubble per tool.
  *     On adapters without `messageEditing`, degrades to a single
  *     send-on-complete (identical to `final_only`).
  *
@@ -97,12 +102,21 @@ interface RenderState {
   progressMessageId: string | null
   /** Progress: last status label written to the bubble, to avoid redundant edits. */
   progressStatus: string | null
+  /** Progress: tools started in this run, shown as a step number when names are hidden. */
+  progressStep: number
 }
 
 const DEFAULT_EDIT_INTERVAL_MS = 3500
 const BACKOFF_RESET_MS = 30_000
 
-const THINKING_LABEL = '💭 thinking…'
+/**
+ * What the progress bubble says while the agent works. Kept deliberately
+ * neutral: the tool names are the agent's own vocabulary ("Probe meeting disk
+ * mail chat"), which reads as noise in a chat with colleagues. Bindings that
+ * set `showToolActivity` still get the name.
+ */
+const THINKING_LABEL = '💭 正在处理…'
+const toolStepLabel = (step: number): string => `🔧 正在执行第 ${step} 步…`
 const DISCARDED_RESPONSE_LABEL = '⚠️ Incomplete response discarded.'
 
 /**
@@ -170,6 +184,7 @@ export class Renderer {
         lastAssistantText: '',
         progressMessageId: null,
         progressStatus: null,
+        progressStep: 0,
       }
       this.states.set(bindingId, state)
     }
@@ -488,9 +503,13 @@ export class Renderer {
           // back to it if the run never produces a non-intermediate final.
           state.lastAssistantText = text
         }
-        // Intermediate text is dropped from the bubble. Make sure it exists and shows
-        // thinking status so the user knows the run is alive.
-        await this.ensureProgressBubble(state, binding, adapter, THINKING_LABEL)
+        // Intermediate text is dropped from the bubble. Post one only if the
+        // run has not shown anything yet — otherwise the label would flip from
+        // the step back to "正在处理…" and be replaced by the final text
+        // moments later, which is one edit nobody needs.
+        if (!state.progressMessageId) {
+          await this.ensureProgressBubble(state, binding, adapter, THINKING_LABEL)
+        }
         return
       }
 
@@ -500,16 +519,20 @@ export class Renderer {
           typeof event.toolDisplayName === 'string' && event.toolDisplayName.length > 0
             ? event.toolDisplayName
             : toolName
-        await this.ensureProgressBubble(state, binding, adapter, `🔧 ${displayName}…`)
+        state.progressStep += 1
+        // Names are opt-in; the default bubble just counts the step so the user
+        // can see the run moving without reading the agent's tool vocabulary.
+        const label = binding.config.showToolActivity
+          ? `🔧 ${displayName}…`
+          : toolStepLabel(state.progressStep)
+        await this.ensureProgressBubble(state, binding, adapter, label)
         return
       }
 
       case 'tool_result': {
-        // Tool finished — revert the indicator to thinking until the next
-        // tool_start or text_complete. Skip if we haven't posted yet (unlikely).
-        if (state.progressMessageId) {
-          await this.ensureProgressBubble(state, binding, adapter, THINKING_LABEL)
-        }
+        // Keep the step label: flipping back to "thinking…" between every tool
+        // doubled the edits for no information. The next tool_start or the
+        // final answer is what the user needs to see.
         return
       }
 
@@ -530,8 +553,10 @@ export class Renderer {
             if (!edited) {
               // The bubble can no longer be edited (edit window expired,
               // message removed, …). Post the answer as a fresh message so the
-              // user isn't stranded on the last status line.
-              await this.sendText(adapter, binding, finalText)
+              // user isn't stranded on the last status line — and close that
+              // one too, since it is a stream on WeCom as well.
+              const sent = await this.sendText(adapter, binding, finalText)
+              if (sent?.messageId) await this.finishBubble(adapter, binding, sent.messageId)
             }
           }
           // If the run produced no assistant text at all, leave the last
@@ -541,6 +566,10 @@ export class Renderer {
           // Adapter can't edit (WhatsApp) — send one message at the end.
           await this.sendText(adapter, binding, finalText)
         }
+        // The run is over, so close the bubble now. A stream-based platform
+        // (WeCom) can only be finished once and cannot be edited afterwards;
+        // closing it here is what keeps one run inside one bubble.
+        await this.closeProgressBubble(adapter, binding, state)
         this.resetRun(state)
         return
       }
@@ -629,6 +658,10 @@ export class Renderer {
   ): Promise<void> {
     const request = event.request as PermissionRequest | undefined
     if (!request?.requestId) return
+
+    // A progress bubble cannot stay open across a prompt: the user is waiting
+    // on a card, and the next activity after approval deserves a fresh bubble.
+    await this.closeProgressBubble(adapter, binding, state)
 
     // Flush any streaming state first so the prompt lands as a distinct
     // message (progress-mode bubble stays in place as a separate message).
@@ -782,6 +815,7 @@ Approve in the desktop app to continue.`,
   ): Promise<void> {
     const errorMsg = extractErrorMessage(event.error)
     this.cancelEditTimer(state)
+    await this.closeProgressBubble(adapter, binding, state)
     await adapter.sendText(binding.channelId, `❌ ${errorMsg}`, bindingOpts(binding))
     this.resetRun(state)
   }
@@ -791,13 +825,48 @@ Approve in the desktop app to continue.`,
   // ---------------------------------------------------------------------------
 
   /**
+   * Close the progress bubble (if one is open) because the run is over.
+   *
+   * Only adapters that implement `finishMessage` end a bubble here — a stream
+   * cannot be edited once finished, so the renderer must forget the id and let
+   * the next activity start a new one. Platforms that edit ordinary messages
+   * keep the id and continue editing it, which is why the state is cleared only
+   * when a close actually happened.
+   */
+  private async closeProgressBubble(
+    adapter: PlatformAdapter,
+    binding: ChannelBinding,
+    state: RenderState,
+  ): Promise<void> {
+    const messageId = state.progressMessageId
+    if (!messageId || !adapter.finishMessage) return
+    await this.finishBubble(adapter, binding, messageId)
+    state.progressMessageId = null
+    state.progressStatus = null
+  }
+
+  /** Close one message without touching the per-run state. */
+  private async finishBubble(
+    adapter: PlatformAdapter,
+    binding: ChannelBinding,
+    messageId: string,
+  ): Promise<void> {
+    if (!adapter.finishMessage) return
+    try {
+      await adapter.finishMessage(binding.channelId, messageId, bindingOpts(binding))
+    } catch {
+      // Closing is best-effort: an expired stream is harmless.
+    }
+  }
+
+  /**
    * Edit a previously-sent message in place.
    *
    * Returns `true` when the bubble now reflects `text` (or the failure is a
    * benign no-op), and `false` when the edit could not be applied for a reason
    * a fresh send could still fix (edit window expired, message gone, …). The
    * `progress` finaliser uses the `false` signal to fall back to posting a new
-   * message instead of stranding the user on "💭 thinking…".
+   * message instead of stranding the user on "💭 正在处理…".
    */
   private async tryEditMessage(
     adapter: PlatformAdapter,
@@ -849,6 +918,7 @@ Approve in the desktop app to continue.`,
     state.lastAssistantText = ''
     state.progressMessageId = null
     state.progressStatus = null
+    state.progressStep = 0
   }
 
   /** Send text, splitting if it exceeds platform limits. */

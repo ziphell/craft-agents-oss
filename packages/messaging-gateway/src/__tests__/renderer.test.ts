@@ -195,11 +195,37 @@ describe('Renderer — progress mode (default)', () => {
     // Exactly one send (the initial bubble) + edits for status transitions + final.
     const sends = adapter.calls.filter((c) => c.kind === 'sendText')
     expect(sends.length).toBe(1)
-    expect(sends[0]!.text).toBe('🔧 Read…')
+    expect(sends[0]!.text).toBe('🔧 正在执行第 1 步…')
 
     const edits = adapter.calls.filter((c) => c.kind === 'editMessage')
-    // tool_result → '💭 thinking…', then complete → final text.
-    expect(edits.map((e) => e.text)).toEqual(['💭 thinking…', 'The answer is 42.'])
+    // tool_result keeps the step label; only the final answer is an edit.
+    expect(edits.map((e) => e.text)).toEqual(['The answer is 42.'])
+  })
+
+  it('counts steps instead of naming the tools', async () => {
+    const adapter = makeAdapter()
+    const binding = makeBinding() // showToolActivity defaults to false
+    await play(renderer, binding, adapter, [
+      ev.toolStart('Probe resource help'),
+      ev.toolResult(),
+      ev.toolStart('Probe leaf help'),
+      ev.toolResult(),
+    ])
+
+    const labels = adapter.calls
+      .filter((c) => c.kind === 'sendText' || c.kind === 'editMessage')
+      .map((c) => c.text ?? '')
+    expect(labels).toEqual(['🔧 正在执行第 1 步…', '🔧 正在执行第 2 步…'])
+    expect(labels.some((l) => l.includes('Probe'))).toBe(false)
+  })
+
+  it('shows the tool name only when the binding asks for tool activity', async () => {
+    const adapter = makeAdapter()
+    const binding = makeBinding({ showToolActivity: true })
+    await play(renderer, binding, adapter, [ev.toolStart('Probe leaf help'), ev.complete()])
+
+    const first = adapter.calls.find((c) => c.kind === 'sendText')
+    expect(first?.text).toBe('🔧 Probe leaf help…')
   })
 
   it('text-only run: one send + one edit with final', async () => {
@@ -215,7 +241,7 @@ describe('Renderer — progress mode (default)', () => {
     const sends = adapter.calls.filter((c) => c.kind === 'sendText')
     const edits = adapter.calls.filter((c) => c.kind === 'editMessage')
     expect(sends.length).toBe(1)
-    expect(sends[0]!.text).toBe('💭 thinking…')
+    expect(sends[0]!.text).toBe('💭 正在处理…')
     expect(edits.length).toBe(1)
     expect(edits[0]!.text).toBe('hello world')
   })
@@ -252,7 +278,7 @@ describe('Renderer — progress mode (default)', () => {
     const edits = adapter.calls.filter((c) => c.kind === 'editMessage')
     // Bubble is posted (status only, cannot edit) + one final send via complete.
     expect(edits.length).toBe(0)
-    expect(sends.map((s) => s.text)).toEqual(['🔧 Read…', 'The answer is 42.'])
+    expect(sends.map((s) => s.text)).toEqual(['🔧 正在执行第 1 步…', 'The answer is 42.'])
   })
 
   it('falls back to a fresh message when the final edit fails (edit window expired)', async () => {
@@ -271,7 +297,7 @@ describe('Renderer — progress mode (default)', () => {
 
     const sends = adapter.calls.filter((c) => c.kind === 'sendText')
     // Status bubble + the final answer re-posted as a new message (not stranded).
-    expect(sends.map((s) => s.text)).toEqual(['🔧 Read…', 'The answer is 42.'])
+    expect(sends.map((s) => s.text)).toEqual(['🔧 正在执行第 1 步…', 'The answer is 42.'])
   })
 
   it('tool-terminated run with no non-intermediate final → falls back to last assistant text', async () => {
@@ -287,9 +313,10 @@ describe('Renderer — progress mode (default)', () => {
     ])
 
     const edits = adapter.calls.filter((c) => c.kind === 'editMessage')
+    const sends = adapter.calls.filter((c) => c.kind === 'sendText')
     // Must NOT be left frozen on a status label; the last assistant text wins.
     expect(edits.at(-1)!.text).toBe('Sending the report now.')
-    expect(edits.some((e) => e.text === '💭 thinking…')).toBe(true)
+    expect(sends[0]!.text).toBe('💭 正在处理…')
   })
 
   it('still leaves status in place when the run produced no assistant text at all', async () => {
@@ -307,28 +334,120 @@ describe('Renderer — progress mode (default)', () => {
     expect(all.every((t) => t.length > 0)).toBe(true)
   })
 
-  it('collapses redundant status edits (same status twice = one edit total)', async () => {
+  it('collapses redundant status edits (one edit for the whole run)', async () => {
     const adapter = makeAdapter()
     const binding = makeBinding()
     await play(renderer, binding, adapter, [
       ev.toolStart('Read'),
       ev.toolResult(),
-      ev.toolResult(), // duplicate → should NOT emit a second edit to thinking
-      ev.final('done'),
+      ev.toolResult(), // duplicate → no edit at all
+      ev.final('done'), // text_complete → keeps the step label
       ev.complete(),
     ])
 
     const edits = adapter.calls.filter((c) => c.kind === 'editMessage')
-    // thinking (from first tool_result) + final (from complete) = 2
-    expect(edits.length).toBe(2)
-    expect(edits[0]!.text).toBe('💭 thinking…')
-    expect(edits[1]!.text).toBe('done')
+    // Only the final answer is written: the step label is already up.
+    expect(edits.length).toBe(1)
+    expect(edits[0]!.text).toBe('done')
   })
 })
 
 // ---------------------------------------------------------------------------
 // final_only mode
 // ---------------------------------------------------------------------------
+
+describe('Renderer — closing a stream-based bubble', () => {
+  it('closes the progress bubble exactly once, when the run completes', async () => {
+    const renderer = new Renderer()
+    const adapter = makeAdapter()
+    const finished: Array<{ channelId: string; messageId: string }> = []
+    adapter.finishMessage = async (channelId, messageId) => {
+      finished.push({ channelId, messageId })
+    }
+    const binding = makeBinding()
+
+    await play(renderer, binding, adapter, [
+      ev.toolStart('Read'),
+      ev.toolResult(),
+      ev.toolStart('Edit'),
+      ev.toolResult(),
+      ev.final('Done.'),
+      ev.complete(),
+    ])
+
+    const bubble = adapter.calls.find((c) => c.kind === 'sendText')
+    expect(bubble).toBeDefined()
+    // One run, one bubble: the run's tool churn must not open more messages.
+    expect(adapter.calls.filter((c) => c.kind === 'sendText')).toHaveLength(1)
+    expect(finished).toEqual([{ channelId: binding.channelId, messageId: bubble!.messageId! }])
+  })
+
+  it('closes the bubble before a permission prompt, and a later run opens a new one', async () => {
+    const renderer = new Renderer()
+    const adapter = makeAdapter()
+    const finished: string[] = []
+    adapter.finishMessage = async (_channelId, messageId) => {
+      finished.push(messageId)
+    }
+    const binding = makeBinding({ approvalChannel: 'chat' })
+
+    await play(renderer, binding, adapter, [
+      ev.toolStart('Bash'),
+      {
+        type: 'permission_request',
+        sessionId: 's',
+        request: { requestId: 'r1', toolName: 'bash', description: 'run tests' },
+      } as SessionEvent,
+      ev.toolStart('Bash'),
+      ev.final('ok'),
+      ev.complete(),
+    ])
+
+    // First bubble closed when the prompt went out; second one at complete.
+    expect(finished).toHaveLength(2)
+    expect(finished[0]).not.toBe(finished[1])
+    expect(adapter.calls.filter((c) => c.kind === 'sendText')).toHaveLength(2)
+    expect(adapter.calls.filter((c) => c.kind === 'sendButtons')).toHaveLength(1)
+  })
+
+  it('closes the bubble when a run ends in an error', async () => {
+    const renderer = new Renderer()
+    const adapter = makeAdapter()
+    const finished: string[] = []
+    adapter.finishMessage = async (_channelId, messageId) => {
+      finished.push(messageId)
+    }
+    const binding = makeBinding()
+
+    await play(renderer, binding, adapter, [
+      ev.toolStart('Read'),
+      { type: 'error', sessionId: 's', error: 'boom' } as SessionEvent,
+    ])
+
+    const bubble = adapter.calls.find((c) => c.kind === 'sendText')
+    expect(finished).toEqual([bubble!.messageId!])
+  })
+
+  it('leaves a bubble open when the final edit fails, and closes the message it posts instead', async () => {
+    const renderer = new Renderer()
+    const adapter = makeAdapter()
+    adapter.editMessage = async () => {
+      throw new Error('message cannot be edited')
+    }
+    const finished: string[] = []
+    adapter.finishMessage = async (_channelId, messageId) => {
+      finished.push(messageId)
+    }
+    const binding = makeBinding()
+
+    await play(renderer, binding, adapter, [ev.toolStart('Read'), ev.final('答案'), ev.complete()])
+
+    const sends = adapter.calls.filter((c) => c.kind === 'sendText')
+    expect(sends).toHaveLength(2)
+    // The replacement message is a stream too, so it must be closed as well.
+    expect(finished).toContain(sends[1]!.messageId!)
+  })
+})
 
 describe('Renderer — final_only mode', () => {
   let renderer: Renderer
@@ -520,7 +639,7 @@ describe('Renderer — streaming mode (legacy)', () => {
     expect(edits.map((call) => call.text)).toEqual([
       '⚠️ Incomplete response discarded.',
       backoff,
-      '💭 thinking…',
+      '💭 正在处理…',
       'Recovered answer',
     ])
   })
@@ -578,7 +697,7 @@ describe('Renderer — streaming mode (legacy)', () => {
       messageId: '1',
       text: '⚠️ Incomplete response discarded.',
     })
-    expect(edits.at(-1)?.text).not.toBe('💭 thinking…')
+    expect(edits.at(-1)?.text).not.toBe('💭 正在处理…')
     expect(sends.at(-1)?.text).toBe('❌ provider unavailable')
   })
 })
