@@ -451,6 +451,34 @@ describe('WeComAdapter: interactive cards', () => {
     }
   })
 
+  it('splits heading and body so the title is not repeated', async () => {
+    const { adapter, client } = await makeAdapter()
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.has('message.text'))
+
+      const planText = ['📝 *Plan ready for review*', '', '# 计划：新建文件', '- 步骤一'].join('\n')
+      await adapter.sendButtons('user-1', planText, [
+        { id: 'plan:accept:t', label: '✅ Accept plan' },
+        { id: 'plan:compact:t', label: '♻️ Accept & compact' },
+      ])
+
+      const card = client.cards[0] as {
+        main_title?: { title?: string }
+        sub_title_text?: string
+        button_list: Array<{ text: string }>
+      }
+      // Heading appears once, as the title; the body starts below it.
+      expect(card.main_title?.title).toBe('📝 Plan ready for review')
+      expect(card.sub_title_text).toContain('# 计划：新建文件')
+      expect(card.sub_title_text).not.toContain('Plan ready for review')
+      // Two different actions must not render as the same label.
+      expect(card.button_list.map((b) => b.text)).toEqual(['✅ Accept plan', '♻️ Accept & compact'])
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
   it('keeps at most six buttons', async () => {
     const { adapter, client } = await makeAdapter()
     try {

@@ -54,7 +54,12 @@ export const WECOM_MAX_BUTTONS = 6
 /** Card text fields are advisory limits; clip so the card never fails to render. */
 const CARD_TITLE_MAX = 26
 const CARD_SUBTITLE_MAX = 112
-const BUTTON_LABEL_MAX = 10
+/**
+ * WeCom suggests ≤10 characters for a button, but truncating to that made
+ * "✅ Accept plan" and "♻️ Accept & compact" render as two identical buttons.
+ * A longer label is accepted and merely wraps, so keep it readable.
+ */
+const BUTTON_LABEL_MAX = 20
 
 /** Platform cap for one reply, in UTF-8 bytes. */
 export const WECOM_MAX_CONTENT_BYTES = 20480
@@ -601,11 +606,15 @@ export class WeComAdapter implements PlatformAdapter {
     if (usable.length === 0) throw new Error('WeCom cards need at least one button')
 
     const taskId = `craft-${randomUUID()}`.slice(0, 120)
+    // A card has a title and a body; putting the whole text in both duplicated
+    // the heading. The first line becomes the title and the remainder the body.
+    const heading = plainText(firstLine(text))
+    const body = plainText(restAfterFirstLine(text))
     const card: WecomButtonCard = {
       card_type: 'button_interaction',
       task_id: taskId,
-      main_title: { title: clipChars(firstLine(text), CARD_TITLE_MAX) },
-      ...(text.trim() ? { sub_title_text: clipChars(text, CARD_SUBTITLE_MAX) } : {}),
+      ...(heading ? { main_title: { title: clipChars(heading, CARD_TITLE_MAX) } } : {}),
+      ...(body ? { sub_title_text: clipChars(body, CARD_SUBTITLE_MAX) } : {}),
       button_list: usable.map((button) => ({
         text: clipChars(button.label, BUTTON_LABEL_MAX),
         key: button.id,
@@ -754,6 +763,21 @@ function extensionForAttachment(type: IncomingAttachment['type']): string {
 /** First line of a multi-line message, for a card title. */
 function firstLine(text: string): string {
   return text.split('\n').find((line) => line.trim().length > 0)?.trim() ?? ''
+}
+
+/** Everything after the first non-empty line, trimmed. */
+function restAfterFirstLine(text: string): string {
+  const lines = text.split('\n')
+  const index = lines.findIndex((line) => line.trim().length > 0)
+  return index === -1 ? '' : lines.slice(index + 1).join('\n').trim()
+}
+
+/**
+ * Card fields are plain text — markdown emphasis (`*bold*`) would show its
+ * asterisks literally, which reads like a typo.
+ */
+function plainText(text: string): string {
+  return text.replace(/[*`]/g, '').trim()
 }
 
 /** Clip by characters without splitting a surrogate pair. */
