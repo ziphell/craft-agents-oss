@@ -214,6 +214,26 @@ describe('WeComAdapter: inbound', () => {
     }
   })
 
+  it('strips the @mention prefix in groups but not in single chats', async () => {
+    const { adapter, client, received } = await makeAdapter()
+    try {
+      client.emit(
+        'message.text',
+        frameFor(textBody({ chattype: 'group', chatid: 'chat-9', text: { content: '@机器人 看下日报' } })),
+      )
+      client.emit(
+        'message.text',
+        frameFor(textBody({ msgid: 'msg-2', text: { content: '@某人 这是单聊' } })),
+      )
+      await until(() => received.length === 2)
+      expect(received[0]?.text).toBe('看下日报')
+      // A single chat never carries the bot mention, so an @name there is content.
+      expect(received[1]?.text).toBe('@某人 这是单聊')
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
   it('uses the voice transcript as text', async () => {
     const { adapter, client, received } = await makeAdapter()
     try {

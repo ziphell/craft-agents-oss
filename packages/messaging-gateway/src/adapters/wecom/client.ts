@@ -17,6 +17,11 @@ import type { MessagingLogger } from '../../types'
 export interface WeComCredentials {
   botId: string
   secret: string
+  /**
+   * The bot's display name as it appears in WeCom. Used only to strip the
+   * `@name` prefix from group messages, where the name may contain spaces.
+   */
+  displayName?: string
   /** Optional endpoint override (pinned host, or a test server). */
   wsUrl?: string
 }
@@ -130,7 +135,8 @@ export function parseWeComCredentials(token: string | undefined): WeComCredentia
   if (!secret) throw new Error('WeCom credentials are missing `secret`')
 
   const wsUrl = pick('wsUrl', 'ws_url')
-  return { botId, secret, ...(wsUrl ? { wsUrl } : {}) }
+  const displayName = pick('displayName', 'display_name')
+  return { botId, secret, ...(wsUrl ? { wsUrl } : {}), ...(displayName ? { displayName } : {}) }
 }
 
 /**

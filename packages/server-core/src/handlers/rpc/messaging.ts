@@ -55,14 +55,14 @@ export function registerMessagingHandlers(server: RpcServer, deps: HandlerDeps):
 
   server.handle(RPC_CHANNELS.messaging.TEST_WECOM, async (
     _ctx,
-    creds: { botId: string; secret: string },
+    creds: { botId: string; secret: string; displayName?: string },
   ) => {
     return registry.testWeComCredentials(creds)
   })
 
   server.handle(RPC_CHANNELS.messaging.SAVE_WECOM, async (
     ctx,
-    creds: { botId: string; secret: string },
+    creds: { botId: string; secret: string; displayName?: string },
   ) => {
     if (!ctx.workspaceId) throw new Error('Missing workspaceId')
     await registry.saveWeComCredentials(ctx.workspaceId, creds)

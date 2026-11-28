@@ -44,7 +44,7 @@ import {
   type WecomFrame,
   type WecomMessageBody,
 } from './client'
-import { clipToByteLimit } from './format'
+import { clipToByteLimit, stripLeadingMention } from './format'
 
 /** Platform cap for one reply, in UTF-8 bytes. */
 export const WECOM_MAX_CONTENT_BYTES = 20480
@@ -287,7 +287,13 @@ export class WeComAdapter implements PlatformAdapter {
     // Cache the reply frame before anything else: a reply can only be sent on
     // it, and the agent may answer within milliseconds.
     this.lastFrameAt.set(chatId, Date.now())
-    const text = this.extractText(body)
+    const rawText = this.extractText(body)
+    // In a group the platform prefixes the mention; in a single chat it never
+    // appears, and stripping there would eat a legitimate leading @name.
+    const text =
+      body.chattype === 'group'
+        ? stripLeadingMention(rawText, this.credentials?.displayName)
+        : rawText
     const attachments = await this.extractAttachments(body)
 
     if (!text.trim() && attachments.length === 0) return

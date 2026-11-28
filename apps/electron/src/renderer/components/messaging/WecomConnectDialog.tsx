@@ -45,6 +45,7 @@ export function WecomConnectDialog({
   const { t } = useTranslation()
   const [botId, setBotId] = React.useState('')
   const [secret, setSecret] = React.useState('')
+  const [displayName, setDisplayName] = React.useState('')
   const [saving, setSaving] = React.useState(false)
   const [test, setTest] = React.useState<TestResult>({ state: 'idle' })
 
@@ -52,6 +53,7 @@ export function WecomConnectDialog({
     if (!open) {
       setBotId('')
       setSecret('')
+      setDisplayName('')
       setTest({ state: 'idle' })
       setSaving(false)
     }
@@ -66,6 +68,7 @@ export function WecomConnectDialog({
       const result = await window.electronAPI.testWeComCredentials({
         botId: botId.trim(),
         secret: secret.trim(),
+        ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
       })
       setTest(
         result.success
@@ -81,7 +84,11 @@ export function WecomConnectDialog({
     if (!ready) return
     setSaving(true)
     try {
-      await window.electronAPI.saveWeComCredentials({ botId: botId.trim(), secret: secret.trim() })
+      await window.electronAPI.saveWeComCredentials({
+        botId: botId.trim(),
+        secret: secret.trim(),
+        ...(displayName.trim() ? { displayName: displayName.trim() } : {}),
+      })
       toast.success(t('settings.messaging.wecom.saved'))
       onSaved?.()
       onOpenChange(false)
@@ -129,6 +136,21 @@ export function WecomConnectDialog({
               placeholder={t('settings.messaging.wecom.secretPlaceholder')}
               disabled={saving}
             />
+          </div>
+
+          <div>
+            <div className="mb-1.5 text-xs text-muted-foreground">
+              {t('settings.messaging.wecom.displayNameLabel')}
+            </div>
+            <SettingsSecretInput
+              value={displayName}
+              onChange={setDisplayName}
+              placeholder={t('settings.messaging.wecom.displayNamePlaceholder')}
+              disabled={saving}
+            />
+            <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground/80">
+              {t('settings.messaging.wecom.displayNameHint')}
+            </p>
           </div>
 
           <div className="flex items-center gap-2">

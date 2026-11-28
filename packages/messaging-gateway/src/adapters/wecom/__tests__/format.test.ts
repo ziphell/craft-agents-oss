@@ -8,7 +8,7 @@
  */
 
 import { describe, expect, it } from 'bun:test'
-import { byteLength, clipToByteLimit, splitByByteLimit } from '../format'
+import { byteLength, clipToByteLimit, splitByByteLimit, stripLeadingMention } from '../format'
 
 const LIMIT = 20480
 
@@ -67,5 +67,29 @@ describe('wecom formatting: byte accounting', () => {
 
   it('returns no chunks for an empty string', () => {
     expect(splitByByteLimit('', 100)).toEqual([])
+  })
+})
+
+describe('wecom formatting: group mentions', () => {
+  it('drops the exact bot name, spaces included, when known', () => {
+    expect(stripLeadingMention('@craft agent 你好', 'craft agent')).toBe('你好')
+    expect(stripLeadingMention('@craft agent', 'craft agent')).toBe('')
+  })
+
+  it('falls back to the first token when the name is unknown', () => {
+    expect(stripLeadingMention('@机器人 帮我看看这个')).toBe('帮我看看这个')
+    expect(stripLeadingMention('@机器人')).toBe('')
+    // Documented limitation: a multi-word name without a configured display
+    // name leaves its tail behind.
+    expect(stripLeadingMention('@craft agent 你好')).toBe('agent 你好')
+  })
+
+  it('keeps a later @ that addresses someone else', () => {
+    expect(stripLeadingMention('@bot 问一下 @张三 的意见')).toBe('问一下 @张三 的意见')
+  })
+
+  it('leaves text without a mention alone', () => {
+    expect(stripLeadingMention('你好')).toBe('你好')
+    expect(stripLeadingMention('  缩进文本  ')).toBe('缩进文本')
   })
 })

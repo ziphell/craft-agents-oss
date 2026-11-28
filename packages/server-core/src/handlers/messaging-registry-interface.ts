@@ -198,12 +198,14 @@ export interface IMessagingGatewayRegistry {
   testWeComCredentials(creds: {
     botId: string
     secret: string
+    displayName?: string
   }): Promise<{ success: boolean; botId?: string; error?: string }>
 
   /** Save WeCom credentials and (re)initialize the adapter. */
   saveWeComCredentials(workspaceId: string, creds: {
     botId: string
     secret: string
+    displayName?: string
   }): Promise<void>
 
   /** Disable a platform for a workspace, preserving WhatsApp auth state unless forgotten separately. */

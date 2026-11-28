@@ -87,3 +87,24 @@ export function splitByByteLimit(text: string, limit: number): string[] {
   push()
   return chunks
 }
+
+/**
+ * Group messages reach the bot as `@BotName the actual text`, and the bot's
+ * display name may contain spaces ("craft agent"), so a naive `^@\S+` would
+ * leave the tail of the name behind — the agent then answers a half-eaten
+ * greeting.
+ *
+ * When the bot's name is known (users can set it once in the connect dialog)
+ * that exact prefix is removed. Otherwise the first token is dropped, which is
+ * right for one-word names and is the same fallback other integrations use.
+ *
+ * Only the leading mention is touched: a later `@` addresses another member.
+ */
+export function stripLeadingMention(text: string, botName?: string): string {
+  const trimmed = text.trimStart()
+  if (botName && botName.trim()) {
+    const prefix = `@${botName.trim()}`
+    if (trimmed.startsWith(prefix)) return trimmed.slice(prefix.length).trim()
+  }
+  return trimmed.replace(/^@\S+\s*/, '').trim()
+}

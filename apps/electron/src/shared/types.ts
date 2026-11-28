@@ -2527,10 +2527,12 @@ export interface ElectronAPI {
   testWeComCredentials(creds: {
     botId: string;
     secret: string;
+    displayName?: string;
   }): Promise<{ success: boolean; botId?: string; error?: string }>;
   saveWeComCredentials(creds: {
     botId: string;
     secret: string;
+    displayName?: string;
   }): Promise<void>;
   disconnectMessagingPlatform(platform: string): Promise<void>;
   forgetMessagingPlatform(platform: string): Promise<void>;
