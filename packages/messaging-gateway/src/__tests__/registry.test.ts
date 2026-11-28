@@ -138,6 +138,19 @@ function injectAdapter(harness: Harness, adapter: PlatformAdapter): void {
   state.gateway.registerAdapter(adapter)
 }
 
+describe('MessagingGatewayRegistry.getConfig', () => {
+  it('reports runtime state for every platform it can host', () => {
+    // The Settings row reads this map; a platform missing from it looks
+    // permanently "not connected" even while its adapter is running.
+    const h = makeRegistry()
+    const config = h.registry.getConfig(h.workspaceId)
+    expect(config).not.toBeNull()
+    expect(Object.keys(config!.runtime).sort()).toEqual(['lark', 'telegram', 'wechat', 'wecom', 'whatsapp'])
+    expect(config!.runtime.wechat?.platform).toBe('wechat')
+    expect(config!.runtime.wecom?.platform).toBe('wecom')
+  })
+})
+
 describe('MessagingGatewayRegistry.bindAutomationSession', () => {
   it('returns invalid-name for empty / whitespace / overlong topic names', async () => {
     const h = makeRegistry()

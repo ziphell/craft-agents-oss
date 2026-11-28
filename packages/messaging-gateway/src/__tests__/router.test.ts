@@ -12,7 +12,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Router } from '../router'
@@ -88,8 +88,13 @@ function makeFakeAdapter(): PlatformAdapter {
   } as unknown as PlatformAdapter
 }
 
-function makeFakeSessionManager(): { sendMessage: ReturnType<typeof mock> } {
-  return { sendMessage: mock(async () => {}) }
+function makeFakeSessionManager(
+  sessionPath?: string,
+): { sendMessage: ReturnType<typeof mock>; getSessionPath?: () => string | null } {
+  return {
+    sendMessage: mock(async () => {}),
+    ...(sessionPath ? { getSessionPath: () => sessionPath } : {}),
+  }
 }
 
 function makeFakeCommands(): { handle: ReturnType<typeof mock> } {
@@ -151,6 +156,53 @@ describe('Router', () => {
     expect(first.type).toBe('image')
     expect(first.name).toBe('my-photo.png')
     expect(first.base64 && first.base64.length).toBeGreaterThan(0)
+  })
+
+  it('copies an inbound attachment into the session and sets storedPath', async () => {
+    // Both agent backends only put an attachment in front of the model when
+    // `storedPath` is set; without it the file silently never reaches the
+    // prompt even though the adapter handed it over successfully.
+    const sessionDir = mkdtempSync(join(tmpdir(), 'router-session-'))
+    try {
+      const store = new BindingStore(storeDir)
+      store.bind('ws1', 'sess-A', 'wechat', 'chat-9')
+      const sessionManager = makeFakeSessionManager(sessionDir)
+      const router = new Router(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        sessionManager as any,
+        store,
+        makeFakeCommands() as unknown as Commands,
+      )
+
+      const zipPath = join(fileDir, '报告.zip')
+      writeFileSync(zipPath, Buffer.from('PK binary body'))
+
+      await router.route(
+        makeFakeAdapter(),
+        baseMsg({
+          platform: 'wechat',
+          channelId: 'chat-9',
+          text: '',
+          attachments: [
+            { type: 'document', fileId: 'f1', fileName: '报告.zip', localPath: zipPath },
+          ],
+        }),
+      )
+
+      expect(sessionManager.sendMessage).toHaveBeenCalledTimes(1)
+      const attachments = sessionManager.sendMessage.mock.calls[0]![2] as Array<{
+        name: string
+        storedPath?: string
+      }>
+      expect(attachments).toHaveLength(1)
+      const stored = attachments[0]!.storedPath
+      expect(stored).toContain(join(sessionDir, 'attachments'))
+      expect(stored && existsSync(stored)).toBe(true)
+      expect(stored && readFileSync(stored).equals(readFileSync(zipPath))).toBe(true)
+      expect(attachments[0]!.name).toBe('报告.zip')
+    } finally {
+      rmSync(sessionDir, { recursive: true, force: true })
+    }
   })
 
   it('drops attachments that have no localPath', async () => {
@@ -232,5 +284,97 @@ describe('Router', () => {
     await router.route(makeFakeAdapter(), baseMsg({ channelId: '-1001', threadId: 7, text: '/help' }))
     expect(sessionManager.sendMessage).not.toHaveBeenCalled()
     expect(commands.handle).toHaveBeenCalledTimes(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Inbound media: what the router does with a picture and a voice bubble
+// ---------------------------------------------------------------------------
+
+describe('Router — inbound media', () => {
+  it('stores the normalised picture, not the file the platform sent', async () => {
+    const store = new BindingStore(storeDir)
+    store.bind('ws1', 'sess-A', 'telegram', 'chat-1')
+    const sessionPath = mkdtempSync(join(tmpdir(), 'router-session-'))
+    const sessionManager = makeFakeSessionManager(sessionPath)
+    const commands = makeFakeCommands()
+    const normalisedPath = join(fileDir, 'normalized.jpg')
+    writeFileSync(normalisedPath, Buffer.from(TINY_PNG_B64, 'base64'))
+
+    const prepareImage = mock(async () => ({
+      path: normalisedPath,
+      name: 'IMG_0001.jpg',
+      mimeType: 'image/jpeg',
+      changed: true,
+      cleanup: async () => {},
+    }))
+
+    const router = new Router(
+      sessionManager as any, // eslint-disable-line @typescript-eslint/no-explicit-any
+      store,
+      commands as unknown as Commands,
+      undefined,
+      { getWorkspaceConfig: () => ({ enabled: true, platforms: {} }), media: { prepareImage } },
+    )
+
+    const heicPath = join(fileDir, 'IMG_0001.HEIC')
+    writeFileSync(heicPath, Buffer.alloc(32, 7))
+    await router.route(
+      makeFakeAdapter(),
+      baseMsg({
+        text: '这是什么',
+        attachments: [
+          { type: 'photo', fileId: 'p1', fileName: 'IMG_0001.HEIC', mimeType: 'image/heic', localPath: heicPath },
+        ],
+      }),
+    )
+
+    expect(prepareImage).toHaveBeenCalledTimes(1)
+    const attachments = sessionManager.sendMessage.mock.calls[0]![2] as Array<{
+      name: string
+      mimeType: string
+      storedPath: string
+    }>
+    expect(attachments).toHaveLength(1)
+    expect(attachments[0]!.name).toBe('IMG_0001.jpg')
+    expect(attachments[0]!.mimeType).toBe('image/jpeg')
+    expect(attachments[0]!.storedPath).toContain(join(sessionPath, 'attachments'))
+    expect(existsSync(attachments[0]!.storedPath)).toBe(true)
+    rmSync(sessionPath, { recursive: true, force: true })
+  })
+
+  it('adds a transcript to the message instead of forwarding an audio file', async () => {
+    const store = new BindingStore(storeDir)
+    store.bind('ws1', 'sess-A', 'telegram', 'chat-1')
+    const sessionPath = mkdtempSync(join(tmpdir(), 'router-session-'))
+    const sessionManager = makeFakeSessionManager(sessionPath)
+    const commands = makeFakeCommands()
+    const transcribeVoice = mock(async () => '把这份报告总结成三点')
+
+    const router = new Router(
+      sessionManager as any, // eslint-disable-line @typescript-eslint/no-explicit-any
+      store,
+      commands as unknown as Commands,
+      undefined,
+      { getWorkspaceConfig: () => ({ enabled: true, platforms: {} }), media: { transcribeVoice } },
+    )
+
+    const voicePath = join(fileDir, 'voice.wav')
+    writeFileSync(voicePath, Buffer.alloc(16, 1))
+    await router.route(
+      makeFakeAdapter(),
+      baseMsg({
+        text: '',
+        attachments: [{ type: 'voice', fileId: 'v1', fileName: 'voice.wav', localPath: voicePath }],
+      }),
+    )
+
+    expect(transcribeVoice).toHaveBeenCalledTimes(1)
+    const [sessionId, text, attachments] = sessionManager.sendMessage.mock.calls[0]!
+    expect(sessionId).toBe('sess-A')
+    expect(text).toBe('[Voice] 把这份报告总结成三点')
+    // The words are the message; the audio is not attached to a prompt that cannot hear it.
+    expect(attachments).toBeUndefined()
+    rmSync(sessionPath, { recursive: true, force: true })
   })
 })

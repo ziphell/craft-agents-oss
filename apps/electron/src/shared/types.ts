@@ -2523,6 +2523,17 @@ export interface ElectronAPI {
     appSecret: string;
     domain: "lark" | "feishu";
   }): Promise<void>;
+  // WeCom (企业微信) intelligent bot
+  testWeComCredentials(creds: {
+    botId: string;
+    secret: string;
+    displayName?: string;
+  }): Promise<{ success: boolean; botId?: string; error?: string }>;
+  saveWeComCredentials(creds: {
+    botId: string;
+    secret: string;
+    displayName?: string;
+  }): Promise<void>;
   disconnectMessagingPlatform(platform: string): Promise<void>;
   forgetMessagingPlatform(platform: string): Promise<void>;
   getMessagingBindings(): Promise<
@@ -2577,6 +2588,19 @@ export interface ElectronAPI {
       event: WhatsAppUiEvent;
     }) => void,
   ): () => void;
+  // WeChat (iLink) QR binding
+  startWechatQrLogin(): Promise<{
+    sessionId: string;
+    qrPayload: string;
+    expiresAt: number;
+  }>;
+  getWechatQrStatus(sessionId: string): Promise<{
+    status: "wait" | "scaned" | "expired" | "confirmed" | "error";
+    error?: string;
+    qrPayload?: string;
+    connected?: boolean;
+  }>;
+  cancelWechatQrLogin(sessionId: string): Promise<{ success: boolean }>;
   // Messaging access control (Phase 3)
   getMessagingPlatformOwners(
     platform: string,

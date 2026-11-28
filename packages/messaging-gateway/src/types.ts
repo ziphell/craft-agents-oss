@@ -9,7 +9,7 @@
 // Platform types
 // ---------------------------------------------------------------------------
 
-export type PlatformType = 'telegram' | 'whatsapp' | 'lark'
+export type PlatformType = 'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
 
 // ---------------------------------------------------------------------------
 // Logger
@@ -70,7 +70,7 @@ export interface AdapterCapabilities {
   inlineButtons: boolean
   maxButtons: number
   maxMessageLength: number
-  markdown: 'v2' | 'whatsapp' | 'lark-post'
+  markdown: 'v2' | 'whatsapp' | 'lark-post' | 'wechat-plain' | 'wecom-markdown'
   webhookSupport: boolean
 }
 
@@ -298,10 +298,25 @@ export const DEFAULT_BINDING_CONFIG: BindingConfig = {
   allowedSenderIds: [],
 }
 
+/**
+ * Platforms that can neither edit an already-sent message nor carry inline buttons.
+ *
+ * Their bindings default to one final message and app-side approvals, because `progress` would
+ * otherwise emit one chat bubble per intermediate step and there is no button to approve with.
+ * WhatsApp has no buttons; WeChat's ClawBot has neither buttons nor editing. Everything else —
+ * Telegram's inline keyboard, Lark's interactive card, WeCom's template card — can approve in the
+ * chat, so it keeps the workspace default.
+ */
+function isAppendOnlyPlatform(platform: PlatformType): boolean {
+  return platform === 'whatsapp' || platform === 'wechat'
+}
+
 export function getDefaultBindingConfig(platform: PlatformType): BindingConfig {
+  const appendOnly = isAppendOnlyPlatform(platform)
   return {
     ...DEFAULT_BINDING_CONFIG,
-    approvalChannel: platform === 'whatsapp' ? 'app' : DEFAULT_BINDING_CONFIG.approvalChannel,
+    responseMode: appendOnly ? 'final_only' : DEFAULT_BINDING_CONFIG.responseMode,
+    approvalChannel: appendOnly ? 'app' : DEFAULT_BINDING_CONFIG.approvalChannel,
   }
 }
 
@@ -328,7 +343,7 @@ export function normalizeBindingConfig(
     ...base,
     ...config,
     responseMode: resolvedResponseMode,
-    approvalChannel: platform === 'whatsapp' ? 'app' : (config?.approvalChannel ?? base.approvalChannel),
+    approvalChannel: isAppendOnlyPlatform(platform) ? 'app' : (config?.approvalChannel ?? base.approvalChannel),
     accessMode,
     allowedSenderIds,
   }
@@ -508,6 +523,28 @@ export interface MessagingConfig {
        *  - `feishu` → open.feishu.cn (China)
        */
       domain?: 'lark' | 'feishu'
+    }
+    /**
+     * WeChat personal-account bot via the iLink bot platform.
+     *
+     * Bound by scanning a QR code from the phone (see `wechat_qr.ts`), not by
+     * typing a token. `ilinkBotId` is captured at binding time and is display
+     * only — the actual credential lives in the `messaging_bearer` store.
+     */
+    wechat?: {
+      enabled: boolean
+      /** iLink bot id captured when the QR binding was confirmed. */
+      ilinkBotId?: string
+    }
+    /**
+     * WeCom (企业微信) intelligent bot, over the official `aibot` WebSocket
+     * long connection. Bound with a bot id + secret from the bot's admin page;
+     * no public callback URL is involved.
+     */
+    wecom?: {
+      enabled: boolean
+      /** Bot id captured at connect time (display only; the secret lives in the credential store). */
+      botId?: string
     }
   }
 }

@@ -237,11 +237,25 @@ export class PendingSendersStore {
   }
 }
 
+/**
+ * Every channel this build ships, so a pending entry written by an older build is still readable.
+ * Kept as one set because the same list guards the runtime table and the RPC surface — a platform
+ * missing here loses its pending senders on restart (which is exactly what happened when only
+ * `wechat` had been added).
+ */
+const KNOWN_PLATFORMS: ReadonlySet<string> = new Set([
+  'telegram',
+  'whatsapp',
+  'lark',
+  'wechat',
+  'wecom',
+])
+
 function isPendingSender(value: unknown): value is PendingSender {
   if (typeof value !== 'object' || value === null) return false
   const v = value as Record<string, unknown>
   return (
-    (v.platform === 'telegram' || v.platform === 'whatsapp' || v.platform === 'lark') &&
+    KNOWN_PLATFORMS.has(v.platform as string) &&
     typeof v.userId === 'string' &&
     typeof v.lastAttemptAt === 'number' &&
     typeof v.attemptCount === 'number'

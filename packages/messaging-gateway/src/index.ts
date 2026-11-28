@@ -1,7 +1,7 @@
 /**
  * @craft-agent/messaging-gateway
  *
- * Messaging gateway for Craft Agent — Telegram & WhatsApp.
+ * Messaging gateway for Craft Agent — Telegram, WhatsApp, Lark & WeChat.
  */
 
 export { MessagingGateway, type GatewayOptions } from './gateway'
@@ -11,6 +11,27 @@ export {
   type WhatsAppConfig,
   type WhatsAppEvent,
 } from './adapters/whatsapp/index'
+export {
+  WeChatAdapter,
+  type WeChatAdapterConfig,
+} from './adapters/wechat/index'
+export {
+  WeChatQrSessions,
+  type WeChatQrSession,
+} from './adapters/wechat/wechat_qr'
+export {
+  parseWeChatCredentials,
+  type WeChatCredentials,
+} from './adapters/wechat/ilink'
+export {
+  WeComAdapter,
+  type WeComAdapterConfig,
+  WECOM_MAX_CONTENT_BYTES,
+} from './adapters/wecom/index'
+export {
+  parseWeComCredentials,
+  type WeComCredentials,
+} from './adapters/wecom/client'
 export { BindingStore } from './binding-store'
 export { ConfigStore } from './config-store'
 export { PairingCodeManager, PAIRING_TTL_MS, PAIRING_RATE_LIMIT_PER_MINUTE } from './pairing'

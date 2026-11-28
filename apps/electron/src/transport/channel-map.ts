@@ -647,6 +647,8 @@ export const CHANNEL_MAP = {
   testTelegramToken: invoke(RPC_CHANNELS.messaging.TEST_TELEGRAM),
   saveTelegramToken: invoke(RPC_CHANNELS.messaging.SAVE_TELEGRAM),
   testLarkCredentials: invoke(RPC_CHANNELS.messaging.TEST_LARK),
+  testWeComCredentials: invoke(RPC_CHANNELS.messaging.TEST_WECOM),
+  saveWeComCredentials: invoke(RPC_CHANNELS.messaging.SAVE_WECOM),
   saveLarkCredentials: invoke(RPC_CHANNELS.messaging.SAVE_LARK),
   disconnectMessagingPlatform: invoke(RPC_CHANNELS.messaging.DISCONNECT),
   forgetMessagingPlatform: invoke(RPC_CHANNELS.messaging.FORGET),
@@ -664,6 +666,9 @@ export const CHANNEL_MAP = {
   startWhatsAppConnect: invoke(RPC_CHANNELS.messaging.WA_START_CONNECT),
   submitWhatsAppPhone: invoke(RPC_CHANNELS.messaging.WA_SUBMIT_PHONE),
   onWhatsAppEvent: listener(RPC_CHANNELS.messaging.WA_UI_EVENT),
+  startWechatQrLogin: invoke(RPC_CHANNELS.messaging.WECHAT_QR_START),
+  getWechatQrStatus: invoke(RPC_CHANNELS.messaging.WECHAT_QR_STATUS),
+  cancelWechatQrLogin: invoke(RPC_CHANNELS.messaging.WECHAT_QR_CANCEL),
 
   // Messaging access control (Phase 3)
   getMessagingPlatformOwners: invoke(

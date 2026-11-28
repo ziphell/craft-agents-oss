@@ -854,6 +854,8 @@ export const RPC_CHANNELS = {
     SAVE_TELEGRAM: "messaging:saveTelegram",
     TEST_LARK: "messaging:testLark",
     SAVE_LARK: "messaging:saveLark",
+    TEST_WECOM: "messaging:testWecom",
+    SAVE_WECOM: "messaging:saveWecom",
     DISCONNECT: "messaging:disconnect",
     FORGET: "messaging:forget",
     GET_BINDINGS: "messaging:getBindings",
@@ -869,6 +871,10 @@ export const RPC_CHANNELS = {
     WA_SUBMIT_PHONE: "messaging:wa:submitPhone",
     /** Broadcast to UI clients: QR string, pairing code, status, unavailable, error. */
     WA_UI_EVENT: "messaging:wa:uiEvent",
+    // UI ↔ Server — WeChat (iLink) QR binding flow
+    WECHAT_QR_START: "messaging:wechat:qrStart",
+    WECHAT_QR_STATUS: "messaging:wechat:qrStatus",
+    WECHAT_QR_CANCEL: "messaging:wechat:qrCancel",
     // UI ↔ Server — Access control (per-platform owners + per-binding allow-list)
     GET_PLATFORM_OWNERS: "messaging:access:getOwners",
     SET_PLATFORM_OWNERS: "messaging:access:setOwners",

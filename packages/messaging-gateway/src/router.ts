@@ -9,6 +9,8 @@
  * applies its own pre-binding access gate.)
  */
 
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import type { ISessionManager } from '@craft-agent/server-core/handlers'
 import { readFileAttachment } from '@craft-agent/shared/utils'
 import type { FileAttachment } from '@craft-agent/shared/protocol'
@@ -17,6 +19,11 @@ import {
   executeRejection,
   type AccessRejectReason,
 } from './access-control'
+import {
+  VOICE_NOT_TRANSCRIBED_NOTE,
+  prepareInboundImage,
+  transcribeInboundVoice,
+} from './inbound-media'
 import type { BindingStore } from './binding-store'
 import type { Commands } from './commands'
 import type { PendingSendersStore } from './pending-senders'
@@ -41,6 +48,15 @@ export interface RouterDeps {
   /** Optional pending-senders store; rejected attempts are recorded here so
    *  the Settings UI can surface them with one-click "Allow" buttons. */
   pendingStore?: PendingSendersStore
+  /**
+   * The two steps applied to what a platform handed us: a picture made readable by a model, and a
+   * voice bubble turned into words. Overridable so a test can assert the wiring without the
+   * bundled tools; production uses the real ones.
+   */
+  media?: {
+    prepareImage?: typeof prepareInboundImage
+    transcribeVoice?: typeof transcribeInboundVoice
+  }
 }
 
 export class Router {
@@ -78,7 +94,15 @@ export class Router {
       }
 
       try {
-        const fileAttachments = this.resolveAttachments(msg)
+        const resolved = await this.resolveAttachments(msg, binding.sessionId)
+        // An empty array would read as "this message has attachments; here are none".
+        const fileAttachments = resolved?.files.length ? resolved.files : undefined
+        // A transcribed voice bubble is text: the words belong in the message, not as a file the
+        // model cannot open. A bubble that could not be read says so where the person is looking.
+        const text = [msg.text, ...(resolved?.voiceNotes ?? [])]
+          .map((part) => part.trim())
+          .filter(Boolean)
+          .join('\n')
         this.log.info('routing inbound chat message to session', {
           event: 'message_routed',
           platform: msg.platform,
@@ -90,7 +114,7 @@ export class Router {
         })
         await this.sessionManager.sendMessage(
           binding.sessionId,
-          msg.text,
+          text,
           fileAttachments,
           undefined, // storedAttachments (handled by session layer)
           undefined, // SendMessageOptions
@@ -159,16 +183,124 @@ export class Router {
    * silently skipped — the upstream adapter already logged/notified on
    * download failure, so re-surfacing here would double up.
    */
-  private resolveAttachments(msg: IncomingMessage): FileAttachment[] | undefined {
+  private async resolveAttachments(
+    msg: IncomingMessage,
+    sessionId: string,
+  ): Promise<{ files: FileAttachment[]; voiceNotes: string[] } | undefined> {
     if (!msg.attachments?.length) return undefined
+    // Older hosts (and test doubles) may not implement the path accessor; the
+    // attachment still reaches the session, it just stays outside the workspace.
+    const sessionPath =
+      typeof this.sessionManager.getSessionPath === 'function'
+        ? this.sessionManager.getSessionPath(sessionId)
+        : null
     const built: FileAttachment[] = []
+    const voiceNotes: string[] = []
+
     for (const a of msg.attachments) {
       if (!a.localPath) continue
-      const att = readFileAttachment(a.localPath) as FileAttachment | null
-      if (!att) continue
-      if (a.fileName) att.name = a.fileName
-      built.push(att)
+
+      // A voice bubble is not a file the model can read: it is either words (already transcribed by
+      // the platform or by the person's speech-to-text door) or an unreadable container. Copying it
+      // into the session first is what lets the ASR door accept the path at all.
+      if (a.type === 'voice' || a.type === 'audio') {
+        const stored = sessionPath
+          ? this.storeAttachment(sessionPath, a.localPath, a.fileName ?? basename(a.localPath), msg, sessionId)
+          : a.localPath
+        const transcribeVoice = this.deps.media?.transcribeVoice ?? transcribeInboundVoice
+        const transcript = await transcribeVoice(
+          { path: stored, sessionPath: sessionPath ?? '', mimeType: a.mimeType },
+          this.log,
+        )
+        if (transcript) {
+          voiceNotes.push(`[Voice] ${transcript}`)
+          continue
+        }
+        voiceNotes.push(VOICE_NOT_TRANSCRIBED_NOTE)
+        const att = readFileAttachment(stored) as FileAttachment | null
+        if (att) {
+          att.storedPath = stored
+          built.push(att)
+        }
+        continue
+      }
+
+      // Pictures go through the same normaliser the desktop upload path uses: HEIC/AVIF/TIFF are
+      // re-encoded as JPEG and an EXIF orientation is baked into the pixels, because a provider
+      // either refuses the container or shows the picture sideways.
+      const prepareImage = this.deps.media?.prepareImage ?? prepareInboundImage
+      const prepared = await prepareImage(
+        { path: a.localPath, name: a.fileName ?? basename(a.localPath), mimeType: a.mimeType },
+        this.log,
+      )
+      try {
+        const sourcePath = prepared?.path ?? a.localPath
+        const name = prepared?.name ?? a.fileName ?? basename(a.localPath)
+        const att = readFileAttachment(sourcePath) as FileAttachment | null
+        if (!att) continue
+        att.name = name
+        if (prepared?.changed) att.mimeType = prepared.mimeType
+
+        // Both agent backends surface an attachment to the model only through
+        // `storedPath` (+ a `[Stored at: …]` line it can hand to Read). An
+        // adapter's temp file has no storedPath, so the attachment reached this
+        // point and then vanished from the prompt — "我发了文件，模型说没收到".
+        // Copying it into the session also puts it inside the workspace, which is
+        // what makes it readable at all.
+        if (sessionPath) {
+          att.storedPath = this.storeAttachment(sessionPath, sourcePath, name, msg, sessionId)
+        }
+
+        built.push(att)
+      } finally {
+        await prepared?.cleanup()
+      }
     }
-    return built.length > 0 ? built : undefined
+
+    if (built.length === 0 && voiceNotes.length === 0) return undefined
+    return { files: built, voiceNotes }
   }
+
+  /**
+   * Put an inbound file inside the session, where the agent can read it.
+   *
+   * Returns the source path unchanged when the copy fails: the attachment still
+   * reaches the conversation, it just stays outside the workspace.
+   */
+  private storeAttachment(
+    sessionPath: string,
+    sourcePath: string,
+    name: string,
+    msg: IncomingMessage,
+    sessionId: string,
+  ): string {
+    try {
+      return copyIntoSession(sessionPath, sourcePath, name)
+    } catch (err) {
+      this.log.warn('failed to store inbound attachment in session', {
+        event: 'attachment_store_failed',
+        platform: msg.platform,
+        sessionId,
+        attachment: name,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return sourcePath
+    }
+  }
+}
+
+/**
+ * Copy an adapter's temp file into the session's `attachments/` directory.
+ *
+ * The name is kept (it is what the model sees) but stripped of path
+ * separators and Windows-reserved characters, and prefixed with a timestamp so
+ * two sends of the same filename do not overwrite each other.
+ */
+function copyIntoSession(sessionPath: string, sourcePath: string, name: string): string {
+  const dir = join(sessionPath, 'attachments')
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  const safeName = name.replace(/[\/:*?"<>|]/g, '_').slice(-120) || 'attachment'
+  const target = join(dir, `${Date.now()}-${safeName}`)
+  copyFileSync(sourcePath, target)
+  return target
 }

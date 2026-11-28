@@ -1,6 +1,6 @@
 {
   "name": "@craft-agent/messaging-gateway",
-"version": "0.14.1",
+  "version": "0.14.1",
   "license": "Apache-2.0",
   "description": "Messaging gateway for Craft Agent — Telegram & WhatsApp",
   "type": "module",
@@ -18,6 +18,7 @@
     "@craft-agent/server-core": "workspace:*",
     "@craft-agent/shared": "workspace:*",
     "@larksuiteoapi/node-sdk": "^1.62.1",
+    "@wecom/aibot-node-sdk": "1.0.7",
     "grammy": "^1.35.0"
   },
   "devDependencies": {
