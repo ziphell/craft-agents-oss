@@ -13,6 +13,11 @@ electron-builder 的 `files` / `extraResources` 相对路径**都以配置文件
 | `resources/pi-agent-server/index.js` | Pi 子进程（win 段 extraResources） | `electron:build:main` 自动 stage（同 build-win.ps1） |
 | `vendor/bun/bun.exe` | bun 运行时（extraResources，Pi 子进程依赖） | 只有 `build-win.ps1`（固定下载 bun-v1.3.14 baseline） |
 | `packages/shared/src/unified-network-interceptor.ts` 等 4 个 ts | interceptor（`files` 段） | `electron:build:main` 自动 stage（同 build-win.ps1） |
+| `resources/bin/win32-x64/{uv.exe,adb.exe}` | Python 脚本运行时（transform_data / script_sandbox）与 Android 面板 | `build-win.ps1` 调 `fetch-uv` / `fetch-adb`；`electron:dist:win` 自带 |
+| `resources/cli-tools/dist/**` | img-tool / asr-tool / ical-tool / silk-tool（OCR、语音、图片归一化） | `build-win.ps1` 调 `build-cli-tools`（含 OCR 模型与 silk-wasm） |
+| `packages/messaging-whatsapp-worker/dist/worker.cjs` | WhatsApp 渠道的 worker 子进程 | `build-win.ps1` 调 `build:wa-worker` |
+
+以上凡是标了 `build-win.ps1` 的，都是 **gitignore 的构建产物** —— 新克隆的仓库里一个都没有，而且缺了都是**静默**的：缺 uv 只是脚本工具报错，缺 worker 只是 WhatsApp 不通，缺 cli-tools 只是 OCR/语音失效。`electron:validate-strict` 会把 uv / adb / 三个工具判为 **required**（其他若干块在 `--strict` 下也算必需），所以漏了会在打包前失败，而不是发出一个坏包。
 
 另外：
 
@@ -34,22 +39,41 @@ cd <repo-root>\apps\electron
 powershell -ExecutionPolicy Bypass -File scripts\build-win.ps1
 ```
 
+```powershell
+# 只验证能打包（不出 NSIS，快 1-2 分钟）：产物在 apps\electron\release\win-unpacked
+powershell -ExecutionPolicy Bypass -File apps\electron\scripts\build-win.ps1 -Dir
+```
+
+脚本参数：
+
+| 参数 | 作用 |
+| --- | --- |
+| `-Dir` | `electron-builder --dir`：只产出 `release\win-unpacked`，跳过 NSIS 安装包 |
+| `-Sign` | 保留 electron-builder 默认的签名/改可执行文件。**默认关闭**（见下） |
+| `-Publish <never\|always\|onTag>` | 透传给 electron-builder，默认 `never`。注意 `electron-builder.yml` 的 `publish` 指向**上游**的 generic 主机（`thecraftagents.com`），`always` 不会进本仓库的 release |
+
+> **`signAndEditExecutable=false` 是默认值**：winCodeSign 包里带 symlink，普通用户（没开开发者模式、也不是管理员）解压它会失败，7za 报错后 electron-builder 会**无限重下同一个包**。这是个极易被误认为“卡死”的坑，未签名的包根本不需要这一步。
+
 该脚本自动完成全流程（`apps/electron/scripts/build-win.ps1`）：
 
 1. 杀掉 node / npm / electron / electron-builder 残留进程（Windows 文件锁）
 2. 清理 `apps/electron\vendor`、`node_modules\@anthropic-ai`、`packages`、`release`
 3. 在仓库根执行 `bun install`
 4. 下载固定版本 bun（`bun-v1.3.14`，x64 baseline）→ `apps/electron\vendor\bun\bun.exe`，校验 SHA256
+4b. **补齐 OSS 导出不含的资产**：`fetch-uv` / `fetch-adb` / `fetch:ocr-models` / `fetch:sherpa-vad` / `build-cli-tools` / `build:wa-worker`（全部幂等，已存在则直接跳过）
 5. stage SDK：core + `claude-agent-sdk-win32-x64` → `apps/electron\node_modules\@anthropic-ai\`，并建 `claude-agent-sdk-binary` alias（缺包时自动 `npm pack` 跨架构拉取）
 6. 拷贝 ripgrep、interceptor 4 个 ts → `apps/electron\packages\shared\src\`
-7. 构建 subprocess servers（`bun run server:build:subprocess`）、main（esbuild）、preload、renderer（vite）、copy-assets
+7. 构建 subprocess servers（`bun run server:build:subprocess`）、main（esbuild）、preload、renderer（vite）、**webui**、copy-assets（含 `validate-assets --strict`）
 8. 拷贝 `pi-agent-server/index.js` → `apps/electron\resources\`
-9. 在 `apps/electron` 下执行带 EBUSY 重试的 `electron-builder --win --x64`
-10. 校验打包产物：SDK 原生 binary（~210MB）在 `release\win-unpacked` 中
+9. 在 `apps/electron` 下执行带 EBUSY 重试的 `electron-builder --win --x64 [--dir] -c.win.signAndEditExecutable=false --publish <mode>`
+10. 校验产物：`-Dir` 时看 `release\win-unpacked` 里有没有可执行文件、整棵树多大；否则看 `release\Craft-Agents-x64.exe`
 
 > `bun-v1.3.14` 是刻意固定的：Windows Bun 1.3.9 在 Worker 线程销毁时会泄漏线程并 segfault，该问题在 1.3.13 修复。**不要降级**；CI 的 `1.3.10` 只用于单测/类型检查，Pi 子进程的图片缩放当前走 in-process（不使用 worker）。
 
-产物：`apps/electron\release\Craft-Agents-x64.exe`
+产物：`apps/electron\release\Craft-Agents-x64.exe`（`-Dir` 时是 `release\win-unpacked\`）
+
+> **网络受限时的 `bun install`**：electron 的 postinstall 会从 GitHub 拉二进制，连不上时报 `ECONNRESET`，而且往往要跑很久才失败。这时代码本身没问题，是网络问题；先用
+> `ELECTRON_SKIP_BINARY_DOWNLOAD=1 bun install` 装上依赖即可（之后 electron-builder 会自己取它需要的 Electron 版本）。这一步脚本不代你决定。
 
 ## 3. 方式 B：package.json 快捷指令（增量重打包）
 

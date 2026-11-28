@@ -1,5 +1,26 @@
 # Build script for Windows NSIS installer
-# Usage: powershell -ExecutionPolicy Bypass -File scripts/build-win.ps1
+#
+# One command, from a fresh clone to `win-unpacked` / the NSIS installer: it fetches every asset
+# the package needs that the OSS export does not carry (uv, adb, the bundle tools, the OCR and VAD
+# models, the WhatsApp worker) and then packages. Nothing has to be placed by hand.
+#
+# Usage:
+#   powershell -ExecutionPolicy Bypass -File apps\electron\scripts\build-win.ps1 [-Dir] [-Sign] [-Publish <never|always|onTag>]
+#
+#   -Dir      Package unpacked only (electron-builder --dir): no NSIS step, ~2 minutes faster, and
+#             the tree in release\win-unpacked is the one that would go into the installer.
+#   -Sign     Keep electron-builder's default signing/editing of the executable. Off by default
+#             because winCodeSign ships symlinks, and unpacking it needs SeCreateSymbolicLinkPrivilege
+#             (Developer Mode or an elevated shell); without it 7za fails and electron-builder
+#             re-downloads the same archive forever. A plain build does not need the edit at all.
+#   -Publish  electron-builder's publish mode, default `never`. Note that `electron-builder.yml`
+#             points its `publish` block at the upstream generic host — `always` will push there,
+#             not to this repository's releases.
+param(
+    [switch]$Dir,
+    [switch]$Sign,
+    [string]$Publish = 'never'
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -8,6 +29,10 @@ $ElectronDir = Split-Path -Parent $ScriptDir
 $RootDir = Split-Path -Parent (Split-Path -Parent $ElectronDir)
 
 Write-Host "=== Building Craft Agents Windows Installer using electron-builder ===" -ForegroundColor Cyan
+if ($Dir) { Write-Host "  mode: unpacked only (--dir)" -ForegroundColor Cyan }
+if ($Sign) { Write-Host "  signing/edit: electron-builder default" -ForegroundColor Cyan }
+else { Write-Host "  signing/edit: disabled (signAndEditExecutable=false)" -ForegroundColor Cyan }
+Write-Host "  publish: $Publish"
 
 # Debug: System information
 Write-Host ""
@@ -333,6 +358,52 @@ try {
     Pop-Location
 }
 
+# Stage the assets the package needs that the OSS export does not carry.
+#
+# All of these are gitignored build products, so a fresh clone has none of them and every one of
+# them fails silently in a different way:
+#  - uv          -> transform_data and script_sandbox refuse to run ("no Python runtime")
+#  - adb         -> the Android pane cannot reach a phone
+#  - cli-tools   -> img-tool / asr-tool / ical-tool / silk-tool missing: no OCR, no speech, no images
+#  - ocr models  -> "Read text" on a picture cannot work
+#  - sherpa vad  -> local speech-to-text cannot run
+#  - wa-worker   -> the WhatsApp channel is dead in the packaged app (electron-builder drops a
+#                   missing extraResources source without a word)
+# `electron:validate-strict` (below) fails on uv, adb and the three tools, so a skipped step cannot
+# quietly ship a broken package — but it can only fail *after* ten minutes of building, which is
+# why they are fetched here, first.
+Write-Host "  Fetching assets the OSS export does not carry..."
+Push-Location $RootDir
+try {
+    Write-Host "    uv (Python scripts)..."
+    bun run scripts/fetch-uv.ts win32 x64
+    if ($LASTEXITCODE -ne 0) { throw "fetch-uv failed with exit code $LASTEXITCODE" }
+
+    Write-Host "    adb (Android pane)..."
+    bun run scripts/fetch-adb.ts win32
+    if ($LASTEXITCODE -ne 0) { throw "fetch-adb failed with exit code $LASTEXITCODE" }
+
+    Write-Host "    OCR models..."
+    bun run fetch:ocr-models
+    if ($LASTEXITCODE -ne 0) { throw "fetch:ocr-models failed with exit code $LASTEXITCODE" }
+
+    Write-Host "    VAD model (speech)..."
+    bun run fetch:sherpa-vad
+    if ($LASTEXITCODE -ne 0) { throw "fetch:sherpa-vad failed with exit code $LASTEXITCODE" }
+
+    Write-Host "    cli-tools bundles (img / asr / ical / silk)..."
+    bun run scripts/build-cli-tools.ts --platform=win32 --arch=x64
+    if ($LASTEXITCODE -ne 0) { throw "build-cli-tools failed with exit code $LASTEXITCODE" }
+
+    Write-Host "    WhatsApp worker..."
+    bun run build:wa-worker
+    if ($LASTEXITCODE -ne 0) { throw "build:wa-worker failed with exit code $LASTEXITCODE" }
+
+    Write-Host "  Assets staged" -ForegroundColor Green
+} finally {
+    Pop-Location
+}
+
 # Copy all resources and bundled assets using the shared script.
 # Single source of truth — matches Mac/Linux build (bun run build:copy).
 # Copies: resources (icons, DMG bg), docs, tool-icons, themes, permissions, config-defaults.
@@ -465,6 +536,17 @@ while ($retryCount -lt $maxRetries) {
 [System.GC]::WaitForPendingFinalizers()
 
 # Run electron-builder with retry logic for EBUSY errors
+#
+# `signAndEditExecutable=false` unless asked otherwise: winCodeSign ships symlinks, and unpacking it
+# needs SeCreateSymbolicLinkPrivilege (Developer Mode or an elevated shell). Without it 7za fails and
+# electron-builder re-downloads the archive forever, which is the single most common way a build
+# "hangs" on a normal user account. A build that is not code-signed does not need the edit.
+$BuilderArgs = @('electron-builder', '--win', '--x64')
+if ($Dir) { $BuilderArgs += '--dir' }
+if (-not $Sign) { $BuilderArgs += @('-c.win.signAndEditExecutable=false') }
+$BuilderArgs += @('--publish', $Publish)
+Write-Host "  command: bunx $($BuilderArgs -join ' ')" -ForegroundColor Cyan
+
 Push-Location $ElectronDir
 $maxBuilderRetries = 3
 $builderRetry = 0
@@ -481,7 +563,7 @@ while (-not $builderSuccess -and $builderRetry -lt $maxBuilderRetries) {
         Start-Sleep -Seconds 1
     }
 
-    bunx electron-builder --win --x64 2>&1 | Tee-Object -Variable builderOutput
+    & bunx @BuilderArgs 2>&1 | Tee-Object -Variable builderOutput
 
     if ($LASTEXITCODE -eq 0) {
         $builderSuccess = $true
@@ -509,7 +591,25 @@ if (-not $builderSuccess) {
     throw "electron-builder failed after $maxBuilderRetries attempts"
 }
 
-# 8. Verify the installer was built
+# 8. Verify what was built.
+# `--dir` has no installer: the tree in release\win-unpacked is the product, and an empty or
+# incomplete one is a failed build rather than a successful one with nothing to show.
+if ($Dir) {
+    $UnpackedExe = Get-ChildItem -Path "$ElectronDir\release\win-unpacked" -Filter "*.exe" -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike "*Uninstall*" } | Select-Object -First 1
+    if (-not $UnpackedExe) {
+        Write-Host "ERROR: release\win-unpacked has no executable" -ForegroundColor Red
+        Get-ChildItem "$ElectronDir\release" -ErrorAction SilentlyContinue
+        exit 1
+    }
+    $UnpackedSize = (Get-ChildItem "$ElectronDir\release\win-unpacked" -Recurse -File | Measure-Object -Property Length -Sum).Sum
+    Write-Host ""
+    Write-Host "=== Build Complete (unpacked) ===" -ForegroundColor Green
+    Write-Host "Executable: $($UnpackedExe.FullName)"
+    Write-Host "Tree size: $([math]::Round($UnpackedSize / 1MB, 2)) MB"
+    exit 0
+}
+
 $InstallerPath = Get-ChildItem -Path "$ElectronDir\release" -Filter "*.exe" | Select-Object -First 1
 
 if (-not $InstallerPath) {
