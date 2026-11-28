@@ -2229,7 +2229,7 @@
   "settings.messaging.bindings.openSession": "打开",
   "settings.messaging.bindings.title": "活跃绑定",
   "settings.messaging.bindings.unbind": "Disconnect",
-  "settings.messaging.description": "连接 Telegram、WhatsApp、飞书 / Lark",
+  "settings.messaging.description": "连接 Telegram、WhatsApp、飞书 / Lark、企业微信",
   "settings.messaging.lark.apiType": "Open Platform API",
   "settings.messaging.lark.appIdLabel": "App ID",
   "settings.messaging.lark.appIdPlaceholder": "cli_xxxxxxxxxxxx",
