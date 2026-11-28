@@ -2586,6 +2586,7 @@ export interface ElectronAPI {
   getWechatQrStatus(sessionId: string): Promise<{
     status: "wait" | "scaned" | "expired" | "confirmed" | "error";
     error?: string;
+    qrPayload?: string;
     connected?: boolean;
   }>;
   cancelWechatQrLogin(sessionId: string): Promise<{ success: boolean }>;

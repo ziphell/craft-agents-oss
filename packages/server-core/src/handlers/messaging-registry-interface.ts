@@ -41,6 +41,12 @@ export type WeChatQrSessionStatus = 'wait' | 'scaned' | 'expired' | 'confirmed' 
 export interface WeChatQrStatusInfo {
   status: WeChatQrSessionStatus
   error?: string
+  /**
+   * Current code payload. Present while the session is live, because an
+   * expired code is replaced server-side and the dialog has to re-render the
+   * new one instead of showing a stale image.
+   */
+  qrPayload?: string
   /** True once credentials were applied and the channel started. */
   connected?: boolean
 }

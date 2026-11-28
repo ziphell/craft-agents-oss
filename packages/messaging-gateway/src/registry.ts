@@ -907,6 +907,7 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
     return {
       status: session.status,
       ...(session.error ? { error: session.error } : {}),
+      ...(session.qrPayload ? { qrPayload: session.qrPayload } : {}),
     }
   }
 
