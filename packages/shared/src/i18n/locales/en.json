@@ -2336,7 +2336,7 @@
   "settings.messaging.telegram.unlock": "Unlock",
   "settings.messaging.telegram.validBot": "Valid bot: @{{username}}",
   "settings.messaging.title": "Messaging",
-  "settings.messaging.wechat.apiType": "WeChat bot",
+  "settings.messaging.wechat.apiType": "WeChat ClawBot",
   "settings.messaging.wechat.connected": "Connected",
   "settings.messaging.wechat.notConnected": "Not bound",
   "settings.messaging.wechat.title": "WeChat",

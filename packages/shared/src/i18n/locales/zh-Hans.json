@@ -2336,7 +2336,7 @@
   "settings.messaging.telegram.unlock": "解除锁定",
   "settings.messaging.telegram.validBot": "有效机器人：@{{username}}",
   "settings.messaging.title": "Messaging",
-  "settings.messaging.wechat.apiType": "微信机器人",
+  "settings.messaging.wechat.apiType": "微信ClawBot",
   "settings.messaging.wechat.connected": "已连接",
   "settings.messaging.wechat.notConnected": "未绑定",
   "settings.messaging.wechat.title": "微信",
