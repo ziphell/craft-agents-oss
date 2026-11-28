@@ -51,6 +51,7 @@ import { SettingsSection, SettingsCard } from '@/components/settings'
 import { MessagingPlatformIcon } from '@/components/messaging/MessagingPlatformIcon'
 import { TelegramConnectDialog } from '@/components/messaging/TelegramConnectDialog'
 import { LarkConnectDialog } from '@/components/messaging/LarkConnectDialog'
+import { WecomConnectDialog } from '@/components/messaging/WecomConnectDialog'
 import { TelegramSupergroupPairingDialog } from '@/components/messaging/TelegramSupergroupPairingDialog'
 import { WhatsAppConnectDialog } from '@/components/messaging/WhatsAppConnectDialog'
 import { WechatConnectDialog } from '@/components/messaging/WechatConnectDialog'
@@ -127,6 +128,7 @@ export default function MessagingSettingsPage() {
             </SettingsCard>
             <SettingsCard>
               <PlatformRow platform="wechat" workspaceId={activeWorkspace.id} />
+              <PlatformRow platform="wecom" workspaceId={activeWorkspace.id} />
             </SettingsCard>
           </SettingsSection>
         </div>
@@ -139,13 +141,14 @@ export default function MessagingSettingsPage() {
 // Platform row
 // ---------------------------------------------------------------------------
 
-type Platform = 'telegram' | 'whatsapp' | 'lark' | 'wechat'
+'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
 
 const PLATFORM_LABEL_KEYS: Record<Platform, string> = {
   telegram: 'settings.messaging.telegram.title',
   whatsapp: 'settings.messaging.whatsapp.title',
   lark: 'settings.messaging.lark.title',
   wechat: 'settings.messaging.wechat.title',
+  wecom: 'settings.messaging.wecom.title',
 }
 
 // Row column geometry shared across the bot header and all child rows.
@@ -480,6 +483,8 @@ function PlatformRow({ platform, workspaceId }: { platform: Platform; workspaceI
       )}
       {platform === 'wechat' && (
         <WechatConnectDialog open={connectOpen} onOpenChange={setConnectOpen} />
+      {platform === 'wecom' && (
+        <WecomConnectDialog open={connectOpen} onOpenChange={setConnectOpen} reconfigure={reconfigure} />
       )}
     </>
   )

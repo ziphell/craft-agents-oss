@@ -647,6 +647,8 @@ export const CHANNEL_MAP = {
   testTelegramToken: invoke(RPC_CHANNELS.messaging.TEST_TELEGRAM),
   saveTelegramToken: invoke(RPC_CHANNELS.messaging.SAVE_TELEGRAM),
   testLarkCredentials: invoke(RPC_CHANNELS.messaging.TEST_LARK),
+  testWeComCredentials: invoke(RPC_CHANNELS.messaging.TEST_WECOM),
+  saveWeComCredentials: invoke(RPC_CHANNELS.messaging.SAVE_WECOM),
   saveLarkCredentials: invoke(RPC_CHANNELS.messaging.SAVE_LARK),
   disconnectMessagingPlatform: invoke(RPC_CHANNELS.messaging.DISCONNECT),
   forgetMessagingPlatform: invoke(RPC_CHANNELS.messaging.FORGET),

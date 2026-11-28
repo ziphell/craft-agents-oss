@@ -9,7 +9,7 @@
 // Platform types
 // ---------------------------------------------------------------------------
 
-export type PlatformType = 'telegram' | 'whatsapp' | 'lark' | 'wechat'
+'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
 
 // ---------------------------------------------------------------------------
 // Logger
@@ -70,7 +70,7 @@ export interface AdapterCapabilities {
   inlineButtons: boolean
   maxButtons: number
   maxMessageLength: number
-  markdown: 'v2' | 'whatsapp' | 'lark-post' | 'wechat-plain'
+  markdown: 'v2' | 'whatsapp' | 'lark-post' | 'wechat-plain' | 'wecom-markdown'
   webhookSupport: boolean
 }
 
@@ -299,9 +299,13 @@ export const DEFAULT_BINDING_CONFIG: BindingConfig = {
 }
 
 /**
- * Platforms that cannot edit an already-sent message or carry inline buttons.
- * Their bindings default to one final message and app-side approvals, because
- * `progress` mode would otherwise emit one chat bubble per intermediate step.
+ * Platforms that can neither edit an already-sent message nor carry inline buttons.
+ *
+ * Their bindings default to one final message and app-side approvals, because `progress` would
+ * otherwise emit one chat bubble per intermediate step and there is no button to approve with.
+ * WhatsApp has no buttons; WeChat's ClawBot has neither buttons nor editing. Everything else —
+ * Telegram's inline keyboard, Lark's interactive card, WeCom's template card — can approve in the
+ * chat, so it keeps the workspace default.
  */
 function isAppendOnlyPlatform(platform: PlatformType): boolean {
   return platform === 'whatsapp' || platform === 'wechat'
@@ -531,6 +535,16 @@ export interface MessagingConfig {
       enabled: boolean
       /** iLink bot id captured when the QR binding was confirmed. */
       ilinkBotId?: string
+    }
+    /**
+     * WeCom (企业微信) intelligent bot, over the official `aibot` WebSocket
+     * long connection. Bound with a bot id + secret from the bot's admin page;
+     * no public callback URL is involved.
+     */
+    wecom?: {
+      enabled: boolean
+      /** Bot id captured at connect time (display only; the secret lives in the credential store). */
+      botId?: string
     }
   }
 }

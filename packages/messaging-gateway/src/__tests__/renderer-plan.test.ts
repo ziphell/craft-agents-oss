@@ -46,6 +46,7 @@ function makeAdapter(platform: PlatformType = 'telegram'): PlatformAdapter & { c
     lark: 'lark-post',
     whatsapp: 'whatsapp',
     wechat: 'wechat-plain',
+    wecom: 'wecom-markdown',
   }
   const caps: AdapterCapabilities = {
     messageEditing: true,
@@ -130,9 +131,15 @@ describe('Renderer — plan_submitted', () => {
     expect(sendButtons).toBeTruthy()
     expect(sendButtons?.text).toContain('Plan ready for review')
     expect(sendButtons?.text).toContain('Step 1')
+    // Accept or decline — two answers, not two ways to accept.
     expect(sendButtons?.buttons).toHaveLength(2)
     expect(sendButtons?.buttons?.[0]?.id).toMatch(/^plan:accept:/)
-    expect(sendButtons?.buttons?.[1]?.id).toMatch(/^plan:compact:/)
+    expect(sendButtons?.buttons?.[1]?.id).toMatch(/^plan:reject:/)
+    // Labels stay short: WeCom truncates a button to about ten characters, and
+    // "Accept plan" / "Accept & compact" both collapsed into "Accept …".
+    for (const button of sendButtons?.buttons ?? []) {
+      expect(button.label.length).toBeLessThanOrEqual(10)
+    }
 
     // No file attachment for short plans
     expect(adapter.calls.some((c) => c.kind === 'sendFile')).toBe(false)
@@ -194,9 +201,15 @@ describe('Renderer — plan_submitted', () => {
     expect(sendButtons).toBeTruthy()
     expect(sendButtons?.text).toContain('Plan ready for review')
     expect(sendButtons?.text).toContain('Step 1')
+    // Accept or decline — two answers, not two ways to accept.
     expect(sendButtons?.buttons).toHaveLength(2)
     expect(sendButtons?.buttons?.[0]?.id).toMatch(/^plan:accept:/)
-    expect(sendButtons?.buttons?.[1]?.id).toMatch(/^plan:compact:/)
+    expect(sendButtons?.buttons?.[1]?.id).toMatch(/^plan:reject:/)
+    // Labels stay short: WeCom truncates a button to about ten characters, and
+    // "Accept plan" / "Accept & compact" both collapsed into "Accept …".
+    for (const button of sendButtons?.buttons ?? []) {
+      expect(button.label.length).toBeLessThanOrEqual(10)
+    }
     expect(adapter.calls.some((c) => c.kind === 'sendFile')).toBe(false)
   })
 

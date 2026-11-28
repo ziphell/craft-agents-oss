@@ -701,10 +701,16 @@ Approve in the desktop app to continue.`,
       return
     }
 
-    // Telegram + Lark both support inline buttons through the same
-    // `sendButtons` contract; either gets the rich plan card. Anything else
-    // is treated like WhatsApp above and gated out earlier.
-    if (binding.platform !== 'telegram' && binding.platform !== 'lark') return
+    // Telegram, Lark and WeCom all support inline buttons through the same
+    // `sendButtons` contract; each gets the rich plan card. Anything else is
+    // treated like WhatsApp above and gated out earlier.
+    if (
+      binding.platform !== 'telegram' &&
+      binding.platform !== 'lark' &&
+      binding.platform !== 'wecom'
+    ) {
+      return
+    }
 
     // Token registry is optional for backwards compatibility; without it we
     // degrade to the generic pointer so the bot still sees *something*.
@@ -724,9 +730,14 @@ Approve in the desktop app to continue.`,
     const planContent = planMessage?.content ?? ''
 
     const token = this.planTokens.issue(binding.id, binding.sessionId, planPath)
+    // Two actions: accept, or decline. The compact variant was a third way to
+    // say yes, which read as noise next to a card that had no way to say no;
+    // the compact path is still handled for cards sent by older builds.
+    // Labels are Chinese and short — WeCom truncates a button to about ten
+    // characters, and this messaging layer has no i18n plumbing yet.
     const buttons: InlineButton[] = [
-      { id: `plan:accept:${token}`, label: '✅ Accept plan' },
-      { id: `plan:compact:${token}`, label: '♻️ Accept & compact' },
+      { id: `plan:accept:${token}`, label: '✅ 接受' },
+      { id: `plan:reject:${token}`, label: '✖️ 拒绝' },
     ]
 
     const header = '📝 *Plan ready for review*'

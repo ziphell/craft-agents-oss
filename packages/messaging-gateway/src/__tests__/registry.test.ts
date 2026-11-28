@@ -145,8 +145,9 @@ describe('MessagingGatewayRegistry.getConfig', () => {
     const h = makeRegistry()
     const config = h.registry.getConfig(h.workspaceId)
     expect(config).not.toBeNull()
-    expect(Object.keys(config!.runtime).sort()).toEqual(['lark', 'telegram', 'wechat', 'whatsapp'])
+    expect(Object.keys(config!.runtime).sort()).toEqual(['lark', 'telegram', 'wechat', 'wecom', 'whatsapp'])
     expect(config!.runtime.wechat?.platform).toBe('wechat')
+    expect(config!.runtime.wecom?.platform).toBe('wecom')
   })
 })
 
