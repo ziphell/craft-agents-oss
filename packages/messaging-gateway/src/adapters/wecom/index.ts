@@ -639,14 +639,22 @@ export class WeComAdapter implements PlatformAdapter {
    */
   private handleCardClick(frame: WecomFrame): void {
     const body = (frame.body ?? {}) as WecomTemplateCardEventBody
-    const taskId = String(body.event?.task_id ?? '')
-    const buttonId = String(body.event?.event_key ?? '')
+    // Wire shape nests the click under `event.template_card_event`; the SDK
+    // types claim it is flat. Read the nested one first.
+    const click = body.event?.template_card_event ?? body.event
+    const taskId = String(click?.task_id ?? '')
+    const buttonId = String(click?.event_key ?? '')
     const chatId =
       body.chattype === 'group' && body.chatid ? body.chatid : String(body.from?.userid ?? '')
     if (!buttonId || !chatId) {
+      // The SDK's typings put `event_key` on `event`, but the wire payload is
+      // not always shaped that way — log what actually arrived so the mapping
+      // can be corrected instead of guessed.
       this.log.warn('[wecom] template card event without a button or chat', {
         event: 'wecom_card_event_incomplete',
         taskId,
+        chatId,
+        payload: JSON.stringify(frame.body ?? {}).slice(0, 600),
       })
       return
     }

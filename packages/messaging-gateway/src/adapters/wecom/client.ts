@@ -200,10 +200,20 @@ export interface WecomNoticeCard {
 /** Any card this channel sends or updates. */
 export type WecomCard = WecomButtonCard | WecomNoticeCard
 
-/** A click arrives as `body.event = { event_key, task_id }` on this frame. */
+/**
+ * A click arrives as `body.event`. The SDK's typings put `event_key` and
+ * `task_id` directly on `event`, but the wire payload nests them one level
+ * deeper under `event.template_card_event` — verified against a real click.
+ * Both shapes are accepted so either can be read without guessing.
+ */
 export interface WecomTemplateCardEventBody {
   chatid?: string
   chattype?: 'single' | 'group'
   from?: { userid?: string }
-  event?: { eventtype?: string; event_key?: string; task_id?: string }
+  event?: {
+    eventtype?: string
+    event_key?: string
+    task_id?: string
+    template_card_event?: { card_type?: string; event_key?: string; task_id?: string }
+  }
 }

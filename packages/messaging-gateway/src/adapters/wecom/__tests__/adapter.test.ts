@@ -526,6 +526,48 @@ describe('WeComAdapter: interactive cards', () => {
     }
   })
 
+  it('reads the click from the real payload shape (nested under event)', async () => {
+    // Captured from a live WeCom click: the SDK's typings say `event_key` sits
+    // on `event`, but the wire nests it one level deeper. Getting this wrong
+    // made every tap a no-op.
+    const { adapter, client } = await makeAdapter()
+    const pressed: string[] = []
+    adapter.onButtonPress(async (press) => {
+      pressed.push(press.buttonId)
+    })
+
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.has('message.text'))
+      const sent = await adapter.sendButtons('user-1', '批准？', [
+        { id: 'perm:allow:pi-1', label: 'Allow' },
+      ])
+
+      client.emit('event.template_card_event', {
+        headers: { req_id: 'req-click' },
+        body: {
+          msgid: 'ev-2',
+          chattype: 'single',
+          from: { userid: 'user-1' },
+          msgtype: 'event',
+          event: {
+            eventtype: 'template_card_event',
+            template_card_event: {
+              card_type: 'button_interaction',
+              event_key: 'perm:allow:pi-1',
+              task_id: sent.messageId,
+            },
+          },
+        },
+      })
+
+      await until(() => pressed.length > 0)
+      expect(pressed).toEqual(['perm:allow:pi-1'])
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
   it('still delivers the decision when the card cannot be updated', async () => {
     const { adapter, client } = await makeAdapter()
     const pressed: string[] = []
