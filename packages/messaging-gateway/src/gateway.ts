@@ -17,6 +17,7 @@ import { BindingStore } from './binding-store'
 import { Router } from './router'
 import { Commands, type AccessControlDeps, type PairingCodeConsumer } from './commands'
 import { Renderer, type SessionEvent } from './renderer'
+import { InboundBatcher } from './inbound-batch'
 import { PendingSendersStore } from './pending-senders'
 import { PlanTokenRegistry } from './plan-tokens'
 import type {
@@ -131,6 +132,8 @@ export class MessagingGateway {
   private readonly workspaceId: string
   private readonly bindingStore: BindingStore
   private readonly pendingStore: PendingSendersStore
+  /** Merges a burst of platform events into the one turn the person meant. */
+  private readonly batcher: InboundBatcher
   private readonly router: Router
   private readonly commands: Commands
   private readonly renderer: Renderer
@@ -179,6 +182,9 @@ export class MessagingGateway {
       this.bindingStore.onChange(opts.onBindingChanged)
     }
 
+    this.batcher = new InboundBatcher({
+      log: this.log.child({ component: 'inbound-batch' }),
+    })
     this.pendingStore = new PendingSendersStore(
       opts.storageDir,
       this.log.child({ component: 'pending-senders' }),
@@ -306,6 +312,9 @@ export class MessagingGateway {
     if (!this.started) return
     this.started = false
 
+    // Anything still inside its quiet window is delivered rather than lost with the process.
+    await this.batcher.flushAll()
+
     for (const [platform, adapter] of this.adapters) {
       try {
         await adapter.destroy()
@@ -338,11 +347,23 @@ export class MessagingGateway {
         })
         return
       }
+
+      // A command is an instruction about the conversation, not part of a message to it: it runs
+      // now, and whatever was buffered in that conversation goes first so the command acts on the
+      // state the person was looking at.
       const isCommand = msg.text.trim().startsWith('/')
       if (isCommand) {
+        await this.batcher.flushFor(msg)
         const handled = await this.commands.handleCommand(adapter, msg)
         if (handled) return
+      } else {
+        // Platforms deliver a burst (photos, then the sentence about them) as separate events.
+        // Batching merges the pieces into the one turn the person meant; a platform that is not
+        // batched falls straight through to the router, awaited exactly as before.
+        await this.batcher.push(msg, (merged) => this.router.route(adapter, merged))
+        return
       }
+
       await this.router.route(adapter, msg)
     })
 

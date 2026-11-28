@@ -132,65 +132,46 @@ async function until(predicate: () => boolean, timeoutMs = 3_000): Promise<void>
 
 const credentials = JSON.stringify({ botToken: 'token', ilinkBotId: 'bot' })
 
-describe('WeChatAdapter: attachment batching', () => {
-  it('merges two files sent back to back into one turn', async () => {
+describe('WeChatAdapter: hands every event straight to the gateway', () => {
+  // Merging a burst lives in `inbound-batch.ts`, above the adapters, so the adapter must not hold
+  // anything back — a second window here would delay the merged message by another full interval.
+  it('passes two files on as two events, in the order the platform sent them', async () => {
     const h = harness(async () => {})
     serveOnce([fileMessage('f1', 'a.html'), fileMessage('f2', 'b.zip')], 'cur-1', h)
 
-    await h.adapter.initialize({ token: credentials, stateDir: h.stateDir, batchWindowMs: 40 })
+    await h.adapter.initialize({ token: credentials, stateDir: h.stateDir })
     try {
-      await until(() => h.received.length > 0)
-      // Give the window a chance to (wrongly) fire a second dispatch.
-      await new Promise((resolve) => setTimeout(resolve, 60))
-      expect(h.received).toHaveLength(1)
-      expect(h.received[0]?.attachments).toHaveLength(2)
-      expect(h.received[0]?.attachments?.map((a) => a.fileName)).toEqual(['a.html', 'b.zip'])
+      await until(() => h.received.length === 2, 2_000)
+      expect(h.received.map((m) => m.attachments?.[0]?.fileName)).toEqual(['a.html', 'b.zip'])
     } finally {
       await h.adapter.destroy()
     }
   })
 
-  it('lets a following text close the batch immediately', async () => {
+  it('passes a file and the instruction that follows it on immediately', async () => {
     const h = harness(async () => {})
     serveOnce([fileMessage('f1', 'a.html'), textMessage('t1', '帮我总结一下')], 'cur-1', h)
 
-    await h.adapter.initialize({ token: credentials, stateDir: h.stateDir, batchWindowMs: 5_000 })
+    await h.adapter.initialize({ token: credentials, stateDir: h.stateDir })
     try {
-      // The text arrives inside a 5s window; the batch must not wait it out.
-      await until(() => h.received.length > 0, 1_000)
-      expect(h.received).toHaveLength(1)
-      expect(h.received[0]?.text).toBe('帮我总结一下')
-      expect(h.received[0]?.attachments).toHaveLength(1)
+      await until(() => h.received.length === 2, 2_000)
+      expect(h.received[1]?.text).toBe('帮我总结一下')
     } finally {
       await h.adapter.destroy()
     }
   })
 
-  it('does not delay text-only messages', async () => {
+  it('keeps two text messages in order without waiting', async () => {
     const h = harness(async () => {})
     serveOnce([textMessage('t1', '第一句'), textMessage('t2', '第二句')], 'cur-1', h)
 
-    await h.adapter.initialize({ token: credentials, stateDir: h.stateDir, batchWindowMs: 5_000 })
+    await h.adapter.initialize({ token: credentials, stateDir: h.stateDir })
     try {
       await until(() => h.received.length === 2, 1_000)
       expect(h.received.map((m) => m.text)).toEqual(['第一句', '第二句'])
     } finally {
       await h.adapter.destroy()
     }
-  })
-
-  it('flushes an open batch on destroy instead of dropping it', async () => {
-    const h = harness(async () => {})
-    serveOnce([fileMessage('f1', 'a.html')], 'cur-1', h)
-
-    await h.adapter.initialize({ token: credentials, stateDir: h.stateDir, batchWindowMs: 5_000 })
-    await until(() => h.updates >= 1)
-    // Let the media pipeline (download → decrypt → temp file) settle so the
-    // message is actually inside a batch when destroy runs.
-    await new Promise((resolve) => setTimeout(resolve, 150))
-    await h.adapter.destroy()
-    await until(() => h.received.length === 1, 1_000)
-    expect(h.received[0]?.attachments).toHaveLength(1)
   })
 })
 

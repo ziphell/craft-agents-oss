@@ -156,55 +156,9 @@ export function safeMediaFilename(prefix: string, extension: string, messageId?:
   return `${prefix}-${safeId}${ext}`
 }
 
-export interface SniffedImage {
-  ext: string
-  mime: string
-}
+export type { SniffedImage } from '../../image-sniff'
+export { sniffImage } from '../../image-sniff'
 
-/** HEIC/HEIF/AVIF brands share the ISO-BMFF `ftyp` box. */
-const ISO_BMFF_BRANDS: Record<string, SniffedImage> = {
-  heic: { ext: '.heic', mime: 'image/heic' },
-  heix: { ext: '.heic', mime: 'image/heic' },
-  hevc: { ext: '.heic', mime: 'image/heic' },
-  hevx: { ext: '.heic', mime: 'image/heic' },
-  heim: { ext: '.heic', mime: 'image/heic' },
-  heis: { ext: '.heic', mime: 'image/heic' },
-  hevm: { ext: '.heic', mime: 'image/heic' },
-  hevs: { ext: '.heic', mime: 'image/heic' },
-  mif1: { ext: '.heif', mime: 'image/heif' },
-  msf1: { ext: '.heif', mime: 'image/heif' },
-  avif: { ext: '.avif', mime: 'image/avif' },
-  avis: { ext: '.avif', mime: 'image/avif' },
-}
-
-/**
- * Name an inbound image by what its bytes actually are. iLink labels every
- * image `image/*`, and phone cameras ship HEIC, so trusting the declared type
- * means handing the model a `.bin` it cannot read.
- */
-export function sniffImage(content: Buffer): SniffedImage | null {
-  if (content.length >= 8 && content.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-    return { ext: '.png', mime: 'image/png' }
-  }
-  if (content.length >= 3 && content[0] === 0xff && content[1] === 0xd8 && content[2] === 0xff) {
-    return { ext: '.jpg', mime: 'image/jpeg' }
-  }
-  if (content.length >= 6) {
-    const head = content.subarray(0, 6).toString('ascii')
-    if (head === 'GIF87a' || head === 'GIF89a') return { ext: '.gif', mime: 'image/gif' }
-  }
-  if (content.length >= 2 && content[0] === 0x42 && content[1] === 0x4d) {
-    return { ext: '.bmp', mime: 'image/bmp' }
-  }
-  if (content.length >= 12 && content.subarray(0, 4).toString('ascii') === 'RIFF' && content.subarray(8, 12).toString('ascii') === 'WEBP') {
-    return { ext: '.webp', mime: 'image/webp' }
-  }
-  if (content.length >= 12 && content.subarray(4, 8).toString('ascii') === 'ftyp') {
-    const brand = content.subarray(8, 12).toString('ascii')
-    return ISO_BMFF_BRANDS[brand] ?? null
-  }
-  return null
-}
 
 /** Extension for a mime type, used when the sender gave us none. */
 const MIME_EXT: Record<string, string> = {

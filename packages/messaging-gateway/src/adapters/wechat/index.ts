@@ -85,17 +85,6 @@ const RETRY_DELAY_MS = 5_000
 const MAX_CONSECUTIVE_FAILURES = 5
 const SEND_ATTEMPTS = 3
 
-/**
- * Attachment batching. A message carrying files waits this long for more files
- * from the same chat; a text message closes the batch immediately, so
- * "send file, then say what you want" still lands as one turn. Text-only
- * messages never wait.
- */
-const DEFAULT_BATCH_WINDOW_MS = 1_500
-const MAX_BATCH_ATTACHMENTS = 12
-/** Ceiling for a batch that keeps growing (a slow forward of many files). */
-const MAX_BATCH_HOLD_MS = 10_000
-
 const NOOP_LOGGER: MessagingLogger = {
   info: () => {},
   warn: () => {},
@@ -107,13 +96,6 @@ const NOOP_LOGGER: MessagingLogger = {
 export interface WeChatAdapterConfig extends PlatformConfig {
   /** Messaging storage directory — holds `wechat-state.json`. */
   stateDir?: string
-  /**
-   * How long an attachment-bearing message waits for siblings, ms.
-   * WeChat has no album id (unlike Telegram's media_group_id), so forwarding
-   * three files arrives as three messages; without this window each one becomes
-   * its own turn — three replies and three model calls for one intent.
-   */
-  batchWindowMs?: number
   /** iLink invalidated the token; a fresh QR binding is required. */
   onSessionExpired?: () => void
   /** Connectivity flipped (successful poll vs. repeated failures). */
@@ -128,19 +110,6 @@ function sleep(ms: number): Promise<void> {
 function isStaleSessionError(err: unknown): boolean {
   if (!(err instanceof IlinkApiError)) return false
   return err.ret === -14 || err.errcode === -14 || err.ret === -2 || err.errcode === -2
-}
-
-/** Messages merged while waiting out the batching window. */
-interface PendingBatch {
-  chatId: string
-  senderId: string
-  messageId: string
-  texts: string[]
-  attachments: IncomingAttachment[]
-  /** When the first message of this batch arrived (for the max-hold ceiling). */
-  firstAt: number
-  lastRaw: unknown
-  timer: ReturnType<typeof setTimeout> | null
 }
 
 interface InboundMedia {
@@ -181,9 +150,6 @@ export class WeChatAdapter implements PlatformAdapter {
   private pollTask: Promise<void> | null = null
   private pollAbort: AbortController | null = null
 
-  private batchWindowMs = DEFAULT_BATCH_WINDOW_MS
-  /** Open batches keyed by chat — one per peer, merged while the window runs. */
-  private readonly batches = new Map<string, PendingBatch>()
   /**
    * Per-chat dispatch chain. Ordering is kept per chat; the chain is never
    * awaited by the poll loop, so a long turn cannot stall polling.
@@ -201,10 +167,6 @@ export class WeChatAdapter implements PlatformAdapter {
     this.onSessionExpired = typeof cfg.onSessionExpired === 'function' ? cfg.onSessionExpired : null
     this.onConnectionChanged =
       typeof cfg.onConnectionChanged === 'function' ? cfg.onConnectionChanged : null
-    this.batchWindowMs =
-      typeof cfg.batchWindowMs === 'number' && cfg.batchWindowMs >= 0
-        ? cfg.batchWindowMs
-        : DEFAULT_BATCH_WINDOW_MS
 
     this.destroyed = false
     this.running = true
@@ -229,7 +191,6 @@ export class WeChatAdapter implements PlatformAdapter {
     this.destroyed = true
     this.running = false
     this.connected = false
-    this.flushAllBatches()
     this.pollAbort?.abort()
     const task = this.pollTask
     this.pollTask = null
@@ -403,86 +364,13 @@ export class WeChatAdapter implements PlatformAdapter {
   /**
    * Route one parsed message into the per-chat pipeline.
    *
-   * Attachment-bearing messages wait `batchWindowMs` for siblings so a
-   * multi-file forward becomes one turn; a text message closes the batch at
-   * once; text alone goes straight through.
+   * Merging a burst is the gateway's job (`inbound-batch.ts`), so every event
+   * goes through as it arrives: the adapter neither waits nor decides what
+   * belongs together. What it does keep is ordering — two events from one peer
+   * reach the gateway in the order the platform sent them.
    */
   private accept(msg: IncomingMessage): void {
-    const hasAttachments = (msg.attachments?.length ?? 0) > 0
-    const existing = this.batches.get(msg.channelId)
-
-    if (!hasAttachments) {
-      if (existing) {
-        this.mergeIntoBatch(existing, msg, false)
-        this.flushBatch(msg.channelId)
-      } else {
-        this.enqueue(msg)
-      }
-      return
-    }
-
-    if (existing) {
-      this.mergeIntoBatch(existing, msg, true)
-      return
-    }
-
-    const batch: PendingBatch = {
-      chatId: msg.channelId,
-      senderId: msg.senderId,
-      messageId: msg.messageId,
-      texts: msg.text.trim() ? [msg.text.trim()] : [],
-      attachments: [...(msg.attachments ?? [])],
-      firstAt: Date.now(),
-      lastRaw: msg.raw,
-      timer: null,
-    }
-    this.batches.set(msg.channelId, batch)
-    this.scheduleFlush(batch)
-  }
-
-  private mergeIntoBatch(batch: PendingBatch, msg: IncomingMessage, restartWindow: boolean): void {
-    const text = msg.text.trim()
-    if (text) batch.texts.push(text)
-    if (msg.attachments?.length) {
-      for (const attachment of msg.attachments) {
-        if (batch.attachments.length >= MAX_BATCH_ATTACHMENTS) break
-        batch.attachments.push(attachment)
-      }
-    }
-    batch.messageId = msg.messageId || batch.messageId
-    batch.lastRaw = msg.raw
-    if (restartWindow) this.scheduleFlush(batch)
-  }
-
-  private scheduleFlush(batch: PendingBatch): void {
-    if (batch.timer) clearTimeout(batch.timer)
-    const remainingHold = Math.max(0, MAX_BATCH_HOLD_MS - (Date.now() - batch.firstAt))
-    const delay = Math.min(this.batchWindowMs, remainingHold)
-    batch.timer = setTimeout(() => this.flushBatch(batch.chatId), delay)
-    // A pending batch must not keep the process alive on shutdown.
-    batch.timer.unref?.()
-  }
-
-  private flushBatch(chatId: string): void {
-    const batch = this.batches.get(chatId)
-    if (!batch) return
-    this.batches.delete(chatId)
-    if (batch.timer) clearTimeout(batch.timer)
-
-    this.enqueue({
-      platform: 'wechat',
-      channelId: batch.chatId,
-      messageId: batch.messageId,
-      senderId: batch.senderId,
-      text: batch.texts.join('\n'),
-      ...(batch.attachments.length > 0 ? { attachments: batch.attachments } : {}),
-      timestamp: batch.firstAt,
-      raw: batch.lastRaw,
-    })
-  }
-
-  private flushAllBatches(): void {
-    for (const chatId of [...this.batches.keys()]) this.flushBatch(chatId)
+    this.enqueue(msg)
   }
 
   /**
