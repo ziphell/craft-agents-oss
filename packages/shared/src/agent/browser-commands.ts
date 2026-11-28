@@ -597,6 +597,7 @@ export function getBrowserToolHelp(): string {
     '  type <text>                                    type into focused element (no ref needed)',
     '  select <ref> <value> [--assert-text <text>] [--assert-value <value>] [--timeout <ms>]',
     '  upload <ref|selector> <path> [path2...]       attach local file(s) to a file input',
+    '  drop-files <ref|selector> <path> [path2...]   drop local file(s) onto a drop zone that has no input',
     '  set-clipboard <text>                           write text to page clipboard',
     '  get-clipboard                                  read clipboard text content',
     '  paste <text>                                   set clipboard + trigger Ctrl/Cmd+V',
@@ -1472,6 +1473,29 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
         `Value length: ${value.length} characters`,
         `Active element after: ${describeActive(after)}`,
       ].join('\n'),
+      appendReleaseHint: true,
+    };
+  }
+
+  if (cmd === 'drop-files') {
+    // The dropzone form: an upload surface whose control is the box itself, with no file input to
+    // point `upload` at. The drop lands in the middle of the element.
+    const target = parts[1];
+    const filePaths = parts.slice(2);
+    if (!target || filePaths.length === 0) {
+      throw new Error(
+        'drop-files requires a ref or a CSS selector, then file path(s). ' +
+        'Example: drop-files @e7 /path/to/file.pdf',
+      );
+    }
+
+    await fns.dropFiles(target, filePaths);
+    const fileList = filePaths.length === 1
+      ? filePaths[0]
+      : `${filePaths.length} files:\n${filePaths.map((p) => `  - ${p}`).join('\n')}`;
+
+    return {
+      output: `Dropped ${fileList} onto ${target.startsWith('@') ? 'element' : 'the element matching'} ${target}`,
       appendReleaseHint: true,
     };
   }

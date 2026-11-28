@@ -117,7 +117,8 @@ export class NullBrowserPaneManager implements IBrowserPaneManager {
   async getClipboard(_id: string): Promise<string> { return unavailable('getClipboard') }
   async scroll(_id: string, _direction: 'up' | 'down' | 'left' | 'right', _amount?: number): Promise<void> { unavailable('scroll') }
   async sendKey(_id: string, _args: BrowserKeyArgs): Promise<void> { unavailable('sendKey') }
-  async uploadFile(_id: string, _ref: string, _filePaths: string[]): Promise<unknown> { return unavailable('uploadFile') }
+  async uploadFile(_id: string, _target: string, _filePaths: string[]): Promise<unknown> { return unavailable('uploadFile') }
+  async dropFiles(_id: string, _target: string, _filePaths: string[], _tabId?: string): Promise<void> { unavailable('dropFiles') }
   async evaluate(_id: string, _expression: string): Promise<unknown> { return unavailable('evaluate') }
   async fetchResource(
     _id: string,

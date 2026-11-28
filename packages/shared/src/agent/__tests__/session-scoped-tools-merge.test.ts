@@ -36,6 +36,7 @@ describe('session-scoped tool callback merge', () => {
       sendKey: async () => {},
       getDownloads: async () => [],
       upload: async () => {},
+      dropFiles: async () => {},
       scroll: async () => {},
       goBack: async () => {},
       goForward: async () => {},

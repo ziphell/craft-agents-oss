@@ -483,6 +483,8 @@ export interface IBrowserPaneManager {
   sendKey(id: string, args: BrowserKeyArgs, tabId?: string): Promise<void>
   /** `target` is a snapshot ref (`@e12`) or a CSS selector — see `BrowserPaneFns.upload`. */
   uploadFile(id: string, target: string, filePaths: string[], tabId?: string): Promise<unknown>
+  /** Drop files onto a drop zone with no file input. Same two target forms as `uploadFile`. */
+  dropFiles(id: string, target: string, filePaths: string[], tabId?: string): Promise<void>
   evaluate(id: string, expression: string, tabId?: string): Promise<unknown>
   /** Bytes from the window's own session — its cookies, no page CORS. See `BrowserPaneFns`. */
   fetchResource(

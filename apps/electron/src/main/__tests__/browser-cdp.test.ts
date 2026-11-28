@@ -732,3 +732,21 @@ describe('BrowserCDP — setFileInputFiles', () => {
     ).rejects.toThrow('No element matches "input[type=file]"')
   })
 })
+
+describe('BrowserCDP — dropFilesAt', () => {
+  it('sends dragEnter → dragOver → drop with the paths, so Chromium builds DataTransfer.files', async () => {
+    const sent: Array<{ method: string; params?: any }> = []
+    const wc = createMockWebContents(async (method: string, params?: any) => {
+      sent.push({ method, params })
+      return {}
+    })
+
+    const cdp = new BrowserCDP(wc as any)
+    await cdp.dropFilesAt(120, 80, ['C:/tmp/a.pdf'])
+
+    const drags = sent.filter((c) => c.method === 'Input.dispatchDragEvent')
+    expect(drags.map((c) => c.params.type)).toEqual(['dragEnter', 'dragOver', 'drop'])
+    expect(drags[0]!.params.data.files).toEqual(['C:/tmp/a.pdf'])
+    expect(drags[0]!.params).toMatchObject({ x: 120, y: 80 })
+  })
+})

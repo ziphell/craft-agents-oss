@@ -327,6 +327,13 @@ export interface BrowserPaneFns {
    * in the accessibility tree, so it never gets a ref — and it is exactly the input to target.
    */
   upload: (target: string, filePaths: string[]) => Promise<void>;
+  /**
+   * Drop local files onto a drop zone — for an upload surface that has no file input at all.
+   *
+   * Same two target forms as `upload`; the drop lands in the middle of the element, which is where
+   * a person would drop. The bytes are read by the browser from the paths, never by this process.
+   */
+  dropFiles: (target: string, filePaths: string[]) => Promise<void>;
   scroll: (direction: 'up' | 'down' | 'left' | 'right', amount?: number) => Promise<void>;
   goBack: () => Promise<void>;
   goForward: () => Promise<void>;

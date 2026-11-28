@@ -5333,6 +5333,31 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   /**
+   * Drop files onto a drop zone — for upload surfaces that have no file input at all.
+   *
+   * The target is a ref or a selector, the same two forms `uploadFile` takes; the drop lands in the
+   * middle of it, which is where a person would drop.
+   */
+  async dropFiles(id: string, target: string, filePaths: string[], tabId?: string): Promise<void> {
+    const instance = this.requireAliveInstance(id)
+
+    const safePaths: string[] = []
+    for (const p of filePaths) {
+      const workspaceId = this.resolveLaunchWorkspaceId()
+      const safePath = await validateFilePath(p, getWorkspaceAllowedDirs(workspaceId, { sessionManager: this.sessionManager ?? undefined }))
+      if (!existsSync(safePath)) throw new Error(`File not found: ${p}`)
+      safePaths.push(safePath)
+    }
+
+    const cdp = this.tabOf(instance, tabId).cdp
+    const geometry = target.startsWith('@')
+      ? await cdp.getElementGeometry(target)
+      : await cdp.getElementGeometryBySelector(target)
+
+    await cdp.dropFilesAt(geometry.clickPoint.x, geometry.clickPoint.y, safePaths)
+  }
+
+  /**
    * Give one tab's view a viewport, and — when that tab is the one the person is looking at — grow
    * the window to hold it.
    *
@@ -8533,6 +8558,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         return this.getDownloads(instanceId, options)
       }
       case 'uploadFile':
+      case 'dropFiles':
         throw new CodedError('BROWSER_REMOTE_UPLOAD_NOT_SUPPORTED',
           'File upload from a remote agent is not supported yet. Ask the user to attach the file to the session.')
       case 'detectSecurityChallenge': {

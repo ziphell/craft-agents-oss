@@ -80,6 +80,7 @@ export type BrowserCapabilityMethod =
   | 'resizeViewport'
   | 'getDownloads'
   | 'uploadFile'
+  | 'dropFiles'
   | 'detectSecurityChallenge'
 
 export interface BrowserCapabilityRequest {

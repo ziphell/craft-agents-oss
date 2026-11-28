@@ -2798,4 +2798,18 @@ export class BrowserCDP {
     // Where it is, when it has a box; a hidden input is the normal case here, not a failure.
     return await this.getElementGeometryBySelector(selector).catch(() => null)
   }
+
+  /**
+   * Drop files onto a point, the way a person drags them out of the file manager.
+   *
+   * Some upload surfaces have no file input at all — the box is the control, and the component only
+   * listens for `drop`. Chromium builds `DataTransfer.files` from the paths on the event, so the
+   * bytes are read by the browser and never pass through this process.
+   */
+  async dropFilesAt(x: number, y: number, filePaths: string[]): Promise<void> {
+    const data = { items: [], files: filePaths, dragOperationsMask: 1 }
+    for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
+      await this.send('Input.dispatchDragEvent', { type, x, y, data })
+    }
+  }
 }

@@ -390,6 +390,15 @@ export class RemoteBrowserPaneManager implements IBrowserPaneManager {
       'Ask the user to attach the file to the session instead.',
     )
   }
+  async dropFiles(_id: string, _target: string, _filePaths: string[], _tabId?: string): Promise<void> {
+    // The same reason as `uploadFile`: the paths are on this machine, and a remote pane is another.
+    throw new CodedError(
+      'BROWSER_REMOTE_UPLOAD_NOT_SUPPORTED',
+      'Dropping files from a remote agent is not supported. ' +
+      'Ask the user to attach the file to the session instead.',
+    )
+  }
+
   async evaluate(id: string, expression: string, tabId?: string): Promise<unknown> {
     return await this.invoke('evaluate', [id, expression], tabId)
   }

@@ -5252,9 +5252,13 @@ export class SessionManager implements ISessionManager {
               if (!instanceId) return []
               return bpm.getDownloads(instanceId, options)
             },
-            upload: async (ref, filePaths) => {
+            upload: async (target, filePaths) => {
               const { instanceId, tabId } = await resolveCommandTarget('browser_upload')
-              return bpm.uploadFile(instanceId, ref, filePaths, tabId).then(() => {})
+              return bpm.uploadFile(instanceId, target, filePaths, tabId).then(() => {})
+            },
+            dropFiles: async (target, filePaths) => {
+              const { instanceId, tabId } = await resolveCommandTarget('browser_upload')
+              return bpm.dropFiles(instanceId, target, filePaths, tabId)
             },
             scroll: async (direction, amount) => {
               const { instanceId, tabId } = await resolveCommandTarget('browser_scroll')

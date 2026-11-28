@@ -80,7 +80,8 @@ function createMockFns(): BrowserPaneFns {
     getDownloads: async () => ([
       { id: 'dl-1', timestamp: Date.now(), url: 'https://example.com/file.pdf', filename: 'file.pdf', state: 'completed', bytesReceived: 100, totalBytes: 100, mimeType: 'application/pdf' },
     ]),
-    upload: async (_ref: string, _filePaths: string[]) => {},
+    upload: async (_target: string, _filePaths: string[]) => {},
+    dropFiles: async (_target: string, _filePaths: string[]) => {},
     scroll: async (_dir: 'up' | 'down' | 'left' | 'right', _amount?: number) => {},
     goBack: async () => {},
     goForward: async () => {},
@@ -944,6 +945,27 @@ describe('the pane tools', () => {
       expect(result.isError).toBe(true)
       expect(result.content[0].text).toContain('upload requires a ref or a CSS selector')
     })
+
+it('routes drop-files to a drop zone, ref or selector', async () => {
+      let droppedTo = ''
+      let droppedPaths: string[] = []
+      mockFns.dropFiles = async (target, filePaths) => { droppedTo = target; droppedPaths = filePaths }
+
+      const result = await executeTool(tools, 'browser_tool', {
+        command: 'drop-files "div[data-testid=dropzone]" /tmp/a.pdf',
+      })
+
+      expect(droppedTo).toBe('div[data-testid=dropzone]')
+      expect(droppedPaths).toEqual(['/tmp/a.pdf'])
+      expect(result.content[0].text).toContain('Dropped /tmp/a.pdf onto the element matching')
+    })
+
+    it('returns error for drop-files with missing arguments', async () => {
+      const result = await executeTool(tools, 'browser_tool', { command: 'drop-files @e7' })
+      expect(result.isError).toBe(true)
+      expect(result.content[0].text).toContain('drop-files requires a ref or a CSS selector')
+    })
+
 
     it('routes set-clipboard command', async () => {
       let clipboardText = ''
