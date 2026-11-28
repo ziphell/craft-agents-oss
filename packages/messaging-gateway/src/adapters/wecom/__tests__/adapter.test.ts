@@ -328,12 +328,12 @@ describe('WeComAdapter: streaming replies', () => {
       client.emit('message.text', frameFor(textBody()))
       await until(() => client.listeners.get('message.text') !== undefined)
 
-      const sent = await adapter.sendText('user-1', '💭 thinking…')
+      const sent = await adapter.sendText('user-1', '💭 正在处理…')
       await adapter.finishMessage('user-1', sent.messageId)
 
       const closing = client.streamCalls.filter((call) => call.finish)
       expect(closing).toHaveLength(1)
-      expect(closing[0]).toMatchObject({ streamId: sent.messageId, content: '💭 thinking…' })
+      expect(closing[0]).toMatchObject({ streamId: sent.messageId, content: '💭 正在处理…' })
     } finally {
       await adapter.destroy()
     }
@@ -348,9 +348,9 @@ describe('WeComAdapter: streaming replies', () => {
       // A gap between tool events is normal work. Closing on a short gap made
       // the next status unable to edit the finished stream and post a new
       // message, which is how one run used to become a bubble per tool.
-      const sent = await adapter.sendText('user-1', '🔧 Probe resource help…')
+      const sent = await adapter.sendText('user-1', '🔧 正在执行第 1 步…')
       await new Promise((resolve) => setTimeout(resolve, 60))
-      await adapter.editMessage('user-1', sent.messageId, '🔧 Probe leaf help…')
+      await adapter.editMessage('user-1', sent.messageId, '🔧 正在执行第 2 步…')
 
       const updates = client.streamCalls.filter((call) => !call.finish)
       expect(updates).toHaveLength(2)

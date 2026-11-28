@@ -247,10 +247,11 @@ export interface PlatformAdapter {
  * - `streaming` — legacy behaviour: live edits during the final turn, and
  *   every intermediate `text_complete` starts a fresh message. Produces
  *   multiple messages per agent run. Kept for parity with in-app UI.
- * - `progress` — one evolving message per run. Posts a "💭 thinking…"
- *   bubble on first activity, edits it as tools run, replaces it with
- *   the final answer on `complete`. Intermediate assistant text is
- *   dropped. Default for new bindings.
+ * - `progress` — one evolving message per run. Posts a "💭 正在处理…"
+ *   bubble on first activity, edits it to "🔧 正在执行第 N 步…" as tools run
+ *   (tool names only when `showToolActivity` is on), replaces it with
+ *   the final answer on `complete`, then closes it. Intermediate assistant
+ *   text is dropped. Default for new bindings.
  * - `final_only` — silent until `complete`, then one message with the
  *   final text. Nothing is posted if the run has no final text.
  */

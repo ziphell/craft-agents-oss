@@ -12,8 +12,9 @@
  *     and sends on each `text_complete`.
  *
  *   - `progress` (default): one evolving message per run. Posts
- *     "💭 thinking…" on first activity, edits to "🔧 <tool>…" on each
- *     `tool_start`, back to "💭 thinking…" on `tool_result`, and replaces
+ *     "💭 正在处理…" on first activity, edits to "🔧 正在执行第 N 步…" on each
+ *     `tool_start` (the tool's own name only when the binding sets
+ *     `showToolActivity`), keeps that label on `tool_result`, and replaces
  *     the whole bubble with the final text on `complete`. Intermediate
  *     assistant text (`text_complete` with `isIntermediate`) is dropped.
  *     The bubble is then closed through `adapter.finishMessage` — WeCom
@@ -101,12 +102,21 @@ interface RenderState {
   progressMessageId: string | null
   /** Progress: last status label written to the bubble, to avoid redundant edits. */
   progressStatus: string | null
+  /** Progress: tools started in this run, shown as a step number when names are hidden. */
+  progressStep: number
 }
 
 const DEFAULT_EDIT_INTERVAL_MS = 3500
 const BACKOFF_RESET_MS = 30_000
 
-const THINKING_LABEL = '💭 thinking…'
+/**
+ * What the progress bubble says while the agent works. Kept deliberately
+ * neutral: the tool names are the agent's own vocabulary ("Probe meeting disk
+ * mail chat"), which reads as noise in a chat with colleagues. Bindings that
+ * set `showToolActivity` still get the name.
+ */
+const THINKING_LABEL = '💭 正在处理…'
+const toolStepLabel = (step: number): string => `🔧 正在执行第 ${step} 步…`
 const DISCARDED_RESPONSE_LABEL = '⚠️ Incomplete response discarded.'
 
 /**
@@ -174,6 +184,7 @@ export class Renderer {
         lastAssistantText: '',
         progressMessageId: null,
         progressStatus: null,
+        progressStep: 0,
       }
       this.states.set(bindingId, state)
     }
@@ -492,9 +503,13 @@ export class Renderer {
           // back to it if the run never produces a non-intermediate final.
           state.lastAssistantText = text
         }
-        // Intermediate text is dropped from the bubble. Make sure it exists and shows
-        // thinking status so the user knows the run is alive.
-        await this.ensureProgressBubble(state, binding, adapter, THINKING_LABEL)
+        // Intermediate text is dropped from the bubble. Post one only if the
+        // run has not shown anything yet — otherwise the label would flip from
+        // the step back to "正在处理…" and be replaced by the final text
+        // moments later, which is one edit nobody needs.
+        if (!state.progressMessageId) {
+          await this.ensureProgressBubble(state, binding, adapter, THINKING_LABEL)
+        }
         return
       }
 
@@ -504,16 +519,20 @@ export class Renderer {
           typeof event.toolDisplayName === 'string' && event.toolDisplayName.length > 0
             ? event.toolDisplayName
             : toolName
-        await this.ensureProgressBubble(state, binding, adapter, `🔧 ${displayName}…`)
+        state.progressStep += 1
+        // Names are opt-in; the default bubble just counts the step so the user
+        // can see the run moving without reading the agent's tool vocabulary.
+        const label = binding.config.showToolActivity
+          ? `🔧 ${displayName}…`
+          : toolStepLabel(state.progressStep)
+        await this.ensureProgressBubble(state, binding, adapter, label)
         return
       }
 
       case 'tool_result': {
-        // Tool finished — revert the indicator to thinking until the next
-        // tool_start or text_complete. Skip if we haven't posted yet (unlikely).
-        if (state.progressMessageId) {
-          await this.ensureProgressBubble(state, binding, adapter, THINKING_LABEL)
-        }
+        // Keep the step label: flipping back to "thinking…" between every tool
+        // doubled the edits for no information. The next tool_start or the
+        // final answer is what the user needs to see.
         return
       }
 
@@ -847,7 +866,7 @@ Approve in the desktop app to continue.`,
    * benign no-op), and `false` when the edit could not be applied for a reason
    * a fresh send could still fix (edit window expired, message gone, …). The
    * `progress` finaliser uses the `false` signal to fall back to posting a new
-   * message instead of stranding the user on "💭 thinking…".
+   * message instead of stranding the user on "💭 正在处理…".
    */
   private async tryEditMessage(
     adapter: PlatformAdapter,
@@ -899,6 +918,7 @@ Approve in the desktop app to continue.`,
     state.lastAssistantText = ''
     state.progressMessageId = null
     state.progressStatus = null
+    state.progressStep = 0
   }
 
   /** Send text, splitting if it exceeds platform limits. */
