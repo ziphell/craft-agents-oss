@@ -2577,6 +2577,19 @@ export interface ElectronAPI {
       event: WhatsAppUiEvent;
     }) => void,
   ): () => void;
+  // WeChat (iLink) QR binding
+  startWechatQrLogin(): Promise<{
+    sessionId: string;
+    qrPayload: string;
+    expiresAt: number;
+  }>;
+  getWechatQrStatus(sessionId: string): Promise<{
+    status: "wait" | "scaned" | "expired" | "confirmed" | "error";
+    error?: string;
+    qrPayload?: string;
+    connected?: boolean;
+  }>;
+  cancelWechatQrLogin(sessionId: string): Promise<{ success: boolean }>;
   // Messaging access control (Phase 3)
   getMessagingPlatformOwners(
     platform: string,

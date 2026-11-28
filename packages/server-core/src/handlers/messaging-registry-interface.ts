@@ -24,6 +24,33 @@ export interface MessagingBindingInfo {
   allowedSenderIds?: string[]
 }
 
+/** Payload for rendering a WeChat binding QR code. */
+export interface WeChatQrStartInfo {
+  sessionId: string
+  /**
+   * Scannable liteapp URL (`qrcode_img_content`). Rendering the raw hex token
+   * instead produces a code WeChat rejects with a network error.
+   */
+  qrPayload: string
+  /** Unix-ms expiry of this code. */
+  expiresAt: number
+}
+
+export type WeChatQrSessionStatus = 'wait' | 'scaned' | 'expired' | 'confirmed' | 'error'
+
+export interface WeChatQrStatusInfo {
+  status: WeChatQrSessionStatus
+  error?: string
+  /**
+   * Current code payload. Present while the session is live, because an
+   * expired code is replaced server-side and the dialog has to re-render the
+   * new one instead of showing a stale image.
+   */
+  qrPayload?: string
+  /** True once credentials were applied and the channel started. */
+  connected?: boolean
+}
+
 /**
  * Workspace-level Telegram supergroup configuration. Set by pairing the
  * workspace to a supergroup via the new `/pair <code>` workspace flow;
@@ -208,6 +235,25 @@ export interface IMessagingGatewayRegistry {
    * code. Must be called after startWhatsAppConnect.
    */
   submitWhatsAppPhone(workspaceId: string, phoneNumber: string): Promise<void>
+
+  // -------------------------------------------------------------------------
+  // WeChat (iLink) — QR binding
+  // -------------------------------------------------------------------------
+
+  /**
+   * Start a QR binding session for the workspace's WeChat channel. Returns the
+   * payload to render as a QR code; the user scans it from the phone.
+   */
+  startWechatQrLogin(workspaceId: string): Promise<WeChatQrStartInfo>
+
+  /**
+   * Advance one QR session. On `confirmed` the credentials are stored and the
+   * channel starts, so a single call both reports and applies the binding.
+   */
+  getWechatQrStatus(workspaceId: string, sessionId: string): Promise<WeChatQrStatusInfo>
+
+  /** Drop an in-flight QR session (dialog closed / user cancelled). */
+  cancelWechatQrLogin(workspaceId: string, sessionId: string): void
 
   // -------------------------------------------------------------------------
   // Access control (Phase 2/3)

@@ -12,7 +12,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { Router } from '../router'
@@ -88,8 +88,13 @@ function makeFakeAdapter(): PlatformAdapter {
   } as unknown as PlatformAdapter
 }
 
-function makeFakeSessionManager(): { sendMessage: ReturnType<typeof mock> } {
-  return { sendMessage: mock(async () => {}) }
+function makeFakeSessionManager(
+  sessionPath?: string,
+): { sendMessage: ReturnType<typeof mock>; getSessionPath?: () => string | null } {
+  return {
+    sendMessage: mock(async () => {}),
+    ...(sessionPath ? { getSessionPath: () => sessionPath } : {}),
+  }
 }
 
 function makeFakeCommands(): { handle: ReturnType<typeof mock> } {
@@ -151,6 +156,53 @@ describe('Router', () => {
     expect(first.type).toBe('image')
     expect(first.name).toBe('my-photo.png')
     expect(first.base64 && first.base64.length).toBeGreaterThan(0)
+  })
+
+  it('copies an inbound attachment into the session and sets storedPath', async () => {
+    // Both agent backends only put an attachment in front of the model when
+    // `storedPath` is set; without it the file silently never reaches the
+    // prompt even though the adapter handed it over successfully.
+    const sessionDir = mkdtempSync(join(tmpdir(), 'router-session-'))
+    try {
+      const store = new BindingStore(storeDir)
+      store.bind('ws1', 'sess-A', 'wechat', 'chat-9')
+      const sessionManager = makeFakeSessionManager(sessionDir)
+      const router = new Router(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        sessionManager as any,
+        store,
+        makeFakeCommands() as unknown as Commands,
+      )
+
+      const zipPath = join(fileDir, '报告.zip')
+      writeFileSync(zipPath, Buffer.from('PK binary body'))
+
+      await router.route(
+        makeFakeAdapter(),
+        baseMsg({
+          platform: 'wechat',
+          channelId: 'chat-9',
+          text: '',
+          attachments: [
+            { type: 'document', fileId: 'f1', fileName: '报告.zip', localPath: zipPath },
+          ],
+        }),
+      )
+
+      expect(sessionManager.sendMessage).toHaveBeenCalledTimes(1)
+      const attachments = sessionManager.sendMessage.mock.calls[0]![2] as Array<{
+        name: string
+        storedPath?: string
+      }>
+      expect(attachments).toHaveLength(1)
+      const stored = attachments[0]!.storedPath
+      expect(stored).toContain(join(sessionDir, 'attachments'))
+      expect(stored && existsSync(stored)).toBe(true)
+      expect(stored && readFileSync(stored).equals(readFileSync(zipPath))).toBe(true)
+      expect(attachments[0]!.name).toBe('报告.zip')
+    } finally {
+      rmSync(sessionDir, { recursive: true, force: true })
+    }
   })
 
   it('drops attachments that have no localPath', async () => {

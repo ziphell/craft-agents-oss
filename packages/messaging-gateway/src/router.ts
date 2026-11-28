@@ -9,6 +9,8 @@
  * applies its own pre-binding access gate.)
  */
 
+import { copyFileSync, existsSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import type { ISessionManager } from '@craft-agent/server-core/handlers'
 import { readFileAttachment } from '@craft-agent/shared/utils'
 import type { FileAttachment } from '@craft-agent/shared/protocol'
@@ -78,7 +80,7 @@ export class Router {
       }
 
       try {
-        const fileAttachments = this.resolveAttachments(msg)
+        const fileAttachments = this.resolveAttachments(msg, binding.sessionId)
         this.log.info('routing inbound chat message to session', {
           event: 'message_routed',
           platform: msg.platform,
@@ -159,16 +161,63 @@ export class Router {
    * silently skipped — the upstream adapter already logged/notified on
    * download failure, so re-surfacing here would double up.
    */
-  private resolveAttachments(msg: IncomingMessage): FileAttachment[] | undefined {
+  private resolveAttachments(
+    msg: IncomingMessage,
+    sessionId: string,
+  ): FileAttachment[] | undefined {
     if (!msg.attachments?.length) return undefined
+    // Older hosts (and test doubles) may not implement the path accessor; the
+    // attachment still reaches the session, it just stays outside the workspace.
+    const sessionPath =
+      typeof this.sessionManager.getSessionPath === 'function'
+        ? this.sessionManager.getSessionPath(sessionId)
+        : null
     const built: FileAttachment[] = []
+
     for (const a of msg.attachments) {
       if (!a.localPath) continue
       const att = readFileAttachment(a.localPath) as FileAttachment | null
       if (!att) continue
       if (a.fileName) att.name = a.fileName
+
+      // Both agent backends surface an attachment to the model only through
+      // `storedPath` (+ a `[Stored at: …]` line it can hand to Read). An
+      // adapter's temp file has no storedPath, so the attachment reached this
+      // point and then vanished from the prompt — "我发了文件，模型说没收到".
+      // Copying it into the session also puts it inside the workspace, which is
+      // what makes it readable at all.
+      if (sessionPath) {
+        try {
+          att.storedPath = copyIntoSession(sessionPath, att.path, att.name)
+        } catch (err) {
+          this.log.warn('failed to store inbound attachment in session', {
+            event: 'attachment_store_failed',
+            platform: msg.platform,
+            sessionId,
+            attachment: att.name,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      }
+
       built.push(att)
     }
     return built.length > 0 ? built : undefined
   }
+}
+
+/**
+ * Copy an adapter's temp file into the session's `attachments/` directory.
+ *
+ * The name is kept (it is what the model sees) but stripped of path
+ * separators and Windows-reserved characters, and prefixed with a timestamp so
+ * two sends of the same filename do not overwrite each other.
+ */
+function copyIntoSession(sessionPath: string, sourcePath: string, name: string): string {
+  const dir = join(sessionPath, 'attachments')
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+  const safeName = name.replace(/[\/:*?"<>|]/g, '_').slice(-120) || 'attachment'
+  const target = join(dir, `${Date.now()}-${safeName}`)
+  copyFileSync(sourcePath, target)
+  return target
 }

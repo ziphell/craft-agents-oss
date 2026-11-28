@@ -53,6 +53,22 @@ export function registerMessagingHandlers(server: RpcServer, deps: HandlerDeps):
     return { success: true }
   })
 
+  server.handle(RPC_CHANNELS.messaging.WECHAT_QR_START, async (ctx) => {
+    if (!ctx.workspaceId) throw new Error('Missing workspaceId')
+    return registry.startWechatQrLogin(ctx.workspaceId)
+  })
+
+  server.handle(RPC_CHANNELS.messaging.WECHAT_QR_STATUS, async (ctx, sessionId: string) => {
+    if (!ctx.workspaceId) throw new Error('Missing workspaceId')
+    return registry.getWechatQrStatus(ctx.workspaceId, sessionId)
+  })
+
+  server.handle(RPC_CHANNELS.messaging.WECHAT_QR_CANCEL, async (ctx, sessionId: string) => {
+    if (!ctx.workspaceId) throw new Error('Missing workspaceId')
+    registry.cancelWechatQrLogin(ctx.workspaceId, sessionId)
+    return { success: true }
+  })
+
   server.handle(RPC_CHANNELS.messaging.DISCONNECT, async (ctx, platform: string) => {
     if (!ctx.workspaceId) throw new Error('Missing workspaceId')
     await registry.disconnectPlatform(ctx.workspaceId, platform)

@@ -664,6 +664,9 @@ export const CHANNEL_MAP = {
   startWhatsAppConnect: invoke(RPC_CHANNELS.messaging.WA_START_CONNECT),
   submitWhatsAppPhone: invoke(RPC_CHANNELS.messaging.WA_SUBMIT_PHONE),
   onWhatsAppEvent: listener(RPC_CHANNELS.messaging.WA_UI_EVENT),
+  startWechatQrLogin: invoke(RPC_CHANNELS.messaging.WECHAT_QR_START),
+  getWechatQrStatus: invoke(RPC_CHANNELS.messaging.WECHAT_QR_STATUS),
+  cancelWechatQrLogin: invoke(RPC_CHANNELS.messaging.WECHAT_QR_CANCEL),
 
   // Messaging access control (Phase 3)
   getMessagingPlatformOwners: invoke(
