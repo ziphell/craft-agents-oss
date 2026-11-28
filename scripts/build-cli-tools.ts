@@ -51,6 +51,9 @@ const TOOLS: ReadonlyArray<{ name: string; entry: string; external?: readonly st
   { name: 'img-tool', entry: 'img-tool.ts', external: ['sharp', 'onnxruntime-node'] },
   { name: 'ical-tool', entry: 'ical-tool.ts' },
   { name: 'asr-tool', entry: 'asr-tool.ts', external: ['sherpa-onnx-node'] },
+  // SILK decoding is a wasm module the package loads from its own directory, so it stays outside
+  // the bundle and travels beside it (see BESIDE).
+  { name: 'silk-tool', entry: 'silk-tool.ts', external: ['silk-wasm'] },
 ]
 
 /**
@@ -61,6 +64,12 @@ const TOOLS: ReadonlyArray<{ name: string; entry: string; external?: readonly st
  * shipping `node_modules`.
  */
 const BESIDE: ReadonlyArray<{ name: string; packages: (modules: string) => string[] }> = [
+  {
+    // `lib/silk.wasm` is read relative to the package's own `lib/index.mjs`, so the package
+    // directory has to keep its shape — copying the whole thing is the only correct way.
+    name: 'silk-wasm',
+    packages: (modules) => [join(modules, 'silk-wasm')],
+  },
   {
     name: 'sharp',
     packages: (modules) => [

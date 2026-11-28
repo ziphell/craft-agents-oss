@@ -19,7 +19,7 @@
  * which is exactly the behaviour before this module existed.
  */
 
-import { copyFile, mkdtemp, open, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, open, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import { executeAsrToolCommand } from '@craft-agent/shared/agent/asr-commands'
@@ -73,7 +73,12 @@ export type ToolRunner = (
 
 export interface InboundMediaOptions {
   runTool?: ToolRunner
+  /** The speech-to-text door; tests replace it to assert the order of the steps. */
+  transcribe?: typeof executeAsrToolCommand
 }
+
+/** Tencent SILK's container magic, as WeChat/iLink ships it (`\x02#!SILK_V3`). */
+const SILK_MAGIC = '#!SILK'
 
 /** The first bytes of a file, enough for every magic this module checks. */
 async function headOf(path: string, bytes = 32): Promise<Buffer | null> {
@@ -95,6 +100,17 @@ async function headOf(path: string, bytes = 32): Promise<Buffer | null> {
 export async function sniffImageFile(path: string): Promise<SniffedImage | null> {
   const head = await headOf(path)
   return head ? sniffImage(head) : null
+}
+
+/**
+ * True when the payload is Tencent SILK — the codec WeChat uses for a voice bubble.
+ *
+ * Checked by magic rather than by the declared type: WeChat labels it `audio/*`, and the same
+ * `#!SILK` header arrives whether the bubble was recorded or forwarded.
+ */
+export async function isSilkFile(path: string): Promise<boolean> {
+  const head = await headOf(path, 16)
+  return head !== null && head.toString('latin1').includes(SILK_MAGIC)
 }
 
 /** `photo.heic` → `photo.jpg`, keeping whatever the sender called it. */
@@ -206,13 +222,84 @@ export async function materializePreparedImage(prepared: PreparedImage, target: 
  * nothing can read it — SILK is the case that matters: WeChat's own payload when the platform did
  * not transcribe, which neither sherpa nor the cloud APIs accept.
  */
+/**
+ * Decode a SILK bubble to the WAV a speech engine reads, next to the session.
+ *
+ * Written inside the session because the speech door only accepts paths in the conversation's own
+ * roots — and removed again once the words are out, since the original bubble is still there.
+ */
+async function decodeSilkToWav(
+  path: string,
+  sessionPath: string,
+  log: MessagingLogger,
+  options: InboundMediaOptions,
+): Promise<{ path: string; cleanup: () => Promise<void> } | null> {
+  if (!sessionPath) return null
+  const runTool: ToolRunner = options.runTool ?? runCliTool
+  const dir = join(sessionPath, 'attachments')
+  const output = join(dir, `voice-${Date.now()}.wav`)
+  try {
+    await mkdir(dir, { recursive: true })
+    const run = await runTool('silk-tool', ['decode', path, '-o', output], { timeoutMs: 60_000 })
+    if (!run.ok) {
+      log.info('a SILK voice bubble could not be decoded', {
+        event: 'inbound_voice_silk_decode_failed',
+        reason: run.message ?? run.stderr.slice(0, 300),
+      })
+      return null
+    }
+    return { path: output, cleanup: async () => { await rm(output, { force: true }).catch(() => {}) } }
+  } catch (error) {
+    log.warn('SILK decoding threw', {
+      event: 'inbound_voice_silk_threw',
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return null
+  }
+}
+
 export async function transcribeInboundVoice(
   input: { path: string; sessionPath: string; mimeType?: string },
   log: MessagingLogger = NOOP_LOGGER,
+  options: InboundMediaOptions = {},
 ): Promise<string | null> {
   try {
-    const run = await executeAsrToolCommand({
-      command: ['transcribe', input.path, '--format', 'json'],
+    // WeChat's own payload is SILK: no model reads it and no speech engine decodes it, so the
+    // words are only reachable after it becomes a WAV. Every other container goes straight in.
+    let audioPath = input.path
+    let cleanup: (() => Promise<void>) | null = null
+    if (await isSilkFile(input.path)) {
+      const decoded = await decodeSilkToWav(input.path, input.sessionPath, log, options)
+      if (!decoded) return null
+      audioPath = decoded.path
+      cleanup = decoded.cleanup
+    }
+
+    try {
+      return await transcribeDecoded(audioPath, input, log, options)
+    } finally {
+      await cleanup?.()
+    }
+  } catch (error) {
+    log.warn('inbound voice transcription threw', {
+      event: 'inbound_voice_threw',
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return null
+  }
+}
+
+/** One pass through the person's speech-to-text door, on a container it can read. */
+async function transcribeDecoded(
+  audioPath: string,
+  input: { sessionPath: string; mimeType?: string },
+  log: MessagingLogger,
+  options: InboundMediaOptions,
+): Promise<string | null> {
+  const transcribe = options.transcribe ?? executeAsrToolCommand
+  try {
+    const run = await transcribe({
+      command: ['transcribe', audioPath, '--format', 'json'],
       workspaceRootPath: input.sessionPath,
     })
     const output = run.output.trim()

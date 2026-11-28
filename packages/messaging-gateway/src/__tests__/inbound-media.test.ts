@@ -14,6 +14,7 @@ import type { CliRun } from '@craft-agent/shared/utils/cli-tool'
 import {
   VOICE_NOT_TRANSCRIBED_NOTE,
   prepareInboundImage,
+  transcribeInboundVoice,
   sniffImageFile,
   type ToolRunner,
 } from '../inbound-media'
@@ -181,5 +182,65 @@ describe('inbound media: what a voice bubble with no words says', () => {
   it('names the situation in the conversation rather than sending an unreadable file', () => {
     expect(VOICE_NOT_TRANSCRIBED_NOTE).toContain('语音')
     expect(VOICE_NOT_TRANSCRIBED_NOTE).toContain('文字')
+  })
+})
+
+describe('inbound media: WeChat voice arrives as SILK', () => {
+  /** `\x02#!SILK_V3` — what iLink puts in a voice blob when it sends no transcript. */
+  function silkBytes(): Buffer {
+    return Buffer.concat([Buffer.from([0x02]), Buffer.from('#!SILK_V3', 'ascii'), Buffer.alloc(24)])
+  }
+
+  it('decodes the bubble to WAV before asking for the words', async () => {
+    const sessionPath = scratch()
+    const path = join(scratch(), 'voice.silk')
+    writeFileSync(path, silkBytes())
+
+    const calls: string[][] = []
+    const transcribedPaths: string[] = []
+    const runTool: ToolRunner = async (name, args) => {
+      calls.push([name, ...args])
+      const outIndex = args.indexOf('-o')
+      writeFileSync(args[outIndex + 1]!, Buffer.from('RIFF....WAVE'))
+      return { ok: true, stdout: JSON.stringify({ ok: true }), stderr: '' }
+    }
+
+    const text = await transcribeInboundVoice({ path, sessionPath }, undefined, {
+      runTool,
+      transcribe: (async (args: { command: readonly string[] }) => {
+        transcribedPaths.push(args.command[1]!)
+        return { output: JSON.stringify({ text: '明天的会议改到下午三点' }), appendReleaseHint: false }
+      }) as never,
+    })
+
+    expect(calls[0]?.[0]).toBe('silk-tool')
+    expect(calls[0]?.[1]).toBe('decode')
+    expect(text).toBe('明天的会议改到下午三点')
+    // The engine is handed the decoded WAV, never the SILK payload it cannot open.
+    expect(transcribedPaths[0]?.endsWith('.wav')).toBe(true)
+    expect(transcribedPaths[0]).not.toContain('voice.silk')
+  })
+
+  it('says nothing rather than forwarding audio it could not decode', async () => {
+    const sessionPath = scratch()
+    const path = join(scratch(), 'voice.silk')
+    writeFileSync(path, silkBytes())
+
+    let transcribed = false
+    const text = await transcribeInboundVoice({ path, sessionPath }, undefined, {
+      runTool: async () => ({
+        ok: false,
+        stdout: '',
+        stderr: '',
+        message: 'silk-tool is not built in this installation.',
+      }),
+      transcribe: (async () => {
+        transcribed = true
+        return { output: '', appendReleaseHint: false }
+      }) as never,
+    })
+
+    expect(text).toBeNull()
+    expect(transcribed).toBe(false)
   })
 })
