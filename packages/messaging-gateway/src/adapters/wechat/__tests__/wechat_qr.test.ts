@@ -23,7 +23,7 @@ interface Call {
 function installFetch(handler: (url: string, count: number) => unknown): Call[] {
   const calls: Call[] = []
   let qrCount = 0
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
     const url = String(input)
     calls.push({ url })
     if (url.includes('/ilink/bot/get_bot_qrcode')) {
@@ -135,7 +135,7 @@ describe('WeChatQrSessions', () => {
 
   it('survives a timed-out status poll instead of failing the binding', async () => {
     let polls = 0
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
       const url = String(input)
       if (url.includes('/ilink/bot/get_bot_qrcode')) {
         return new Response(JSON.stringify({ ret: 0, qrcode: 'code-1', qrcode_img_content: 'https://lite/1' }), {
@@ -161,7 +161,7 @@ describe('WeChatQrSessions', () => {
 
   it('retries the QR fetch when iLink answers without the scannable payload', async () => {
     let qrCalls = 0
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
       const url = String(input)
       if (url.includes('/ilink/bot/get_bot_qrcode')) {
         qrCalls += 1

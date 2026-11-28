@@ -2024,8 +2024,17 @@ function toBindingInfo(b: ChannelBinding): MessagingBindingInfo {
   }
 }
 
+/** Every channel this build can connect — the one list the runtime table and the RPC surface share. */
+const KNOWN_PLATFORMS: readonly PlatformType[] = [
+  'telegram',
+  'whatsapp',
+  'lark',
+  'wechat',
+  'wecom',
+]
+
 function isKnownPlatform(p: string): p is PlatformType {
-  'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
+  return (KNOWN_PLATFORMS as readonly string[]).includes(p)
 }
 
 function capitalize(value: string): string {

@@ -59,7 +59,7 @@ function pendingUntilAbort(init: RequestInit | undefined): Promise<Response> {
 
 function installFetch(routes: Array<{ match: string; route: Route }>): RecordedCall[] {
   const calls: RecordedCall[] = []
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const url = String(input)
     let body: Record<string, unknown> | null = null
     if (typeof init?.body === 'string') {

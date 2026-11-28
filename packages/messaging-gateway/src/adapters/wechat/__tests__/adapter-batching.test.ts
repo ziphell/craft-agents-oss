@@ -103,7 +103,7 @@ function fileMessage(id: string, name: string): Record<string, unknown> {
 
 /** Serve one getupdates page, then hang (like a real long poll). */
 function serveOnce(messages: Record<string, unknown>[], cursor: string, h: Harness): void {
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const url = String(input)
     if (url.includes('/ilink/bot/getupdates')) {
       h.updates += 1
@@ -200,7 +200,7 @@ describe('WeChatAdapter: polling is not blocked by a turn', () => {
     cleanups.push(() => rmSync(stateDir, { recursive: true, force: true }))
     let updates = 0
 
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
       const url = String(input)
       if (url.includes('/ilink/bot/getupdates')) {
         updates += 1
