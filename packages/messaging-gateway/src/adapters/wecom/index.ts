@@ -773,11 +773,27 @@ function restAfterFirstLine(text: string): string {
 }
 
 /**
- * Card fields are plain text — markdown emphasis (`*bold*`) would show its
- * asterisks literally, which reads like a typo.
+ * Flatten markdown for a card field.
+ *
+ * WeCom renders markdown only in `stream` / `markdown` messages; template card
+ * fields are plain text. Handing them structured markdown shows the syntax
+ * itself (`# 计划`, `` `file.txt` ``, `**bold**`), which reads like a rendering
+ * bug to the person looking at it. Structure is kept with line breaks and a
+ * leading "•" where a bullet mattered.
  */
 function plainText(text: string): string {
-  return text.replace(/[*`]/g, '').trim()
+  return text
+    .replace(/```[\s\S]*?```/g, (block) => block.replace(/```\w*/g, '')) // fences: keep the code
+    .replace(/^#{1,6}\s+/gm, '') // headings
+    .replace(/^>\s?/gm, '') // quotes
+    .replace(/^\s*[-*+]\s+/gm, '• ') // bullets
+    .replace(/\*\*(.+?)\*\*/g, '$1') // bold
+    .replace(/(^|\s)[*_](\S(?:.*?\S)?)[*_](?=\s|$)/g, '$1$2') // italics
+    .replace(/~~(.+?)~~/g, '$1')
+    .replace(/`([^`\n]+)`/g, '$1') // inline code
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1') // links
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
 }
 
 /** Clip by characters without splitting a surrogate pair. */

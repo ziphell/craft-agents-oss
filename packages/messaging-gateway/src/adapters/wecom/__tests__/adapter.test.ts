@@ -470,10 +470,32 @@ describe('WeComAdapter: interactive cards', () => {
       }
       // Heading appears once, as the title; the body starts below it.
       expect(card.main_title?.title).toBe('📝 Plan ready for review')
-      expect(card.sub_title_text).toContain('# 计划：新建文件')
+      expect(card.sub_title_text).toContain('计划：新建文件')
       expect(card.sub_title_text).not.toContain('Plan ready for review')
       // Two different actions must not render as the same label.
       expect(card.button_list.map((b) => b.text)).toEqual(['✅ Accept plan', '♻️ Accept & compact'])
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
+  it('strips markdown syntax from card fields, which render as plain text', async () => {
+    const { adapter, client } = await makeAdapter()
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.has('message.text'))
+
+      const plan = ['# 计划：新建 a.txt', '', '## 目标', '在会话目录创建文件 `a.txt`，内容见 **下图**'].join('\n')
+      await adapter.sendButtons('user-1', plan, [{ id: 'plan:accept:t', label: '通过' }])
+
+      const card = client.cards[0] as { main_title?: { title?: string }; sub_title_text?: string }
+      expect(card.main_title?.title).toBe('计划：新建 a.txt')
+      expect(card.sub_title_text).toContain('目标')
+      expect(card.sub_title_text).not.toContain('##')
+      expect(card.sub_title_text).not.toContain('`')
+      expect(card.sub_title_text).not.toContain('**')
+      expect(card.sub_title_text).toContain('a.txt')
+      expect(card.sub_title_text).toContain('下图')
     } finally {
       await adapter.destroy()
     }
