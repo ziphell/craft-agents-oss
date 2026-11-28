@@ -5,20 +5,22 @@
 # models, the WhatsApp worker) and then packages. Nothing has to be placed by hand.
 #
 # Usage:
-#   powershell -ExecutionPolicy Bypass -File apps\electron\scripts\build-win.ps1 [-Dir] [-Sign] [-Publish <never|always|onTag>]
+#   powershell -ExecutionPolicy Bypass -File apps\electron\scripts\build-win.ps1 [-Dir] [-NoSignEdit] [-Publish <never|always|onTag>]
 #
-#   -Dir      Package unpacked only (electron-builder --dir): no NSIS step, ~2 minutes faster, and
-#             the tree in release\win-unpacked is the one that would go into the installer.
-#   -Sign     Keep electron-builder's default signing/editing of the executable. Off by default
-#             because winCodeSign ships symlinks, and unpacking it needs SeCreateSymbolicLinkPrivilege
-#             (Developer Mode or an elevated shell); without it 7za fails and electron-builder
-#             re-downloads the same archive forever. A plain build does not need the edit at all.
-#   -Publish  electron-builder's publish mode, default `never`. Note that `electron-builder.yml`
-#             points its `publish` block at the upstream generic host — `always` will push there,
-#             not to this repository's releases.
+#   -Dir         Package unpacked only (electron-builder --dir): no NSIS step, ~2 minutes faster, and
+#                the tree in release\win-unpacked is the one that would go into the installer.
+#   -NoSignEdit  Skip electron-builder's editing/signing of the executable. Only for a machine that
+#                cannot unpack winCodeSign (it ships symlinks, so 7za needs SeCreateSymbolicLinkPrivilege
+#                — Developer Mode or an elevated shell; without it electron-builder re-downloads the
+#                same archive forever). **This costs the app its identity**: the exe keeps Electron's
+#                icon, ProductName and company in its resources, so the taskbar shows Electron and
+#                the installer looks unsigned and generic. Use only as a fallback.
+#   -Publish     electron-builder's publish mode, default `never`. Note that `electron-builder.yml`
+#                points its `publish` block at the upstream generic host — `always` will push there,
+#                not to this repository's releases.
 param(
     [switch]$Dir,
-    [switch]$Sign,
+    [switch]$NoSignEdit,
     [string]$Publish = 'never'
 )
 
@@ -30,8 +32,8 @@ $RootDir = Split-Path -Parent (Split-Path -Parent $ElectronDir)
 
 Write-Host "=== Building Craft Agents Windows Installer using electron-builder ===" -ForegroundColor Cyan
 if ($Dir) { Write-Host "  mode: unpacked only (--dir)" -ForegroundColor Cyan }
-if ($Sign) { Write-Host "  signing/edit: electron-builder default" -ForegroundColor Cyan }
-else { Write-Host "  signing/edit: disabled (signAndEditExecutable=false)" -ForegroundColor Cyan }
+if ($NoSignEdit) { Write-Host "  signing/edit: DISABLED — the exe will keep Electron's icon and name" -ForegroundColor Yellow }
+else { Write-Host "  signing/edit: electron-builder default (icon, ProductName, version)" -ForegroundColor Cyan }
 Write-Host "  publish: $Publish"
 
 # Debug: System information
@@ -537,13 +539,13 @@ while ($retryCount -lt $maxRetries) {
 
 # Run electron-builder with retry logic for EBUSY errors
 #
-# `signAndEditExecutable=false` unless asked otherwise: winCodeSign ships symlinks, and unpacking it
-# needs SeCreateSymbolicLinkPrivilege (Developer Mode or an elevated shell). Without it 7za fails and
-# electron-builder re-downloads the archive forever, which is the single most common way a build
-# "hangs" on a normal user account. A build that is not code-signed does not need the edit.
+# Editing the executable is what gives it the app's icon, ProductName and version — without it the
+# taskbar says Electron and the properties page says GitHub. So it stays on by default; `-NoSignEdit`
+# exists for the machines where unpacking winCodeSign fails on its symlinks (7za + the missing
+# SeCreateSymbolicLinkPrivilege), and it costs exactly that identity.
 $BuilderArgs = @('electron-builder', '--win', '--x64')
 if ($Dir) { $BuilderArgs += '--dir' }
-if (-not $Sign) { $BuilderArgs += @('-c.win.signAndEditExecutable=false') }
+if ($NoSignEdit) { $BuilderArgs += @('-c.win.signAndEditExecutable=false') }
 $BuilderArgs += @('--publish', $Publish)
 Write-Host "  command: bunx $($BuilderArgs -join ' ')" -ForegroundColor Cyan
 

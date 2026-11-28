@@ -49,10 +49,12 @@ powershell -ExecutionPolicy Bypass -File apps\electron\scripts\build-win.ps1 -Di
 | 参数 | 作用 |
 | --- | --- |
 | `-Dir` | `electron-builder --dir`：只产出 `release\win-unpacked`，跳过 NSIS 安装包 |
-| `-Sign` | 保留 electron-builder 默认的签名/改可执行文件。**默认关闭**（见下） |
+| `-NoSignEdit` | 跳过 electron-builder 对可执行文件的改写/签名。**只在机器解不开 winCodeSign 时用**（见下），代价见表格后的提醒 |
 | `-Publish <never\|always\|onTag>` | 透传给 electron-builder，默认 `never`。注意 `electron-builder.yml` 的 `publish` 指向**上游**的 generic 主机（`thecraftagents.com`），`always` 不会进本仓库的 release |
 
-> **`signAndEditExecutable=false` 是默认值**：winCodeSign 包里带 symlink，普通用户（没开开发者模式、也不是管理员）解压它会失败，7za 报错后 electron-builder 会**无限重下同一个包**。这是个极易被误认为“卡死”的坑，未签名的包根本不需要这一步。
+> **改写可执行文件默认是开的，不要随便关**：那一步（rcedit）负责把**图标、ProductName、版本信息**写进 exe。关了之后 exe 保留的是 Electron 自己的：任务栏显示 **Electron 图标**、属性里写 `Electron / GitHub, Inc.`、版本号是 Electron 的 —— 装完看起来就不像本应用。
+>
+> 只有一种情况需要 `-NoSignEdit`：winCodeSign 包里带 symlink，没开开发者模式、也不是管理员时解压失败，7za 报错后 electron-builder 会**无限重下同一个包**（很像卡死）。这种机器要么开 Developer Mode / 用管理员 shell，要么接受“没有自己的图标”这个代价。本机（2026-11-28）实测默认路径可用，产物 `ProductName=Craft Agents`。
 
 该脚本自动完成全流程（`apps/electron/scripts/build-win.ps1`）：
 
