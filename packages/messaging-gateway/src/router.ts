@@ -57,7 +57,22 @@ export interface RouterDeps {
     prepareImage?: typeof prepareInboundImage
     transcribeVoice?: typeof transcribeInboundVoice
   }
+  /**
+   * Answers whether a session is mid-turn. Defaults to the session manager's own `isProcessing`.
+   * Overridable so a test can pose the question without a whole session.
+   */
+  isSessionBusy?: (sessionId: string) => Promise<boolean>
 }
+
+/**
+ * What a person sees when the agent is still working on the previous message.
+ *
+ * A chat has no queue the person can see, so queueing a second message silently turns one slow
+ * answer into a run of stale replies sent minutes after their question. Dropping it and saying so
+ * is honest, and re-sending is one gesture away.
+ */
+export const BUSY_NOTICE =
+  'Still working on the previous message — please send that again once the current answer is done.'
 
 export class Router {
   private readonly deps: RouterDeps
@@ -90,6 +105,14 @@ export class Router {
           bindingId: binding.id,
           sessionId: binding.sessionId,
         })
+        return
+      }
+
+      // One conversation, one turn at a time: a message that arrives while the agent is still
+      // answering the previous one is dropped where the person can see it, rather than queued into
+      // a reply they have already moved past.
+      if (await this.isSessionBusy(binding.sessionId)) {
+        await this.rejectBusy(adapter, msg, binding.sessionId)
         return
       }
 
@@ -259,6 +282,43 @@ export class Router {
 
     if (built.length === 0 && voiceNotes.length === 0) return undefined
     return { files: built, voiceNotes }
+  }
+
+  /** Whether the session is mid-turn right now. */
+  private async isSessionBusy(sessionId: string): Promise<boolean> {
+    if (this.deps.isSessionBusy) return this.deps.isSessionBusy(sessionId)
+    try {
+      // `limit: 1` keeps this to a header read: the flag lives on the session, not on its history.
+      const session = await this.sessionManager.getSession(sessionId, { limit: 1 })
+      return session?.isProcessing === true
+    } catch {
+      return false
+    }
+  }
+
+  /** Tell the person why their message will not be answered, and drop it. */
+  private async rejectBusy(
+    adapter: PlatformAdapter,
+    msg: IncomingMessage,
+    sessionId: string,
+  ): Promise<void> {
+    this.log.info('inbound dropped — the session is still answering the previous message', {
+      event: 'message_dropped_busy',
+      platform: msg.platform,
+      channelId: msg.channelId,
+      sessionId,
+      messageId: msg.messageId,
+    })
+    try {
+      await adapter.sendText(msg.channelId, BUSY_NOTICE, { threadId: msg.threadId })
+    } catch (err) {
+      this.log.warn('could not tell the sender the agent is busy', {
+        event: 'busy_notice_failed',
+        platform: msg.platform,
+        channelId: msg.channelId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
   }
 
   /**

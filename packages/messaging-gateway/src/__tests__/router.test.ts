@@ -378,3 +378,84 @@ describe('Router — inbound media', () => {
     rmSync(sessionPath, { recursive: true, force: true })
   })
 })
+
+// ---------------------------------------------------------------------------
+// One turn at a time: a message that arrives mid-answer is dropped, and said so
+// ---------------------------------------------------------------------------
+
+describe('Router — a session that is still answering', () => {
+  function makeAdapterWithText(): {
+    adapter: PlatformAdapter
+    sendText: ReturnType<typeof mock>
+  } {
+    const sendText = mock(async () => ({ platform: 'telegram', channelId: 'chat-1', messageId: 'm' }))
+    const adapter = { ...makeFakeAdapter(), sendText } as unknown as PlatformAdapter
+    return { adapter, sendText }
+  }
+
+  it('drops the message and tells the sender, instead of queueing a stale turn', async () => {
+    const store = new BindingStore(storeDir)
+    store.bind('ws1', 'sess-A', 'telegram', 'chat-1')
+    const sessionManager = makeFakeSessionManager()
+    const commands = makeFakeCommands()
+    const router = new Router(
+      sessionManager as any, // eslint-disable-line @typescript-eslint/no-explicit-any
+      store,
+      commands as unknown as Commands,
+      undefined,
+      {
+        getWorkspaceConfig: () => ({ enabled: true, platforms: {} }),
+        isSessionBusy: async () => true,
+      },
+    )
+    const { adapter, sendText } = makeAdapterWithText()
+
+    await router.route(adapter, baseMsg({ text: '再问一句' }))
+
+    expect(sessionManager.sendMessage).not.toHaveBeenCalled()
+    expect(sendText.mock.calls[0]?.[0]).toBe('chat-1')
+    expect(String(sendText.mock.calls[0]?.[1])).toContain('Still working on the previous message')
+  })
+
+  it('routes normally once the previous answer is done', async () => {
+    const store = new BindingStore(storeDir)
+    store.bind('ws1', 'sess-A', 'telegram', 'chat-1')
+    const sessionManager = makeFakeSessionManager()
+    const commands = makeFakeCommands()
+    const router = new Router(
+      sessionManager as any, // eslint-disable-line @typescript-eslint/no-explicit-any
+      store,
+      commands as unknown as Commands,
+      undefined,
+      {
+        getWorkspaceConfig: () => ({ enabled: true, platforms: {} }),
+        isSessionBusy: async () => false,
+      },
+    )
+    const { adapter, sendText } = makeAdapterWithText()
+
+    await router.route(adapter, baseMsg({ text: '下一句' }))
+
+    expect(sessionManager.sendMessage).toHaveBeenCalledTimes(1)
+    expect(sendText).not.toHaveBeenCalled()
+  })
+
+  it('does not ask a session that does not exist', async () => {
+    // Unbound channel: the command handler answers, and no busy check runs.
+    const store = new BindingStore(storeDir)
+    const sessionManager = makeFakeSessionManager()
+    const commands = makeFakeCommands()
+    const isSessionBusy = mock(async () => true)
+    const router = new Router(
+      sessionManager as any, // eslint-disable-line @typescript-eslint/no-explicit-any
+      store,
+      commands as unknown as Commands,
+      undefined,
+      { getWorkspaceConfig: () => ({ enabled: true, platforms: {} }), isSessionBusy },
+    )
+
+    await router.route(makeFakeAdapter(), baseMsg({ text: '/help' }))
+    expect(isSessionBusy).not.toHaveBeenCalled()
+    expect(commands.handle).toHaveBeenCalledTimes(1)
+  })
+})
