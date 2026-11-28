@@ -78,9 +78,15 @@ async function main(): Promise<void> {
   const gitSha = resolveGitSha(ROOT_DIR);
   console.log(`📨 Building WhatsApp worker (bundling Baileys) — build ${buildId} (${gitSha})...`);
 
+  // esbuild's JS entry, run through this same runtime — NOT `bun run esbuild`.
+  // Bun refuses to hand an argument containing a quote to a .cmd/.bat shim on
+  // Windows (ERR_INVALID_ARG_VALUE), and `bun run` resolves a binary through
+  // one; the two `--define` values below are JSON-quoted strings, so the whole
+  // build died there on Windows and nowhere else. The JS entry takes the same
+  // arguments directly.
   const proc = spawn({
     cmd: [
-      "bun", "run", "esbuild",
+      process.execPath, join(ROOT_DIR, "node_modules/esbuild/bin/esbuild"),
       SOURCE,
       "--bundle",
       "--platform=node",
