@@ -655,7 +655,7 @@ export class MessagingGateway {
     if (action === 'accept') {
       try {
         await this.sessionManager.acceptPlan(entry.sessionId, entry.planPath)
-        await adapter.sendText(press.channelId, '✅ Plan accepted. Agent resuming.', pressOpts)
+        await adapter.sendText(press.channelId, '✅ 已接受计划，继续执行。', pressOpts)
       } catch (err) {
         this.log.error('acceptPlan failed', {
           event: 'plan_accept_failed',
@@ -677,14 +677,14 @@ export class MessagingGateway {
       // can simply ask for something else.
       try {
         await this.sessionManager.clearPendingPlanExecution(entry.sessionId)
-        await adapter.sendText(press.channelId, '✖️ Plan dismissed — nothing was executed.', pressOpts)
+        await adapter.sendText(press.channelId, '✖️ 已拒绝该计划，未执行任何操作。', pressOpts)
       } catch (err) {
         this.log.error('clearPendingPlanExecution failed', {
           event: 'plan_reject_failed',
           sessionId: entry.sessionId,
           error: err,
         })
-        await adapter.sendText(press.channelId, "❌ Couldn't dismiss the plan. Check the desktop app.", pressOpts)
+        await adapter.sendText(press.channelId, '❌ 没能拒绝该计划，请到桌面端确认。', pressOpts)
       }
       return
     }

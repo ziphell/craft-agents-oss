@@ -130,11 +130,10 @@ describe('Renderer — plan_submitted', () => {
     expect(sendButtons).toBeTruthy()
     expect(sendButtons?.text).toContain('Plan ready for review')
     expect(sendButtons?.text).toContain('Step 1')
-    expect(sendButtons?.buttons).toHaveLength(3)
+    // Accept or decline — two answers, not two ways to accept.
+    expect(sendButtons?.buttons).toHaveLength(2)
     expect(sendButtons?.buttons?.[0]?.id).toMatch(/^plan:accept:/)
-    expect(sendButtons?.buttons?.[1]?.id).toMatch(/^plan:compact:/)
-    // A plan card that cannot be declined forces the user to leave the chat.
-    expect(sendButtons?.buttons?.[2]?.id).toMatch(/^plan:reject:/)
+    expect(sendButtons?.buttons?.[1]?.id).toMatch(/^plan:reject:/)
     // Labels stay short: WeCom truncates a button to about ten characters, and
     // "Accept plan" / "Accept & compact" both collapsed into "Accept …".
     for (const button of sendButtons?.buttons ?? []) {
@@ -201,11 +200,10 @@ describe('Renderer — plan_submitted', () => {
     expect(sendButtons).toBeTruthy()
     expect(sendButtons?.text).toContain('Plan ready for review')
     expect(sendButtons?.text).toContain('Step 1')
-    expect(sendButtons?.buttons).toHaveLength(3)
+    // Accept or decline — two answers, not two ways to accept.
+    expect(sendButtons?.buttons).toHaveLength(2)
     expect(sendButtons?.buttons?.[0]?.id).toMatch(/^plan:accept:/)
-    expect(sendButtons?.buttons?.[1]?.id).toMatch(/^plan:compact:/)
-    // A plan card that cannot be declined forces the user to leave the chat.
-    expect(sendButtons?.buttons?.[2]?.id).toMatch(/^plan:reject:/)
+    expect(sendButtons?.buttons?.[1]?.id).toMatch(/^plan:reject:/)
     // Labels stay short: WeCom truncates a button to about ten characters, and
     // "Accept plan" / "Accept & compact" both collapsed into "Accept …".
     for (const button of sendButtons?.buttons ?? []) {
