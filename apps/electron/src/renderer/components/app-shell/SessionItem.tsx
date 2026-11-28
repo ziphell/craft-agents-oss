@@ -23,8 +23,20 @@ import type { SessionMeta } from "@/atoms/sessions"
 import { messagingBindingsBySessionAtom } from "@/atoms/messaging"
 import { useAtomValue } from "jotai"
 import { extractLabelId } from "@craft-agent/shared/labels"
+import type { MessagingPlatform } from "@/components/messaging/MessagingSessionMenuItem"
 
-const PLATFORM_PILL: Record<'telegram' | 'whatsapp', { label: string; colorClass: string }> = {
+/**
+ * The badge a session row shows for the chat platform it is bound to.
+ *
+ * Keyed by the whole platform union on purpose: a channel that exists but has no entry here shows
+ * no badge at all, silently — which is exactly what happened to Lark, WeChat and WeCom when they
+ * were added (the map was written when there were two). Adding a sixth channel is now a type
+ * error instead of a missing badge.
+ *
+ * Colours match `MessagingPlatformIcon`'s fallbacks, so the badge and the settings row read as the
+ * same platform.
+ */
+const PLATFORM_PILL: Record<MessagingPlatform, { label: string; colorClass: string }> = {
   telegram: {
     label: 'Telegram',
     colorClass: 'bg-sky-500/10 text-sky-600 dark:bg-sky-400/15 dark:text-sky-300',
@@ -32,6 +44,18 @@ const PLATFORM_PILL: Record<'telegram' | 'whatsapp', { label: string; colorClass
   whatsapp: {
     label: 'WhatsApp',
     colorClass: 'bg-emerald-500/10 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-300',
+  },
+  lark: {
+    label: 'Lark',
+    colorClass: 'bg-teal-500/10 text-teal-600 dark:bg-teal-400/15 dark:text-teal-300',
+  },
+  wechat: {
+    label: 'WeChat',
+    colorClass: 'bg-green-500/10 text-green-600 dark:bg-green-400/15 dark:text-green-300',
+  },
+  wecom: {
+    label: 'WeCom',
+    colorClass: 'bg-blue-500/10 text-blue-600 dark:bg-blue-400/15 dark:text-blue-300',
   },
 }
 
@@ -228,7 +252,9 @@ export function SessionItem({
               </span>
             )}
             {hasMessagingBinding && sessionBindings.map((binding) => {
-              const pill = PLATFORM_PILL[binding.platform as 'telegram' | 'whatsapp']
+              // The cast covers a binding written by a newer build: an unknown platform still
+              // renders nothing rather than breaking the row.
+              const pill = PLATFORM_PILL[binding.platform as MessagingPlatform]
               if (!pill) return null
               return (
                 <EntityListBadge
