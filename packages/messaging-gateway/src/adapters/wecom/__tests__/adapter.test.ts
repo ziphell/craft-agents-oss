@@ -466,19 +466,22 @@ describe('WeComAdapter: interactive cards', () => {
     }
   })
 
-  it('acknowledges a click before the decision finishes, then closes it', async () => {
+  it('acknowledges a click before the decision finishes, and never rewrites the card', async () => {
     const client = new FakeClient()
     const adapter = new WeComAdapter()
     const presses: Array<{ buttonId: string; channelId: string; messageId: string }> = []
     let updatesAtHandlerEntry = -1
-    let releaseHandler: (() => void) | null = null
+    // Holder object so the resolver can be called from the test body without
+    // TypeScript narrowing it to `null`.
+    const gate: { release?: () => void } = {}
+    const waiting = new Promise<void>((resolve) => {
+      gate.release = resolve
+    })
 
     adapter.onButtonPress(async (press) => {
       updatesAtHandlerEntry = client.cardUpdates.length
       presses.push({ buttonId: press.buttonId, channelId: press.channelId, messageId: press.messageId })
-      await new Promise<void>((resolve) => {
-        releaseHandler = resolve
-      })
+      await waiting
     })
 
     await adapter.initialize({
@@ -518,9 +521,11 @@ describe('WeComAdapter: interactive cards', () => {
         messageId: sent.messageId,
       })
 
-      releaseHandler?.()
-      await until(() => client.cardUpdates.length > 1)
-      expect((client.cardUpdates[1] as { sub_title_text?: string }).sub_title_text).toContain('已处理')
+      gate.release?.()
+      // WeCom closes the reply window within seconds, so a late "done" rewrite
+      // would be rejected (846604) — the card must stay as acknowledged.
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(client.cardUpdates).toHaveLength(1)
     } finally {
       await adapter.destroy()
     }
@@ -597,16 +602,16 @@ describe('WeComAdapter: interactive cards', () => {
     }
   })
 
-  it('closes a card by replacing it with a plain notice', async () => {
+  it('leaves a stale card alone instead of rewriting an expired frame', async () => {
     const { adapter, client } = await makeAdapter()
     try {
       client.emit('message.text', frameFor(textBody()))
       await until(() => client.listeners.has('message.text'))
       const sent = await adapter.sendButtons('user-1', '批准？', [{ id: 'a', label: 'A' }])
 
+      // Must not throw and must not attempt an update the platform will reject.
       await adapter.clearButtons('user-1', sent.messageId)
-      const last = client.cardUpdates.at(-1) as { card_type: string }
-      expect(last.card_type).toBe('text_notice')
+      expect(client.cardUpdates).toHaveLength(0)
     } finally {
       await adapter.destroy()
     }

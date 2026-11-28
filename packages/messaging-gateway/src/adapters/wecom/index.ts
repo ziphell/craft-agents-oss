@@ -46,7 +46,6 @@ import {
   type WecomTemplateCardEventBody,
   type WecomButtonCard,
   type WecomCard,
-  type WecomNoticeCard,
 } from './client'
 import { clipToByteLimit, stripLeadingMention } from './format'
 
@@ -660,6 +659,11 @@ export class WeComAdapter implements PlatformAdapter {
     }
 
     void (async () => {
+      // The only update the platform allows: WeCom closes the reply window on
+      // this event within about five seconds (a later call fails with 846604
+      // "websocket request expired"), so the acknowledgement is sent now and
+      // nothing tries to rewrite the card afterwards. The outcome reaches the
+      // user as the agent's own reply, which follows the decision anyway.
       await this.updateCard(frame, taskId, '⏳ 已收到，正在处理…')
       try {
         await this.buttonHandler?.({
@@ -669,8 +673,12 @@ export class WeComAdapter implements PlatformAdapter {
           senderId: String(body.from?.userid ?? chatId),
           buttonId,
         })
-      } finally {
-        await this.updateCard(frame, taskId, '✅ 已处理')
+      } catch (err) {
+        this.log.error('[wecom] card decision handler failed', {
+          event: 'wecom_card_handler_failed',
+          taskId,
+          error: describeWecomError(err),
+        })
       }
     })()
   }
@@ -697,29 +705,19 @@ export class WeComAdapter implements PlatformAdapter {
   }
 
   /**
-   * Close a card once its decision is stale (the agent moved on, or the plan
-   * was resolved elsewhere). WeCom can only update a card through a frame, so
-   * this reuses the frame the card was sent on and stays quiet on failure.
+   * Deliberately a no-op.
+   *
+   * A card can only be rewritten through the frame it was sent on, and by the
+   * time a decision goes stale that frame is long expired (WeCom answers
+   * 846604 "websocket request expired"). Retrying only spams the log, so the
+   * card keeps its buttons — a tap on a stale card is harmless because the
+   * gateway resolves each request id once.
    */
-  async clearButtons(channelId: string, messageId: string, _opts?: SendOptions): Promise<void> {
-    const client = this.client
-    const stored = this.cards.get(messageId)
-    if (!client || !stored) return
-    this.cards.delete(messageId)
-
-    const notice: WecomNoticeCard = {
-      card_type: 'text_notice',
-      task_id: stored.card.task_id,
-      ...(stored.card.main_title ? { main_title: stored.card.main_title } : {}),
-      sub_title_text: '（已结束）',
-    }
-    try {
-      await client.updateTemplateCard(stored.frame, notice)
-    } catch (err) {
-      this.log.info('[wecom] could not clear card buttons', {
-        event: 'wecom_card_clear_failed',
-        channelId,
-        error: describeWecomError(err),
+  async clearButtons(_channelId: string, messageId: string, _opts?: SendOptions): Promise<void> {
+    if (this.cards.delete(messageId)) {
+      this.log.info('[wecom] card left with its buttons (platform cannot rewrite an expired frame)', {
+        event: 'wecom_card_clear_skipped',
+        taskId: messageId,
       })
     }
   }
