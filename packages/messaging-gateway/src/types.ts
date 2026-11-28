@@ -195,6 +195,16 @@ export interface PlatformAdapter {
 
   sendText(channelId: string, text: string, opts?: SendOptions): Promise<SentMessage>
   editMessage(channelId: string, messageId: string, text: string, opts?: SendOptions): Promise<void>
+  /**
+   * Close an evolving message because its run has ended (progress mode).
+   *
+   * Optional: only platforms with a live reply stream need it. WeCom cannot
+   * edit a stream after it has been finished, so the close must happen at the
+   * run's real end instead of being guessed from a gap in the events — a guess
+   * used to split one run across several bubbles. Adapters that edit ordinary
+   * messages leave this undefined; the renderer treats it as best-effort.
+   */
+  finishMessage?(channelId: string, messageId: string, opts?: SendOptions): Promise<void>
   sendButtons(channelId: string, text: string, buttons: InlineButton[], opts?: SendOptions): Promise<SentMessage>
   sendTyping(channelId: string, opts?: SendOptions): Promise<void>
   sendFile(channelId: string, file: Buffer, filename: string, caption?: string, opts?: SendOptions): Promise<SentMessage>

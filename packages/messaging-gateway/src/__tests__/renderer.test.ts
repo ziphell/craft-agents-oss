@@ -330,6 +330,99 @@ describe('Renderer — progress mode (default)', () => {
 // final_only mode
 // ---------------------------------------------------------------------------
 
+describe('Renderer — closing a stream-based bubble', () => {
+  it('closes the progress bubble exactly once, when the run completes', async () => {
+    const renderer = new Renderer()
+    const adapter = makeAdapter()
+    const finished: Array<{ channelId: string; messageId: string }> = []
+    adapter.finishMessage = async (channelId, messageId) => {
+      finished.push({ channelId, messageId })
+    }
+    const binding = makeBinding()
+
+    await play(renderer, binding, adapter, [
+      ev.toolStart('Read'),
+      ev.toolResult(),
+      ev.toolStart('Edit'),
+      ev.toolResult(),
+      ev.final('Done.'),
+      ev.complete(),
+    ])
+
+    const bubble = adapter.calls.find((c) => c.kind === 'sendText')
+    expect(bubble).toBeDefined()
+    // One run, one bubble: the run's tool churn must not open more messages.
+    expect(adapter.calls.filter((c) => c.kind === 'sendText')).toHaveLength(1)
+    expect(finished).toEqual([{ channelId: binding.channelId, messageId: bubble!.messageId! }])
+  })
+
+  it('closes the bubble before a permission prompt, and a later run opens a new one', async () => {
+    const renderer = new Renderer()
+    const adapter = makeAdapter()
+    const finished: string[] = []
+    adapter.finishMessage = async (_channelId, messageId) => {
+      finished.push(messageId)
+    }
+    const binding = makeBinding({ approvalChannel: 'chat' })
+
+    await play(renderer, binding, adapter, [
+      ev.toolStart('Bash'),
+      {
+        type: 'permission_request',
+        sessionId: 's',
+        request: { requestId: 'r1', toolName: 'bash', description: 'run tests' },
+      } as SessionEvent,
+      ev.toolStart('Bash'),
+      ev.final('ok'),
+      ev.complete(),
+    ])
+
+    // First bubble closed when the prompt went out; second one at complete.
+    expect(finished).toHaveLength(2)
+    expect(finished[0]).not.toBe(finished[1])
+    expect(adapter.calls.filter((c) => c.kind === 'sendText')).toHaveLength(2)
+    expect(adapter.calls.filter((c) => c.kind === 'sendButtons')).toHaveLength(1)
+  })
+
+  it('closes the bubble when a run ends in an error', async () => {
+    const renderer = new Renderer()
+    const adapter = makeAdapter()
+    const finished: string[] = []
+    adapter.finishMessage = async (_channelId, messageId) => {
+      finished.push(messageId)
+    }
+    const binding = makeBinding()
+
+    await play(renderer, binding, adapter, [
+      ev.toolStart('Read'),
+      { type: 'error', sessionId: 's', error: 'boom' } as SessionEvent,
+    ])
+
+    const bubble = adapter.calls.find((c) => c.kind === 'sendText')
+    expect(finished).toEqual([bubble!.messageId!])
+  })
+
+  it('leaves a bubble open when the final edit fails, and closes the message it posts instead', async () => {
+    const renderer = new Renderer()
+    const adapter = makeAdapter()
+    adapter.editMessage = async () => {
+      throw new Error('message cannot be edited')
+    }
+    const finished: string[] = []
+    adapter.finishMessage = async (_channelId, messageId) => {
+      finished.push(messageId)
+    }
+    const binding = makeBinding()
+
+    await play(renderer, binding, adapter, [ev.toolStart('Read'), ev.final('答案'), ev.complete()])
+
+    const sends = adapter.calls.filter((c) => c.kind === 'sendText')
+    expect(sends).toHaveLength(2)
+    // The replacement message is a stream too, so it must be closed as well.
+    expect(finished).toContain(sends[1]!.messageId!)
+  })
+})
+
 describe('Renderer — final_only mode', () => {
   let renderer: Renderer
   beforeEach(() => {

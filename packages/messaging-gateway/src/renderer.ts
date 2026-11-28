@@ -16,6 +16,10 @@
  *     `tool_start`, back to "💭 thinking…" on `tool_result`, and replaces
  *     the whole bubble with the final text on `complete`. Intermediate
  *     assistant text (`text_complete` with `isIntermediate`) is dropped.
+ *     The bubble is then closed through `adapter.finishMessage` — WeCom
+ *     finishes its stream there, because a finished stream can never be
+ *     edited again and a close guessed from silence split one run into a
+ *     bubble per tool.
  *     On adapters without `messageEditing`, degrades to a single
  *     send-on-complete (identical to `final_only`).
  *
@@ -530,8 +534,10 @@ export class Renderer {
             if (!edited) {
               // The bubble can no longer be edited (edit window expired,
               // message removed, …). Post the answer as a fresh message so the
-              // user isn't stranded on the last status line.
-              await this.sendText(adapter, binding, finalText)
+              // user isn't stranded on the last status line — and close that
+              // one too, since it is a stream on WeCom as well.
+              const sent = await this.sendText(adapter, binding, finalText)
+              if (sent?.messageId) await this.finishBubble(adapter, binding, sent.messageId)
             }
           }
           // If the run produced no assistant text at all, leave the last
@@ -541,6 +547,10 @@ export class Renderer {
           // Adapter can't edit (WhatsApp) — send one message at the end.
           await this.sendText(adapter, binding, finalText)
         }
+        // The run is over, so close the bubble now. A stream-based platform
+        // (WeCom) can only be finished once and cannot be edited afterwards;
+        // closing it here is what keeps one run inside one bubble.
+        await this.closeProgressBubble(adapter, binding, state)
         this.resetRun(state)
         return
       }
@@ -629,6 +639,10 @@ export class Renderer {
   ): Promise<void> {
     const request = event.request as PermissionRequest | undefined
     if (!request?.requestId) return
+
+    // A progress bubble cannot stay open across a prompt: the user is waiting
+    // on a card, and the next activity after approval deserves a fresh bubble.
+    await this.closeProgressBubble(adapter, binding, state)
 
     // Flush any streaming state first so the prompt lands as a distinct
     // message (progress-mode bubble stays in place as a separate message).
@@ -782,6 +796,7 @@ Approve in the desktop app to continue.`,
   ): Promise<void> {
     const errorMsg = extractErrorMessage(event.error)
     this.cancelEditTimer(state)
+    await this.closeProgressBubble(adapter, binding, state)
     await adapter.sendText(binding.channelId, `❌ ${errorMsg}`, bindingOpts(binding))
     this.resetRun(state)
   }
@@ -789,6 +804,41 @@ Approve in the desktop app to continue.`,
   // ---------------------------------------------------------------------------
   // Adapter helpers
   // ---------------------------------------------------------------------------
+
+  /**
+   * Close the progress bubble (if one is open) because the run is over.
+   *
+   * Only adapters that implement `finishMessage` end a bubble here — a stream
+   * cannot be edited once finished, so the renderer must forget the id and let
+   * the next activity start a new one. Platforms that edit ordinary messages
+   * keep the id and continue editing it, which is why the state is cleared only
+   * when a close actually happened.
+   */
+  private async closeProgressBubble(
+    adapter: PlatformAdapter,
+    binding: ChannelBinding,
+    state: RenderState,
+  ): Promise<void> {
+    const messageId = state.progressMessageId
+    if (!messageId || !adapter.finishMessage) return
+    await this.finishBubble(adapter, binding, messageId)
+    state.progressMessageId = null
+    state.progressStatus = null
+  }
+
+  /** Close one message without touching the per-run state. */
+  private async finishBubble(
+    adapter: PlatformAdapter,
+    binding: ChannelBinding,
+    messageId: string,
+  ): Promise<void> {
+    if (!adapter.finishMessage) return
+    try {
+      await adapter.finishMessage(binding.channelId, messageId, bindingOpts(binding))
+    } catch {
+      // Closing is best-effort: an expired stream is harmless.
+    }
+  }
 
   /**
    * Edit a previously-sent message in place.

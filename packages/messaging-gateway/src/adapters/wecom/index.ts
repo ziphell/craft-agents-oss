@@ -12,7 +12,9 @@
  *     is the only channel the platform allows outside a reply window.
  *   - A reply can be *updated*: `replyStream(frame, streamId, …)` rewrites the
  *     same bubble. That is why `messageEditing` is true here — the renderer's
- *     `progress` mode maps onto it one-to-one, unlike WeChat.
+ *     `progress` mode maps onto it one-to-one, unlike WeChat. The flip side is
+ *     that a finished stream is final, so the renderer closes it explicitly
+ *     (`finishMessage`) when a run ends instead of letting it time out.
  *   - Content is capped at 20480 **bytes** (not characters), so text is clipped
  *     or split by UTF-8 byte budget, never by string length.
  */
@@ -66,12 +68,16 @@ export const WECOM_MAX_CONTENT_BYTES = 20480
 /** The renderer splits by characters; keep CJK (3 bytes each) under the cap. */
 const TEXT_LIMIT_CHARS = 6_000
 /**
- * How long to keep a reply open after the last update before closing the
- * stream. The renderer never tells us "this was the final text", so the
- * stream is closed by quiet: another edit cancels the timer, silence lets it
- * finalise. Without this the bubble keeps a spinner on the phone forever.
+ * Safety net only: how long a stream may sit untouched before it is closed.
+ *
+ * The renderer closes the bubble itself through `finishMessage` when the run
+ * ends, which is the path that matters. This timer exists for runs whose
+ * `complete` never arrives (a crashed turn, a gateway restart), and it must be
+ * long: closing on a short gap tore one agent run into one bubble per tool —
+ * a stream cannot be edited after it is finished, so every later status opened
+ * a new message. A gap between events is normal work, not the end of a run.
  */
-const STREAM_FINISH_DEBOUNCE_MS = 1_500
+const STREAM_FINISH_DEBOUNCE_MS = 3 * 60_000
 /** A reply frame older than this is treated as unusable; push instead. */
 const REPLY_WINDOW_MS = 4 * 60_000
 const AUTH_TIMEOUT_MS = 20_000
@@ -469,6 +475,20 @@ export class WeComAdapter implements PlatformAdapter {
     await this.streamUpdate(client, channelId, state, clipped, false)
     this.scheduleFinish(channelId, state)
     return { platform: 'wecom', channelId, messageId: state.streamId }
+  }
+
+  /**
+   * Close the evolving bubble because the run ended.
+   *
+   * WeCom finishes a stream exactly once and refuses further edits to it, so
+   * the close has to happen on the renderer's `complete` rather than on a
+   * quiet gap. After this the next run's first status opens a new bubble,
+   * which is correct: one message per answer.
+   */
+  async finishMessage(channelId: string, messageId: string): Promise<void> {
+    const state = this.chats.get(channelId)
+    if (!state || state.streamId !== messageId) return
+    await this.finishStream(channelId, state)
   }
 
   async editMessage(

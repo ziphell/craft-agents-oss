@@ -158,7 +158,7 @@ afterEach(() => {
 })
 
 async function makeAdapter(
-  options: { authFails?: boolean; streamError?: Error } = {},
+  options: { authFails?: boolean; streamError?: Error; streamFinishDebounceMs?: number } = {},
 ): Promise<{ adapter: WeComAdapter; client: FakeClient; received: IncomingMessage[] }> {
   const client = new FakeClient()
   if (options.authFails) client.authFails = true
@@ -174,7 +174,7 @@ async function makeAdapter(
   await adapter.initialize({
     token: credentials,
     clientFactory: factory,
-    streamFinishDebounceMs: 20,
+    streamFinishDebounceMs: options.streamFinishDebounceMs ?? 20,
   })
   return { adapter, client, received }
 }
@@ -294,7 +294,8 @@ describe('WeComAdapter: streaming replies', () => {
       expect(client.streamCalls).toHaveLength(1)
       expect(client.streamCalls[0]).toMatchObject({ content: '答案', finish: false, reqId: 'req-42' })
 
-      // The renderer never says "final", so silence closes the stream.
+      // The renderer says nothing on this path, so the safety timer closes
+      // the stream on silence.
       await until(() => client.streamCalls.some((call) => call.finish))
       const closing = client.streamCalls.find((call) => call.finish)
       expect(closing?.content).toBe('答案')
@@ -316,6 +317,58 @@ describe('WeComAdapter: streaming replies', () => {
       const updates = client.streamCalls.filter((call) => !call.finish)
       expect(updates.map((call) => call.content)).toEqual(['第一版', '第二版'])
       expect(new Set(updates.map((call) => call.streamId)).size).toBe(1)
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
+  it('finishes the stream as soon as the run ends, without waiting for quiet', async () => {
+    const { adapter, client } = await makeAdapter({ streamFinishDebounceMs: 60_000 })
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.get('message.text') !== undefined)
+
+      const sent = await adapter.sendText('user-1', '💭 thinking…')
+      await adapter.finishMessage('user-1', sent.messageId)
+
+      const closing = client.streamCalls.filter((call) => call.finish)
+      expect(closing).toHaveLength(1)
+      expect(closing[0]).toMatchObject({ streamId: sent.messageId, content: '💭 thinking…' })
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
+  it('keeps one bubble across a quiet gap instead of opening a new one', async () => {
+    const { adapter, client } = await makeAdapter({ streamFinishDebounceMs: 60_000 })
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.get('message.text') !== undefined)
+
+      // A gap between tool events is normal work. Closing on a short gap made
+      // the next status unable to edit the finished stream and post a new
+      // message, which is how one run used to become a bubble per tool.
+      const sent = await adapter.sendText('user-1', '🔧 Probe resource help…')
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      await adapter.editMessage('user-1', sent.messageId, '🔧 Probe leaf help…')
+
+      const updates = client.streamCalls.filter((call) => !call.finish)
+      expect(updates).toHaveLength(2)
+      expect(new Set(updates.map((call) => call.streamId))).toEqual(new Set([sent.messageId]))
+      expect(client.streamCalls.some((call) => call.finish)).toBe(false)
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
+  it('ignores a finish for a message it does not own', async () => {
+    const { adapter, client } = await makeAdapter()
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.get('message.text') !== undefined)
+
+      await adapter.finishMessage('user-1', 'someone-elses-id')
+      expect(client.streamCalls).toHaveLength(0)
     } finally {
       await adapter.destroy()
     }
