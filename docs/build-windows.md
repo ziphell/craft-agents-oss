@@ -67,7 +67,7 @@ powershell -ExecutionPolicy Bypass -File apps\electron\scripts\build-win.ps1 -Di
 6. 拷贝 ripgrep、interceptor 4 个 ts → `apps/electron\packages\shared\src\`
 7. 构建 subprocess servers（`bun run server:build:subprocess`）、main（esbuild）、preload、renderer（vite）、**webui**、copy-assets（含 `validate-assets --strict`）
 8. 拷贝 `pi-agent-server/index.js` → `apps/electron\resources\`
-9. 在 `apps/electron` 下执行带 EBUSY 重试的 `electron-builder --win --x64 [--dir] -c.win.signAndEditExecutable=false --publish <mode>`
+9. 在 `apps/electron` 下执行带 EBUSY 重试的 `electron-builder --win --x64 [--dir] --publish <mode>`（**默认改写 exe**，写入图标 / ProductName / 版本；只有传 `-NoSignEdit` 时才追加 `-c.win.signAndEditExecutable=false`，见上面的参数表）
 10. 校验产物：`-Dir` 时看 `release\win-unpacked` 里有没有可执行文件、整棵树多大；否则看 `release\Craft-Agents-x64.exe`
 
 > `bun-v1.3.14` 是刻意固定的：Windows Bun 1.3.9 在 Worker 线程销毁时会泄漏线程并 segfault，该问题在 1.3.13 修复。**不要降级**；CI 的 `1.3.10` 只用于单测/类型检查，Pi 子进程的图片缩放当前走 in-process（不使用 worker）。
