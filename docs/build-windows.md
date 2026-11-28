@@ -50,6 +50,7 @@ powershell -ExecutionPolicy Bypass -File apps\electron\scripts\build-win.ps1 -Di
 | --- | --- |
 | `-Dir` | `electron-builder --dir`：只产出 `release\win-unpacked`，跳过 NSIS 安装包 |
 | `-NoSignEdit` | 跳过 electron-builder 对可执行文件的改写/签名。**只在机器解不开 winCodeSign 时用**（见下），代价见表格后的提醒 |
+| `-NoOffice` | 本次构建**不发布 office 功能**（文档编辑器四块、engine bundle、sheet sidecar、GenOffice 命令行）。这些块要从 GenOffice 检出里构建，没有检出就做不出来 —— 不加这个开关时 `validate-assets --strict` 会在那种机器上直接失败，也就是「干净克隆一条命令到底」只在已经有 GenOffice 的机器上成立。加了之后它们是被**主动丢弃**而不是缺失，应用打开文档时会自己说明未安装 |
 | `-Publish <never\|always\|onTag>` | 透传给 electron-builder，默认 `never`。注意 `electron-builder.yml` 的 `publish` 指向**上游**的 generic 主机（`thecraftagents.com`），`always` 不会进本仓库的 release |
 
 > **改写可执行文件默认是开的，不要随便关**：那一步（rcedit）负责把**图标、ProductName、版本信息**写进 exe。关了之后 exe 保留的是 Electron 自己的：任务栏显示 **Electron 图标**、属性里写 `Electron / GitHub, Inc.`、版本号是 Electron 的 —— 装完看起来就不像本应用。
@@ -65,7 +66,7 @@ powershell -ExecutionPolicy Bypass -File apps\electron\scripts\build-win.ps1 -Di
 4b. **补齐 OSS 导出不含的资产**：`fetch-uv` / `fetch-adb` / `fetch:ocr-models` / `fetch:sherpa-vad` / `build-cli-tools` / `build:wa-worker`（全部幂等，已存在则直接跳过）
 5. stage SDK：core + `claude-agent-sdk-win32-x64` → `apps/electron\node_modules\@anthropic-ai\`，并建 `claude-agent-sdk-binary` alias（缺包时自动 `npm pack` 跨架构拉取）
 6. 拷贝 ripgrep、interceptor 4 个 ts → `apps/electron\packages\shared\src\`
-7. 构建 subprocess servers（`bun run server:build:subprocess`）、main（esbuild）、preload、renderer（vite）、**webui**、copy-assets（含 `validate-assets --strict`）
+7. 构建 subprocess servers（`bun run server:build:subprocess`）、main（esbuild）、preload、renderer（vite）、**webui**、copy-assets（含 `validate-assets --strict`；传了 `-NoOffice` 时为 `--strict --no-office`）
 8. 拷贝 `pi-agent-server/index.js` → `apps/electron\resources\`
 9. 在 `apps/electron` 下执行带 EBUSY 重试的 `electron-builder --win --x64 [--dir] --publish <mode>`（**默认改写 exe**，写入图标 / ProductName / 版本；只有传 `-NoSignEdit` 时才追加 `-c.win.signAndEditExecutable=false`，见上面的参数表）
 10. 校验产物：`-Dir` 时看 `release\win-unpacked` 里有没有可执行文件、整棵树多大；否则看 `release\Craft-Agents-x64.exe`

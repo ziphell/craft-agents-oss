@@ -5,7 +5,7 @@
 # models, the WhatsApp worker) and then packages. Nothing has to be placed by hand.
 #
 # Usage:
-#   powershell -ExecutionPolicy Bypass -File apps\electron\scripts\build-win.ps1 [-Dir] [-NoSignEdit] [-Publish <never|always|onTag>]
+#   powershell -ExecutionPolicy Bypass -File apps\electron\scripts\build-win.ps1 [-Dir] [-NoSignEdit] [-NoOffice] [-Publish <never|always|onTag>]
 #
 #   -Dir         Package unpacked only (electron-builder --dir): no NSIS step, ~2 minutes faster, and
 #                the tree in release\win-unpacked is the one that would go into the installer.
@@ -15,12 +15,19 @@
 #                same archive forever). **This costs the app its identity**: the exe keeps Electron's
 #                icon, ProductName and company in its resources, so the taskbar shows Electron and
 #                the installer looks unsigned and generic. Use only as a fallback.
+#   -NoOffice    This build does not ship the office feature (the document editors, the engine
+#                bundle, the workbook sidecar, the GenOffice command line). They are produced from a
+#                GenOffice checkout, which a machine that has none cannot make — without this switch
+#                `validate-assets --strict` fails there, so "one command from a fresh clone" would
+#                only be true on a machine that already has one. With it the blocks are dropped on
+#                purpose instead of reported as missing, and the app says so when a document opens.
 #   -Publish     electron-builder's publish mode, default `never`. Note that `electron-builder.yml`
 #                points its `publish` block at the upstream generic host — `always` will push there,
 #                not to this repository's releases.
 param(
     [switch]$Dir,
     [switch]$NoSignEdit,
+    [switch]$NoOffice,
     [string]$Publish = 'never'
 )
 
@@ -33,6 +40,7 @@ $RootDir = Split-Path -Parent (Split-Path -Parent $ElectronDir)
 Write-Host "=== Building Craft Agents Windows Installer using electron-builder ===" -ForegroundColor Cyan
 if ($Dir) { Write-Host "  mode: unpacked only (--dir)" -ForegroundColor Cyan }
 if ($NoSignEdit) { Write-Host "  signing/edit: DISABLED — the exe will keep Electron's icon and name" -ForegroundColor Yellow }
+if ($NoOffice) { Write-Host "  office: NOT shipped — the document editors and engine are dropped on purpose" -ForegroundColor Yellow }
 else { Write-Host "  signing/edit: electron-builder default (icon, ProductName, version)" -ForegroundColor Cyan }
 Write-Host "  publish: $Publish"
 
@@ -420,7 +428,11 @@ try {
     # machine that never ran scripts\build-office-assets.ts produces an installer that silently
     # cannot open a .docx. A release must not ship without them.
     Write-Host "  Validating assets (a release requires the office editors)..."
-    bun scripts/validate-assets.ts --strict
+    if ($NoOffice) {
+        bun scripts/validate-assets.ts --strict --no-office
+    } else {
+        bun scripts/validate-assets.ts --strict
+    }
     if ($LASTEXITCODE -ne 0) { throw "Asset validation failed — see the missing blocks above" }
     Write-Host "  Assets validated" -ForegroundColor Green
 } finally {

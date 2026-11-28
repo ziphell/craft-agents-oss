@@ -10,6 +10,11 @@
  * fail: a build without them is a legitimate build, and the app says which editor is not installed
  * when someone opens that format. `--strict` turns them into failures, for release builds that
  * intend to ship the office feature.
+ *
+ * `--no-office` says the office feature is not part of this build at all, so `--strict` keeps its
+ * meaning on a machine that has no GenOffice checkout: the four editors, the engine bundle, the
+ * workbook sidecar and the GenOffice command line stop being "missing" and become "not shipped".
+ * It prints what it dropped, so a build that meant to ship them cannot lose them quietly.
  */
 
 import { join } from 'node:path'
@@ -17,12 +22,27 @@ import { checkAssets, formatChecks } from './lib/check-assets'
 
 const electronDir = join(import.meta.dir, '..')
 const strict = process.argv.includes('--strict')
-const checks = checkAssets(electronDir)
+const noOffice = process.argv.includes('--no-office')
+
+/** Labels that belong to the office feature — see `check-assets.ts`. */
+const OFFICE_LABELS = ['office/', 'office-engine/', 'office-native/', 'cli/genoffice.cjs']
+const isOffice = (label: string): boolean => OFFICE_LABELS.some((prefix) => label.startsWith(prefix))
+
+const allChecks = checkAssets(electronDir)
+const checks = noOffice ? allChecks.filter((check) => !isOffice(check.label)) : allChecks
 const failed = checks.filter((check) => !check.ok && check.required)
 const optional = checks.filter((check) => !check.ok && !check.required)
 
 console.log('Asset check:')
 for (const line of formatChecks(checks)) console.log(line)
+
+if (noOffice) {
+  const dropped = allChecks.length - checks.length
+  if (dropped > 0) {
+    console.log(`\n--no-office: ${dropped} office block(s) not required by this build.`)
+    console.log('  The package will report each editor as not installed when a document is opened.')
+  }
+}
 
 if (optional.length > 0) {
   console.log(
