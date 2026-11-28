@@ -145,6 +145,11 @@ function textBody(overrides: Record<string, unknown> = {}): Record<string, unkno
   }
 }
 
+function lastPushedCard(client: FakeClient): Record<string, unknown> {
+  const push = client.pushes.at(-1)
+  return (push?.body?.template_card ?? {}) as Record<string, unknown>
+}
+
 const credentials = JSON.stringify({ botId: 'bot-1', secret: 'secret-1' })
 const tempDirs: string[] = []
 
@@ -475,17 +480,16 @@ describe('WeComAdapter: interactive cards', () => {
         { id: 'plan:compact:t', label: '♻️ Accept & compact' },
       ])
 
-      // Structured text is rendered as a stream message; the card keeps the
-      // heading only, so nothing is printed twice.
-      const streamed = client.streamCards[0]!
-      const card = streamed.card as {
+      // Body goes out as a rendered stream; the card keeps the heading only, so
+      // nothing is printed twice.
+      expect(client.streamCalls.some((call) => call.content.includes('# 计划：新建文件'))).toBe(true)
+      const card = lastPushedCard(client) as {
         main_title?: { title?: string }
         sub_title_text?: string
         button_list: Array<{ text: string }>
       }
       expect(card.main_title?.title).toBe('📝 Plan ready for review')
       expect(card.sub_title_text).toBeUndefined()
-      expect(streamed.content).toContain('# 计划：新建文件')
       // Two different actions must not render as the same label.
       expect(card.button_list.map((b) => b.text)).toEqual(['✅ Accept plan', '♻️ Accept & compact'])
     } finally {
@@ -505,9 +509,8 @@ describe('WeComAdapter: interactive cards', () => {
       const plan = ['# 计划：新建 a.txt', '', '## 目标', '在会话目录创建文件 `a.txt`，内容见 **下图**'].join('\n')
       await adapter.sendButtons('user-1', plan, [{ id: 'plan:accept:t', label: '通过' }])
 
-      const streamed = client.streamCards[0]!
-      const card = streamed.card as { main_title?: { title?: string }; sub_title_text?: string }
-      expect(streamed.content).toContain('# 计划：新建 a.txt')
+      expect(client.streamCalls.some((call) => call.content.includes('# 计划：新建 a.txt'))).toBe(true)
+      const card = lastPushedCard(client) as { main_title?: { title?: string }; sub_title_text?: string }
       expect(card.main_title?.title).toBe('计划：新建 a.txt')
       expect(card.sub_title_text).toBeUndefined()
     } finally {
@@ -526,11 +529,11 @@ describe('WeComAdapter: interactive cards', () => {
         { id: 'plan:accept:t', label: '✅ Accept plan' },
       ])
 
-      // Card fields cannot render markdown, so the body goes out as a stream
-      // message (markdown rendered) and the card keeps only title + buttons.
-      expect(client.streamCards).toHaveLength(1)
-      expect(client.streamCards[0]?.content).toContain('# 计划：新建 a.txt')
-      const card = client.streamCards[0]?.card as {
+      // Two messages, deliberately: the body is a stream message (markdown is
+      // rendered there), the card is pushed on its own because an attached card
+      // was dropped by the platform on a real device.
+      expect(client.streamCalls.some((call) => call.content.includes('# 计划：新建 a.txt'))).toBe(true)
+      const card = lastPushedCard(client) as {
         main_title?: { title?: string }
         sub_title_text?: string
         button_list: Array<{ key: string }>
@@ -538,7 +541,6 @@ describe('WeComAdapter: interactive cards', () => {
       expect(card.sub_title_text).toBeUndefined()
       expect(card.button_list.map((b) => b.key)).toEqual(['plan:accept:t'])
       expect(sent.messageId.length).toBeGreaterThan(0)
-      expect(client.cards).toHaveLength(0)
     } finally {
       await adapter.destroy()
     }

@@ -630,21 +630,24 @@ export class WeComAdapter implements PlatformAdapter {
         button_list: cardButtons,
       }
 
-      if (fresh && entry && typeof client.replyStreamWithCard === 'function') {
-        await wecomRequest('replyStreamWithCard', () =>
-          client.replyStreamWithCard!(entry.frame, randomUUID(), text, true, {
-            templateCard: card,
-          }),
-        )
-        this.cards.set(taskId, { card, frame: entry.frame, chatId: channelId })
-      } else {
-        // No usable frame (or an SDK without the combined call): render the
-        // body as its own markdown message, then send the card on its own.
-        await this.sendText(channelId, text)
-        await wecomRequest('sendMessage', () =>
-          client.sendMessage(channelId, { msgtype: 'template_card', template_card: card }),
-        )
-      }
+      // Two messages, on purpose. `replyStreamWithCard` looks like the tidy
+      // option (one reply carrying rendered markdown *and* the card), but on a
+      // real device the platform rendered the stream and dropped the card —
+      // while a standalone `template_card` push is accepted (errcode 0) and is
+      // what the user can actually tap. Rendering wins over tidiness.
+      this.log.info('[wecom] structured body sent as markdown + separate card', {
+        event: 'wecom_stream_card_split',
+        taskId,
+      })
+      await this.sendText(channelId, text)
+      const ack = await wecomRequest('sendMessage', () =>
+        client.sendMessage(channelId, { msgtype: 'template_card', template_card: card }),
+      )
+      this.log.info('[wecom] card push ack', {
+        event: 'wecom_card_push_ack',
+        taskId,
+        ack: JSON.stringify(ack ?? {}).slice(0, 200),
+      })
 
       return { platform: 'wecom', channelId, messageId: taskId }
     }
