@@ -81,7 +81,7 @@ export class IlinkApiError extends Error {
     readonly errcode: number | undefined,
     detail: string,
   ) {
-    super(`iLink ${operation} failed: ret=${ret}${errcode !== undefined ? ` errcode=${errcode}` : ''} ${detail}`.trim())
+    super(`WeChat ${operation} failed: ret=${ret}${errcode !== undefined ? ` errcode=${errcode}` : ''} ${detail}`.trim())
     this.name = 'IlinkApiError'
   }
 }
@@ -290,11 +290,11 @@ export class WeChatIlinkClient {
         : AbortSignal.timeout(timeoutMs),
     })
     if (!res.ok) {
-      throw new Error(`iLink ${operation} failed: HTTP ${res.status} ${res.statusText}`)
+      throw new Error(`WeChat ${operation} failed: HTTP ${res.status} ${res.statusText}`)
     }
     const data = (await res.json()) as unknown
     if (!data || typeof data !== 'object') {
-      throw new Error(`iLink ${operation} returned a non-object response`)
+      throw new Error(`WeChat ${operation} returned a non-object response`)
     }
     return data as IlinkEnvelope & Record<string, unknown>
   }
@@ -401,7 +401,7 @@ export class WeChatIlinkClient {
       signal: AbortSignal.timeout(CDN_TIMEOUT_MS),
     })
     if (!res.ok) {
-      throw new Error(`iLink CDN upload failed: HTTP ${res.status} ${res.statusText}`)
+      throw new Error(`WeChat CDN upload failed: HTTP ${res.status} ${res.statusText}`)
     }
     return res.headers.get('x-encrypted-param')
   }
@@ -409,7 +409,7 @@ export class WeChatIlinkClient {
   async downloadMedia(url: string): Promise<Buffer> {
     const res = await fetch(url, { signal: AbortSignal.timeout(CDN_TIMEOUT_MS) })
     if (!res.ok) {
-      throw new Error(`iLink CDN download failed: HTTP ${res.status} ${res.statusText}`)
+      throw new Error(`WeChat CDN download failed: HTTP ${res.status} ${res.statusText}`)
     }
     return Buffer.from(await res.arrayBuffer())
   }
@@ -509,7 +509,7 @@ export async function pollWeChatQrStatus(qrcode: string, baseUrl?: string): Prom
   if (raw === 'confirmed') {
     const botToken = typeof data.bot_token === 'string' ? data.bot_token.trim() : ''
     if (!botToken) {
-      return { status: 'error', raw, error: '扫码已确认，但 iLink 未返回 bot_token' }
+      return { status: 'error', raw, error: '扫码已确认，但微信未返回 bot_token' }
     }
     return {
       status: 'confirmed',

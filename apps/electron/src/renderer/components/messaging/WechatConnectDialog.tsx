@@ -1,12 +1,12 @@
 /**
- * WechatConnectDialog — QR binding for the WeChat (iLink) channel.
+ * WechatConnectDialog — QR binding for the WeChat channel.
  *
  * Unlike Telegram/Lark there is no credential form: the bot is bound by
  * scanning a code from the phone. The dialog owns the whole loop — request a
- * code, poll its status, follow an expiry (iLink replaces the code server-side
+ * code, poll its status, follow an expiry (the platform replaces the code
  * and hands back a new payload), and close on confirmation.
  *
- * Cancelling on unmount matters: a live session keeps iLink's code reserved,
+ * Cancelling on unmount matters: a live session keeps the code reserved,
  * and abandoning the dialog without telling the server leaks it until TTL.
  */
 
@@ -36,7 +36,7 @@ type Phase =
   | { kind: 'connected' }
   | { kind: 'error'; message: string }
 
-/** iLink's phone-side confirmation is not instantaneous; 2s keeps it snappy. */
+/** The phone-side confirmation is not instantaneous; 2s keeps it snappy. */
 const POLL_INTERVAL_MS = 2_000
 
 export function WechatConnectDialog({ open, onOpenChange, onConnected }: WechatConnectDialogProps) {

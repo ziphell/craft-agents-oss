@@ -815,7 +815,7 @@ export class WeChatAdapter implements PlatformAdapter {
     const uploadUrl =
       ticket.uploadFullUrl ??
       (ticket.uploadParam ? buildCdnUploadUrl(client.cdnBase, ticket.uploadParam, filekey) : null)
-    if (!uploadUrl) throw new Error('iLink getuploadurl returned neither upload_full_url nor upload_param')
+    if (!uploadUrl) throw new Error('WeChat did not return an upload URL (upload_full_url / upload_param)')
 
     const ciphertext = encryptAes128Ecb(content, key)
     const downloadParam = await client.uploadCiphertext(uploadUrl, ciphertext, contentType)

@@ -150,7 +150,7 @@ export class WeChatQrSessions {
       })
       if (session.pollErrors >= MAX_POLL_ERRORS) {
         session.status = 'error'
-        session.error = '无法连接 iLink 查询扫码状态，请检查网络后重试'
+        session.error = '无法连接微信查询扫码状态，请检查网络后重试'
       }
       return view(session)
     }

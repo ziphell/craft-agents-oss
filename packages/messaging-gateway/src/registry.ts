@@ -869,7 +869,7 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
     const state = this.workspaces.get(workspaceId) ?? this.bootstrapWorkspace(workspaceId)
     state.wechatQr ??= new WeChatQrSessions(this.log)
     const session = await state.wechatQr.start()
-    if (!session.qrPayload) throw new Error('iLink 未返回可扫描的二维码，请重试')
+    if (!session.qrPayload) throw new Error('微信未返回可扫描的二维码，请重试')
     return {
       sessionId: session.sessionId,
       qrPayload: session.qrPayload,
