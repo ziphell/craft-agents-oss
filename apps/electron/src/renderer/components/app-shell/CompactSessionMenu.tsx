@@ -722,11 +722,14 @@ function SharePane({
 }
 
 function MessagingPane({ onConnect }: { onConnect: (platform: MessagingPlatform) => void }) {
+  const { t } = useTranslation()
   return (
     <div className="flex flex-col">
-      <Row icon={<MessageSquare className="h-4 w-4" />} label="Telegram" onTap={() => onConnect('telegram')} />
-      <Row icon={<MessageSquare className="h-4 w-4" />} label="WhatsApp" onTap={() => onConnect('whatsapp')} />
-      <Row icon={<MessageSquare className="h-4 w-4" />} label="Lark / Feishu" onTap={() => onConnect('lark')} />
+      <Row icon={<MessageSquare className="h-4 w-4" />} label={t('settings.messaging.telegram.title')} onTap={() => onConnect('telegram')} />
+      <Row icon={<MessageSquare className="h-4 w-4" />} label={t('settings.messaging.whatsapp.title')} onTap={() => onConnect('whatsapp')} />
+      <Row icon={<MessageSquare className="h-4 w-4" />} label={t('settings.messaging.lark.title')} onTap={() => onConnect('lark')} />
+      <Row icon={<MessageSquare className="h-4 w-4" />} label={t('settings.messaging.wechat.title')} onTap={() => onConnect('wechat')} />
+      <Row icon={<MessageSquare className="h-4 w-4" />} label={t('settings.messaging.wecom.title')} onTap={() => onConnect('wecom')} />
     </div>
   )
 }

@@ -1,14 +1,15 @@
 /**
  * MessagingSessionMenuItem
  *
- * The "Connect Messaging → Telegram / WhatsApp" submenu block shared by
+ * The "Connect Messaging → Telegram / WhatsApp / Lark / WeChat / WeCom" submenu block shared by
  * SessionMenu (real context/dropdown menus) and the playground preview.
  *
  * Behavior:
  *  - If the target platform isn't connected yet, route the user to the right
- *    setup entry point (WhatsApp opens the connect dialog; Telegram defaults
- *    to navigating to messaging settings + toasting — callers can override
- *    that via `onTelegramNotConfigured`).
+ *    setup entry point (WhatsApp opens the connect dialog; every other platform
+ *    — Telegram, Lark, WeChat, WeCom — has its setup in Settings → Messaging, so
+ *    the default is a navigate + toast that callers can override via
+ *    `onTelegramNotConfigured`).
  *  - If the platform is connected, dispatch `messagingDialogAtom` with a
  *    pairing-code dialog and kick off `generateMessagingPairingCode`.
  *
@@ -27,14 +28,14 @@ import { navigate, routes } from '@/lib/navigate'
 import { useMenuComponents } from '@/components/ui/menu-context'
 import { messagingDialogAtom } from '@/atoms/messaging'
 
-export type MessagingPlatform = 'telegram' | 'whatsapp' | 'lark'
+export type MessagingPlatform = 'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
 
 export interface UseMessagingConnectOptions {
   /** Session to bind the pairing code to. */
   sessionId: string
   /**
-   * Called when the user clicks Telegram or Lark but the platform isn't
-   * connected yet. Default: navigate to messaging settings + toast.
+   * Called when the user picks a platform that isn't connected yet and whose setup lives in
+   * Settings (everything except WhatsApp). Default: navigate to messaging settings + toast.
    * Playground overrides this to toast only (it has no router).
    */
   onTelegramNotConfigured?: () => void
@@ -72,8 +73,10 @@ export function useMessagingConnect({
         } else if (onTelegramNotConfigured) {
           onTelegramNotConfigured()
         } else {
-          // Telegram + Lark share the "open Settings" path — both use
-          // a Settings dialog rather than an inline connect flow.
+          // Telegram, Lark, WeChat and WeCom all keep their setup in Settings. Telegram and Lark
+          // ask for a token/credentials, WeChat shows a QR to scan and WeCom asks for the bot
+          // credentials — none of them can be completed inline from a context menu, so the menu
+          // hands the user to the one page that can.
           navigate(routes.view.settings('messaging'))
           toast.info(t('toast.telegramNotConfiguredOpenSettings'))
         }
@@ -128,13 +131,19 @@ export function MessagingSessionMenuItem(props: MessagingSessionMenuItemProps) {
       </SubTrigger>
       <SubContent>
         <MenuItem onClick={() => handleConnectMessaging('telegram')}>
-          <span>Telegram</span>
+          <span>{t('settings.messaging.telegram.title')}</span>
         </MenuItem>
         <MenuItem onClick={() => handleConnectMessaging('whatsapp')}>
-          <span>WhatsApp</span>
+          <span>{t('settings.messaging.whatsapp.title')}</span>
         </MenuItem>
         <MenuItem onClick={() => handleConnectMessaging('lark')}>
-          <span>Lark / Feishu</span>
+          <span>{t('settings.messaging.lark.title')}</span>
+        </MenuItem>
+        <MenuItem onClick={() => handleConnectMessaging('wechat')}>
+          <span>{t('settings.messaging.wechat.title')}</span>
+        </MenuItem>
+        <MenuItem onClick={() => handleConnectMessaging('wecom')}>
+          <span>{t('settings.messaging.wecom.title')}</span>
         </MenuItem>
       </SubContent>
     </Sub>
