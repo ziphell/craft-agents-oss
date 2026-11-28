@@ -19,7 +19,7 @@ import {
 interface PairingCodeDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
+  platform: 'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
   code: string | null
   expiresAt: number | null
   /** Bot username (without @) — enables the "Open bot" deep link. */

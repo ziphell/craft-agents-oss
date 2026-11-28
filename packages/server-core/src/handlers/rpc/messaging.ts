@@ -66,6 +66,8 @@ export function registerMessagingHandlers(server: RpcServer, deps: HandlerDeps):
   server.handle(RPC_CHANNELS.messaging.WECHAT_QR_CANCEL, async (ctx, sessionId: string) => {
     if (!ctx.workspaceId) throw new Error('Missing workspaceId')
     registry.cancelWechatQrLogin(ctx.workspaceId, sessionId)
+  })
+
   server.handle(RPC_CHANNELS.messaging.TEST_WECOM, async (
     _ctx,
     creds: { botId: string; secret: string; displayName?: string },

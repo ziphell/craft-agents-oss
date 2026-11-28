@@ -141,7 +141,7 @@ export default function MessagingSettingsPage() {
 // Platform row
 // ---------------------------------------------------------------------------
 
-'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
+type Platform = 'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
 
 const PLATFORM_LABEL_KEYS: Record<Platform, string> = {
   telegram: 'settings.messaging.telegram.title',
@@ -483,6 +483,7 @@ function PlatformRow({ platform, workspaceId }: { platform: Platform; workspaceI
       )}
       {platform === 'wechat' && (
         <WechatConnectDialog open={connectOpen} onOpenChange={setConnectOpen} />
+      )}
       {platform === 'wecom' && (
         <WecomConnectDialog open={connectOpen} onOpenChange={setConnectOpen} reconfigure={reconfigure} />
       )}

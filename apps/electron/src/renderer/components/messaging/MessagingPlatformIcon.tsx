@@ -13,7 +13,10 @@
 import telegramIcon from '@/assets/messaging-icons/telegram.svg'
 import whatsappIcon from '@/assets/messaging-icons/whatsapp.svg'
 import larkIcon from '@/assets/messaging-icons/lark.svg'
-'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
+import wechatIcon from '@/assets/messaging-icons/wechat.svg'
+import wecomIcon from '@/assets/messaging-icons/wecom.svg'
+
+type MessagingPlatform = 'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
 
 const platformIcons: Record<MessagingPlatform, string> = {
   telegram: telegramIcon,

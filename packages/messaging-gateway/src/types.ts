@@ -9,7 +9,7 @@
 // Platform types
 // ---------------------------------------------------------------------------
 
-'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
+export type PlatformType = 'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
 
 // ---------------------------------------------------------------------------
 // Logger

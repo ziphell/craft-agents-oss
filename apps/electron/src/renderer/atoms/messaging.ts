@@ -60,7 +60,7 @@ export type MessagingDialogState =
   | { kind: 'closed' }
   | {
       kind: 'pairing'
-      'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
+      platform: 'telegram' | 'whatsapp' | 'lark' | 'wechat' | 'wecom'
       sessionId: string
       code: string | null
       expiresAt: number | null
