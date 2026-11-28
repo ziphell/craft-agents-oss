@@ -95,6 +95,18 @@ export interface WecomClient {
   sendMessage(chatid: string, body: Record<string, unknown>): Promise<unknown>
   uploadMedia(buffer: Buffer, options: WecomUploadOptions): Promise<WecomUploadResult>
   replyTemplateCard(frame: WecomFrame, card: WecomCard): Promise<unknown>
+  /**
+   * One reply that carries rendered markdown *and* a card. This is how a
+   * structured body (a plan) can look right while keeping the buttons —
+   * `template_card` fields are plain text, a stream message is not.
+   */
+  replyStreamWithCard?(
+    frame: WecomFrame,
+    streamId: string,
+    content: string,
+    finish?: boolean,
+    options?: { templateCard?: WecomCard },
+  ): Promise<unknown>
   updateTemplateCard(frame: WecomFrame, card: WecomCard, userids?: string[]): Promise<unknown>
   replyMedia(frame: WecomFrame, mediaType: string, mediaId: string): Promise<unknown>
   sendMediaMessage(chatid: string, mediaType: string, mediaId: string): Promise<unknown>

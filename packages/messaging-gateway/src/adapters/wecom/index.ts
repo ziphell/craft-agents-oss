@@ -606,23 +606,57 @@ export class WeComAdapter implements PlatformAdapter {
     if (usable.length === 0) throw new Error('WeCom cards need at least one button')
 
     const taskId = `craft-${randomUUID()}`.slice(0, 120)
-    // A card has a title and a body; putting the whole text in both duplicated
-    // the heading. The first line becomes the title and the remainder the body.
+    const cardButtons = usable.map((button) => ({
+      text: clipChars(button.label, BUTTON_LABEL_MAX),
+      key: button.id,
+    }))
+
+    // Card fields are plain text, so structured markdown (a plan) would show
+    // its own syntax. When the body is structured or long, the text goes out as
+    // a *stream* message — which WeCom does render — and the card carries only
+    // the title and the buttons.
     const heading = plainText(firstLine(text))
-    const body = plainText(restAfterFirstLine(text))
+    const flatBody = plainText(restAfterFirstLine(text))
+    const structured = looksStructured(text) || flatBody.length > CARD_SUBTITLE_MAX
+
+    const entry = this.frameFor.get(channelId)
+    const fresh = entry && Date.now() - entry.at <= REPLY_WINDOW_MS
+
+    if (structured) {
+      const card: WecomButtonCard = {
+        card_type: 'button_interaction',
+        task_id: taskId,
+        ...(heading ? { main_title: { title: clipChars(heading, CARD_TITLE_MAX) } } : {}),
+        button_list: cardButtons,
+      }
+
+      if (fresh && entry && typeof client.replyStreamWithCard === 'function') {
+        await wecomRequest('replyStreamWithCard', () =>
+          client.replyStreamWithCard!(entry.frame, randomUUID(), text, true, {
+            templateCard: card,
+          }),
+        )
+        this.cards.set(taskId, { card, frame: entry.frame, chatId: channelId })
+      } else {
+        // No usable frame (or an SDK without the combined call): render the
+        // body as its own markdown message, then send the card on its own.
+        await this.sendText(channelId, text)
+        await wecomRequest('sendMessage', () =>
+          client.sendMessage(channelId, { msgtype: 'template_card', template_card: card }),
+        )
+      }
+
+      return { platform: 'wecom', channelId, messageId: taskId }
+    }
+
     const card: WecomButtonCard = {
       card_type: 'button_interaction',
       task_id: taskId,
       ...(heading ? { main_title: { title: clipChars(heading, CARD_TITLE_MAX) } } : {}),
-      ...(body ? { sub_title_text: clipChars(body, CARD_SUBTITLE_MAX) } : {}),
-      button_list: usable.map((button) => ({
-        text: clipChars(button.label, BUTTON_LABEL_MAX),
-        key: button.id,
-      })),
+      ...(flatBody ? { sub_title_text: clipChars(flatBody, CARD_SUBTITLE_MAX) } : {}),
+      button_list: cardButtons,
     }
 
-    const entry = this.frameFor.get(channelId)
-    const fresh = entry && Date.now() - entry.at <= REPLY_WINDOW_MS
     if (fresh && entry) {
       await wecomRequest('replyTemplateCard', () => client.replyTemplateCard(entry.frame, card))
       this.cards.set(taskId, { card, frame: entry.frame, chatId: channelId })
@@ -763,6 +797,11 @@ function extensionForAttachment(type: IncomingAttachment['type']): string {
 /** First line of a multi-line message, for a card title. */
 function firstLine(text: string): string {
   return text.split('\n').find((line) => line.trim().length > 0)?.trim() ?? ''
+}
+
+/** True when the text carries markdown structure worth rendering. */
+function looksStructured(text: string): boolean {
+  return /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```)/.test(text)
 }
 
 /** Everything after the first non-empty line, trimmed. */

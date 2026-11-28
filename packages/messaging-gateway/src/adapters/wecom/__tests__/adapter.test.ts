@@ -37,6 +37,7 @@ class FakeClient implements WecomClient {
   readonly media: Array<{ chatid: string; mediaType: string; mediaId: string }> = []
   readonly cards: WecomCard[] = []
   readonly cardUpdates: WecomCard[] = []
+  readonly streamCards: Array<{ content: string; card: WecomCard }> = []
   cardUpdateError: Error | null = null
   uploads = 0
   disconnected = false
@@ -88,6 +89,17 @@ class FakeClient implements WecomClient {
   async uploadMedia(_buffer: Buffer, _options: WecomUploadOptions): Promise<{ media_id: string }> {
     this.uploads += 1
     return { media_id: `media-${this.uploads}` }
+  }
+
+  async replyStreamWithCard(
+    _frame: WecomFrame,
+    _streamId: string,
+    content: string,
+    _finish = false,
+    options?: { templateCard?: WecomCard },
+  ): Promise<unknown> {
+    this.streamCards.push({ content, card: options?.templateCard as WecomCard })
+    return {}
   }
 
   async replyTemplateCard(_frame: WecomFrame, card: WecomCard): Promise<unknown> {
@@ -463,15 +475,17 @@ describe('WeComAdapter: interactive cards', () => {
         { id: 'plan:compact:t', label: '♻️ Accept & compact' },
       ])
 
-      const card = client.cards[0] as {
+      // Structured text is rendered as a stream message; the card keeps the
+      // heading only, so nothing is printed twice.
+      const streamed = client.streamCards[0]!
+      const card = streamed.card as {
         main_title?: { title?: string }
         sub_title_text?: string
         button_list: Array<{ text: string }>
       }
-      // Heading appears once, as the title; the body starts below it.
       expect(card.main_title?.title).toBe('📝 Plan ready for review')
-      expect(card.sub_title_text).toContain('计划：新建文件')
-      expect(card.sub_title_text).not.toContain('Plan ready for review')
+      expect(card.sub_title_text).toBeUndefined()
+      expect(streamed.content).toContain('# 计划：新建文件')
       // Two different actions must not render as the same label.
       expect(card.button_list.map((b) => b.text)).toEqual(['✅ Accept plan', '♻️ Accept & compact'])
     } finally {
@@ -485,17 +499,62 @@ describe('WeComAdapter: interactive cards', () => {
       client.emit('message.text', frameFor(textBody()))
       await until(() => client.listeners.has('message.text'))
 
+      // Structured text now goes out as a rendered stream; the card carries the
+      // heading only. What must hold either way: no raw syntax reaches the
+      // person — the stream renders it, the card never shows it.
       const plan = ['# 计划：新建 a.txt', '', '## 目标', '在会话目录创建文件 `a.txt`，内容见 **下图**'].join('\n')
       await adapter.sendButtons('user-1', plan, [{ id: 'plan:accept:t', label: '通过' }])
 
-      const card = client.cards[0] as { main_title?: { title?: string }; sub_title_text?: string }
+      const streamed = client.streamCards[0]!
+      const card = streamed.card as { main_title?: { title?: string }; sub_title_text?: string }
+      expect(streamed.content).toContain('# 计划：新建 a.txt')
       expect(card.main_title?.title).toBe('计划：新建 a.txt')
-      expect(card.sub_title_text).toContain('目标')
-      expect(card.sub_title_text).not.toContain('##')
-      expect(card.sub_title_text).not.toContain('`')
-      expect(card.sub_title_text).not.toContain('**')
-      expect(card.sub_title_text).toContain('a.txt')
-      expect(card.sub_title_text).toContain('下图')
+      expect(card.sub_title_text).toBeUndefined()
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
+  it('sends a structured body as a rendered stream with a button-only card', async () => {
+    const { adapter, client } = await makeAdapter()
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.has('message.text'))
+
+      const plan = ['📝 *Plan ready for review*', '', '# 计划：新建 a.txt', '', '## 目标', '- 步骤一'].join('\n')
+      const sent = await adapter.sendButtons('user-1', plan, [
+        { id: 'plan:accept:t', label: '✅ Accept plan' },
+      ])
+
+      // Card fields cannot render markdown, so the body goes out as a stream
+      // message (markdown rendered) and the card keeps only title + buttons.
+      expect(client.streamCards).toHaveLength(1)
+      expect(client.streamCards[0]?.content).toContain('# 计划：新建 a.txt')
+      const card = client.streamCards[0]?.card as {
+        main_title?: { title?: string }
+        sub_title_text?: string
+        button_list: Array<{ key: string }>
+      }
+      expect(card.sub_title_text).toBeUndefined()
+      expect(card.button_list.map((b) => b.key)).toEqual(['plan:accept:t'])
+      expect(sent.messageId.length).toBeGreaterThan(0)
+      expect(client.cards).toHaveLength(0)
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
+  it('keeps short prompts as a single card', async () => {
+    const { adapter, client } = await makeAdapter()
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.has('message.text'))
+
+      await adapter.sendButtons('user-1', '是否允许执行这条命令？', [
+        { id: 'perm:allow:r1', label: '✅ 允许' },
+      ])
+      expect(client.streamCards).toHaveLength(0)
+      expect(client.cards).toHaveLength(1)
     } finally {
       await adapter.destroy()
     }
