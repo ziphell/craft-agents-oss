@@ -17,6 +17,7 @@ import { join } from 'node:path'
 import type { IncomingMessage } from '../../../types'
 import { WeComAdapter, WECOM_MAX_CONTENT_BYTES } from '../index'
 import type {
+  WecomCard,
   WecomClient,
   WecomFrame,
   WecomUploadOptions,
@@ -34,6 +35,9 @@ class FakeClient implements WecomClient {
   readonly streamCalls: Array<{ streamId: string; content: string; finish: boolean; reqId: string }> = []
   readonly pushes: Array<{ chatid: string; body: Record<string, unknown> }> = []
   readonly media: Array<{ chatid: string; mediaType: string; mediaId: string }> = []
+  readonly cards: WecomCard[] = []
+  readonly cardUpdates: WecomCard[] = []
+  cardUpdateError: Error | null = null
   uploads = 0
   disconnected = false
   authFails = false
@@ -84,6 +88,17 @@ class FakeClient implements WecomClient {
   async uploadMedia(_buffer: Buffer, _options: WecomUploadOptions): Promise<{ media_id: string }> {
     this.uploads += 1
     return { media_id: `media-${this.uploads}` }
+  }
+
+  async replyTemplateCard(_frame: WecomFrame, card: WecomCard): Promise<unknown> {
+    this.cards.push(card)
+    return {}
+  }
+
+  async updateTemplateCard(_frame: WecomFrame, card: WecomCard): Promise<unknown> {
+    if (this.cardUpdateError) throw this.cardUpdateError
+    this.cardUpdates.push(card)
+    return {}
   }
 
   async replyMedia(frame: WecomFrame, mediaType: string, mediaId: string): Promise<unknown> {
@@ -407,5 +422,151 @@ describe('WeComAdapter: credential parsing', () => {
     })
     expect(() => parseWeComCredentials(JSON.stringify({ botId: 'a' }))).toThrow(/secret/)
     expect(() => parseWeComCredentials('')).toThrow(/missing/)
+  })
+})
+
+describe('WeComAdapter: interactive cards', () => {
+  it('sends a button card and returns its task id', async () => {
+    const { adapter, client } = await makeAdapter()
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.has('message.text'))
+
+      const sent = await adapter.sendButtons('user-1', '是否允许执行这条命令？', [
+        { id: 'perm:allow:r1', label: '✅ 允许' },
+        { id: 'perm:deny:r1', label: '❌ 拒绝' },
+      ])
+
+      expect(client.cards).toHaveLength(1)
+      const card = client.cards[0] as {
+        card_type: string
+        task_id: string
+        button_list: Array<{ text: string; key: string }>
+      }
+      expect(card.card_type).toBe('button_interaction')
+      expect(card.button_list.map((b) => b.key)).toEqual(['perm:allow:r1', 'perm:deny:r1'])
+      expect(card.task_id).toBe(sent.messageId)
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
+  it('keeps at most six buttons', async () => {
+    const { adapter, client } = await makeAdapter()
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.has('message.text'))
+
+      const buttons = Array.from({ length: 9 }, (_, i) => ({ id: `b${i}`, label: `B${i}` }))
+      await adapter.sendButtons('user-1', '选一个', buttons)
+      const card = client.cards[0] as { button_list: Array<{ key: string }> }
+      expect(card.button_list).toHaveLength(6)
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
+  it('acknowledges a click before the decision finishes, then closes it', async () => {
+    const client = new FakeClient()
+    const adapter = new WeComAdapter()
+    const presses: Array<{ buttonId: string; channelId: string; messageId: string }> = []
+    let updatesAtHandlerEntry = -1
+    let releaseHandler: (() => void) | null = null
+
+    adapter.onButtonPress(async (press) => {
+      updatesAtHandlerEntry = client.cardUpdates.length
+      presses.push({ buttonId: press.buttonId, channelId: press.channelId, messageId: press.messageId })
+      await new Promise<void>((resolve) => {
+        releaseHandler = resolve
+      })
+    })
+
+    await adapter.initialize({
+      token: credentials,
+      clientFactory: () => client,
+      streamFinishDebounceMs: 20,
+    })
+
+    try {
+      client.emit('message.text', frameFor(textBody({ chattype: 'group', chatid: 'chat-7' })))
+      await until(() => client.listeners.has('message.text'))
+
+      const sent = await adapter.sendButtons('chat-7', '批准计划？', [
+        { id: 'plan:accept:t1', label: '通过' },
+      ])
+
+      client.emit('event.template_card_event', {
+        headers: { req_id: 'req-click' },
+        body: {
+          msgid: 'ev-1',
+          chattype: 'group',
+          chatid: 'chat-7',
+          from: { userid: 'user-1' },
+          msgtype: 'event',
+          event: { eventtype: 'template_card_event', event_key: 'plan:accept:t1', task_id: sent.messageId },
+        },
+      })
+
+      // The acknowledgement must already be on the wire when the handler
+      // starts — WeCom closes the update window after five seconds.
+      await until(() => presses.length > 0)
+      expect(updatesAtHandlerEntry).toBe(1)
+      expect((client.cardUpdates[0] as { sub_title_text?: string }).sub_title_text).toContain('已收到')
+      expect(presses[0]).toMatchObject({
+        buttonId: 'plan:accept:t1',
+        channelId: 'chat-7',
+        messageId: sent.messageId,
+      })
+
+      releaseHandler?.()
+      await until(() => client.cardUpdates.length > 1)
+      expect((client.cardUpdates[1] as { sub_title_text?: string }).sub_title_text).toContain('已处理')
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
+  it('still delivers the decision when the card cannot be updated', async () => {
+    const { adapter, client } = await makeAdapter()
+    const pressed: string[] = []
+    adapter.onButtonPress(async (press) => {
+      pressed.push(press.buttonId)
+    })
+    client.cardUpdateError = new Error('update window closed')
+
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.has('message.text'))
+      const sent = await adapter.sendButtons('user-1', '批准？', [{ id: 'plan:accept:t2', label: '通过' }])
+
+      client.emit('event.template_card_event', {
+        headers: { req_id: 'req-click' },
+        body: {
+          chattype: 'single',
+          from: { userid: 'user-1' },
+          event: { eventtype: 'template_card_event', event_key: 'plan:accept:t2', task_id: sent.messageId },
+        },
+      })
+
+      await until(() => pressed.length > 0)
+      expect(pressed).toEqual(['plan:accept:t2'])
+    } finally {
+      await adapter.destroy()
+    }
+  })
+
+  it('closes a card by replacing it with a plain notice', async () => {
+    const { adapter, client } = await makeAdapter()
+    try {
+      client.emit('message.text', frameFor(textBody()))
+      await until(() => client.listeners.has('message.text'))
+      const sent = await adapter.sendButtons('user-1', '批准？', [{ id: 'a', label: 'A' }])
+
+      await adapter.clearButtons('user-1', sent.messageId)
+      const last = client.cardUpdates.at(-1) as { card_type: string }
+      expect(last.card_type).toBe('text_notice')
+    } finally {
+      await adapter.destroy()
+    }
   })
 })

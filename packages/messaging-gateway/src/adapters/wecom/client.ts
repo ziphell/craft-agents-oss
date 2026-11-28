@@ -94,6 +94,8 @@ export interface WecomClient {
   ): Promise<unknown>
   sendMessage(chatid: string, body: Record<string, unknown>): Promise<unknown>
   uploadMedia(buffer: Buffer, options: WecomUploadOptions): Promise<WecomUploadResult>
+  replyTemplateCard(frame: WecomFrame, card: WecomCard): Promise<unknown>
+  updateTemplateCard(frame: WecomFrame, card: WecomCard, userids?: string[]): Promise<unknown>
   replyMedia(frame: WecomFrame, mediaType: string, mediaId: string): Promise<unknown>
   sendMediaMessage(chatid: string, mediaType: string, mediaId: string): Promise<unknown>
   downloadFile(url: string, aesKey?: string): Promise<{ buffer: Buffer; filename?: string }>
@@ -169,4 +171,39 @@ export function describeWecomError(err: unknown): string {
 export function isDisconnectedEvent(frame: WecomFrame | undefined): boolean {
   const body = frame?.body as { event?: { eventtype?: string } } | undefined
   return body?.event?.eventtype === 'disconnected_event'
+}
+
+/**
+ * The slice of WeCom's `template_card` this channel builds.
+ *
+ * `button_interaction` is the only card type used: it renders 1–6 buttons and
+ * reports a click as `event.template_card_event` carrying the pressed button's
+ * `key`, which maps onto `ButtonPress.buttonId`.
+ */
+export interface WecomButtonCard {
+  card_type: 'button_interaction'
+  /** Required and unique per bot; also how an update finds the card. */
+  task_id: string
+  main_title?: { title?: string; desc?: string }
+  sub_title_text?: string
+  button_list: Array<{ text: string; key: string; style?: number }>
+}
+
+/** Card used to close the interaction (`clearButtons`). */
+export interface WecomNoticeCard {
+  card_type: 'text_notice'
+  task_id: string
+  main_title?: { title?: string }
+  sub_title_text?: string
+}
+
+/** Any card this channel sends or updates. */
+export type WecomCard = WecomButtonCard | WecomNoticeCard
+
+/** A click arrives as `body.event = { event_key, task_id }` on this frame. */
+export interface WecomTemplateCardEventBody {
+  chatid?: string
+  chattype?: 'single' | 'group'
+  from?: { userid?: string }
+  event?: { eventtype?: string; event_key?: string; task_id?: string }
 }

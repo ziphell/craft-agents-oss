@@ -43,8 +43,19 @@ import {
   type WeComCredentials,
   type WecomFrame,
   type WecomMessageBody,
+  type WecomTemplateCardEventBody,
+  type WecomButtonCard,
+  type WecomCard,
+  type WecomNoticeCard,
 } from './client'
 import { clipToByteLimit, stripLeadingMention } from './format'
+
+/** WeCom renders at most six buttons per card. */
+export const WECOM_MAX_BUTTONS = 6
+/** Card text fields are advisory limits; clip so the card never fails to render. */
+const CARD_TITLE_MAX = 26
+const CARD_SUBTITLE_MAX = 112
+const BUTTON_LABEL_MAX = 10
 
 /** Platform cap for one reply, in UTF-8 bytes. */
 export const WECOM_MAX_CONTENT_BYTES = 20480
@@ -114,8 +125,9 @@ export class WeComAdapter implements PlatformAdapter {
   readonly capabilities: AdapterCapabilities = {
     // `replyStream` rewrites the same bubble, so the renderer may keep editing.
     messageEditing: true,
-    inlineButtons: false,
-    maxButtons: 0,
+    inlineButtons: true,
+    /** WeCom renders at most six buttons on a `button_interaction` card. */
+    maxButtons: WECOM_MAX_BUTTONS,
     maxMessageLength: TEXT_LIMIT_CHARS,
     markdown: 'wecom-markdown',
     webhookSupport: false,
@@ -134,6 +146,12 @@ export class WeComAdapter implements PlatformAdapter {
   private readonly chats = new Map<string, ChatReplyState>()
   /** Wall-clock of the last frame we could still reply on, per chat. */
   private readonly lastFrameAt = new Map<string, number>()
+  /**
+   * Cards we sent, keyed by `task_id`. A click must be acknowledged on the
+   * event's own frame within five seconds, and the acknowledgement is an
+   * update of this exact card.
+   */
+  private readonly cards = new Map<string, { card: WecomButtonCard; frame: WecomFrame; chatId: string }>()
 
   async initialize(config: PlatformConfig): Promise<void> {
     const cfg = config as WeComAdapterConfig
@@ -195,6 +213,7 @@ export class WeComAdapter implements PlatformAdapter {
     }
     this.chats.clear()
     this.lastFrameAt.clear()
+    this.cards.clear()
     this.markConnected(false)
     try {
       this.client?.disconnect()
@@ -255,6 +274,10 @@ export class WeComAdapter implements PlatformAdapter {
         error: describeWecomError(err),
       })
     })
+    client.on('event.template_card_event', (frame: WecomFrame) => {
+      this.handleCardClick(frame)
+    })
+
     client.on('event.disconnected_event', () => {
       // Another client (another workspace, or open-webui) authenticated with
       // the same bot id. Reconnecting would fight it in a loop.
@@ -554,13 +577,143 @@ export class WeComAdapter implements PlatformAdapter {
     return { platform: 'wecom', channelId, messageId: uploaded.media_id }
   }
 
+  /**
+   * Send an interactive card with up to six buttons.
+   *
+   * The card is the only surface WeCom offers for a tappable decision, and it
+   * must be addressed by `task_id` afterwards (a card can only be replied to
+   * once, but it can be *updated* as often as the reply window allows).
+   */
   async sendButtons(
-    _channelId: string,
-    _text: string,
-    _buttons: InlineButton[],
+    channelId: string,
+    text: string,
+    buttons: InlineButton[],
     _opts?: SendOptions,
   ): Promise<SentMessage> {
-    throw new Error('WeCom replies do not carry inline buttons here')
+    const client = this.requireClient()
+    const usable = buttons.slice(0, WECOM_MAX_BUTTONS)
+    if (buttons.length > usable.length) {
+      this.log.warn('[wecom] card supports at most six buttons; extras dropped', {
+        event: 'wecom_buttons_truncated',
+        given: buttons.length,
+        kept: usable.length,
+      })
+    }
+    if (usable.length === 0) throw new Error('WeCom cards need at least one button')
+
+    const taskId = `craft-${randomUUID()}`.slice(0, 120)
+    const card: WecomButtonCard = {
+      card_type: 'button_interaction',
+      task_id: taskId,
+      main_title: { title: clipChars(firstLine(text), CARD_TITLE_MAX) },
+      ...(text.trim() ? { sub_title_text: clipChars(text, CARD_SUBTITLE_MAX) } : {}),
+      button_list: usable.map((button) => ({
+        text: clipChars(button.label, BUTTON_LABEL_MAX),
+        key: button.id,
+      })),
+    }
+
+    const entry = this.frameFor.get(channelId)
+    const fresh = entry && Date.now() - entry.at <= REPLY_WINDOW_MS
+    if (fresh && entry) {
+      await wecomRequest('replyTemplateCard', () => client.replyTemplateCard(entry.frame, card))
+      this.cards.set(taskId, { card, frame: entry.frame, chatId: channelId })
+    } else {
+      // Outside the reply window the card goes out proactively.
+      await wecomRequest('sendMessage', () =>
+        client.sendMessage(channelId, { msgtype: 'template_card', template_card: card }),
+      )
+      // No frame to update it with later; a click still routes, it just cannot
+      // be acknowledged in place.
+    }
+
+    return { platform: 'wecom', channelId, messageId: taskId }
+  }
+
+  /**
+   * Handle a button click.
+   *
+   * WeCom expects the card to be acknowledged on the *event's* frame within
+   * five seconds, while the decision itself may take a minute of agent work —
+   * so the acknowledgement is sent first and the handler runs after it.
+   */
+  private handleCardClick(frame: WecomFrame): void {
+    const body = (frame.body ?? {}) as WecomTemplateCardEventBody
+    const taskId = String(body.event?.task_id ?? '')
+    const buttonId = String(body.event?.event_key ?? '')
+    const chatId =
+      body.chattype === 'group' && body.chatid ? body.chatid : String(body.from?.userid ?? '')
+    if (!buttonId || !chatId) {
+      this.log.warn('[wecom] template card event without a button or chat', {
+        event: 'wecom_card_event_incomplete',
+        taskId,
+      })
+      return
+    }
+
+    void (async () => {
+      await this.updateCard(frame, taskId, '⏳ 已收到，正在处理…')
+      try {
+        await this.buttonHandler?.({
+          platform: 'wecom',
+          channelId: chatId,
+          messageId: taskId,
+          senderId: String(body.from?.userid ?? chatId),
+          buttonId,
+        })
+      } finally {
+        await this.updateCard(frame, taskId, '✅ 已处理')
+      }
+    })()
+  }
+
+  /**
+   * Replace the card's subtitle. Failures are soft: the decision has already
+   * been delivered, and a cosmetic update must not turn into an error.
+   */
+  private async updateCard(frame: WecomFrame, taskId: string, subtitle: string): Promise<void> {
+    const client = this.client
+    const stored = this.cards.get(taskId)
+    if (!client || !stored) return
+    const updated: WecomButtonCard = { ...stored.card, sub_title_text: subtitle }
+    try {
+      await client.updateTemplateCard(frame, updated)
+      this.cards.set(taskId, { ...stored, card: updated })
+    } catch (err) {
+      this.log.warn('[wecom] card update failed', {
+        event: 'wecom_card_update_failed',
+        taskId,
+        error: describeWecomError(err),
+      })
+    }
+  }
+
+  /**
+   * Close a card once its decision is stale (the agent moved on, or the plan
+   * was resolved elsewhere). WeCom can only update a card through a frame, so
+   * this reuses the frame the card was sent on and stays quiet on failure.
+   */
+  async clearButtons(channelId: string, messageId: string, _opts?: SendOptions): Promise<void> {
+    const client = this.client
+    const stored = this.cards.get(messageId)
+    if (!client || !stored) return
+    this.cards.delete(messageId)
+
+    const notice: WecomNoticeCard = {
+      card_type: 'text_notice',
+      task_id: stored.card.task_id,
+      ...(stored.card.main_title ? { main_title: stored.card.main_title } : {}),
+      sub_title_text: '（已结束）',
+    }
+    try {
+      await client.updateTemplateCard(stored.frame, notice)
+    } catch (err) {
+      this.log.info('[wecom] could not clear card buttons', {
+        event: 'wecom_card_clear_failed',
+        channelId,
+        error: describeWecomError(err),
+      })
+    }
   }
 
   async sendTyping(_channelId: string, _opts?: SendOptions): Promise<void> {
@@ -590,4 +743,15 @@ function extensionForAttachment(type: IncomingAttachment['type']): string {
     default:
       return '.bin'
   }
+}
+
+/** First line of a multi-line message, for a card title. */
+function firstLine(text: string): string {
+  return text.split('\n').find((line) => line.trim().length > 0)?.trim() ?? ''
+}
+
+/** Clip by characters without splitting a surrogate pair. */
+function clipChars(text: string, max: number): string {
+  const chars = [...text]
+  return chars.length <= max ? text : `${chars.slice(0, Math.max(0, max - 1)).join('')}…`
 }

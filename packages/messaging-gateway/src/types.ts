@@ -300,11 +300,11 @@ export const DEFAULT_BINDING_CONFIG: BindingConfig = {
 
 /**
  * Platforms whose replies cannot carry inline buttons — approvals have to
- * happen in the app. WeCom edits messages (streaming) but its buttons live on
- * template cards, which are not a reply surface this gateway drives yet.
+ * happen in the app. WhatsApp is the only one left: WeCom drives template
+ * cards, Lark drives interactive cards, Telegram an inline keyboard.
  */
 function hasInlineButtons(platform: PlatformType): boolean {
-  return platform !== 'whatsapp' && platform !== 'wecom'
+  return platform !== 'whatsapp'
 }
 
 export function getDefaultBindingConfig(platform: PlatformType): BindingConfig {
