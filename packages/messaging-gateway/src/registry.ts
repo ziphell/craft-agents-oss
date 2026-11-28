@@ -22,6 +22,8 @@ import type {
   IMessagingGatewayRegistry,
   MessagingBindingInfo,
   MessagingConfigInfo,
+  WeChatQrStartInfo,
+  WeChatQrStatusInfo,
 } from '@craft-agent/server-core/handlers'
 
 import { MessagingGateway } from './gateway'
@@ -30,6 +32,9 @@ import { PairingCodeManager } from './pairing'
 import { TelegramAdapter } from './adapters/telegram/index'
 import { WhatsAppAdapter, type WhatsAppEvent } from './adapters/whatsapp/index'
 import { LarkAdapter, parseLarkCredentials, type LarkCredentials } from './adapters/lark/index'
+import { WeChatAdapter } from './adapters/wechat/index'
+import { WeChatQrSessions } from './adapters/wechat/wechat_qr'
+import { parseWeChatCredentials, type WeChatCredentials } from './adapters/wechat/ilink'
 import { TopicRegistry } from './topic-registry'
 import type { SessionEvent } from './renderer'
 import type { EventSinkFn } from './event-fanout'
@@ -88,6 +93,10 @@ interface WorkspaceState {
   botUsernames: Partial<Record<PlatformType, string>>
   whatsapp: WhatsAppAdapter | null
   whatsappOffEvent?: () => void
+  /** In-process WeChat (iLink) adapter; null until bound and connected. */
+  wechat: WeChatAdapter | null
+  /** QR binding sessions for the WeChat channel (one live session at a time). */
+  wechatQr: WeChatQrSessions | null
   runtime: Record<PlatformType, MessagingPlatformRuntimeInfo>
 }
 
@@ -161,6 +170,22 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
       void this.tryConnectLark(workspaceId, state).catch((err) => {
         this.log.error('background Lark connect failed', {
           event: 'lark_connect_failed',
+          workspaceId,
+          error: err,
+        })
+      })
+    }
+
+    if (isPlatformConfigured(config, 'wechat')) {
+      this.setPlatformRuntime(workspaceId, state, 'wechat', {
+        configured: true,
+        connected: false,
+        state: 'connecting',
+        lastError: undefined,
+      })
+      void this.tryConnectWechat(workspaceId, state).catch((err) => {
+        this.log.error('background WeChat connect failed', {
+          event: 'wechat_connect_failed',
           workspaceId,
           error: err,
         })
@@ -250,6 +275,8 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
       await state.gateway.unregisterAdapter('telegram').catch(() => {})
       await state.gateway.unregisterAdapter('whatsapp').catch(() => {})
       await state.gateway.unregisterAdapter('lark').catch(() => {})
+      await state.gateway.unregisterAdapter('wechat').catch(() => {})
+      state.wechat = null
       state.whatsappOffEvent?.()
       state.whatsappOffEvent = undefined
       state.whatsapp = null
@@ -274,10 +301,17 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
         identity: undefined,
         lastError: undefined,
       })
+      this.setPlatformRuntime(workspaceId, state, 'wechat', {
+        configured: false,
+        connected: false,
+        state: 'disconnected',
+        identity: undefined,
+        lastError: undefined,
+      })
       return
     }
 
-    for (const platform of ['telegram', 'whatsapp', 'lark'] as const) {
+    for (const platform of ['telegram', 'whatsapp', 'lark', 'wechat'] as const) {
       const configured = isPlatformConfigured(cfg, platform)
       if (!configured && state.gateway.getAdapter(platform)) {
         await state.gateway.unregisterAdapter(platform).catch(() => {})
@@ -722,6 +756,11 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
       }
     }
 
+    if (platform === 'wechat') {
+      state.wechat = null
+      this.releaseWechatToken(workspaceId)
+    }
+
     await state.gateway.unregisterAdapter(platform).catch(() => {})
     state.botUsernames[platform] = undefined
     this.pairing.clearWorkspace(workspaceId)
@@ -778,6 +817,241 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
         })
         throw err
       }
+    }
+
+    if (platform === 'wechat') {
+      // Cursor and peer tokens are per-binding state: a forgotten binding must
+      // not replay old peers into a freshly bound bot.
+      const statePath = join(this.opts.getMessagingDir(workspaceId), 'wechat-state.json')
+      try {
+        rmSync(statePath, { force: true })
+      } catch (err) {
+        this.log.warn('failed to forget WeChat channel state', {
+          event: 'wechat_state_forget_failed',
+          workspaceId,
+          statePath,
+          error: err,
+        })
+      }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // WeChat (iLink) — QR binding and channel lifecycle
+  // -------------------------------------------------------------------------
+
+  /**
+   * One `bot_token` may only be long-polled by one workspace at a time: two
+   * pollers split the update stream between them (each poll consumes what the
+   * other would have seen), which presents as "the agent randomly stops
+   * replying". The map is the guard, and the error message is what the
+   * operator sees if they try to bind the same WeChat account twice.
+   */
+  private readonly wechatTokenOwners = new Map<string, string>()
+  /** Sessions whose credentials have already been applied (poll is idempotent). */
+  private readonly wechatAppliedSessions = new Set<string>()
+
+  private wechatOwnerConflict(workspaceId: string, botToken: string): string | null {
+    for (const [token, owner] of this.wechatTokenOwners) {
+      if (token === botToken && owner !== workspaceId) return owner
+    }
+    return null
+  }
+
+  private releaseWechatToken(workspaceId: string): void {
+    for (const [token, owner] of this.wechatTokenOwners) {
+      if (owner === workspaceId) this.wechatTokenOwners.delete(token)
+    }
+  }
+
+  /** Start a QR binding session; the UI renders `qrPayload` as the QR image. */
+  async startWechatQrLogin(workspaceId: string): Promise<WeChatQrStartInfo> {
+    const state = this.workspaces.get(workspaceId) ?? this.bootstrapWorkspace(workspaceId)
+    state.wechatQr ??= new WeChatQrSessions(this.log)
+    const session = await state.wechatQr.start()
+    if (!session.qrPayload) throw new Error('iLink 未返回可扫描的二维码，请重试')
+    return {
+      sessionId: session.sessionId,
+      qrPayload: session.qrPayload,
+      expiresAt: session.expiresAt,
+    }
+  }
+
+  /**
+   * Advance one QR session. On `confirmed` the credentials are written to the
+   * credential store and the adapter is (re)started exactly once, even if the
+   * dialog polls again.
+   */
+  async getWechatQrStatus(workspaceId: string, sessionId: string): Promise<WeChatQrStatusInfo> {
+    const state = this.workspaces.get(workspaceId)
+    if (!state?.wechatQr) throw new Error('微信扫码会话不存在，请重新发起绑定')
+
+    const session = await state.wechatQr.poll(sessionId)
+    if (!session) throw new Error('微信扫码会话已失效，请重新发起绑定')
+
+    if (session.status === 'confirmed' && session.credentials) {
+      if (!this.wechatAppliedSessions.has(session.sessionId)) {
+        this.wechatAppliedSessions.add(session.sessionId)
+        try {
+          await this.applyWechatCredentials(workspaceId, state, session.credentials)
+        } catch (err) {
+          return {
+            status: 'error',
+            error: err instanceof Error ? err.message : String(err),
+          }
+        }
+      }
+      return { status: 'confirmed', connected: true }
+    }
+
+    return {
+      status: session.status,
+      ...(session.error ? { error: session.error } : {}),
+    }
+  }
+
+  cancelWechatQrLogin(workspaceId: string, sessionId: string): void {
+    this.workspaces.get(workspaceId)?.wechatQr?.cancel(sessionId)
+  }
+
+  private async applyWechatCredentials(
+    workspaceId: string,
+    state: WorkspaceState,
+    credentials: WeChatCredentials,
+  ): Promise<void> {
+    const conflict = this.wechatOwnerConflict(workspaceId, credentials.botToken)
+    if (conflict) {
+      throw new Error('这个微信机器人已被另一个工作区占用（同一个 bot 只能维持一个长轮询连接）')
+    }
+
+    await this.opts.credentialManager.set(
+      { type: 'messaging_bearer', workspaceId, name: 'wechat' },
+      { value: JSON.stringify(credentials) },
+    )
+
+    state.configStore.update({
+      enabled: true,
+      platforms: {
+        wechat: {
+          enabled: true,
+          ...(credentials.ilinkBotId ? { ilinkBotId: credentials.ilinkBotId } : {}),
+        },
+      },
+    })
+
+    this.setPlatformRuntime(workspaceId, state, 'wechat', {
+      configured: true,
+      connected: false,
+      state: 'connecting',
+      lastError: undefined,
+    })
+
+    await this.tryConnectWechat(workspaceId, state)
+    await state.gateway.start()
+  }
+
+  private async tryConnectWechat(workspaceId: string, state: WorkspaceState): Promise<void> {
+    const cred = await this.opts.credentialManager
+      .get({ type: 'messaging_bearer', workspaceId, name: 'wechat' })
+      .catch(() => null)
+
+    if (!cred?.value) {
+      this.setPlatformRuntime(workspaceId, state, 'wechat', {
+        configured: true,
+        connected: false,
+        state: 'error',
+        lastError: '微信凭据缺失，请重新扫码绑定。',
+      })
+      return
+    }
+
+    let creds: WeChatCredentials
+    try {
+      creds = parseWeChatCredentials(cred.value)
+    } catch (err) {
+      this.setPlatformRuntime(workspaceId, state, 'wechat', {
+        configured: true,
+        connected: false,
+        state: 'error',
+        lastError: err instanceof Error ? err.message : '微信凭据格式不正确',
+      })
+      return
+    }
+
+    const conflict = this.wechatOwnerConflict(workspaceId, creds.botToken)
+    if (conflict) {
+      this.setPlatformRuntime(workspaceId, state, 'wechat', {
+        configured: true,
+        connected: false,
+        state: 'error',
+        lastError: '这个微信机器人已被另一个工作区占用（同一个 bot 只能维持一个长轮询连接）',
+      })
+      return
+    }
+
+    await state.gateway.unregisterAdapter('wechat').catch((err) => {
+      this.log.warn('unregisterAdapter(wechat) failed (non-fatal)', {
+        event: 'wechat_unregister_failed',
+        workspaceId,
+        error: err,
+      })
+    })
+
+    try {
+      const adapter = new WeChatAdapter()
+      await adapter.initialize({
+        token: cred.value,
+        logger: this.log.child({
+          component: 'wechat-adapter',
+          workspaceId,
+          platform: 'wechat',
+        }),
+        stateDir: this.opts.getMessagingDir(workspaceId),
+        onSessionExpired: () => {
+          this.releaseWechatToken(workspaceId)
+          this.setPlatformRuntime(workspaceId, state, 'wechat', {
+            configured: true,
+            connected: false,
+            state: 'reconnect_required',
+            identity: adapter.getIdentity(),
+            lastError: '微信绑定已失效（可能已被新的扫码顶替），请重新扫码。',
+          })
+        },
+        onConnectionChanged: (connected: boolean) => {
+          this.setPlatformRuntime(workspaceId, state, 'wechat', {
+            configured: true,
+            connected,
+            state: connected ? 'connected' : 'error',
+            identity: adapter.getIdentity(),
+            ...(connected ? { lastError: undefined } : { lastError: '与 iLink 的连接中断，正在重试。' }),
+          })
+        },
+      })
+
+      state.wechat = adapter
+      this.wechatTokenOwners.set(creds.botToken, workspaceId)
+      state.gateway.registerAdapter(adapter)
+
+      this.setPlatformRuntime(workspaceId, state, 'wechat', {
+        configured: true,
+        connected: true,
+        state: 'connected',
+        identity: adapter.getIdentity() ?? creds.ilinkBotId ?? 'WeChat',
+        lastError: undefined,
+      })
+    } catch (err) {
+      this.log.error('failed to connect WeChat', {
+        event: 'wechat_connect_failed',
+        workspaceId,
+        error: err,
+      })
+      this.setPlatformRuntime(workspaceId, state, 'wechat', {
+        configured: true,
+        connected: false,
+        state: 'error',
+        lastError: err instanceof Error ? err.message : String(err),
+      })
+      throw err
     }
   }
 
@@ -1011,6 +1285,8 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
       topicRegistry,
       botUsernames: {},
       whatsapp: null,
+      wechat: null,
+      wechatQr: null,
       runtime: {
         telegram: createRuntime('telegram', isPlatformConfigured(cfg, 'telegram')),
         whatsapp: createRuntime('whatsapp', isPlatformConfigured(cfg, 'whatsapp')),
@@ -1532,7 +1808,7 @@ function toBindingInfo(b: ChannelBinding): MessagingBindingInfo {
 }
 
 function isKnownPlatform(p: string): p is PlatformType {
-  return p === 'telegram' || p === 'whatsapp' || p === 'lark'
+  return p === 'telegram' || p === 'whatsapp' || p === 'lark' || p === 'wechat'
 }
 
 function capitalize(value: string): string {
