@@ -36,7 +36,11 @@ export const DEFAULT_WECHAT_QR_BOT_TYPE = 3
 const DEFAULT_LONGPOLL_TIMEOUT_SEC = 35
 const API_TIMEOUT_MS = 15_000
 const CDN_TIMEOUT_MS = 30_000
-const QR_TIMEOUT_MS = 15_000
+/**
+ * The status endpoint may hold the request while the phone is being scanned,
+ * so this has to be generous — a short timeout reads as "binding failed".
+ */
+const QR_TIMEOUT_MS = 35_000
 
 const NOOP_LOGGER: MessagingLogger = {
   info: () => {},

@@ -133,6 +133,32 @@ describe('WeChatQrSessions', () => {
     expect(result?.error).toContain('canceled')
   })
 
+  it('survives a timed-out status poll instead of failing the binding', async () => {
+    let polls = 0
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/ilink/bot/get_bot_qrcode')) {
+        return new Response(JSON.stringify({ ret: 0, qrcode: 'code-1', qrcode_img_content: 'https://lite/1' }), {
+          status: 200,
+        })
+      }
+      polls += 1
+      // First status poll times out (fetch rejects), second answers normally.
+      if (polls === 1) throw new Error('The operation was aborted due to timeout')
+      return new Response(JSON.stringify({ status: 'wait' }), { status: 200 })
+    }) as typeof fetch
+
+    const sessions = new WeChatQrSessions()
+    const started = await sessions.start()
+
+    const afterTimeout = await sessions.poll(started.sessionId)
+    expect(afterTimeout?.status).toBe('wait')
+    expect(afterTimeout?.error).toBeUndefined()
+
+    const recovered = await sessions.poll(started.sessionId)
+    expect(recovered?.status).toBe('wait')
+  })
+
   it('retries the QR fetch when iLink answers without the scannable payload', async () => {
     let qrCalls = 0
     globalThis.fetch = (async (input: RequestInfo | URL) => {

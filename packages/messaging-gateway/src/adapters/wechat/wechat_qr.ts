@@ -33,6 +33,12 @@ const NOOP_LOGGER: MessagingLogger = {
 const QR_TTL_MS = 8 * 60 * 1000
 /** How many times an expired code is silently replaced before we surface it. */
 const MAX_EXPIRED_REFRESH = 3
+/**
+ * Consecutive failed status polls tolerated before the session is failed.
+ * iLink's status call can time out on a slow network while the binding is
+ * still in progress; one timeout must not kill a scan the user already did.
+ */
+const MAX_POLL_ERRORS = 5
 
 export interface WeChatQrSession {
   sessionId: string
@@ -51,6 +57,8 @@ interface InternalSession extends WeChatQrSession {
   qrcode: string
   /** Host to poll against — may be replaced by `scaned_but_redirect`. */
   baseUrl: string
+  /** Consecutive transport failures; reset on any successful poll. */
+  pollErrors: number
 }
 
 function view(session: InternalSession): WeChatQrSession {
@@ -93,6 +101,7 @@ export class WeChatQrSessions {
       baseUrl: '',
       expiresAt: Date.now() + QR_TTL_MS,
       refreshCount: 0,
+      pollErrors: 0,
     }
     this.sessions.set(session.sessionId, session)
     this.log.info('QR binding session started', {
@@ -127,7 +136,24 @@ export class WeChatQrSessions {
       return view(session)
     }
 
-    const status = await pollWeChatQrStatus(session.qrcode, session.baseUrl || undefined)
+    let status
+    try {
+      status = await pollWeChatQrStatus(session.qrcode, session.baseUrl || undefined)
+      session.pollErrors = 0
+    } catch (err) {
+      session.pollErrors += 1
+      this.log.warn('QR status poll failed', {
+        event: 'wechat_qr_poll_failed',
+        sessionId,
+        attempt: session.pollErrors,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      if (session.pollErrors >= MAX_POLL_ERRORS) {
+        session.status = 'error'
+        session.error = '无法连接 iLink 查询扫码状态，请检查网络后重试'
+      }
+      return view(session)
+    }
 
     if (status.redirectBaseUrl) {
       session.baseUrl = status.redirectBaseUrl
