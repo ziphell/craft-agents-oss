@@ -39,9 +39,11 @@ $RootDir = Split-Path -Parent (Split-Path -Parent $ElectronDir)
 
 Write-Host "=== Building Craft Agents Windows Installer using electron-builder ===" -ForegroundColor Cyan
 if ($Dir) { Write-Host "  mode: unpacked only (--dir)" -ForegroundColor Cyan }
+# Each switch says its own line — the two are independent, and an `else` chained across them
+# printed "DISABLED" and "default" for the same build.
 if ($NoSignEdit) { Write-Host "  signing/edit: DISABLED — the exe will keep Electron's icon and name" -ForegroundColor Yellow }
-if ($NoOffice) { Write-Host "  office: NOT shipped — the document editors and engine are dropped on purpose" -ForegroundColor Yellow }
 else { Write-Host "  signing/edit: electron-builder default (icon, ProductName, version)" -ForegroundColor Cyan }
+if ($NoOffice) { Write-Host "  office: NOT shipped — the document editors and engine are dropped on purpose" -ForegroundColor Yellow }
 Write-Host "  publish: $Publish"
 
 # Debug: System information
