@@ -629,7 +629,7 @@ export class MessagingGateway {
     const parts = press.buttonId.split(':')
     const action = parts[1]
     const token = parts[2]
-    if (!token || (action !== 'accept' && action !== 'compact')) return
+    if (!token || (action !== 'accept' && action !== 'compact' && action !== 'reject')) return
 
     const pressOpts = press.threadId !== undefined ? { threadId: press.threadId } : {}
 
@@ -667,6 +667,24 @@ export class MessagingGateway {
           '❌ Couldn\'t accept the plan. Check the desktop app.',
           pressOpts,
         )
+      }
+      return
+    }
+
+    if (action === 'reject') {
+      // Dismissing a plan means "not this time": the pending execution is
+      // dropped and nothing runs. The session keeps its history, so the person
+      // can simply ask for something else.
+      try {
+        await this.sessionManager.clearPendingPlanExecution(entry.sessionId)
+        await adapter.sendText(press.channelId, '✖️ Plan dismissed — nothing was executed.', pressOpts)
+      } catch (err) {
+        this.log.error('clearPendingPlanExecution failed', {
+          event: 'plan_reject_failed',
+          sessionId: entry.sessionId,
+          error: err,
+        })
+        await adapter.sendText(press.channelId, "❌ Couldn't dismiss the plan. Check the desktop app.", pressOpts)
       }
       return
     }

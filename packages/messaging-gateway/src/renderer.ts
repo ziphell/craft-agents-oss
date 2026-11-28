@@ -730,9 +730,13 @@ Approve in the desktop app to continue.`,
     const planContent = planMessage?.content ?? ''
 
     const token = this.planTokens.issue(binding.id, binding.sessionId, planPath)
+    // Three actions, and short labels: WeCom truncates a button to roughly ten
+    // characters, so "Accept plan" / "Accept & compact" both rendered as
+    // "Accept …" and the card offered no way to decline at all.
     const buttons: InlineButton[] = [
-      { id: `plan:accept:${token}`, label: '✅ Accept plan' },
-      { id: `plan:compact:${token}`, label: '♻️ Accept & compact' },
+      { id: `plan:accept:${token}`, label: '✅ Accept' },
+      { id: `plan:compact:${token}`, label: '♻️ Compact' },
+      { id: `plan:reject:${token}`, label: '✖️ Dismiss' },
     ]
 
     const header = '📝 *Plan ready for review*'

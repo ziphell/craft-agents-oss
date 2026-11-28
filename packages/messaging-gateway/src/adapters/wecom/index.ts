@@ -648,6 +648,14 @@ export class WeComAdapter implements PlatformAdapter {
         taskId,
         ack: JSON.stringify(ack ?? {}).slice(0, 200),
       })
+      // Register the card so a tap can be acknowledged in place: the ack is
+      // sent on the *click's* frame, so a push-only card still needs to be
+      // known here for its content.
+      this.cards.set(taskId, {
+        card,
+        frame: entry?.frame ?? ({ headers: { req_id: '' } } as WecomFrame),
+        chatId: channelId,
+      })
 
       return { platform: 'wecom', channelId, messageId: taskId }
     }
