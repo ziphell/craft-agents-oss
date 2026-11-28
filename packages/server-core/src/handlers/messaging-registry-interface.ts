@@ -191,6 +191,21 @@ export interface IMessagingGatewayRegistry {
     domain: 'lark' | 'feishu'
   }): Promise<void>
 
+  /**
+   * Verify a WeCom bot id + secret. There is no HTTP probe for bots — this
+   * authenticates a real WebSocket and disconnects again.
+   */
+  testWeComCredentials(creds: {
+    botId: string
+    secret: string
+  }): Promise<{ success: boolean; botId?: string; error?: string }>
+
+  /** Save WeCom credentials and (re)initialize the adapter. */
+  saveWeComCredentials(workspaceId: string, creds: {
+    botId: string
+    secret: string
+  }): Promise<void>
+
   /** Disable a platform for a workspace, preserving WhatsApp auth state unless forgotten separately. */
   disconnectPlatform(workspaceId: string, platform: string): Promise<void>
 

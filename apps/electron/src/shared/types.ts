@@ -2523,6 +2523,15 @@ export interface ElectronAPI {
     appSecret: string;
     domain: "lark" | "feishu";
   }): Promise<void>;
+  // WeCom (企业微信) intelligent bot
+  testWeComCredentials(creds: {
+    botId: string;
+    secret: string;
+  }): Promise<{ success: boolean; botId?: string; error?: string }>;
+  saveWeComCredentials(creds: {
+    botId: string;
+    secret: string;
+  }): Promise<void>;
   disconnectMessagingPlatform(platform: string): Promise<void>;
   forgetMessagingPlatform(platform: string): Promise<void>;
   getMessagingBindings(): Promise<

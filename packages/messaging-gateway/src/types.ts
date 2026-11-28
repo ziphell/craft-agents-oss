@@ -9,7 +9,7 @@
 // Platform types
 // ---------------------------------------------------------------------------
 
-export type PlatformType = 'telegram' | 'whatsapp' | 'lark'
+export type PlatformType = 'telegram' | 'whatsapp' | 'lark' | 'wecom'
 
 // ---------------------------------------------------------------------------
 // Logger
@@ -70,7 +70,7 @@ export interface AdapterCapabilities {
   inlineButtons: boolean
   maxButtons: number
   maxMessageLength: number
-  markdown: 'v2' | 'whatsapp' | 'lark-post'
+  markdown: 'v2' | 'whatsapp' | 'lark-post' | 'wecom-markdown'
   webhookSupport: boolean
 }
 
@@ -298,10 +298,19 @@ export const DEFAULT_BINDING_CONFIG: BindingConfig = {
   allowedSenderIds: [],
 }
 
+/**
+ * Platforms whose replies cannot carry inline buttons — approvals have to
+ * happen in the app. WeCom edits messages (streaming) but its buttons live on
+ * template cards, which are not a reply surface this gateway drives yet.
+ */
+function hasInlineButtons(platform: PlatformType): boolean {
+  return platform !== 'whatsapp' && platform !== 'wecom'
+}
+
 export function getDefaultBindingConfig(platform: PlatformType): BindingConfig {
   return {
     ...DEFAULT_BINDING_CONFIG,
-    approvalChannel: platform === 'whatsapp' ? 'app' : DEFAULT_BINDING_CONFIG.approvalChannel,
+    approvalChannel: hasInlineButtons(platform) ? DEFAULT_BINDING_CONFIG.approvalChannel : 'app',
   }
 }
 
@@ -328,7 +337,7 @@ export function normalizeBindingConfig(
     ...base,
     ...config,
     responseMode: resolvedResponseMode,
-    approvalChannel: platform === 'whatsapp' ? 'app' : (config?.approvalChannel ?? base.approvalChannel),
+    approvalChannel: hasInlineButtons(platform) ? (config?.approvalChannel ?? base.approvalChannel) : 'app',
     accessMode,
     allowedSenderIds,
   }
@@ -508,6 +517,16 @@ export interface MessagingConfig {
        *  - `feishu` → open.feishu.cn (China)
        */
       domain?: 'lark' | 'feishu'
+    }
+    /**
+     * WeCom (企业微信) intelligent bot, over the official `aibot` WebSocket
+     * long connection. Bound with a bot id + secret from the bot's admin page;
+     * no public callback URL is involved.
+     */
+    wecom?: {
+      enabled: boolean
+      /** Bot id captured at connect time (display only; the secret lives in the credential store). */
+      botId?: string
     }
   }
 }

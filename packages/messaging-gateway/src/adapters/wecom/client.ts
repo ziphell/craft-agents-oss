@@ -1,0 +1,166 @@
+/**
+ * WeCom transport contract.
+ *
+ * The adapter never talks to the SDK directly: it talks to `WecomClient`,
+ * which is the slice of `@wecom/aibot-node-sdk`'s `WSClient` this channel
+ * actually uses. Two reasons:
+ *
+ *   - tests can drive a fake client (auth failure, takeover, stream expiry)
+ *     without a WebSocket;
+ *   - a future SDK revision that reshapes a method fails at the factory, not
+ *     in the middle of a conversation.
+ */
+
+import type { MessagingLogger } from '../../types'
+
+/** Credentials for one bound bot: the admin page gives out an id + secret. */
+export interface WeComCredentials {
+  botId: string
+  secret: string
+  /** Optional endpoint override (pinned host, or a test server). */
+  wsUrl?: string
+}
+
+/** Frame shape the SDK hands to listeners; replies must echo `headers.req_id`. */
+export interface WecomFrame {
+  headers: { req_id: string; [key: string]: unknown }
+  body?: unknown
+  cmd?: string
+  errcode?: number
+  errmsg?: string
+  [key: string]: unknown
+}
+
+export interface WecomTextContent {
+  content: string
+}
+
+export interface WecomMediaContent {
+  url: string
+  aeskey?: string
+}
+
+export interface WecomMixedItem {
+  msgtype: 'text' | 'image'
+  text?: WecomTextContent
+  image?: WecomMediaContent
+}
+
+/** Inbound message body, narrowed to the fields this channel reads. */
+export interface WecomMessageBody {
+  msgid?: string
+  aibotid?: string
+  chatid?: string
+  chattype?: 'single' | 'group'
+  from?: { userid?: string }
+  create_time?: number
+  msgtype?: string
+  text?: WecomTextContent
+  voice?: WecomTextContent
+  image?: WecomMediaContent
+  file?: WecomMediaContent
+  video?: WecomMediaContent
+  mixed?: { msg_item?: WecomMixedItem[] }
+  [key: string]: unknown
+}
+
+export interface WecomUploadOptions {
+  type: 'file' | 'image' | 'voice' | 'video'
+  filename: string
+}
+
+export interface WecomUploadResult {
+  media_id: string
+}
+
+/**
+ * The subset of `WSClient` this adapter depends on. Methods return `unknown`
+ * because the adapter only awaits them; it never reads the receipt frame.
+ */
+export interface WecomClient {
+  connect(): unknown
+  disconnect(): void
+  on(event: string, listener: (...args: never[]) => void): unknown
+  replyStream(
+    frame: WecomFrame,
+    streamId: string,
+    content: string,
+    finish?: boolean,
+  ): Promise<unknown>
+  sendMessage(chatid: string, body: Record<string, unknown>): Promise<unknown>
+  uploadMedia(buffer: Buffer, options: WecomUploadOptions): Promise<WecomUploadResult>
+  replyMedia(frame: WecomFrame, mediaType: string, mediaId: string): Promise<unknown>
+  sendMediaMessage(chatid: string, mediaType: string, mediaId: string): Promise<unknown>
+  downloadFile(url: string, aesKey?: string): Promise<{ buffer: Buffer; filename?: string }>
+  readonly isConnected?: boolean
+}
+
+export interface WecomClientFactoryOptions {
+  botId: string
+  secret: string
+  wsUrl?: string
+  log: MessagingLogger
+}
+
+export type WecomClientFactory = (options: WecomClientFactoryOptions) => WecomClient
+
+export function parseWeComCredentials(token: string | undefined): WeComCredentials {
+  if (!token) throw new Error('WeCom credentials are missing — connect the bot first')
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(token)
+  } catch {
+    throw new Error('WeCom credentials are not valid JSON')
+  }
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('WeCom credentials must be a JSON object')
+  }
+
+  const raw = parsed as Record<string, unknown>
+  // Accept the snake_case shape the API examples use so credentials can be
+  // pasted by hand as well as written by the connect dialog.
+  const pick = (camel: string, snake: string): string | undefined => {
+    const value = raw[camel] ?? raw[snake]
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined
+  }
+
+  const botId = pick('botId', 'bot_id')
+  const secret = pick('secret', 'bot_secret')
+  if (!botId) throw new Error('WeCom credentials are missing `botId`')
+  if (!secret) throw new Error('WeCom credentials are missing `secret`')
+
+  const wsUrl = pick('wsUrl', 'ws_url')
+  return { botId, secret, ...(wsUrl ? { wsUrl } : {}) }
+}
+
+/**
+ * Wrap one SDK call so a failure names the operation. The SDK rejects with
+ * plain `Error`s whose message often carries only a code, which is unreadable
+ * in the Settings row without the context.
+ */
+export async function wecomRequest<T>(operation: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (err) {
+    throw new Error(`WeCom ${operation} failed: ${describeWecomError(err)}`)
+  }
+}
+
+export function describeWecomError(err: unknown): string {
+  if (err instanceof Error) return err.message || err.name
+  if (typeof err === 'string') return err
+  try {
+    return JSON.stringify(err)
+  } catch {
+    return String(err)
+  }
+}
+
+/**
+ * True when a frame is the server's "another connection replaced you" notice.
+ * That must not be retried: the other side holds the bot now.
+ */
+export function isDisconnectedEvent(frame: WecomFrame | undefined): boolean {
+  const body = frame?.body as { event?: { eventtype?: string } } | undefined
+  return body?.event?.eventtype === 'disconnected_event'
+}

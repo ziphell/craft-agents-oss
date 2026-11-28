@@ -1,0 +1,587 @@
+/**
+ * WeComAdapter — WeCom (企业微信) intelligent bot over the official
+ * `@wecom/aibot-node-sdk` WebSocket long connection.
+ *
+ * Transport notes that shape this file:
+ *   - The bot connects **out** to `wss://openws.work.weixin.qq.com`; there is no
+ *     public callback URL, so this runs in-process like Lark's WSClient.
+ *   - Replies are addressed by the inbound frame's `req_id`, not by a chat id.
+ *     Every inbound message is therefore remembered per chat, and a reply
+ *     reuses that frame. When the frame is gone (a long turn, or a proactive
+ *     push from an automation) the adapter falls back to `sendMessage`, which
+ *     is the only channel the platform allows outside a reply window.
+ *   - A reply can be *updated*: `replyStream(frame, streamId, …)` rewrites the
+ *     same bubble. That is why `messageEditing` is true here — the renderer's
+ *     `progress` mode maps onto it one-to-one, unlike WeChat.
+ *   - Content is capped at 20480 **bytes** (not characters), so text is clipped
+ *     or split by UTF-8 byte budget, never by string length.
+ */
+
+import { randomUUID } from 'node:crypto'
+import { writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { extname, join } from 'node:path'
+import { WSClient } from '@wecom/aibot-node-sdk'
+import type {
+  AdapterCapabilities,
+  ButtonPress,
+  IncomingAttachment,
+  IncomingMessage,
+  InlineButton,
+  MessagingLogger,
+  PlatformAdapter,
+  PlatformConfig,
+  SendOptions,
+  SentMessage,
+} from '../../types'
+import {
+  describeWecomError,
+  parseWeComCredentials,
+  wecomRequest,
+  type WecomClient,
+  type WecomClientFactory,
+  type WeComCredentials,
+  type WecomFrame,
+  type WecomMessageBody,
+} from './client'
+import { clipToByteLimit } from './format'
+
+/** Platform cap for one reply, in UTF-8 bytes. */
+export const WECOM_MAX_CONTENT_BYTES = 20480
+/** The renderer splits by characters; keep CJK (3 bytes each) under the cap. */
+const TEXT_LIMIT_CHARS = 6_000
+/**
+ * How long to keep a reply open after the last update before closing the
+ * stream. The renderer never tells us "this was the final text", so the
+ * stream is closed by quiet: another edit cancels the timer, silence lets it
+ * finalise. Without this the bubble keeps a spinner on the phone forever.
+ */
+const STREAM_FINISH_DEBOUNCE_MS = 1_500
+/** A reply frame older than this is treated as unusable; push instead. */
+const REPLY_WINDOW_MS = 4 * 60_000
+const AUTH_TIMEOUT_MS = 20_000
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+
+const NOOP_LOGGER: MessagingLogger = {
+  info: () => {},
+  warn: () => {},
+  error: () => {},
+  child: () => NOOP_LOGGER,
+}
+
+export interface WeComAdapterConfig extends PlatformConfig {
+  /** Override the WebSocket endpoint (tests, or a pinned host). */
+  wsUrl?: string
+  /** Injection point for tests — defaults to the official SDK client. */
+  clientFactory?: WecomClientFactory
+  /** How long to wait for further updates before closing a reply stream. */
+  streamFinishDebounceMs?: number
+  /** The bot was disconnected because another connection took over. */
+  onTakenOver?: () => void
+  /** Connectivity flipped (authenticated vs. dropped). */
+  onConnectionChanged?: (connected: boolean) => void
+}
+
+/** Per-chat reply state: the frame to reply on and the stream being built. */
+interface ChatReplyState {
+  frame: WecomFrame
+  receivedAt: number
+  streamId: string
+  lastText: string
+  finished: boolean
+  finishTimer: ReturnType<typeof setTimeout> | null
+}
+
+const defaultClientFactory: WecomClientFactory = (options) => {
+  const client = new WSClient({
+    botId: options.botId,
+    secret: options.secret,
+    // The bot is meant to stay connected; the SDK handles backoff.
+    maxReconnectAttempts: -1,
+    ...(options.wsUrl ? { wsUrl: options.wsUrl } : {}),
+    logger: {
+      debug: () => {},
+      info: (message: string) => options.log.info(`[wecom:sdk] ${message}`),
+      warn: (message: string) => options.log.warn(`[wecom:sdk] ${message}`),
+      error: (message: string) => options.log.error(`[wecom:sdk] ${message}`),
+    },
+  })
+  return client as unknown as WecomClient
+}
+
+export class WeComAdapter implements PlatformAdapter {
+  readonly platform = 'wecom' as const
+  readonly capabilities: AdapterCapabilities = {
+    // `replyStream` rewrites the same bubble, so the renderer may keep editing.
+    messageEditing: true,
+    inlineButtons: false,
+    maxButtons: 0,
+    maxMessageLength: TEXT_LIMIT_CHARS,
+    markdown: 'wecom-markdown',
+    webhookSupport: false,
+  }
+
+  private client: WecomClient | null = null
+  private credentials: WeComCredentials | null = null
+  private messageHandler: ((msg: IncomingMessage) => Promise<void>) | null = null
+  private buttonHandler: ((press: ButtonPress) => Promise<void>) | null = null
+  private log: MessagingLogger = NOOP_LOGGER
+  private connected = false
+  private destroyed = false
+  private onConnectionChanged: ((connected: boolean) => void) | null = null
+  private onTakenOver: (() => void) | null = null
+  private finishDebounceMs = STREAM_FINISH_DEBOUNCE_MS
+  private readonly chats = new Map<string, ChatReplyState>()
+  /** Wall-clock of the last frame we could still reply on, per chat. */
+  private readonly lastFrameAt = new Map<string, number>()
+
+  async initialize(config: PlatformConfig): Promise<void> {
+    const cfg = config as WeComAdapterConfig
+    this.log = cfg.logger ?? NOOP_LOGGER
+    this.credentials = parseWeComCredentials(config.token)
+    this.onConnectionChanged =
+      typeof cfg.onConnectionChanged === 'function' ? cfg.onConnectionChanged : null
+    this.onTakenOver = typeof cfg.onTakenOver === 'function' ? cfg.onTakenOver : null
+    this.finishDebounceMs =
+      typeof cfg.streamFinishDebounceMs === 'number' && cfg.streamFinishDebounceMs >= 0
+        ? cfg.streamFinishDebounceMs
+        : STREAM_FINISH_DEBOUNCE_MS
+    this.destroyed = false
+
+    const factory = cfg.clientFactory ?? defaultClientFactory
+    const client = factory({
+      botId: this.credentials.botId,
+      secret: this.credentials.secret,
+      log: this.log,
+      ...(typeof cfg.wsUrl === 'string' && cfg.wsUrl ? { wsUrl: cfg.wsUrl } : {}),
+    })
+    this.client = client
+    this.wireClient(client)
+
+    const authenticated = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error('WeCom did not authenticate in time (check bot id / secret)')),
+        AUTH_TIMEOUT_MS,
+      )
+      client.on('authenticated', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+      client.on('error', (err: unknown) => {
+        clearTimeout(timer)
+        reject(err instanceof Error ? err : new Error(String(err)))
+      })
+    })
+
+    client.connect()
+    try {
+      await authenticated
+    } catch (err) {
+      await this.destroy().catch(() => {})
+      throw err
+    }
+
+    this.markConnected(true)
+    this.log.info('[wecom] channel connected', {
+      event: 'wecom_connected',
+      botId: this.credentials.botId,
+    })
+  }
+
+  async destroy(): Promise<void> {
+    this.destroyed = true
+    for (const state of this.chats.values()) {
+      if (state.finishTimer) clearTimeout(state.finishTimer)
+    }
+    this.chats.clear()
+    this.lastFrameAt.clear()
+    this.markConnected(false)
+    try {
+      this.client?.disconnect()
+    } catch {
+      // Shutdown must not fail because the socket was already gone.
+    }
+    this.client = null
+  }
+
+  isConnected(): boolean {
+    return this.connected
+  }
+
+  /** Display identity for the Settings row. */
+  getIdentity(): string | undefined {
+    return this.credentials?.botId
+  }
+
+  onMessage(handler: (msg: IncomingMessage) => Promise<void>): void {
+    this.messageHandler = handler
+  }
+
+  onButtonPress(handler: (press: ButtonPress) => Promise<void>): void {
+    // Template cards have buttons, but they are not a reply surface this
+    // gateway drives; approvals fall back to the app.
+    this.buttonHandler = handler
+  }
+
+  // -- event wiring ---------------------------------------------------
+
+  private wireClient(client: WecomClient): void {
+    client.on('message', (frame: WecomFrame) => {
+      void this.handleInbound(frame, 'message')
+    })
+    for (const kind of ['text', 'mixed', 'image', 'file', 'voice', 'video'] as const) {
+      client.on(`message.${kind}`, (frame: WecomFrame) => {
+        void this.handleInbound(frame, `message.${kind}`)
+      })
+    }
+
+    client.on('authenticated', () => this.markConnected(true))
+    client.on('connected', () =>
+      this.log.info('[wecom] websocket opened, authenticating', { event: 'wecom_ws_open' }),
+    )
+    client.on('disconnected', (reason: string) => {
+      this.markConnected(false)
+      this.log.warn('[wecom] connection dropped', {
+        event: 'wecom_disconnected',
+        reason,
+      })
+    })
+    client.on('reconnecting', (attempt: number) => {
+      this.log.info('[wecom] reconnecting', { event: 'wecom_reconnecting', attempt })
+    })
+    client.on('error', (err: unknown) => {
+      this.log.error('[wecom] client error', {
+        event: 'wecom_client_error',
+        error: describeWecomError(err),
+      })
+    })
+    client.on('event.disconnected_event', () => {
+      // Another client (another workspace, or open-webui) authenticated with
+      // the same bot id. Reconnecting would fight it in a loop.
+      this.markConnected(false)
+      this.log.error('[wecom] disconnected: another connection took over this bot', {
+        event: 'wecom_taken_over',
+        botId: this.credentials?.botId,
+      })
+      this.onTakenOver?.()
+    })
+  }
+
+  private handleInbound(frame: WecomFrame, source: string): Promise<void> | undefined {
+    const body = frame.body
+    if (!body || typeof body !== 'object') return undefined
+    return this.dispatch(body as WecomMessageBody, frame).catch((err) => {
+      this.log.error('[wecom] failed to handle inbound message', {
+        event: 'wecom_inbound_failed',
+        source,
+        messageId: (body as WecomMessageBody).msgid,
+        error: describeWecomError(err),
+      })
+    })
+  }
+
+  private async dispatch(body: WecomMessageBody, frame: WecomFrame): Promise<void> {
+    const chatId = this.resolveChatId(body)
+    if (!chatId) return
+
+    // Cache the reply frame before anything else: a reply can only be sent on
+    // it, and the agent may answer within milliseconds.
+    this.lastFrameAt.set(chatId, Date.now())
+    const text = this.extractText(body)
+    const attachments = await this.extractAttachments(body)
+
+    if (!text.trim() && attachments.length === 0) return
+
+    const current = this.chats.get(chatId)
+    if (current?.finishTimer) clearTimeout(current.finishTimer)
+    if (current) {
+      // A new message closes the previous stream so the old bubble stops
+      // spinning; the next reply starts a fresh one.
+      void this.finishStream(chatId, current)
+    }
+    this.chats.delete(chatId)
+
+    const message: IncomingMessage = {
+      platform: 'wecom',
+      channelId: chatId,
+      messageId: String(body.msgid ?? `wecom-${Date.now()}`),
+      senderId: String(body.from?.userid ?? chatId),
+      text,
+      ...(attachments.length > 0 ? { attachments } : {}),
+      timestamp: typeof body.create_time === 'number' ? body.create_time * 1000 : Date.now(),
+      raw: { frame, body },
+    }
+
+    // Cache before handing off: a handler that replies synchronously would
+    // otherwise find no frame and fall back to a push for its very first
+    // answer.
+    this.frameFor.set(chatId, { frame, at: Date.now() })
+
+    await this.messageHandler?.(message)
+  }
+
+  private readonly frameFor = new Map<string, { frame: WecomFrame; at: number }>()
+
+  /** Group chats reply to `chatid`; a single chat replies to the user id. */
+  private resolveChatId(body: WecomMessageBody): string | null {
+    if (body.chattype === 'group' && body.chatid) return body.chatid
+    const userId = body.from?.userid
+    return userId ? userId : null
+  }
+
+  private extractText(body: WecomMessageBody): string {
+    switch (body.msgtype) {
+      case 'text':
+        return body.text?.content ?? ''
+      case 'voice':
+        // The platform already transcribed the audio.
+        return body.voice?.content ?? ''
+      case 'mixed': {
+        const parts: string[] = []
+        for (const item of body.mixed?.msg_item ?? []) {
+          if (item.msgtype === 'text' && item.text?.content) parts.push(item.text.content)
+        }
+        return parts.join('\n')
+      }
+      default:
+        return ''
+    }
+  }
+
+  private async extractAttachments(body: WecomMessageBody): Promise<IncomingAttachment[]> {
+    const client = this.client
+    if (!client) return []
+
+    const wanted: Array<{ url: string; aeskey?: string; type: IncomingAttachment['type']; name: string }> = []
+    if (body.msgtype === 'image' && body.image?.url) {
+      wanted.push({ url: body.image.url, aeskey: body.image.aeskey, type: 'photo', name: 'wecom-image' })
+    } else if (body.msgtype === 'file' && body.file?.url) {
+      wanted.push({ url: body.file.url, aeskey: body.file.aeskey, type: 'document', name: 'wecom-file' })
+    } else if (body.msgtype === 'video' && body.video?.url) {
+      wanted.push({ url: body.video.url, aeskey: body.video.aeskey, type: 'video', name: 'wecom-video' })
+    } else if (body.msgtype === 'mixed') {
+      for (const item of body.mixed?.msg_item ?? []) {
+        if (item.msgtype === 'image' && item.image?.url) {
+          wanted.push({ url: item.image.url, aeskey: item.image.aeskey, type: 'photo', name: 'wecom-image' })
+        }
+      }
+    }
+
+    const out: IncomingAttachment[] = []
+    for (const [index, item] of wanted.entries()) {
+      try {
+        const { buffer, filename } = await client.downloadFile(item.url, item.aeskey)
+        if (buffer.byteLength > MAX_ATTACHMENT_BYTES) {
+          this.log.warn('[wecom] attachment too large, dropping', {
+            event: 'wecom_attachment_too_large',
+            bytes: buffer.byteLength,
+          })
+          continue
+        }
+        const name = filename ?? `${item.name}-${index}${extensionForAttachment(item.type)}`
+        const localPath = join(
+          tmpdir(),
+          `craft-agent-messaging-${randomUUID().slice(0, 8)}${extname(name) || extensionForAttachment(item.type)}`,
+        )
+        writeFileSync(localPath, buffer)
+        out.push({
+          type: item.type,
+          fileId: item.url,
+          fileName: name,
+          fileSize: buffer.byteLength,
+          localPath,
+        })
+      } catch (err) {
+        this.log.error('[wecom] attachment download failed', {
+          event: 'wecom_attachment_failed',
+          error: describeWecomError(err),
+        })
+      }
+    }
+    return out
+  }
+
+  // -- outbound -------------------------------------------------------
+
+  private stateFor(chatId: string): ChatReplyState | null {
+    const entry = this.frameFor.get(chatId)
+    if (!entry) return null
+    if (Date.now() - entry.at > REPLY_WINDOW_MS) return null
+    return {
+      frame: entry.frame,
+      receivedAt: entry.at,
+      streamId: randomUUID(),
+      lastText: '',
+      finished: false,
+      finishTimer: null,
+    }
+  }
+
+  async sendText(channelId: string, text: string, _opts?: SendOptions): Promise<SentMessage> {
+    const client = this.requireClient()
+    const clipped = clipToByteLimit(text, WECOM_MAX_CONTENT_BYTES)
+
+    const state = this.chats.get(channelId) ?? this.stateFor(channelId)
+    if (!state) {
+      // No frame to reply on (long turn, or an automation push): the only
+      // available channel is a proactive markdown message.
+      await wecomRequest('sendMessage', () =>
+        client.sendMessage(channelId, { msgtype: 'markdown', markdown: { content: clipped } }),
+      )
+      return { platform: 'wecom', channelId, messageId: `wecom-push-${Date.now()}` }
+    }
+
+    this.chats.set(channelId, state)
+    state.lastText = clipped
+    await this.streamUpdate(client, channelId, state, clipped, false)
+    this.scheduleFinish(channelId, state)
+    return { platform: 'wecom', channelId, messageId: state.streamId }
+  }
+
+  async editMessage(
+    channelId: string,
+    messageId: string,
+    text: string,
+    _opts?: SendOptions,
+  ): Promise<void> {
+    const client = this.requireClient()
+    const state = this.chats.get(channelId)
+    if (!state || state.streamId !== messageId) {
+      // Not a message we own (or the stream already closed) — send fresh.
+      await this.sendText(channelId, text)
+      return
+    }
+    const clipped = clipToByteLimit(text, WECOM_MAX_CONTENT_BYTES)
+    state.lastText = clipped
+    await this.streamUpdate(client, channelId, state, clipped, false)
+    this.scheduleFinish(channelId, state)
+  }
+
+  private async streamUpdate(
+    client: WecomClient,
+    chatId: string,
+    state: ChatReplyState,
+    content: string,
+    finish: boolean,
+  ): Promise<void> {
+    try {
+      await wecomRequest('replyStream', () =>
+        client.replyStream(state.frame, state.streamId, content, finish),
+      )
+    } catch (err) {
+      if (finish) {
+        // Closing a stream that is already gone is not worth escalating.
+        this.log.warn('[wecom] failed to close stream', {
+          event: 'wecom_stream_close_failed',
+          chatId,
+          error: describeWecomError(err),
+        })
+        return
+      }
+      // The reply window or the frame went stale mid-turn: fall back to a
+      // proactive message so the answer still reaches the user.
+      this.log.warn('[wecom] stream update failed, falling back to push', {
+        event: 'wecom_stream_fallback',
+        chatId,
+        error: describeWecomError(err),
+      })
+      await wecomRequest('sendMessage', () =>
+        client.sendMessage(chatId, { msgtype: 'markdown', markdown: { content } }),
+      )
+      state.finished = true
+    }
+  }
+
+  /**
+   * Close the stream after a quiet period. The renderer has no "final text"
+   * signal for us — it either edits until done or sends once — so closing on
+   * silence is what stops the phone showing a spinner on a finished answer.
+   */
+  private scheduleFinish(chatId: string, state: ChatReplyState): void {
+    if (state.finishTimer) clearTimeout(state.finishTimer)
+    state.finishTimer = setTimeout(() => {
+      void this.finishStream(chatId, state)
+    }, this.finishDebounceMs)
+    state.finishTimer.unref?.()
+  }
+
+  private async finishStream(chatId: string, state: ChatReplyState): Promise<void> {
+    if (state.finished) return
+    state.finished = true
+    if (state.finishTimer) {
+      clearTimeout(state.finishTimer)
+      state.finishTimer = null
+    }
+    const client = this.client
+    if (!client) return
+    await this.streamUpdate(client, chatId, state, state.lastText, true)
+    if (this.chats.get(chatId) === state) this.chats.delete(chatId)
+  }
+
+  async sendFile(
+    channelId: string,
+    file: Buffer,
+    filename: string,
+    caption?: string,
+    _opts?: SendOptions,
+  ): Promise<SentMessage> {
+    const client = this.requireClient()
+    const isImage = /\.(png|jpe?g|gif|webp|bmp)$/i.test(filename)
+    const mediaType = isImage ? 'image' : 'file'
+
+    const uploaded = await wecomRequest('uploadMedia', () =>
+      client.uploadMedia(file, { type: mediaType, filename }),
+    )
+
+    const frame = this.frameFor.get(channelId)
+    const fresh = frame && Date.now() - frame.at <= REPLY_WINDOW_MS
+    if (fresh && frame) {
+      await wecomRequest('replyMedia', () => client.replyMedia(frame.frame, mediaType, uploaded.media_id))
+    } else {
+      await wecomRequest('sendMedia', () =>
+        client.sendMediaMessage(channelId, mediaType, uploaded.media_id),
+      )
+    }
+
+    if (caption && caption.trim()) await this.sendText(channelId, caption)
+
+    return { platform: 'wecom', channelId, messageId: uploaded.media_id }
+  }
+
+  async sendButtons(
+    _channelId: string,
+    _text: string,
+    _buttons: InlineButton[],
+    _opts?: SendOptions,
+  ): Promise<SentMessage> {
+    throw new Error('WeCom replies do not carry inline buttons here')
+  }
+
+  async sendTyping(_channelId: string, _opts?: SendOptions): Promise<void> {
+    // No typing indicator on the bot API.
+  }
+
+  private requireClient(): WecomClient {
+    if (!this.client) throw new Error('WeCom adapter not initialized')
+    return this.client
+  }
+
+  private markConnected(connected: boolean): void {
+    if (this.connected === connected) return
+    this.connected = connected
+    this.onConnectionChanged?.(connected)
+  }
+}
+
+function extensionForAttachment(type: IncomingAttachment['type']): string {
+  switch (type) {
+    case 'photo':
+      return '.jpg'
+    case 'video':
+      return '.mp4'
+    case 'voice':
+      return '.silk'
+    default:
+      return '.bin'
+  }
+}

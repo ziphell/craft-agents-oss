@@ -30,6 +30,8 @@ import { PairingCodeManager } from './pairing'
 import { TelegramAdapter } from './adapters/telegram/index'
 import { WhatsAppAdapter, type WhatsAppEvent } from './adapters/whatsapp/index'
 import { LarkAdapter, parseLarkCredentials, type LarkCredentials } from './adapters/lark/index'
+import { WeComAdapter } from './adapters/wecom/index'
+import { parseWeComCredentials, type WeComCredentials } from './adapters/wecom/client'
 import { TopicRegistry } from './topic-registry'
 import type { SessionEvent } from './renderer'
 import type { EventSinkFn } from './event-fanout'
@@ -167,6 +169,22 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
       })
     }
 
+    if (isPlatformConfigured(config, 'wecom')) {
+      this.setPlatformRuntime(workspaceId, state, 'wecom', {
+        configured: true,
+        connected: false,
+        state: 'connecting',
+        lastError: undefined,
+      })
+      void this.tryConnectWecom(workspaceId, state).catch((err) => {
+        this.log.error('background WeCom connect failed', {
+          event: 'wecom_connect_failed',
+          workspaceId,
+          error: err,
+        })
+      })
+    }
+
     if (isPlatformConfigured(config, 'whatsapp')) {
       if (this.hasWhatsAppAuthState(workspaceId)) {
         this.setPlatformRuntime(workspaceId, state, 'whatsapp', {
@@ -231,6 +249,7 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
         telegram: cloneRuntime(state.runtime.telegram),
         whatsapp: cloneRuntime(state.runtime.whatsapp),
         lark: cloneRuntime(state.runtime.lark),
+        wecom: cloneRuntime(state.runtime.wecom),
       },
     }
   }
@@ -250,6 +269,8 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
       await state.gateway.unregisterAdapter('telegram').catch(() => {})
       await state.gateway.unregisterAdapter('whatsapp').catch(() => {})
       await state.gateway.unregisterAdapter('lark').catch(() => {})
+      await state.gateway.unregisterAdapter('wecom').catch(() => {})
+      this.releaseWecomBot(workspaceId)
       state.whatsappOffEvent?.()
       state.whatsappOffEvent = undefined
       state.whatsapp = null
@@ -274,10 +295,17 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
         identity: undefined,
         lastError: undefined,
       })
+      this.setPlatformRuntime(workspaceId, state, 'wecom', {
+        configured: false,
+        connected: false,
+        state: 'disconnected',
+        identity: undefined,
+        lastError: undefined,
+      })
       return
     }
 
-    for (const platform of ['telegram', 'whatsapp', 'lark'] as const) {
+    for (const platform of ['telegram', 'whatsapp', 'lark', 'wecom'] as const) {
       const configured = isPlatformConfigured(cfg, platform)
       if (!configured && state.gateway.getAdapter(platform)) {
         await state.gateway.unregisterAdapter(platform).catch(() => {})
@@ -722,6 +750,8 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
       }
     }
 
+    if (platform === 'wecom') this.releaseWecomBot(workspaceId)
+
     await state.gateway.unregisterAdapter(platform).catch(() => {})
     state.botUsernames[platform] = undefined
     this.pairing.clearWorkspace(workspaceId)
@@ -778,6 +808,191 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
         })
         throw err
       }
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // WeCom (企业微信) — bot id + secret over the SDK's WebSocket
+  // -------------------------------------------------------------------------
+
+  /**
+   * One bot id, one live connection. WeCom actively kicks the older socket
+   * (`disconnected_event`) when a second client authenticates, so two
+   * workspaces sharing a bot would flap forever. Refusing up front turns that
+   * into a sentence the operator can act on.
+   */
+  private readonly wecomBotOwners = new Map<string, string>()
+
+  private wecomOwnerConflict(workspaceId: string, botId: string): string | null {
+    for (const [id, owner] of this.wecomBotOwners) {
+      if (id === botId && owner !== workspaceId) return owner
+    }
+    return null
+  }
+
+  private releaseWecomBot(workspaceId: string): void {
+    for (const [id, owner] of this.wecomBotOwners) {
+      if (owner === workspaceId) this.wecomBotOwners.delete(id)
+    }
+  }
+
+  /**
+   * Verify credentials by authenticating. WeCom exposes no HTTP "who am I" for
+   * bots — the WebSocket handshake *is* the test, which is why this opens and
+   * closes a real connection.
+   */
+  async testWeComCredentials(
+    creds: WeComCredentials,
+  ): Promise<{ success: boolean; botId?: string; error?: string }> {
+    if (!creds.botId || !creds.secret) {
+      return { success: false, error: 'Bot ID or Secret is empty' }
+    }
+
+    const adapter = new WeComAdapter()
+    try {
+      await adapter.initialize({
+        token: JSON.stringify(creds),
+        logger: this.log.child({ component: 'wecom-adapter', platform: 'wecom' }),
+      })
+      const identity = adapter.getIdentity()
+      return { success: true, ...(identity ? { botId: identity } : {}) }
+    } catch (err) {
+      return { success: false, error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      await adapter.destroy().catch(() => {})
+    }
+  }
+
+  async saveWeComCredentials(workspaceId: string, creds: WeComCredentials): Promise<void> {
+    if (!creds.botId || !creds.secret) throw new Error('Bot ID or Secret is empty')
+
+    const conflict = this.wecomOwnerConflict(workspaceId, creds.botId)
+    if (conflict) {
+      throw new Error('这个企业微信机器人已被另一个工作区占用（同一个 bot 只能维持一条连接）')
+    }
+
+    await this.opts.credentialManager.set(
+      { type: 'messaging_bearer', workspaceId, name: 'wecom' },
+      { value: JSON.stringify(creds) },
+    )
+
+    const state = this.workspaces.get(workspaceId) ?? this.bootstrapWorkspace(workspaceId)
+    state.configStore.update({
+      enabled: true,
+      platforms: { wecom: { enabled: true, botId: creds.botId } },
+    })
+
+    this.setPlatformRuntime(workspaceId, state, 'wecom', {
+      configured: true,
+      connected: false,
+      state: 'connecting',
+      lastError: undefined,
+    })
+
+    await this.tryConnectWecom(workspaceId, state)
+    await state.gateway.start()
+  }
+
+  private async tryConnectWecom(workspaceId: string, state: WorkspaceState): Promise<void> {
+    const cred = await this.opts.credentialManager
+      .get({ type: 'messaging_bearer', workspaceId, name: 'wecom' })
+      .catch(() => null)
+
+    if (!cred?.value) {
+      this.setPlatformRuntime(workspaceId, state, 'wecom', {
+        configured: true,
+        connected: false,
+        state: 'error',
+        lastError: 'WeCom 凭据缺失，请重新连接。',
+      })
+      return
+    }
+
+    let creds: WeComCredentials
+    try {
+      creds = parseWeComCredentials(cred.value)
+    } catch (err) {
+      this.setPlatformRuntime(workspaceId, state, 'wecom', {
+        configured: true,
+        connected: false,
+        state: 'error',
+        lastError: err instanceof Error ? err.message : 'WeCom 凭据格式不正确',
+      })
+      return
+    }
+
+    const conflict = this.wecomOwnerConflict(workspaceId, creds.botId)
+    if (conflict) {
+      this.setPlatformRuntime(workspaceId, state, 'wecom', {
+        configured: true,
+        connected: false,
+        state: 'error',
+        lastError: '这个企业微信机器人已被另一个工作区占用（同一个 bot 只能维持一条连接）',
+      })
+      return
+    }
+
+    await state.gateway.unregisterAdapter('wecom').catch((err) => {
+      this.log.warn('unregisterAdapter(wecom) failed (non-fatal)', {
+        event: 'wecom_unregister_failed',
+        workspaceId,
+        error: err,
+      })
+    })
+
+    try {
+      const adapter = new WeComAdapter()
+      await adapter.initialize({
+        token: cred.value,
+        logger: this.log.child({
+          component: 'wecom-adapter',
+          workspaceId,
+          platform: 'wecom',
+        }),
+        onTakenOver: () => {
+          this.releaseWecomBot(workspaceId)
+          this.setPlatformRuntime(workspaceId, state, 'wecom', {
+            configured: true,
+            connected: false,
+            state: 'reconnect_required',
+            identity: adapter.getIdentity(),
+            lastError: '该机器人已在别处建立连接（新连接替换了本机），如需使用请先断开那一端。',
+          })
+        },
+        onConnectionChanged: (connected: boolean) => {
+          this.setPlatformRuntime(workspaceId, state, 'wecom', {
+            configured: true,
+            connected,
+            state: connected ? 'connected' : 'error',
+            identity: adapter.getIdentity(),
+            ...(connected ? { lastError: undefined } : { lastError: '与 WeCom 的连接中断，正在重连。' }),
+          })
+        },
+      } as never)
+
+      this.wecomBotOwners.set(creds.botId, workspaceId)
+      state.gateway.registerAdapter(adapter)
+
+      this.setPlatformRuntime(workspaceId, state, 'wecom', {
+        configured: true,
+        connected: true,
+        state: 'connected',
+        identity: adapter.getIdentity() ?? creds.botId,
+        lastError: undefined,
+      })
+    } catch (err) {
+      this.log.error('failed to connect WeCom', {
+        event: 'wecom_connect_failed',
+        workspaceId,
+        error: err,
+      })
+      this.setPlatformRuntime(workspaceId, state, 'wecom', {
+        configured: true,
+        connected: false,
+        state: 'error',
+        lastError: err instanceof Error ? err.message : String(err),
+      })
+      throw err
     }
   }
 
@@ -1015,6 +1230,7 @@ export class MessagingGatewayRegistry implements IMessagingGatewayRegistry {
         telegram: createRuntime('telegram', isPlatformConfigured(cfg, 'telegram')),
         whatsapp: createRuntime('whatsapp', isPlatformConfigured(cfg, 'whatsapp')),
         lark: createRuntime('lark', isPlatformConfigured(cfg, 'lark')),
+        wecom: createRuntime('wecom', isPlatformConfigured(cfg, 'wecom')),
       },
     }
     this.workspaces.set(workspaceId, state)
@@ -1531,7 +1747,7 @@ function toBindingInfo(b: ChannelBinding): MessagingBindingInfo {
 }
 
 function isKnownPlatform(p: string): p is PlatformType {
-  return p === 'telegram' || p === 'whatsapp' || p === 'lark'
+  return p === 'telegram' || p === 'whatsapp' || p === 'lark' || p === 'wecom'
 }
 
 function capitalize(value: string): string {
