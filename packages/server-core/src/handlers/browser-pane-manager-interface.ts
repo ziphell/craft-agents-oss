@@ -481,7 +481,8 @@ export interface IBrowserPaneManager {
   getClipboard(id: string, tabId?: string): Promise<string>
   scroll(id: string, direction: 'up' | 'down' | 'left' | 'right', amount?: number, tabId?: string): Promise<void>
   sendKey(id: string, args: BrowserKeyArgs, tabId?: string): Promise<void>
-  uploadFile(id: string, ref: string, filePaths: string[], tabId?: string): Promise<unknown>
+  /** `target` is a snapshot ref (`@e12`) or a CSS selector — see `BrowserPaneFns.upload`. */
+  uploadFile(id: string, target: string, filePaths: string[], tabId?: string): Promise<unknown>
   evaluate(id: string, expression: string, tabId?: string): Promise<unknown>
   /** Bytes from the window's own session — its cookies, no page CORS. See `BrowserPaneFns`. */
   fetchResource(

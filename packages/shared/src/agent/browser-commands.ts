@@ -596,7 +596,7 @@ export function getBrowserToolHelp(): string {
     '  fill <ref> <value>',
     '  type <text>                                    type into focused element (no ref needed)',
     '  select <ref> <value> [--assert-text <text>] [--assert-value <value>] [--timeout <ms>]',
-    '  upload <ref> <path> [path2...]                 attach local file(s) to a file input',
+    '  upload <ref|selector> <path> [path2...]       attach local file(s) to a file input',
     '  set-clipboard <text>                           write text to page clipboard',
     '  get-clipboard                                  read clipboard text content',
     '  paste <text>                                   set clipboard + trigger Ctrl/Cmd+V',
@@ -1477,13 +1477,20 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
   }
 
   if (cmd === 'upload') {
-    const ref = parts[1];
+    // A ref (`@e12`) comes from the snapshot; anything else is a CSS selector. The selector form is
+    // what reaches the input an uploader keeps hidden — it is not in the accessibility tree, so it
+    // has no ref, and it is the one input that matters for a dropzone-style uploader.
+    const target = parts[1];
     const filePaths = parts.slice(2);
-    if (!ref || filePaths.length === 0) {
-      throw new Error('upload requires ref and file path(s). Example: upload @e3 /path/to/file.pdf');
+    if (!target || filePaths.length === 0) {
+      throw new Error(
+        'upload requires a ref or a CSS selector, then file path(s). ' +
+        'Example: upload @e3 /path/to/file.pdf · upload "input[type=file]" /path/to/file.pdf',
+      );
     }
+    const isRef = target.startsWith('@');
 
-    await fns.upload(ref, filePaths);
+    await fns.upload(target, filePaths);
     const after = await getPageMetrics(fns);
     const fileList = filePaths.length === 1
       ? filePaths[0]
@@ -1491,7 +1498,7 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
 
     return {
       output: [
-        `Uploaded ${fileList} to element ${ref}`,
+        `Uploaded ${fileList} to ${isRef ? 'element' : 'the element matching'} ${target}`,
         `Active element after: ${describeActive(after)}`,
       ].join('\n'),
       appendReleaseHint: true,

@@ -653,3 +653,82 @@ describe('BrowserCDP', () => {
     })
   })
 })
+
+describe('BrowserCDP — setFileInputFiles', () => {
+  it('reports success when the files were set but the element has no box', async () => {
+    const sent: string[] = []
+    const wc = createMockWebContents(async (method: string) => {
+      sent.push(method)
+      if (method === 'Accessibility.getFullAXTree') {
+        return {
+          nodes: [
+            { role: { value: 'button' }, name: { value: 'Attach' }, backendDOMNodeId: 7 },
+          ],
+        }
+      }
+      if (method === 'DOM.setFileInputFiles') return {}
+      // A hidden input answers exactly this way — and the upload did happen.
+      if (method === 'DOM.getBoxModel') throw new Error('Could not compute box model.')
+      return {}
+    })
+
+    const cdp = new BrowserCDP(wc as any)
+    await cdp.getAccessibilitySnapshot()
+
+    const geometry = await cdp.setFileInputFiles('@e1', ['C:/tmp/a.bin'])
+
+    expect(sent).toContain('DOM.setFileInputFiles')
+    expect(geometry).toBeNull()
+  })
+
+  it('throws when the files themselves could not be set', async () => {
+    const wc = createMockWebContents(async (method: string) => {
+      if (method === 'Accessibility.getFullAXTree') {
+        return { nodes: [{ role: { value: 'button' }, name: { value: 'Attach' }, backendDOMNodeId: 7 }] }
+      }
+      if (method === 'DOM.setFileInputFiles') throw new Error('Node is not a file input element')
+      return {}
+    })
+
+    const cdp = new BrowserCDP(wc as any)
+    await cdp.getAccessibilitySnapshot()
+
+    await expect(cdp.setFileInputFiles('@e1', ['C:/tmp/a.bin'])).rejects.toThrow(
+      'Failed to set files on @e1',
+    )
+  })
+
+  it('targets a hidden input by selector, which has no ref at all', async () => {
+    const sent: Array<{ method: string; params?: any }> = []
+    const wc = createMockWebContents(async (method: string, params?: any) => {
+      sent.push({ method, params })
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } }
+      if (method === 'DOM.querySelector') return { nodeId: 99 }
+      if (method === 'DOM.setFileInputFiles') return {}
+      if (method === 'Runtime.evaluate') return { result: { value: null } }
+      return {}
+    })
+
+    const cdp = new BrowserCDP(wc as any)
+    const geometry = await cdp.setFileInputFilesBySelector('input.dz-hidden-input', ['C:/tmp/a.bin'])
+
+    const set = sent.find((c) => c.method === 'DOM.setFileInputFiles')
+    expect(set?.params).toEqual({ files: ['C:/tmp/a.bin'], nodeId: 99 })
+    // The node came from the selector, not from a ref: no snapshot was needed.
+    expect(sent.some((c) => c.method === 'Accessibility.getFullAXTree')).toBe(false)
+    expect(geometry).toBeNull()
+  })
+
+  it('names the selector when nothing matches it', async () => {
+    const wc = createMockWebContents(async (method: string) => {
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } }
+      if (method === 'DOM.querySelector') return { nodeId: 0 }
+      return {}
+    })
+
+    const cdp = new BrowserCDP(wc as any)
+    await expect(
+      cdp.setFileInputFilesBySelector('input[type=file]', ['C:/tmp/a.bin']),
+    ).rejects.toThrow('No element matches "input[type=file]"')
+  })
+})

@@ -487,7 +487,7 @@ describe('the pane tools', () => {
       expect(result.content[0].text).toContain('find <query>')
       expect(result.content[0].text).toContain('click-at <x> <y>')
       expect(result.content[0].text).toContain('type <text>')
-      expect(result.content[0].text).toContain('upload <ref> <path> [path2...]')
+      expect(result.content[0].text).toContain('upload <ref|selector> <path> [path2...]')
       expect(result.content[0].text).toContain('set-clipboard <text>')
       expect(result.content[0].text).toContain('get-clipboard')
       expect(result.content[0].text).toContain('paste <text>')
@@ -942,7 +942,7 @@ describe('the pane tools', () => {
     it('returns error for upload with missing arguments', async () => {
       const result = await executeTool(tools, 'browser_tool', { command: 'upload @e3' })
       expect(result.isError).toBe(true)
-      expect(result.content[0].text).toContain('upload requires ref and file path(s)')
+      expect(result.content[0].text).toContain('upload requires a ref or a CSS selector')
     })
 
     it('routes set-clipboard command', async () => {

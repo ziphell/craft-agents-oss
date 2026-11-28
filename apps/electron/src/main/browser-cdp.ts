@@ -2742,7 +2742,17 @@ export class BrowserCDP {
     }
   }
 
-  async setFileInputFiles(ref: string, filePaths: string[]): Promise<ElementGeometry> {
+  /**
+   * Attach files to a file input.
+   *
+   * The geometry in the answer says *where the element is*, which is not part of setting the files:
+   * `DOM.setFileInputFiles` takes paths and needs no layout at all. Uploaders hide their input
+   * (`display:none`, the Dropzone convention), and such an element has no box — asking for one used
+   * to turn a completed upload into `Failed to set files … Could not compute box model`, which the
+   * caller then reported as a failure that never happened. The files are set either way, so a
+   * missing box answers `null` instead.
+   */
+  async setFileInputFiles(ref: string, filePaths: string[]): Promise<ElementGeometry | null> {
     const backendNodeId = this.refMap.get(ref)
     if (!backendNodeId) {
       throw new Error(`Element ${ref} not found. Run browser_snapshot first to get current element refs.`)
@@ -2753,11 +2763,39 @@ export class BrowserCDP {
         files: filePaths,
         backendNodeId,
       })
-
-      return await this.getElementGeometry(ref)
     } catch (err) {
       mainLog.error(`[browser-cdp] setFileInputFiles failed for ${ref}:`, err)
       throw new Error(`Failed to set files on ${ref}: ${err}`)
     }
+
+    return await this.getElementGeometry(ref).catch(() => null)
+  }
+
+  /**
+   * Attach files to a file input found by CSS selector.
+   *
+   * The refs this class hands out come from the accessibility tree, and an input an uploader keeps
+   * hidden is not in it — so the one input worth targeting is exactly the one that cannot get a
+   * ref. A selector reaches it without needing the element to be visible or laid out.
+   */
+  async setFileInputFilesBySelector(
+    selector: string,
+    filePaths: string[],
+  ): Promise<ElementGeometry | null> {
+    const { root } = await this.send('DOM.getDocument', { depth: 0 })
+    const { nodeId } = await this.send('DOM.querySelector', { nodeId: root.nodeId, selector })
+    if (!nodeId) {
+      throw new Error(`No element matches "${selector}".`)
+    }
+
+    try {
+      await this.send('DOM.setFileInputFiles', { files: filePaths, nodeId })
+    } catch (err) {
+      mainLog.error(`[browser-cdp] setFileInputFiles(${selector}) failed:`, err)
+      throw new Error(`Failed to set files on "${selector}": ${err}`)
+    }
+
+    // Where it is, when it has a box; a hidden input is the normal case here, not a failure.
+    return await this.getElementGeometryBySelector(selector).catch(() => null)
   }
 }

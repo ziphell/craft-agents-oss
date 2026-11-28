@@ -5309,7 +5309,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   // validateUploadFilePath removed — uses shared validateFilePath from @craft-agent/server-core/handlers
 
-  async uploadFile(id: string, ref: string, filePaths: string[], tabId?: string): Promise<ElementGeometry> {
+  /**
+   * Attach files to a file input, named either by a snapshot ref (`@e12`) or by a CSS selector.
+   *
+   * The selector form exists for the input that uploaders keep hidden: it is not in the
+   * accessibility tree, so it never gets a ref, and it is also the one input worth targeting.
+   */
+  async uploadFile(id: string, target: string, filePaths: string[], tabId?: string): Promise<ElementGeometry | null> {
     const instance = this.requireAliveInstance(id)
 
     const safePaths: string[] = []
@@ -5320,7 +5326,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       safePaths.push(safePath)
     }
 
-    return this.tabOf(instance, tabId).cdp.setFileInputFiles(ref, safePaths)
+    const cdp = this.tabOf(instance, tabId).cdp
+    return target.startsWith('@')
+      ? cdp.setFileInputFiles(target, safePaths)
+      : cdp.setFileInputFilesBySelector(target, safePaths)
   }
 
   /**

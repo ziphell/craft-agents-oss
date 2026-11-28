@@ -319,7 +319,14 @@ export interface BrowserPaneFns {
   waitFor: (args: BrowserWaitArgs) => Promise<{ ok: true; kind: string; elapsedMs: number; detail: string }>;
   sendKey: (args: BrowserKeyArgs) => Promise<void>;
   getDownloads: (args?: BrowserDownloadsArgs) => Promise<Array<{ id: string; timestamp: number; url: string; filename: string; state: string; bytesReceived: number; totalBytes: number; mimeType: string; savePath?: string }>>;
-  upload: (ref: string, filePaths: string[]) => Promise<void>;
+  /**
+   * Attach local files to a file input.
+   *
+   * `target` is either a snapshot ref (`@e12`) or a CSS selector. The selector exists because
+   * uploaders hide their input (`display:none`, the Dropzone convention): a hidden element is not
+   * in the accessibility tree, so it never gets a ref — and it is exactly the input to target.
+   */
+  upload: (target: string, filePaths: string[]) => Promise<void>;
   scroll: (direction: 'up' | 'down' | 'left' | 'right', amount?: number) => Promise<void>;
   goBack: () => Promise<void>;
   goForward: () => Promise<void>;
