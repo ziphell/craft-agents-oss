@@ -6,7 +6,7 @@
 >
 > **状态**：`rewindTo`、`regenerateLastTurn`、`editAndResend`、`deleteMessage` 已实现。
 >
-> **读法**：§1 术语；§2 为什么不能只删行；§3 交互与协议；§4 回卷的不变量；§5 失败与退化；§6 代码位置与测试；§7 未做的部分与理由。
+> **读法**：§1 术语；§2 为什么不能只删行；§3 交互与协议；§4 回卷的不变量；§5 失败与退化；§6 代码位置与测试；§7 已知风险与未做的部分；§8 对产物的影响。
 
 ---
 
@@ -157,3 +157,30 @@ interface RewindResult {
 2. Pi 的 `continueRecent` 以「最近修改的 `.pi-sessions` 文件」认定当前会话；回卷会产生新的 fork 文件，多端或重启后理论上可能挑错。建议后续在 `meta/` 记录「当前 active pi session file」，本 PR 未做。
 3. 保留策略：被截断的那段没有单独归档（不同于 `/reset` 会写进 `conversations/`）。若产品上需要「撤销刚才的删除」，再引入归档版本。
 4. 子会话 / 自动化 / 消息网关持有被删消息 id 时，`replyTo`、注解等引用会悬空——与现有删除语义一致，暂不处理。
+
+---
+
+## 8. 对产物的影响
+
+产物库（`packages/shared/src/creations/`）是从**转录 + 文件系统**派生的——`sessions/<id>/session.jsonl` 里的 tool 记录决定「谁做出来的」，磁盘决定「还在不在」。回卷截断的是转录，所以它搬走的是**出处**，不是文件。
+
+| 文件在哪 | 回卷后 | 机制 |
+|---|---|---|
+| `sessions/<id>/{data,plans,downloads,long_responses,attachments}` | 卡片仍在，出处从「Write · 第 N 轮」降级为「disk · 文件 mtime」 | `discoverDocuments` 按目录归属补回，`messageId` 为空 |
+| `projects/<slug>/` 内 | 同上，归属仍是该项目的 slug | 同上 |
+| 生成的图片/音视频（`assets/` + `.gen.json`） | 仍在，出处反而更稳（note 记着 `session` 与生成时间） | `discoverGeneratedMedia` 认 note，不认转录 |
+| 工作区外的路径（`place: external`） | **卡片静默消失** | 唯一记得它的是那条工具调用；discovery 只扫工作区 |
+| 源码树里靠 `explicit`（`--out`）才进库的文件 | 消失 | 它本来就只靠「工具说这是输出」才在库里 |
+
+三件不受影响：
+
+- **版本历史**（`creations/versions.ts`）按 `(mtime,size)` 记快照，与「哪一轮」无关；重新生成后同一路径再写会多一条版本，被删那一版仍在历史里。
+- **缓存**自动失效：键是 `(size, mtimeMs)`，转录变小就重解析该会话，旧 hit 自然消失。
+- **过程产物**（右侧栏 Files 的会话目录树）读的是目录本身，与转录无关。
+
+两个需要接受的后果：
+
+1. **回卷不回滚副作用。** 编辑重发三次，`data/` 里会留三份旧输出。删文件比删消息危险，这是有意的选择。
+2. **工作区外的产物会静默消失**，用户不会收到提示。
+
+本 PR 不改 `creations`：它的语义没错（产物是文件的事实，转录只是证据）。若要「删了也能指认」，两条后续路：把被删消息归档到 `sessions/<id>/meta/rewound.jsonl`，让扫描器当第二份证据（ghost origins，约 1 人日，缓存键需带上该文件的 size/mtime）；或只在会话头记 `rewoundAt`、在卡片上标注「产出它的那一轮已被编辑/删除」（约半天）。
