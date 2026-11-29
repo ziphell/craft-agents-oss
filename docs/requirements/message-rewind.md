@@ -1,0 +1,154 @@
+# 消息回卷（rewind）与「重新生成」 — 开发文档
+
+> **定位**：本文写**已经发出的一轮对话如何被撤回到某个边界**：转录怎么截断、provider 侧的 SDK 会话怎么跟着退、失败时怎么拒绝而不是假装成功。本文只落地两件事：`rewindTo` 原语与「重新生成」；「编辑并重发」「删除消息」共用同一原语，留给后续 PR（§7）。
+>
+> **一句话**：**Craft 的转录是给人看的，模型的记忆在 provider 的 SDK 会话里；所以「回卷」必须同时做两件事——删行，以及把会话重新指向一份从截断点分叉出来的 SDK 会话。**
+>
+> **状态**：本 PR 实现 `rewindTo` + `regenerateLastTurn`；编辑/删除未接线。
+>
+> **读法**：§1 术语；§2 为什么不能只删行；§3 交互与协议；§4 回卷的不变量；§5 失败与退化；§6 代码位置与测试；§7 未做的部分与理由。
+
+---
+
+## 1. 术语
+
+| 说的是 | 用 | 说明 |
+|---|---|---|
+| 把转录截断到某条消息之前 | **回卷**（rewind） | 该消息及其之后全部移除；`conversationId` 不变（不是 `/reset`） |
+| 截断点 | **边界消息** | `rewindTo(sessionId, messageId)` 的 `messageId` |
+| 截断点之前最后一条**最终**助手消息 | **锚点**（anchor） | provider 侧可以用来 resume/fork 的位置 |
+| 用同一段文本再跑一遍最后一轮 | **重新生成**（regenerate） | 回卷到那条用户消息（含）→ 再发一次；旧回答被**替换**而非并列 |
+| provider 侧会话 | **SDK 会话** | Claude: `~/.claude/projects/<cwd-hash>/…`；Pi: `sessions/<id>/.pi-sessions/` |
+
+---
+
+## 2. 为什么不能只删行
+
+`storedSession.messages` 是**转录**：界面、搜索、导出、上下文的种子都读它。但每一轮真正喂给模型的是 `resume(sdkSessionId)` 之后的**增量**——模型记得什么，由 provider 的会话文件决定，不由 JSONL 决定。
+
+因此：
+
+- 只删 JSONL → 界面干净了，**模型仍然记得**被删的那段，下一轮会用「用户问过这句话、我已经答过」的口吻继续。
+- 只清 `sdkSessionId` → 模型忘光了；对于截断到会话开头是对的，截断到中间则是**丢失上下文**。
+
+结论：回卷必须复用 **Branch from this message** 已经打通的 SDK 分叉链路，只是分叉落回**本会话**而不是新建会话：
+
+```
+Claude : resume(自己的 sdkSessionId) + forkSession: true + resumeSessionAt(锚点 uuid)
+Pi     : PiSessionManager.forkFrom(自己的 .pi-sessions 最近文件) + branch(锚点 entry id)
+```
+
+锚点由 sidecar 提供（`sessions/<id>/meta/{claude,pi}-turn-anchors.json`），**只对非中间助手消息写入**——这正好使「截断到某条用户消息之前」落到上一轮最终回答上。
+
+---
+
+## 3. 交互与协议
+
+### 3.1 会话命令
+
+```ts
+// SessionCommand（packages/shared/src/protocol/dto.ts）
+| { type: "rewindTo"; messageId: string }
+| { type: "regenerateLastTurn" }
+```
+
+两者都返回 `RewindResult`：
+
+```ts
+interface RewindResult {
+  removedCount: number   // 被移除的消息数（边界消息及其之后）
+  messageCount: number   // 剩余消息数
+  forked: boolean        // 模型上下文是否在截断点分叉
+}
+```
+
+### 3.2 广播
+
+新增一种会话事件（不改 `conversation_changed` 的语义 —— 那个事件表示「换了一段对话」）：
+
+```ts
+| { type: "transcript_rewound"; sessionId; fromMessageId; removedCount; messageCount; forked }
+```
+
+客户端收到后**整段重取**（`getSessionMessages`），与 `conversation_changed` 同一处理方式：截断点之后的消息已经不存在，增量 patch 会留下幽灵。WebUI / Android 复用同一份 renderer，无需改动。
+
+### 3.3 UI（本 PR 的范围）
+
+只有一处：**最后一轮助手回复的底部**，`Branch` 左侧新增 `Regenerate`（`chat.regenerate`）。点击即 `regenerateLastTurn`；运行中（`isProcessing`）不提供入口，服务端也会拒绝。
+
+「编辑」「删除」需要用户消息上的操作区与二次确认，属下一个 PR（§7）。
+
+---
+
+## 4. 回卷的不变量
+
+`SessionManager.rewindTo` 依次保证：
+
+1. **只在空闲时执行**。`requireIdleSession` 拒绝 `isProcessing` 或队列非空的会话（`CONVERSATION_UNAVAILABLE`），与 `/reset`、切段同一把闸。
+2. **边界必须存在**。找不到消息 → `REWIND_UNAVAILABLE`，不改任何状态。
+3. **要么分叉，要么明确降级**：
+   - 剩余转录非空 且 存在本会话的 SDK 会话 且 找到锚点 → 写 fork 参数（`branchContextStrategy='sdk-fork'`、`branchFromSdkSessionId/SessionPath/SdkCwd/SdkTurnId`），清 `sdkSessionId`，销毁现有 agent；
+   - 剩余转录为空 → 清空转录与 `sdkSessionId`，下一轮开新 SDK 会话（此时**语义精确**）；
+   - 剩余转录非空 但 没有锚点 → **拒绝**（`REWIND_UNAVAILABLE`）。不降级的原因是：继续跑会让模型带着被删的内容作答，比报错更糟。前端提示改用 Branch。
+4. **锚点跟着消息一起消失**。剪掉 sidecar 中已不在转录里的锚点，否则以后的分叉（本会话或从它分支出去的会话）可能 resume 到被删的位置。
+5. **派生字段跟着转录走**。`messageCount` / `preview` / `lastMessageRole` / `lastFinalMessageId` / `tokenUsage` 重置；`tokenUsage` 是会话级聚合、无逐条用量，故置零，由下一轮的 `context_usage` 校正（见 §5）。
+6. **落盘后广播一次**。`persistSession` → `flushSession` → `transcript_rewound`，避免客户端读到半截。
+
+`regenerateLastTurn` 在此之上：取最后一条**人的**用户消息（`role==='user'`，跳过 `isQueued` 与 `hidden`），校验有正文或附件，然后 `rewindTo(该消息)` + `sendMessage(同一文本, 重建的附件)`。附件用 `storedPath` 经 `readFileAttachment` 重建，因此纯附件提问也能重生成。
+
+---
+
+## 5. 失败与退化
+
+| 场景 | 结果 | 理由 |
+|---|---|---|
+| 轮次进行中 / 队列非空 | 拒绝（`CONVERSATION_UNAVAILABLE`） | 与手动压缩、切段一致：先停或先等 |
+| 撤销到会话开头 | 清空，`forked:false` | 精确：新会话本来就该没有上下文 |
+| 自动压缩过 / SDK 侧 uuid 被修剪 / 中途换过 connection | 拒绝（`REWIND_UNAVAILABLE`） | 锚点不可用；宁可说不行，也不让模型记得被删的内容 |
+| 截断点落在轮次中间 | 允许，但语义近似 | 见下 |
+| `tokenUsage` | 置零，下一轮校正 | 会话级聚合，无法逐条回退 |
+| Pi 的 `continueRecent` | 分叉会新建文件 | 详见 §7 的已知风险 |
+| 回卷成功但随后的发送失败 | 转录已缩短，报错给用户 | 重发是一次点击；比「假装成功」诚实 |
+
+**截断点落在轮次中间**：`rewindTo` 允许任意 `messageId`，但模型会从「上一条最终助手消息」继续。因此行内可见内容可能多于模型所见。当前 UI 只从轮次边界发起（重新生成），后续「删单条」接口应把边界限制在轮次起点，或显式说明。
+
+---
+
+## 6. 代码位置与测试
+
+| 位置 | 内容 |
+|---|---|
+| `packages/shared/src/protocol/dto.ts` | `SessionCommand` 两个变体、`RewindResult`、`transcript_rewound` 事件 |
+| `packages/shared/src/protocol/types.ts` | 错误码 `REWIND_UNAVAILABLE` |
+| `packages/server-core/src/handlers/session-manager-interface.ts` | `rewindTo` / `regenerateLastTurn` |
+| `packages/server-core/src/handlers/rpc/sessions.ts` | 两个 `case`（纯转发） |
+| `packages/server-core/src/sessions/SessionManager.ts` | `rewindTo`、`resolveRewindAnchor`、`regenerateLastTurn`、`prunePiTurnAnchors` / `pruneClaudeTurnAnchors` |
+| `packages/ui/src/components/chat/TurnCard.tsx` | 底部 `Regenerate` 按钮（仅最后一轮、非流式中） |
+| `apps/electron/src/renderer/components/app-shell/AssistantTurnItem.tsx`、`ChatDisplay.tsx` | 透传与 `handleRegenerate` |
+| `apps/electron/src/renderer/App.tsx` | `transcript_rewound` → 整段重取 |
+| `packages/shared/src/i18n/locales/{en,zh-Hans}.json` | `chat.regenerate`、`toast.couldNotRegenerate` |
+
+测试（`packages/server-core/src/sessions/message-rewind.test.ts`）覆盖不需要 provider 的那一半：
+
+- 截断 + fork 参数 + 锚点剪枝 + 一次广播；
+- 撤销到首条 → 清空、不分叉；
+- 忙碌拒绝；
+- 有 SDK 会话但无锚点 → 拒绝且不改状态；
+- 消息不存在 → 拒绝；
+- `regenerateLastTurn` 无可重跑的问题 / 忙碌 → 拒绝。
+
+---
+
+## 7. 未做的部分与理由
+
+**编辑并重发**、**删除消息**复用同一个 `rewindTo`，只差 UI 与一个组合命令（`editAndResend(messageId, content)`）：
+
+- 两者都需要用户消息上的 hover 操作区、编辑态（Save/Resend、Cancel）、中段删除的二次确认；
+- 中段删除会连带丢弃其后全部内容，界面必须显式警告，或引导使用 Branch（非破坏性）。
+
+**已知风险**（改造前评估时列的，实施时保留）：
+
+1. Claude 的 `resumeSessionAt` 依赖 uuid 仍然存在；压缩或 SDK 修剪后只能拒绝（现有 branch 链路已有一次重试与 lineage 校验，回卷复用它）。
+2. Pi 的 `continueRecent` 以「最近修改的 `.pi-sessions` 文件」认定当前会话；回卷会产生新的 fork 文件，多端或重启后理论上可能挑错。建议后续在 `meta/` 记录「当前 active pi session file」，本 PR 未做。
+3. 保留策略：被截断的那段没有单独归档（不同于 `/reset` 会写进 `conversations/`）。若产品上需要「撤销刚才的删除」，再引入归档版本。
+4. 子会话 / 自动化 / 消息网关持有被删消息 id 时，`replyTo`、注解等引用会悬空——与现有删除语义一致，暂不处理。

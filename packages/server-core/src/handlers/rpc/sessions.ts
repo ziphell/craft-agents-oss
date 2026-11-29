@@ -497,6 +497,10 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
         return sessionManager.updateMessageAnnotation(sessionId, command.messageId, command.annotationId, command.patch)
       case 'reorderQueuedMessage':
         return sessionManager.reorderQueuedMessage(sessionId, command.messageId, command.toIndex)
+      case 'rewindTo':
+        return sessionManager.rewindTo(sessionId, command.messageId)
+      case 'regenerateLastTurn':
+        return sessionManager.regenerateLastTurn(sessionId)
       default: {
         const _exhaustive: never = command
         throw new Error(`Unknown session command: ${JSON.stringify(command)}`)

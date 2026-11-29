@@ -1194,6 +1194,24 @@ export default function App() {
         return
       }
 
+      if (event.type === 'transcript_rewound') {
+        // The server cut the transcript short. Refetch rather than patch: the cut
+        // message and everything after it are gone, and the derived preview and
+        // counters moved with them.
+        window.electronAPI.getSessionMessages(sessionId)
+          .then((rewoundSession: Session | null) => {
+            if (!rewoundSession) return
+            replaceLoadedSession(rewoundSession)
+
+            const metaMap = store.get(sessionMetaMapAtom)
+            const nextMetaMap = new Map(metaMap)
+            nextMetaMap.set(sessionId, extractSessionMeta(rewoundSession))
+            store.set(sessionMetaMapAtom, nextMetaMap)
+          })
+          .catch((error: unknown) => console.error('Failed to handle transcript_rewound event:', error))
+        return
+      }
+
       const agentEvent = event as unknown as AgentEvent
 
       // Track activity for stale session watchdog

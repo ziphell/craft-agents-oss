@@ -1736,6 +1736,25 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     }
   }, [t, navigate])
 
+  /**
+   * Re-run the last question of this conversation.
+   *
+   * The server does the work (rewind the transcript, reach the model's SDK session,
+   * send again), so nothing here patches messages: `transcript_rewound` refetches the
+   * transcript and the new turn streams in as usual.
+   */
+  const handleRegenerate = React.useCallback(async () => {
+    const live = liveSessionRef.current
+    if (!live) return
+    try {
+      await window.electronAPI.sessionCommand(live.id, { type: 'regenerateLastTurn' })
+    } catch (error) {
+      toast.error(t('toast.couldNotRegenerate'), {
+        description: error instanceof Error ? error.message : 'Unknown error',
+      })
+    }
+  }, [t])
+
   const handleAddAnnotation = React.useCallback(async (messageId: string, annotation: AnnotationV1) => {
     const live = liveSessionRef.current
     if (!live) return
@@ -2441,6 +2460,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                           onReply={startReply}
                           onSaveAndSendFollowUp={handleSaveAndSendFollowUp}
                           onBranch={handleBranch}
+                          onRegenerate={session.isProcessing ? undefined : handleRegenerate}
                           onAddAnnotation={handleAddAnnotation}
                           onRemoveAnnotation={handleRemoveAnnotation}
                           onUpdateAnnotation={handleUpdateAnnotation}

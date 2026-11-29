@@ -16,6 +16,7 @@ import type {
   SessionStatus,
   SessionConversation,
   NewConversationResult,
+  RewindResult,
   CreateSessionOptions,
   FileAttachment,
   SendMessageOptions,
@@ -151,6 +152,17 @@ export interface ISessionManager {
     sessionId: string,
     messageId: string,
   ): Promise<{ sent: boolean; reason?: 'not-processing' | 'not-queued' | 'compacting' }>
+  /**
+   * Cut this conversation's transcript back to just before `messageId` (that message and
+   * everything after it are removed), reaching the provider's SDK session as well.
+   * Rejects while busy, and when no SDK anchor survives the cut.
+   */
+  rewindTo(sessionId: string, messageId: string): Promise<RewindResult>
+  /**
+   * Re-run the last question with the same text and attachments; the old turn is replaced
+   * rather than doubled. Rejects while busy.
+   */
+  regenerateLastTurn(sessionId: string): Promise<RewindResult>
   killShell(sessionId: string, shellId: string): Promise<{ success: boolean; error?: string }>
   getTaskOutput(taskId: string): Promise<string | null>
 
