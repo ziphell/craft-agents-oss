@@ -838,7 +838,7 @@
   "datatable.rowCount_other": "{{count}} 行",
   "dialog.deleteAutomation.description": "确定要删除<strong>{{name}}</strong>吗？这将从您的 automations.json 配置中移除该自动化。",
   "dialog.deleteAutomation.title": "删除自动化",
-  "dialog.deleteMessage.description": "这条消息及其之后的 {{count}} 条消息会被删除，模型也不再记得它们。此操作无法撤销。",
+  "dialog.deleteMessage.description": "共 {{count}} 条消息会被删除（含这一条），模型也不再记得它们。此操作无法撤销。",
   "dialog.deleteMessage.title": "删除这条消息？",
   "dialog.deleteSessionConfirmation": "删除会话「{{name}}」？",
   "dialog.logoutConfirmation": "确定要退出登录吗？",
