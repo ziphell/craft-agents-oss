@@ -1,10 +1,10 @@
 # 消息回卷（rewind）与「重新生成」 — 开发文档
 
-> **定位**：本文写**已经发出的一轮对话如何被撤回到某个边界**：转录怎么截断、provider 侧的 SDK 会话怎么跟着退、失败时怎么拒绝而不是假装成功。本文只落地两件事：`rewindTo` 原语与「重新生成」；「编辑并重发」「删除消息」共用同一原语，留给后续 PR（§7）。
+> **定位**：本文写**已经发出的一轮对话如何被撤回到某个边界**：转录怎么截断、provider 侧的 SDK 会话怎么跟着退、失败时怎么拒绝而不是假装成功。四个入口共用同一个原语：`rewindTo`（原语）、`regenerateLastTurn`（重跑最后一问）、`editAndResend`（改后重发）、`deleteMessage`（从这条起删）。
 >
 > **一句话**：**Craft 的转录是给人看的，模型的记忆在 provider 的 SDK 会话里；所以「回卷」必须同时做两件事——删行，以及把会话重新指向一份从截断点分叉出来的 SDK 会话。**
 >
-> **状态**：本 PR 实现 `rewindTo` + `regenerateLastTurn`；编辑/删除未接线。
+> **状态**：`rewindTo`、`regenerateLastTurn`、`editAndResend`、`deleteMessage` 已实现。
 >
 > **读法**：§1 术语；§2 为什么不能只删行；§3 交互与协议；§4 回卷的不变量；§5 失败与退化；§6 代码位置与测试；§7 未做的部分与理由。
 
@@ -50,6 +50,8 @@ Pi     : PiSessionManager.forkFrom(自己的 .pi-sessions 最近文件) + branch
 // SessionCommand（packages/shared/src/protocol/dto.ts）
 | { type: "rewindTo"; messageId: string }
 | { type: "regenerateLastTurn" }
+| { type: "editAndResend"; messageId: string; content: string }
+| { type: "deleteMessage"; messageId: string }
 ```
 
 两者都返回 `RewindResult`：
@@ -72,11 +74,14 @@ interface RewindResult {
 
 客户端收到后**整段重取**（`getSessionMessages`），与 `conversation_changed` 同一处理方式：截断点之后的消息已经不存在，增量 patch 会留下幽灵。WebUI / Android 复用同一份 renderer，无需改动。
 
-### 3.3 UI（本 PR 的范围）
+### 3.3 UI
 
-只有一处：**最后一轮助手回复的底部**，`Branch` 左侧新增 `Regenerate`（`chat.regenerate`）。点击即 `regenerateLastTurn`；运行中（`isProcessing`）不提供入口，服务端也会拒绝。
+两处入口：
 
-「编辑」「删除」需要用户消息上的操作区与二次确认，属下一个 PR（§7）。
+- **最后一轮助手回复的底部**（`Branch` 左侧）新增 `Regenerate`；运行中不提供。
+- **用户消息悬浮**时在气泡左侧出现 `Edit` / `Delete`；运行中、待确认（`isPending`）、排队中（`isQueued`）不提供。
+  - `Edit` 就地变成 textarea（`Esc` 取消、`Cmd/Ctrl+Enter` 发送）。**没有「只保存」**——模型已经被喂过旧文本，只改转录会让屏幕与模型记忆不一致；确认即重问（服务端回卷 + 重发）。
+  - `Delete` 先弹确认框，`{{count}}` 是本条及之后的行数（线性转录，没有可挂回去的分支）；确认后不自动发送。
 
 ---
 
@@ -95,6 +100,10 @@ interface RewindResult {
 6. **落盘后广播一次**。`persistSession` → `flushSession` → `transcript_rewound`，避免客户端读到半截。
 
 `regenerateLastTurn` 在此之上：取最后一条**人的**用户消息（`role==='user'`，跳过 `isQueued` 与 `hidden`），校验有正文或附件，然后 `rewindTo(该消息)` + `sendMessage(同一文本, 重建的附件)`。附件用 `storedPath` 经 `readFileAttachment` 重建，因此纯附件提问也能重生成。
+
+`editAndResend(messageId, content)` 只多两道门：目标必须是 `role==='user'`，且新文本或原附件至少有一个非空；然后 `rewindTo` + `sendMessage(新文本, 原附件)`。
+
+`deleteMessage(messageId)` = `rewindTo` + 不发送；它不做角色限制（UI 只在用户消息上提供），语义就是「从这条起不要了」。
 
 ---
 
@@ -124,6 +133,7 @@ interface RewindResult {
 | `packages/server-core/src/handlers/rpc/sessions.ts` | 两个 `case`（纯转发） |
 | `packages/server-core/src/sessions/SessionManager.ts` | `rewindTo`、`resolveRewindAnchor`、`regenerateLastTurn`、`prunePiTurnAnchors` / `pruneClaudeTurnAnchors` |
 | `packages/ui/src/components/chat/TurnCard.tsx` | 底部 `Regenerate` 按钮（仅最后一轮、非流式中） |
+| `apps/electron/src/renderer/components/app-shell/ChatDisplay.tsx` | 用户消息悬浮操作、就地编辑器、删除确认框；`handleRegenerate` / `handleEditResend` / `handleDeleteMessage` |
 | `apps/electron/src/renderer/components/app-shell/AssistantTurnItem.tsx`、`ChatDisplay.tsx` | 透传与 `handleRegenerate` |
 | `apps/electron/src/renderer/App.tsx` | `transcript_rewound` → 整段重取 |
 | `packages/shared/src/i18n/locales/{en,zh-Hans}.json` | `chat.regenerate`、`toast.couldNotRegenerate` |
@@ -135,18 +145,13 @@ interface RewindResult {
 - 忙碌拒绝；
 - 有 SDK 会话但无锚点 → 拒绝且不改状态；
 - 消息不存在 → 拒绝；
-- `regenerateLastTurn` 无可重跑的问题 / 忙碌 → 拒绝。
+- `deleteMessage`：删尾 + 广播；未知消息 / 忙碌 → 拒绝；
+- `editAndResend`：回答不能编辑、空文本且无附件 → 拒绝且状态不变；忙碌 → 拒绝；
+- `regenerateLastTurn`：无可重跑的问题 / 忙碌 → 拒绝。
 
 ---
 
-## 7. 未做的部分与理由
-
-**编辑并重发**、**删除消息**复用同一个 `rewindTo`，只差 UI 与一个组合命令（`editAndResend(messageId, content)`）：
-
-- 两者都需要用户消息上的 hover 操作区、编辑态（Save/Resend、Cancel）、中段删除的二次确认；
-- 中段删除会连带丢弃其后全部内容，界面必须显式警告，或引导使用 Branch（非破坏性）。
-
-**已知风险**（改造前评估时列的，实施时保留）：
+## 7. 已知风险与未做的部分
 
 1. Claude 的 `resumeSessionAt` 依赖 uuid 仍然存在；压缩或 SDK 修剪后只能拒绝（现有 branch 链路已有一次重试与 lineage 校验，回卷复用它）。
 2. Pi 的 `continueRecent` 以「最近修改的 `.pi-sessions` 文件」认定当前会话；回卷会产生新的 fork 文件，多端或重启后理论上可能挑错。建议后续在 `meta/` 记录「当前 active pi session file」，本 PR 未做。

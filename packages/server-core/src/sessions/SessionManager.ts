@@ -8315,6 +8315,73 @@ export class SessionManager implements ISessionManager {
   }
 
   /**
+   * Rebuild the model-facing attachments of a stored message from the files
+   * already kept beside this session, so a re-sent turn sees what the first one saw.
+   */
+  private rebuildStoredAttachments(attachments?: StoredAttachment[]): FileAttachment[] {
+    return (attachments ?? [])
+      .map(attachment => attachment.storedPath ? readFileAttachment(attachment.storedPath) : null)
+      .filter((attachment): attachment is FileAttachment => Boolean(attachment))
+  }
+
+  /**
+   * Replace a question with edited text and run it again — "edit and resend".
+   *
+   * A cut at this message removes the question and everything that answered it,
+   * then the edited text is sent as a new question. Attachments ride along: an
+   * edit changes the words, not the files that came with them.
+   *
+   * "Save without sending" is deliberately absent: the model has already been
+   * told the old text, so changing the transcript alone would leave the screen and
+   * the model's memory disagreeing. Either the question is re-asked, or nothing
+   * changes.
+   */
+  async editAndResend(sessionId: string, messageId: string, content: string): Promise<RewindResult> {
+    const managed = this.requireIdleSession(sessionId, 'edit a message')
+    await this.ensureMessagesLoaded(managed)
+
+    const target = managed.messages.find(message => message.id === messageId)
+    if (!target) {
+      throw new CodedError('REWIND_UNAVAILABLE', 'That message is no longer in this conversation.')
+    }
+    if (target.role !== 'user') {
+      throw new CodedError('REWIND_UNAVAILABLE', 'Only a question can be edited and sent again.')
+    }
+    if (!content.trim() && !(target.attachments?.length ?? 0)) {
+      throw new CodedError('REWIND_UNAVAILABLE', 'Type something, or keep the attachment.')
+    }
+
+    const fileAttachments = this.rebuildStoredAttachments(target.attachments)
+
+    const result = await this.rewindTo(sessionId, messageId)
+    await this.sendMessage(
+      sessionId,
+      content,
+      fileAttachments.length > 0 ? fileAttachments : undefined,
+      target.attachments,
+    )
+    return result
+  }
+
+  /**
+   * Remove a message and everything after it — "delete from here".
+   *
+   * There is no tree to fall back into: a transcript is linear, so the messages
+   * after the cut have nothing to attach to and go with it. The caller is expected
+   * to have confirmed that with the person (the UI counts what will go).
+   * Nothing is sent afterwards — the next turn is whatever the person asks next.
+   */
+  async deleteMessage(sessionId: string, messageId: string): Promise<RewindResult> {
+    const managed = this.requireIdleSession(sessionId, 'delete a message')
+    await this.ensureMessagesLoaded(managed)
+
+    if (!managed.messages.some(message => message.id === messageId)) {
+      throw new CodedError('REWIND_UNAVAILABLE', 'That message is no longer in this conversation.')
+    }
+    return this.rewindTo(sessionId, messageId)
+  }
+
+  /**
    * Re-run the last question with the same text — the "regenerate" affordance.
    *
    * In a linear transcript this is a rewind to (and including) that user message
@@ -8338,9 +8405,7 @@ export class SessionManager implements ISessionManager {
 
     // Rebuild the model-facing attachments from the files already stored beside
     // this session, so the regenerated turn sees what the first one saw.
-    const fileAttachments = (target.attachments ?? [])
-      .map(attachment => attachment.storedPath ? readFileAttachment(attachment.storedPath) : null)
-      .filter((attachment): attachment is FileAttachment => Boolean(attachment))
+    const fileAttachments = this.rebuildStoredAttachments(target.attachments)
 
     const result = await this.rewindTo(sessionId, target.id)
 

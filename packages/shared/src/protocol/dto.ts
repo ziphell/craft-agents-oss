@@ -942,7 +942,19 @@ export type SessionCommand =
    * attachments; the old turn is replaced rather than doubled.
    * Rejects while a turn is running.
    */
-  | { type: "regenerateLastTurn" };
+  | { type: "regenerateLastTurn" }
+  /**
+   * Replace a question with edited text and run it again: the question and
+   * everything that answered it are removed, then the new text is sent.
+   * Rejects while a turn is running, and when the message is not a question.
+   */
+  | { type: "editAndResend"; messageId: string; content: string }
+  /**
+   * Remove a message and everything after it (a transcript is linear, so the tail
+   * has nothing to attach to). Nothing is sent afterwards.
+   * Rejects while a turn is running.
+   */
+  | { type: "deleteMessage"; messageId: string };
 
 export interface NewChatActionParams {
   input?: string;

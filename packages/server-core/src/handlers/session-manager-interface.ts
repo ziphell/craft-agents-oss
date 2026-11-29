@@ -163,6 +163,10 @@ export interface ISessionManager {
    * rather than doubled. Rejects while busy.
    */
   regenerateLastTurn(sessionId: string): Promise<RewindResult>
+  /** Replace a question with edited text and run it again. Rejects while busy. */
+  editAndResend(sessionId: string, messageId: string, content: string): Promise<RewindResult>
+  /** Remove a message and everything after it. Rejects while busy. */
+  deleteMessage(sessionId: string, messageId: string): Promise<RewindResult>
   killShell(sessionId: string, shellId: string): Promise<{ success: boolean; error?: string }>
   getTaskOutput(taskId: string): Promise<string | null>
 

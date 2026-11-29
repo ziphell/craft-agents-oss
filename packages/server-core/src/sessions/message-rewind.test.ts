@@ -162,6 +162,58 @@ describe('rewindTo', () => {
 
     await expect(sm.rewindTo(id, 'nope')).rejects.toMatchObject({ code: 'REWIND_UNAVAILABLE' })
   })
+
+  it('deleteMessage removes the message and everything after it', async () => {
+    const id = 'delete-tail'
+    const managed = await seedSession(id)
+    seedAnchors(id, ['m2', 'm4'])
+
+    const result = await sm.deleteMessage(id, 'm3')
+
+    expect(result).toEqual({ removedCount: 2, messageCount: 2, forked: true })
+    expect(managed.messages.map(message => message.id)).toEqual(['m1', 'm2'])
+    expect(events.filter(event => event.type === 'transcript_rewound')).toHaveLength(1)
+  }, 20000)
+
+  it('deleteMessage rejects an unknown message and a busy session', async () => {
+    const id = 'delete-guards'
+    const managed = await seedSession(id)
+
+    await expect(sm.deleteMessage(id, 'nope')).rejects.toMatchObject({ code: 'REWIND_UNAVAILABLE' })
+
+    managed.isProcessing = true
+    await expect(sm.deleteMessage(id, 'm3')).rejects.toMatchObject({ code: 'CONVERSATION_UNAVAILABLE' })
+    expect(managed.messages).toHaveLength(4)
+    managed.isProcessing = false
+  })
+
+  it('editAndResend only accepts a question with content and leaves state intact when it refuses', async () => {
+    const id = 'edit-guards'
+    const managed = await seedSession(id)
+    seedAnchors(id, ['m2', 'm4'])
+
+    // An answer is not a question.
+    await expect(sm.editAndResend(id, 'm2', 'new words')).rejects.toMatchObject({ code: 'REWIND_UNAVAILABLE' })
+    // Nor is an empty edit on a message that had no attachment to keep.
+    await expect(sm.editAndResend(id, 'm3', '   ')).rejects.toMatchObject({ code: 'REWIND_UNAVAILABLE' })
+    // A missing message.
+    await expect(sm.editAndResend(id, 'nope', 'new words')).rejects.toMatchObject({ code: 'REWIND_UNAVAILABLE' })
+
+    expect(managed.messages).toHaveLength(4)
+    expect(managed.sdkSessionId).toBe('sdk-old')
+    expect(events.filter(event => event.type === 'transcript_rewound')).toHaveLength(0)
+  }, 20000)
+
+  it('editAndResend refuses while a turn is running', async () => {
+    const id = 'edit-busy'
+    const managed = await seedSession(id)
+    managed.isProcessing = true
+
+    await expect(sm.editAndResend(id, 'm3', 'new words')).rejects.toMatchObject({
+      code: 'CONVERSATION_UNAVAILABLE',
+    })
+    managed.isProcessing = false
+  })
 })
 
 describe('regenerateLastTurn', () => {
