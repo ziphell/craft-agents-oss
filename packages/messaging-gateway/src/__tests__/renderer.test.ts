@@ -11,7 +11,8 @@
  * Permissions and errors are mode-agnostic and tested separately.
  */
 
-import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, jest } from 'bun:test'
+import { i18n } from '@craft-agent/shared/i18n'
 import { Renderer, type SessionEvent } from '../renderer'
 import {
   DEFAULT_BINDING_CONFIG,
@@ -22,6 +23,21 @@ import {
   type BindingConfig,
   type ResponseMode,
 } from '../types'
+
+// ---------------------------------------------------------------------------
+// Language
+// ---------------------------------------------------------------------------
+
+// The words in a bubble come from the app's language now (the gateway translates them), so these
+// assertions — which are about the wording a Chinese user sees — pin it. `afterAll` restores the
+// default for any test file that runs after this one in the same process.
+beforeAll(async () => {
+  await i18n.changeLanguage('zh-Hans')
+})
+
+afterAll(async () => {
+  await i18n.changeLanguage('en')
+})
 
 // ---------------------------------------------------------------------------
 // Fake adapter
@@ -637,7 +653,7 @@ describe('Renderer — streaming mode (legacy)', () => {
     expect(sends[0]).toMatchObject({ messageId: '1', text: 'Failed' })
     expect(edits.map((call) => call.messageId)).toEqual(['1', '1', '1', '1'])
     expect(edits.map((call) => call.text)).toEqual([
-      '⚠️ Incomplete response discarded.',
+      '⚠️ 回复未完成，已丢弃。',
       backoff,
       '💭 正在处理…',
       'Recovered answer',
@@ -695,7 +711,7 @@ describe('Renderer — streaming mode (legacy)', () => {
     const edits = adapter.calls.filter((call) => call.kind === 'editMessage')
     expect(edits.at(-1)).toMatchObject({
       messageId: '1',
-      text: '⚠️ Incomplete response discarded.',
+      text: '⚠️ 回复未完成，已丢弃。',
     })
     expect(edits.at(-1)?.text).not.toBe('💭 正在处理…')
     expect(sends.at(-1)?.text).toBe('❌ provider unavailable')

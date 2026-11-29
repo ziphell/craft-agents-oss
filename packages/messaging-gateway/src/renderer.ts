@@ -51,6 +51,7 @@ function bindingOpts(binding: ChannelBinding): SendOptions {
   return binding.threadId !== undefined ? { threadId: binding.threadId } : {}
 }
 import type { PlanTokenRegistry } from './plan-tokens'
+import { t } from './i18n'
 
 /** Session event shape (subset of the full SessionEvent from server-core). */
 export interface SessionEvent {
@@ -115,9 +116,14 @@ const BACKOFF_RESET_MS = 30_000
  * mail chat"), which reads as noise in a chat with colleagues. Bindings that
  * set `showToolActivity` still get the name.
  */
-const THINKING_LABEL = '💭 正在处理…'
-const toolStepLabel = (step: number): string => `🔧 正在执行第 ${step} 步…`
-const DISCARDED_RESPONSE_LABEL = '⚠️ Incomplete response discarded.'
+// The words come from the app's language (`uiLanguage`), because the bubble is read by the same
+// person who reads the app. Functions rather than constants: the language can change between two
+// bubbles.
+const thinkingLabel = (): string => t('messaging.progress.thinking', '💭 Thinking…')
+const toolStepLabel = (step: number): string =>
+  t('messaging.progress.toolStep', '🔧 Step {{step}}…', { step })
+const discardedResponseLabel = (): string =>
+  t('messaging.progress.discarded', '⚠️ Incomplete response discarded.')
 
 /**
  * Max characters rendered inline with the buttons before we spill the full
@@ -273,7 +279,7 @@ export class Renderer {
             adapter,
             binding,
             state.streamingMessageId,
-            DISCARDED_RESPONSE_LABEL,
+            discardedResponseLabel(),
             state,
           )
         }
@@ -305,7 +311,7 @@ export class Renderer {
               adapter,
               binding,
               state.streamingMessageId,
-              THINKING_LABEL,
+              thinkingLabel(),
               state,
             )
             state.streamingRetryPlaceholder = true
@@ -324,7 +330,7 @@ export class Renderer {
               adapter,
               binding,
               state.streamingMessageId,
-              DISCARDED_RESPONSE_LABEL,
+              discardedResponseLabel(),
               state,
             )
           }
@@ -508,7 +514,7 @@ export class Renderer {
         // the step back to "正在处理…" and be replaced by the final text
         // moments later, which is one edit nobody needs.
         if (!state.progressMessageId) {
-          await this.ensureProgressBubble(state, binding, adapter, THINKING_LABEL)
+          await this.ensureProgressBubble(state, binding, adapter, thinkingLabel())
         }
         return
       }
