@@ -211,6 +211,26 @@ export interface NewConversationResult {
   carriedSummary?: boolean;
 }
 
+/**
+ * What a rewind did, returned to the caller that asked for it.
+ *
+ * The broadcast (`transcript_rewound`) carries the same facts for every other
+ * window; only the initiating client gets the return value.
+ */
+export interface RewindResult {
+  /** Messages removed from the transcript (the cut message and everything after it). */
+  removedCount: number;
+  /** Messages that remain. */
+  messageCount: number;
+  /**
+   * True when the model's context was forked at the cut point.
+   *
+   * False means the next turn starts a fresh SDK session — exact when the cut
+   * emptied the transcript, a documented degradation when no anchor survived.
+   */
+  forked: boolean;
+}
+
 export interface CreateSessionOptions {
   name?: string;
   permissionMode?: PermissionMode;
@@ -763,6 +783,20 @@ export type SessionEvent =
   | { type: "session_deleted"; sessionId: string }
   | { type: "session_created"; sessionId: string }
   | {
+      /**
+       * The transcript was cut short (see `SessionCommand.rewindTo`): `messages` must be
+       * replaced wholesale, not appended to or patched.
+       */
+      type: "transcript_rewound";
+      sessionId: string;
+      /** The message the cut landed on — it and everything after it are gone. */
+      fromMessageId: string;
+      removedCount: number;
+      messageCount: number;
+      /** True when the model's context was forked at the cut point. */
+      forked: boolean;
+    }
+  | {
       type: "conversation_changed";
       sessionId: string;
       /** The stretch now live; `messages` must be replaced wholesale, not appended to. */
@@ -896,7 +930,31 @@ export type SessionCommand =
       patch: Partial<AnnotationV1>;
     }
   /** Move a queued message to a new position (0-based, after removal). */
-  | { type: "reorderQueuedMessage"; messageId: string; toIndex: number };
+  | { type: "reorderQueuedMessage"; messageId: string; toIndex: number }
+  /**
+   * Cut the transcript back to just before `messageId` (that message and everything
+   * after it are removed), reaching the provider's SDK session as well.
+   * Rejects while a turn is running.
+   */
+  | { type: "rewindTo"; messageId: string }
+  /**
+   * Re-run the last question of this conversation with the same text and
+   * attachments; the old turn is replaced rather than doubled.
+   * Rejects while a turn is running.
+   */
+  | { type: "regenerateLastTurn" }
+  /**
+   * Replace a question with edited text and run it again: the question and
+   * everything that answered it are removed, then the new text is sent.
+   * Rejects while a turn is running, and when the message is not a question.
+   */
+  | { type: "editAndResend"; messageId: string; content: string }
+  /**
+   * Remove a message and everything after it (a transcript is linear, so the tail
+   * has nothing to attach to). Nothing is sent afterwards.
+   * Rejects while a turn is running.
+   */
+  | { type: "deleteMessage"; messageId: string };
 
 export interface NewChatActionParams {
   input?: string;

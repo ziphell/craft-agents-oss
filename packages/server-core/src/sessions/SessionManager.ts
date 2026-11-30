@@ -120,7 +120,7 @@ import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { CraftMcpClient, McpClientPool, McpPoolServer } from '@craft-agent/shared/mcp'
-import { type Session, type SessionEvent, type SessionConversation, type NewConversationResult, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, RPC_CHANNELS, CodedError, generateMessageId } from '@craft-agent/shared/protocol'
+import { type Session, type SessionEvent, type SessionConversation, type NewConversationResult, type RewindResult, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, RPC_CHANNELS, CodedError, generateMessageId } from '@craft-agent/shared/protocol'
 import { messageToStored, storedToMessage, type Message, type StoredAttachment, type ToolDisplayMeta, type TokenUsage } from '@craft-agent/core/types'
 import { formatPathsToRelative, formatToolInputPaths, perf, encodeIconToDataUrlAsync, getEmojiIcon, resetSummarizationClient, resolveToolIcon, readFileAttachment, selectSpreadMessages, normalizePath, expandPath } from '@craft-agent/shared/utils'
 import { loadAllSkills, loadSkillBySlug, invalidateSkillsCache, type LoadedSkill } from '@craft-agent/shared/skills'
@@ -424,6 +424,52 @@ async function saveClaudeTurnAnchor(
   const filePath = getClaudeTurnAnchorsPath(sessionPath)
   await mkdir(join(sessionPath, 'meta'), { recursive: true })
   await writeFile(filePath, JSON.stringify(index), 'utf-8')
+}
+
+/**
+ * Forget turn anchors whose message is no longer in the transcript.
+ *
+ * A rewind cuts the transcript, so the sidecars would otherwise keep anchors for
+ * messages that are gone — and a later fork (from this session or a branch of it)
+ * could pick one of them, resuming the model past text the person deleted. Best
+ * effort on purpose: a sidecar that cannot be written costs a stale anchor, which
+ * the anchor-lineage check already refuses, not the rewind itself.
+ */
+async function prunePiTurnAnchors(sessionPath: string, keepMessageIds: Set<string>): Promise<void> {
+  const index = await loadPiTurnAnchors(sessionPath)
+  const anchors: Record<string, string> = {}
+  let dropped = 0
+  for (const [messageId, anchorId] of Object.entries(index.anchors)) {
+    if (keepMessageIds.has(messageId)) anchors[messageId] = anchorId
+    else dropped += 1
+  }
+  if (dropped === 0) return
+
+  await mkdir(join(sessionPath, 'meta'), { recursive: true })
+  await writeFile(
+    getPiTurnAnchorsPath(sessionPath),
+    JSON.stringify({ version: PI_TURN_ANCHORS_VERSION, anchors }),
+    'utf-8',
+  )
+}
+
+/** Claude side of {@link prunePiTurnAnchors}. */
+async function pruneClaudeTurnAnchors(sessionPath: string, keepMessageIds: Set<string>): Promise<void> {
+  const index = await loadClaudeTurnAnchors(sessionPath)
+  const anchors: Record<string, ClaudeTurnAnchorRecord> = {}
+  let dropped = 0
+  for (const [messageId, anchor] of Object.entries(index.anchors)) {
+    if (keepMessageIds.has(messageId)) anchors[messageId] = anchor
+    else dropped += 1
+  }
+  if (dropped === 0) return
+
+  await mkdir(join(sessionPath, 'meta'), { recursive: true })
+  await writeFile(
+    getClaudeTurnAnchorsPath(sessionPath),
+    JSON.stringify({ version: CLAUDE_TURN_ANCHORS_VERSION, anchors }),
+    'utf-8',
+  )
 }
 
 /**
@@ -8110,6 +8156,269 @@ export class SessionManager implements ISessionManager {
       managed.conversationStartedAt ?? managed.createdAt ?? Date.now(),
       managed,
     )
+  }
+
+  /**
+   * Cut this conversation's transcript back to just before `messageId`.
+   *
+   * The model's memory is not the JSONL — it is the provider-side SDK session
+   * (`resume(sdkSessionId)` on every turn). Dropping rows alone would leave the
+   * model still remembering what the person just removed, so the cut reaches the
+   * SDK too: the session is re-pointed at a *fork of itself*, taken at the last
+   * assistant turn that survives the cut. That is the same machinery (and the same
+   * `claude-turn-anchors.json` / `pi-turn-anchors.json` sidecars) as Branch from
+   * this message, except the fork lands in this session instead of a new one.
+   *
+   * Refuses while a turn is running, and refuses when a surviving transcript has
+   * no usable anchor (compaction, a pruned SDK session, a connection switch):
+   * continuing on a session that still remembers the removed text would be worse
+   * than saying no. Branch remains the non-destructive answer then.
+   *
+   * Cuts at a message boundary, so callers should cut at a user message. A cut
+   * through the middle of a turn keeps a partial turn on screen while the model
+   * resumes from the previous complete one.
+   */
+  async rewindTo(sessionId: string, messageId: string): Promise<RewindResult> {
+    const managed = this.requireIdleSession(sessionId, 'rewind this conversation')
+    await this.ensureMessagesLoaded(managed)
+
+    const cutIndex = managed.messages.findIndex(message => message.id === messageId)
+    if (cutIndex === -1) {
+      throw new CodedError('REWIND_UNAVAILABLE', 'That message is no longer in this conversation.')
+    }
+
+    const kept = managed.messages.slice(0, cutIndex)
+    const removedCount = managed.messages.length - kept.length
+    const sessionPath = getSessionStoragePath(managed.workspace.rootPath, sessionId)
+    const provider = resolveBackendContext({
+      sessionConnectionSlug: managed.llmConnection,
+      workspaceDefaultConnectionSlug: loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.defaultLlmConnection,
+      managedModel: managed.model,
+    }).provider
+
+    // Only a session the provider is actually holding can be forked. Without an
+    // SDK session there is nothing to cut, and a fresh one is what the next send
+    // would have created anyway.
+    const anchor = managed.sdkSessionId && sessionPath
+      ? await this.resolveRewindAnchor(managed, kept, provider, sessionPath)
+      : undefined
+
+    if (kept.length > 0 && managed.sdkSessionId && !anchor) {
+      throw new CodedError(
+        'REWIND_UNAVAILABLE',
+        "This conversation's model context cannot be cut here (it was compacted, or the provider pruned the session). Branch from this message instead.",
+      )
+    }
+
+    const forked = Boolean(anchor)
+    if (forked) {
+      // Same fields the Branch path writes, pointed at this session's own SDK
+      // session: resume(parent) + forkSession + resumeSessionAt(anchor).
+      managed.branchContextStrategy = 'sdk-fork'
+      managed.branchFromSdkSessionId = managed.sdkSessionId
+      managed.branchFromSessionPath = sessionPath
+      managed.branchFromSdkCwd = managed.sdkCwd
+      managed.branchFromSdkTurnId = anchor
+      managed.branchFromMessageId = messageId
+      managed.branchSeedApplied = true
+    } else {
+      managed.branchContextStrategy = undefined
+      managed.branchFromSdkSessionId = undefined
+      managed.branchFromSessionPath = undefined
+      managed.branchFromSdkCwd = undefined
+      managed.branchFromSdkTurnId = undefined
+      managed.branchFromMessageId = undefined
+      managed.branchSeedApplied = undefined
+    }
+    // Either way the next turn builds a new SDK session: a fork when there was an
+    // anchor, a fresh one when the cut emptied the transcript.
+    managed.sdkSessionId = undefined
+
+    managed.messages = kept
+    managed.messagesLoaded = true
+    managed.wasInterrupted = false
+    // Counters that described the transcript we just shortened. Usage is tracked
+    // per session, not per message, so the next turn's `context_usage` is what
+    // makes it exact again.
+    managed.tokenUsage = { ...DEFAULT_TOKEN_USAGE }
+    managed.messageCount = kept.length
+    managed.preview = kept.find(message => message.role === 'user' && !message.hidden)?.content?.slice(0, 200) || undefined
+    managed.lastFinalMessageId = [...kept]
+      .reverse()
+      .find(message => message.role === 'assistant' && !message.isIntermediate)?.id
+    const lastKept = kept[kept.length - 1]
+    managed.lastMessageRole = lastKept && (
+      lastKept.role === 'user' || lastKept.role === 'assistant' || lastKept.role === 'plan'
+      || lastKept.role === 'tool' || lastKept.role === 'error'
+    ) ? lastKept.role : undefined
+
+    // An anchor whose message is gone would let a later fork resume past the cut.
+    if (sessionPath) {
+      const keepIds = new Set(kept.map(message => message.id))
+      if (provider === 'pi') {
+        await prunePiTurnAnchors(sessionPath, keepIds)
+      } else {
+        await pruneClaudeTurnAnchors(sessionPath, keepIds)
+      }
+    }
+
+    // Drop the live agent so the next turn is built with the fork parameters above.
+    await this.disposeManagedAgentRuntime(managed, 'conversation rewind')
+
+    this.persistSession(managed)
+    await this.flushSession(sessionId)
+
+    this.sendEvent({
+      type: 'transcript_rewound',
+      sessionId,
+      fromMessageId: messageId,
+      removedCount,
+      messageCount: kept.length,
+      forked,
+    }, managed.workspace.id)
+
+    return { removedCount, messageCount: kept.length, forked }
+  }
+
+  /**
+   * The provider's own id for the last assistant turn that survives a cut.
+   *
+   * Anchors are written only for final (non-intermediate) assistant messages, so a
+   * cut that lands right after a user message resolves to the previous turn's
+   * answer — exactly where the model should continue from.
+   */
+  private async resolveRewindAnchor(
+    managed: ManagedSession,
+    kept: ManagedSession['messages'],
+    provider: string,
+    sessionPath: string,
+  ): Promise<string | undefined> {
+    for (let index = kept.length - 1; index >= 0; index -= 1) {
+      const message = kept[index]
+      if (message.role !== 'assistant' || message.isIntermediate || message.isThinking) continue
+
+      if (provider === 'pi') {
+        const anchorId = await getPiTurnAnchor(sessionPath, message.id)
+        if (anchorId) return anchorId
+        continue
+      }
+
+      const anchor = await getClaudeTurnAnchor(sessionPath, message.id)
+      if (!anchor) continue
+      // An anchor belongs to the SDK session that produced it; resuming another
+      // lineage with it fails at the provider, so it is not a usable cut point.
+      if (anchor.sdkSessionId !== managed.sdkSessionId) continue
+      if (!isClaudeMessageUuid(anchor.sdkMessageUuid)) continue
+      return anchor.sdkMessageUuid
+    }
+    return undefined
+  }
+
+  /**
+   * Rebuild the model-facing attachments of a stored message from the files
+   * already kept beside this session, so a re-sent turn sees what the first one saw.
+   */
+  private rebuildStoredAttachments(attachments?: StoredAttachment[]): FileAttachment[] {
+    return (attachments ?? [])
+      .map(attachment => attachment.storedPath ? readFileAttachment(attachment.storedPath) : null)
+      .filter((attachment): attachment is FileAttachment => Boolean(attachment))
+  }
+
+  /**
+   * Replace a question with edited text and run it again — "edit and resend".
+   *
+   * A cut at this message removes the question and everything that answered it,
+   * then the edited text is sent as a new question. Attachments ride along: an
+   * edit changes the words, not the files that came with them.
+   *
+   * "Save without sending" is deliberately absent: the model has already been
+   * told the old text, so changing the transcript alone would leave the screen and
+   * the model's memory disagreeing. Either the question is re-asked, or nothing
+   * changes.
+   */
+  async editAndResend(sessionId: string, messageId: string, content: string): Promise<RewindResult> {
+    const managed = this.requireIdleSession(sessionId, 'edit a message')
+    await this.ensureMessagesLoaded(managed)
+
+    const target = managed.messages.find(message => message.id === messageId)
+    if (!target) {
+      throw new CodedError('REWIND_UNAVAILABLE', 'That message is no longer in this conversation.')
+    }
+    if (target.role !== 'user') {
+      throw new CodedError('REWIND_UNAVAILABLE', 'Only a question can be edited and sent again.')
+    }
+    if (!content.trim() && !(target.attachments?.length ?? 0)) {
+      throw new CodedError('REWIND_UNAVAILABLE', 'Type something, or keep the attachment.')
+    }
+
+    const fileAttachments = this.rebuildStoredAttachments(target.attachments)
+
+    const result = await this.rewindTo(sessionId, messageId)
+    await this.sendMessage(
+      sessionId,
+      content,
+      fileAttachments.length > 0 ? fileAttachments : undefined,
+      target.attachments,
+    )
+    return result
+  }
+
+  /**
+   * Remove a message and everything after it — "delete from here".
+   *
+   * There is no tree to fall back into: a transcript is linear, so the messages
+   * after the cut have nothing to attach to and go with it. The caller is expected
+   * to have confirmed that with the person (the UI counts what will go).
+   * Nothing is sent afterwards — the next turn is whatever the person asks next.
+   */
+  async deleteMessage(sessionId: string, messageId: string): Promise<RewindResult> {
+    const managed = this.requireIdleSession(sessionId, 'delete a message')
+    await this.ensureMessagesLoaded(managed)
+
+    if (!managed.messages.some(message => message.id === messageId)) {
+      throw new CodedError('REWIND_UNAVAILABLE', 'That message is no longer in this conversation.')
+    }
+    return this.rewindTo(sessionId, messageId)
+  }
+
+  /**
+   * Re-run the last question with the same text — the "regenerate" affordance.
+   *
+   * In a linear transcript this is a rewind to (and including) that user message
+   * followed by an ordinary send: the old turn is replaced rather than sitting
+   * above a second answer. Attachments ride along through the stored-attachment
+   * path, so an attachment-only question regenerates too.
+   */
+  async regenerateLastTurn(sessionId: string): Promise<RewindResult> {
+    const managed = this.requireIdleSession(sessionId, 'regenerate this reply')
+    await this.ensureMessagesLoaded(managed)
+
+    const target = [...managed.messages].reverse().find(message =>
+      message.role === 'user' && !message.isQueued && !message.hidden
+    )
+    if (!target) {
+      throw new CodedError('REWIND_UNAVAILABLE', 'This conversation has no question to regenerate.')
+    }
+    if (!target.content.trim() && !(target.attachments?.length ?? 0)) {
+      throw new CodedError('REWIND_UNAVAILABLE', 'That question has no text or attachments to send again.')
+    }
+
+    // Rebuild the model-facing attachments from the files already stored beside
+    // this session, so the regenerated turn sees what the first one saw.
+    const fileAttachments = this.rebuildStoredAttachments(target.attachments)
+
+    const result = await this.rewindTo(sessionId, target.id)
+
+    // The rewind put the model's context back at the previous turn; this send is
+    // the new answer. A failure here leaves the transcript shorter than it was —
+    // the caller surfaces it, and resending is one click away.
+    await this.sendMessage(
+      sessionId,
+      target.content,
+      fileAttachments.length > 0 ? fileAttachments : undefined,
+      target.attachments,
+    )
+    return result
   }
 
   /** Every stretch of this session's conversation, newest first. */

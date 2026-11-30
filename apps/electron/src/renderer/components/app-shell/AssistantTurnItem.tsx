@@ -87,6 +87,8 @@ export interface AssistantTurnItemProps {
   onReply: (message: Pick<Message, 'id' | 'role' | 'content'>) => void
   onSaveAndSendFollowUp: (target: { messageId: string; annotationId: string; note: string; selectedText: string }) => void
   onBranch: (messageId: string, options?: { newPanel?: boolean }) => void
+  /** Re-run the last turn with the same question (a new answer replaces the old one). */
+  onRegenerate?: () => void
   onAddAnnotation: (messageId: string, annotation: AnnotationV1) => void
   onRemoveAnnotation: (messageId: string, annotationId: string) => void
   onUpdateAnnotation: (messageId: string, annotationId: string, patch: Partial<AnnotationV1>) => void
@@ -117,6 +119,7 @@ export const AssistantTurnItem = React.memo(function AssistantTurnItem({
   onReply,
   onSaveAndSendFollowUp,
   onBranch,
+  onRegenerate,
   onAddAnnotation,
   onRemoveAnnotation,
   onUpdateAnnotation,
@@ -211,6 +214,7 @@ export const AssistantTurnItem = React.memo(function AssistantTurnItem({
       sendMessageKey={sendMessageKey}
       openAnnotationRequest={openAnnotationRequest}
       onBranch={supportsBranching ? onBranch : undefined}
+      onRegenerate={onRegenerate}
       onAddAnnotation={onAddAnnotation}
       onRemoveAnnotation={onRemoveAnnotation}
       onUpdateAnnotation={onUpdateAnnotation}

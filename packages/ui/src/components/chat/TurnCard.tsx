@@ -25,6 +25,7 @@ import {
   FilePenLine,
   GitBranch,
   MessageSquareQuote,
+  RotateCcw,
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { Markdown } from '../markdown'
@@ -359,6 +360,14 @@ export interface TurnCardProps {
   compactMode?: boolean
   /** Callback to branch the session from a specific message */
   onBranch?: (messageId: string, options?: { newPanel?: boolean }) => void
+  /**
+   * Re-run this turn with the same question (last response only).
+   *
+   * The old turn is replaced, not kept beside a second answer: a transcript is
+   * linear, and "regenerate" means a different reply to the same question, not
+   * two of them.
+   */
+  onRegenerate?: () => void
   /** Callback to add an annotation to a response message */
   onAddAnnotation?: (messageId: string, annotation: AnnotationV1) => void
   /** Callback to remove a persisted annotation from a response message */
@@ -1448,6 +1457,13 @@ export interface ResponseCardProps {
   compactMode?: boolean
   /** Callback to branch the session from this response */
   onBranch?: (options?: { newPanel?: boolean }) => void
+  /**
+   * Re-run this turn with the same question (last response only).
+   *
+   * A linear transcript has no second answer: the old turn is replaced by the new
+   * one, which is why this is a verb ("Regenerate") and not a second bubble.
+   */
+  onRegenerate?: () => void
   /** Callback to add annotation from selected text */
   onAddAnnotation?: (messageId: string, annotation: AnnotationV1) => void
   /** Callback to remove persisted annotation */
@@ -1696,6 +1712,7 @@ export function ResponseCard({
   showAcceptPlan = true,
   compactMode = false,
   onBranch,
+  onRegenerate,
   onAddAnnotation,
   onRemoveAnnotation,
   onUpdateAnnotation,
@@ -2589,6 +2606,22 @@ export function ResponseCard({
                     />
                   </div>
                 )}
+                {onRegenerate && !isStreaming && (
+                  <button
+                    type="button"
+                    onClick={onRegenerate}
+                    aria-label={t('chat.regenerate')}
+                    title={t('chat.regenerate')}
+                    className={cn(
+                      "turn-action-btn flex items-center gap-1.5 transition-colors select-none",
+                      "text-muted-foreground hover:text-foreground",
+                      "focus:outline-none focus-visible:underline"
+                    )}
+                  >
+                    <RotateCcw className={SIZE_CONFIG.iconSize} />
+                    <span>{t('chat.regenerate')}</span>
+                  </button>
+                )}
                 {onBranch && <BranchDropdown onBranch={onBranch} />}
                 {/* Read the response at window size. It sits with the other actions rather
                     than floating over the text, so it is not a frame on the message. */}
@@ -2820,6 +2853,7 @@ export const TurnCard = React.memo(function TurnCard({
   animateResponse = false,
   compactMode = false,
   onBranch,
+  onRegenerate,
   onAddAnnotation,
   onRemoveAnnotation,
   onUpdateAnnotation,
@@ -3229,6 +3263,7 @@ export const TurnCard = React.memo(function TurnCard({
                 isLastResponse={isLastResponse}
                 compactMode={compactMode}
                 onBranch={onBranch && response.messageId ? (options?: { newPanel?: boolean }) => onBranch(response.messageId!, options) : undefined}
+                onRegenerate={isLastResponse && !response.isStreaming ? onRegenerate : undefined}
                 sendMessageKey={sendMessageKey}
                 hasActiveFollowUpAnnotations={hasActiveFollowUpAnnotations}
                 openAnnotationRequest={openAnnotationRequest}
@@ -3261,6 +3296,7 @@ export const TurnCard = React.memo(function TurnCard({
             isLastResponse={isLastResponse}
             compactMode={compactMode}
             onBranch={onBranch && response.messageId ? (options?: { newPanel?: boolean }) => onBranch(response.messageId!, options) : undefined}
+            onRegenerate={isLastResponse && !response.isStreaming ? onRegenerate : undefined}
             sendMessageKey={sendMessageKey}
             hasActiveFollowUpAnnotations={hasActiveFollowUpAnnotations}
             openAnnotationRequest={openAnnotationRequest}

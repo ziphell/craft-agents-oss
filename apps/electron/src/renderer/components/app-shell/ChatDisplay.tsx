@@ -10,12 +10,16 @@ import {
   CircleAlert,
   ExternalLink,
   Info,
+  Pencil,
+  Trash2,
   X,
 } from "lucide-react"
 import { motion, AnimatePresence } from "motion/react"
 import { toast } from "sonner"
 
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
+import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { coerceInputText, appendRestoredInput } from "@/lib/input-text"
 import { Markdown, CollapsibleMarkdownProvider, StreamingMarkdown, type RenderMode } from "@/components/markdown"
@@ -1661,6 +1665,17 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   }, [])
 
   /**
+   * Editing a question in place.
+   *
+   * There is no "save without sending": the model was already told the old text, so
+   * changing the transcript alone would leave the screen and the model's memory
+   * disagreeing. Confirming re-asks the question (the server rewinds and sends).
+   */
+  const [editingMessage, setEditingMessage] = React.useState<{ id: string; content: string } | null>(null)
+  /** A message waiting for delete confirmation, with how many rows would go with it. */
+  const [pendingDelete, setPendingDelete] = React.useState<{ id: string; count: number } | null>(null)
+
+  /**
    * Bring a quoted message back into view.
    *
    * It may be outside what this panel carries at all (a conversation opens on
@@ -1735,6 +1750,67 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       toast.error(t('toast.couldNotCreateBranch'), { description: message })
     }
   }, [t, navigate])
+
+  /**
+   * Re-run the last question of this conversation.
+   *
+   * The server does the work (rewind the transcript, reach the model's SDK session,
+   * send again), so nothing here patches messages: `transcript_rewound` refetches the
+   * transcript and the new turn streams in as usual.
+   */
+  const handleRegenerate = React.useCallback(async () => {
+    const live = liveSessionRef.current
+    if (!live) return
+    try {
+      await window.electronAPI.sessionCommand(live.id, { type: 'regenerateLastTurn' })
+    } catch (error) {
+      toast.error(t('toast.couldNotRegenerate'), {
+        description: error instanceof Error ? error.message : 'Unknown error',
+      })
+    }
+  }, [t])
+
+  /** Turn a question's bubble into an editor. */
+  const handleStartEdit = React.useCallback((message: Message) => {
+    setEditingMessage({ id: message.id, content: message.content })
+  }, [])
+
+  const handleCancelEdit = React.useCallback(() => setEditingMessage(null), [])
+
+  /**
+   * Send the edited question.
+   *
+   * The server removes the old question and its answer, then asks the new text —
+   * `transcript_rewound` refetches the transcript and the new turn streams in.
+   */
+  const handleEditResend = React.useCallback(async (messageId: string, content: string) => {
+    const live = liveSessionRef.current
+    if (!live) return
+    try {
+      await window.electronAPI.sessionCommand(live.id, { type: 'editAndResend', messageId, content })
+      setEditingMessage(null)
+    } catch (error) {
+      toast.error(t('toast.couldNotEditMessage'), {
+        description: error instanceof Error ? error.message : 'Unknown error',
+      })
+    }
+  }, [t])
+
+  /** Delete from the confirmed message onwards (the dialog already counted what goes). */
+  const handleDeleteMessage = React.useCallback(async () => {
+    const live = liveSessionRef.current
+    const target = pendingDelete
+    if (!live || !target) return
+    setPendingDelete(null)
+    try {
+      await window.electronAPI.sessionCommand(live.id, { type: 'deleteMessage', messageId: target.id })
+      setEditingMessage(current => (current?.id === target.id ? null : current))
+    } catch (error) {
+      toast.error(t('toast.couldNotDeleteMessage'), {
+        description: error instanceof Error ? error.message : 'Unknown error',
+      })
+    }
+  }, [pendingDelete, t])
 
   const handleAddAnnotation = React.useCallback(async (messageId: string, annotation: AnnotationV1) => {
     const live = liveSessionRef.current
@@ -2320,6 +2396,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                     // User turns - render with MemoizedMessageBubble
                     // Extra padding creates visual separation from AI responses
                     if (turn.type === 'user') {
+                      // The question being edited, when this is the one.
+                      const editing = editingMessage && editingMessage.id === turn.message.id ? editingMessage : null
                       return (
                         <div
                           key={turnKey}
@@ -2332,15 +2410,39 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             isAnyMatch && !isCurrentMatch && "ring-1 ring-info/30"
                           )}
                         >
-                          <MemoizedMessageBubble
-                            message={turn.message}
-                            onOpenFile={onOpenFile}
-                            onOpenUrl={onOpenUrl}
-                            sessionId={session?.id}
-                            baseDir={workingDirectory}
-                            compactMode={compactMode}
-                            onJumpToMessage={jumpToMessage}
-                          />
+                          {editing ? (
+                            <UserQuestionEditor
+                              value={editing.content}
+                              attachments={turn.message.attachments}
+                              onChange={content => setEditingMessage(current => (current ? { ...current, content } : current))}
+                              onSend={() => { void handleEditResend(turn.message.id, editing.content) }}
+                              onCancel={handleCancelEdit}
+                            />
+                          ) : (
+                            <div className="group/user relative">
+                              <MemoizedMessageBubble
+                                message={turn.message}
+                                onOpenFile={onOpenFile}
+                                onOpenUrl={onOpenUrl}
+                                sessionId={session?.id}
+                                baseDir={workingDirectory}
+                                compactMode={compactMode}
+                                onJumpToMessage={jumpToMessage}
+                              />
+                              {/* A question can only be changed while nothing is running: the
+                                  server refuses a rewind mid-turn anyway, and offering the
+                                  buttons then would just invite an error toast. */}
+                              {!session?.isProcessing && !turn.message.isPending && !turn.message.isQueued && (
+                                <UserQuestionActions
+                                  onEdit={() => handleStartEdit(turn.message)}
+                                  onDelete={() => setPendingDelete({
+                                    id: turn.message.id,
+                                    count: countMessagesFrom(session, turn.message.id),
+                                  })}
+                                />
+                              )}
+                            </div>
+                          )}
                         </div>
                       )
                     }
@@ -2441,6 +2543,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                           onReply={startReply}
                           onSaveAndSendFollowUp={handleSaveAndSendFollowUp}
                           onBranch={handleBranch}
+                          onRegenerate={session.isProcessing ? undefined : handleRegenerate}
                           onAddAnnotation={handleAddAnnotation}
                           onRemoveAnnotation={handleRemoveAnnotation}
                           onUpdateAnnotation={handleUpdateAnnotation}
@@ -2717,6 +2820,23 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
           />
         )
       )}
+
+      {/* Deleting a question takes the answer with it: a transcript is linear, and the
+          dialog says how much goes so nobody discovers it afterwards. */}
+      <Dialog open={!!pendingDelete} onOpenChange={open => { if (!open) setPendingDelete(null) }}>
+        <DialogContent showCloseButton={false}>
+          <DialogHeader>
+            <DialogTitle>{t('dialog.deleteMessage.title')}</DialogTitle>
+            <DialogDescription>
+              {t('dialog.deleteMessage.description', { count: pendingDelete?.count ?? 1 })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPendingDelete(null)}>{t('common.cancel')}</Button>
+            <Button variant="destructive" onClick={() => { void handleDeleteMessage() }}>{t('common.delete')}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 })
@@ -2827,6 +2947,118 @@ function ErrorMessage({ message, onOpenUrl, sessionId, onRetry }: { message: Mes
             </AnimatedCollapsibleContent>
           </div>
         )}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * How many messages would go if this one is deleted: it and everything after it.
+ *
+ * A transcript is linear, so there is no subtree to fall back into — the number in
+ * the confirmation is the whole of what the person is about to lose.
+ */
+function countMessagesFrom(session: Session | null, messageId: string): number {
+  if (!session) return 1
+  const index = session.messages.findIndex(message => message.id === messageId)
+  if (index === -1) return 1
+  return Math.max(1, session.messages.length - index)
+}
+
+/** Edit / delete for one of the person's own questions, revealed on hover. */
+function UserQuestionActions({ onEdit, onDelete }: { onEdit: () => void; onDelete: () => void }) {
+  const { t } = useTranslation()
+  return (
+    <div className="absolute left-0 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/user:opacity-100 focus-within:opacity-100">
+      <button
+        type="button"
+        onClick={onEdit}
+        aria-label={t('chat.editMessage')}
+        title={t('chat.editMessage')}
+        className="rounded-md p-1.5 text-muted-foreground/70 transition-colors hover:bg-foreground/5 hover:text-foreground"
+      >
+        <Pencil className="size-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={onDelete}
+        aria-label={t('chat.deleteMessage')}
+        title={t('chat.deleteMessage')}
+        className="rounded-md p-1.5 text-muted-foreground/70 transition-colors hover:bg-destructive/10 hover:text-destructive"
+      >
+        <Trash2 className="size-3.5" />
+      </button>
+    </div>
+  )
+}
+
+/**
+ * In-place editor for a question that was already sent.
+ *
+ * There is no “save”: the model was told the old text, so confirming re-asks the
+ * question instead (the server rewinds and sends). Attachments stay as they were —
+ * an edit is about the words, not the files.
+ */
+function UserQuestionEditor({
+  value,
+  attachments,
+  onChange,
+  onSend,
+  onCancel,
+}: {
+  value: string
+  attachments?: StoredAttachment[]
+  onChange: (value: string) => void
+  onSend: () => void
+  onCancel: () => void
+}) {
+  const { t } = useTranslation()
+  const textareaRef = React.useRef<HTMLTextAreaElement>(null)
+  const canSend = value.trim().length > 0 || (attachments?.length ?? 0) > 0
+
+  React.useEffect(() => {
+    const element = textareaRef.current
+    if (!element) return
+    element.style.height = ''
+    element.style.height = `${element.scrollHeight}px`
+    element.focus({ preventScroll: true })
+    element.setSelectionRange(element.value.length, element.value.length)
+  }, [])
+
+  return (
+    <div className="flex w-full flex-col items-end gap-2">
+      {(attachments?.length ?? 0) > 0 && (
+        <p className="max-w-[80%] text-right text-[11px] text-muted-foreground">
+          {t('chat.editKeepsAttachments', { count: attachments?.length })}
+        </p>
+      )}
+      <div className="w-full max-w-[80%] rounded-[16px] bg-user-message-bubble px-5 py-3.5 shadow-minimal">
+        <textarea
+          ref={textareaRef}
+          value={value}
+          rows={1}
+          aria-label={t('chat.editMessage')}
+          onChange={event => {
+            onChange(event.target.value)
+            event.target.style.height = ''
+            event.target.style.height = `${event.target.scrollHeight}px`
+          }}
+          onKeyDown={event => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              onCancel()
+            }
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+              event.preventDefault()
+              if (canSend) onSend()
+            }
+          }}
+          className="w-full resize-none bg-transparent text-sm outline-none"
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <Button variant="ghost" size="sm" onClick={onCancel}>{t('common.cancel')}</Button>
+        <Button size="sm" onClick={onSend} disabled={!canSend}>{t('chat.saveAndResend')}</Button>
       </div>
     </div>
   )

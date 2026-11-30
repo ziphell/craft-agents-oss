@@ -203,6 +203,8 @@ export type ErrorCode =
   | 'CONVERSATION_UNAVAILABLE'
   /** `/reset --summary` could not summarize, so nothing was archived. */
   | 'CONVERSATION_SUMMARY_FAILED'
+  /** A rewind (or regenerate) cannot cut this conversation: no SDK anchor survives it. */
+  | 'REWIND_UNAVAILABLE'
   | 'ARTIFACT_NOT_PORTABLE'
   | 'TRANSFER_TOO_LARGE'
   | 'TRANSFER_TIMEOUT'
@@ -230,6 +232,7 @@ const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   'COMPACTION_UNAVAILABLE',
   'CONVERSATION_UNAVAILABLE',
   'CONVERSATION_SUMMARY_FAILED',
+  'REWIND_UNAVAILABLE',
   'ARTIFACT_NOT_PORTABLE',
   'TRANSFER_TOO_LARGE',
   'TRANSFER_TIMEOUT',
