@@ -43,6 +43,20 @@ export type {
 export { handleCredentialPrompt } from './credential-prompt.ts';
 export type { CredentialPromptArgs } from './credential-prompt.ts';
 
+// MCP source resources & prompts
+export {
+  handleSourceListResources,
+  handleSourceReadResource,
+  handleSourceListPrompts,
+  handleSourceGetPrompt,
+} from './mcp-sources.ts';
+export type {
+  SourceListResourcesArgs,
+  SourceReadResourceArgs,
+  SourceListPromptsArgs,
+  SourceGetPromptArgs,
+} from './mcp-sources.ts';
+
 // Update Preferences
 export { handleUpdatePreferences } from './update-preferences.ts';
 export type { UpdatePreferencesArgs } from './update-preferences.ts';

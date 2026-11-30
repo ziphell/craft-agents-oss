@@ -428,7 +428,88 @@ export interface SessionToolContext {
    * Used by transform_data and render_template for output files.
    */
   dataPath?: string;
+
+  /**
+   * MCP source resources & prompts (source_list_resources / source_read_resource /
+   * source_list_prompts / source_get_prompt). Injected by the backend (SessionManager),
+   * backed by the session's MCP pool; undefined elsewhere — the handlers say so.
+   */
+  mcpSources?: McpSourceToolCallbacks;
 }
+
+
+// ============================================================
+// MCP Source Resources & Prompts Types
+// ============================================================
+// Plain JSON shapes mirroring the MCP SDK types — duplicated so this package
+// stays dependency-free (same rule as pages). The backend maps the SDK objects
+// onto these, dropping icons, annotations and _meta.
+
+/** A resource an MCP server publishes (returned by source_list_resources). */
+export interface McpSourceResource {
+  uri: string;
+  name: string;
+  title?: string;
+  description?: string;
+  mimeType?: string;
+  /** Size in bytes, when the server reports it */
+  size?: number;
+}
+
+/** A parameterized resource: fill in the RFC 6570 URI template to get a readable URI. */
+export interface McpSourceResourceTemplate {
+  uriTemplate: string;
+  name: string;
+  title?: string;
+  description?: string;
+  mimeType?: string;
+}
+
+/** Result of source_list_resources. */
+export interface McpSourceResourceList {
+  resources: McpSourceResource[];
+  resourceTemplates: McpSourceResourceTemplate[];
+  /** The listing stopped at the backend's page cap while the server still had pages */
+  truncated?: boolean;
+}
+
+export interface McpSourcePromptArgument {
+  name: string;
+  description?: string;
+  required?: boolean;
+}
+
+/** A prompt an MCP server publishes (returned by source_list_prompts). */
+export interface McpSourcePrompt {
+  name: string;
+  title?: string;
+  description?: string;
+  arguments?: McpSourcePromptArgument[];
+}
+
+/** Result of source_list_prompts. */
+export interface McpSourcePromptList {
+  prompts: McpSourcePrompt[];
+  /** The listing stopped at the backend's page cap while the server still had pages */
+  truncated?: boolean;
+}
+
+/**
+ * MCP source resources/prompts callbacks, injected by the backend
+ * (SessionManager, backed by the session's MCP pool). Failures — source not
+ * enabled or not connected, API source, capability missing — are thrown with
+ * messages written for the agent.
+ */
+export interface McpSourceToolCallbacks {
+  listResources(sourceSlug: string): Promise<McpSourceResourceList>;
+  /** Resource contents as text; binary contents are saved to files, large results saved with a summary. */
+  readResource(sourceSlug: string, uri: string): Promise<string>;
+  listPrompts(sourceSlug: string): Promise<McpSourcePromptList>;
+  /** The prompt's messages, with the arguments filled in, rendered as text (role + content). */
+  getPrompt(sourceSlug: string, name: string, args?: Record<string, string>): Promise<string>;
+}
+
+
 
 // ============================================================
 // Session Self-Management Types — Resolution

@@ -158,6 +158,14 @@ export type {
   ResolvedStatusResult,
   CreateTaskInput,
   CreateTaskResult,
+  // MCP source resources & prompts types
+  McpSourceToolCallbacks,
+  McpSourceResource,
+  McpSourceResourceTemplate,
+  McpSourceResourceList,
+  McpSourcePrompt,
+  McpSourcePromptArgument,
+  McpSourcePromptList,
   // Tweaks types
   TweakToolCallbacks,
   TweakToolSummary,
@@ -210,6 +218,10 @@ export {
   handleMicrosoftOAuthTrigger,
   // Credential Prompt
   handleCredentialPrompt,
+  handleSourceListResources,
+  handleSourceReadResource,
+  handleSourceListPrompts,
+  handleSourceGetPrompt,
   // Update Preferences
   handleUpdatePreferences,
   // Transform Data
