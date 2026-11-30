@@ -139,7 +139,7 @@ describe('rewindTo', () => {
     const managed = await seedSession(id)
     managed.isProcessing = true
 
-    await expect(sm.rewindTo(id, 'm3')).rejects.toMatchObject({ code: 'CONVERSATION_UNAVAILABLE' })
+    await expect(sm.rewindTo(id, 'm2')).rejects.toMatchObject({ code: 'CONVERSATION_UNAVAILABLE' })
     expect(managed.messages).toHaveLength(4)
     managed.isProcessing = false
   })
@@ -254,5 +254,104 @@ describe('regenerateLastTurn', () => {
     ensureSessionDir(tmpRoot, id)
 
     await expect(sm.regenerateLastTurn(id)).rejects.toMatchObject({ code: 'CONVERSATION_UNAVAILABLE' })
+  })
+})
+
+describe('rewindTo — a compacted conversation', () => {
+  let tmpRoot: string
+  let sm: SessionManager
+  let events: Array<Record<string, unknown>>
+
+  beforeEach(() => {
+    tmpRoot = mkdtempSync(join(tmpdir(), 'sm-rewind-compact-'))
+    sm = new SessionManager()
+    events = []
+    sm.setEventSink((_channel, _target, event) => events.push(event as Record<string, unknown>))
+  })
+
+  afterEach(() => {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  })
+
+  /** m1..m4 as usual, plus the marker a compaction leaves in the transcript after m2. */
+  async function seedCompactedSession(id: string, anchored: string[] = ["m4"]) {
+    const workspace = { id: 'ws-test', name: 'Test Workspace', rootPath: tmpRoot, createdAt: Date.now() }
+    const managed = createManagedSession({ id, name: 'compacted' }, workspace as never, {
+      messagesLoaded: true,
+    })
+    managed.messages = [
+      { id: 'm1', role: 'user', content: 'first', timestamp: 1 } as never,
+      { id: 'm2', role: 'assistant', content: 'answer', timestamp: 2 } as never,
+      {
+        id: 'c1',
+        role: 'info',
+        content: 'Compacted Conversation',
+        statusType: 'compaction_complete',
+        timestamp: 3,
+      } as never,
+      { id: 'm3', role: 'user', content: 'second', timestamp: 4 } as never,
+      { id: 'm4', role: 'assistant', content: 'answer 2', timestamp: 5 } as never,
+    ]
+    managed.sdkSessionId = 'sdk-old'
+    managed.conversationId = id
+    managed.conversationStartedAt = Date.now()
+    ;(sm as unknown as { sessions: Map<string, unknown> }).sessions.set(id, managed)
+
+    ensureSessionDir(tmpRoot, id)
+    await saveSession({
+      id,
+      workspaceRootPath: tmpRoot,
+      createdAt: managed.createdAt ?? Date.now(),
+      lastUsedAt: Date.now(),
+      conversationId: id,
+      conversationStartedAt: managed.conversationStartedAt,
+      sdkSessionId: 'sdk-old',
+      messages: managed.messages.map(message => ({ ...message, type: message.role })),
+    } as never)
+
+    const provider = resolveBackendContext({}).provider
+    const { file, entry } = anchorFileFor(provider)
+    const sessionPath = getSessionPath(tmpRoot, id)
+    mkdirSync(join(sessionPath, 'meta'), { recursive: true })
+    writeFileSync(
+      join(sessionPath, 'meta', file),
+      JSON.stringify({
+        version: 1,
+        anchors: Object.fromEntries(anchored.map(turn => [turn, entry('sdk-old', `msg_${turn}abc`)])),
+      }),
+      'utf-8',
+    )
+    return managed
+  }
+
+  it('refuses to cut into the part that only exists as a summary, and changes nothing', async () => {
+    const id = 'compact-1'
+    const managed = await seedCompactedSession(id)
+    const before = managed.messages.map(message => message.id)
+
+    await expect(sm.rewindTo(id, 'm2')).rejects.toThrow(/compacted into a summary/)
+    // The message the cut was asked for is before the boundary, so nothing moved.
+    expect(managed.messages.map(message => message.id)).toEqual(before)
+    expect(managed.sdkSessionId).toBe('sdk-old')
+    expect(events.filter(event => event.type === 'transcript_rewound')).toHaveLength(0)
+  })
+
+  it('refuses at the marker itself — that turn is the summary', async () => {
+    const id = 'compact-2'
+    await seedCompactedSession(id)
+    await expect(sm.rewindTo(id, 'c1')).rejects.toThrow(/compacted into a summary/)
+  })
+
+  it('allows a cut after the compaction, and points the branch field at a surviving turn', async () => {
+    const id = 'compact-3'
+    const managed = await seedCompactedSession(id, ['m2', 'm4'])
+
+    const result = await sm.rewindTo(id, 'm4')
+    expect(result.forked).toBe(true)
+    expect(managed.messages.map(message => message.id)).toEqual(['m1', 'm2', 'c1', 'm3'])
+    // `branchFromMessageId` is the turn the session continues from (m2 has no anchor here, so the
+    // cut at m4 forked at m4's own anchor) — never the removed message.
+    expect(managed.branchFromMessageId).not.toBe('m4')
+    expect(managed.branchFromMessageId).toBe('m2')
   })
 })

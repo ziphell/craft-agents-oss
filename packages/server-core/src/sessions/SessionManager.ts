@@ -8187,6 +8187,18 @@ export class SessionManager implements ISessionManager {
       throw new CodedError('REWIND_UNAVAILABLE', 'That message is no longer in this conversation.')
     }
 
+    // Everything up to the last compaction exists for the model only as its summary, so there is
+    // no turn there to fork at. Refusing is the honest answer; "it happens to have an anchor" is
+    // not, because an anchor from before a compaction resumes a context that was replaced.
+    const compactedThrough = this.lastCompactionIndex(managed.messages)
+    if (compactedThrough >= 0 && cutIndex <= compactedThrough) {
+      throw new CodedError(
+        'REWIND_UNAVAILABLE',
+        'This part of the conversation was compacted into a summary, so it cannot be rewound. ' +
+          'Cut at a message after the compaction, or branch from here instead.',
+      )
+    }
+
     const kept = managed.messages.slice(0, cutIndex)
     const removedCount = managed.messages.length - kept.length
     const sessionPath = getSessionStoragePath(managed.workspace.rootPath, sessionId)
@@ -8211,15 +8223,18 @@ export class SessionManager implements ISessionManager {
     }
 
     const forked = Boolean(anchor)
-    if (forked) {
+    if (anchor) {
       // Same fields the Branch path writes, pointed at this session's own SDK
       // session: resume(parent) + forkSession + resumeSessionAt(anchor).
       managed.branchContextStrategy = 'sdk-fork'
       managed.branchFromSdkSessionId = managed.sdkSessionId
       managed.branchFromSessionPath = sessionPath
       managed.branchFromSdkCwd = managed.sdkCwd
-      managed.branchFromSdkTurnId = anchor
-      managed.branchFromMessageId = messageId
+      managed.branchFromSdkTurnId = anchor.anchorId
+      // The turn this session now continues from — not the message that was cut, which no longer
+      // exists here (`createManagedSession` reads this field when it has to derive a strategy, and
+      // a pointer into a removed message can only mislead it).
+      managed.branchFromMessageId = anchor.messageId
       managed.branchSeedApplied = true
     } else {
       managed.branchContextStrategy = undefined
@@ -8281,6 +8296,22 @@ export class SessionManager implements ISessionManager {
   }
 
   /**
+   * Where the last compaction left the transcript, or -1 when nothing was compacted.
+   *
+   * A compaction replaces the turns before it with a summary the model carries instead, and the
+   * transcript records that with a marker (`role:'info'`, `statusType:'compaction_complete'`) that
+   * is persisted and survives a reload. The **last** such marker is the boundary: everything at or
+   * before it may exist only as a summary.
+   */
+  private lastCompactionIndex(messages: ManagedSession['messages']): number {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]
+      if (message.role === 'info' && message.statusType === 'compaction_complete') return index
+    }
+    return -1
+  }
+
+  /**
    * The provider's own id for the last assistant turn that survives a cut.
    *
    * Anchors are written only for final (non-intermediate) assistant messages, so a
@@ -8292,14 +8323,14 @@ export class SessionManager implements ISessionManager {
     kept: ManagedSession['messages'],
     provider: string,
     sessionPath: string,
-  ): Promise<string | undefined> {
+  ): Promise<{ anchorId: string; messageId: string } | undefined> {
     for (let index = kept.length - 1; index >= 0; index -= 1) {
       const message = kept[index]
       if (message.role !== 'assistant' || message.isIntermediate || message.isThinking) continue
 
       if (provider === 'pi') {
         const anchorId = await getPiTurnAnchor(sessionPath, message.id)
-        if (anchorId) return anchorId
+        if (anchorId) return { anchorId, messageId: message.id }
         continue
       }
 
@@ -8309,7 +8340,7 @@ export class SessionManager implements ISessionManager {
       // lineage with it fails at the provider, so it is not a usable cut point.
       if (anchor.sdkSessionId !== managed.sdkSessionId) continue
       if (!isClaudeMessageUuid(anchor.sdkMessageUuid)) continue
-      return anchor.sdkMessageUuid
+      return { anchorId: anchor.sdkMessageUuid, messageId: message.id }
     }
     return undefined
   }

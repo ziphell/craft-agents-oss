@@ -1676,6 +1676,30 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const [pendingDelete, setPendingDelete] = React.useState<{ id: string; count: number } | null>(null)
 
   /**
+   * The messages a compaction turned into a summary.
+   *
+   * A compaction leaves a marker in the transcript (`role:'info'`, `statusType:'compaction_complete'`),
+   * and everything at or before the last one exists for the model only as that summary — there is no
+   * turn to rewind to, so the server refuses. Saying so here keeps the buttons from inviting an
+   * error: they are shown disabled, with the reason.
+   */
+  const compactedMessageIds = React.useMemo(() => {
+    const ids = new Set<string>()
+    const messages = session?.messages
+    if (!messages?.length) return ids
+    let boundary = -1
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]
+      if (message.role === 'info' && message.statusType === 'compaction_complete') {
+        boundary = index
+        break
+      }
+    }
+    for (let index = 0; index <= boundary; index += 1) ids.add(messages[index]!.id)
+    return ids
+  }, [session?.messages])
+
+  /**
    * Bring a quoted message back into view.
    *
    * It may be outside what this panel carries at all (a conversation opens on
@@ -2414,6 +2438,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             <UserQuestionEditor
                               value={editing.content}
                               attachments={turn.message.attachments}
+                              // Everything after the edited question goes with it, so say how much
+                              // before "Save & resend" rather than after.
+                              removesAfter={Math.max(0, countMessagesFrom(session, turn.message.id) - 1)}
                               onChange={content => setEditingMessage(current => (current ? { ...current, content } : current))}
                               onSend={() => { void handleEditResend(turn.message.id, editing.content) }}
                               onCancel={handleCancelEdit}
@@ -2434,6 +2461,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                                   buttons then would just invite an error toast. */}
                               {!session?.isProcessing && !turn.message.isPending && !turn.message.isQueued && (
                                 <UserQuestionActions
+                                  blocked={compactedMessageIds.has(turn.message.id)}
                                   onEdit={() => handleStartEdit(turn.message)}
                                   onDelete={() => setPendingDelete({
                                     id: turn.message.id,
@@ -2965,26 +2993,49 @@ function countMessagesFrom(session: Session | null, messageId: string): number {
   return Math.max(1, session.messages.length - index)
 }
 
-/** Edit / delete for one of the person's own questions, revealed on hover. */
-function UserQuestionActions({ onEdit, onDelete }: { onEdit: () => void; onDelete: () => void }) {
+/**
+ * Edit / delete for one of the person's own questions, revealed on hover.
+ *
+ * `blocked` is a compaction: the model holds that part of the conversation as a summary, so there
+ * is no turn to rewind to. The buttons stay visible and disabled — hiding them would leave the
+ * person wondering why their last question can be edited but the one above cannot.
+ */
+function UserQuestionActions({
+  onEdit,
+  onDelete,
+  blocked = false,
+}: {
+  onEdit: () => void
+  onDelete: () => void
+  blocked?: boolean
+}) {
   const { t } = useTranslation()
+  const blockedTitle = blocked ? t('chat.rewindBlockedByCompaction') : undefined
   return (
     <div className="absolute left-0 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/user:opacity-100 focus-within:opacity-100">
       <button
         type="button"
         onClick={onEdit}
+        disabled={blocked}
         aria-label={t('chat.editMessage')}
-        title={t('chat.editMessage')}
-        className="rounded-md p-1.5 text-muted-foreground/70 transition-colors hover:bg-foreground/5 hover:text-foreground"
+        title={blockedTitle ?? t('chat.editMessage')}
+        className={cn(
+          "rounded-md p-1.5 text-muted-foreground/70 transition-colors hover:bg-foreground/5 hover:text-foreground",
+          blocked && "cursor-not-allowed opacity-40 hover:bg-transparent hover:text-muted-foreground/70"
+        )}
       >
         <Pencil className="size-3.5" />
       </button>
       <button
         type="button"
         onClick={onDelete}
+        disabled={blocked}
         aria-label={t('chat.deleteMessage')}
-        title={t('chat.deleteMessage')}
-        className="rounded-md p-1.5 text-muted-foreground/70 transition-colors hover:bg-destructive/10 hover:text-destructive"
+        title={blockedTitle ?? t('chat.deleteMessage')}
+        className={cn(
+          "rounded-md p-1.5 text-muted-foreground/70 transition-colors hover:bg-destructive/10 hover:text-destructive",
+          blocked && "cursor-not-allowed opacity-40 hover:bg-transparent hover:text-muted-foreground/70"
+        )}
       >
         <Trash2 className="size-3.5" />
       </button>
@@ -3002,12 +3053,15 @@ function UserQuestionActions({ onEdit, onDelete }: { onEdit: () => void; onDelet
 function UserQuestionEditor({
   value,
   attachments,
+  removesAfter = 0,
   onChange,
   onSend,
   onCancel,
 }: {
   value: string
   attachments?: StoredAttachment[]
+  /** Messages after this one that saving also removes — stated, because nothing can undo it. */
+  removesAfter?: number
   onChange: (value: string) => void
   onSend: () => void
   onCancel: () => void
@@ -3030,6 +3084,11 @@ function UserQuestionEditor({
       {(attachments?.length ?? 0) > 0 && (
         <p className="max-w-[80%] text-right text-[11px] text-muted-foreground">
           {t('chat.editKeepsAttachments', { count: attachments?.length })}
+        </p>
+      )}
+      {removesAfter > 0 && (
+        <p className="max-w-[80%] text-right text-[11px] text-destructive">
+          {t('chat.editRemovesAfter', { count: removesAfter })}
         </p>
       )}
       <div className="w-full max-w-[80%] rounded-[16px] bg-user-message-bubble px-5 py-3.5 shadow-minimal">
