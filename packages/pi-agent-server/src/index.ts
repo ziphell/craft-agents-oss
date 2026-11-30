@@ -601,7 +601,13 @@ function registerCustomEndpointModels(
     api,
     authHeader: true,
     ...(providerHeaders ? { headers: providerHeaders } : {}),
-    models: allIds.map(id => buildCustomEndpointModelDef(id, customModelOverrides.get(id), api)),
+    models: allIds.map(id => buildCustomEndpointModelDef(
+      id,
+      customModelOverrides.get(id),
+      api,
+      // Connection-level output cap; a per-model maxTokens still wins.
+      { maxTokens: initConfig?.customEndpoint?.maxTokens },
+    )),
   });
   debugLog(`Registered custom endpoint: ${baseUrl} with ${allIds.length} model(s) [${allIds.join(', ')}], api: ${api}`);
 }

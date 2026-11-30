@@ -82,6 +82,8 @@ const CustomEndpointSchema = z.object({
   // Extra request headers for the endpoint (gateway tokens, routing hints).
   // Model capabilities are per model, not per endpoint — see CustomEndpointConfig.
   headers: z.record(z.string(), z.string()).optional(),
+  // Output-token cap for every model on the endpoint (see CustomEndpointConfig).
+  maxTokens: z.number().int().positive().optional(),
 });
 
 const LlmConnectionSchema = z.object({

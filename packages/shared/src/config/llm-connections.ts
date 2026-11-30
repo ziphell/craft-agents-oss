@@ -117,6 +117,14 @@ export type CustomEndpointApi = 'openai-completions' | 'anthropic-messages';
 export interface CustomEndpointConfig {
   api: CustomEndpointApi;
   /**
+   * Output-token cap for every model on this endpoint (positive integer; default
+   * CUSTOM_ENDPOINT_MODEL_DEFAULTS.maxTokens). An arbitrary endpoint cannot be queried
+   * for its real limit, so a gateway that rejects a large `max_tokens` needs this to be
+   * lowered; Pi also bounds compaction summaries by it, so a long session that fails to
+   * compact needs it raised. A per-model `maxTokens` still wins over this.
+   */
+  maxTokens?: number;
+  /**
    * Extra request headers for every request to this endpoint (gateway tokens,
    * routing hints, tenant ids). Values are sent as-is.
    */
