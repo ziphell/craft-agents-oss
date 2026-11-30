@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Markdown, type RenderMode } from '@craft-agent/ui'
+import { Markdown, type FileOpenHandler, type RenderMode } from '@craft-agent/ui'
 
 interface StreamingMarkdownProps {
   content: string
@@ -8,7 +8,7 @@ interface StreamingMarkdownProps {
   /** The folder relative file links resolve against (the conversation's working directory). */
   baseDir?: string
   onUrlClick?: (url: string) => void
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
 }
 
 interface Block {
@@ -111,7 +111,7 @@ const MemoizedBlock = React.memo(function Block({
   mode: RenderMode
   baseDir?: string
   onUrlClick?: (url: string) => void
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
 }) {
   return (
     <Markdown mode={mode} baseDir={baseDir} onUrlClick={onUrlClick} onFileClick={onFileClick}>

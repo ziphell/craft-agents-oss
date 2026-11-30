@@ -42,6 +42,7 @@ import {
   normalizePreviewItems,
   type MarkdownPreviewItem,
 } from './markdown-preview-helpers'
+import type { FileOpenHandler } from './link-target'
 
 class MarkdownDocBlockErrorBoundary extends React.Component<
   { children: React.ReactNode; fallback: React.ReactNode },
@@ -62,7 +63,7 @@ export interface MarkdownDocBlockProps {
   code: string
   className?: string
   onUrlClick?: (url: string) => void
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
 }
 
 /** The corner buttons' chrome, which both of them share — they differ only in what they do. */

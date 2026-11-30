@@ -13,6 +13,7 @@ import { Maximize2 } from 'lucide-react'
 import { Markdown } from '@/components/markdown'
 import { DocumentFormattedMarkdownOverlay } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
+import type { FileOpenHandler } from '@craft-agent/ui'
 
 export interface Info_MarkdownProps {
   /** Markdown content */
@@ -38,7 +39,7 @@ export interface Info_MarkdownProps {
    * whatever shows that kind of file, an address in the browser. Omitted where the content is not
    * something a reader can open (a skill's instructions, say), and then a link is just text.
    */
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
   onUrlClick?: (url: string) => void
 }
 

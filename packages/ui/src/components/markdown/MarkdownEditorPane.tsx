@@ -35,6 +35,7 @@ import { TiptapMarkdownEditor } from './TiptapMarkdownEditor'
 import { FrontmatterPanel } from './FrontmatterPanel'
 import { parseDocText, serializeDocText } from '../editors/markdown-envelope'
 import { documentDir } from './document-path'
+import type { FileOpenHandler } from './link-target'
 
 /**
  * A document may name another document, and drawing that one inside this one has no floor: the
@@ -77,7 +78,7 @@ export interface MarkdownEditorPaneProps {
   /** Every document that reached the disk, including the one this pane writes on its way out. */
   onSaved?: (document: string) => void
   onUrlClick?: (url: string) => void
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
 }
 
 export function MarkdownEditorPane({

@@ -97,6 +97,7 @@ import { shouldOpenLinkInAppBrowser, shouldOpenFileInAppBrowser } from '@/lib/op
 import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
 import { useStaleSessionRecovery } from '@/hooks/useStaleSessionRecovery'
 import { TransportConnectionBanner, shouldShowTransportConnectionBanner } from '@/components/app-shell/TransportConnectionBanner'
+import { FileLinkActionMenu } from '@/components/app-shell/FileLinkActionMenu'
 import {
   markBackgroundTaskSignal,
   markLiveBackgroundTasksOrphaned,
@@ -2041,6 +2042,8 @@ export default function App() {
     readFile: (path) => window.electronAPI.readFile(path),
     readFileDataUrl: (path) => window.electronAPI.readFileDataUrl(path),
     readFileBinary: (path) => window.electronAPI.readFileBinary(path),
+    // The Web UI can't open or reveal local files, so its file links keep the direct preview.
+    fileLinkMenu: !isWebUI,
   })
 
   /**
@@ -2792,6 +2795,15 @@ export default function App() {
             />
             </PreviewErrorBoundary>
           )}
+
+          {/* File-link menu — opened by the link interceptor when a local file link is clicked */}
+          <FileLinkActionMenu
+            menu={linkInterceptor.fileLinkMenu}
+            onClose={linkInterceptor.closeFileLinkMenu}
+            onOpenExternal={linkInterceptor.openFileExternal}
+            onPreview={linkInterceptor.previewFile}
+            onReveal={linkInterceptor.showInFolder}
+          />
         </NavigationProvider>
         </TooltipProvider>
         </ModalProvider>

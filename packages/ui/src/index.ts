@@ -109,6 +109,10 @@ export {
   type MarkdownEditorPaneProps,
   SourceText,
   type SourceTextProps,
+  describeFileLinkClick,
+  type FileLinkClick,
+  type FileLinkClickEvent,
+  type FileOpenHandler,
 } from './components/markdown'
 export { SourceFilePane, type SourceFilePaneProps } from './components/editors/SourceFilePane'
 

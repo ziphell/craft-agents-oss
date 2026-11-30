@@ -11,6 +11,7 @@
  */
 
 import { createContext, useContext, type ReactNode } from 'react'
+import type { FileOpenHandler } from '../components/markdown/link-target'
 
 /**
  * Platform-specific actions that components may need
@@ -21,7 +22,7 @@ export interface PlatformActions {
    * Open a file in the default application (Electron: shell.openPath)
    * Web: Could show file contents inline or provide download
    */
-  onOpenFile?: (path: string) => void
+  onOpenFile?: FileOpenHandler
 
   /**
    * Open a file directly in the system editor, bypassing the link interceptor.
