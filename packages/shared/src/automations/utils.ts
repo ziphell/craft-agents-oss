@@ -40,7 +40,17 @@ export function expandEnvVars(str: string, env: Record<string, string>): string 
   // and values containing `$` arrive intact.
   return str.replace(
     /\$\{([^}]+)\}|\$([A-Z_][A-Z0-9_]*)/gi,
-    (_, braced: string | undefined, bare: string | undefined) => env[(braced ?? bare)!] ?? '',
+    (match: string, braced: string | undefined, bare: string | undefined) => {
+      const name = (braced ?? bare)!;
+      if (Object.prototype.hasOwnProperty.call(env, name)) return env[name]!;
+      // A webhook secret is never available to a prompt: blank it, so a prompt cannot
+      // reference one and the author sees it did not come through.
+      if (name.startsWith('CRAFT_WH_')) return '';
+      // Anything else is not ours to expand. Keeping it as written lets a prompt carry a
+      // shell snippet (`-H "User-Agent: $UA"`) or a dollar amount without the variable
+      // being eaten — upstream blanks these, which broke such prompts.
+      return match;
+    },
   );
 }
 

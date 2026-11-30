@@ -340,15 +340,33 @@ describe('PromptHandler', () => {
         await bus.emit('LabelAdd', { workspaceId: 'test-workspace', timestamp: Date.now(), label: 'urgent' });
 
         const prompts: PendingPrompt[] = onPromptsReady.mock.calls[0]![0];
-        expect(prompts[0]!.prompt).toBe('Keys:   urgent');
-        expect(prompts[0]!.labels).toEqual(['key::']);
-        expect(prompts[0]!.telegramTopic).toBe('Topic');
+        // Webhook secrets blank; an ordinary unknown variable stays as typed (no secret is in
+        // scope, so it cannot resolve — and a prompt may legitimately carry a shell variable).
+        expect(prompts[0]!.prompt).toBe('Keys: $TEST_PROMPT_SECRET  urgent');
+        expect(prompts[0]!.labels).toEqual(['key::$TEST_PROMPT_SECRET']);
+        expect(prompts[0]!.telegramTopic).toBe('Topic $TEST_PROMPT_SECRET');
 
         handler.dispose();
       } finally {
         delete process.env.TEST_PROMPT_SECRET;
         delete process.env.CRAFT_WH_TEST_PROMPT_SECRET;
       }
+    });
+
+    it('leaves a shell snippet in a prompt as written', async () => {
+      const onPromptsReady = jest.fn();
+      const configProvider = createMockConfigProvider({
+        LabelAdd: [{ actions: [{ type: 'prompt', prompt: 'Run: curl -H "User-Agent: $UA" $CRAFT_SESSION_ID' }] }],
+      });
+
+      const handler = new PromptHandler(createOptions({ onPromptsReady }), configProvider);
+      handler.subscribe(bus);
+      await bus.emit('LabelAdd', { workspaceId: 'test-workspace', timestamp: Date.now(), label: 'bug', sessionId: 's-9' });
+
+      const prompts: PendingPrompt[] = onPromptsReady.mock.calls[0]![0];
+      expect(prompts[0]!.prompt).toBe('Run: curl -H "User-Agent: $UA" s-9');
+
+      handler.dispose();
     });
 
     it('inserts values as they are: no shell escaping, no second expansion', async () => {
