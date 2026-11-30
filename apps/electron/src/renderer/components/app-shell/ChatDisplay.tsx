@@ -8,6 +8,7 @@ import {
   ChevronRight,
   ChevronUp,
   CircleAlert,
+  Copy,
   ExternalLink,
   Info,
   Pencil,
@@ -1816,6 +1817,31 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const handleCancelEdit = React.useCallback(() => setEditingMessage(null), [])
 
   /**
+   * The id the server knows a question by.
+   *
+   * A question sent from this composer is mounted under the optimistic id it was created
+   * with, and the server's id is recorded beside it (`serverMessageId`) rather than
+   * replacing it — swapping would remount the bubble. Every rewind command addresses
+   * messages by the *server's* id, so a question you just asked is the one case where the
+   * two disagree: editing or deleting it answered "that message is no longer in this
+   * conversation", because the id sent was one the server had never seen.
+   */
+  const serverIdOf = React.useCallback((messageId: string): string => {
+    const messages = liveSessionRef.current?.messages ?? []
+    return messages.find(message => message.id === messageId)?.serverMessageId ?? messageId
+  }, [])
+
+  /** Copy a question the way its bubble reads — the same text the person sees. */
+  const copyQuestion = React.useCallback(async (content: string) => {
+    try {
+      await navigator.clipboard.writeText(content)
+      toast.success(t('common.copied'))
+    } catch {
+      toast.error(t('toast.copyFailed'))
+    }
+  }, [t])
+
+  /**
    * Send the edited question.
    *
    * The server removes the old question and its answer, then asks the new text —
@@ -1826,7 +1852,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if (!live) return
     try {
       noteIfDegraded(
-        await window.electronAPI.sessionCommand(live.id, { type: 'editAndResend', messageId, content }),
+        await window.electronAPI.sessionCommand(live.id, {
+          type: 'editAndResend',
+          messageId: serverIdOf(messageId),
+          content,
+        }),
       )
       setEditingMessage(null)
     } catch (error) {
@@ -1834,7 +1864,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         description: error instanceof Error ? error.message : 'Unknown error',
       })
     }
-  }, [t])
+  }, [serverIdOf, t])
 
   /** Delete from the confirmed message onwards (the dialog already counted what goes). */
   const handleDeleteMessage = React.useCallback(async () => {
@@ -1844,7 +1874,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     setPendingDelete(null)
     try {
       noteIfDegraded(
-        await window.electronAPI.sessionCommand(live.id, { type: 'deleteMessage', messageId: target.id }),
+        await window.electronAPI.sessionCommand(live.id, {
+          type: 'deleteMessage',
+          messageId: serverIdOf(target.id),
+        }),
       )
       setEditingMessage(current => (current?.id === target.id ? null : current))
     } catch (error) {
@@ -1852,7 +1885,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         description: error instanceof Error ? error.message : 'Unknown error',
       })
     }
-  }, [pendingDelete, t])
+  }, [pendingDelete, serverIdOf, t])
 
   const handleAddAnnotation = React.useCallback(async (messageId: string, annotation: AnnotationV1) => {
     const live = liveSessionRef.current
@@ -2465,6 +2498,23 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                             />
                           ) : (
                             <div className="group/user relative">
+                              {/* When it was said, on hover — inside the row's own top padding, so
+                                  nothing moves when it appears. */}
+                              <span
+                                title={turn.message.timestamp
+                                  ? new Date(turn.message.timestamp).toLocaleString()
+                                  : undefined}
+                                className={cn(
+                                  "pointer-events-none absolute -top-4 right-1 select-none text-[0.65rem] font-medium text-muted-foreground transition-opacity",
+                                  compactMode ? "opacity-100" : "opacity-0 group-hover/user:opacity-100",
+                                )}
+                              >
+                                {formatQuestionTime(turn.message.timestamp, {
+                                  today: t('common.today'),
+                                  yesterday: t('common.yesterday'),
+                                })}
+                              </span>
+
                               <MemoizedMessageBubble
                                 message={turn.message}
                                 onOpenFile={onOpenFile}
@@ -2474,18 +2524,37 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                                 compactMode={compactMode}
                                 onJumpToMessage={jumpToMessage}
                               />
+
                               {/* A question can only be changed while nothing is running: the
                                   server refuses a rewind mid-turn anyway, and offering the
-                                  buttons then would just invite an error toast. */}
+                                  buttons then would just invite an error toast.
+
+                                  The actions sit right-aligned under the bubble. The bubble is
+                                  right-aligned, so its right edge — and this row's — is where the
+                                  person already is; anchored left they were a screen away from a
+                                  one-line question. The row is in the flow, so its height is
+                                  reserved and the pointer passing over never moves the transcript,
+                                  and nothing is drawn on top of the bubble's own text. Compact
+                                  layouts show it always: a touch screen has no pointer. */}
                               {!session?.isProcessing && !turn.message.isPending && !turn.message.isQueued && (
-                                <UserQuestionActions
-                                  blocked={compactedMessageIds.has(turn.message.id)}
-                                  onEdit={() => handleStartEdit(turn.message)}
-                                  onDelete={() => setPendingDelete({
-                                    id: turn.message.id,
-                                    count: countMessagesFrom(session, turn.message.id),
-                                  })}
-                                />
+                                <div
+                                  className={cn(
+                                    "mt-1 flex h-7 items-center justify-end gap-2 transition-opacity",
+                                    compactMode
+                                      ? "opacity-100"
+                                      : "pointer-events-none opacity-0 group-hover/user:pointer-events-auto group-hover/user:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
+                                  )}
+                                >
+                                  <UserQuestionActions
+                                    blocked={compactedMessageIds.has(turn.message.id)}
+                                    onEdit={() => handleStartEdit(turn.message)}
+                                    onCopy={() => { void copyQuestion(turn.message.content) }}
+                                    onDelete={() => setPendingDelete({
+                                      id: turn.message.id,
+                                      count: countMessagesFrom(session, turn.message.id),
+                                    })}
+                                  />
+                                </div>
                               )}
                             </div>
                           )}
@@ -3004,6 +3073,24 @@ function ErrorMessage({ message, onOpenUrl, sessionId, onRetry }: { message: Mes
  * A transcript is linear, so there is no subtree to fall back into — the number in
  * the confirmation is the whole of what the person is about to lose.
  */
+/**
+ * When the question was asked, in the shape the chat shows it — “今天 21:05”.
+ *
+ * Labels come from the caller: the transcript should not grow a second date vocabulary
+ * beside the app's.
+ */
+function formatQuestionTime(timestamp: number, labels: { today: string; yesterday: string }): string {
+  if (!timestamp) return ''
+  const at = new Date(timestamp)
+  const now = new Date()
+  const time = at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  if (at.toDateString() === now.toDateString()) return `${labels.today} ${time}`
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (at.toDateString() === yesterday.toDateString()) return `${labels.yesterday} ${time}`
+  return `${at.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })} ${time}`
+}
+
 function countMessagesFrom(session: Session | null, messageId: string): number {
   if (!session) return 1
   const index = session.messages.findIndex(message => message.id === messageId)
@@ -3020,29 +3107,42 @@ function countMessagesFrom(session: Session | null, messageId: string): number {
  */
 function UserQuestionActions({
   onEdit,
+  onCopy,
   onDelete,
   blocked = false,
 }: {
   onEdit: () => void
+  onCopy: () => void
   onDelete: () => void
   blocked?: boolean
 }) {
   const { t } = useTranslation()
   const blockedTitle = blocked ? t('chat.rewindBlockedByCompaction') : undefined
+  const actionClass = (danger = false) => cn(
+    'rounded-md p-1.5 text-muted-foreground/70 transition-colors',
+    danger ? 'hover:bg-destructive/10 hover:text-destructive' : 'hover:bg-foreground/5 hover:text-foreground',
+    blocked && 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-muted-foreground/70',
+  )
   return (
-    <div className="absolute left-0 top-1 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/user:opacity-100 focus-within:opacity-100">
+    <>
       <button
         type="button"
         onClick={onEdit}
         disabled={blocked}
         aria-label={t('chat.editMessage')}
         title={blockedTitle ?? t('chat.editMessage')}
-        className={cn(
-          "rounded-md p-1.5 text-muted-foreground/70 transition-colors hover:bg-foreground/5 hover:text-foreground",
-          blocked && "cursor-not-allowed opacity-40 hover:bg-transparent hover:text-muted-foreground/70"
-        )}
+        className={actionClass()}
       >
-        <Pencil className="size-3.5" />
+        <Pencil className="size-4" />
+      </button>
+      <button
+        type="button"
+        onClick={onCopy}
+        aria-label={t('common.copy')}
+        title={t('common.copy')}
+        className={actionClass()}
+      >
+        <Copy className="size-4" />
       </button>
       <button
         type="button"
@@ -3050,14 +3150,11 @@ function UserQuestionActions({
         disabled={blocked}
         aria-label={t('chat.deleteMessage')}
         title={blockedTitle ?? t('chat.deleteMessage')}
-        className={cn(
-          "rounded-md p-1.5 text-muted-foreground/70 transition-colors hover:bg-destructive/10 hover:text-destructive",
-          blocked && "cursor-not-allowed opacity-40 hover:bg-transparent hover:text-muted-foreground/70"
-        )}
+        className={actionClass(true)}
       >
-        <Trash2 className="size-3.5" />
+        <Trash2 className="size-4" />
       </button>
-    </div>
+    </>
   )
 }
 
