@@ -49,6 +49,8 @@ type ApiToChannelMapKeys = Exclude<
   | 'onTransferProgress' // direct IPC listener — chunk upload progress
   | 'onBrowserOpenLink' // direct IPC listener — a preview's top-frame link, handed to the renderer
   | 'changeLanguage' // direct IPC to main process — syncs i18n language
+  | 'getDefaultZoomLevel' // direct IPC to main — per-device display pref, never the remote server
+  | 'setDefaultZoomLevel' // direct IPC to main — applies to every window, never the remote server
   | 'getFilePath' // renderer-local — webUtils.getPathForFile, no IPC round-trip
   | 'saveProducedFile' // direct IPC to main — saves a hub-produced file, no WS payload
   | 'onOfficeEditRequest' // preload → page — the page half of a client capability

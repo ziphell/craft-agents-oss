@@ -529,6 +529,9 @@ client.onConnectionStateChanged((state) => {
 
 // App lifecycle — direct IPC (not WS RPC) since it restarts the server itself
 ;(api as ElectronAPI).relaunchApp = () => ipcRenderer.invoke('app:relaunch')
+// Default zoom is a per-device display preference, kept and applied by the main process.
+;(api as ElectronAPI).getDefaultZoomLevel = () => ipcRenderer.invoke('zoom:getDefault')
+;(api as ElectronAPI).setDefaultZoomLevel = (level: number) => ipcRenderer.invoke('zoom:setDefault', level)
 
 // Connections are an **app** property — the saved list and opening a window on one are local
 // config operations. Direct IPC: these must not be routed through the (possibly remote) WS server.

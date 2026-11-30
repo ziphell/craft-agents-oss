@@ -128,6 +128,8 @@ export const UserPreferencesSchema = z.object({
   // Internal: mirrors Appearance → Language. Not user-editable.
   // Validated against the registry-derived supported set.
   uiLanguage: z.enum([...SUPPORTED_LANGUAGE_CODES] as [LanguageCode, ...LanguageCode[]]).optional(),
+  // Internal: Appearance → Default zoom, in percent. Not user-editable.
+  defaultZoomLevel: z.number().positive().optional(),
   updatedAt: z.number().int().min(0).optional(),
 }).passthrough();
 

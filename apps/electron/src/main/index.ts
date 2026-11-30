@@ -179,6 +179,7 @@ import { setReelProbe } from '@craft-agent/shared/reel/probe'
 import { setXmindRender } from '@craft-agent/shared/xmind'
 import { renderXmindPoster } from './xmind-render'
 import { registerJianyingIpc } from './jianying-draft'
+import { registerDefaultZoomIpc } from './zoom'
 import { createWebuiHandler, nodeHttpAdapter, validateSession, deriveWebuiSessionKey, type WebuiHandler } from '@craft-agent/server-core/webui'
 
 // Initialize electron-log for renderer process support — for the app's own window only.
@@ -1030,6 +1031,7 @@ app.whenReady().then(async () => {
     // prompt — that waits for the first actual command).
     registerEditExportIpc()
     registerJianyingIpc()
+    registerDefaultZoomIpc(() => (windowManager ? windowManager.getAllWindows().map((managed) => managed.window) : []))
     ipcMain.handle('computer-use:set-enabled', async (_event, enabled: unknown) => {
       if (!computerUseManager) return
       if (enabled !== true) {

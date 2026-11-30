@@ -8,6 +8,7 @@ import { isUsableGitBashPath, validateGitBashPath } from '@craft-agent/server-co
 import { validateFilePath, getWorkspaceAllowedDirs, resolveWorkspacePath } from '@craft-agent/server-core/handlers'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from './handler-deps'
+import { applyDefaultZoom } from '../zoom'
 import {
   requestClientOpenExternal,
   requestClientOpenPath,
@@ -344,7 +345,8 @@ export function registerSystemGuiHandlers(server: RpcServer, deps: HandlerDeps):
   server.handle(RPC_CHANNELS.menu.ZOOM_RESET, async (ctx) => {
     if (!windowManager) return
     const win = windowManager.getWindowByWebContentsId(ctx.webContentsId!)
-    win?.webContents.setZoomFactor(1.0)
+    // View → Reset Zoom goes back to the default zoom, not necessarily 100%.
+    if (win) applyDefaultZoom(win.webContents)
   })
 
   server.handle(RPC_CHANNELS.menu.TOGGLE_DEV_TOOLS, async (ctx) => {

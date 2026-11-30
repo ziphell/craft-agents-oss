@@ -2079,6 +2079,8 @@
   "settings.appearance.connectionIconsDesc": "Show provider icons in the session list and model selector",
   "settings.appearance.dark": "Dark",
   "settings.appearance.defaultTheme": "Default Theme",
+  "settings.appearance.defaultZoom": "Default zoom",
+  "settings.appearance.defaultZoomDesc": "Every window opens at this zoom. {{resetZoom}} returns to it.",
   "settings.appearance.description": "Theme, font, tool icons",
   "settings.appearance.editFile": "Edit File",
   "settings.appearance.font": "Font",
