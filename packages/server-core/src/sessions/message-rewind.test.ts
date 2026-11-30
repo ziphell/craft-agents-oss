@@ -100,7 +100,7 @@ describe('rewindTo', () => {
 
     const result = await sm.rewindTo(id, 'm3')
 
-    expect(result).toEqual({ removedCount: 2, messageCount: 2, forked: true })
+    expect(result).toEqual({ removedCount: 2, messageCount: 2, forked: true, degraded: false })
     expect(managed.messages.map(message => message.id)).toEqual(['m1', 'm2'])
 
     // The next turn must fork the session's own SDK context at m2 …
@@ -127,7 +127,7 @@ describe('rewindTo', () => {
 
     const result = await sm.rewindTo(id, 'm1')
 
-    expect(result).toEqual({ removedCount: 4, messageCount: 0, forked: false })
+    expect(result).toEqual({ removedCount: 4, messageCount: 0, forked: false, degraded: false })
     expect(managed.messages).toEqual([])
     expect(managed.sdkSessionId).toBeUndefined()
     expect(managed.branchFromSdkSessionId).toBeUndefined()
@@ -144,16 +144,17 @@ describe('rewindTo', () => {
     managed.isProcessing = false
   })
 
-  it('refuses when the provider session is held but no anchor survives the cut', async () => {
+  it('re-primes from the kept transcript when no anchor survives the cut', async () => {
     const id = 'rewind-no-anchor'
     const managed = await seedSession(id)
-    // No sidecar at all: compaction or SDK pruning would leave exactly this shape.
-    const result = sm.rewindTo(id, 'm3')
+    // No sidecar at all: an imported conversation, a replaced SDK lineage, a pruned uuid — the kept
+    // transcript is still the whole truth, so the cut goes through and the next turn is seeded.
+    const result = await sm.rewindTo(id, 'm3')
 
-    await expect(result).rejects.toMatchObject({ code: 'REWIND_UNAVAILABLE' })
-    expect(managed.messages).toHaveLength(4)
-    expect(managed.sdkSessionId).toBe('sdk-old')
-    expect(events.filter(event => event.type === 'transcript_rewound')).toHaveLength(0)
+    expect(result).toEqual({ removedCount: 2, messageCount: 2, forked: false, degraded: true })
+    expect(managed.messages.map(message => message.id)).toEqual(['m1', 'm2'])
+    expect(managed.branchContextStrategy).toBe('seeded-fresh-session')
+    expect(events.filter(event => event.type === 'transcript_rewound')).toHaveLength(1)
   }, 20000)
 
   it('rejects a message that is not in this conversation', async () => {
@@ -170,7 +171,7 @@ describe('rewindTo', () => {
 
     const result = await sm.deleteMessage(id, 'm3')
 
-    expect(result).toEqual({ removedCount: 2, messageCount: 2, forked: true })
+    expect(result).toEqual({ removedCount: 2, messageCount: 2, forked: true, degraded: false })
     expect(managed.messages.map(message => message.id)).toEqual(['m1', 'm2'])
     expect(events.filter(event => event.type === 'transcript_rewound')).toHaveLength(1)
   }, 20000)
@@ -353,5 +354,88 @@ describe('rewindTo — a compacted conversation', () => {
     // cut at m4 forked at m4's own anchor) — never the removed message.
     expect(managed.branchFromMessageId).not.toBe('m4')
     expect(managed.branchFromMessageId).toBe('m2')
+  })
+})
+
+describe('rewindTo — no fork point left', () => {
+  let tmpRoot: string
+  let sm: SessionManager
+  let events: Array<Record<string, unknown>>
+
+  beforeEach(() => {
+    tmpRoot = mkdtempSync(join(tmpdir(), 'sm-rewind-degraded-'))
+    sm = new SessionManager()
+    events = []
+    sm.setEventSink((_channel, _target, event) => events.push(event as Record<string, unknown>))
+  })
+
+  afterEach(() => {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  })
+
+  /** A conversation with messages and an SDK session, but no anchor sidecar at all. */
+  async function seedSessionWithoutAnchors(id: string) {
+    const workspace = { id: 'ws-test', name: 'Test Workspace', rootPath: tmpRoot, createdAt: Date.now() }
+    const managed = createManagedSession({ id, name: 'no anchors' }, workspace as never, {
+      messagesLoaded: true,
+    })
+    managed.messages = [
+      { id: 'm1', role: 'user', content: 'first', timestamp: 1 } as never,
+      { id: 'm2', role: 'assistant', content: 'answer', timestamp: 2 } as never,
+      { id: 'm3', role: 'user', content: 'second', timestamp: 3 } as never,
+      { id: 'm4', role: 'assistant', content: 'answer 2', timestamp: 4 } as never,
+    ]
+    managed.sdkSessionId = 'sdk-old'
+    managed.conversationId = id
+    managed.conversationStartedAt = Date.now()
+    ;(sm as unknown as { sessions: Map<string, unknown> }).sessions.set(id, managed)
+
+    ensureSessionDir(tmpRoot, id)
+    await saveSession({
+      id,
+      workspaceRootPath: tmpRoot,
+      createdAt: managed.createdAt ?? Date.now(),
+      lastUsedAt: Date.now(),
+      conversationId: id,
+      conversationStartedAt: managed.conversationStartedAt,
+      sdkSessionId: 'sdk-old',
+      messages: managed.messages.map(message => ({ ...message, type: message.role })),
+    } as never)
+    return managed
+  }
+
+  it('re-primes from the kept transcript instead of refusing, and says it did', async () => {
+    const id = 'degraded-1'
+    const managed = await seedSessionWithoutAnchors(id)
+
+    const result = await sm.rewindTo(id, 'm3')
+
+    expect(result).toEqual({ removedCount: 2, messageCount: 2, forked: false, degraded: true })
+    expect(managed.messages.map(message => message.id)).toEqual(['m1', 'm2'])
+    expect(managed.sdkSessionId).toBeUndefined()
+    // The seed path a Branch falls back to: strategy set, seed not yet applied, no fork lineage.
+    expect(managed.branchContextStrategy).toBe('seeded-fresh-session')
+    expect(managed.branchSeedApplied).toBe(false)
+    expect(managed.branchFromSdkSessionId).toBeUndefined()
+
+    const rewinds = events.filter(event => event.type === 'transcript_rewound')
+    expect(rewinds).toHaveLength(1)
+    expect(rewinds[0]).toMatchObject({ degraded: true, forked: false })
+  })
+
+  it('still refuses when the kept part is a compaction summary — a seed would re-inflate it', async () => {
+    const id = 'degraded-2'
+    const managed = await seedSessionWithoutAnchors(id)
+    // A compaction marker sits inside the kept region (before the cut at m4).
+    managed.messages.splice(2, 0, {
+      id: 'c1',
+      role: 'info',
+      content: 'Compacted Conversation',
+      statusType: 'compaction_complete',
+      timestamp: 3,
+    } as never)
+
+    await expect(sm.rewindTo(id, 'm4')).rejects.toThrow(/compaction summary/)
+    expect(managed.messages).toHaveLength(5)
   })
 })

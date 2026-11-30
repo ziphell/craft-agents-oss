@@ -225,12 +225,23 @@ export interface RewindResult {
   /**
    * True when the model's context was forked at the cut point.
    *
-   * False means the next turn starts a fresh SDK session, which happens when
-   * there was no provider session to cut (nothing had been sent yet) or when the
-   * cut emptied the transcript. A cut that *survives* messages but has no usable
-   * anchor is refused (`REWIND_UNAVAILABLE`) rather than degrading to this.
+   * False means the next turn starts a new session rather than continuing the
+   * provider's: see `degraded` for the two cases, and note that a cut into a
+   * compaction summary is refused (`REWIND_UNAVAILABLE`) instead.
    */
   forked: boolean;
+  /**
+   * True when the kept transcript had no usable fork point, so the next turn is
+   * re-primed from that transcript as a seed.
+   *
+   * Happens with no anchor sidecar (an imported or transferred conversation), a
+   * different SDK lineage (the session was replaced by a retry or a model
+   * switch), a pruned uuid, or no surviving assistant turn. The model sees the
+   * kept conversation as text rather than as turns — lossy, but it never sees
+   * what was removed. `forked: false, degraded: false` means the cut emptied the
+   * transcript: there is nothing to carry forward at all.
+   */
+  degraded: boolean;
 }
 
 export interface CreateSessionOptions {
@@ -797,6 +808,8 @@ export type SessionEvent =
       messageCount: number;
       /** True when the model's context was forked at the cut point. */
       forked: boolean;
+      /** True when the next turn is re-primed from the kept transcript (no fork point existed). */
+      degraded: boolean;
     }
   | {
       type: "conversation_changed";

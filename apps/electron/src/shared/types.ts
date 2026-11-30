@@ -337,6 +337,7 @@ import type {
   CredentialResponse,
   SessionCommand,
   ShareResult,
+  RewindResult,
   RefreshTitleResult,
   FileSearchResult,
   SessionSearchResult,
@@ -605,6 +606,7 @@ export interface ElectronAPI {
     | void
     | ShareResult
     | RefreshTitleResult
+    | RewindResult
     | { count: number }
     | { reordered: boolean }
   >;

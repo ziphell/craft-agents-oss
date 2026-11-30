@@ -3039,6 +3039,7 @@
   "toast.replayFailed": "Replay failed: {{error}}",
   "toast.restart": "Restart",
   "toast.restartToApply": "Restart to apply the update.",
+  "toast.rewindDegraded": "Rebuilt the model's context from the remaining conversation — the next reply continues from a fresh session that has read it, not from the previous session's memory.",
   "toast.serverUnreachable": "Server unreachable — click to reconnect",
   "toast.sessionArchived": "Session archived",
   "toast.sessionArchivedDesc": "Moved to archive",

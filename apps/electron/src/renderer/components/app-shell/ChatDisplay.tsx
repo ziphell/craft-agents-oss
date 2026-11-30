@@ -1786,12 +1786,26 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const live = liveSessionRef.current
     if (!live) return
     try {
-      await window.electronAPI.sessionCommand(live.id, { type: 'regenerateLastTurn' })
+      noteIfDegraded(await window.electronAPI.sessionCommand(live.id, { type: 'regenerateLastTurn' }))
     } catch (error) {
       toast.error(t('toast.couldNotRegenerate'), {
         description: error instanceof Error ? error.message : 'Unknown error',
       })
     }
+  }, [t])
+
+  /**
+   * Say when the rewind could not continue the model's own session.
+   *
+   * The cut still went through and nothing that was removed reaches the model — but the next turn
+   * starts a new session re-primed from the remaining transcript, so the model knows the
+   * conversation as text rather than as the turns it had. Worth a sentence: silently "getting
+   * dumber" is the kind of thing nobody can attribute afterwards.
+   */
+  const noteIfDegraded = React.useCallback((result: unknown) => {
+    if (!result || typeof result !== 'object') return
+    if ((result as { degraded?: unknown }).degraded !== true) return
+    toast.info(t('toast.rewindDegraded'))
   }, [t])
 
   /** Turn a question's bubble into an editor. */
@@ -1811,7 +1825,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const live = liveSessionRef.current
     if (!live) return
     try {
-      await window.electronAPI.sessionCommand(live.id, { type: 'editAndResend', messageId, content })
+      noteIfDegraded(
+        await window.electronAPI.sessionCommand(live.id, { type: 'editAndResend', messageId, content }),
+      )
       setEditingMessage(null)
     } catch (error) {
       toast.error(t('toast.couldNotEditMessage'), {
@@ -1827,7 +1843,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if (!live || !target) return
     setPendingDelete(null)
     try {
-      await window.electronAPI.sessionCommand(live.id, { type: 'deleteMessage', messageId: target.id })
+      noteIfDegraded(
+        await window.electronAPI.sessionCommand(live.id, { type: 'deleteMessage', messageId: target.id }),
+      )
       setEditingMessage(current => (current?.id === target.id ? null : current))
     } catch (error) {
       toast.error(t('toast.couldNotDeleteMessage'), {

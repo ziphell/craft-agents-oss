@@ -3039,6 +3039,7 @@
   "toast.replayFailed": "回放失败: {{error}}",
   "toast.restart": "重启",
   "toast.restartToApply": "重启以应用更新。",
+  "toast.rewindDegraded": "已用剩下的对话重建模型上下文：下一轮由一个读完这段对话的新会话继续，而不是沿用原来的会话记忆。",
   "toast.serverUnreachable": "服务器不可达——点击重新连接",
   "toast.sessionArchived": "会话已归档",
   "toast.sessionArchivedDesc": "已移至归档",

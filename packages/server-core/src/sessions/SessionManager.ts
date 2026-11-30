@@ -8215,14 +8215,27 @@ export class SessionManager implements ISessionManager {
       ? await this.resolveRewindAnchor(managed, kept, provider, sessionPath)
       : undefined
 
-    if (kept.length > 0 && managed.sdkSessionId && !anchor) {
+    // Two ways a cut can survive messages but have no turn to fork at, and they deserve opposite
+    // answers:
+    //
+    //  - **A summary is involved** (the last compaction marker is still in `kept`): the turns before
+    //    it exist only as that summary, so there is no state to cut and re-priming from the raw
+    //    transcript would re-inflate exactly what compaction removed. Refuse, and point at Branch.
+    //  - **Anything else** — no anchor sidecar (imported/transferred session), a different SDK
+    //    lineage (the session was replaced by a retry or a model switch), a pruned uuid, or no final
+    //    assistant turn to resume at: the kept transcript *is* the whole truth here, so the next turn
+    //    is re-primed from it as a seed. Lossy in fidelity and stated as such (`degraded`), but the
+    //    model never sees what was removed — which is the invariant that matters.
+    const summaryInKept = this.lastCompactionIndex(kept) >= 0
+    if (kept.length > 0 && !anchor && summaryInKept) {
       throw new CodedError(
         'REWIND_UNAVAILABLE',
-        "This conversation's model context cannot be cut here (it was compacted, or the provider pruned the session). Branch from this message instead.",
+        "This part of the conversation exists only as a compaction summary, so there is nothing to cut. Branch from this message instead.",
       )
     }
 
     const forked = Boolean(anchor)
+    const degraded = kept.length > 0 && !anchor
     if (anchor) {
       // Same fields the Branch path writes, pointed at this session's own SDK
       // session: resume(parent) + forkSession + resumeSessionAt(anchor).
@@ -8236,6 +8249,17 @@ export class SessionManager implements ISessionManager {
       // a pointer into a removed message can only mislead it).
       managed.branchFromMessageId = anchor.messageId
       managed.branchSeedApplied = true
+    } else if (degraded) {
+      // The same strategy a Branch falls back to: a fresh provider session whose first turn is
+      // seeded with this transcript (`getBranchSeedMessages` reads the live messages, so the seed is
+      // the kept conversation and nothing else).
+      managed.branchContextStrategy = 'seeded-fresh-session'
+      managed.branchSeedApplied = false
+      managed.branchFromSdkSessionId = undefined
+      managed.branchFromSessionPath = undefined
+      managed.branchFromSdkCwd = undefined
+      managed.branchFromSdkTurnId = undefined
+      managed.branchFromMessageId = undefined
     } else {
       managed.branchContextStrategy = undefined
       managed.branchFromSdkSessionId = undefined
@@ -8245,8 +8269,9 @@ export class SessionManager implements ISessionManager {
       managed.branchFromMessageId = undefined
       managed.branchSeedApplied = undefined
     }
-    // Either way the next turn builds a new SDK session: a fork when there was an
-    // anchor, a fresh one when the cut emptied the transcript.
+    // Either way the next turn builds a new SDK session: a fork when there was an anchor, a seeded
+    // fresh one when the kept transcript had no fork point, and a plain fresh one when the cut
+    // emptied the transcript.
     managed.sdkSessionId = undefined
 
     managed.messages = kept
@@ -8290,9 +8315,10 @@ export class SessionManager implements ISessionManager {
       removedCount,
       messageCount: kept.length,
       forked,
+      degraded,
     }, managed.workspace.id)
 
-    return { removedCount, messageCount: kept.length, forked }
+    return { removedCount, messageCount: kept.length, forked, degraded }
   }
 
   /**
