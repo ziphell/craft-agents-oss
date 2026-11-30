@@ -1,5 +1,7 @@
 import * as React from "react"
 import { useTranslation } from "react-i18next"
+import { isToday, isYesterday, format } from "date-fns"
+import { getDateLocale, i18n } from "@craft-agent/shared/i18n"
 import { useEffect, useState, useMemo, useCallback } from "react"
 import {
   AlertTriangle,
@@ -2509,10 +2511,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                                   compactMode ? "opacity-100" : "opacity-0 group-hover/user:opacity-100",
                                 )}
                               >
-                                {formatQuestionTime(turn.message.timestamp, {
-                                  today: t('common.today'),
-                                  yesterday: t('common.yesterday'),
-                                })}
+                                {formatQuestionTime(
+                                  turn.message.timestamp,
+                                  { today: t('common.today'), yesterday: t('common.yesterday') },
+                                  i18n.resolvedLanguage ?? i18n.language ?? 'en',
+                                )}
                               </span>
 
                               <MemoizedMessageBubble
@@ -3079,16 +3082,29 @@ function ErrorMessage({ message, onOpenUrl, sessionId, onRetry }: { message: Mes
  * Labels come from the caller: the transcript should not grow a second date vocabulary
  * beside the app's.
  */
-function formatQuestionTime(timestamp: number, labels: { today: string; yesterday: string }): string {
+/**
+ * When a question was asked, in the app's language.
+ *
+ * "Today"/"yesterday" come from the caller (they are i18n keys); the date that is further back is
+ * formatted with the **app's** locale, the way the session list does it (`getDateLocale`), not with
+ * `toLocaleDateString(undefined)`, which follows the operating system — a Chinese interface on an
+ * English machine would otherwise say "Nov 30" where the rest of the app says 11月30日.
+ *
+ * The time of day keeps the system's own 12/24-hour preference: that is a clock setting, not a
+ * language one, and someone who reads 21:05 on their taskbar should read it here too.
+ */
+function formatQuestionTime(
+  timestamp: number,
+  labels: { today: string; yesterday: string },
+  language: string,
+): string {
   if (!timestamp) return ''
   const at = new Date(timestamp)
   const now = new Date()
   const time = at.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-  if (at.toDateString() === now.toDateString()) return `${labels.today} ${time}`
-  const yesterday = new Date(now)
-  yesterday.setDate(now.getDate() - 1)
-  if (at.toDateString() === yesterday.toDateString()) return `${labels.yesterday} ${time}`
-  return `${at.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' })} ${time}`
+  if (isToday(at)) return `${labels.today} ${time}`
+  if (isYesterday(at)) return `${labels.yesterday} ${time}`
+  return `${format(at, 'MMM d', { locale: getDateLocale(language) })} ${time}`
 }
 
 function countMessagesFrom(session: Session | null, messageId: string): number {
