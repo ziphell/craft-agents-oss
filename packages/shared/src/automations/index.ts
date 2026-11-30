@@ -37,6 +37,8 @@ export type {
   PendingPrompt,
   AutomationResult,
   AutomationsValidationResult,
+  AutomationLoadIssue,
+  AutomationsLenientLoadResult,
   SdkAutomationInput,
   SdkAutomationCallback,
   SdkAutomationCallbackMatcher,
@@ -56,6 +58,7 @@ export { APP_EVENTS, AGENT_EVENTS } from './types.ts';
 
 export {
   validateAutomationsConfig,
+  loadAutomationsConfigLenient,
   validateAutomationsContent,
   validateAutomations,
 } from './validation.ts';

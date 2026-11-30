@@ -2749,10 +2749,13 @@ export class SessionManager implements ISessionManager {
         const automationSystem = this.automationSystems.get(workspaceRootPath)
         if (automationSystem) {
           const result = automationSystem.reloadConfig()
-          if (result.errors.length === 0) {
-            sessionLog.info(`Reloaded ${result.automationCount} automations for workspace ${workspaceId}`)
-          } else {
+          if (!result.success) {
             sessionLog.error(`Failed to reload automations for workspace ${workspaceId}:`, result.errors)
+          } else if (result.errors.length > 0) {
+            // Loaded; only these entries were skipped (invalid) or will never fire.
+            sessionLog.warn(`Reloaded ${result.automationCount} automations for workspace ${workspaceId}; some will not run:`, result.errors)
+          } else {
+            sessionLog.info(`Reloaded ${result.automationCount} automations for workspace ${workspaceId}`)
           }
         }
         // Notify renderer to re-read automations.json

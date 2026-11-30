@@ -22,8 +22,8 @@ import { compactAutomationHistorySync } from './history-store.ts';
 import { createLogger } from '../utils/debug.ts';
 import { WorkspaceEventBus, type EventPayloadMap } from './event-bus.ts';
 import { PromptHandler, EventLogHandler, WebhookHandler, ScriptHandler, type AutomationsConfigProvider } from './handlers/index.ts';
-import { type AutomationsConfig, type AutomationEvent, type AutomationMatcher, type PendingPrompt, type WebhookActionResult, type ScriptActionResult, type AppEvent, type AgentEvent, type SdkAutomationCallbackMatcher, type SdkAutomationInput } from './types.ts';
-import { validateAutomationsConfig } from './validation.ts';
+import { type AutomationsConfig, type AutomationEvent, type AutomationMatcher, type PendingPrompt, type WebhookActionResult, type ScriptActionResult, type AppEvent, type AgentEvent, type SdkAutomationCallbackMatcher, type SdkAutomationInput, type AutomationLoadIssue, type AutomationsLenientLoadResult } from './types.ts';
+import { loadAutomationsConfigLenient } from './validation.ts';
 import { matcherMatchesSdk } from './utils.ts';
 import { SchedulerService, type SchedulerTickPayload } from '../scheduler/scheduler-service.ts';
 
@@ -102,13 +102,25 @@ export class AutomationSystem implements AutomationsConfigProvider {
   // ============================================================================
 
   /**
-   * Read, parse, and validate automations.json. Shared pipeline for loadConfig/reloadConfig.
-   * Returns the raw parsed JSON alongside validation results (avoids re-reading for backfillIds).
+   * Read and parse automations.json, then load it leniently: every valid
+   * matcher is kept, invalid ones are skipped and reported, so one bad entry
+   * can't stop the others (see loadAutomationsConfigLenient). Shared pipeline
+   * for loadConfig/reloadConfig; returns the raw JSON too so backfillIds doesn't
+   * re-read. Throws only when the file is not valid JSON.
    */
-  private readAndValidateConfig(configPath: string): { raw: unknown; validation: import('./types.ts').AutomationsValidationResult } {
+  private readAndLoadConfig(configPath: string): { raw: unknown; result: AutomationsLenientLoadResult } {
     const raw = JSON.parse(readFileSync(configPath, 'utf-8'));
-    const validation = validateAutomationsConfig(raw);
-    return { raw, validation };
+    return { raw, result: loadAutomationsConfigLenient(raw) };
+  }
+
+  /** One line per load issue, for logs and reloadConfig's result. */
+  private static formatLoadIssues(issues: AutomationLoadIssue[]): string[] {
+    return issues.map((issue) => {
+      const where = issue.event === undefined
+        ? 'automations.json'
+        : `${issue.event}${issue.index === undefined ? '' : `[${issue.index}]`}${issue.name ? ` (${issue.name})` : ''}`;
+      return `${where}: ${issue.messages.join('; ')}`;
+    });
   }
 
   /**
@@ -124,15 +136,11 @@ export class AutomationSystem implements AutomationsConfigProvider {
     }
 
     try {
-      const { raw, validation } = this.readAndValidateConfig(configPath);
-
-      if (!validation.valid) {
-        console.warn('[AutomationSystem] Invalid automations config:', validation.errors);
-        this.config = { automations: {} };
-        return;
+      const { raw, result } = this.readAndLoadConfig(configPath);
+      this.config = result.config;
+      if (result.issues.length > 0) {
+        console.warn('[AutomationSystem] Some automations will not run:', AutomationSystem.formatLoadIssues(result.issues));
       }
-
-      this.config = validation.config;
       this.backfillIds(configPath, raw);
       this.rotateHistory();
       const actionCount = this.getActionCount();
@@ -147,6 +155,11 @@ export class AutomationSystem implements AutomationsConfigProvider {
   /**
    * Reload automations configuration.
    * Call this when automations.json changes.
+   *
+   * `success` means the file was read and loaded; `errors` lists the automations
+   * that will not run (skipped as invalid, or on an event that never runs).
+   * When the file is not valid JSON (e.g. mid-edit) the last loaded config keeps
+   * running and `success` is false.
    */
   reloadConfig(): { success: boolean; automationCount: number; errors: string[] } {
     const configPath = resolveAutomationsConfigPath(this.options.workspaceRootPath);
@@ -157,17 +170,12 @@ export class AutomationSystem implements AutomationsConfigProvider {
     }
 
     try {
-      const { raw, validation } = this.readAndValidateConfig(configPath);
-
-      if (!validation.valid) {
-        return { success: false, automationCount: 0, errors: validation.errors };
-      }
-
-      this.config = validation.config;
+      const { raw, result } = this.readAndLoadConfig(configPath);
+      this.config = result.config;
       this.backfillIds(configPath, raw);
       const actionCount = this.getActionCount();
       log.debug(`[AutomationSystem] Reloaded ${actionCount} actions`);
-      return { success: true, automationCount: actionCount, errors: [] };
+      return { success: true, automationCount: actionCount, errors: AutomationSystem.formatLoadIssues(result.issues) };
     } catch (e) {
       const error = e instanceof Error ? e.message : 'Unknown error';
       return { success: false, automationCount: 0, errors: [`Failed to parse JSON: ${error}`] };
