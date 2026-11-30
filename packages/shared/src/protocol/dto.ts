@@ -225,8 +225,10 @@ export interface RewindResult {
   /**
    * True when the model's context was forked at the cut point.
    *
-   * False means the next turn starts a fresh SDK session — exact when the cut
-   * emptied the transcript, a documented degradation when no anchor survived.
+   * False means the next turn starts a fresh SDK session, which happens when
+   * there was no provider session to cut (nothing had been sent yet) or when the
+   * cut emptied the transcript. A cut that *survives* messages but has no usable
+   * anchor is refused (`REWIND_UNAVAILABLE`) rather than degrading to this.
    */
   forked: boolean;
 }
