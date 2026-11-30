@@ -1816,6 +1816,21 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
   const handleCancelEdit = React.useCallback(() => setEditingMessage(null), [])
 
+  /**
+   * The id the server knows a question by.
+   *
+   * A question sent from this composer is mounted under the optimistic id it was created
+   * with, and the server's id is recorded beside it (`serverMessageId`) rather than
+   * replacing it — swapping would remount the bubble. Every rewind command addresses
+   * messages by the *server's* id, so a question you just asked is the one case where the
+   * two disagree: editing or deleting it answered "that message is no longer in this
+   * conversation", because the id sent was one the server had never seen.
+   */
+  const serverIdOf = React.useCallback((messageId: string): string => {
+    const messages = liveSessionRef.current?.messages ?? []
+    return messages.find(message => message.id === messageId)?.serverMessageId ?? messageId
+  }, [])
+
   /** Copy a question the way its bubble reads — the same text the person sees. */
   const copyQuestion = React.useCallback(async (content: string) => {
     try {
@@ -1837,7 +1852,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if (!live) return
     try {
       noteIfDegraded(
-        await window.electronAPI.sessionCommand(live.id, { type: 'editAndResend', messageId, content }),
+        await window.electronAPI.sessionCommand(live.id, {
+          type: 'editAndResend',
+          messageId: serverIdOf(messageId),
+          content,
+        }),
       )
       setEditingMessage(null)
     } catch (error) {
@@ -1845,7 +1864,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         description: error instanceof Error ? error.message : 'Unknown error',
       })
     }
-  }, [t])
+  }, [serverIdOf, t])
 
   /** Delete from the confirmed message onwards (the dialog already counted what goes). */
   const handleDeleteMessage = React.useCallback(async () => {
@@ -1855,7 +1874,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     setPendingDelete(null)
     try {
       noteIfDegraded(
-        await window.electronAPI.sessionCommand(live.id, { type: 'deleteMessage', messageId: target.id }),
+        await window.electronAPI.sessionCommand(live.id, {
+          type: 'deleteMessage',
+          messageId: serverIdOf(target.id),
+        }),
       )
       setEditingMessage(current => (current?.id === target.id ? null : current))
     } catch (error) {
@@ -1863,7 +1885,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         description: error instanceof Error ? error.message : 'Unknown error',
       })
     }
-  }, [pendingDelete, t])
+  }, [pendingDelete, serverIdOf, t])
 
   const handleAddAnnotation = React.useCallback(async (messageId: string, annotation: AnnotationV1) => {
     const live = liveSessionRef.current
