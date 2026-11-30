@@ -8,7 +8,7 @@
 import type { BaseEventPayload } from './event-bus.ts';
 import type { AutomationEvent, AutomationMatcher, PromptReferences, AgentEvent, SdkAutomationInput } from './types.ts';
 import { matchesCron } from './cron-matcher.ts';
-import { sanitizeForShell } from './security.ts';
+
 import { evaluateConditions } from './conditions.ts';
 
 // ============================================================================
@@ -35,11 +35,29 @@ export function toSnakeCase(str: string): string {
  * expandEnvVars('${GREETING} World', { GREETING: 'Hi' }) // 'Hi World'
  */
 export function expandEnvVars(str: string, env: Record<string, string>): string {
-  return str
-    // Replace ${VAR} syntax
-    .replace(/\$\{([^}]+)\}/g, (_, varName) => env[varName] ?? '')
-    // Replace $VAR syntax (word boundary)
-    .replace(/\$([A-Z_][A-Z0-9_]*)/gi, (_, varName) => env[varName] ?? '');
+  // One pass: an inserted value is never expanded again, so a session named
+  // `$CRAFT_WH_SLACK_URL` stays that text instead of pulling in a webhook secret,
+  // and values containing `$` arrive intact.
+  return str.replace(
+    /\$\{([^}]+)\}|\$([A-Z_][A-Z0-9_]*)/gi,
+    (_, braced: string | undefined, bare: string | undefined) => env[(braced ?? bare)!] ?? '',
+  );
+}
+
+/**
+ * Expand environment variables in every string of a JSON value (object keys
+ * included). Never expand serialized JSON: a value with a quote or a newline
+ * would break it, or add fields.
+ */
+export function expandEnvVarsInJson(value: unknown, env: Record<string, string>): unknown {
+  if (typeof value === 'string') return expandEnvVars(value, env);
+  if (Array.isArray(value)) return value.map(item => expandEnvVarsInJson(item, env));
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [expandEnvVars(key, env), expandEnvVarsInJson(item, env)]),
+    );
+  }
+  return value;
 }
 
 // ============================================================================
@@ -261,24 +279,16 @@ function buildBaseEventEnv(event: AutomationEvent, payload: BaseEventPayload): R
 }
 
 /**
- * Build environment variables from an event payload for prompt/command actions.
- * Includes full process.env and sanitizes user-controlled values for shell safety.
+ * Variables for prompt actions: the event's CRAFT_* variables only, as raw text.
+ *
+ * The prompt text, labels and Telegram topic name are expanded with these, and the
+ * result goes to the model, the session and Telegram. So no process env — in the app
+ * it holds the connection's OAuth token or API key, and `$CLAUDE_CODE_OAUTH_TOKEN` in a
+ * prompt used to expand to the real token — and no CRAFT_WH_* webhook secrets. Values
+ * are not shell-escaped: prompts are not a shell.
  */
-export function buildEnvFromPayload(event: AutomationEvent, payload: BaseEventPayload): Record<string, string> {
-  const base = buildBaseEventEnv(event, payload);
-  const env: Record<string, string> = { ...cleanEnv(), ...base };
-
-  // Sanitize session name for shell context
-  if (payload.sessionName) env.CRAFT_SESSION_NAME = sanitizeForShell(payload.sessionName);
-
-  // Sanitize payload field values for shell context
-  for (const [key, value] of Object.entries(payload)) {
-    if (PAYLOAD_SKIP_KEYS.has(key)) continue;
-    const envKey = `CRAFT_${toSnakeCase(key).toUpperCase()}`;
-    env[envKey] = typeof value === 'string' ? sanitizeForShell(value) : String(value);
-  }
-
-  return env;
+export function buildPromptEnv(event: AutomationEvent, payload: BaseEventPayload): Record<string, string> {
+  return buildBaseEventEnv(event, payload);
 }
 
 /**
