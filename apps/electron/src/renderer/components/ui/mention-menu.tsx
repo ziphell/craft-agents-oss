@@ -183,15 +183,45 @@ function flattenItems(sections: MentionSection[]): MentionItem[] {
 // ranges the query regex below matches nothing and the menu closes on the first character.
 const CJK_RANGES = '\\u3400-\\u4dbf\\u4e00-\\u9fff\\uf900-\\ufaff'
 
-// @ followed by up to 100 chars of word chars, hyphens, slashes, dots, spaces, or CJK.
-// Spaces are allowed so filenames with spaces work (e.g. @app availability.md); the menu
-// auto-closes when a space produces no matches (Slack-style, see useInlineMention below).
+// @ followed by up to 100 chars of word chars, hyphens, slashes, dots or CJK — one token.
+// Whitespace is deliberately NOT part of it: a space ends the mention (Slack/Linear-style),
+// so `@ ` or `@app av` closes the menu instead of leaving it open on a query that can never
+// match. A filename with spaces is still found by any single-word fragment of it (`@app`
+// finds "app availability.md").
 // Exported so the trigger tests can assert on it directly.
-export const MENTION_QUERY_REGEX = new RegExp(`@([\\w\\-\\/.\\s${CJK_RANGES}]{0,100})?$`)
+export const MENTION_QUERY_REGEX = new RegExp(`@([\\w\\-\\/.${CJK_RANGES}]{0,100})?$`)
 
 // A CJK character before @ is a word boundary, so `见@报告.md` opens the menu the same
 // way `see @report.md` does. Latin letters/digits before @ stay invalid (emails).
 const CJK_CHAR_REGEX = new RegExp(`[${CJK_RANGES}]`)
+
+/**
+ * The `@` token the menu was dismissed for (Escape, a click outside).
+ *
+ * `atStart` is the index of that `@` in the input; `queryLength` is how many characters
+ * followed it at the moment of the dismissal.
+ */
+export interface DismissedMention {
+  atStart: number
+  queryLength: number
+}
+
+/**
+ * Whether the token under the caret is one the user already closed.
+ *
+ * Closing the menu does not remove the `@…` text, so without this the next keystroke
+ * re-opens the very menu that was just closed — which is why a mention menu that cannot
+ * be typed away from feels impossible to dismiss. The caret stays in one token while the
+ * user types forward (same `@`, longer query), so the menu stays shut until the caret
+ * comes back into it (a character is deleted) or a different `@` is started.
+ */
+export function isDismissedMention(
+  dismissed: DismissedMention | null,
+  atStart: number,
+  filterText: string
+): boolean {
+  return !!dismissed && dismissed.atStart === atStart && filterText.length >= dismissed.queryLength
+}
 
 /**
  * Check if the @ character at the given position is a valid mention trigger.
@@ -468,6 +498,23 @@ export function useInlineMention({
   const fileCache = React.useRef<FileSearchResult[]>([])
   // Store current input state for handleSelect
   const currentInputRef = React.useRef({ value: '', cursorPosition: 0 })
+  // The token the user closed the menu for (see isDismissedMention). Kept for as long as
+  // the caret stays in it, so closing survives the next keystrokes.
+  const dismissedRef = React.useRef<DismissedMention | null>(null)
+
+  /** Close the menu and drop everything the open session accumulated. */
+  const resetMenuState = React.useCallback(() => {
+    setIsOpen(false)
+    setFilter('')
+    setCommittedFilter('')
+    setAtStart(-1)
+    if (fileSearchTimeout.current) {
+      clearTimeout(fileSearchTimeout.current)
+      fileSearchTimeout.current = null
+    }
+    setFileResults([])
+    fileCache.current = []
+  }, [])
 
   // Cleanup pending timeout on unmount
   React.useEffect(() => {
@@ -560,27 +607,14 @@ export function useInlineMention({
     if (isValidTrigger) {
       const filterText = atMatch[1] || ''
 
-      // Slack-style auto-close: if the query contains a space and the file cache is
-      // populated but produces zero matches, close the menu. This prevents the
-      // "infinite spaces" problem while still allowing multi-word queries like
-      // "app availability.md". Skills/sources rarely have spaces in names, so
-      // file cache is the authoritative signal here.
-      if (filterText.includes(' ') && fileCache.current.length > 0) {
-        const fileMatches = filterCacheResults(fileCache.current, filterText)
-        if (fileMatches.length === 0) {
-          setIsOpen(false)
-          setFilter('')
-          setCommittedFilter('')
-          setAtStart(-1)
-          if (fileSearchTimeout.current) {
-            clearTimeout(fileSearchTimeout.current)
-            fileSearchTimeout.current = null
-          }
-          setFileResults([])
-          fileCache.current = []
-          return
-        }
+      // A space ends the token, so the regex above cannot match one; this is where a token
+      // closed with Escape (or by clicking away) stays closed while the user keeps typing
+      // it. Deleting back into the token — or starting a new `@` — opens the menu again.
+      if (isDismissedMention(dismissedRef.current, matchStart, filterText)) {
+        resetMenuState()
+        return
       }
+      dismissedRef.current = null
 
       setAtStart(matchStart)
       setFilter(filterText)
@@ -653,19 +687,12 @@ export function useInlineMention({
 
       setIsOpen(true)
     } else {
-      setIsOpen(false)
-      setFilter('')
-      setCommittedFilter('')
-      setAtStart(-1)
-      // Clear file search state and cache when menu closes
-      if (fileSearchTimeout.current) {
-        clearTimeout(fileSearchTimeout.current)
-        fileSearchTimeout.current = null
-      }
-      setFileResults([])
-      fileCache.current = []
+      // No token under the caret (a space was typed, the `@` was deleted, the caret moved
+      // out of it): the menu is over, and so is any dismissal of it.
+      dismissedRef.current = null
+      resetMenuState()
     }
-  }, [inputRef, basePath])
+  }, [inputRef, basePath, resetMenuState])
 
   const handleSelect = React.useCallback((item: MentionItem): { value: string; cursorPosition: number } => {
     let result = ''
@@ -710,32 +737,22 @@ export function useInlineMention({
     }
 
     onSelect(item)
-    setIsOpen(false)
-    setCommittedFilter('')
-    // Clear file search state and cache to prevent stale results on next open
-    if (fileSearchTimeout.current) {
-      clearTimeout(fileSearchTimeout.current)
-      fileSearchTimeout.current = null
-    }
-    setFileResults([])
-    fileCache.current = []
+    // The selected mention replaced the token, so there is nothing to dismiss.
+    dismissedRef.current = null
+    resetMenuState()
 
     return { value: result, cursorPosition: newCursorPosition }
-  }, [onSelect, atStart, workspaceId])
+  }, [onSelect, atStart, workspaceId, resetMenuState])
 
   const close = React.useCallback(() => {
-    setIsOpen(false)
-    setFilter('')
-    setCommittedFilter('')
-    setAtStart(-1)
-    // Clear file search state and cache to prevent stale results on next open
-    if (fileSearchTimeout.current) {
-      clearTimeout(fileSearchTimeout.current)
-      fileSearchTimeout.current = null
-    }
-    setFileResults([])
-    fileCache.current = []
-  }, [])
+    // Remember which token was closed: its text stays in the input, and without this the
+    // next keystroke would re-open the menu the user just got rid of.
+    const { cursorPosition } = currentInputRef.current
+    dismissedRef.current = atStart >= 0
+      ? { atStart, queryLength: Math.max(0, cursorPosition - atStart - 1) }
+      : null
+    resetMenuState()
+  }, [atStart, resetMenuState])
 
   return {
     isOpen,

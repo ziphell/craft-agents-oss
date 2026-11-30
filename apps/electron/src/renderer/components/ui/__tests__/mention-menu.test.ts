@@ -14,11 +14,17 @@ mock.module('pdfjs-dist', () => ({ GlobalWorkerOptions: { workerSrc: '' }, getDo
 
 let isValidMentionTrigger: (text: string, position: number) => boolean;
 let MENTION_QUERY_REGEX: RegExp;
+let isDismissedMention: (
+  dismissed: { atStart: number; queryLength: number } | null,
+  atStart: number,
+  filterText: string
+) => boolean;
 
 beforeAll(async () => {
   const mod = await import('../mention-menu');
   isValidMentionTrigger = mod.isValidMentionTrigger;
   MENTION_QUERY_REGEX = mod.MENTION_QUERY_REGEX;
+  isDismissedMention = mod.isDismissedMention;
 });
 
 describe('isValidMentionTrigger', () => {
@@ -135,7 +141,16 @@ describe('isValidMentionTrigger', () => {
 
 describe('MENTION_QUERY_REGEX (query captured after @)', () => {
   it('captures an ASCII query', () => {
-    expect(MENTION_QUERY_REGEX.exec('@app availability.md')?.[1]).toBe('app availability.md');
+    expect(MENTION_QUERY_REGEX.exec('@app')?.[1]).toBe('app');
+    expect(MENTION_QUERY_REGEX.exec('@src/main.ts')?.[1]).toBe('src/main.ts');
+  });
+
+  it('stops at whitespace — a space ends the mention token', () => {
+    // This is what lets a space close the menu: with the space inside the token, the
+    // menu stayed open on a query that could never match anything.
+    expect(MENTION_QUERY_REGEX.exec('@app availability.md')).toBeNull();
+    expect(MENTION_QUERY_REGEX.exec('@ ')).toBeNull();
+    expect(MENTION_QUERY_REGEX.exec('@app ')).toBeNull();
   });
 
   it('captures a Chinese query', () => {
@@ -143,5 +158,28 @@ describe('MENTION_QUERY_REGEX (query captured after @)', () => {
     expect(MENTION_QUERY_REGEX.exec('@项目计划')?.[1]).toBe('项目计划');
     expect(MENTION_QUERY_REGEX.exec('@项目计划.md')?.[1]).toBe('项目计划.md');
     expect(MENTION_QUERY_REGEX.exec('帮我看看@报告')?.[1]).toBe('报告');
+  });
+});
+
+describe('isDismissedMention', () => {
+  it('keeps the menu closed while the same token only grows', () => {
+    const dismissed = { atStart: 0, queryLength: 2 };
+    expect(isDismissedMention(dismissed, 0, 'ap')).toBe(true);
+    expect(isDismissedMention(dismissed, 0, 'app')).toBe(true);
+    expect(isDismissedMention(dismissed, 0, 'application')).toBe(true);
+  });
+
+  it('opens again once the caret goes back into the token', () => {
+    const dismissed = { atStart: 0, queryLength: 4 };
+    expect(isDismissedMention(dismissed, 0, 'app')).toBe(false);
+    expect(isDismissedMention(dismissed, 0, '')).toBe(false);
+  });
+
+  it('opens again for a different @', () => {
+    expect(isDismissedMention({ atStart: 0, queryLength: 2 }, 9, 'query')).toBe(false);
+  });
+
+  it('does not ignore anything without a dismissal', () => {
+    expect(isDismissedMention(null, 0, 'anything')).toBe(false);
   });
 });
