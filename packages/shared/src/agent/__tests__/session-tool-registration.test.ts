@@ -16,6 +16,7 @@ import { OFFICE_TOOL_NAMES } from '@craft-agent/session-tools-core'
  */
 const REPO_ROOT = resolve(import.meta.dir, '../../../../..')
 const SESSION_TOOLS_PATH = pathToFileURL(join(import.meta.dir, '..', 'session-scoped-tools.ts')).href
+const CALLBACK_REGISTRY_PATH = pathToFileURL(join(import.meta.dir, '..', 'session-scoped-tool-callback-registry.ts')).href
 const CONFIG_DEFAULTS_PATH = join(REPO_ROOT, 'apps/electron/resources/config-defaults.json')
 
 function setupConfigDir(): { configDir: string; workspaceRoot: string } {
@@ -44,14 +45,24 @@ function setupConfigDir(): { configDir: string; workspaceRoot: string } {
 function registeredToolNames(
   configDir: string,
   workspaceRoot: string,
-): { on: string[]; off: string[] } {
+): { on: string[]; off: string[]; sourceDoorsClosed: string[] } {
   const script = `
     const { getSessionScopedTools } = await import(${JSON.stringify(SESSION_TOOLS_PATH)});
+    const { registerSessionScopedToolCallbacks } = await import(${JSON.stringify(CALLBACK_REGISTRY_PATH)});
     const build = (agentEditing) => Object.keys(
       getSessionScopedTools('session-test', ${JSON.stringify(workspaceRoot)}, 'ws-test', true, agentEditing)
         .instance._registeredTools,
     ).sort();
-    console.log(JSON.stringify({ on: build(true), off: build(false) }));
+    // A session whose pool looked and found nothing: both source families must leave the list.
+    registerSessionScopedToolCallbacks('session-no-publish', {
+      hasSourceResourcesFn: () => false,
+      hasSourcePromptsFn: () => false,
+    });
+    const sourceDoorsClosed = Object.keys(
+      getSessionScopedTools('session-no-publish', ${JSON.stringify(workspaceRoot)}, 'ws-test', true, true)
+        .instance._registeredTools,
+    ).sort();
+    console.log(JSON.stringify({ on: build(true), off: build(false), sourceDoorsClosed }));
   `
   const run = Bun.spawnSync([process.execPath, '--eval', script], {
     env: { ...process.env, CRAFT_CONFIG_DIR: configDir },
@@ -67,12 +78,14 @@ function registeredToolNames(
 describe('Claude session tool registration', () => {
   let names: string[] = []
   let off: string[] = []
+  let sourceDoorsClosed: string[] = []
 
   beforeAll(() => {
     const { configDir, workspaceRoot } = setupConfigDir()
     const built = registeredToolNames(configDir, workspaceRoot)
     names = built.on
     off = built.off
+    sourceDoorsClosed = built.sourceDoorsClosed
   }, 30_000)
 
   it('registers every document door, not just the name in the parity list', () => {
@@ -86,5 +99,24 @@ describe('Claude session tool registration', () => {
   it('offers the cutting door only when the project turned it on', () => {
     expect(names).toContain('reel_tool')
     expect(off).not.toContain('reel_tool')
+  })
+
+  it('keeps the source doors for a host that never registered a pool', () => {
+    // No callbacks registered for this session at all: unknown is not "nothing", so they stay.
+    expect(names).toEqual(expect.arrayContaining([
+      'source_list_resources',
+      'source_read_resource',
+      'source_list_prompts',
+      'source_get_prompt',
+    ]))
+  })
+
+  it('drops each source family whose pool found nothing', () => {
+    expect(sourceDoorsClosed).not.toContain('source_list_resources')
+    expect(sourceDoorsClosed).not.toContain('source_read_resource')
+    expect(sourceDoorsClosed).not.toContain('source_list_prompts')
+    expect(sourceDoorsClosed).not.toContain('source_get_prompt')
+    // Everything else is untouched: the gate is per family, not a tool-list rewrite.
+    expect(sourceDoorsClosed).toEqual(expect.arrayContaining(['browser_tool', 'drawio_tool', 'list_sessions']))
   })
 })
