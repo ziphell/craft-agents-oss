@@ -11,6 +11,7 @@ import {
   refreshSessionsMetadataAtom,
   initializeSessionsAtom,
   replaceLoadedSessionAtom,
+  resetSessionUsageAtom,
 } from '../sessions'
 
 function msg(id: string, role: Message['role'] = 'user'): Message {
@@ -57,6 +58,42 @@ describe('session message loading atoms', () => {
     expect(store.get(loadedSessionsAtom).has(sessionId)).toBe(true)
     expect(store.get(sessionAtomFamily(sessionId))?.messages.map((message) => message.id)).toEqual(['m1', 'm2'])
     expect(store.get(sessionMetaMapAtom).get(sessionId)?.messageCount).toBe(2)
+  })
+
+  it('resetSessionUsageAtom zeroes the context counters and leaves the transcript alone', () => {
+    const store = createStore()
+    const sessionId = 'session-1'
+    store.set(replaceLoadedSessionAtom, makeSession({
+      id: sessionId,
+      messages: [msg('m1')],
+      tokenUsage: {
+        inputTokens: 419_000,
+        outputTokens: 1_200,
+        totalTokens: 420_200,
+        contextTokens: 419_000,
+        costUsd: 2.1,
+        contextUsage: {
+          usedTokens: 419_000,
+          limitTokens: 983_616,
+          limitKind: 'compaction',
+          isEstimate: true,
+          isStale: false,
+          canCompact: true,
+        },
+      },
+    }))
+
+    store.set(resetSessionUsageAtom, sessionId)
+
+    const updated = store.get(sessionAtomFamily(sessionId))
+    expect(updated?.tokenUsage).toEqual({
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      contextTokens: 0,
+      costUsd: 0,
+    })
+    expect(updated?.messages.map(message => message.id)).toEqual(['m1'])
   })
 
   it('forceSessionMessagesReloadAtom reloads an empty-but-loaded session', async () => {

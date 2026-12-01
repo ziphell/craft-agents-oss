@@ -8027,6 +8027,11 @@ export class SessionManager implements ISessionManager {
           "Couldn't summarize this conversation, so it was left as it was.",
         )
       }
+
+      // The summary is a model call, and a turn may have started while it ran. Archiving under a
+      // running turn would tear down its agent mid-stream, so the idle rule is applied again —
+      // this time with the work the summary bought left in place.
+      this.requireIdleSession(sessionId, 'start a new conversation')
     }
 
     const liveIdBeforeSwap = await this.swapPrecondition(managed)

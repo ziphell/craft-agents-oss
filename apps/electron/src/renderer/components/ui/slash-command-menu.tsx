@@ -651,7 +651,7 @@ export function useInlineSlashCommand({
     result.push({
       id: 'commands',
       label: 'Commands',
-      items: [...(showLayerCommands ? layerCommands : []), compactCommand, newConversationCommand],
+      items: [...(showLayerCommands ? layerCommands : []), compactCommand, newConversationCommand, resetWithSummaryCommand],
     })
 
     // Recent folders section - sorted alphabetically by folder name, show all

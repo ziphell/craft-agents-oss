@@ -562,6 +562,7 @@
   "chat.moreSubmitActions": "More submit actions",
   "chat.newConversationFailed": "Couldn't reset the conversation",
   "chat.newConversationStarted": "Reset to a new conversation — {{count}} messages kept in the previous one",
+  "chat.newConversationSummarizing": "Summarizing this conversation before resetting…",
   "chat.newConversationSummaryFailed": "Couldn't summarize this conversation, so nothing was reset",
   "chat.newConversationUnavailable": "Can't reset the conversation while a reply is in progress. Wait for this turn to finish.",
   "chat.newConversationWithSummaryStarted": "Reset with a summary — {{count}} messages folded into it",

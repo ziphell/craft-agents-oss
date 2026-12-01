@@ -25,11 +25,13 @@
  */
 
 import * as React from 'react'
+import { useSetAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { navigate, routes } from '@/lib/navigate'
 import { extractLabelId, toggleLabelInList } from '@craft-agent/shared/labels'
 import type { SessionMeta } from '@/atoms/sessions'
+import { resetSessionUsageAtom } from '@/atoms/sessions'
 
 export interface UseSessionMenuActionsOptions {
   item: SessionMeta
@@ -73,6 +75,7 @@ export function useSessionMenuActions({
   onLabelsChange,
 }: UseSessionMenuActionsOptions): SessionMenuActions {
   const { t } = useTranslation()
+  const resetSessionUsage = useSetAtom(resetSessionUsageAtom)
   const sessionId = item.id
   const sharedUrl = item.sharedUrl
   const propLabels = item.labels
@@ -183,6 +186,9 @@ export function useSessionMenuActions({
       // Confirmation belongs to the client that asked. Nothing archived (an empty
       // conversation) means nothing happened, so it stays silent.
       if (result.previousMessageCount > 0) {
+        // The archived stretch's occupancy is not this conversation's; clear it before the
+        // broadcast's refetch lands so the context badge cannot keep the old percentage.
+        resetSessionUsage(sessionId)
         // Same id on every attempt: a second confirmation replaces the first
         // instead of stacking if the action is fired twice.
         toast.success(t('chat.newConversationStarted', { count: result.previousMessageCount }), {
@@ -196,15 +202,22 @@ export function useSessionMenuActions({
           : t('chat.newConversationFailed'),
       )
     }
-  }, [sessionId, t])
+  }, [sessionId, t, resetSessionUsage])
 
   const newConversationWithSummary = React.useCallback(async () => {
+    const toastId = `replace-conversation:${sessionId}`
+    // Summarizing is a model call; the wait needs a face, and the same toast becomes the answer.
+    toast.loading(t('chat.newConversationSummarizing'), { id: toastId })
     try {
       const result = await window.electronAPI.newConversation(sessionId, { withSummary: true })
       if (result.previousMessageCount > 0) {
+        resetSessionUsage(sessionId)
         toast.success(t('chat.newConversationWithSummaryStarted', { count: result.previousMessageCount }), {
-          id: `replace-conversation:${sessionId}`,
+          id: toastId,
         })
+      } else {
+        // Nothing was archived: no confirmation to give, just drop the spinner.
+        toast.dismiss(toastId)
       }
     } catch (error) {
       const code = (error as { code?: string } | null)?.code
@@ -214,9 +227,10 @@ export function useSessionMenuActions({
           : code === 'CONVERSATION_SUMMARY_FAILED'
             ? t('chat.newConversationSummaryFailed')
             : t('chat.newConversationFailed'),
+        { id: toastId },
       )
     }
-  }, [sessionId, t])
+  }, [sessionId, t, resetSessionUsage])
 
   const copySharedLink = React.useCallback(async () => {
     if (!sharedUrl) return

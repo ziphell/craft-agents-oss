@@ -259,6 +259,33 @@ export const replaceLoadedSessionAtom = atom(
 )
 
 /**
+ * Action atom: zero the live conversation's context counters.
+ *
+ * `/reset` archives the stretch and drops its transcript, but the composer's context badge is
+ * driven by `session.tokenUsage` — and the refetch that follows the `conversation_changed`
+ * broadcast is asynchronous. Writing the zeros from the RPC result as well means the window that
+ * asked stops showing the archived stretch's occupancy immediately, instead of at whatever
+ * percentage it had reached.
+ */
+export const resetSessionUsageAtom = atom(
+  null,
+  (get, set, sessionId: string) => {
+    const session = get(sessionAtomFamily(sessionId))
+    if (!session?.tokenUsage) return
+    set(sessionAtomFamily(sessionId), {
+      ...session,
+      tokenUsage: {
+        inputTokens: 0,
+        outputTokens: 0,
+        totalTokens: 0,
+        contextTokens: 0,
+        costUsd: 0,
+      },
+    })
+  }
+)
+
+/**
  * Action atom: append message to session (for streaming)
  * Optimized to only update the specific session
  * Note: Does NOT update lastMessageAt - caller must handle timestamp updates

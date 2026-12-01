@@ -562,6 +562,7 @@
   "chat.moreSubmitActions": "更多提交操作",
   "chat.newConversationFailed": "无法重置对话",
   "chat.newConversationStarted": "已重置为新对话，上一段 {{count}} 条消息已保留",
+  "chat.newConversationSummarizing": "正在总结这段对话，然后重开…",
   "chat.newConversationSummaryFailed": "无法总结这段对话，因此没有重置",
   "chat.newConversationUnavailable": "回复进行中无法重置对话，请等本轮结束后再试。",
   "chat.newConversationWithSummaryStarted": "已带着总结重开，上一段 {{count}} 条消息已折叠成摘要",

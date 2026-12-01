@@ -47,6 +47,7 @@ import {
   removeSessionAtom,
   updateSessionAtom,
   replaceLoadedSessionAtom,
+  resetSessionUsageAtom,
   refreshSessionsMetadataAtom,
   sessionAtomFamily,
   sessionMetaMapAtom,
@@ -351,6 +352,7 @@ export default function App() {
   const removeSession = useSetAtom(removeSessionAtom)
   const updateSessionDirect = useSetAtom(updateSessionAtom)
   const replaceLoadedSession = useSetAtom(replaceLoadedSessionAtom)
+  const resetSessionUsage = useSetAtom(resetSessionUsageAtom)
   const store = useStore()
 
   // Helper to update a session by ID with partial fields
@@ -1526,15 +1528,27 @@ export default function App() {
       // into a summary that rides into the new one.
       if (/^\/reset(\s|$)/i.test(message.trim())) {
         const withSummary = /(^|\s)--summary(\s|$)/i.test(message.trim())
+        const toastId = `replace-conversation:${sessionId}`
+        // Summarizing is a model call, so the wait needs a face: one toast that becomes the
+        // confirmation (or the refusal) in place.
+        if (withSummary) {
+          toast.loading(t('chat.newConversationSummarizing'), { id: toastId })
+        }
         try {
           const result = await window.electronAPI.newConversation(sessionId, { withSummary })
           if (result.previousMessageCount > 0) {
+            // The archived stretch's occupancy belongs to it, not to this one. Clear it here so
+            // the context badge never carries the old percentage into the new conversation.
+            resetSessionUsage(sessionId)
             toast.success(
               withSummary && result.carriedSummary
                 ? t('chat.newConversationWithSummaryStarted', { count: result.previousMessageCount })
                 : t('chat.newConversationStarted', { count: result.previousMessageCount }),
-              { id: `replace-conversation:${sessionId}` },
+              { id: toastId },
             )
+          } else if (withSummary) {
+            // Nothing was archived, so there is no confirmation to show — just drop the spinner.
+            toast.dismiss(toastId)
           }
         } catch (error) {
           const code = (error as { code?: string } | null)?.code
@@ -1544,6 +1558,7 @@ export default function App() {
               : code === 'CONVERSATION_SUMMARY_FAILED'
                 ? t('chat.newConversationSummaryFailed')
                 : t('chat.conversationSwitchFailed'),
+            { id: toastId },
           )
         }
         return
