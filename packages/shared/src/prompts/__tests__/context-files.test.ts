@@ -7,7 +7,12 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { getProjectContextFilesPrompt, invalidateContextFileCache, scanContextFiles } from '../system.ts';
+import {
+  formatProjectContextFilesBlock,
+  getProjectContextFilesPrompt,
+  invalidateContextFileCache,
+  scanContextFiles,
+} from '../system.ts';
 
 const tempDirs: string[] = [];
 
@@ -139,3 +144,42 @@ describe('getProjectContextFilesPrompt outside git', () => {
     expect(getProjectContextFilesPrompt(root)).not.toContain('AGENTS.md');
   });
 });
+
+describe('context file block', () => {
+  it('says nothing about limits when the scan finished', () => {
+    const block = formatProjectContextFilesBlock({
+      workingDirectory: '/repo/packages/app',
+      contextRoot: '/repo',
+      contextFiles: ['AGENTS.md', 'packages/app/AGENTS.md'],
+    })
+
+    expect(block).toContain('- AGENTS.md (root)')
+    expect(block).toContain('- packages/app/AGENTS.md')
+    expect(block).not.toContain('stopped at its limit')
+  })
+
+  it('says the list is partial when the scan was cut short', () => {
+    const block = formatProjectContextFilesBlock({
+      workingDirectory: '/repo',
+      contextRoot: '/repo',
+      contextFiles: ['AGENTS.md'],
+      truncated: true,
+    })
+
+    // A partial list that claims to be complete reads as "the agent ignored my instructions".
+    expect(block).toContain('stopped at its limit')
+    expect(block).toContain('deeper in this tree are not listed')
+  })
+
+  it('still writes the block when the limit was hit before any file was found', () => {
+    const block = formatProjectContextFilesBlock({
+      workingDirectory: '/big',
+      contextRoot: '/big',
+      contextFiles: [],
+      truncated: true,
+    })
+
+    expect(block).toContain('<project_context_files')
+    expect(block).toContain('stopped at its limit')
+  })
+})

@@ -199,7 +199,10 @@ function listContextFilesIn(directory: string): string[] {
 // folder with a 5-minute safety TTL. Explicit invalidation happens on working
 // directory changes.
 
-const contextFileCache = new Map<string, { files: string[]; ts: number; folder: string }>();
+const contextFileCache = new Map<
+  string,
+  { files: string[]; truncated: boolean; ts: number; folder: string }
+>();
 const CONTEXT_FILE_CACHE_TTL = 5 * 60_000; // 5 minutes
 
 /** Invalidate the cached context file lists for a working folder (or all of them). */
@@ -229,6 +232,20 @@ export function invalidateContextFileCache(directory?: string): void {
  * acts as a safety net for cache staleness.
  */
 export function findAllProjectContextFiles(directory: string, contextRoot: string = directory): string[] {
+  return findProjectContextFiles(directory, contextRoot).files;
+}
+
+/**
+ * `findAllProjectContextFiles`, plus whether the scan stopped at its limit.
+ *
+ * The limit exists so a huge folder cannot freeze the prompt build; what it costs is that deeper
+ * context files may be missing from the list. A caller that puts the list in front of a model has
+ * to say so — a silent omission reads as "the agent ignored my AGENTS.md".
+ */
+export function findProjectContextFiles(
+  directory: string,
+  contextRoot: string = directory,
+): { files: string[]; truncated: boolean } {
   const folder = resolve(directory);
   const root = resolve(contextRoot);
   const key = `${root}\0${folder}`;
@@ -236,7 +253,7 @@ export function findAllProjectContextFiles(directory: string, contextRoot: strin
   const cached = contextFileCache.get(key);
   if (cached && now - cached.ts < CONTEXT_FILE_CACHE_TTL) {
     debug(`[findAllProjectContextFiles] Cache hit for ${folder} (${cached.files.length} files)`);
-    return cached.files;
+    return { files: cached.files, truncated: cached.truncated };
   }
 
   const selectedRel = normalizePromptPath(relative(root, folder));
@@ -245,7 +262,16 @@ export function findAllProjectContextFiles(directory: string, contextRoot: strin
     const dirRel = segments.slice(0, depth).join('/');
     return listContextFilesIn(join(root, dirRel)).map((name) => (dirRel ? `${dirRel}/${name}` : name));
   });
-  const subtreeFiles = scanContextFiles(folder).files.map((file) => (selectedRel ? `${selectedRel}/${file}` : file));
+  const scan = scanContextFiles(folder);
+  if (scan.truncated) {
+    // Not a debug line only: the list below is what the model is told exists, and a partial list
+    // with no note is indistinguishable from "there is nothing deeper".
+    debug(
+      `[findAllProjectContextFiles] Scan of ${folder} hit its limit after ${scan.dirsRead} folders; ` +
+        'deeper context files are not listed',
+    );
+  }
+  const subtreeFiles = scan.files.map((file) => (selectedRel ? `${selectedRel}/${file}` : file));
 
   // Sort by depth (fewer slashes = shallower = higher priority), then alphabetically:
   // root files first, then nested packages. Capped to keep the prompt small.
@@ -259,8 +285,8 @@ export function findAllProjectContextFiles(directory: string, contextRoot: strin
     .slice(0, MAX_CONTEXT_FILES);
 
   debug(`[findAllProjectContextFiles] Found ${ancestorFiles.length + subtreeFiles.length} files for ${folder}, returning ${files.length}`);
-  contextFileCache.set(key, { files, ts: now, folder });
-  return files;
+  contextFileCache.set(key, { files, truncated: scan.truncated, ts: now, folder });
+  return { files, truncated: scan.truncated };
 }
 
 /**
@@ -380,15 +406,33 @@ export function getProjectContextFilesPrompt(workingDirectory?: string): string 
     return '';
   }
 
-  const { contextRoot, contextFiles } = findRelevantProjectContextFiles(workingDirectory);
-  if (contextFiles.length === 0) {
+  const { contextRoot, contextFiles, truncated } = findRelevantProjectContextFiles(workingDirectory);
+  // Nothing found and nothing left unscanned: there is no block to write.
+  if (contextFiles.length === 0 && !truncated) {
     return '';
   }
 
+  return formatProjectContextFilesBlock({ workingDirectory, contextRoot, contextFiles, truncated });
+}
+
+/**
+ * The `<project_context_files>` block, exactly as the model reads it.
+ *
+ * Split out so the block can be asserted without a folder on disk. `truncated` adds one sentence:
+ * the scan stopped at its limit, so anything deeper is missing from a list that otherwise claims to
+ * be the whole set.
+ */
+export function formatProjectContextFilesBlock(args: {
+  workingDirectory: string;
+  contextRoot: string;
+  contextFiles: string[];
+  /** The scan was cut short; deeper files are not in the list. */
+  truncated?: boolean;
+}): string {
   // Format file list with (root) annotation for top-level files. Paths are
   // relative to contextRoot, which may be a git repository root when the
   // selected working directory is nested inside a repo.
-  const fileList = contextFiles
+  const fileList = args.contextFiles
     .map((file) => {
       const sanitized = sanitizePromptLine(file, PROJECT_CONTEXT_FILES_TAGS);
       const isRoot = !sanitized.includes('/');
@@ -396,22 +440,30 @@ export function getProjectContextFilesPrompt(workingDirectory?: string): string 
     })
     .join('\n');
 
-  const workingDirectoryAttr = escapePromptXmlAttr(workingDirectory);
-  const contextRootAttr = escapePromptXmlAttr(contextRoot);
+  const workingDirectoryAttr = escapePromptXmlAttr(args.workingDirectory);
+  const contextRootAttr = escapePromptXmlAttr(args.contextRoot);
+  const truncationNote = args.truncated
+    ? '\n(note: the scan for these files stopped at its limit, so AGENTS.md / CLAUDE.md files '
+      + 'deeper in this tree are not listed. Read them with the file tools if a directory seems '
+      + 'to have its own instructions.)'
+    : '';
 
   return `
 <project_context_files working_directory="${workingDirectoryAttr}" context_root="${contextRootAttr}">
-${fileList}
+${fileList}${truncationNote}
 </project_context_files>`;
 }
 
-function findRelevantProjectContextFiles(workingDirectory: string): { contextRoot: string; contextFiles: string[] } {
+function findRelevantProjectContextFiles(
+  workingDirectory: string,
+): { contextRoot: string; contextFiles: string[]; truncated: boolean } {
   const resolvedWorkingDirectory = resolve(workingDirectory);
   const gitRoot = findGitRepositoryRoot(resolvedWorkingDirectory);
   // Root instructions, the selected CWD's ancestors and its subtree. This keeps
   // nested package sessions useful without reading every unrelated monorepo package.
   const contextRoot = gitRoot ? resolve(gitRoot) : resolvedWorkingDirectory;
-  return { contextRoot, contextFiles: findAllProjectContextFiles(resolvedWorkingDirectory, contextRoot) };
+  const { files, truncated } = findProjectContextFiles(resolvedWorkingDirectory, contextRoot);
+  return { contextRoot, contextFiles: files, truncated };
 }
 
 function normalizePromptPath(value: string): string {
