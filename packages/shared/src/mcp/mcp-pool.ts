@@ -712,11 +712,30 @@ export class McpClientPool {
       this.debug(`Could not list resource templates of ${slug}: ${errorMessage(templates.reason)}`);
     }
     const templateItems = templates.status === 'fulfilled' ? templates.value : { items: [], truncated: false };
+    const truncated = resources.value.truncated || templateItems.truncated;
+    // Self-healing counts: this is a live listing, so it is a better answer than the connect-time
+    // probe wrote down. Anything that reads `features` later (the resource/prompt doors, the source
+    // state) follows reality instead of freezing at the moment the source connected.
+    this.recordCounts(slug, {
+      resources: { count: resources.value.items.length, more: resources.value.truncated },
+      ...(templates.status === 'fulfilled'
+        ? { resourceTemplates: { count: templateItems.items.length, more: templateItems.truncated } }
+        : {}),
+    });
     return {
       resources: resources.value.items,
       resourceTemplates: templateItems.items,
-      truncated: resources.value.truncated || templateItems.truncated,
+      truncated,
     };
+  }
+
+  /**
+   * Overwrite the counts a live listing just established, leaving the server's instructions and the
+   * other family's counts alone.
+   */
+  private recordCounts(slug: string, counts: Pick<McpSourceFeatures, 'resources' | 'resourceTemplates' | 'prompts'>): void {
+    const previous = this.features.get(slug);
+    this.features.set(slug, { ...previous, ...counts });
   }
 
   /**
@@ -744,6 +763,8 @@ export class McpClientPool {
   async listPrompts(slug: string): Promise<McpPromptListing> {
     const client = this.requireFeature(slug, 'prompts');
     const { items, truncated } = await readAllPages(promptPages(client));
+    // Same self-healing as listResources: a listing is the truth, the probe was a guess.
+    this.recordCounts(slug, { prompts: { count: items.length, more: truncated } });
     return { prompts: items, truncated };
   }
 

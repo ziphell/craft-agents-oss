@@ -18,6 +18,23 @@ const MCP_SOURCES_UNAVAILABLE =
 
 const TRUNCATED_NOTE = ' (the server has more; the list stops at the page limit)';
 
+/**
+ * When this listing was taken — a fact, and nothing more.
+ *
+ * A listing ages, and the only place that can be said truthfully is the result itself: a sentence
+ * in the prompt would become a stale claim the agent keeps reading. But it carries no "call again
+ * if it matters" either: that turns every later turn into a question the agent has to answer with
+ * no information to answer it with, which is the burden the source doors exist to remove. The
+ * conversation's date/time context already tells the agent what "now" is, and the date rule in it
+ * already says a tool result's dates are not to be overridden — so the stamp is enough to reason
+ * with, and nobody is told to go looking.
+ */
+function listingNote(now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  return `as of ${stamp}`;
+}
+
 function toError(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown error';
 }
@@ -59,7 +76,7 @@ export async function handleSourceListResources(
       ...(resourceTemplates.length > 0 ? { resourceTemplates } : {}),
     };
     return successResponse(
-      `${found} from "${sourceSlug}"${truncated ? TRUNCATED_NOTE : ''}. ${howToRead}\n\n${JSON.stringify(listing, null, 2)}`
+      `${found} from "${sourceSlug}"${truncated ? TRUNCATED_NOTE : ''} (${listingNote()}). ${howToRead}\n\n${JSON.stringify(listing, null, 2)}`
     );
   } catch (error) {
     return errorResponse(`Failed to list resources: ${toError(error)}`);
@@ -114,7 +131,7 @@ export async function handleSourceListPrompts(
       return successResponse(`Source "${sourceSlug}" publishes no prompts.`);
     }
     return successResponse(
-      `${plural(prompts.length, 'prompt')} from "${sourceSlug}"${truncated ? TRUNCATED_NOTE : ''}. ` +
+      `${plural(prompts.length, 'prompt')} from "${sourceSlug}"${truncated ? TRUNCATED_NOTE : ''} (${listingNote()}). ` +
         `Get one with source_get_prompt, passing its required arguments.\n\n${JSON.stringify({ prompts }, null, 2)}`
     );
   } catch (error) {

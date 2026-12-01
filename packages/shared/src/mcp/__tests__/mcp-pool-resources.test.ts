@@ -185,6 +185,37 @@ describe('McpClientPool feature probe', () => {
     expect(pool.hasPrompts()).toBe(true);
   });
 
+  test('a live listing corrects the counts the connect-time probe wrote down', async () => {
+    const pool = new TestPool();
+    // The probe reads one page and reports "more": the real list is longer than the guess.
+    const client = fakeClient({
+      capabilities: BOTH,
+      resources: [[resource(1), resource(2)], [resource(3)]],
+      // Empty on the probe's first page, one prompt on the next: the count has to follow the list.
+      prompts: [[], [{ name: 'playbook' }]],
+      instructions: 'read the guides',
+    });
+    await pool.add('liza', client);
+    await pool.whenFeaturesProbed('liza');
+    expect(pool.getSourceFeatures('liza')?.resources).toEqual({ count: 2, more: true });
+    expect(pool.hasPrompts()).toBe(false);
+
+    // A real listing reads every page, and that answer replaces the guess.
+    expect((await pool.listResources('liza')).resources).toHaveLength(3);
+    expect(pool.getSourceFeatures('liza')?.resources).toEqual({ count: 3, more: false });
+    // The rest of the record survives: instructions and the other family's counts.
+    expect(pool.getSourceFeatures('liza')?.instructions).toBe('read the guides');
+    // The probe saw an empty first page with a cursor: nothing yet, but more behind it.
+    expect(pool.getSourceFeatures('liza')?.prompts).toEqual({ count: 0, more: true });
+
+    // And the same for prompts — which is how a door opens for a server whose probe saw an empty
+    // first page: the listing finds the prompt, and the next read of `hasPrompts` says yes.
+    expect(pool.hasPrompts()).toBe(false);
+    expect((await pool.listPrompts('liza')).prompts).toHaveLength(1);
+    expect(pool.getSourceFeatures('liza')?.prompts).toEqual({ count: 1, more: false });
+    expect(pool.hasPrompts()).toBe(true);
+  });
+
   test('records nothing for API sources and forgets features on disconnect', async () => {
     const pool = new TestPool();
     await pool.add('api', toolsOnlyClient());

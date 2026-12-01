@@ -62,7 +62,11 @@ describe('MCP source resources & prompts handlers', () => {
     expect(result.isError).toBe(false);
     expect(calls[0]).toEqual({ method: 'listResources', args: ['liza'] });
     const [summary, json] = text(result).split('\n\n');
-    expect(summary).toBe('1 resource and 1 resource template from "liza". Read one with source_read_resource (for a template, fill in its {placeholders} to form the uri).');
+    // A listing carries when it was taken and nothing else: no "call again" — that would leave the
+    // agent weighing a re-check on every later turn, with nothing to weigh it with.
+    expect(summary).toMatch(/^1 resource and 1 resource template from "liza" \(as of \d{4}-\d{2}-\d{2} \d{2}:\d{2}\)\. Read one with source_read_resource \(for a template, fill in its \{placeholders\} to form the uri\)\.$/);
+    expect(summary).not.toContain('call again');
+    expect(summary).not.toContain('snapshot');
     expect(JSON.parse(json!).resources[0].uri).toBe('liza://guides/knowledge-authoring');
   });
 
@@ -78,7 +82,9 @@ describe('MCP source resources & prompts handlers', () => {
   it('source_list_prompts reports truncation and the prompts with their arguments', async () => {
     const { ctx } = createCtx();
     const output = text(await handleSourceListPrompts(ctx, { sourceSlug: 'liza' }));
-    expect(output.startsWith('1 prompt from "liza" (the server has more; the list stops at the page limit). Get one with source_get_prompt')).toBe(true);
+    expect(output).toMatch(/^1 prompt from "liza" \(the server has more; the list stops at the page limit\) \(as of \d{4}-\d{2}-\d{2} \d{2}:\d{2}\)\./);
+    expect(output).not.toContain('call again');
+    expect(output).toContain('. Get one with source_get_prompt');
     expect(JSON.parse(output.split('\n\n')[1]!).prompts[0].arguments).toEqual([{ name: 'topic', required: true }]);
   });
 
