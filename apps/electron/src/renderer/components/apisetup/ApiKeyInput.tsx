@@ -116,6 +116,8 @@ export interface ApiKeyInputProps {
     customApi?: CustomEndpointApi
     /** Pre-fill `customEndpoint.headers` */
     connectionHeaders?: Record<string, string>
+    /** Pre-fill `customEndpoint.maxTokens` (the endpoint's output cap) */
+    connectionMaxTokens?: number
   }
 }
 
@@ -253,6 +255,9 @@ export function ApiKeyInput({
   // Falling back to the comma string keeps callers that only know ids working.
   const [customModels, setCustomModels] = useState<ConnectionModelEntry[]>(
     initialValues?.models ?? parseModelList(initialValues?.connectionDefaultModel ?? ''),
+  )
+  const [connectionMaxTokens, setConnectionMaxTokens] = useState<number | undefined>(
+    initialValues?.connectionMaxTokens,
   )
   const [connectionHeaders, setConnectionHeaders] = useState<Record<string, string> | undefined>(
     initialValues?.connectionHeaders,
@@ -571,6 +576,11 @@ export function ApiKeyInput({
     })
 
     const hasConnectionHeaders = !!connectionHeaders && Object.keys(connectionHeaders).length > 0
+    // The endpoint's output cap, when the user set one; absent leaves the default in place.
+    const endpointExtras = {
+      ...(hasConnectionHeaders ? { headers: connectionHeaders } : {}),
+      ...(connectionMaxTokens !== undefined ? { maxTokens: connectionMaxTokens } : {}),
+    }
 
     onSubmit({
       apiKey: apiKey.trim(),
@@ -586,8 +596,8 @@ export function ApiKeyInput({
       modelSelectionMode: isPiApiKeyFlow
         ? (parsedModels.length > 0 ? 'userDefined3Tier' : 'automaticallySyncedFromProvider')
         : undefined,
-      customEndpoint: customEndpoint && hasConnectionHeaders
-        ? { ...customEndpoint, headers: connectionHeaders }
+      customEndpoint: customEndpoint && Object.keys(endpointExtras).length > 0
+        ? { ...customEndpoint, ...endpointExtras }
         : customEndpoint,
     })
   }
@@ -720,11 +730,38 @@ export function ApiKeyInput({
 
       {/* Connection-level request headers — endpoint config, not a model one */}
       {isCustomEndpointForm && !isDefaultProviderPreset && (
-        <ConnectionHeadersEditor
-          value={connectionHeaders}
-          onChange={setConnectionHeaders}
-          disabled={isDisabled}
-        />
+        <>
+          <ConnectionHeadersEditor
+            value={connectionHeaders}
+            onChange={setConnectionHeaders}
+            disabled={isDisabled}
+          />
+          <div className="space-y-2">
+            <Label className="text-muted-foreground font-normal" htmlFor="custom-endpoint-max-tokens">
+              Output cap (max tokens)
+            </Label>
+            <Input
+              id="custom-endpoint-max-tokens"
+              type="number"
+              min={1}
+              step={1}
+              inputMode="numeric"
+              placeholder="Endpoint default"
+              value={connectionMaxTokens ?? ''}
+              disabled={isDisabled}
+              onChange={event => {
+                const raw = event.target.value.trim()
+                if (!raw) return setConnectionMaxTokens(undefined)
+                const parsed = Number(raw)
+                setConnectionMaxTokens(Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined)
+              }}
+            />
+            <p className="text-xs text-foreground/30">
+              The most tokens one reply may use on this endpoint. Leave empty to keep the default;
+              raise it when a long session fails to compact.
+            </p>
+          </div>
+        </>
       )}
 
       {/* Bedrock Auth Section */}

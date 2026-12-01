@@ -29,12 +29,13 @@ import { MarkdownOfficeBlock } from './MarkdownOfficeBlock'
 import { MarkdownPdfBlock } from './MarkdownPdfBlock'
 import { MarkdownSpreadsheetBlock } from './MarkdownSpreadsheetBlock'
 import type { FenceDrawing } from './fences'
+import type { FileOpenHandler } from './link-target'
 
 export interface FenceRenderContext {
   /** A link inside the block goes where the document's links go. */
   onUrlClick?: (url: string) => void
   /** A file named inside the block opens where the document's files open. */
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
   /**
    * A diagram's own expand button.
    *

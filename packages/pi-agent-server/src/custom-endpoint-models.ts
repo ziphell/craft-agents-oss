@@ -110,10 +110,23 @@ export function applyModelOverrides<T extends object>(
  * feature, a wrong format guess is a hard 400. A user-written `compat` still wins
  * over either default (see {@link applyModelOverrides}).
  */
+/**
+ * Honor a configured output cap only when it's a positive integer. Config can
+ * reach the subprocess unvalidated, and `0`/strings would otherwise become an
+ * invalid `max_tokens` on anthropic-messages requests.
+ */
+function resolveMaxTokens(configured: number | undefined): number {
+  return configured !== undefined && Number.isSafeInteger(configured) && configured > 0
+    ? configured
+    : CUSTOM_ENDPOINT_MODEL_DEFAULTS.maxTokens
+}
+
 export function buildCustomEndpointModelDef(
   id: string,
   overrides?: CustomEndpointModelOverrides,
   api?: CustomEndpointApi,
+  /** Connection-level defaults (`customEndpoint`); a per-model override still wins. */
+  defaults?: { maxTokens?: number },
 ) {
   return applyModelOverrides(
     {
@@ -123,7 +136,7 @@ export function buildCustomEndpointModelDef(
       input: inputForImageSupport(true),
       cost: { ...ZERO_COST },
       contextWindow: CUSTOM_ENDPOINT_MODEL_DEFAULTS.contextWindow,
-      maxTokens: CUSTOM_ENDPOINT_MODEL_DEFAULTS.maxTokens,
+      maxTokens: resolveMaxTokens(defaults?.maxTokens),
       ...(api === 'openai-completions'
         ? { compat: { supportsStore: false, supportsDeveloperRole: false } }
         : {}),

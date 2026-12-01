@@ -888,6 +888,7 @@ export default function AiSettingsPage() {
       models: connection.models,
       customApi: connection.customEndpoint?.api,
       connectionHeaders: connection.customEndpoint?.headers,
+      connectionMaxTokens: connection.customEndpoint?.maxTokens,
     })
 
     // Open overlay and jump directly to credentials step (no reset — jumpToCredentials sets state)

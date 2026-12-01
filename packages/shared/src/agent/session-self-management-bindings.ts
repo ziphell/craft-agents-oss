@@ -159,6 +159,16 @@ export function attachSessionSelfManagementBindings(
 
   // A background job settles long after the tool call returned, so this is resolved at *call*
   // time by the closure the tool hands the render host — not read once when the context is built.
+  // MCP source resources & prompts: the pool and the enabled-slug set are read at call time,
+  // so a source enabled mid-session answers immediately.
+  Object.defineProperty(context, 'mcpSources', {
+    get() {
+      return getSessionScopedToolCallbacks(sessionId)?.mcpSources;
+    },
+    configurable: true,
+    enumerable: true,
+  });
+
   Object.defineProperty(context, 'notifyBackgroundResult', {
     get() {
       return getSessionScopedToolCallbacks(sessionId)?.notifyBackgroundResultFn;

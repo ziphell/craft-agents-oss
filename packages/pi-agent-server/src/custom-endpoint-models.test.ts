@@ -5,6 +5,7 @@ import {
   normalizeCustomEndpointModelEntry,
   stripPiPrefix,
 } from './custom-endpoint-models.ts'
+import { CUSTOM_ENDPOINT_MODEL_DEFAULTS } from '../../shared/src/config/llm-connections.ts'
 
 describe('normalizeCustomEndpointModelEntry', () => {
   it('strips pi/ prefixes from string model IDs', () => {
@@ -224,5 +225,29 @@ describe('applyModelOverrides – a model the SDK owns', () => {
     const before = { ...catalogModel, input: [...catalogModel.input] }
     applyModelOverrides(catalogModel, { supportsImages: true, contextWindow: 1 })
     expect(catalogModel).toEqual(before)
+  })
+})
+
+describe('connection-level output cap', () => {
+  it('uses the endpoint cap as the base maxTokens', () => {
+    const model = buildCustomEndpointModelDef('m', undefined, 'openai-completions', { maxTokens: 8_192 })
+    expect(model.maxTokens).toBe(8_192)
+  })
+
+  it('lets a per-model maxTokens win over the endpoint cap', () => {
+    const model = buildCustomEndpointModelDef('m', { maxTokens: 2_048 }, 'openai-completions', { maxTokens: 8_192 })
+    expect(model.maxTokens).toBe(2_048)
+  })
+
+  it('ignores an unusable cap and falls back to the default', () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.MAX_VALUE * 10]) {
+      const model = buildCustomEndpointModelDef('m', undefined, 'openai-completions', { maxTokens: bad as number })
+      expect(model.maxTokens).toBe(CUSTOM_ENDPOINT_MODEL_DEFAULTS.maxTokens)
+    }
+  })
+
+  it('keeps the default when no cap is configured', () => {
+    const model = buildCustomEndpointModelDef('m')
+    expect(model.maxTokens).toBe(CUSTOM_ENDPOINT_MODEL_DEFAULTS.maxTokens)
   })
 })

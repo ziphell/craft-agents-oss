@@ -90,6 +90,7 @@ export function buildBackendRuntimeSignature(input: BackendRuntimeSignatureInput
                 ? definedObject({
                     api: connection.customEndpoint.api,
                     headers: connection.customEndpoint.headers,
+                    maxTokens: connection.customEndpoint.maxTokens,
                   })
                 : undefined,
             }

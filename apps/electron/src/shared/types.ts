@@ -750,6 +750,10 @@ export interface ElectronAPI {
   relaunchApp(): Promise<void>;
   removeWorkspace(workspaceId: string): Promise<boolean>;
 
+  // Appearance → Default zoom (percent). Main process stores and applies it; Electron only.
+  getDefaultZoomLevel(): Promise<number>;
+  setDefaultZoomLevel(level: number): Promise<number>;
+
   // Remote session transfer (main-process orchestrated, supports chunked upload)
   transferSessionToWorkspace(
     sessionId: string,

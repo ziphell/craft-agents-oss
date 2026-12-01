@@ -109,6 +109,7 @@ import { createRecordingCliFns } from '@craft-agent/shared/recording/cli-fns'
 import { OFFICE_DOMAINS } from '@craft-agent/session-tools-core'
 import { createTaskFromSpec, resolveCreateTaskProjectId } from '../tasks'
 import { buildTweaksToolCallbacks } from '../tweaks/tool-callbacks'
+import { buildMcpSourceToolCallbacks } from '../sources/mcp-source-tool-callbacks'
 import { requestDirtyDocumentFlush, requestOfficeEdit } from '../handlers/rpc/office'
 import { buildDecisionToolCallbacks } from '../decisions/tool-callbacks'
 import { buildServersFromSources as buildServersFromSourcesShared } from '../sources/build-servers'
@@ -2749,10 +2750,13 @@ export class SessionManager implements ISessionManager {
         const automationSystem = this.automationSystems.get(workspaceRootPath)
         if (automationSystem) {
           const result = automationSystem.reloadConfig()
-          if (result.errors.length === 0) {
-            sessionLog.info(`Reloaded ${result.automationCount} automations for workspace ${workspaceId}`)
-          } else {
+          if (!result.success) {
             sessionLog.error(`Failed to reload automations for workspace ${workspaceId}:`, result.errors)
+          } else if (result.errors.length > 0) {
+            // Loaded; only these entries were skipped (invalid) or will never fire.
+            sessionLog.warn(`Reloaded ${result.automationCount} automations for workspace ${workspaceId}; some will not run:`, result.errors)
+          } else {
+            sessionLog.info(`Reloaded ${result.automationCount} automations for workspace ${workspaceId}`)
           }
         }
         // Notify renderer to re-read automations.json
@@ -6294,6 +6298,13 @@ export class SessionManager implements ISessionManager {
           onTweaksMutated: async (tweakSlug: string) => {
             this.notifyConfigFileChange(managed.workspace.rootPath, `tweaks/${tweakSlug}/tweak.json`)
           },
+        }),
+        // MCP source resources & prompts (source_list_resources/source_read_resource/
+        // source_list_prompts/source_get_prompt). Pool and enabled sources are read
+        // at call time: getOrCreateAgent replaces the pool when it recreates the agent.
+        mcpSources: buildMcpSourceToolCallbacks({
+          getPool: () => managed.mcpPool,
+          getEnabledSourceSlugs: () => managed.enabledSourceSlugs,
         }),
         // Decision model (`decide`) — always wired; the callback re-checks the
         // Settings switch, the feature toggle and the key on every call, so an

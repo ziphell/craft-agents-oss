@@ -16,6 +16,7 @@
  */
 
 import * as React from 'react'
+import type { FileOpenHandler } from './link-target'
 
 export interface MarkdownFenceView {
   /**
@@ -30,7 +31,7 @@ export interface MarkdownFenceView {
   /** Where a link inside a block goes. */
   onUrlClick?: (url: string) => void
   /** Where a file named inside a block opens. */
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
   /**
    * How to draw a block the engine cannot carry — the reading face's own renderer, supplied by the host.
    *

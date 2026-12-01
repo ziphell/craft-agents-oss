@@ -82,6 +82,8 @@ const CustomEndpointSchema = z.object({
   // Extra request headers for the endpoint (gateway tokens, routing hints).
   // Model capabilities are per model, not per endpoint — see CustomEndpointConfig.
   headers: z.record(z.string(), z.string()).optional(),
+  // Output-token cap for every model on the endpoint (see CustomEndpointConfig).
+  maxTokens: z.number().int().positive().optional(),
 });
 
 const LlmConnectionSchema = z.object({
@@ -128,6 +130,8 @@ export const UserPreferencesSchema = z.object({
   // Internal: mirrors Appearance → Language. Not user-editable.
   // Validated against the registry-derived supported set.
   uiLanguage: z.enum([...SUPPORTED_LANGUAGE_CODES] as [LanguageCode, ...LanguageCode[]]).optional(),
+  // Internal: Appearance → Default zoom, in percent. Not user-editable.
+  defaultZoomLevel: z.number().positive().optional(),
   updatedAt: z.number().int().min(0).optional(),
 }).passthrough();
 

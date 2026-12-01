@@ -8,6 +8,7 @@ import { classifyExternalUrl, formatBlockedUrlError } from '@craft-agent/shared/
 import { RPC_CHANNELS, type WindowCloseRequestSource, type RemoteWindowTarget } from '../shared/types'
 import { routes } from '../shared/routes'
 import { getWindowsBackgroundMaterial } from './window-material'
+import { applyDefaultZoom } from './zoom'
 import type { SavedWindow } from './window-state'
 
 // Vite dev server URL for hot reload
@@ -408,6 +409,9 @@ export class WindowManager {
       event.preventDefault()
       this.openExternalFromRenderer(url, 'will-navigate', window)
     })
+
+    // Chromium resets zoom whenever a load commits: re-apply the default zoom (Settings → Appearance).
+    window.webContents.on('did-finish-load', () => applyDefaultZoom(window.webContents))
 
     // Enable right-click context menu in development
     if (!app.isPackaged) {

@@ -9,7 +9,7 @@
  */
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { getDefaultOptions } from '../agent/options.ts';
+import { getTextCompletionOptions } from '../agent/options.ts';
 import { debug } from '../utils/debug.ts';
 
 export interface LlmValidationConfig {
@@ -64,7 +64,7 @@ export async function validateAnthropicConnection(
 
   try {
     const options = {
-      ...getDefaultOptions(envOverrides),
+      ...getTextCompletionOptions(envOverrides),
       model: config.model,
       maxTurns: 1,
       abortController,

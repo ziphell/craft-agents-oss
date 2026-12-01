@@ -20,6 +20,7 @@ import { FileTypeIcon, getFileTypeLabel } from './attachment-helpers'
 import { MentionIcon, mentionIconKindFor } from './mention-icons'
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '../tooltip'
 import { useTranslation } from 'react-i18next'
+import type { FileOpenHandler } from '../markdown/link-target'
 
 // A reference badge's icon comes from the one set shared with the composer's chip and the @
 // menu (see ./mention-icons). These two are not references, so they keep their own marks.
@@ -124,7 +125,7 @@ function InlineFileBadge({
   onFileClick
 }: {
   badge: ContentBadge
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
 }) {
   // Strip .craft-agent workspace/session path prefix for cleaner tooltip display
   // e.g. "/Users/.../workspaces/{id}/sessions/{id}/plans/foo.md" → "plans/foo.md"
@@ -181,7 +182,7 @@ function renderContentWithBadges(
   content: string,
   badges: ContentBadge[],
   onUrlClick?: (url: string) => void,
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
 ): ReactNode {
   if (badges.length === 0) {
     return (
@@ -269,7 +270,7 @@ export interface UserMessageBubbleProps {
   /** Callback when a URL is clicked */
   onUrlClick?: (url: string) => void
   /** Callback when a file path is clicked */
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
   /** Stored attachments (images, documents) */
   attachments?: StoredAttachment[]
   /** Content badges for inline display (sources, skills) */

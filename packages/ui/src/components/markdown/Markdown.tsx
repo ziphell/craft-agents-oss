@@ -11,7 +11,7 @@ import { MarkdownImage } from './MarkdownImage'
 import { fenceBlockType, fenceDrawing } from './fences'
 import { renderFence } from './fence-components'
 import { preprocessLinks } from './linkify'
-import { resolveMarkdownLinkTarget } from './link-target'
+import { describeFileLinkClick, resolveMarkdownLinkTarget, type FileOpenHandler } from './link-target'
 import { resolveDocumentPath } from './document-path'
 import remarkCollapsibleSections from './remarkCollapsibleSections'
 import remarkCallouts from './remarkCallouts'
@@ -82,7 +82,7 @@ export interface MarkdownProps {
   /**
    * Callback when a file path is clicked
    */
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
   /**
    * Enable collapsible headings
    * Requires wrapping in CollapsibleMarkdownProvider
@@ -218,7 +218,7 @@ function stableHash(input: string): string {
 function createComponents(
   mode: RenderMode,
   onUrlClick?: (url: string) => void,
-  onFileClick?: (path: string) => void,
+  onFileClick?: FileOpenHandler,
   collapsibleContext?: CollapsibleContext | null,
   firstMermaidCodeRef?: React.RefObject<string | null>,
   hideFirstMermaidExpand: boolean = true,
@@ -330,7 +330,7 @@ function createComponents(
       const sanitized = trimmedHref ? defaultUrlTransform(trimmedHref) : ''
       const safeHref = sanitized ? sanitized : undefined
 
-      const handleClick = (e: React.MouseEvent) => {
+      const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
         e.preventDefault()
 
         // Some AI outputs include raw HTML anchors with empty href but path text content.
@@ -348,7 +348,7 @@ function createComponents(
           // A file named beside the document is relative to *that* document, not to the app — the
           // rule a picture already follows (`document-path.ts`). An absolute path or a `file:` URL
           // comes back null and is opened exactly as written.
-          onFileClick(resolveDocumentPath(baseDir, resolvedTarget.path) ?? resolvedTarget.path)
+          onFileClick(resolveDocumentPath(baseDir, resolvedTarget.path) ?? resolvedTarget.path, describeFileLinkClick(e))
         } else if (resolvedTarget.kind === 'url' && onUrlClick) {
           onUrlClick(resolvedTarget.url)
         }

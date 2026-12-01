@@ -40,6 +40,7 @@ import { cn } from '../../lib/utils'
 import 'katex/dist/katex.min.css'
 import './tiptap-editor.css'
 import './extensions/animated-task-item.css'
+import type { FileOpenHandler } from './link-target'
 
 export type MarkdownEngine = 'legacy' | 'official'
 
@@ -307,7 +308,7 @@ export interface TiptapMarkdownEditorProps {
    * because nobody said what a link meant would be worse than a link that does nothing.
    */
   onUrlClick?: (url: string) => void
-  onFileClick?: (path: string) => void
+  onFileClick?: FileOpenHandler
   /**
    * The file this document came from, when it is a real one.
    *

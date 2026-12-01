@@ -205,6 +205,12 @@ export interface SessionScopedToolCallbacks {
    */
   tweaks?: import('@craft-agent/session-tools-core').TweakToolCallbacks;
   /**
+   * MCP source resources & prompts (source_list_resources / source_read_resource /
+   * source_list_prompts / source_get_prompt) — backed by the session's MCP pool, and
+   * limited to the session's enabled, connected sources at call time.
+   */
+  mcpSources?: import('@craft-agent/session-tools-core').McpSourceToolCallbacks;
+  /**
    * Decision-layer callback for the `decide` tool (Jev / System One). Wired by
    * SessionManager from `@craft-agent/shared/decisions`; gating (Settings switch,
    * feature toggle, key) happens inside the callback at call time.
