@@ -1088,6 +1088,9 @@ export class ClaudeAgent extends BaseAgent {
 
     try {
       const sessionId = this.config.session?.id || `temp-${Date.now()}`;
+      // The conversation's latched surface, read once: the prompt append and the tool list must
+      // agree on which doors exist, and neither may follow a live switch mid-conversation.
+      const toolSurface = getToolSurfaceState(sessionId);
 
       // Pin system prompt components on first chat() call for consistency after compaction
       // The SDK's resume mechanism expects system prompt consistency within a session
@@ -1294,7 +1297,10 @@ export class ClaudeAgent extends BaseAgent {
                 this.pinnedProjectContext ?? undefined,
                 // The session's latched door, not the live switch: the append is a snapshot, and
                 // a switch flipped off must not rewrite it (the next compaction releases it).
-                getToolSurfaceState(sessionId).browser,
+                toolSurface.browser,
+                // Same snapshot for the two source families: the paragraph explaining a family
+                // leaves with the tools, so the prompt never teaches a tool the list omits.
+                { resources: toolSurface.sourceResources, prompts: toolSurface.sourcePrompts },
               ),
             },
         // Use sdkCwd for SDK session storage - this is set once at session creation and never changes.

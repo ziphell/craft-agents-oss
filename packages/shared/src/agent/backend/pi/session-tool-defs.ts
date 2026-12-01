@@ -17,7 +17,23 @@ export type SessionToolProxyDef = JsonSchemaToolDef;
 
 export { SESSION_TOOL_NAMES };
 
-export function getSessionToolProxyDefs(hasProject?: boolean, hasDevices?: boolean): SessionToolProxyDef[] {
+/**
+ * Which of the two MCP source families this conversation was offered.
+ *
+ * Passed through to the canonical filter so the Pi backend advertises exactly the list Claude
+ * does: a conversation whose sources publish no resources is offered no resource tools on either
+ * backend, and the same for prompts.
+ */
+export interface SourceDoorFlags {
+  resources: boolean;
+  prompts: boolean;
+}
+
+export function getSessionToolProxyDefs(
+  hasProject?: boolean,
+  hasDevices?: boolean,
+  sourceDoors?: SourceDoorFlags,
+): SessionToolProxyDef[] {
   return getToolDefsAsJsonSchema({
     prefix: 'mcp__session__',
     includeDeveloperFeedback: FEATURE_FLAGS.developerFeedback,
@@ -28,5 +44,8 @@ export function getSessionToolProxyDefs(hasProject?: boolean, hasDevices?: boole
     hasProject,
     // A hub that has never paired a machine is not offered the device door.
     hasDevices,
+    // Same two gates as the Claude factory: no published resources, no resource tools.
+    hasSourceResources: sourceDoors?.resources,
+    hasSourcePrompts: sourceDoors?.prompts,
   });
 }

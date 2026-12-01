@@ -882,7 +882,13 @@ export class PiAgent extends BaseAgent {
     const surface = getToolSurfaceState(this._sessionId);
     // The latched doors are on once something has existed; later pairing/account/speech changes
     // leave them on, so the definition stays put for the life of the conversation.
-    let defs = getSessionToolProxyDefs(Boolean(this.config.session?.projectId), surface.devices);
+    let defs = getSessionToolProxyDefs(
+      Boolean(this.config.session?.projectId),
+      surface.devices,
+      // The two source families, latched like the rest: a source publishing its first resource
+      // opens the door on the next prompt, and only compaction closes it again.
+      { resources: surface.sourceResources, prompts: surface.sourcePrompts },
+    );
 
     // Mirror Claude's gate: hide `browser_tool` when the person has disabled the built-in browser,
     // and on a host with no browser of its own, where the tool could only refuse and `device_tool`
@@ -2952,6 +2958,8 @@ export class PiAgent extends BaseAgent {
         }
       }
 
+      // Read once: the prompt and the tool list must agree on which doors exist.
+      const toolSurface = getToolSurfaceState(this._sessionId);
       const systemPrompt = getSystemPrompt(
         this.pinnedPreferencesPrompt ?? undefined,
         this.config.debugMode,
@@ -2963,7 +2971,8 @@ export class PiAgent extends BaseAgent {
         this.pinnedProjectContext ?? undefined,
         // The session's latched door, not the live switch: a switch turned off mid-conversation
         // must not rewrite this cached prefix. The next compaction releases it.
-        getToolSurfaceState(this._sessionId).browser,
+        toolSurface.browser,
+        { resources: toolSurface.sourceResources, prompts: toolSurface.sourcePrompts },
       );
 
       // Build context from sources

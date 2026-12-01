@@ -5805,6 +5805,13 @@ export class SessionManager implements ISessionManager {
       // that has never paired one should not pay for the door's brief every turn.
       mergeSessionScopedToolCallbacks(managed.id, {
         hasDevicesFn: () => this.hasPairedDevices(),
+        // Whether this session's sources publish resources / prompts, asked of the connect-time
+        // probe. Both answer `false` until something has actually been published, which is what
+        // keeps two empty doors out of every conversation that only has tool-shaped sources. The
+        // callbacks read `managed.mcpPool` at call time: a source added later is asked on the next
+        // message, and the surface's latch then keeps the door.
+        hasSourceResourcesFn: () => managed.mcpPool?.hasResources() ?? false,
+        hasSourcePromptsFn: () => managed.mcpPool?.hasPrompts() ?? false,
       })
 
       // Signal that the agent instance is ready (unblocks title generation)

@@ -163,6 +163,18 @@ export interface SessionScopedToolCallbacks {
    * Absent means "unknown", and the tool stays offered (tests, hosts without a device registry).
    */
   hasDevicesFn?: () => boolean;
+  /**
+   * Whether a connected MCP source publishes resources (or resource templates).
+   *
+   * Gates `source_list_resources` / `source_read_resource`: most servers publish neither, and a door
+   * that can only answer "nothing here" is a question the agent has to decide whether to ask. The
+   * answer comes from the connect-time probe, so a source that has not finished probing reads as
+   * "no" and is asked again on the next message. Absent (a host without a pool) means "unknown",
+   * and the tools stay offered.
+   */
+  hasSourceResourcesFn?: () => boolean;
+  /** Whether a connected MCP source publishes prompts. Same gate for the two prompt tools. */
+  hasSourcePromptsFn?: () => boolean;
   /** This machine's desktop, for `computer_tool`. Absent on a host without one. */
   getComputerPaneFns?: () => Promise<import('./computer-pane.ts').ComputerPaneFns>;
 

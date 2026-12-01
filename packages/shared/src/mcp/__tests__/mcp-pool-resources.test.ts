@@ -153,6 +153,38 @@ describe('McpClientPool feature probe', () => {
     expect(pool.getSourceFeatures('slow')?.resources).toEqual({ count: 1, more: false });
   });
 
+  test('answers the two door questions per family, from real counts only', async () => {
+    const pool = new TestPool();
+    expect(pool.hasResources()).toBe(false);
+    expect(pool.hasPrompts()).toBe(false);
+
+    // Declares both capabilities and publishes neither — the FastMCP shape. Capabilities alone
+    // must not open a door: it would only ever answer "nothing here".
+    await pool.add('empty', fakeClient({ capabilities: BOTH, resources: [[]], prompts: [[]] }));
+    await pool.whenFeaturesProbed('empty');
+    expect(pool.hasResources()).toBe(false);
+    expect(pool.hasPrompts()).toBe(false);
+
+    // A template is a resource door: `source_list_resources` returns templates too.
+    await pool.add('docs', fakeClient({
+      capabilities: BOTH,
+      templates: [[{ uriTemplate: 'liza://guides/{name}', name: 'guide' }]],
+    }));
+    await pool.whenFeaturesProbed('docs');
+    expect(pool.hasResources()).toBe(true);
+    expect(pool.hasPrompts()).toBe(false);
+
+    // A second source publishing prompts opens only the prompt family.
+    await pool.add('playbooks', fakeClient({ capabilities: BOTH, prompts: [[{ name: 'playbook' }]] }));
+    await pool.whenFeaturesProbed('playbooks');
+    expect(pool.hasPrompts()).toBe(true);
+
+    // Counts belong to the source: forgetting it takes its door with it (unless latched above).
+    await pool.disconnect('docs');
+    expect(pool.hasResources()).toBe(false);
+    expect(pool.hasPrompts()).toBe(true);
+  });
+
   test('records nothing for API sources and forgets features on disconnect', async () => {
     const pool = new TestPool();
     await pool.add('api', toolsOnlyClient());

@@ -70,6 +70,31 @@ describe('session tool filtering helpers', () => {
     ).toBe(false);
   });
 
+  it('hides each source family unless its sources publish something', () => {
+    const RESOURCE_TOOLS = ['source_list_resources', 'source_read_resource'];
+    const PROMPT_TOOLS = ['source_list_prompts', 'source_get_prompt'];
+    const names = (options?: Parameters<typeof getSessionToolDefs>[0]) => getSessionToolDefs(options).map(d => d.name);
+
+    // Neither family published anything: all four doors stay out — the common case, since most
+    // MCP servers publish resources and prompts never.
+    const none = names({ hasSourceResources: false, hasSourcePrompts: false });
+    for (const name of [...RESOURCE_TOOLS, ...PROMPT_TOOLS]) expect(none.includes(name)).toBe(false);
+
+    // A server that publishes prompts only gets the prompt pair, not the resource pair.
+    const promptsOnly = names({ hasSourceResources: false, hasSourcePrompts: true });
+    for (const name of PROMPT_TOOLS) expect(promptsOnly.includes(name)).toBe(true);
+    for (const name of RESOURCE_TOOLS) expect(promptsOnly.includes(name)).toBe(false);
+
+    // And the other way round: a docs server publishing guides, no prompts.
+    const resourcesOnly = names({ hasSourceResources: true, hasSourcePrompts: false });
+    for (const name of RESOURCE_TOOLS) expect(resourcesOnly.includes(name)).toBe(true);
+    for (const name of PROMPT_TOOLS) expect(resourcesOnly.includes(name)).toBe(false);
+
+    // A caller that does not know (tests, a host without an MCP pool) keeps all four.
+    const unknown = names();
+    for (const name of [...RESOURCE_TOOLS, ...PROMPT_TOOLS]) expect(unknown.includes(name)).toBe(true);
+  });
+
   it('name set and registry stay aligned for filtered output', () => {
     const names = getSessionToolNames({ includeDeveloperFeedback: false });
     const registry = getSessionToolRegistry({ includeDeveloperFeedback: false });

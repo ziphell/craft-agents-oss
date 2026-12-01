@@ -52,6 +52,17 @@ export interface ToolSurfaceState {
   media: boolean
   /** `asr_tool`: speech recognition has been set up at some point during this session. */
   asr: boolean
+  /**
+   * `source_list_resources` / `source_read_resource`: a connected source published resources (or
+   * resource templates) at some point during this session.
+   *
+   * Judged per family, not per "any MCP source exists": most servers publish neither, and a door
+   * that can only answer "nothing here" is a question the agent has to decide whether to ask. The
+   * counts come from the connect-time probe (see `McpClientPool.hasResources`).
+   */
+  sourceResources: boolean
+  /** `source_list_prompts` / `source_get_prompt`: same, for a source that published prompts. */
+  sourcePrompts: boolean
 }
 
 /**
@@ -85,6 +96,8 @@ export function getAndroidHostState(sessionId: string): boolean | undefined {
 const deviceToolLatches = new Set<string>()
 const mediaToolLatches = new Set<string>()
 const asrToolLatches = new Set<string>()
+const sourceResourceToolLatches = new Set<string>()
+const sourcePromptToolLatches = new Set<string>()
 
 /** Sessions whose switch already brought a browser / desktop / phone door in. */
 const browserToolLatches = new Set<string>()
@@ -136,6 +149,8 @@ export function releaseToolSurfaceForCompaction(sessionId: string): void {
   deviceToolLatches.delete(sessionId)
   mediaToolLatches.delete(sessionId)
   asrToolLatches.delete(sessionId)
+  sourceResourceToolLatches.delete(sessionId)
+  sourcePromptToolLatches.delete(sessionId)
 }
 
 /** Drop the host answers and latches for a session that is going away. */
@@ -153,7 +168,13 @@ export function clearToolSurfaceState(sessionId: string): void {
  */
 export function getToolSurfaceState(sessionId: string): ToolSurfaceState {
   const hasBrowser = getBrowserHostState(sessionId) !== false
-  const hasDevices = getSessionScopedToolCallbacks(sessionId)?.hasDevicesFn?.() ?? false
+  const callbacks = getSessionScopedToolCallbacks(sessionId)
+  const hasDevices = callbacks?.hasDevicesFn?.() ?? false
+  // `!== false`, not `?? false`: a host with no MCP pool (tests, a host that never registered the
+  // callbacks) keeps the tools it has always had. Only a pool that looked and found nothing hides
+  // them, and only until the next source publishes something.
+  const hasSourceResources = callbacks?.hasSourceResourcesFn?.() !== false
+  const hasSourcePrompts = callbacks?.hasSourcePromptsFn?.() !== false
   // "Configured" is the account record, not its enabled state, kind or model: those are exactly the
   // changes the latch exists to ignore.
   const hasMediaAccount = readMediaChannels().channels.some((channel) => !isLegacyChatChannel(channel))
@@ -165,6 +186,10 @@ export function getToolSurfaceState(sessionId: string): ToolSurfaceState {
     devices: latch(sessionId, deviceToolLatches, hasDevices),
     media: latch(sessionId, mediaToolLatches, hasMediaAccount),
     asr: latch(sessionId, asrToolLatches, asrReady()),
+    // Latched like the other unswitched doors: a source publishing its first resource opens it on
+    // the next message, and only a compaction closes it again.
+    sourceResources: latch(sessionId, sourceResourceToolLatches, hasSourceResources),
+    sourcePrompts: latch(sessionId, sourcePromptToolLatches, hasSourcePrompts),
   }
 }
 
@@ -184,6 +209,8 @@ export function toolSurfaceSignature(state: ToolSurfaceState): string {
     state.devices ? 'devices' : '-',
     state.media ? 'media' : '-',
     state.asr ? 'asr' : '-',
+    state.sourceResources ? 'source-resources' : '-',
+    state.sourcePrompts ? 'source-prompts' : '-',
   ].join('|')
 }
 

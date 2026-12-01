@@ -538,6 +538,20 @@ Use config_validate to verify changes match the expected schema.
  *   the session's latched surface, so turning the switch off does not rewrite this cached prefix;
  *   omitted means "ask the live switch" for one-off renders.
  */
+/**
+ * Which of the two source doors this conversation was offered.
+ *
+ * The tool list hides a family whose connected sources publish nothing in it (most MCP servers
+ * publish neither), and the paragraph explaining that family has to leave with it: a prompt that
+ * teaches `source_get_prompt` while the tool is absent invites a call that cannot be made.
+ */
+export interface SourceDoorsOffered {
+  /** `source_list_resources` / `source_read_resource` are in the tool list. */
+  resources: boolean;
+  /** `source_list_prompts` / `source_get_prompt` are in the tool list. */
+  prompts: boolean;
+}
+
 export function getSystemPrompt(
   pinnedPreferencesPrompt?: string,
   debugMode?: DebugModeConfig,
@@ -548,6 +562,7 @@ export function getSystemPrompt(
   includeCoAuthoredBy?: boolean,
   projectContext?: ProjectPromptContext,
   browserToolsOffered?: boolean,
+  sourceDoorsOffered?: SourceDoorsOffered,
 ): string {
   // Use mini agent prompt for quick edits (pass workspace root for config paths)
   if (preset === 'mini') {
@@ -574,7 +589,13 @@ export function getSystemPrompt(
   // Safe Mode context is also in user messages for the same reason.
   // The session's work mode (`goal`/`spec`/`plan`) is injected the same way — see PromptBuilder —
   // so that setting or changing it never re-stamps (and so never invalidates) this cached prefix.
-  const basePrompt = getCraftAssistantPrompt(workspaceRootPath, backendName, resolvedIncludeCoAuthoredBy, browserToolsOffered);
+  const basePrompt = getCraftAssistantPrompt(
+    workspaceRootPath,
+    backendName,
+    resolvedIncludeCoAuthoredBy,
+    browserToolsOffered,
+    sourceDoorsOffered,
+  );
   const fullPrompt = `${basePrompt}${preferences}${projectBlock}${debugContext}${projectContextFiles}`;
 
   debug('[getSystemPrompt] full prompt length:', fullPrompt.length);
@@ -759,6 +780,7 @@ function getCraftAssistantPrompt(
   backendName: string = 'Claude Code',
   includeCoAuthoredBy: boolean = true,
   browserToolsOffered?: boolean,
+  sourceDoorsOffered?: SourceDoorsOffered,
 ): string {
   // Default to ${APP_ROOT}/workspaces/{id} if no path provided
   const workspacePath = workspaceRootPath || `${APP_ROOT}/workspaces/{id}`;
@@ -780,6 +802,21 @@ function getCraftAssistantPrompt(
   // A session's offered surface, when it was passed: the section is part of the cached prefix and
   // must not disappear just because the switch was turned off mid-conversation.
   const browserTools = browserToolsOffered ?? getBrowserToolEnabled();
+  // Same idea for the two source families: the tool list hides a family whose sources publish
+  // nothing, so the paragraph that explains it has to leave with it — otherwise the prompt teaches a
+  // tool the agent does not have. Omitted keeps both, for one-off renders and tests.
+  const sourceDoors = sourceDoorsOffered ?? { resources: true, prompts: true };
+  const sourceDoorDocs = [
+    sourceDoors.resources
+      ? 'MCP servers can also publish resources (e.g. guides) that are not tools: \`source_list_resources\` shows what a source offers, and \`source_read_resource\` reads one. Read guide resources a source points at before using its tools.'
+      : '',
+    sourceDoors.prompts
+      ? 'Some MCP servers publish prompts (playbooks) as well: \`source_list_prompts\` lists them, and \`source_get_prompt\` takes one by name, with the arguments it asks for.'
+      : '',
+  ].filter(Boolean);
+  // Carries its own trailing break: the template already supplies the blank line before it, and
+  // an empty section must not leave a second one where the paragraph used to be.
+  const sourceDoorsSection = sourceDoorDocs.length > 0 ? `${sourceDoorDocs.join('\n\n')}\n\n` : '';
   const browserToolsSection = browserTools ? `
 ## Browser Tools
 
@@ -833,9 +870,7 @@ Sources are external data connections. Each source has:
 2. If it needs auth, trigger the appropriate auth tool
 3. Call its tools directly — do not search the workspace for how to use it
 
-MCP servers can also publish resources (e.g. guides) and prompts (playbooks); \`<sources>\` notes them. Use \`source_list_resources\` / \`source_read_resource\` / \`source_list_prompts\` / \`source_get_prompt\`, and read guide resources a source points at before using its tools.
-
-**Creating a new source** (does not exist yet):
+${sourceDoorsSection}**Creating a new source** (does not exist yet):
 1. Read \`${DOC_REFS.sources}\` for the setup workflow
 2. Verify current endpoints via web search, and use browser tools when docs are dynamic or login-protected
 3. Before full setup, confirm whether in-app browser is a better fit for one-off or UI-only tasks

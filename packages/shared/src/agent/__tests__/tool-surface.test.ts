@@ -39,6 +39,8 @@ function baseState(overrides: Partial<ToolSurfaceState> = {}): ToolSurfaceState 
     devices: false,
     media: false,
     asr: false,
+    sourceResources: false,
+    sourcePrompts: false,
     ...overrides,
   }
 }
@@ -58,6 +60,15 @@ describe('toolSurfaceSignature', () => {
     expect(toolSurfaceSignature(baseState({ devices: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ media: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ asr: true }))).not.toBe(off)
+    expect(toolSurfaceSignature(baseState({ sourceResources: true }))).not.toBe(off)
+    expect(toolSurfaceSignature(baseState({ sourcePrompts: true }))).not.toBe(off)
+  })
+
+  it('tells the two source families apart', () => {
+    // Separate doors, because a server usually publishes one family or the other: the signature
+    // must change for each independently or half the definition changes go unnoticed.
+    expect(toolSurfaceSignature(baseState({ sourceResources: true })))
+      .not.toBe(toolSurfaceSignature(baseState({ sourcePrompts: true })))
   })
 })
 
@@ -138,6 +149,44 @@ describe('getToolSurfaceState', () => {
 
     releaseToolSurfaceForCompaction(SESSION)
     expect(getToolSurfaceState(SESSION).devices).toBe(true)
+  })
+
+  it('opens each source family only once its connect-time probe has found something', () => {
+    clearToolSurfaceState(SESSION)
+    // The probe is fire-and-forget at connect, so the first turn usually sees no counts: the door
+    // has to wait for the answer rather than be assumed open.
+    let resources = false
+    const prompts = false
+    registerSessionScopedToolCallbacks(SESSION, {
+      hasSourceResourcesFn: () => resources,
+      hasSourcePromptsFn: () => prompts,
+    })
+
+    expect(getToolSurfaceState(SESSION).sourceResources).toBe(false)
+    expect(getToolSurfaceState(SESSION).sourcePrompts).toBe(false)
+
+    // The probe lands between turns; the next read opens only the family that was found.
+    resources = true
+    expect(getToolSurfaceState(SESSION).sourceResources).toBe(true)
+    expect(getToolSurfaceState(SESSION).sourcePrompts).toBe(false)
+
+    // Removing the source does not close the door mid-conversation...
+    resources = false
+    expect(getToolSurfaceState(SESSION).sourceResources).toBe(true)
+
+    // ...and compaction is what re-judges it.
+    releaseToolSurfaceForCompaction(SESSION)
+    expect(getToolSurfaceState(SESSION).sourceResources).toBe(false)
+    expect(getToolSurfaceState(SESSION).sourcePrompts).toBe(false)
+  })
+
+  it('keeps the source doors when no pool has registered the callbacks', () => {
+    // A host without an MCP pool (tests, a headless host) must keep the tools it has always had:
+    // only a pool that looked and found nothing may hide them.
+    clearToolSurfaceState(SESSION)
+    unregisterSessionScopedToolCallbacks(SESSION)
+    expect(getToolSurfaceState(SESSION).sourceResources).toBe(true)
+    expect(getToolSurfaceState(SESSION).sourcePrompts).toBe(true)
   })
 })
 

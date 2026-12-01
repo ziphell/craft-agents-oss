@@ -37,6 +37,48 @@ describe('system prompt guidance', () => {
     expect(context).not.toContain('Ignore any other date information')
   })
 
+  it('teaches only the source families this conversation was offered', () => {
+    const build = (doors?: { resources: boolean; prompts: boolean }) =>
+      getSystemPrompt(
+        undefined,
+        undefined,
+        '/tmp/workspace',
+        '/tmp/workspace',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        doors,
+      )
+
+    // Both doors (and any caller that does not pin them): both paragraphs, each naming its tools.
+    const both = build({ resources: true, prompts: true })
+    expect(both).toContain('`source_list_resources`')
+    expect(both).toContain('`source_get_prompt`')
+    expect(build()).toContain('`source_list_resources`')
+
+    // A conversation whose sources publish prompts only must not be told about resource tools it
+    // does not have — and vice versa.
+    const promptsOnly = build({ resources: false, prompts: true })
+    expect(promptsOnly).toContain('`source_get_prompt`')
+    expect(promptsOnly).not.toContain('source_list_resources')
+
+    const resourcesOnly = build({ resources: true, prompts: false })
+    expect(resourcesOnly).toContain('`source_read_resource`')
+    expect(resourcesOnly).not.toContain('source_get_prompt')
+
+    // Neither: no source-door paragraph at all, and no stray blank line where it was — the
+    // section owns its separators, so the seam stays one blank line in every case.
+    const neither = build({ resources: false, prompts: false })
+    expect(neither).not.toContain('source_list_resources')
+    expect(neither).not.toContain('source_get_prompt')
+    expect(neither).toContain(
+      '3. Call its tools directly — do not search the workspace for how to use it\n\n**Creating a new source**',
+    )
+    expect(neither).not.toContain('how to use it\n\n\n')
+  })
+
   it('distinguishes Explore plan-gating from Ask/Execute execution', () => {
     const prompt = getSystemPrompt(undefined, undefined, '/tmp/workspace', '/tmp/workspace')
 

@@ -1344,10 +1344,27 @@ export interface SessionToolFilterOptions {
    * callers that do not know the pairing state (tests, hosts).
    */
   hasDevices?: boolean;
+  /**
+   * Whether any connected source publishes resources (or resource templates).
+   *
+   * `false` hides `source_list_resources` and `source_read_resource`. Most MCP servers publish
+   * neither resources nor prompts, and a tool that can only answer "nothing here" is a decision the
+   * agent has to make on every turn. `undefined` keeps them for callers that do not know (tests,
+   * hosts without an MCP pool).
+   */
+  hasSourceResources?: boolean;
+  /** Whether any connected source publishes prompts. `false` hides the two prompt tools. */
+  hasSourcePrompts?: boolean;
 }
 
 /** Tools whose output is project-scoped; they are not offered without a project. */
 const PROJECT_SCOPED_TOOL_NAMES = new Set(['reel_tool']);
+
+/** Resource tools, offered only when a source published resources. */
+const SOURCE_RESOURCE_TOOL_NAMES = new Set(['source_list_resources', 'source_read_resource']);
+
+/** Prompt tools, offered only when a source published prompts. */
+const SOURCE_PROMPT_TOOL_NAMES = new Set(['source_list_prompts', 'source_get_prompt']);
 
 /**
  * Return session tools with optional feature filtering.
@@ -1370,6 +1387,12 @@ export function getSessionToolDefs(options?: SessionToolFilterOptions): SessionT
       return false;
     }
     if (options?.hasDevices === false && def.name === 'device_tool') {
+      return false;
+    }
+    if (options?.hasSourceResources === false && SOURCE_RESOURCE_TOOL_NAMES.has(def.name)) {
+      return false;
+    }
+    if (options?.hasSourcePrompts === false && SOURCE_PROMPT_TOOL_NAMES.has(def.name)) {
       return false;
     }
     return true;
@@ -1489,13 +1512,21 @@ export function getToolDefsAsJsonSchema(opts?: {
   hasProject?: boolean;
   /** False hides `device_tool`; see `SessionToolFilterOptions`. */
   hasDevices?: boolean;
+  /** False hides the two resource tools; see `SessionToolFilterOptions`. */
+  hasSourceResources?: boolean;
+  /** False hides the two prompt tools; see `SessionToolFilterOptions`. */
+  hasSourcePrompts?: boolean;
 }): JsonSchemaToolDef[] {
   const prefix = opts?.prefix || '';
+  // Every filter goes through `getSessionToolDefs`, and every option this builder accepts must be
+  // forwarded: a gate that is dropped here is a gate one backend does not have.
   const defs = getSessionToolDefs({
     includeDeveloperFeedback: opts?.includeDeveloperFeedback,
     includeDecide: opts?.includeDecide,
     hasProject: opts?.hasProject,
     hasDevices: opts?.hasDevices,
+    hasSourceResources: opts?.hasSourceResources,
+    hasSourcePrompts: opts?.hasSourcePrompts,
   });
 
   return defs.map(def => {

@@ -539,6 +539,30 @@ export class McpClientPool {
   }
 
   /**
+   * Whether any connected source publishes resources (or resource templates).
+   *
+   * The connect-time probe is what answers — counts, not declared capabilities — because a server
+   * framework may declare `resources` and then publish none. A source whose probe is still running
+   * or failed has no count, and therefore does not count: the door it would open can only report
+   * "nothing here", and the next message asks again once the probe has landed.
+   */
+  hasResources(): boolean {
+    for (const features of this.features.values()) {
+      if ((features.resources?.count ?? 0) > 0) return true;
+      if ((features.resourceTemplates?.count ?? 0) > 0) return true;
+    }
+    return false;
+  }
+
+  /** Whether any connected source publishes prompts. Same rules as {@link hasResources}. */
+  hasPrompts(): boolean {
+    for (const features of this.features.values()) {
+      if ((features.prompts?.count ?? 0) > 0) return true;
+    }
+    return false;
+  }
+
+  /**
    * Generate proxy tool definitions for all connected sources (or a subset).
    * These are passed to backends for tool registration.
    */

@@ -321,6 +321,12 @@ export function getSessionScopedTools(
       // A hub that has never paired a machine is not offered the device door. Latched in the
       // surface: once one has been paired, forgetting it does not take the door away again.
       hasDevices,
+      // Same for the source families: a conversation whose sources publish no resources is not
+      // offered the resource tools, and one whose sources publish no prompts is not offered the
+      // prompt tools. Both are latched, so the per-turn source state can point the agent at a door
+      // the moment it exists.
+      hasSourceResources: surface.sourceResources,
+      hasSourcePrompts: surface.sourcePrompts,
     })
       .filter(def => def.handler !== null) // Skip backend-specific tools (call_llm)
       // Cutting is a project's opt-in: the door is in the registry either way, so the switch
