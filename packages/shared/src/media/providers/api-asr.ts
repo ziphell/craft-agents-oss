@@ -242,6 +242,96 @@ export async function transcribeDoubaoOverApi(request: AsrBytesRequest): Promise
   }
 }
 
+const DEFAULT_DEEPSEEK_PATH = '/v1/tools/asr'
+
+/**
+ * DeepSeek's speech recognition: one multipart upload, one answer, no task to poll.
+ *
+ * Its shape is OpenAI's but not its parameters — the endpoint takes a `file` part and nothing else.
+ * No model id, no `response_format`, and no language hint: it detects what it hears. It also takes
+ * only 16-bit PCM WAV or Ogg Opus, which is why the caller decodes before it gets here.
+ *
+ * What it does not report is a clock. The answer is the words and how long the audio ran; placing
+ * those words in time is the caller's job (`chunked-asr` does it from the cut).
+ */
+export async function transcribeDeepseekOverApi(request: {
+  baseUrl: string
+  apiKey: string
+  bytes: Uint8Array
+  submitPath?: string
+  fileName?: string
+  timeoutMs?: number
+  fetch?: typeof fetch
+  signal?: AbortSignal
+}): Promise<{ text: string; durationMs?: number }> {
+  const fetchImpl = request.fetch ?? fetch
+  const url = `${request.baseUrl.replace(/\/+$/, '')}${request.submitPath ?? DEFAULT_DEEPSEEK_PATH}`
+  const form = new FormData()
+  // A fresh copy gives the Blob an ArrayBuffer of its own; the caller's view may be a slice.
+  form.append(
+    'file',
+    new Blob([new Uint8Array(request.bytes)], { type: 'audio/wav' }),
+    request.fileName ?? 'audio.wav',
+  )
+
+  const timeoutMs = request.timeoutMs ?? 3 * 60 * 1000
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const signal = request.signal ?? controller.signal
+
+  let response: Response
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: request.apiKey ? { Authorization: `Bearer ${request.apiKey}` } : {},
+      body: form,
+      signal,
+    })
+  } catch (error) {
+    throw new MediaFailure(
+      'transcribe',
+      controller.signal.aborted
+        ? `${Math.round(timeoutMs / 1000)} 秒内没有结果。`
+        : `连不上识别服务：${error instanceof Error ? error.message : String(error)}`,
+      { code: 'network', retryable: true },
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+
+  if (!response.ok) {
+    // The documented failures are 400 (not WAV/Opus), 408 (slow upload), 413 (over 8 MiB), 429
+    // (too many in flight), 503 (busy) and 504 (recognition timed out). Only the last four are the
+    // service's own weather; the first three are this request being wrong and would be wrong again.
+    const retryable = [408, 429, 503, 504].includes(response.status)
+    const detail = await response.text().catch(() => '')
+    let message = detail.slice(0, 200)
+    try {
+      const parsed = JSON.parse(detail) as { error?: { message?: unknown }; message?: unknown }
+      const said = parsed.error?.message ?? parsed.message
+      if (typeof said === 'string') message = said
+    } catch {
+      // Not every answer is JSON; the text it did send is still the useful part.
+    }
+    throw new MediaFailure(
+      'transcribe',
+      `识别服务拒绝：HTTP ${response.status}${message ? ` — ${message}` : ''}`,
+      { code: retryable ? 'provider_rejected' : 'invalid_request', retryable },
+    )
+  }
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    text?: unknown
+    duration_ms?: unknown
+  }
+  return {
+    text: textOf(payload.text),
+    ...(typeof payload.duration_ms === 'number' && Number.isFinite(payload.duration_ms)
+      ? { durationMs: Math.round(payload.duration_ms) }
+      : {}),
+  }
+}
+
 const DEFAULT_OPENAI_PATH = '/v1/audio/transcriptions'
 const DEFAULT_OPENAI_MODEL = 'whisper-1'
 

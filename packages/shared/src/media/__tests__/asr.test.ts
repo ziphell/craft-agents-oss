@@ -61,7 +61,9 @@ describe('speech settings on disk', () => {
       config({
         mode: 'cloud',
         cloud: {
-          provider: 'doubao',
+          // DeepSeek is the wire a fresh cloud choice lands on: on sale, cheap, and its
+          // per-request ceiling is handled by cutting rather than by refusing the file.
+          provider: 'deepseek',
           baseUrl: 'http://127.0.0.1:9000',
           model: 'whisper',
           language: 'zh',

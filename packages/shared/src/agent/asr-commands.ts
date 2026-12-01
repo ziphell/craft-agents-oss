@@ -20,7 +20,9 @@ import {
   readAsrCloudSecret,
   readAsrConfig,
   srtOf,
+  transcribeDeepseekOverApi,
   transcribeDoubaoOverApi,
+  transcribeInChunks,
   transcribeOpenAiOverApi,
   type AsrConfig,
   type AsrResult,
@@ -68,8 +70,14 @@ and \`--format\` overrides it). Without \`--out\` the reply is text by default, 
 \`--format\` asks for it.
 
 wav and mp3 are read everywhere; other containers only where this machine's side can decode them
-(the local engine reads m4a/flac/ogg with ffmpeg on PATH; cloud recognition reads wav/mp3/ogg).
-A video is not audio: take its sound out first with \`recording_tool audio <file> --out words.wav\`.`
+(the local engine and DeepSeek read m4a/flac/ogg with ffmpeg on PATH; Doubao's flash endpoint takes
+wav/mp3/ogg only). A video is not audio: take its sound out first with
+\`recording_tool audio <file> --out words.wav\`.
+
+The cloud wires are not interchangeable. Doubao answers one upload at once; DeepSeek takes a shorter
+upload, so a long recording is cut into pieces and sent a few at a time — and it reports no
+timestamps, so cues come from where the pieces were cut. \`--language\` is a hint for the local engine
+and for Doubao; DeepSeek detects the language itself, and a hint given here does not reach it.`
 }
 
 function rootsOf(args: {
@@ -272,6 +280,35 @@ export async function executeAsrToolCommand(args: AsrCommandArgs): Promise<Brows
           ...(args.fetchImpl ? { fetch: args.fetchImpl } : {}),
         })
         return answer(result)
+      }
+
+      // A wire with a request ceiling and no clock: cut the recording, send the pieces, and rebuild
+      // the timeline from where the cuts fell. 110 seconds sits just inside the provider's 120.
+      if (ready.id === 'deepseek') {
+        const result = await transcribeInChunks({
+          audioPath: input.path,
+          maxChunkSeconds: 110,
+          maxChunkBytes: 8 * 1024 * 1024,
+          // What DeepSeek documents it takes: 16-bit PCM WAV at any of these, mono or stereo.
+          acceptsSampleRates: [16000, 8000, 22050, 24000, 32000, 44100, 48000],
+          recognize: async (chunk) => {
+            const piece = await transcribeDeepseekOverApi({
+              baseUrl: ready.baseUrl,
+              apiKey,
+              bytes: chunk.bytes,
+              ...(ready.submitPath ? { submitPath: ready.submitPath } : {}),
+              ...(args.fetchImpl ? { fetch: args.fetchImpl } : {}),
+            })
+            return piece.text
+          },
+        })
+        return answer({
+          text: result.text,
+          utterances: result.utterances,
+          ...(result.durationMs !== undefined ? { durationMs: result.durationMs } : {}),
+          via: 'deepseek-asr',
+          silent: result.text.length === 0,
+        })
       }
 
       // The flash endpoint reads the container from the bytes, but only these three are offered.

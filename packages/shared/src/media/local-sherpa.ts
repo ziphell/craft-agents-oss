@@ -28,6 +28,18 @@ import { basename, extname, join } from 'node:path'
 import { CONFIG_DIR } from '../config/paths.ts'
 import { getBundledAssetsDir } from '../utils/paths.ts'
 import { ASR_LANGUAGES } from './asr-config.ts'
+import {
+  anchoredSegments,
+  cleanText,
+  joinTexts,
+  padAndMerge,
+  proportionalCues,
+  SENTENCE_END,
+  splitAtCeiling,
+  type AsrCue,
+  type PlannedChunk,
+  type VadeChunk,
+} from './audio-chunks.ts'
 import { MediaFailure } from './types.ts'
 
 export interface LocalSherpaModelInfo {
@@ -38,11 +50,8 @@ export interface LocalSherpaModelInfo {
   tokens: string
 }
 
-export interface LocalSherpaSegment {
-  start: number
-  end: number
-  text: string
-}
+/** A cue is the same fact whichever engine produced it, so the type lives with the cuts. */
+export type LocalSherpaSegment = AsrCue
 
 export interface LocalSherpaResult {
   text: string
@@ -191,8 +200,11 @@ function wavIsReadable(path: string): boolean {
 /** PCM as the decoder hands it over: the buffer may be shared or resizable. */
 type Samples = Float32Array<ArrayBufferLike>
 
-/** Write one channel of float samples as 16-bit PCM WAV — what sherpa's reader takes, at any rate. */
-function monoWav(samples: Samples, sampleRate: number): Buffer {
+/**
+ * One channel of float samples as 16-bit PCM WAV — the container sherpa's reader takes, and the
+ * one a hosted recogniser asks for. Exported because a request body needs it too.
+ */
+export function pcm16Wav(samples: Samples, sampleRate: number): Buffer {
   const data = Buffer.alloc(samples.length * 2)
   for (let index = 0; index < samples.length; index += 1) {
     const value = Math.max(-1, Math.min(1, samples[index] ?? 0))
@@ -263,7 +275,7 @@ async function mp3PathFor(audioPath: string): Promise<{ path: string; temporary:
     })
   }
   const out = join(tmpdir(), `craft-sherpa-${process.pid}-${Date.now()}.wav`)
-  writeFileSync(out, monoWav(samples, sampleRate))
+  writeFileSync(out, pcm16Wav(samples, sampleRate))
   return { path: out, temporary: true }
 }
 
@@ -298,15 +310,6 @@ async function wavPathFor(audioPath: string): Promise<{ path: string; temporary:
   return { path: out, temporary: true }
 }
 
-function cleanText(value: string): string {
-  return value
-    .replace(/<\|[^>]*?\|>/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-const SENTENCE_END = /[。！？!?；;]$/
-
 /**
  * The Silero VAD model, if one is installed. VAD is optional: without it the file is one chunk.
  *
@@ -337,16 +340,26 @@ function segmentsOf(
   timestamps: number[],
   duration: number,
   offset = 0,
+  chunk?: PlannedChunk,
+  sampleRate?: number,
 ): LocalSherpaSegment[] {
   const clean = cleanText(text)
   if (!clean) return []
+
+  // Without timestamps the words still know where the speech is: the cut told us. Spreading them
+  // over the chunk's own speech spans keeps every cue out of the silences, which spreading them
+  // over the whole chunk would not.
+  const withoutClock = (): LocalSherpaSegment[] =>
+    chunk && sampleRate
+      ? anchoredSegments(clean, chunk, sampleRate)
+      : proportionalCues(clean, duration, offset)
 
   const usable =
     tokens.length > 0 &&
     timestamps.length === tokens.length &&
     timestamps.every((value) => Number.isFinite(value))
   if (!usable) {
-    return proportionalSegments(clean, duration, offset)
+    return withoutClock()
   }
 
   const segments: LocalSherpaSegment[] = []
@@ -371,28 +384,7 @@ function segmentsOf(
       start = end
     }
   }
-  return segments.length ? segments : proportionalSegments(clean, duration, offset)
-}
-
-function proportionalSegments(
-  text: string,
-  duration: number,
-  offset = 0,
-): LocalSherpaSegment[] {
-  const parts = text.match(/[^。！？!?；;]+[。！？!?；;]?/g)?.map((part) => part.trim()).filter(Boolean) ?? [text]
-  const total = parts.reduce((sum, part) => sum + [...part].length, 0) || 1
-  let consumed = 0
-  return parts.map((part) => {
-    const length = [...part].length
-    const start = duration * (consumed / total)
-    consumed += length
-    const end = duration * (consumed / total)
-    return {
-      start: Number((offset + start).toFixed(2)),
-      end: Number((offset + Math.max(start + 0.02, end)).toFixed(2)),
-      text: part,
-    }
-  })
+  return segments.length ? segments : withoutClock()
 }
 
 const srtTime = (seconds: number): string => {
@@ -431,33 +423,21 @@ async function loadSherpa(): Promise<any> {
   }
 }
 
-export interface VadeChunk {
-  samples: Float32Array
-  /** Start sample index in the original recording. */
-  start: number
-}
-
 /**
- * A pause shorter than this is a breath inside one utterance, not a sentence break. Decoding the
- * two sides together gives the model the context the pause interrupted.
+ * Split a recording on silence with sherpa's Silero VAD.
+ *
+ * `maxChunkSamples` is the caller's ceiling for one decode, so the detector is asked for the same
+ * ceiling: it must not hand over a single segment that is already too long. What it does hand over
+ * is grouped by `padAndMerge`, which is where a breath stops being a cut.
  */
-const VAD_MERGE_GAP_SECONDS = 1.2
-
-/**
- * VAD triggers just after speech begins and releases just before it ends, so a hard cut at its
- * boundaries clips the first and last phoneme of every chunk. This is the same padding a meeting
- * transcriber applies (Memo: 0.25 s before, 0.45 s after).
- */
-const VAD_PRE_PADDING_SECONDS = 0.25
-const VAD_POST_PADDING_SECONDS = 0.45
-
-/** Split a recording on silence with sherpa's Silero VAD. */
 function splitWithVad(
   sherpa: any,
   vadModel: string,
   samples: Float32Array,
   sampleRate: number,
-): VadeChunk[] {
+  maxChunkSamples?: number,
+): PlannedChunk[] {
+  const ceilingSeconds = maxChunkSamples && maxChunkSamples > 0 ? maxChunkSamples / sampleRate : 15
   const vad = new sherpa.Vad(
     {
       sileroVad: {
@@ -465,7 +445,7 @@ function splitWithVad(
         threshold: 0.5,
         minSilenceDuration: 0.5,
         minSpeechDuration: 0.25,
-        maxSpeechDuration: 15,
+        maxSpeechDuration: Math.max(1, Math.min(15, ceilingSeconds)),
         windowSize: 512,
       },
     },
@@ -501,56 +481,115 @@ function splitWithVad(
   }
   vad.flush()
   drain()
-  return padAndMerge(chunks, samples.length, sampleRate)
+  return padAndMerge(
+    chunks,
+    samples.length,
+    sampleRate,
+    maxChunkSamples ? { maxChunkSamples } : {},
+  )
+}
+
+/** What a recording was cut into, and whether silence did the cutting. */
+export interface PlannedRecording {
+  chunks: PlannedChunk[]
+  vad: boolean
 }
 
 /**
- * Join chunks separated by a breath, then give each one the padding its cut removed.
+ * The pieces a recording is recognised in, with no model in the room.
  *
- * Merging first keeps a chunk's internal timeline equal to the original recording: the gap is
- * filled with silence rather than dropped, so token timestamps still point at the right second.
+ * Both routes cut the same way: the local recogniser decodes each piece itself and a hosted one
+ * posts each piece, but neither can do without the cut — and both need to know where the speech
+ * inside a piece actually is, which is what `PlannedChunk.speech` carries.
+ *
+ * `maxChunkSeconds` is for the route with a request ceiling. Without a VAD model, or with one that
+ * will not load, the whole recording is one piece: a broken detector must not make transcription
+ * impossible, it only costs the pauses.
  */
-export function padAndMerge(chunks: readonly VadeChunk[], totalSamples: number, sampleRate: number): VadeChunk[] {
-  const mergeGap = Math.round(VAD_MERGE_GAP_SECONDS * sampleRate)
-  const merged: VadeChunk[] = []
-  for (const chunk of chunks) {
-    const previous = merged[merged.length - 1]
-    if (previous) {
-      const previousEnd = previous.start + previous.samples.length
-      const gap = chunk.start - previousEnd
-      if (gap <= mergeGap) {
-        // A negative gap means the two segments overlap; skip the repeated sound instead of
-        // letting the decoder hear it twice.
-        const skip = gap < 0 ? Math.min(-gap, chunk.samples.length) : 0
-        const silence = gap > 0 ? gap : 0
-        const joined = new Float32Array(previous.samples.length + silence + chunk.samples.length - skip)
-        joined.set(previous.samples, 0)
-        joined.set(chunk.samples.subarray(skip), previous.samples.length + silence)
-        previous.samples = joined
-        continue
-      }
-    }
-    merged.push({ samples: new Float32Array(chunk.samples), start: chunk.start })
+export async function planRecordingChunks(options: {
+  samples: Float32Array
+  sampleRate: number
+  maxChunkSeconds?: number
+  root?: string
+}): Promise<PlannedRecording> {
+  const whole: PlannedRecording = {
+    chunks: [
+      { start: 0, samples: options.samples, speech: [{ start: 0, end: options.samples.length }] },
+    ],
+    vad: false,
   }
+  const maxChunkSamples =
+    options.maxChunkSeconds && options.maxChunkSeconds > 0
+      ? Math.round(options.maxChunkSeconds * options.sampleRate)
+      : undefined
+  const ceiling = (chunks: PlannedChunk[]): PlannedChunk[] =>
+    maxChunkSamples ? splitAtCeiling(chunks, maxChunkSamples) : chunks
 
-  const pre = Math.round(VAD_PRE_PADDING_SECONDS * sampleRate)
-  const post = Math.round(VAD_POST_PADDING_SECONDS * sampleRate)
-  return merged.map((chunk) => {
-    const start = Math.max(0, chunk.start - pre)
-    const end = Math.min(totalSamples, chunk.start + chunk.samples.length + post)
-    const offset = chunk.start - start
-    const padded = new Float32Array(Math.max(0, end - start))
-    padded.set(chunk.samples.subarray(0, padded.length - offset), offset)
-    return { samples: padded, start }
-  })
+  const vadModel = localSherpaVadModel(options.root)
+  if (!vadModel) return { chunks: ceiling(whole.chunks), vad: false }
+  try {
+    const sherpa = await loadSherpa()
+    const chunks = splitWithVad(sherpa, vadModel, options.samples, options.sampleRate, maxChunkSamples)
+    return chunks.length ? { chunks: ceiling(chunks), vad: true } : { chunks: ceiling(whole.chunks), vad: false }
+  } catch {
+    return { chunks: ceiling(whole.chunks), vad: false }
+  }
 }
 
-/** Join recognized chunks without inserting spaces between CJK characters. */
-function joinTexts(parts: readonly string[]): string {
-  return parts.reduce((text, part) => {
-    if (!text) return part
-    return /[A-Za-z0-9]$/.test(text) && /^[A-Za-z0-9]/.test(part) ? `${text} ${part}` : `${text}${part}`
-  }, '')
+/**
+ * Samples at a rate the caller can take, with sherpa's own linear resampler.
+ *
+ * Only for a source rate the caller does not accept (a 96 kHz WAV, say): the resampler is linear,
+ * so it is a last resort rather than a habit — at ratios the wire already takes, the samples go as
+ * they came.
+ */
+export async function resampleSamples(
+  samples: Float32Array,
+  fromRate: number,
+  toRate: number,
+): Promise<Float32Array> {
+  if (fromRate === toRate) return samples
+  const sherpa = await loadSherpa()
+  const resampler = new sherpa.LinearResampler(fromRate, toRate)
+  return new Float32Array(resampler.flush(samples))
+}
+
+/**
+ * A recording on disk as mono float samples.
+ *
+ * `done()` is the caller's to call: the decode may have written a temporary WAV (an MP3, or a
+ * container the reader refuses), and a leftover temp file is not a failed transcription but it is
+ * not wanted either.
+ */
+export async function decodeRecordingSamples(audioPath: string): Promise<{
+  samples: Float32Array
+  sampleRate: number
+  done: () => void
+}> {
+  const sherpa = await loadSherpa()
+  const converted = await wavPathFor(audioPath)
+  const cleanup = () => {
+    if (!converted.temporary) return
+    try {
+      unlinkSync(converted.path)
+    } catch {
+      // A leftover temp file is not a failed transcription.
+    }
+  }
+  try {
+    const wave = sherpa.readWave(converted.path, false) as {
+      samples: Float32Array
+      sampleRate: number
+    }
+    return { samples: new Float32Array(wave.samples), sampleRate: wave.sampleRate, done: cleanup }
+  } catch (error) {
+    cleanup()
+    throw new MediaFailure('generate', '本地 ASR 读不了这个音频文件。', {
+      code: 'invalid_request',
+      field: 'audio',
+      cause: error,
+    })
+  }
 }
 
 export async function transcribeWithLocalSherpa(options: {
@@ -559,6 +598,8 @@ export async function transcribeWithLocalSherpa(options: {
   modelDir?: string
   language?: string
   root?: string
+  /** A ceiling for one decode; the local engine has none of its own, so it is not set by default. */
+  maxChunkSeconds?: number
 }): Promise<LocalSherpaResult> {
   const model = resolveLocalSherpaModel(options)
   const sherpa = await loadSherpa()
@@ -596,22 +637,17 @@ export async function transcribeWithLocalSherpa(options: {
       },
     })
 
-    const vadModel = localSherpaVadModel(options.root)
-    let chunks: VadeChunk[] = []
-    if (vadModel) {
-      try {
-        chunks = splitWithVad(sherpa, vadModel, wave.samples, wave.sampleRate)
-      } catch {
-        // A broken VAD model must not make transcription impossible; fall back to the whole file.
-        chunks = []
-      }
-    }
-    const work = chunks.length ? chunks : [{ samples: wave.samples, start: 0 }]
+    const planned = await planRecordingChunks({
+      samples: wave.samples,
+      sampleRate: wave.sampleRate,
+      ...(options.maxChunkSeconds ? { maxChunkSeconds: options.maxChunkSeconds } : {}),
+      ...(options.root ? { root: options.root } : {}),
+    })
     const segments: LocalSherpaSegment[] = []
     const tokens: string[] = []
     const timestamps: number[] = []
 
-    for (const chunk of work) {
+    for (const chunk of planned.chunks) {
       const stream = recognizer.createStream()
       stream.acceptWaveform({ samples: chunk.samples, sampleRate: wave.sampleRate })
       recognizer.decode(stream)
@@ -625,7 +661,9 @@ export async function transcribeWithLocalSherpa(options: {
         : []
       tokens.push(...chunkTokens)
       timestamps.push(...chunkTimestamps.map((value: number) => Number((value + offset).toFixed(2))))
-      segments.push(...segmentsOf(text, chunkTokens, chunkTimestamps, duration, offset))
+      segments.push(
+        ...segmentsOf(text, chunkTokens, chunkTimestamps, duration, offset, chunk, wave.sampleRate),
+      )
     }
 
     return {
@@ -635,7 +673,7 @@ export async function transcribeWithLocalSherpa(options: {
       segments,
       srt: toSrt(segments),
       model,
-      vad: Boolean(vadModel) && chunks.length > 0,
+      vad: planned.vad,
     }
   } finally {
     if (converted.temporary) {

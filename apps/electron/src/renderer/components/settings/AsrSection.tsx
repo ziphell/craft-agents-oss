@@ -384,18 +384,22 @@ export function AsrSection() {
               />
             ) : null}
 
-            <SettingsSelectRow
-              label={t('settings.asr.language')}
-              value={config.cloud.language || 'auto'}
-              onValueChange={(language) =>
-                setConfig((current) => ({
-                  ...current,
-                  cloud: { ...current.cloud, language: language === 'auto' ? '' : language },
-                }))
-              }
-              options={ASR_LANGUAGES.map((language) => ({ value: language, label: language }))}
-              disabled={disabled}
-            />
+            {/* DeepSeek detects the language itself and takes no hint; offering the choice would
+                be a setting that does nothing. */}
+            {provider?.id === 'deepseek' ? null : (
+              <SettingsSelectRow
+                label={t('settings.asr.language')}
+                value={config.cloud.language || 'auto'}
+                onValueChange={(language) =>
+                  setConfig((current) => ({
+                    ...current,
+                    cloud: { ...current.cloud, language: language === 'auto' ? '' : language },
+                  }))
+                }
+                options={ASR_LANGUAGES.map((language) => ({ value: language, label: language }))}
+                disabled={disabled}
+              />
+            )}
 
             <div>
               <SettingsSecretInput

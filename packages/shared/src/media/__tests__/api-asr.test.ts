@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { transcribeDoubaoOverApi, transcribeOpenAiOverApi } from '../providers/api-asr.ts'
+import {
+  transcribeDeepseekOverApi,
+  transcribeDoubaoOverApi,
+  transcribeOpenAiOverApi,
+} from '../providers/api-asr.ts'
 import { MediaFailure } from '../types.ts'
 
 type Init = { headers?: Record<string, string>; body?: unknown }
@@ -195,5 +199,57 @@ describe('OpenAI-compatible speech to text', () => {
     expect(error).toBeInstanceOf(MediaFailure)
     expect(error.retryable).toBe(false)
     expect(error.message).toContain('model is required')
+  })
+})
+
+describe('DeepSeek recognition', () => {
+  const answer = (body: unknown, status = 200): Response =>
+    new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+  const base = { baseUrl: 'https://api.deepseek.test', apiKey: 'k', bytes }
+
+  test('uploads one file part and reads the words and the length', async () => {
+    const calls: Array<{ url: string; init?: Init }> = []
+    const fetchImpl = (async (url: string, init?: Init) => {
+      calls.push({ url, ...(init ? { init } : {}) })
+      return answer({ request_id: 'r', text: '上海今天天气怎么样？', duration_ms: 3200 })
+    }) as unknown as typeof fetch
+
+    const result = await transcribeDeepseekOverApi({ ...base, fetch: fetchImpl })
+
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.url).toBe('https://api.deepseek.test/v1/tools/asr')
+    expect(calls[0]!.init?.headers).toEqual({ Authorization: 'Bearer k' })
+    const form = calls[0]!.init?.body as FormData
+    expect(form).toBeInstanceOf(FormData)
+    expect(form.get('file')).toBeInstanceOf(Blob)
+    // The endpoint takes a file and nothing else: no model id, no response_format, no language.
+    expect([...form.keys()]).toEqual(['file'])
+    expect(result).toEqual({ text: '上海今天天气怎么样？', durationMs: 3200 })
+  })
+
+  test('sends no Authorization header when there is no key', async () => {
+    let headers: Record<string, string> | undefined
+    const fetchImpl = (async (_url: string, init?: Init) => {
+      headers = init?.headers
+      return answer({ text: 'x' })
+    }) as unknown as typeof fetch
+
+    await transcribeDeepseekOverApi({ ...base, apiKey: '', fetch: fetchImpl })
+    expect(headers).toEqual({})
+  })
+
+  test('calls a busy service retryable and a bad upload final', async () => {
+    const busy = (async () => answer({ message: '服务繁忙' }, 503)) as unknown as typeof fetch
+    const tooBig = (async () => answer({ error: { message: 'file too large' } }, 413)) as unknown as typeof fetch
+
+    const retryable = await transcribeDeepseekOverApi({ ...base, fetch: busy }).catch((error) => error)
+    const final = await transcribeDeepseekOverApi({ ...base, fetch: tooBig }).catch((error) => error)
+
+    expect(retryable).toBeInstanceOf(MediaFailure)
+    expect(retryable.retryable).toBe(true)
+    expect(retryable.message).toContain('服务繁忙')
+    expect(final.retryable).toBe(false)
+    expect(final.message).toContain('file too large')
   })
 })

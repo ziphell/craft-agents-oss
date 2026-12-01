@@ -21,11 +21,25 @@ export type AsrMode = 'local' | 'cloud'
  * channels, and the vendor's resource id is provider knowledge rather than a person's choice. So
  * the wires live here, beside the settings that use them.
  *
- * The first entry is what a person gets when they switch to cloud without choosing one. Doubao is
- * a hosted service reached with a key; the OpenAI-compatible wire is a server on this machine
- * (CrispASR and the like), whose address the person may set and whose key is usually empty.
+ * The first entry is what a person gets when they switch to cloud without choosing one. DeepSeek
+ * is the default: it is on sale, it is cheap, and its per-request ceiling is handled here rather
+ * than by the recording. Doubao is the older hosted wire — its flash tier is no longer on offer to
+ * new accounts — and the OpenAI-compatible wire is a server on this machine (CrispASR and the
+ * like), whose address the person may set and whose key is usually empty.
  */
 export const ASR_CLOUD_PROVIDERS = [
+  {
+    id: 'deepseek',
+    name: 'DeepSeek 语音识别',
+    docs: 'https://api-docs.deepseek.com/zh-cn/guides/asr/',
+    baseUrl: 'https://api.deepseek.com',
+    // One upload, one answer — but a short one: 120 seconds and 8 MB per request, and no clock in
+    // the reply. `chunked-asr` cuts the recording to fit and puts the words back on the cut.
+    submitPath: '/v1/tools/asr',
+    auth: { header: 'Authorization', prefix: 'Bearer ' },
+    // The endpoint takes no model id; empty means "the wire's own".
+    model: '',
+  },
   {
     id: 'doubao',
     name: '火山豆包（录音文件极速版）',
