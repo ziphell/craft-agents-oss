@@ -63,18 +63,18 @@ describe('createCraftSettingsManager', () => {
     expect(createCraftSettingsManager().getCompactionEnabled()).toBe(true);
   });
 
-  it('scales the compaction reserve so a 1M window compacts at ~88%, not ~98%', () => {
+  it('scales the compaction reserve so a 1M window compacts at ~95%, not ~98%', () => {
     const settings = createCraftSettingsManager('main', {
       models: [{ id: 'pi/deepseek-flash', contextWindow: 1_000_000 }],
       providers: ['openai'],
     });
     expect(settings.getCompactionSettings({ provider: 'custom-endpoint', id: 'deepseek-flash' })).toMatchObject({
       enabled: true,
-      reserveTokens: 120_000,
+      reserveTokens: 50_000,
       keepRecentTokens: 20_000,
     });
     // The same id can resolve through the authenticated provider instead.
-    expect(settings.getCompactionReserveTokens({ provider: 'openai', id: 'deepseek-flash' })).toBe(120_000);
+    expect(settings.getCompactionReserveTokens({ provider: 'openai', id: 'deepseek-flash' })).toBe(50_000);
     // A model the host knows nothing about keeps the SDK default.
     expect(settings.getCompactionReserveTokens({ provider: 'openai', id: 'unknown' })).toBe(16_384);
   });

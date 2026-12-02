@@ -28,10 +28,10 @@ type PiSettings = NonNullable<Parameters<typeof SettingsManager.inMemory>[0]>;
  * The SDK default (16,384 tokens) only fires above 98% on a 1M window. That leaves
  * the model working at 85–99% for the whole tail of a long session, where it keeps
  * concluding on its own that the context is used up — and the wrap-up turns it
- * writes then survive the next compaction and reinforce the belief. Reserving 12%
- * moves the trigger to ~88%, before that stretch begins.
+ * writes then survive the next compaction and reinforce the belief. Reserving 5%
+ * moves the trigger to ~95%, before that stretch begins.
  */
-export const COMPACTION_RESERVE_RATIO = 0.12;
+export const COMPACTION_RESERVE_RATIO = 0.05;
 
 /** Never go below the SDK's own reserve for small windows (128K, 200K). */
 export const DEFAULT_COMPACTION_RESERVE_TOKENS = 16_384;

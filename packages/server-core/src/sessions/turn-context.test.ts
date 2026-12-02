@@ -82,7 +82,7 @@ describe('sendMessage turn context', () => {
       costUsd: 0,
       contextUsage: {
         usedTokens,
-        limitTokens: 983_616,
+        limitTokens: 950_000,
         limitKind: 'compaction',
         isEstimate: true,
         isStale,
@@ -99,7 +99,7 @@ describe('sendMessage turn context', () => {
     await sm.sendMessage(managed.id, '继续开发')
     expect(calls[0]!.message).toBe('继续开发')
     expect(calls[0]!.options?.turnContext).toContain('was just compacted')
-    expect(calls[0]!.options?.turnContext).toContain('69,000 of 983,616 tokens (7%)')
+    expect(calls[0]!.options?.turnContext).toContain('69,000 of 950,000 tokens (7%)')
     expect(managed.pendingCompactionNotice).toBe(false)
 
     await sm.sendMessage(managed.id, 'thanks')
