@@ -72,4 +72,57 @@ describe('sendMessage turn context', () => {
     await sm.sendMessage(managed.id, '/compact')
     expect(calls[0]).toEqual({ message: '/compact', options: undefined })
   })
+
+  function setContextUsage(managed: { tokenUsage?: unknown }, usedTokens: number, isStale = false) {
+    managed.tokenUsage = {
+      inputTokens: 900_000,
+      outputTokens: 0,
+      totalTokens: 900_000,
+      contextTokens: 0,
+      costUsd: 0,
+      contextUsage: {
+        usedTokens,
+        limitTokens: 983_616,
+        limitKind: 'compaction',
+        isEstimate: true,
+        isStale,
+        canCompact: true,
+      },
+    }
+  }
+
+  it('tells the first turn after a compaction what the window looks like now', async () => {
+    const { managed, calls } = await sessionWithAgent('post-compaction')
+    managed.pendingCompactionNotice = true
+    setContextUsage(managed, 69_000)
+
+    await sm.sendMessage(managed.id, '继续开发')
+    expect(calls[0]!.message).toBe('继续开发')
+    expect(calls[0]!.options?.turnContext).toContain('was just compacted')
+    expect(calls[0]!.options?.turnContext).toContain('69,000 of 983,616 tokens (7%)')
+    expect(managed.pendingCompactionNotice).toBe(false)
+
+    await sm.sendMessage(managed.id, 'thanks')
+    expect(calls[1]!.options).toBeUndefined()
+  })
+
+  it('does not quote a stale pre-compaction count as if it were current', async () => {
+    const { managed, calls } = await sessionWithAgent('post-compaction-stale')
+    managed.pendingCompactionNotice = true
+    setContextUsage(managed, 900_000, true)
+
+    await sm.sendMessage(managed.id, '继续开发')
+    expect(calls[0]!.options?.turnContext).toContain('far below the window limit')
+    expect(calls[0]!.options?.turnContext).not.toContain('900,000')
+  })
+
+  it('keeps the compaction notice for the next real turn, not the /compact turn', async () => {
+    const { managed, calls } = await sessionWithAgent('post-compaction-compact')
+    managed.pendingCompactionNotice = true
+    setContextUsage(managed, 69_000)
+
+    await sm.sendMessage(managed.id, '/compact')
+    expect(calls[0]).toEqual({ message: '/compact', options: undefined })
+    expect(managed.pendingCompactionNotice).toBe(true)
+  })
 })

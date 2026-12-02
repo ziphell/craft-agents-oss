@@ -18,8 +18,62 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { SettingsManager } from '@earendil-works/pi-coding-agent';
 import { LLM_QUERY_TIMEOUT_MS } from '../../shared/src/agent/llm-tool.ts';
+import { stripPiPrefix, type CustomEndpointModelConfig } from './custom-endpoint-models.ts';
 
 type PiSettings = NonNullable<Parameters<typeof SettingsManager.inMemory>[0]>;
+
+/**
+ * Auto-compaction threshold, as a share of the model's window kept in reserve.
+ *
+ * The SDK default (16,384 tokens) only fires above 98% on a 1M window. That leaves
+ * the model working at 85–99% for the whole tail of a long session, where it keeps
+ * concluding on its own that the context is used up — and the wrap-up turns it
+ * writes then survive the next compaction and reinforce the belief. Reserving 12%
+ * moves the trigger to ~88%, before that stretch begins.
+ */
+export const COMPACTION_RESERVE_RATIO = 0.12;
+
+/** Never go below the SDK's own reserve for small windows (128K, 200K). */
+export const DEFAULT_COMPACTION_RESERVE_TOKENS = 16_384;
+
+/** What the host knows about the models a session may run, used to size the reserve. */
+export interface CraftPiCompactionHints {
+  /** The connection's model list; entries carrying a `contextWindow` get a scaled reserve. */
+  models?: CustomEndpointModelConfig[];
+  /** Providers the same model id can resolve to (`piAuthProvider`, plus `custom-endpoint`). */
+  providers?: (string | undefined)[];
+}
+
+/**
+ * Per-model reserves, keyed the way the SDK looks them up: `${provider}/${id}`.
+ * Unknown models fall through to the SDK default, so a switch to a model we know
+ * nothing about keeps today's behaviour instead of guessing a window.
+ */
+function buildCompactionModelOverrides(
+  hints?: CraftPiCompactionHints,
+): Record<string, { reserveTokens: number }> {
+  const overrides: Record<string, { reserveTokens: number }> = {};
+  const providers = new Set<string>(['custom-endpoint']);
+  for (const provider of hints?.providers ?? []) {
+    if (provider) providers.add(provider);
+  }
+
+  for (const model of hints?.models ?? []) {
+    if (typeof model === 'string') continue;
+    const window = model.contextWindow;
+    if (!window || !Number.isFinite(window) || window <= 0) continue;
+    const reserveTokens = Math.max(
+      DEFAULT_COMPACTION_RESERVE_TOKENS,
+      Math.round(window * COMPACTION_RESERVE_RATIO),
+    );
+    const id = stripPiPrefix(model.id);
+    for (const provider of providers) {
+      overrides[`${provider}/${id}`] = { reserveTokens };
+    }
+  }
+
+  return overrides;
+}
 
 export type CraftPiSessionPurpose = 'main' | 'ephemeral';
 
@@ -104,10 +158,14 @@ export function resolveGitBashPath(): string | undefined {
 }
 
 /** Settings applied to one Pi session, isolated from project/global Pi files. */
-export function buildCraftPiSettings(purpose: CraftPiSessionPurpose = 'main'): PiSettings {
+export function buildCraftPiSettings(
+  purpose: CraftPiSessionPurpose = 'main',
+  compactionHints?: CraftPiCompactionHints,
+): PiSettings {
   const retry = purpose === 'ephemeral'
     ? CRAFT_PI_EPHEMERAL_RETRY_SETTINGS
     : CRAFT_PI_RETRY_SETTINGS;
+  const modelOverrides = buildCompactionModelOverrides(compactionHints);
 
   return {
     // Deliver all steers pending at a turn boundary in one model call.
@@ -121,7 +179,10 @@ export function buildCraftPiSettings(purpose: CraftPiSessionPurpose = 'main'): P
     // PiAgent re-asserts auto-compaction on every subprocess start
     // (requestSetAutoCompaction(true)); keep the SDK default explicit here so
     // the intent is visible next to the retry policy.
-    compaction: { enabled: true },
+    compaction: {
+      enabled: true,
+      ...(Object.keys(modelOverrides).length > 0 && { modelOverrides }),
+    },
   };
 }
 
@@ -132,6 +193,7 @@ export function buildCraftPiSettings(purpose: CraftPiSessionPurpose = 'main'): P
  */
 export function createCraftSettingsManager(
   purpose: CraftPiSessionPurpose = 'main',
+  compactionHints?: CraftPiCompactionHints,
 ): SettingsManager {
-  return SettingsManager.inMemory(buildCraftPiSettings(purpose));
+  return SettingsManager.inMemory(buildCraftPiSettings(purpose, compactionHints));
 }

@@ -811,7 +811,10 @@ async function createSession(): Promise<AgentSession> {
   // settingsManager: explicit in-memory settings (retry policy, compaction)
   // instead of the SDK default that merges `<cwd>/.pi/settings.json` from the
   // user's working directory and writes to `<agentDir>/settings.json`.
-  const settingsManager = createCraftSettingsManager('main');
+  const settingsManager = createCraftSettingsManager('main', {
+    models: initConfig.customModels,
+    providers: [initConfig.piAuth?.provider],
+  });
   const sessionOptions: CreateAgentSessionOptions = {
     cwd,
     modelRuntime,

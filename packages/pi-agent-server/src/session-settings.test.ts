@@ -63,6 +63,30 @@ describe('createCraftSettingsManager', () => {
     expect(createCraftSettingsManager().getCompactionEnabled()).toBe(true);
   });
 
+  it('scales the compaction reserve so a 1M window compacts at ~88%, not ~98%', () => {
+    const settings = createCraftSettingsManager('main', {
+      models: [{ id: 'pi/deepseek-flash', contextWindow: 1_000_000 }],
+      providers: ['openai'],
+    });
+    expect(settings.getCompactionSettings({ provider: 'custom-endpoint', id: 'deepseek-flash' })).toMatchObject({
+      enabled: true,
+      reserveTokens: 120_000,
+      keepRecentTokens: 20_000,
+    });
+    // The same id can resolve through the authenticated provider instead.
+    expect(settings.getCompactionReserveTokens({ provider: 'openai', id: 'deepseek-flash' })).toBe(120_000);
+    // A model the host knows nothing about keeps the SDK default.
+    expect(settings.getCompactionReserveTokens({ provider: 'openai', id: 'unknown' })).toBe(16_384);
+  });
+
+  it('never reserves less than the SDK default for small windows', () => {
+    const settings = createCraftSettingsManager('main', {
+      models: [{ id: 'small-model', contextWindow: 64_000 }],
+      providers: ['openai'],
+    });
+    expect(settings.getCompactionReserveTokens({ provider: 'openai', id: 'small-model' })).toBe(16_384);
+  });
+
   it('ignores a .pi/settings.json in the working directory', () => {
     // A repo used as the session's working directory may ship Pi project
     // settings. The SDK's default SettingsManager.create(cwd, agentDir) merges

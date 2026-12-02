@@ -1075,6 +1075,11 @@ interface ManagedSession {
   // Whether the previous turn was interrupted (for context injection on next message).
   // Ephemeral — not persisted to disk. Cleared after one-shot injection.
   wasInterrupted?: boolean
+  // A compaction completed since the last real turn, so the next one carries its real
+  // occupancy. Without it the model keeps believing the window is still full — it never
+  // sees token counts, and the compacted tail still holds its own wrap-up turns.
+  // Ephemeral — not persisted to disk. Cleared after one-shot injection.
+  pendingCompactionNotice?: boolean
   /**
    * Runtime-only: Pi SDK message id → Craft assistant message id.
    * Populated when a `text_complete` arrives carrying `sdkMessageId`, and read
@@ -8149,6 +8154,7 @@ export class SessionManager implements ISessionManager {
     managed.lastMessageRole = header.lastMessageRole
     managed.lastFinalMessageId = header.lastFinalMessageId
     managed.wasInterrupted = false
+    managed.pendingCompactionNotice = false
 
     // A summary that has not been used yet belongs to the stretch being left (`/reset --summary`
     // with no turn sent afterwards). The restored conversation starts from its own transcript, so
@@ -8300,6 +8306,7 @@ export class SessionManager implements ISessionManager {
     managed.messages = kept
     managed.messagesLoaded = true
     managed.wasInterrupted = false
+    managed.pendingCompactionNotice = false
     // Counters that described the transcript we just shortened. Usage is tracked
     // per session, not per message, so the next turn's `context_usage` is what
     // makes it exact again.
@@ -8574,6 +8581,7 @@ export class SessionManager implements ISessionManager {
     managed.lastMessageRole = undefined
     managed.lastFinalMessageId = undefined
     managed.wasInterrupted = false
+    managed.pendingCompactionNotice = false
   }
 
   async deleteSession(sessionId: string): Promise<void> {
@@ -8679,6 +8687,24 @@ export class SessionManager implements ISessionManager {
 
     // Clean up attachments directory (handled by deleteStoredSession for workspace-scoped storage)
     sessionLog.info(`Deleted session ${sessionId}`)
+  }
+
+  /**
+   * What the model is told on the first turn after a compaction. A stale or missing
+   * snapshot deliberately yields no numbers: the pre-compaction `inputTokens` would
+   * read as "still full", which is the exact misjudgement this notice exists to stop.
+   */
+  private buildPostCompactionNotice(managed: ManagedSession): string {
+    const usage: ContextUsageSnapshot | undefined = managed.tokenUsage?.contextUsage
+    const usedTokens = usage && !usage.isStale ? usage.usedTokens : null
+    const limitTokens = usage && !usage.isStale ? usage.limitTokens : undefined
+    const percent = typeof usedTokens === 'number' && limitTokens && limitTokens > 0
+      ? Math.round((usedTokens / limitTokens) * 100)
+      : null
+    const occupancy = typeof usedTokens === 'number' && limitTokens && percent !== null
+      ? `${usedTokens.toLocaleString('en-US')} of ${limitTokens.toLocaleString('en-US')} tokens (${percent}%)`
+      : 'far below the window limit'
+    return `<system-reminder>The conversation was just compacted. Context occupancy is now ${occupancy}, so there is ample room to keep working. Continue the task normally.</system-reminder>`
   }
 
   async sendMessage(
@@ -9144,6 +9170,12 @@ export class SessionManager implements ISessionManager {
       if (managed.wasInterrupted && !isCompactCommand) {
         turnContext.push('<system-reminder>The previous assistant response was interrupted by the user and may be incomplete. Do not repeat or continue the interrupted response unless asked. Focus on the new message above.</system-reminder>')
         managed.wasInterrupted = false
+      }
+      // Same one-shot rule: the first real turn after a compaction is told what the
+      // window actually looks like now, so it does not keep wrapping up from a stale count.
+      if (managed.pendingCompactionNotice && !isCompactCommand) {
+        turnContext.push(this.buildPostCompactionNotice(managed))
+        managed.pendingCompactionNotice = false
       }
 
       const messageBackendContext = resolveBackendContext({
@@ -11494,6 +11526,7 @@ export class SessionManager implements ISessionManager {
             statusType: 'compaction_complete',
           }
           managed.messages.push(compactionMessage)
+          managed.pendingCompactionNotice = true
 
           if (isManualCompactionComplete) {
             if (managed.pendingPlanExecution) managed.pendingPlanExecution.awaitingCompaction = false
