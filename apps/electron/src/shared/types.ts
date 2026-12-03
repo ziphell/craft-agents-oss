@@ -1201,6 +1201,70 @@ export interface ElectronAPI {
     model?: string;
     message?: string;
   }>;
+  /**
+   * The session's request trace (`sessions/<id>/llm`): what it is using, and clearing it.
+   *
+   * It is always being written, so these are the only two questions a panel has. Both answer
+   * with the usage *after* the call, so a panel does not have to guess what changed.
+   */
+  traceUsage(sessionId: string): Promise<{
+    ok: boolean
+    usage?: { entries: number; days: number; bytes: number }
+    message?: string
+  }>
+  /** The index of a session's trace, newest first, for the panel's list. */
+  traceList(request: { sessionId: string; limit?: number }): Promise<{
+    ok: boolean
+    entries?: Array<{
+      id: string
+      for?: string
+      kind: 'request' | 'response'
+      ts: string
+      model?: string
+      backend?: string
+      bytes: number
+      addedText?: string
+      placeholders?: Record<string, number>
+      residual?: number
+      status?: string
+      stopReason?: string
+      ms?: number
+      usage?: { tokIn?: number; tokOut?: number; cacheRead?: number; cacheWrite?: number }
+      preview: string
+    }>
+    total?: number
+    message?: string
+  }>
+  /** One entry's body, with image bytes elided. */
+  traceEntry(request: { sessionId: string; id: string }): Promise<{
+    ok: boolean
+    id?: string
+    kind?: 'request' | 'response'
+    ts?: string
+    text?: string
+    message?: string
+  }>
+
+  /** Full-text search inside one session's trace: which turn said it. */
+  traceSearch(request: { sessionId: string; query: string; limit?: number }): Promise<{
+    ok: boolean
+    hits?: Array<{ id: string; ts: string; model?: string; snippet: string }>
+    message?: string
+  }>
+
+  tracePrune(request: {
+    sessionId: string
+    /** Keep the most recent N days (`1` = today, `0`/omitted = everything). */
+    keepDays?: number
+    /** Runaway guard, applied after the age rule. */
+    maxBytes?: number
+  }): Promise<{
+    ok: boolean
+    deletedDays?: string[]
+    usage?: { entries: number; days: number; bytes: number }
+    message?: string
+  }>
+
   /** Read the words on a picture on this machine (`img-tool text`). */
   imgOcr(request: {
     imagePath: string;

@@ -393,6 +393,7 @@
       "name": "@craft-agent/shared",
       "version": "0.14.1",
       "dependencies": {
+        "@anush008/tokenizers": "^0.6.0",
         "@craft-agent/core": "workspace:*",
         "@craft-agent/session-tools-core": "workspace:*",
         "@earendil-works/pi-agent-core": "0.87.1",
@@ -415,6 +416,7 @@
         "mediabunny": "^1.65.2",
         "mpg123-decoder": "^1.0.3",
         "nodemailer": "^10.3.1",
+        "onnxruntime-node": "1.31.1",
         "parse5": "^7.2.1",
         "remark-frontmatter": "^5.0.0",
         "remark-gfm": ">=4.0.0",
@@ -535,6 +537,20 @@
     "@anthropic-ai/claude-agent-sdk-win32-x64": ["@anthropic-ai/claude-agent-sdk-win32-x64@0.3.280", "", { "os": "win32", "cpu": "x64" }, "sha512-N+Y1zJb19nx0oPTvzkl/E3ng9AtWGW+K4hySmSHCgYSsgIwfs1YzDj/F5eHDMrxgklTuzFp76TvL3S75z5ge+g=="],
 
     "@anthropic-ai/sdk": ["@anthropic-ai/sdk@0.100.0", "", { "dependencies": { "json-schema-to-ts": "^3.1.1", "standardwebhooks": "^1.0.0" }, "peerDependencies": { "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["zod"], "bin": { "anthropic-ai-sdk": "bin/cli" } }, "sha512-cAm3aXm6qAiHIvHxyIIGd6tVmsD2gDqlc2h0R20ijNUzGgVnIN822bit4mKbF6CkuV7qIrLQIPoAepHEpanrQQ=="],
+
+    "@anush008/tokenizers": ["@anush008/tokenizers@0.6.0", "", { "optionalDependencies": { "@anush008/tokenizers-darwin-universal": "0.6.0", "@anush008/tokenizers-linux-arm64-gnu": "0.6.0", "@anush008/tokenizers-linux-arm64-musl": "0.6.0", "@anush008/tokenizers-linux-x64-gnu": "0.6.0", "@anush008/tokenizers-linux-x64-musl": "0.6.0", "@anush008/tokenizers-win32-x64-msvc": "0.6.0" } }, "sha512-vbKFjlFM15Ljm6HMh2FSiyPq4236xHoe31XMveTMdwqowHf1/UCwySPT331wl/wRWpdHWdQ3eU5ENl5XbXnPQQ=="],
+
+    "@anush008/tokenizers-darwin-universal": ["@anush008/tokenizers-darwin-universal@0.6.0", "", { "os": "darwin" }, "sha512-s27bL2x22NiDlhthi7UjGm+Is1tpAg4riLMBzna7Knzp26RdmnhbclWNEDd5UflRzFD49sdHzqv2XP0F2XFrqA=="],
+
+    "@anush008/tokenizers-linux-arm64-gnu": ["@anush008/tokenizers-linux-arm64-gnu@0.6.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-Go1ssG7AylDFpsDzLkh+nqXt1RcIGhL9pSpPH1nLF504lutxkCZcihESUt6vobtjnCONOAIwCWe1AVEoHui+9A=="],
+
+    "@anush008/tokenizers-linux-arm64-musl": ["@anush008/tokenizers-linux-arm64-musl@0.6.0", "", { "os": "linux", "cpu": "arm64" }, "sha512-xfnDkjmOUXkVp5jNCnFzd8hTfAbei6UnoYetiadqbfX1o/K+drCV6sHzKadhHuPQlqa+erXdSyQDOtWkAAjN8Q=="],
+
+    "@anush008/tokenizers-linux-x64-gnu": ["@anush008/tokenizers-linux-x64-gnu@0.6.0", "", { "os": "linux", "cpu": "x64" }, "sha512-4C9KiC0tdsOJCyOE2sD23zZHW16RbytRfMf81bdkDOLOrvOy0dYT9ZTnpwEl2k7jgzSdSpk9YKCkfEpkqbVvVg=="],
+
+    "@anush008/tokenizers-linux-x64-musl": ["@anush008/tokenizers-linux-x64-musl@0.6.0", "", { "os": "linux", "cpu": "x64" }, "sha512-4CiqyQEFQpr7xTHv2IGZAoOKr/hIN7obTCaLvxUEjv3MHcpCGYBFpKa5RiRrcskY5k3w06dN9cRaxwsITeAHjw=="],
+
+    "@anush008/tokenizers-win32-x64-msvc": ["@anush008/tokenizers-win32-x64-msvc@0.6.0", "", { "os": "win32", "cpu": "x64" }, "sha512-ydjCu4wLdtcS8xOr0uMbRAOHviuFNEMCFM/T/Sw4zxLb+iHS9QboSJZtxMN1VF2dOkjRchtQmLiKK0ttE1iJEQ=="],
 
     "@apm-js-collab/code-transformer": ["@apm-js-collab/code-transformer@0.8.2", "", {}, "sha512-YRjJjNq5KFSjDUoqu5pFUWrrsvGOxl6c3bu+uMFc9HNNptZ2rNU/TI2nLw4jnhQNtka972Ee2m3uqbvDQtPeCA=="],
 

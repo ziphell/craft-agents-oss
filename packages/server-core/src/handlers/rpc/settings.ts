@@ -208,6 +208,7 @@ export function registerSettingsHandlers(
       defaultLlmConnection: config?.defaults?.defaultLlmConnection,
       browserProfile: config?.defaults?.browserProfile,
       enabledSourceSlugs: config?.defaults?.enabledSourceSlugs ?? [],
+      masking: config?.defaults?.masking,
     }
   })
 
@@ -219,7 +220,7 @@ export function registerSettingsHandlers(
       : value
 
     // Validate key is a known workspace setting
-    const validKeys = ['name', 'model', 'enabledSourceSlugs', 'permissionMode', 'cyclablePermissionModes', 'thinkingLevel', 'workingDirectory', 'localMcpEnabled', 'defaultLlmConnection', 'browserProfile']
+    const validKeys = ['name', 'model', 'enabledSourceSlugs', 'permissionMode', 'cyclablePermissionModes', 'thinkingLevel', 'workingDirectory', 'localMcpEnabled', 'defaultLlmConnection', 'browserProfile', 'masking']
     if (!validKeys.includes(key)) {
       throw new Error(`Invalid workspace setting key: ${key}. Valid keys: ${validKeys.join(', ')}`)
     }
@@ -254,6 +255,17 @@ export function registerSettingsHandlers(
     }
 
     // Handle 'name' specially - it's a top-level config property, not in defaults
+    // Masking is stored whole and validated on the way in: a settings panel writes the object
+    // it shows, and the normalizer is the only thing allowed to decide what is legal.
+    if (key === 'masking') {
+      const { normalizeMaskingSettings } = await import('@craft-agent/shared/masking')
+      const normalized = normalizeMaskingSettings(normalizedValue)
+      config.defaults = config.defaults || {}
+      config.defaults.masking = normalized.settings
+      saveWorkspaceConfig(workspace.rootPath, config)
+      return { ok: true, issues: normalized.issues }
+    }
+
     if (key === 'name') {
       config.name = String(normalizedValue).trim()
     } else if (key === 'localMcpEnabled') {

@@ -572,6 +572,7 @@
   "chat.onBranch": "on {{branch}}",
   "chat.openFile": "Open",
   "chat.openLocation": "Open location",
+  "chat.openTrace": "Request trace",
   "chat.openedClosestMatch": "Opened closest match: {{path}}",
   "chat.panelAssets": "Side panel",
   "chat.panelClose": "Close the project panel",

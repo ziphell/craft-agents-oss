@@ -36,6 +36,8 @@ export const SESSION_PERSISTENT_FIELDS = [
   'lastReadMessageId', 'hasUnread',
   // Config
   'enabledSourceSlugs', 'permissionMode', 'previousPermissionMode', 'workingDirectory',
+  // Masking: the session's own overrides, and whether its transcript is already masked
+  'masking', 'transcriptMasked',
   // Model/Connection
   'model', 'llmConnection', 'connectionLocked', 'thinkingLevel',
   // Browser profile this conversation's browser work runs in (one window per profile)
@@ -169,6 +171,17 @@ export interface SessionConfig {
   role?: 'bot';
   /** Whether this session is flagged */
   isFlagged?: boolean;
+  /**
+   * Per-session masking overrides. Absent = inherit the project/workspace/global value;
+   * only `enabled` is normally set here, because it is the one the switch writes.
+   */
+  masking?: import('../masking/settings.ts').MaskingSettingsInput;
+  /**
+   * True once the stored transcript has been brought under masking. Set after the rewrite
+   * succeeds, so a failed or interrupted upgrade is retried on the next send instead of
+   * being remembered as done.
+   */
+  transcriptMasked?: boolean;
   /** Permission mode for this session ('safe', 'ask', 'guarded', 'allow-all') */
   permissionMode?: PermissionMode;
   /** Previous permission mode (used to preserve modeTransition context across restarts) */
@@ -348,6 +361,17 @@ export interface SessionHeader {
   conversationStartedAt?: number;
   /** Whether this session is flagged */
   isFlagged?: boolean;
+  /**
+   * Per-session masking overrides. Absent = inherit the project/workspace/global value;
+   * only `enabled` is normally set here, because it is the one the switch writes.
+   */
+  masking?: import('../masking/settings.ts').MaskingSettingsInput;
+  /**
+   * True once the stored transcript has been brought under masking. Set after the rewrite
+   * succeeds, so a failed or interrupted upgrade is retried on the next send instead of
+   * being remembered as done.
+   */
+  transcriptMasked?: boolean;
   /** Permission mode for this session ('safe', 'ask', 'guarded', 'allow-all') */
   permissionMode?: PermissionMode;
   /** Previous permission mode (used to preserve modeTransition context across restarts) */

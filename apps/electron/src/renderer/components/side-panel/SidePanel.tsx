@@ -21,7 +21,7 @@ import * as React from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useSetAtom } from 'jotai'
-import { Code2, Eye, FileAudio, FileText, Film, Globe, Images, Loader2, Maximize2, Minimize2, PanelRightClose, Pencil, Scissors, PanelsTopLeft, Plus, Search, Trash2, Workflow, X } from 'lucide-react'
+import { Activity, Code2, Eye, FileAudio, FileText, Film, Globe, Images, Loader2, Maximize2, Minimize2, PanelRightClose, Pencil, Scissors, PanelsTopLeft, Plus, Search, Trash2, Workflow, X } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   classifyFile,
@@ -38,8 +38,9 @@ import { emptyDocument, isReelPath, REEL_EXTENSION, reelNameOf } from '@craft-ag
 import { mediaKindOfFile } from '@craft-agent/shared/media/file-kind'
 import type { SessionFile } from '@craft-agent/shared/protocol'
 import { requestFileEditorAtom } from '@/atoms/file-editor'
-import { PROJECT_ASSETS_PATH, useSidePanel } from '@/atoms/side-panel'
+import { PROJECT_ASSETS_PATH, TRACE_TAB_PATH, useSidePanel } from '@/atoms/side-panel'
 import { EditSurface } from '@/components/edit/EditSurface'
+import { SessionTracePanel } from './SessionTracePanel'
 import { AssetLibrary } from '@/components/library/AssetLibrary'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -261,15 +262,21 @@ export function SidePanel({ workspaceId, project, sessionId, onClose, focused, o
                 type="button"
                 className="flex items-center gap-1.5"
                 onClick={() => setActive(path)}
-                title={path === PROJECT_ASSETS_PATH ? t('sidePanel.assetsLibrary') : path}
+                title={path === PROJECT_ASSETS_PATH ? t('sidePanel.assetsLibrary') : path === TRACE_TAB_PATH ? t('chat.openTrace') : path}
               >
                 {path === PROJECT_ASSETS_PATH ? (
                   <Images className="h-3.5 w-3.5 opacity-60" />
+                ) : path === TRACE_TAB_PATH ? (
+                  <Activity className="h-3.5 w-3.5 opacity-60" />
                 ) : (
                   <FileText className="h-3.5 w-3.5 opacity-60" />
                 )}
                 <span className="max-w-[200px] truncate">
-                  {path === PROJECT_ASSETS_PATH ? t('sidePanel.assetsLibrary') : nameOf(path)}
+                  {path === PROJECT_ASSETS_PATH
+                    ? t('sidePanel.assetsLibrary')
+                    : path === TRACE_TAB_PATH
+                      ? t('chat.openTrace')
+                      : nameOf(path)}
                 </span>
               </button>
               {/* The library is the panel's floor: it is always there and has nothing to close. */}
@@ -434,7 +441,13 @@ export function SidePanel({ workspaceId, project, sessionId, onClose, focused, o
             if (fileTab && path !== active && !mountedFiles.includes(path)) return null
             return (
             <div key={path} className={cn('absolute inset-0', path === active ? 'block' : 'hidden')}>
-              {path === PROJECT_ASSETS_PATH ? (
+              {path === TRACE_TAB_PATH ? (
+                sessionId ? (
+                  <SessionTracePanel sessionId={sessionId} />
+                ) : (
+                  <p className="p-3 text-xs text-muted-foreground">Open a conversation to see its trace.</p>
+                )
+              ) : path === PROJECT_ASSETS_PATH ? (
                 <AssetLibrary
                   workspaceId={workspaceId}
                   projectId={projectId}

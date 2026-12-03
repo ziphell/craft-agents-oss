@@ -572,6 +572,7 @@
   "chat.onBranch": "在 {{branch}} 分支",
   "chat.openFile": "打开",
   "chat.openLocation": "打开位置",
+  "chat.openTrace": "请求记录",
   "chat.openedClosestMatch": "已打开最接近的匹配: {{path}}",
   "chat.panelAssets": "侧栏",
   "chat.panelClose": "收起项目面板",

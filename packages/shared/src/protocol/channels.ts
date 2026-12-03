@@ -73,6 +73,24 @@ export const RPC_CHANNELS = {
     OCR: "img:ocr",
   },
 
+  /**
+   * The per-session request trace (`sessions/<id>/llm`).
+   *
+   * It is always being written, so the only questions a panel has are "how much is there" and
+   * "clear it" — both answered here, and both by whole days (the only deletion that cannot
+   * orphan a delta).
+   */
+  trace: {
+    USAGE: "trace:usage",
+    PRUNE: "trace:prune",
+    /** The index lines for a session, newest first — what the panel lists. */
+    LIST: "trace:list",
+    /** One entry's body, with image bytes elided so a panel can draw it. */
+    ENTRY: "trace:entry",
+    /** Full-text search inside this session's trace — which turn said it. */
+    SEARCH: "trace:search",
+  },
+
   server: {
     GET_WORKSPACES: "server:getWorkspaces",
     CREATE_WORKSPACE: "server:createWorkspace",

@@ -10,6 +10,7 @@ import { registerFilesHandlers } from './files'
 import { registerMediaHandlers } from './media'
 import { registerAsrHandlers } from './asr'
 import { registerImgHandlers } from './img'
+import { registerTraceHandlers } from './trace'
 import { registerLabelsHandlers } from './labels'
 import { registerLlmConnectionsHandlers } from './llm-connections'
 import { registerOAuthHandlers } from './oauth'
@@ -55,6 +56,7 @@ export function registerCoreRpcHandlers(
   registerMediaHandlers(server, deps)
   registerAsrHandlers(server, deps)
   registerImgHandlers(server, deps)
+  registerTraceHandlers(server, deps)
   registerLabelsHandlers(server, deps)
   registerLlmConnectionsHandlers(server, deps)
   registerOAuthHandlers(server, deps)

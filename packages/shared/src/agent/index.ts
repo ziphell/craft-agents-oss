@@ -229,3 +229,14 @@ export {
 
 // Guarded-mode risk check seam (the host implements the check; see core/guarded-mode.ts)
 export type { GuardedModeCheck, GuardedModeCall, GuardedModeRisk, GuardedModeVerdict } from './core/guarded-mode.ts';
+
+export {
+  appendResponse,
+  appendTrace,
+  grepTrace,
+  pruneSession,
+  readTrace,
+  sessionUsage,
+  type SessionUsage,
+  type TraceEntry,
+} from './trace-store.ts';

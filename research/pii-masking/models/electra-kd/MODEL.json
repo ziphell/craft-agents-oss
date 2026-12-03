@@ -14,19 +14,42 @@
   },
   "labels": [
     "O",
-    "B-person", "I-person", "E-person", "S-person",
-    "B-address", "I-address", "E-address", "S-address",
-    "B-organization", "I-organization", "E-organization", "S-organization"
+    "B-person",
+    "I-person",
+    "E-person",
+    "S-person",
+    "B-address",
+    "I-address",
+    "E-address",
+    "S-address",
+    "B-organization",
+    "I-organization",
+    "E-organization",
+    "S-organization"
   ],
   "files": {
-    "model": { "path": "model_int8.onnx", "bytes": 12847330, "sha256": "736ed219524021ad64d7937b408a0e51db8a06cc8b549f5da44a8c6625db7a28" },
-    "tokenizer": ["tokenizer.json", "tokenizer_config.json"]
+    "model": {
+      "path": "model_int8.onnx",
+      "bytes": 12847330,
+      "sha256": "736ed219524021ad64d7937b408a0e51db8a06cc8b549f5da44a8c6625db7a28"
+    },
+    "tokenizer": [
+      "tokenizer.json",
+      "tokenizer_config.json"
+    ]
   },
   "io": {
-    "inputs": { "input_ids": "int64[batch, seq]", "attention_mask": "int64[batch, seq]" },
-    "outputs": { "logits": "float32[batch, seq, 13]" },
-    "max_tokens_per_chunk": 250,
-    "chunk_chars": 200
+    "inputs": {
+      "input_ids": "int64[batch, seq]",
+      "attention_mask": "int64[batch, seq]"
+    },
+    "outputs": {
+      "logits": "float32[batch, seq, 13]"
+    },
+    "max_tokens_per_chunk": 128,
+    "chunk_chars": 120,
+    "chunk_overlap_chars": 24,
+    "note": "128 is the trained window, not a budget choice: measured, a name at the tail is found up to ~125 characters and lost from ~166. Chunks beyond it lose recall silently."
   },
   "training": {
     "method": "soft-label distillation",
@@ -44,11 +67,19 @@
     "note": "Static QDQ returns all-O on this graph; see RESULTS.md section 6."
   },
   "metrics": {
-    "cluener_dev_person_f1": { "seed_7": 0.893, "seed_77": 0.869, "seed_123": 0.877 },
+    "cluener_dev_person_f1": {
+      "seed_7": 0.893,
+      "seed_77": 0.869,
+      "seed_123": 0.877
+    },
     "cluener_dev_address_f1": 0.693,
     "cluener_dev_organization_f1": 0.872,
     "pii_bench_person_f1": 1.0,
-    "real_docs": { "person": "22/22", "organization": "17/17", "structured": "9/9" }
+    "real_docs": {
+      "person": "22/22",
+      "organization": "17/17",
+      "structured": "9/9"
+    }
   },
   "runtime": {
     "cold_load_ms": 165,

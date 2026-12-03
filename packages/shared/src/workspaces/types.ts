@@ -53,6 +53,11 @@ export interface WorkspaceConfig {
      * lived in before profiles existed.
      */
     browserProfile?: string;
+    /**
+     * Masking defaults for new sessions in this workspace (see `masking/settings.ts`).
+     * Absent means masking is off — the default everywhere.
+     */
+    masking?: import('../masking/settings.ts').MaskingSettingsInput;
   };
 
   /**

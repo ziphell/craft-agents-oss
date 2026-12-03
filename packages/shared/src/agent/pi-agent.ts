@@ -127,6 +127,8 @@ import { executeMediaToolCommand } from './media-commands.ts';
 import { executeAsrToolCommand } from './asr-commands.ts';
 import { executeDeviceToolCommand, type DeviceToolName } from './device-tools.ts';
 import { saveBinaryResponse } from '../utils/binary-detection.ts';
+import { maskPrompt } from './masking-hook.ts';
+import { traceReply, traceRequest } from './trace-hook.ts';
 
 // ============================================================
 // PiAgent Implementation
@@ -324,6 +326,8 @@ export class PiAgent extends BaseAgent {
 
   // State
   private _isProcessing: boolean = false;
+  /** Request id of this turn's trace, when tracing is on. */
+  private currentTraceRequestId: string | undefined
   private abortReason?: AbortReason;
   /** Aborted when the current turn stops; tool checks started in the turn watch it. */
   private turnAbort = new AbortController();
@@ -1609,6 +1613,33 @@ export class PiAgent extends BaseAgent {
     // Its SDK end arrives before compact_result; only the correlated response
     // may report success (including after a timeout/stop discarded the request).
     if (eventType === 'compaction_end' && event.reason === 'manual') return;
+
+    // Trace the answer, filed under this turn's request. Only a completed assistant message:
+    // an interrupted one carries stopReason 'error' and is recorded as such.
+    if (eventType === 'message_end') {
+      const msg = event.message as {
+        role?: string
+        stopReason?: string
+        usage?: { input: number; output: number; cacheRead: number; cacheWrite: number }
+      } | undefined;
+      if (msg?.role === 'assistant') {
+        void traceReply(
+          {
+            sessionDir: join(this.config.workspace.rootPath, 'sessions', this.config.session?.id || this._sessionId),
+            backend: 'pi',
+          },
+          {
+            requestId: this.currentTraceRequestId,
+            message: event.message,
+            status: msg.stopReason === 'error' ? 'error' : 'ok',
+            ...(msg.stopReason ? { stopReason: msg.stopReason } : {}),
+            ...(msg.usage
+              ? { usage: { tokIn: msg.usage.input, tokOut: msg.usage.output, cacheRead: msg.usage.cacheRead, cacheWrite: msg.usage.cacheWrite } }
+              : {}),
+          },
+        )
+      }
+    }
     let adaptedEvent = event;
 
     if (eventType === 'tool_execution_start') {
@@ -3044,6 +3075,32 @@ export class PiAgent extends BaseAgent {
       ].filter(Boolean);
       const userMessage = userParts.join('\n\n');
 
+      // Masking happens here, at the composition point, and nowhere else: this object is
+      // exactly what the model will read. `undefined` means the switch is off, and the two
+      // strings below are sent untouched.
+      const maskedPrompt = await maskPrompt({
+        sessionDir: join(this.config.workspace.rootPath, 'sessions', this.config.session?.id || this._sessionId),
+        ...(this.config.session?.masking ? { settings: this.config.session.masking } : {}),
+        text: userMessage,
+        systemPrompt: fullSystemPrompt,
+      });
+      const outboundMessage = maskedPrompt?.text ?? userMessage;
+      const outboundSystemPrompt = maskedPrompt?.systemPrompt ?? fullSystemPrompt;
+
+      // Trace what the model is about to read (post-mask), so "did masking work" can be
+      // answered by looking rather than by trusting. Off unless CRAFT_TRACE_REQUESTS=1.
+      const traceSessionDir = join(this.config.workspace.rootPath, 'sessions', this.config.session?.id || this._sessionId);
+      this.currentTraceRequestId = await traceRequest(
+        {
+          sessionDir: traceSessionDir,
+          backend: 'pi',
+          ...(this._model ? { model: this._model } : {}),
+          ...(this.config.connectionSlug ? { connection: this.config.connectionSlug } : {}),
+        },
+        { messages: [{ role: 'user', content: outboundMessage }], systemPrompt: outboundSystemPrompt, addedText: message },
+      );
+
+
       if (options?.thinkingOverride && options.thinkingOverride !== this._thinkingLevel) {
         turnThinkingOverride = options.thinkingOverride;
         this.send({ type: 'set_thinking_level', level: turnThinkingOverride });
@@ -3058,8 +3115,8 @@ export class PiAgent extends BaseAgent {
       this.send({
         type: 'prompt',
         id: turnId,
-        message: userMessage,
-        systemPrompt: fullSystemPrompt,
+        message: outboundMessage,
+        systemPrompt: outboundSystemPrompt,
         images: images.length > 0 ? images : undefined,
       });
 

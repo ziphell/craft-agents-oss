@@ -113,6 +113,16 @@ function getStableMachineId(): string {
   return `${userInfo().username}:${homedir()}`;
 }
 
+/**
+ * The machine identity the credential store derives its key from.
+ *
+ * Exported for the masking map, which must survive a restart on the same machine and be
+ * unreadable anywhere else — the same property the credential store already relies on.
+ */
+export function getMachineIdentity(): string {
+  return getStableMachineId();
+}
+
 /** Internal credential store structure */
 interface CredentialStore {
   version: 1;

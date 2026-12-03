@@ -124,3 +124,6 @@ packages/render-host/.test/
 # Fixtures a test writes and deletes (`build-call-llm-request.test.ts`). Tracked by accident long
 # ago, which made every test run look like a change.
 packages/shared/src/agent/__tests__/__tmp_*/
+
+# Staged by `bun run stage:pii-model` — a build artifact, not source.
+apps/electron/resources/pii-models/

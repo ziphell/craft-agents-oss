@@ -43,6 +43,14 @@ export interface SidePanelState {
 export const PROJECT_ASSETS_PATH = '__project_assets__'
 
 /**
+ * The conversation's request trace — a tab without a file, like the library.
+ *
+ * It is per **session**, not per project, so the tab draws whatever conversation the chat belongs
+ * to; that is also why the button that opens it lives in the chat header rather than the panel.
+ */
+export const TRACE_TAB_PATH = '__session_trace__'
+
+/**
  * The floor tab's old identity.
  *
  * The first tab used to be the project's detail page. That page is no longer a tab this panel

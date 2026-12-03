@@ -61,6 +61,9 @@ import {
   PERMISSION_MODE_CONFIG,
   SAFE_MODE_CONFIG,
 } from './mode-manager.ts';
+import { getSessionRuntime } from './masking-hook.ts';
+import { traceReply, traceRequest } from './trace-hook.ts';
+import type { MaskingRuntime } from '../masking/runtime.ts';
 import { getSessionDataPath, getSessionPlansPath, getSessionPath } from '../sessions/storage.ts';
 import { getLastApiError } from '../interceptor-common.ts';
 import { extractWorkspaceSlug } from '../utils/workspace.ts';
@@ -539,6 +542,102 @@ export class ClaudeAgent extends BaseAgent {
   private pinnedPreferencesPrompt: string | null = null;
   private pinnedIncludeCoAuthoredBy: boolean | null = null;
   private pinnedProjectContext: import('../projects/types.ts').ProjectPromptContext | null = null;
+
+  /**
+   * Masking for this session, when the switch is on.
+   *
+   * Cached for the agent's lifetime: the map is loaded once and every outbound object in the
+   * turn (system-prompt inputs, user message, tool arguments) shares the same ids.
+   * `undefined` means the switch is off, and nothing below changes shape.
+   */
+  /** Request id of this turn's trace, when tracing is on. */
+  private currentTraceRequestId: string | undefined;
+  private maskingRuntimeForSession: MaskingRuntime | null | undefined;
+  private async sessionMasking(): Promise<MaskingRuntime | undefined> {
+    if (this.maskingRuntimeForSession !== undefined) return this.maskingRuntimeForSession ?? undefined;
+    const sessionId = this.config.session?.id;
+    const dir = sessionId ? getSessionPath(this.workspaceRootPath, sessionId) : undefined;
+    if (!dir) {
+      this.maskingRuntimeForSession = null;
+      return undefined;
+    }
+    const runtime = await getSessionRuntime(dir, this.config.session?.masking);
+    this.maskingRuntimeForSession = runtime ?? null;
+    return runtime;
+  }
+
+  /**
+   * Mask any outbound object (an SDK message, the project context) field by field.
+   *
+   * Refuses rather than sending: with masking on and a field that could not be masked this
+   * throws, so the turn fails visibly instead of leaking. With the switch off the object is
+   * returned as it is — the same reference, not a copy.
+   */
+  private async maskOutbound<T>(payload: T): Promise<T> {
+    const runtime = await this.sessionMasking();
+    if (!runtime) return payload;
+    const result = await runtime.mask(payload);
+    if (!result.ok) throw result.failure;
+    return result.masked.payload as T;
+  }
+
+  /**
+   * Record this turn's request, when tracing is on.
+   *
+   * The payload is the **masked** one — the object handed to the SDK — so a trace answers
+   * "what did the model read", not "what did the person type". `addedText` carries the raw
+   * person text only as an index for `rg`; the body never contains it.
+   */
+  private async traceOutbound(payload: unknown, addedText: string): Promise<void> {
+    const sessionId = this.config.session?.id;
+    if (!sessionId) return;
+    this.currentTraceRequestId = await traceRequest(
+      {
+        sessionDir: getSessionPath(this.workspaceRootPath, sessionId),
+        backend: 'claude',
+        ...(this.config.model ? { model: this.config.model } : {}),
+        ...(this.config.connectionSlug ? { connection: this.config.connectionSlug } : {}),
+      },
+      {
+        messages: [{ role: 'user', content: typeof payload === 'string' ? payload : JSON.stringify(payload) }],
+        addedText,
+      },
+    );
+  }
+
+  /** Record one completed assistant message against this turn's request. */
+  private async traceInbound(message: { message?: unknown }): Promise<void> {
+    const sessionId = this.config.session?.id;
+    if (!sessionId || !this.currentTraceRequestId) return;
+    const msg = message.message as { stop_reason?: string; usage?: Record<string, number> } | undefined;
+    await traceReply(
+      { sessionDir: getSessionPath(this.workspaceRootPath, sessionId), backend: 'claude' },
+      {
+        requestId: this.currentTraceRequestId,
+        message: message.message,
+        status: 'ok',
+        ...(msg?.stop_reason ? { stopReason: msg.stop_reason } : {}),
+        ...(msg?.usage
+          ? {
+              usage: {
+                tokIn: msg.usage.input_tokens,
+                tokOut: msg.usage.output_tokens,
+                cacheRead: msg.usage.cache_read_input_tokens,
+                cacheWrite: msg.usage.cache_creation_input_tokens,
+              },
+            }
+          : {}),
+      },
+    );
+  }
+
+  /** Mask one string (a text-only prompt, a pinned system-prompt fragment). */
+  private async maskOutboundText(text: string): Promise<string> {
+    const runtime = await this.sessionMasking();
+    if (!runtime) return text;
+    const result = await runtime.maskText(text);
+    return String(result.masked);
+  }
   // Track if preference drift notification has been shown this session
   private preferencesDriftNotified: boolean = false;
   // Captured stderr from SDK subprocess (for error diagnostics when process exits with code 1)
@@ -1094,7 +1193,10 @@ export class ClaudeAgent extends BaseAgent {
 
       // Pin system prompt components on first chat() call for consistency after compaction
       // The SDK's resume mechanism expects system prompt consistency within a session
-      const currentPreferencesPrompt = formatPreferencesForPrompt();
+      // Masked before it is pinned, not after: the pin is what every later turn reuses (and
+      // what the cache prefix is built from), so masking it here keeps the prefix stable.
+      // Drift is then compared on the same masked form, or it would fire every turn.
+      const currentPreferencesPrompt = await this.maskOutboundText(formatPreferencesForPrompt());
       const currentCoAuthorPref = getCoAuthorPreference();
 
       if (this.pinnedPreferencesPrompt === null) {
@@ -1102,7 +1204,9 @@ export class ClaudeAgent extends BaseAgent {
         this.pinnedPreferencesPrompt = currentPreferencesPrompt;
         this.pinnedIncludeCoAuthoredBy = currentCoAuthorPref;
         const boundProject = this.loadBoundProject();
-        this.pinnedProjectContext = boundProject ? this.buildProjectPromptContext(boundProject) : null;
+        this.pinnedProjectContext = boundProject
+          ? await this.maskOutbound(this.buildProjectPromptContext(boundProject))
+          : null;
         debug('[chat] Pinned system prompt components for session consistency');
       } else {
         // Detect drift: warn user if context has changed since session started
@@ -1741,7 +1845,7 @@ This is a branched conversation. All prior messages in this conversation are par
         turnMessageSource = await this.beginPersistentTurn(sdkMessage, optionsWithAbort, thinkingOptions, currentToolSurface);
         persistentTurn = this.activeTurnState;
       } else if (this.keepBackgroundTasksAlive && !isSlashCommand) {
-        const sdkMessage = this.buildSDKUserMessage(effectiveUserMessage, attachments);
+        const sdkMessage = await this.maskOutbound(this.buildSDKUserMessage(effectiveUserMessage, attachments));
         turnMessageSource = await this.beginPersistentTurn(sdkMessage, optionsWithAbort, thinkingOptions, currentToolSurface);
         persistentTurn = this.activeTurnState;
       } else if (isSlashCommand) {
@@ -1751,7 +1855,10 @@ This is a branched conversation. All prior messages in this conversation are par
         this.currentQuery = query({ prompt: trimmedMessage, options: optionsWithAbort });
         turnMessageSource = this.currentQuery;
       } else if (hasBinaryAttachments) {
-        const sdkMessage = this.buildSDKUserMessage(effectiveUserMessage, attachments);
+        // Masked here, not in the builder: `buildSDKUserMessage` is synchronous and this is
+        // the last point before the object is handed to the SDK.
+        const sdkMessage = await this.maskOutbound(this.buildSDKUserMessage(effectiveUserMessage, attachments));
+        void this.traceOutbound(sdkMessage, effectiveUserMessage);
         async function* singleMessage(): AsyncIterable<SDKUserMessage> {
           yield sdkMessage;
         }
@@ -1759,7 +1866,8 @@ This is a branched conversation. All prior messages in this conversation are par
         turnMessageSource = this.currentQuery;
       } else {
         // Simple string prompt for text-only messages (may include text file contents)
-        const prompt = this.buildTextPrompt(effectiveUserMessage, attachments);
+        const prompt = await this.maskOutboundText(this.buildTextPrompt(effectiveUserMessage, attachments));
+        void this.traceOutbound(prompt, effectiveUserMessage);
         this.currentQuery = query({ prompt, options: optionsWithAbort });
         turnMessageSource = this.currentQuery;
       }
@@ -1792,6 +1900,7 @@ This is a branched conversation. All prior messages in this conversation are par
         for await (const message of turnMessageSource) {
           // Track if we got any text content from assistant
           if ('type' in message && message.type === 'assistant' && 'message' in message) {
+            void this.traceInbound(message);
             const assistantMsg = message.message as { content?: unknown[] };
             if (assistantMsg.content && Array.isArray(assistantMsg.content) && assistantMsg.content.length > 0) {
               receivedAssistantContent = true;

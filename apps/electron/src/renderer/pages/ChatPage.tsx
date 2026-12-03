@@ -8,10 +8,11 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAtomValue, useSetAtom } from 'jotai'
-import { AlertCircle, Globe, Copy, RefreshCw, Link2Off, Info, Pencil, PanelRight, PanelRightClose } from 'lucide-react'
+import { Activity, AlertCircle, Globe, Copy, RefreshCw, Link2Off, Info, Pencil, PanelRight, PanelRightClose } from 'lucide-react'
 import type { FileLinkClick } from '@craft-agent/ui'
 import { ChatDisplay, type ChatDisplayHandle } from '@/components/app-shell/ChatDisplay'
 import { PanelHeader } from '@/components/app-shell/PanelHeader'
+import { TRACE_TAB_PATH, useSidePanel } from '@/atoms/side-panel'
 import { SessionMenu } from '@/components/app-shell/SessionMenu'
 import { CompactSessionMenu } from '@/components/app-shell/CompactSessionMenu'
 import { ConversationSuffix } from '@/components/app-shell/ConversationSuffix'
@@ -634,6 +635,21 @@ const ChatPage = React.memo(function ChatPage({ sessionId, assistantHeader }: Ch
   // panel is not a mode change, so there is no third state to cycle through. Only the focused pane
   // owns the panel, so only it carries the control — an unfocused pane would be toggling a panel
   // it does not render.
+  // The trace is a tab of the project panel, opened from the conversation it describes: one
+  // button that makes sure the panel is up and puts its trace tab in front.
+  const sidePanel = useSidePanel(sessionProjectId)
+  const traceButton = sessionProjectId && isFocusedPanel !== false ? (
+    <PanelHeaderCenterButton
+      icon={<Activity className="h-4 w-4" />}
+      tooltip={t('chat.openTrace')}
+      aria-label={t('chat.openTrace')}
+      onClick={() => {
+        if (canvasLayoutMode !== 'split') setCanvasLayoutMode('split')
+        sidePanel.open(TRACE_TAB_PATH)
+      }}
+    />
+  ) : undefined
+
   const canvasLayoutButton = sessionProjectId && isFocusedPanel !== false ? (
     <PanelHeaderCenterButton
       icon={
@@ -661,6 +677,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, assistantHeader }: Ch
         <>
           {editTaskButton}
           {canvasLayoutButton}
+          {traceButton}
           {primaryHeaderAction}
         </>
       )}

@@ -48,6 +48,9 @@ files:
   # The command-line tools and their bundles (`bun run build:cli-tools`). The Python they
   # replaced stays in `resources/scripts/` as the reference for what each command means, and is
   # deliberately NOT packaged: a host runs Bun, and only Bun.
+  # The on-device PII model (staged by `bun run stage:pii-model`). 12.3 MB, read by the
+  # main process — not part of the cli-tools bundle, so it ships on its own.
+  - resources/pii-models/**
   - resources/cli-tools/**
   - "!resources/cli-tools/*.ts"
   # The fetch source; the copy that ships is the one `build:cli-tools` stages as dist/models/ocr.
@@ -152,6 +155,12 @@ mac:
       to: app/node_modules/sherpa-onnx-node
     - from: ../../node_modules/sherpa-onnx-darwin-${arch}
       to: app/node_modules/sherpa-onnx-darwin-${arch}
+    # Local masking: the tokenizer for the on-device PII model. The ONNX runtime itself
+    # already ships inside `resources/cli-tools/dist/node_modules` (the OCR tool pulls it
+    # in, same 1.31.1), and the detector resolves it there — so this scope directory is
+    # the only new payload (~5 MB, all platforms' binaries included).
+    - from: ../../node_modules/@anush008
+      to: app/node_modules/@anush008
     # WhatsApp worker subprocess (self-contained; Baileys bundled in).
     - from: ../../packages/messaging-whatsapp-worker/dist/worker.cjs
       to: messaging-whatsapp-worker/worker.cjs
@@ -273,6 +282,12 @@ win:
       to: app/node_modules/sherpa-onnx-node
     - from: ../../node_modules/sherpa-onnx-win-${arch}
       to: app/node_modules/sherpa-onnx-win-${arch}
+    # Local masking: the tokenizer for the on-device PII model. The ONNX runtime itself
+    # already ships inside `resources/cli-tools/dist/node_modules` (the OCR tool pulls it
+    # in, same 1.31.1), and the detector resolves it there — so this scope directory is
+    # the only new payload (~5 MB, all platforms' binaries included).
+    - from: ../../node_modules/@anush008
+      to: app/node_modules/@anush008
     # `to: app/...` keeps Bun at `Resources/app/vendor/bun/`, exactly where the
     # runtime resolves it (CRAFT_BUN / runtime-resolver) — the same layout as
     # macOS and Linux. Without the `app/` prefix it landed at
@@ -372,6 +387,12 @@ linux:
       to: app/node_modules/sherpa-onnx-node
     - from: ../../node_modules/sherpa-onnx-linux-${arch}
       to: app/node_modules/sherpa-onnx-linux-${arch}
+    # Local masking: the tokenizer for the on-device PII model. The ONNX runtime itself
+    # already ships inside `resources/cli-tools/dist/node_modules` (the OCR tool pulls it
+    # in, same 1.31.1), and the detector resolves it there — so this scope directory is
+    # the only new payload (~5 MB, all platforms' binaries included).
+    - from: ../../node_modules/@anush008
+      to: app/node_modules/@anush008
     # WhatsApp worker subprocess (self-contained; Baileys bundled in).
     - from: ../../packages/messaging-whatsapp-worker/dist/worker.cjs
       to: messaging-whatsapp-worker/worker.cjs

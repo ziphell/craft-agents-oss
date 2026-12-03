@@ -1280,6 +1280,11 @@ export interface WorkspaceSettings {
    */
   browserProfile?: string;
   enabledSourceSlugs?: string[];
+  /**
+   * Masking defaults for new sessions (see `masking/settings.ts`). Validated on write, so
+   * whatever a panel sends comes back normalized.
+   */
+  masking?: import('../masking/settings.ts').MaskingSettingsInput;
 }
 
 // ---------------------------------------------------------------------------

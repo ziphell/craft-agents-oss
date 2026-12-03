@@ -7,6 +7,14 @@ export interface BackendRuntimeSignatureInput {
   provider: AgentProvider
   authType?: LlmAuthType
   resolvedModel: string
+  /**
+   * Fingerprint of the session's masking settings.
+   *
+   * Part of the signature because masking changes what the subprocess sends: with a stable
+   * signature a switch flipped mid-session would only change a flag, and the live agent would
+   * keep sending as it did before.
+   */
+  masking?: string
 }
 
 export interface ModelAttachmentFilterResult {
@@ -53,10 +61,11 @@ function normalizeCustomModels(connection: LlmConnection): unknown[] {
  * fully reset on a runtime update.
  */
 export function buildRestartRequiredSignature(input: BackendRuntimeSignatureInput): string {
-  const { connection, provider, authType } = input
+  const { connection, provider, authType, masking } = input
   return JSON.stringify(definedObject({
     provider,
     authType,
+    masking,
     slug: connection?.slug,
     providerType: connection?.providerType,
     piAuthProvider: connection?.piAuthProvider,
@@ -68,7 +77,7 @@ export function buildRestartRequiredSignature(input: BackendRuntimeSignatureInpu
  * backend runtime. Metadata such as `lastUsedAt` is intentionally omitted.
  */
 export function buildBackendRuntimeSignature(input: BackendRuntimeSignatureInput): string {
-  const { connection, provider, authType, resolvedModel } = input
+  const { connection, provider, authType, resolvedModel, masking } = input
 
   const connectionShape = connection
     ? definedObject({

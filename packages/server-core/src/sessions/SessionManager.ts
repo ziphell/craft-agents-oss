@@ -54,6 +54,8 @@ import {
   type WorkspaceInfo,
 } from '@craft-agent/shared/config'
 import type { ActiveSessionInfo, ContextUsageSnapshot, PermissionRisk, SessionProcessingStatus } from '@craft-agent/core/types'
+import { resolveMaskingSettings, type MaskingSettings } from '@craft-agent/shared/masking'
+import { getSessionRuntime, maskingSettingsFingerprint } from '@craft-agent/shared/agent/masking-hook'
 import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
 import { loadProjectById, loadProjectConfig, isAgentEditingEnabled } from '@craft-agent/shared/projects'
 import { formatChildReport, type ChildReportEntry } from './child-report'
@@ -822,6 +824,10 @@ interface RunningBackgroundTask {
 interface ManagedSession {
   id: string
   workspace: Workspace
+  /** Per-session masking overrides (see masking/settings.ts). */
+  masking?: import('@craft-agent/shared/masking').MaskingSettingsInput
+  /** True once this transcript has been rewritten under masking. */
+  transcriptMasked?: boolean
   agent: AgentInstance | null  // Lazy-loaded - null until first message
   messages: Message[]
   isProcessing: boolean
@@ -4351,6 +4357,7 @@ export class SessionManager implements ISessionManager {
     if (!managed.agent) return
 
     const workspaceConfig = loadWorkspaceConfig(managed.workspace.rootPath)
+
     const backendContext = resolveBackendContext({
       sessionConnectionSlug: managed.llmConnection,
       workspaceDefaultConnectionSlug: workspaceConfig?.defaults?.defaultLlmConnection,
@@ -4362,6 +4369,16 @@ export class SessionManager implements ISessionManager {
       provider: backendContext.provider,
       authType: backendContext.authType,
       resolvedModel: backendContext.resolvedModel,
+      // Only when it is on: a session that never enabled masking keeps the exact signature it
+      // had before this feature existed. Flipping it on (or editing the term list) then drifts
+      // the signature, which is what forces the rebuild instead of a stale runtime.
+      masking: (() => {
+        const resolved = resolveMaskingSettings({
+          ...(managed.masking ? { session: managed.masking } : {}),
+          ...(workspaceConfig?.defaults?.masking ? { workspace: workspaceConfig.defaults.masking } : {}),
+        }).settings
+        return resolved.enabled ? maskingSettingsFingerprint(resolved) : undefined
+      })(),
     }
     const runtimeSignature = buildBackendRuntimeSignature(sigInput)
     const restartSignature = buildRestartRequiredSignature(sigInput)
@@ -4480,6 +4497,39 @@ export class SessionManager implements ISessionManager {
    * 3. global defaultLlmConnection
    * 4. fallback: no connection configured
    */
+  /**
+   * Bring an existing transcript under masking — once, on the send path.
+   *
+   * Three effects, and the third is the one that matters: the messages are rewritten with
+   * known values only (no detection, so commands and paths keep working), the transcript is
+   * marked so this never runs twice, and **the SDK session id is dropped** so the provider
+   * cannot replay the plaintext history it still holds. The next turn resumes from the masked
+   * messages instead.
+   *
+   * Throws if masking is on and this cannot be done: a send that silently keeps the plaintext
+   * history is exactly the failure the switch exists to prevent.
+   */
+  private async upgradeTranscriptForMasking(
+    managed: ManagedSession,
+    settings: MaskingSettings,
+  ): Promise<void> {
+    const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
+    const runtime = await getSessionRuntime(dir, settings)
+    if (!runtime) return
+
+    await this.ensureMessagesLoaded(managed)
+    const { messages, report } = runtime.upgradeHistory(managed.messages)
+
+    managed.messages = messages
+    managed.transcriptMasked = true
+    managed.sdkSessionId = undefined
+    this.persistSession(managed)
+
+    sessionLog.info(
+      `[masking] transcript upgraded for ${managed.id}: ${report.replacements} replacement(s), ${report.ids.length} id(s)`,
+    )
+  }
+
   private async getOrCreateAgent(managed: ManagedSession): Promise<AgentInstance> {
     // Refresh runtime config in-place when the connection has drifted since
     // the agent was created. May null out `managed.agent` if the in-place
@@ -4498,6 +4548,16 @@ export class SessionManager implements ISessionManager {
       provider: backendContext.provider,
       authType: backendContext.authType,
       resolvedModel: backendContext.resolvedModel,
+      // Only when it is on: a session that never enabled masking keeps the exact signature it
+      // had before this feature existed. Flipping it on (or editing the term list) then drifts
+      // the signature, which is what forces the rebuild instead of a stale runtime.
+      masking: (() => {
+        const resolved = resolveMaskingSettings({
+          ...(managed.masking ? { session: managed.masking } : {}),
+          ...(workspaceConfig?.defaults?.masking ? { workspace: workspaceConfig.defaults.masking } : {}),
+        }).settings
+        return resolved.enabled ? maskingSettingsFingerprint(resolved) : undefined
+      })(),
     }
     const runtimeSignature = buildBackendRuntimeSignature(sigInput)
     const restartSignature = buildRestartRequiredSignature(sigInput)
@@ -4546,6 +4606,23 @@ export class SessionManager implements ISessionManager {
       // ============================================================
 
       const sessionPath = getSessionStoragePath(managed.workspace.rootPath, managed.id)
+
+      // Masking, resolved per build: session override → workspace default → off. Written into
+      // the session config so the agent (which only reads `config.session.masking`) sees the
+      // effective value, not just the local one.
+      const maskingSettings: MaskingSettings = resolveMaskingSettings({
+        ...(managed.masking ? { session: managed.masking } : {}),
+        ...(loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.masking
+          ? { workspace: loadWorkspaceConfig(managed.workspace.rootPath)!.defaults!.masking! }
+          : {}),
+      }).settings
+
+      // Lazy upgrade, on the send path and not on the switch: an older transcript is brought
+      // under masking here, right before the agent is built. Dropping the SDK session id is
+      // what stops the provider from replaying the plaintext history.
+      if (maskingSettings.enabled && !managed.transcriptMasked) {
+        await this.upgradeTranscriptForMasking(managed, maskingSettings)
+      }
       const enabledSlugs = managed.enabledSourceSlugs || []
       const allSources = loadAllSources(managed.workspace.rootPath)
       const enabledSources = allSources.filter(s =>
@@ -4591,6 +4668,7 @@ export class SessionManager implements ISessionManager {
 
       const sessionConfig = {
         id: managed.id,
+        masking: maskingSettings,
         workspaceRootPath: managed.workspace.rootPath,
         sdkSessionId: managed.sdkSessionId,
         branchFromSdkSessionId: managed.branchContextStrategy === 'sdk-fork' ? managed.branchFromSdkSessionId : undefined,
