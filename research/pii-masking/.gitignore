@@ -1,0 +1,10 @@
+# Generated: corpora, checkpoints, ONNX graphs. Rebuild with fetch/serve/train.
+.work/
+
+# Model artefacts never belong in git.
+*.onnx
+*.pt
+*.safetensors
+
+__pycache__/
+.venv/

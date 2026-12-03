@@ -1,0 +1,8 @@
+# Training wants a CUDA build of torch; see README for the Windows/uv form.
+torch>=2.4
+transformers>=5.0
+onnx
+onnxruntime
+pyarrow
+psutil
+numpy

@@ -1,0 +1,46 @@
+{
+  "_note": "Hand-checked PII for the five real documents in this folder. Every string must appear verbatim in its .txt. 'other' holds the structured types the regex layer owns (phone / email / bank account / street address).",
+  "_corpus": "3,763 chars over 5 documents; two are court publications, one is a hearing notice, two are government procurement notices.",
+  "court-verdict-bribery": {
+    "source": "https://www.court.gov.cn/fabu/xiangqing/519181.html",
+    "kind": "人民法院新闻传媒总社 宣判通稿",
+    "person": ["王莉霞"],
+    "organization": ["黑龙江省大庆市中级人民法院"],
+    "other": []
+  },
+  "court-hearing-2024-07-11-a": {
+    "source": "https://www.court.gov.cn/fabu/xiangqing/451401.html",
+    "kind": "最高人民法院开庭与庭审直播公告",
+    "person": ["茹炳正", "王耀邦"],
+    "organization": ["义马煤业集团股份有限公司", "陕县鑫和煤业有限公司", "陕县鑫兴煤业有限公司"],
+    "other": []
+  },
+  "court-hearing-2024-07-11-b": {
+    "source": "https://www.court.gov.cn/fabu/xiangqing/451411.html",
+    "kind": "最高人民法院开庭与庭审直播公告",
+    "person": [],
+    "organization": ["九江银行股份有限公司合肥望江西路支行", "中铁物贸集团有限公司",
+                     "北京紫荆联合科贸有限公司", "中铁紫荆置业有限公司", "紫荆控股有限公司",
+                     "中铁物贸能源有限公司"],
+    "other": []
+  },
+  "ccgp-tender-tongji-ct": {
+    "source": "https://www.ccgp.gov.cn/cggg/zygg/gkzb/202612/t20261203_27808326.htm",
+    "kind": "政府采购公开招标公告",
+    "person": ["邓思", "杜延何", "郭栋", "胡松", "谭莉", "夏红斌", "徐建林", "陈晓君", "李智斌"],
+    "organization": ["华中科技大学同济医学院附属同济医院", "湖北路港工程咨询有限公司",
+                     "中国农业银行股份有限公司武汉武昌支行"],
+    "other": ["13720230332", "18162620221", "027-83662896", "339375795@qq.com",
+              "17030101040020299", "湖北省武汉市解放大道1095号",
+              "武汉市武昌区民主路782号洪广大酒店A座14楼"]
+  },
+  "ccgp-award-panzhihua": {
+    "source": "https://www.ccgp.gov.cn/cggg/zygg/zbgg/202612/t20261203_27808364.htm",
+    "kind": "政府采购中标公告",
+    "person": ["陈益华", "龙慧琼", "阳智", "白敬强", "钟青春", "蔡世兰", "明宇", "陆恒",
+               "熊利红", "龙福兴"],
+    "organization": ["国家税务总局攀枝花市税务局", "攀枝花市佳富农业发展有限公司",
+                     "四川思渠国际招标有限公司", "中国工商银行股份有限公司成都茶店子支行"],
+    "other": ["攀枝花市东区人民街68号1栋3层", "0812-3334935"]
+  }
+}
