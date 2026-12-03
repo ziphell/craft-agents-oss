@@ -16,6 +16,24 @@ RUNS = WORK / "models"
 ONNX = WORK / "onnx"
 DATA = HERE / "data"
 
+# The one weight that ships with the repository (12.3 MB, Apache-2.0 upstream).
+# Imports resolve here when `.work/onnx/<run>` has not been built locally, so a
+# fresh clone can evaluate without downloading or retraining anything.
+SHIPPED = HERE / "models"
+
+
+def resolve_onnx(run: str, weights: str = "model_int8.onnx") -> Path:
+    """`<work>/onnx/<run>/<weights>` if present, else the committed copy."""
+    for base in (ONNX, SHIPPED):
+        path = base / run / weights
+        if path.exists():
+            return path
+    raise SystemExit(
+        f"no {weights} for run '{run}'\n"
+        f"looked in {ONNX / run} and {SHIPPED / run}\n"
+        f"build it with: python export_onnx.py --run {run}"
+    )
+
 # A span never legitimately starts or ends with these.
 PUNCT = " \t\n\r，。、；：！？,.;:!?()（）「」\"'·-—"
 

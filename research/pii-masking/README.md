@@ -46,10 +46,13 @@ research/pii-masking/
 ├── evaluate.py          cluener | pii-bench | real | prod
 ├── requirements.txt
 ├── data/real/           5 篇真实公开文书 + 人工核对的金标
-└── .work/               生成物（语料、权重、onnx），git 忽略
+├── models/electra-kd/   **随仓库提交的 int8 权重（12.3 MB）** + 模型卡
+└── .work/               生成物（语料、训练产物、导出），git 忽略
 ```
 
 `PII_WORK` 环境变量可以把 `.work/` 挪到别处（默认在本目录下）。
+
+**交付权重在仓库里**（`models/electra-kd/model_int8.onnx`，12.3 MB）——克隆下来就能评测，不需要先训练或回下载。`evaluate.py` 在 `.work/onnx/<run>/` 找不到时会自动回落到它。由来、许可、校验和见 [models/README.md](models/README.md)。
 
 ---
 

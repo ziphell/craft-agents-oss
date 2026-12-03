@@ -1,10 +1,15 @@
 # Generated: corpora, checkpoints, ONNX graphs. Rebuild with fetch/serve/train.
 .work/
 
-# Model artefacts never belong in git.
+# Model artefacts never belong in git — with one deliberate exception below.
 *.onnx
 *.pt
 *.safetensors
+
+# The shipping weight is committed on purpose (12.3 MB) so a fresh clone can
+# evaluate, and so cross-platform builds do not have to retrain or fetch it.
+# Provenance, checksum and licence: models/README.md.
+!models/electra-kd/model_int8.onnx
 
 __pycache__/
 .venv/

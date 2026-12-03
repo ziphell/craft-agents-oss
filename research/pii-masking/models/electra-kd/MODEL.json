@@ -1,0 +1,70 @@
+{
+  "name": "pii-zh-electra-kd-int8",
+  "task": "token-classification",
+  "language": "zh",
+  "architecture": {
+    "family": "electra",
+    "base": "hfl/chinese-electra-small-discriminator",
+    "layers": 12,
+    "hidden": 256,
+    "embedding": 128,
+    "vocab": 21128,
+    "params": 12280000,
+    "head": "linear"
+  },
+  "labels": [
+    "O",
+    "B-person", "I-person", "E-person", "S-person",
+    "B-address", "I-address", "E-address", "S-address",
+    "B-organization", "I-organization", "E-organization", "S-organization"
+  ],
+  "files": {
+    "model": { "path": "model_int8.onnx", "bytes": 12847330, "sha256": "736ed219524021ad64d7937b408a0e51db8a06cc8b549f5da44a8c6625db7a28" },
+    "tokenizer": ["tokenizer.json", "tokenizer_config.json"]
+  },
+  "io": {
+    "inputs": { "input_ids": "int64[batch, seq]", "attention_mask": "int64[batch, seq]" },
+    "outputs": { "logits": "float32[batch, seq, 13]" },
+    "max_tokens_per_chunk": 250,
+    "chunk_chars": 200
+  },
+  "training": {
+    "method": "soft-label distillation",
+    "teacher": "hfl/chinese-macbert-base (fine-tuned, CLUENER dev person F1 0.917)",
+    "temperature": 2.0,
+    "alpha": 0.5,
+    "epochs": 6,
+    "data": [
+      "CLUENER2020 train (10,748 sentences, real news)",
+      "pii-bench-zh train (~5,000 template business documents, x3 weight)"
+    ]
+  },
+  "quantization": {
+    "recipe": "onnxruntime.quantization.quantize_dynamic(weight_type=QInt8, per_channel=False)",
+    "note": "Static QDQ returns all-O on this graph; see RESULTS.md section 6."
+  },
+  "metrics": {
+    "cluener_dev_person_f1": { "seed_7": 0.893, "seed_77": 0.869, "seed_123": 0.877 },
+    "cluener_dev_address_f1": 0.693,
+    "cluener_dev_organization_f1": 0.872,
+    "pii_bench_person_f1": 1.0,
+    "real_docs": { "person": "22/22", "organization": "17/17", "structured": "9/9" }
+  },
+  "runtime": {
+    "cold_load_ms": 165,
+    "rss_mb": 41,
+    "chars_per_second_40k": 44000,
+    "incremental_2k_ms": 50
+  },
+  "licenses": {
+    "model": "Apache-2.0",
+    "base": "Apache-2.0",
+    "teacher": "Apache-2.0",
+    "datasets": "Apache-2.0 (upstream redistribution terms to be reviewed before commercial release)"
+  },
+  "limits": [
+    "person F1 is 0.88 on real news, not 1.0 - a filter, not an anonymizer",
+    "transliterated foreign names are the main miss",
+    "no structured identifiers (phone/id/bank) - the regex layer owns those"
+  ]
+}

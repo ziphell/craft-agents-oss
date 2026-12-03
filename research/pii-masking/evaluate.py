@@ -20,8 +20,8 @@ import unicodedata  # noqa: F401  (kept for parity with ad-hoc scripts)
 import numpy as np
 from transformers import AutoTokenizer
 
-from common import (CLUENER_TYPE, CORPORA, DATA, LABELS, ONNX, load_onnx,
-                    onnx_tag, overlap, score, tidy)
+from common import (CLUENER_TYPE, CORPORA, DATA, LABELS, load_onnx, onnx_tag,
+                    overlap, resolve_onnx, score, tidy)
 
 RE_STRUCTURED = [
     ("phone", re.compile(r"(?<!\d)(?:1[3-9]\d{9}|0\d{2,3}-\d{7,8})(?!\d)")),
@@ -31,11 +31,9 @@ RE_STRUCTURED = [
 ]
 
 
-def load_model(run: str, which: str = "model_int8.onnx"):
-    path = ONNX / run / which
-    if not path.exists():
-        raise SystemExit(f"missing {path}; run: python export_onnx.py --run {run}")
-    tokenizer = AutoTokenizer.from_pretrained(ONNX / run)
+def load_model(run: str, weights: str = "model_int8.onnx"):
+    path = resolve_onnx(run, weights)
+    tokenizer = AutoTokenizer.from_pretrained(path.parent)
     return load_onnx(path), tokenizer
 
 
@@ -169,7 +167,7 @@ def cmd_prod(args) -> None:
         onnx_tag(session, tokenizer, LABELS, text[i:i + 400])
     inc_ms = (time.time() - started) * 1000
 
-    path = ONNX / args.run / args.weights
+    path = resolve_onnx(args.run, args.weights)
     print(f"\n### {args.run} / {args.weights}")
     print(f"  size      {path.stat().st_size / 1e6:.1f} MB")
     print(f"  cold load {load_ms:.0f} ms")
