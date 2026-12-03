@@ -44,6 +44,7 @@ research/pii-masking/
 ├── train_kd.py          软标签蒸馏
 ├── export_onnx.py       导出 + 动态 int8
 ├── evaluate.py          cluener | pii-bench | real | prod
+├── probe-request-path.ts  验证掩码/解掩码能挂在请求路径上（bun 直接跑）
 ├── requirements.txt
 ├── data/real/           5 篇真实公开文书 + 人工核对的金标
 ├── models/electra-kd/   **随仓库提交的 int8 权重（12.3 MB）** + 模型卡
@@ -84,7 +85,24 @@ python evaluate.py real --run electra-kd --min-len 2 --longest-per-start
 
 ## 4. 与 Craft 的接入点
 
-脱敏要落在**传输层**，不是工具层——出口太多（`Read`、Bash stdout、Grep、浏览器、MCP 源、系统提示），唯一全经过的地方是 `packages/shared/src/unified-network-interceptor.ts` 的 `interceptedFetch()`：它在 SDK 子进程里预加载，body 已经 `JSON.parse` 完、`JSON.stringify` 之前。请求侧掩码、SSE 侧解掩码，模型与映射表都留在本机。
+脱敏要落在**传输层**，不是工具层——出口太多（`Read`、Bash stdout、Grep、浏览器、MCP 源、系统提示），逐处打补丁必然漏。
+
+**但"传输层"在当前的 Craft 里不等于 `unified-network-interceptor.ts`。** 核实过（2026-12-03）：
+
+- 那个拦截器靠 Bun 的 `--preload` 注入，而 Claude 后端从 SDK 0.2.113 起改成**原生二进制，不吃 `--preload`**。`interceptorBundlePath` 在全仓只有一个消费者：`drivers/pi.ts`。
+- `apps/electron/scripts/build-dmg.sh` 与 `build-win.ps1` 的注释写得很直白：*"the Claude native binary doesn't accept Bun's --preload, so the Claude code path no longer uses these… Phase 2 will reintroduce equivalent functionality for Claude via SDK hooks or a local proxy."*
+
+所以 **Pi 后端有现成钩子，Claude 后端没有**。对 Claude 那条路，需要的是**本地 HTTP 代理**：
+
+```
+Claude 原生二进制 --HTTP--> 127.0.0.1:<port>（代理：请求侧掩码、SSE 侧解掩码）--> api.anthropic.com
+```
+
+现有 plumbing 已经支持：`SessionManager` → `claude-agent` → SDK 子进程的 `envOverrides` 里可以放 `ANTHROPIC_BASE_URL`（`factory.ts:771`、`llm-connections.ts:1534`）。代理这一层的好处是**对所有后端一致**，不用去碰 SDK 内部。
+
+**已验证**（`probe-request-path.ts`，`bun research/pii-masking/probe-request-path.ts`）：在拦截器外层做掩码/解掩码，请求体与 SSE 都能改，包括把 SSE 切成 102 块、每块 7 字节（切断行、切断 JSON、切断占位符）的情况。8 项断言全通过。
+
+**未验证**：Claude 订阅（OAuth）连接能否接受自定义 `baseUrl`——技术上只是换个 host 转发同一个 `Authorization` 头，但 SDK 是否允许 OAuth 走非默认 host，没实测。
 
 三个已知漏点，接入时必须处理：
 
@@ -92,11 +110,9 @@ python evaluate.py real --run electra-kd --min-len 2 --longest-per-start
 - **系统提示**里的项目记忆、`AGENTS.md`、source guide 同样每轮外发，掩码要覆盖 `system` 字段（但别掩工具定义和 schema）。
 - **工具参数**要还原并校验：模型输出 `⟦P3⟧` 当路径时必须还原成真名；还原后若仍残留占位符，拒绝这次调用。
 
----
-
 ## 5. 还没做
 
-- **拦截器接入本身**（`maskRequestBody` / SSE 解掩码 / 工具参数还原 / 映射表加密）——本目录只到"模型可用"为止。
+- **接入层本身**：本地代理（或 Pi 的钩子）、SSE 解掩码、工具参数还原与校验、映射表加密——本目录只到"模型可用"与"机制可行"为止。
 - **人名召回的最后 0.12**：漏的主要是音译外国人名（穆里尼奥、鲁斯科），中文公文里少见。
 - **int8 种子方差收紧**：目前 3 个 seed 给出 0.869–0.893，对外报 0.88 ± 0.01。要写进产品说明应跑 5–10 个 seed。
 - **机构名的合并规则**：`内蒙古自治区党委` 现在会被拆成三片，覆盖是全的但可读性差。
