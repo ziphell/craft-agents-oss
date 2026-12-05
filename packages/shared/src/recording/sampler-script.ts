@@ -125,6 +125,7 @@ export function buildSamplerScript(url: string, options: VideoSampleOptions): st
   // match. The floor keeps a zero from turning "keep what changed" into "keep all of it".
   const changeThreshold = Math.min(1, Math.max(0.0005, options.changeThreshold ?? VIDEO_CHANGE_THRESHOLD))
   return `(async () => {
+  const probeOnly = ${options.probeOnly ? 'true' : 'false'}
   const video = document.createElement('video')
   video.muted = true
   video.playsInline = true
@@ -152,7 +153,9 @@ export function buildSamplerScript(url: string, options: VideoSampleOptions): st
 
   const width = video.videoWidth
   const height = video.videoHeight
-  if (!width || !height) return { error: 'the recording reports no picture size' }
+  // An audio-only file has no picture. A probe reports that as a fact — width/height 0, which
+  // decodes to viewport null — while a read that needs frames still refuses.
+  if (!probeOnly && (!width || !height)) return { error: 'the recording reports no picture size' }
 
   // The canvas is what the frames come out at, and it is the only place the output gets smaller:
   // scaling here means the JPEG is encoded small rather than made big and then shrunk. **Only
@@ -202,7 +205,7 @@ export function buildSamplerScript(url: string, options: VideoSampleOptions): st
   if (durationMs <= 0) return { error: 'the recording is empty', errorKind: 'file' }
 
   // A probe stops here: the length and the picture size are the answer, and no seek is spent.
-  if (${options.probeOnly ? 'true' : 'false'}) return { durationMs, width, height, truncated: false, frames: [] }
+  if (probeOnly) return { durationMs, width, height, truncated: false, frames: [] }
 
   const frames = []
   // What \`changes\` mode compares against: the pixels of the last frame it **kept**. Null until

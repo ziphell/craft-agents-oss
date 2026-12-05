@@ -6,7 +6,7 @@
  * satisfy it at runtime.
  */
 
-import type { Workspace, WorkspaceInfo, ActiveSessionInfo } from '@craft-agent/core/types'
+import type { Workspace, WorkspaceInfo, ActiveSessionInfo, Message } from '@craft-agent/core/types'
 import type { StoredAttachment, AnnotationV1 } from '@craft-agent/core/types'
 import type { PermissionMode } from '@craft-agent/shared/agent/mode-types'
 import type { ThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
@@ -50,6 +50,13 @@ export interface ISessionManager {
    * history — see `SessionManager.getSession`.
    */
   getSession(sessionId: string, messagePage?: { limit?: number; before?: string }): Promise<Session | null>
+  /**
+   * Put real values back into stored messages for display. Storage keeps the masked form
+   * after an upgrade; the person must still read what they wrote. No-op without a map.
+   */
+  restoreMessagesForDisplay(sessionId: string, messages: Message[]): Promise<Message[]>
+  /** Restore one stored string (a list preview) with the session's map. */
+  restoreTextForSession(sessionDir: string, text: string): Promise<string>
   /** Creates a session and (unless `internal.emitCreatedEvent === false`) announces it to its
    *  workspace, leaving out `internal.excludeClientId` — the caller that adds it from the return
    *  value and does not need the event. */
@@ -91,6 +98,8 @@ export interface ISessionManager {
 
   setSessionPermissionMode(sessionId: string, mode: PermissionMode): void
   setSessionThinkingLevel(sessionId: string, level: ThinkingLevel): void
+  /** Set this conversation's masking override (the session layer). */
+  setSessionMasking(sessionId: string, enabled: boolean | null): void
   updateWorkingDirectory(sessionId: string, path: string): void
   setSessionSources(sessionId: string, sourceSlugs: string[]): Promise<void>
   setSessionLabels(sessionId: string, labels: string[]): void

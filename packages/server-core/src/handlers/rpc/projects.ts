@@ -7,8 +7,7 @@ import type { HandlerDeps } from '../handler-deps'
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.projects.GET,
   RPC_CHANNELS.projects.GET_ONE,
-  RPC_CHANNELS.projects.LAYERS,
-  RPC_CHANNELS.projects.PROVENANCE,
+  RPC_CHANNELS.projects.PLANS,
   RPC_CHANNELS.projects.FILES,
   RPC_CHANNELS.projects.CREATE,
   RPC_CHANNELS.projects.UPDATE,
@@ -98,27 +97,20 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
       ?? loadProjectById(workspace.rootPath, projectIdOrSlug)
   })
 
-  // Read one project's work report — its goal, specs and plans — from its own folder
-  server.handle(RPC_CHANNELS.projects.LAYERS, async (_ctx, workspaceId: string, projectSlug: string) => {
+  // Read the plans written by this project's conversations. The files stay in their session
+  // folders; this is a reading across them, not a second store.
+  server.handle(RPC_CHANNELS.projects.PLANS, async (_ctx, workspaceId: string, projectSlug: string) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
-    if (!workspace) return null
-    const { buildProjectLayers } = await import('@craft-agent/shared/projects')
-    return buildProjectLayers(workspace.rootPath, projectSlug)
-  })
-
-  // What this project's files were made from — the notes beside them, read as they are
-  server.handle(RPC_CHANNELS.projects.PROVENANCE, async (_ctx, workspaceId: string, projectSlug: string) => {
-    const workspace = getWorkspaceByNameOrId(workspaceId)
-    if (!workspace) return { dir: '', records: [] }
+    if (!workspace) return []
     const { loadProject } = await import('@craft-agent/shared/projects')
     const project = loadProject(workspace.rootPath, projectSlug)
-    if (!project) return { dir: '', records: [] }
-    const { readGenerationRecords } = await import('@craft-agent/shared/provenance/storage')
+    if (!project) return []
+    const { listProjectPlanFiles } = await import('@craft-agent/shared/sessions')
     try {
-      return { dir: project.folderPath, records: readGenerationRecords(project.folderPath) }
+      return listProjectPlanFiles(workspace.rootPath, project.config.id)
     } catch (error) {
-      log.error('Failed to read provenance:', error)
-      return { dir: project.folderPath, records: [] }
+      log.error('Failed to list project plans:', error)
+      return []
     }
   })
 
@@ -165,7 +157,22 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
     const { updateProject } = await import('@craft-agent/shared/projects')
 
-    const updated = updateProject(workspace.rootPath, projectSlug, patch)
+    // Masking is validated on write, like the workspace setting: an invalid regex or a
+    // one-character term is normalized (or dropped) here rather than reaching the pipeline.
+    // Only the keys the caller sent are stored — an absent field inherits the workspace, while
+    // a filled one (even an empty list) is this project's own decision. Terms keep their
+    // per-term `false` entries, which is how a project switches off one workspace term.
+    let resolvedPatch = patch
+    if ('masking' in patch && patch.masking && typeof patch.masking === 'object') {
+      const { normalizeMaskingOverride } = await import('@craft-agent/shared/masking')
+      const normalized = normalizeMaskingOverride(patch.masking).settings as unknown as Record<string, unknown>
+      const override: Record<string, unknown> = {}
+      for (const key of Object.keys(patch.masking as Record<string, unknown>)) {
+        if (normalized[key] !== undefined) override[key] = normalized[key]
+      }
+      resolvedPatch = { ...patch, masking: override }
+    }
+    const updated = updateProject(workspace.rootPath, projectSlug, resolvedPatch)
 
     // A project default is inherited by conversations with no own pick; the top bar resolves
     // against it, so a change has to reach windows other than the one that saved it.
@@ -242,13 +249,13 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     return listProjectLibrary(workspace.rootPath, projectSlug)
   })
 
-  // Change one asset's tags, note or board layout. Only the library index is written.
+  // Change one asset's tags or note. Only the library index is written.
   server.handle(RPC_CHANNELS.projects.UPDATE_ASSET_META, async (
     _ctx,
     workspaceId: string,
     projectSlug: string,
     assetPath: string,
-    patch: { tags?: string[]; note?: string; layout?: import('@craft-agent/shared/library').AssetLayout | null },
+    patch: { tags?: string[]; note?: string },
   ) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`)
@@ -256,16 +263,12 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
       listProjectLibrary,
       setProjectAssetTags,
       setProjectAssetNote,
-      setProjectAssetLayout,
     } = await import('@craft-agent/shared/projects')
     if (Array.isArray(patch?.tags)) {
       setProjectAssetTags(workspace.rootPath, projectSlug, assetPath, patch.tags, 'human')
     }
     if (typeof patch?.note === 'string') {
       setProjectAssetNote(workspace.rootPath, projectSlug, assetPath, patch.note, 'human')
-    }
-    if (patch?.layout !== undefined) {
-      setProjectAssetLayout(workspace.rootPath, projectSlug, assetPath, patch.layout, 'human')
     }
     await broadcastChanged(workspaceId, workspace.rootPath)
     return listProjectLibrary(workspace.rootPath, projectSlug)

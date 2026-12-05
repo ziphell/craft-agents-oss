@@ -189,7 +189,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
    * does. `pathToFileURL` is the one that knows, and it lives here.
    *
    * The path is put through the same gate every other way in (`validateFilePath`: absolute, and
-   * inside the home directory, the temp directory, the workspace root or its working directory
+   * inside the home directory, the temp directory, the workspace root or a project's working directory
    * — with sensitive names like `.ssh/`, `.env` and `*.pem` refused everywhere) — one click must
    * not be able to reach more than another. It is also what resolves `..` and symlinks, so the
    * tab's address is the file's real one, and it refuses a path that is not a **file**: a

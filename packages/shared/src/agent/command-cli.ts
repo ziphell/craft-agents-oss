@@ -19,7 +19,7 @@
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import type { BrowserPaneFns } from './browser-pane.ts';
-import { resolveContentRoots, resolveFilePath } from './content-paths.ts';
+import { resolveContentFolders, resolveFilePath } from './content-paths.ts';
 
 export interface BrowserCommandImage {
   data: string;
@@ -373,26 +373,25 @@ function extractProfileTarget(parts: string[]): { parts: string[]; profile: stri
 /**
  * The absolute path a command's `--file` names.
  *
- * A relative path is counted from the **workspace root**, which is what a path like
- * `scripts/probe.js` is counted from. Deliberately not a second base: the same string
- * meaning two different files is how the wrong script gets injected. `~/…` is expanded;
- * an absolute path is used as it is.
+ * A relative path is counted from the base the caller names — the session folder for a
+ * conversation. Deliberately one base per call: the same string meaning two different files is how
+ * the wrong script gets injected. `~/…` is expanded; an absolute path is used as it is.
  */
-export function resolveLocalPath(filePath: string, workspaceRootPath?: string): string {
+export function resolveLocalPath(filePath: string, baseDir?: string): string {
   const requested = filePath === '~' || filePath.startsWith('~/') || filePath.startsWith('~\\')
     ? resolve(homedir(), filePath.slice(2))
     : filePath;
 
   if (isAbsolute(requested)) return requested;
 
-  if (!workspaceRootPath) {
+  if (!baseDir) {
     throw new Error(
-      `--file: "${filePath}" is not absolute and there is no workspace to count a relative path from. ` +
+      `"${filePath}" is not absolute and there is no session folder to count a relative path from. ` +
       'Pass an absolute path.',
     );
   }
 
-  return resolve(workspaceRootPath, requested);
+  return resolve(baseDir, requested);
 }
 
 /** What a door needs to know to find the conversation's own files. */
@@ -403,22 +402,21 @@ export interface ToolPathContext {
   sessionWorkingDirectory?: string;
 }
 
-/** The conversation's content root — the project folder, or its session folder. */
-export function contentRootOf(context: ToolPathContext): string | null {
-  const roots = resolveContentRoots(context);
-  return roots.ok ? roots.roots.contentRoot : null;
+/** The session folder — where bare paths and default outputs go. */
+export function sessionDirOf(context: ToolPathContext): string | null {
+  const roots = resolveContentFolders({ ...context, hostFolder: context.sessionWorkingDirectory });
+  return roots.ok ? roots.roots.sessionDir : null;
 }
 
 /**
  * One path from a command, as a real file.
  *
- * An absolute path is taken as it is; a handle (`assets/x`, `session:x`, `project:x`, …) is resolved
- * against the conversation's roots. Without a root — a host that knows neither workspace nor
- * session — a relative path falls back to the workspace-root rule, which is what it always was.
+ * An absolute path is taken as it is; a relative one counts from the session folder. A host with
+ * no session folder falls back to the workspace-root rule, which is what it always was.
  */
 export function resolveToolPath(raw: string, context: ToolPathContext): string {
   if (isAbsolute(raw)) return raw;
-  const roots = resolveContentRoots(context);
+  const roots = resolveContentFolders({ ...context, hostFolder: context.sessionWorkingDirectory });
   if (roots.ok) {
     const resolved = resolveFilePath(raw, roots.roots);
     if (!resolved.ok) throw new Error(resolved.error);
@@ -437,6 +435,14 @@ export interface ToolCommandArgs {
   platform?: NodeJS.Platform
   /** Injected by a test so a model call does not reach the network. */
   fetchImpl?: typeof fetch
+  /**
+   * Egress masking for a door that hands content to another model. `recording_tool` uses it for
+   * decoded frames and for the transcript `understand` sends; absent means masking is off.
+   */
+  masking?: {
+    maskImage?: (data: string, mimeType: string) => Promise<{ data: string; mimeType: string }>
+    maskText?: (text: string) => Promise<string>
+  }
   /** Where a relative `--file` path is counted from (the workspace root). */
   workspaceRootPath?: string
   /**
@@ -455,10 +461,10 @@ export interface ToolCommandArgs {
    */
   hasProject?: boolean
   /**
-   * The session's own working directory — the project folder when the session is in one.
+   * The session's own working directory — the directory the conversation works in.
    *
-   * A door that works on the project's own files counts its default path from here rather than
-   * from the workspace root.
+   * A door's *default* path base is the session folder (`sessionDirOf`); this is only the
+   * directory a command runs in.
    */
   sessionWorkingDirectory?: string
 
@@ -519,6 +525,8 @@ export interface ToolCommandContext {
   workspaceRootPath?: string
   /** Injected by a test so a model call does not reach the network. */
   fetchImpl?: typeof fetch
+  /** Egress masking for a door that hands content to another model (`recording_tool`). */
+  masking?: ToolCommandArgs['masking']
   /** The workspace project this conversation is bound to, when the host knows it. */
   projectId?: string
   /** The session's own working directory — the project folder when the session is in one. */
@@ -644,6 +652,7 @@ export function createCommandRunner(
       sessionId: args.sessionId,
       workspaceRootPath: args.workspaceRootPath,
       ...(args.fetchImpl ? { fetchImpl: args.fetchImpl } : {}),
+      ...(args.masking ? { masking: args.masking } : {}),
       ...(args.projectId ? { projectId: args.projectId } : {}),
       ...(args.sessionWorkingDirectory ? { sessionWorkingDirectory: args.sessionWorkingDirectory } : {}),
       platform: args.platform,

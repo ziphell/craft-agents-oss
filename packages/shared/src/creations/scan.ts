@@ -18,22 +18,18 @@
  * split cost 164 ms.
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
+import { join, relative, isAbsolute, resolve, sep } from 'node:path'
 import { extractArtifacts } from './extract'
 import {
   formatOfPath,
   isBookkeepingPath,
-  isMediaFormat,
   isWorkFormat,
-  MEDIA_FORMATS,
   normalizeArtifactPath,
   placeOfPath,
   titleOfPath,
 } from './paths'
-import { readGenerationRecord } from '../provenance/storage'
-import { recordPathFor } from '../provenance/paths'
 import {
   CREATIONS_INDEX_VERSION,
   type Creation,
@@ -53,6 +49,8 @@ interface SessionHit {
   projectSlug: string | null
   role: 'created' | 'modified'
   explicit: boolean
+  /** True when the path sits under this conversation's working directory (not its session folder). */
+  inWorkingDirectory: boolean
   tool: string
   messageId: string
   turnId: string | null
@@ -184,7 +182,7 @@ async function parseSession(
       // Documents are works. A picture, clip or recording is one only when a tool **named it as an
       // output**: `Write` of a png is a copied file, while `media_tool generate --out`, a drawio
       // export or a converted image is something produced. Data files stay out either way.
-      if (!isWorkFormat(format) && !(isMediaFormat(format) && hit.explicit)) continue
+      if (!isWorkFormat(format)) continue
       // The app's own scratchpad is not something the agent made for a person.
       if (isBookkeepingPath(path, workspaceRootPath)) continue
       // One tool call naming the same path twice (an `--out` and a `--to`) is one event.
@@ -199,6 +197,11 @@ async function parseSession(
         projectSlug: place.projectSlug,
         role: hit.role,
         explicit: hit.explicit,
+        // A file under the conversation's working directory is the agent's own output there. It
+        // is not scanned for — the tool call is the record; this only says which folder it was
+        // working in, so a created file can be told apart from machinery elsewhere.
+        inWorkingDirectory:
+          resolve(cwd) !== resolve(sessionDir) && isUnder(cwd, path),
         tool: hit.tool,
         messageId: record.id ?? '',
         turnId: record.turnId ?? null,
@@ -210,19 +213,30 @@ async function parseSession(
   return { header, hits, toolRecords }
 }
 
+/** Is `target` the same as `root`, or inside it? */
+function isUnder(root: string, target: string): boolean {
+  const rel = relative(resolve(root), resolve(target))
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`) && !rel.startsWith('../'))
+}
+
 /**
- * A file an agent edited in a source tree is not a work.
+ * Whether a recorded path is a work the library shows.
  *
- * This is the one rule that keeps the library from becoming a second file browser: `Write` of a
- * new `README.md` inside a checkout, and `Edit` of an i18n locale, both land in `source` and stay
- * out — unless a tool named that path as an **output**, which is a decision, not an accident.
+ * The transcript is the registry: a file a tool named **as created** is a work wherever it lives
+ * — the session folder, a project, or a working directory outside the workspace. No directory is
+ * scanned to find those: an arbitrary working tree is unbounded and private, and the tool call
+ * already says who made the file.
  *
- * Being inside a project is not enough either: a project's root holds the agent's own memory file
- * and its config, and neither is a deliverable (see `isBookkeepingPath`).
+ * A **modified** file is different: editing a source file in place is work on the codebase, not a
+ * deliverable, so it stays behind the `includeSources` switch. Machinery and bookkeeping paths are
+ * filtered before this point (`isBookkeepingPath`), so a skill or `MEMORY.md` never reaches here.
  */
 function worthShowing(hit: SessionHit, query: CreationsQuery): boolean {
   if (hit.place === 'session' || hit.place === 'project') return true
   if (hit.explicit) return true
+  // Created inside the conversation's working directory: the tool call is the record, and the
+  // library does not need to scan that directory to know it exists.
+  if (hit.inWorkingDirectory && hit.role === 'created') return true
   return query.includeSources === true
 }
 
@@ -372,106 +386,6 @@ function discoverDocuments(
       origins: [origin],
       last: origin,
       explicit: false,
-    })
-  }
-  return creations
-}
-
-/**
- * Generated media the transcripts never named, proven by the note beside the file.
- *
- * A generated picture usually lands in `assets/` — the canvas writes there, and `media_tool` falls
- * back there when no `--out` is given — so the path never appears in a tool call. The `.gen.json`
- * note is the proof that it was made rather than copied, and reading it is what keeps uploads and
- * screenshots out: a file is a work here only because something recorded how it was produced.
- *
- * An ordinary conversation has no asset panel; this is how its generated pictures and clips still
- * reach the library. Both session folders and project folders are read, because a canvas makes its
- * pictures in the project while an unbound conversation makes them in its own folder.
- */
-function discoverGeneratedMedia(
-  workspaceRootPath: string,
-  already: ReadonlyMap<string, Creation>,
-  cache: CreationsCache,
-): Creation[] {
-  const found: string[] = []
-
-  const sessionsRoot = join(workspaceRootPath, 'sessions')
-  let sessionIds: string[] = []
-  try {
-    sessionIds = readdirSync(sessionsRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-  } catch {
-    sessionIds = []
-  }
-  for (const sessionId of sessionIds) {
-    documentsIn(join(sessionsRoot, sessionId, 'assets'), found, 2, MEDIA_FORMATS)
-  }
-
-  const projectsRoot = join(workspaceRootPath, 'projects')
-  let projectSlugs: string[] = []
-  try {
-    projectSlugs = readdirSync(projectsRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name)
-  } catch {
-    projectSlugs = []
-  }
-  for (const slug of projectSlugs) {
-    documentsIn(join(projectsRoot, slug, 'assets'), found, 3, MEDIA_FORMATS)
-  }
-
-  const creations: Creation[] = []
-  for (const path of found) {
-    if (already.has(path)) continue
-    const format = formatOfPath(path)
-    if (!format || !isMediaFormat(format)) continue
-    // The note is the source: no note, no claim that this file was produced.
-    if (!existsSync(recordPathFor(path))) continue
-    if (isBookkeepingPath(path, workspaceRootPath)) continue
-    const place = placeOfPath(path, workspaceRootPath)
-    if (place.place !== 'session' && place.place !== 'project') continue
-
-    const record = readGenerationRecord(path)
-    // A session folder names its session; a project file can only learn it from the note, which
-    // the agent's own path writes. A canvas generation has none — the panel is not a conversation.
-    const folderSessionId =
-      place.place === 'session'
-        ? (relative(sessionsRoot, path).split(sep)[0] ?? '')
-        : ''
-    const sessionId = folderSessionId || record?.session || ''
-    let at = record?.at ?? 0
-    if (!at) {
-      try {
-        at = statSync(path).mtimeMs
-      } catch {
-        continue
-      }
-    }
-    const origin: CreationOrigin = {
-      sessionId,
-      sessionName: sessionId ? (cache.sessions.get(sessionId)?.name ?? null) : null,
-      messageId: '',
-      turnId: null,
-      at,
-      tool: 'media',
-      role: 'created',
-    }
-    creations.push({
-      id: path,
-      path,
-      title: titleOfPath(path),
-      format,
-      place: place.place,
-      projectSlug: place.projectSlug,
-      projectSlugs: [],
-      bytes: 0,
-      mtimeMs: at,
-      exists: true,
-      origins: [origin],
-      last: origin,
-      explicit: true,
     })
   }
   return creations
@@ -673,9 +587,6 @@ export async function refreshCreations(
   // disk is a fact.
   for (const found of [
     ...discoverDocuments(workspaceRootPath, byPath, cache),
-    // Generated media is attributed by its note, not by folder alone: the `.gen.json` is what says
-    // "made", which is why a dropped-in picture stays out.
-    ...discoverGeneratedMedia(workspaceRootPath, byPath, cache),
   ]) {
     byPath.set(found.path, found)
     stats.discovered += 1

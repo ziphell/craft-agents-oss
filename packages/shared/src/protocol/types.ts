@@ -97,7 +97,7 @@ export interface ClientInfo {
    */
   allowedRoots?: string[]
   /**
-   * The directory under which this install keeps one working directory per (hub, workspace):
+   * The directory under which this install keeps one scratch root per (hub, workspace):
    * `<hubRootBase>/<hub device id>/<workspace id>`, used when a call omits `cwd`. Informational:
    * the hub does not derive authorization from it.
    */
@@ -199,6 +199,7 @@ export type ErrorCode =
   | 'SESSION_ID_CONFLICT'
   /** Manual compaction needs the whole turn; the sender must wait or stop it first. */
   | 'COMPACTION_UNAVAILABLE'
+  | 'MASKING_REFUSED'
   /** Starting or switching a conversation needs an idle session. */
   | 'CONVERSATION_UNAVAILABLE'
   /** `/reset --summary` could not summarize, so nothing was archived. */
@@ -230,6 +231,7 @@ const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   'SESSION_NOT_IDLE',
   'SESSION_ID_CONFLICT',
   'COMPACTION_UNAVAILABLE',
+  'MASKING_REFUSED',
   'CONVERSATION_UNAVAILABLE',
   'CONVERSATION_SUMMARY_FAILED',
   'REWIND_UNAVAILABLE',

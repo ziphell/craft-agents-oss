@@ -1,11 +1,10 @@
 /**
  * Work report — one report of a project's layers, derived from its files.
  *
- * A project's thinking is written down in **three layers**, each a file in the project's own
- * folder: the goal (`goal.md`, one file at the root), the specifications (`*.spec.md`, one file
- * per spec) and the plans (`*.plan.md`, one file per plan). A spec and a plan that share a stem
- * are the two layers of **one piece of work** (`cart.spec.md` and `cart.plan.md`), which is why
- * the report groups by stem rather than listing the files flat.
+ * A project's thinking is written down in **two layers**, each a file in the project's own
+ * folder: the goal (`goal.md`, one file at the root) and the specifications (`*.spec.md`, one
+ * file per spec). A plan is execution, not intent: it is one `*.plan.md` in the conversation's
+ * own `plans/` folder, so it is not read here.
  *
  * Composes the derived facts (the layers, the links, the files) into one report, so the state of
  * a folder can be inspected without opening the filesystem by hand.
@@ -21,41 +20,24 @@ import { notice, rawNotice, type SpecNotice } from './notices.ts'
 import { parseSpecDocument, readSpecDocuments } from './spec-docs.ts'
 import { readSpecLinks, type SpecLink } from './links.ts'
 import {
-  PLAN_SUFFIX,
-  SPEC_SUFFIX,
   isGoalFile,
-  isPlanFile,
   isSpecEntryFile,
   isSpecFile,
 } from './spec-names.ts'
 import { listFiles, type FolderFile } from './files.ts'
 
 /**
- * One layer's document — a spec or a plan — as its own file states it.
+ * One layer's document — a spec — as its own file states it.
  *
- * The layer is a file (`<name>.spec.md`, `<name>.plan.md`), so its **path** is its identity and
- * its title is the file's first heading (or its own file name). The workbench keeps no statement
- * of what implements a spec: that would be a second description of the work, and it would go stale
- * the moment a file changed.
+ * The layer is a file (`<name>.spec.md`), so its **path** is its identity and its title is the
+ * file's first heading (or its own file name). The workbench keeps no statement of what
+ * implements a spec: that would be a second description of the work, and it would go stale the
+ * moment a file changed.
  */
 export interface LayerDocument {
   /** The layer file's folder-relative path — its identity. */
   file: string
   title: string
-}
-
-/**
- * One piece of work — the layers written for one stem.
- *
- * The stem is the file's name with its layer suffix stripped, relative to the folder: `cart`,
- * `docs/cart`. Each layer is optional, and a piece with a spec and no plan (or a plan and no spec)
- * is simply a piece whose other layer has not been written — not a fault for the report to raise.
- */
-interface WorkPiece {
-  /** The layer files' stem, folder-relative — the piece's identity. */
-  stem: string
-  spec: LayerDocument | null
-  plan: LayerDocument | null
 }
 
 export interface WorkLayers {
@@ -76,10 +58,10 @@ export interface WorkLayers {
    */
   entry: FolderFile | null
   /**
-   * The pieces of work, grouped by stem and in stem order. Each piece carries the spec written for
-   * that stem, the plan written for it, or both — whichever layers the folder holds.
+   * The specifications, in path order. One `*.spec.md` is one spec; the entry `spec.md` is not
+   * one (its name ends in `.md`, not `.spec.md`), so it is named separately above.
    */
-  pieces: WorkPiece[]
+  specs: LayerDocument[]
   /**
    * Everything else in the folder, in **any format** and recursively — the material and the work's
    * own files. The folder is the author's and there is no rule about what may sit in it
@@ -134,7 +116,7 @@ export interface WorkLayers {
 export function buildWorkLayers(dir: string, slug: string): WorkLayers {
   // The specification: one spec per `*.spec.md` file of the folder, in path order
   // (`spec-docs.ts`). Read here rather than through a derived layer, because a spec is only a file
-  // — nothing claims to implement it. The plans are read by title below, the same way.
+  // — nothing claims to implement it.
   const documents = readSpecDocuments(dir)
   // The folder's files, recursively: any format and any name, minus hidden entries (`listFiles`
   // says why that is the one rule). This is the work as material, a narrower question than "what
@@ -153,34 +135,15 @@ export function buildWorkLayers(dir: string, slug: string): WorkLayers {
   // could not be read. A file it could not read has no title here, and falls back to its name.
   const specTitles = new Map(documents.specs.map((spec) => [spec.file, spec.title]))
 
-  // The pieces, grouped by stem. A spec and a plan sharing a stem meet here as the two layers of
-  // one piece; a layer written without the other still makes a piece, with the other one null.
-  const pieces = new Map<string, WorkPiece>()
-  const pieceFor = (stem: string): WorkPiece => {
-    let piece = pieces.get(stem)
-    if (!piece) {
-      piece = { stem, spec: null, plan: null }
-      pieces.set(stem, piece)
-    }
-    return piece
-  }
-
-  for (const file of allFiles) {
-    // The stem is the file's own path with its layer suffix stripped — the suffix by the same
-    // predicate that recognised the file (`isSpecFile` / `isPlanFile`), so `cart.spec.md` and
-    // `docs/cart.plan.md` give the stems `cart` and `docs/cart`.
-    if (isSpecFile(file.name)) {
-      const piece = pieceFor(file.name.slice(0, -SPEC_SUFFIX.length))
-      if (!piece.spec) {
-        piece.spec = { file: file.name, title: specTitles.get(file.name) ?? file.name }
-      }
-    } else if (isPlanFile(file.name)) {
-      const piece = pieceFor(file.name.slice(0, -PLAN_SUFFIX.length))
-      if (!piece.plan) {
-        piece.plan = { file: file.name, title: layerTitle(file.path, file.name) }
-      }
-    }
-  }
+  // The specs, in path order. One `*.spec.md` file is one spec; its folder-relative path is its
+  // identity, and its title comes from the document reader (falling back to its name when the
+  // first heading is missing or the file cannot be read).
+  const specs: LayerDocument[] = allFiles
+    .filter((file) => isSpecFile(file.name))
+    .map((file) => ({
+      file: file.name,
+      title: specTitles.get(file.name) ?? file.name,
+    }))
 
   const goalFile = allFiles.find((file) => file.name === goalName) ?? null
   const goal = goalFile
@@ -188,13 +151,14 @@ export function buildWorkLayers(dir: string, slug: string): WorkLayers {
     : null
   const entry = allFiles.find((file) => file.name === entryName) ?? null
 
-  // What is left once the goal, the entry and the layer files are named elsewhere.
+  // What is left once the goal, the entry and the specs are named elsewhere. A plan file that a
+  // person happens to keep in the project is material like anything else — plans belong to
+  // conversations now.
   const files = allFiles.filter(
     (file) =>
       file.name !== goalName &&
       file.name !== entryName &&
-      !isSpecFile(file.name) &&
-      !isPlanFile(file.name),
+      !isSpecFile(file.name),
   )
 
   // What could not be read as written — the pictures that disagree with their own source. The fact
@@ -208,7 +172,7 @@ export function buildWorkLayers(dir: string, slug: string): WorkLayers {
     dir,
     goal,
     entry,
-    pieces: [...pieces.values()].sort((a, b) => (a.stem < b.stem ? -1 : a.stem > b.stem ? 1 : 0)),
+    specs,
     files,
     links: linkReport.links,
     unresolved: {
@@ -227,7 +191,7 @@ export function buildWorkLayers(dir: string, slug: string): WorkLayers {
 
 /**
  * A document's title — its first markdown heading, or its own file name when it has none (or
- * cannot be read). The one reading the goal and the plans need; a spec's title travels with
+ * cannot be read). The one reading the goal needs; a spec's title travels with
  * `spec-docs.ts`, which reads the same file for its prose too.
  */
 function layerTitle(path: string, name: string): string {

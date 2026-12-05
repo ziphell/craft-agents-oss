@@ -108,11 +108,8 @@ const FORMAT_META: Record<CreationFormat, { icon: typeof FileText; tint: string 
  *
  * Two dimensions, and neither is "where the file sits":
  *
- * - **what it is** — documents first, then the three media categories. `json`/`csv`/`text` are data
- *   files and have no chip. Media chips are always offered, even at zero, so the page says what it
- *   can hold before anything has been made; their cards still appear only when a tool named the
- *   file as an output or a `.gen.json` note proves it was generated (see `WORK_FORMATS` /
- *   `MEDIA_FORMATS`), so an uploaded picture is not here.
+ * - **what it is** — documents only. `json`/`csv`/`text` are data files and have no chip, and
+ *   images, videos and audio belong to the asset library rather than to Creations.
  * - **which project it was made for** — the fact a person actually looks for. It is not the folder
  *   (`place`), because an agent writes into `sessions/<id>/`: the folder names a project for almost
  *   nothing. `projectSlugs` folds the folder together with the project each origin conversation
@@ -131,20 +128,10 @@ const FORMAT_ORDER: CreationFormat[] = [
   'xlsx',
   'pptx',
   'pdf',
-  'image',
-  'video',
-  'audio',
 ]
 
-/** The three media categories: shown as chips whether or not the library holds any yet. */
-const MEDIA_FORMATS: ReadonlySet<CreationFormat> = new Set<CreationFormat>(['image', 'video', 'audio'])
-
 /** A category reads as a word; a document format keeps its extension, which is what people call it. */
-const FORMAT_LABEL_KEY: Partial<Record<CreationFormat, string>> = {
-  image: 'library.image',
-  video: 'library.video',
-  audio: 'library.audio',
-}
+const FORMAT_LABEL_KEY: Partial<Record<CreationFormat, string>> = {}
 
 /** Formats the host can draw. The rest keep their badge — no round trip for a picture that cannot exist. */
 const POSTER_FORMATS: ReadonlySet<CreationFormat> = new Set([
@@ -789,7 +776,7 @@ export function CreationsHome() {
         <button type="button" className={chip(formatFilter === 'all')} onClick={() => setFormatFilter('all')}>
           {t('creations.allFormats')}
         </button>
-        {FORMAT_ORDER.filter((format) => counts.has(format) || MEDIA_FORMATS.has(format)).map((format) => (
+        {FORMAT_ORDER.filter((format) => counts.has(format)).map((format) => (
           <button
             key={format}
             type="button"

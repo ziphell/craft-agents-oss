@@ -124,4 +124,29 @@ describe('session mode injection (user message, not system prompt)', () => {
     // …and it is not swallowed: once a folder exists it goes out.
     expect(builder.buildVolatileContextParts(OPTS, undefined).join('\n')).toContain('<work mode="spec"')
   })
+
+  // A plan is execution and lives in the conversation's own plans folder, so it is available
+  // (and announced) even in a conversation that belongs to no project.
+  it('announces a plan in a session with no project folder', () => {
+    const builder = makeAgent({ mode: 'plan' }).getPromptBuilder()
+
+    const parts = builder.buildVolatileContextParts({ plansFolderPath: '/tmp/plans' }, undefined).join('\n')
+
+    expect(parts).toContain('<work mode="plan"')
+    expect(parts).toContain('folder="/tmp/plans"')
+    expect(parts).not.toContain('project="')
+  })
+
+  // Binding a conversation to a project changes what a plan reads, even though the mode did not
+  // change — so the block goes out again with the project folder it now serves.
+  it('re-announces a plan once the conversation is bound to a project', () => {
+    const builder = makeAgent({ mode: 'plan' }).getPromptBuilder()
+
+    const unbound = builder.buildVolatileContextParts({ plansFolderPath: '/tmp/plans' }, undefined).join('\n')
+    expect(unbound).not.toContain('project="')
+
+    const bound = builder.buildVolatileContextParts(OPTS, undefined).join('\n')
+    expect(bound).toContain('<work mode="plan"')
+    expect(bound).toContain(`project="${FOLDER}"`)
+  })
 })

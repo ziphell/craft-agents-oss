@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import {
   appendResponse,
   appendTrace,
+  appendTool,
   grepTrace,
+  listTrace,
   pruneSession,
   sessionUsage,
   readTrace,
@@ -42,6 +44,40 @@ const bodyOf = (turn: number): Buffer => {
 };
 
 describe('trace store', () => {
+  it('records a tool execution against its request without joining the delta chain', async () => {
+    const request = await appendTrace(bodyOf(1), {}, options());
+    const tool = await appendTool(
+      request!.id,
+      Buffer.from(JSON.stringify({ input: { file_path: '/work/a.md' }, result: 'ok' })),
+      { toolName: 'Read', toolUseId: 'u1', toolStatus: 'ok', toolMs: 12 },
+      options(),
+    );
+    expect(tool!.kind).toBe('tool');
+    expect(tool!.for).toBe(request!.id);
+    expect(tool!.toolName).toBe('Read');
+
+    const next = await appendTrace(bodyOf(2), {}, options());
+    expect(next!.base).toBe(request!.id); // the tool entry is not a base
+
+    const read = await readTrace(dir);
+    expect(read.map((r) => r.entry.kind ?? 'request')).toEqual(['request', 'tool', 'request']);
+  });
+
+  it('lists the index newest first without touching bodies', async () => {
+    for (let turn = 1; turn <= 3; turn += 1) {
+      const entry = await appendTrace(bodyOf(turn), { model: 'm', addedText: `turn ${turn}` }, options());
+      expect(entry).toBeDefined();
+    }
+
+    // Remove every body: a list must still answer, because it reads the index alone.
+    const bodies = await readdir(join(dir, 'bodies'));
+    await Promise.all(bodies.map((name) => unlink(join(dir, 'bodies', name))));
+
+    const list = await listTrace(dir, 2);
+    expect(list.total).toBe(3);
+    expect(list.entries.map((entry) => entry.addedText)).toEqual(['turn 3', 'turn 2']);
+  });
+
   it('stores the first body whole and the rest as prefix shares, rebuilding exactly', async () => {
     const bodies = [bodyOf(1), bodyOf(2), bodyOf(3)];
     const entries = [];
@@ -114,7 +150,7 @@ describe('trace store', () => {
 
   it('refuses to hand back a body whose bytes were tampered with', async () => {
     const entry = await appendTrace(bodyOf(2), {}, options());
-    const file = join(dir, 'bodies', `${entry!.id}.gz`);
+    const file = join(dir, 'bodies', `${entry!.id}.zst`);
     await writeFile(file, Buffer.from('not the body'));
 
     const read = await readTrace(dir);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { computeImageEditGeometry, fitNodeToImage, imageFormat } from '../image-edit'
+import { computeImageEditGeometry, imageFormat } from '../image-edit'
 
 describe('local image edits', () => {
   it('crops the middle at the requested aspect', () => {
@@ -62,11 +62,5 @@ describe('local image edits', () => {
       ext: 'webp',
       mime: 'image/webp',
     })
-  })
-
-  it('keeps the card footprint while matching the new aspect', () => {
-    expect(fitNodeToImage({ w: 480, h: 320 }, 320, 480)).toEqual({ w: 320, h: 480 })
-    expect(fitNodeToImage({ w: 480, h: 320 }, 640, 320)).toEqual({ w: 480, h: 240 })
-    expect(fitNodeToImage({ w: 480, h: 320 }, 0, 0)).toEqual({ w: 480, h: 320 })
   })
 })

@@ -78,21 +78,6 @@ describe('extractArtifacts', () => {
     expect(extractArtifacts('transform_data', { outputFile: 'rows.json' })[0]?.raw).toBe('data/rows.json')
   })
 
-  it('reads the file a media generate writes, and ignores a task it only watches', () => {
-    expect(
-      extractArtifacts('media_tool', {
-        command: ['generate', '--prompt', 'x', '--out', 'assets/a.png'],
-      }),
-    ).toEqual([{ raw: 'assets/a.png', role: 'created', explicit: true, tool: 'media_tool' }])
-
-    expect(
-      extractArtifacts('media_tool', { command: 'transcribe --in a.mp3 --out a.md' }),
-    ).toEqual([])
-
-    // `task`/`cancel` name the artifact they wait for; naming it is not producing it.
-    expect(extractArtifacts('media_tool', { command: 'task --out assets/a.png' })).toEqual([])
-  })
-
   it('says nothing about a tool it does not know', () => {
     expect(extractArtifacts('Bash', { command: 'echo hi > out.md' })).toEqual([])
     expect(extractArtifacts('Write', { content: 'no path here' })).toEqual([])
@@ -296,6 +281,52 @@ describe('refreshCreations', () => {
     }
   })
 
+  // A working directory is not scanned: the tool call is the record. A document a tool created
+  // there is a work even though the path is outside the workspace; an in-place edit is not.
+  it('shows a document created in the working directory without scanning it', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'creations-wd-'))
+    const working = mkdtempSync(join(tmpdir(), 'creations-wd-out-'))
+    try {
+      const sessionDir = join(root, 'sessions', 's1')
+      mkdirSync(sessionDir, { recursive: true })
+      writeFileSync(join(working, 'report.md'), '# report\n', 'utf8')
+      writeFileSync(join(working, 'guide.md'), '# guide\n', 'utf8')
+
+      const lines = [
+        JSON.stringify({ id: 's1', name: 'Working directory', workingDirectory: working }),
+        JSON.stringify({
+          id: 'm1',
+          type: 'tool',
+          timestamp: 1000,
+          toolName: 'Write',
+          toolInput: { file_path: join(working, 'report.md') },
+        }),
+        JSON.stringify({
+          id: 'm2',
+          type: 'tool',
+          timestamp: 1001,
+          toolName: 'Edit',
+          toolInput: { file_path: join(working, 'guide.md') },
+        }),
+      ]
+      writeFileSync(join(sessionDir, 'session.jsonl'), lines.join('\n') + '\n', 'utf8')
+
+      const snapshot = await refreshCreations(root, createCreationsCache())
+      expect(snapshot.creations.map((creation) => creation.title)).toEqual(['report.md'])
+      expect(snapshot.creations[0]?.place).toBe('external')
+      expect(snapshot.creations[0]?.exists).toBe(true)
+
+      const withSources = await refreshCreations(root, createCreationsCache(), { includeSources: true })
+      expect(withSources.creations.map((creation) => creation.title).sort()).toEqual([
+        'guide.md',
+        'report.md',
+      ])
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+      rmSync(working, { recursive: true, force: true })
+    }
+  })
+
   it('finds a document on disk that no tool ever named, and says which session folder it was in', async () => {
     const root = mkdtempSync(join(tmpdir(), 'creations-disk-'))
     try {
@@ -357,82 +388,6 @@ describe('refreshCreations', () => {
       // The turn that wrote it beats "it is in that folder" — that is what the index is for.
       expect(creation.last).toMatchObject({ tool: 'Write', messageId: 'm1' })
       expect(snapshot.stats.discovered).toBe(0)
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
-  })
-
-  it('shows generated media a tool named or a note proves, and leaves a dropped-in file out', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'creations-media-'))
-    try {
-      const sessionDir = join(root, 'sessions', 's1')
-      const projectDir = join(root, 'projects', 'p1')
-      mkdirSync(join(sessionDir, 'assets'), { recursive: true })
-      mkdirSync(join(projectDir, 'assets'), { recursive: true })
-      writeFileSync(
-        join(projectDir, 'config.json'),
-        JSON.stringify({ id: 'p1', slug: 'p1' }),
-        'utf8',
-      )
-
-      // Named by the tool that made it: `media_tool generate --out`.
-      writeFileSync(join(sessionDir, 'assets', 'named.png'), 'png', 'utf8')
-      // Made by a panel that has no transcript: the note beside it is the proof.
-      writeFileSync(join(sessionDir, 'assets', 'noted.png'), 'png', 'utf8')
-      writeFileSync(
-        join(sessionDir, 'assets', 'noted.gen.json'),
-        JSON.stringify({ file: 'assets/noted.png', prompt: 'a cat', references: [], at: 2000 }),
-        'utf8',
-      )
-      // A picture a person dropped in: no note, so nothing claims it was made.
-      writeFileSync(join(sessionDir, 'assets', 'dropped.png'), 'png', 'utf8')
-      // A clip from the project's canvas.
-      writeFileSync(join(projectDir, 'assets', 'clip.mp4'), 'mp4', 'utf8')
-      writeFileSync(
-        join(projectDir, 'assets', 'clip.gen.json'),
-        JSON.stringify({ file: 'assets/clip.mp4', prompt: 'a wave', references: [], at: 2001 }),
-        'utf8',
-      )
-
-      writeFileSync(
-        join(sessionDir, 'session.jsonl'),
-        [
-          JSON.stringify({ id: 's1', name: '媒体会话', workingDirectory: root }),
-          JSON.stringify({
-            id: 'm1',
-            type: 'tool',
-            timestamp: 1000,
-            toolName: 'media_tool',
-            toolInput: {
-              command: ['generate', '--prompt', 'x', '--out', join(sessionDir, 'assets', 'named.png')],
-            },
-          }),
-        ].join('\n') + '\n',
-        'utf8',
-      )
-
-      const snapshot = await refreshCreations(root, createCreationsCache())
-      const titles = snapshot.creations.map((creation) => creation.title).sort()
-      expect(titles).toEqual(['clip.mp4', 'named.png', 'noted.png'])
-
-      const named = snapshot.creations.find((creation) => creation.title === 'named.png')!
-      expect(named.format).toBe('image')
-      expect(named.last).toMatchObject({
-        sessionId: 's1',
-        sessionName: '媒体会话',
-        messageId: 'm1',
-        tool: 'media_tool',
-        role: 'created',
-      })
-
-      const noted = snapshot.creations.find((creation) => creation.title === 'noted.png')!
-      expect(noted.format).toBe('image')
-      expect(noted.last).toMatchObject({ sessionId: 's1', tool: 'media' })
-
-      const clip = snapshot.creations.find((creation) => creation.title === 'clip.mp4')!
-      expect(clip.format).toBe('video')
-      expect(clip.place).toBe('project')
-      expect(clip.projectSlug).toBe('p1')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

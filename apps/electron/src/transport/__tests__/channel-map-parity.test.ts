@@ -57,8 +57,6 @@ type ApiToChannelMapKeys = Exclude<
   | 'respondOfficeEdit' // page → preload — the answer to it
   | 'onDocumentFlushRequest' // preload → page — the same hop, for "save what you are holding"
   | 'respondDocumentFlush' // page → preload — the answer to it
-  | 'onCanvasRequest' // preload → page — the canvas half of the same hop
-  | 'respondCanvasRequest' // page → preload — the answer to it
 > | BrowserPaneKeys
   | BrowserProfileKeys
   | AndroidPaneKeys

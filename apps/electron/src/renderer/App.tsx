@@ -92,7 +92,6 @@ import {
 import { useLinkInterceptor, type FilePreviewState } from '@/hooks/useLinkInterceptor'
 import { ReelPreviewOverlay } from '@/components/edit/ReelPreviewOverlay'
 import { MediaPreviewOverlay } from '@/components/preview/MediaPreviewOverlay'
-import { dispatchCanvasRequest } from '@/lib/canvas-editors'
 import { fileEditorRequestAtom } from '@/atoms/file-editor'
 import { shouldOpenLinkInAppBrowser, shouldOpenFileInAppBrowser } from '@/lib/open-in-app-browser'
 import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
@@ -607,12 +606,17 @@ export default function App() {
         ...current,
         permissionMode: session.permissionMode ?? defaultSessionOptions.permissionMode,
         thinkingLevel: session.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
+        maskingEnabled: session.maskingEnabled ?? defaultSessionOptions.maskingEnabled,
+        maskingSource: session.maskingSource ?? defaultSessionOptions.maskingSource,
+        maskingInheritedEnabled: session.maskingInheritedEnabled ?? defaultSessionOptions.maskingInheritedEnabled,
+        maskingInheritedSource: session.maskingInheritedSource ?? defaultSessionOptions.maskingInheritedSource,
       }
 
       const hasNonDefaultMode = merged.permissionMode !== defaultSessionOptions.permissionMode
       const hasNonDefaultThinking = merged.thinkingLevel !== DEFAULT_THINKING_LEVEL
+      const hasMasking = merged.maskingEnabled || merged.maskingSource === 'session'
 
-      if (!hasNonDefaultMode && !hasNonDefaultThinking && merged.permissionModeVersion == null) {
+      if (!hasNonDefaultMode && !hasNonDefaultThinking && !hasMasking && merged.permissionModeVersion == null) {
         next.delete(session.id)
       } else {
         next.set(session.id, merged)
@@ -664,10 +668,16 @@ export default function App() {
       for (const s of loadedSessions) {
         const hasNonDefaultMode = s.permissionMode && s.permissionMode !== 'ask'
         const hasNonDefaultThinking = s.thinkingLevel && s.thinkingLevel !== DEFAULT_THINKING_LEVEL
-        if (hasNonDefaultMode || hasNonDefaultThinking) {
+        const hasMasking = s.maskingEnabled === true
+        const maskingIsSession = s.maskingSource === 'session'
+        if (hasNonDefaultMode || hasNonDefaultThinking || hasMasking || maskingIsSession) {
           optionsMap.set(s.id, {
             permissionMode: s.permissionMode ?? 'ask',
             thinkingLevel: s.thinkingLevel ?? DEFAULT_THINKING_LEVEL,
+            maskingEnabled: hasMasking,
+            maskingSource: s.maskingSource ?? 'default',
+            maskingInheritedEnabled: s.maskingInheritedEnabled === true,
+            maskingInheritedSource: s.maskingInheritedSource ?? 'default',
           })
         }
       }
@@ -985,24 +995,6 @@ export default function App() {
       cleanupApp()
     }
   }, [])
-
-  // A generation may outlive the view that started it. Say when one lands or fails, wherever the
-  // person is — the task event is the only thing that knows, and the library is not always open.
-  useEffect(() => {
-    const off = window.electronAPI.onMediaTaskChanged((changedWorkspaceId, event) => {
-      if (changedWorkspaceId !== windowWorkspaceId) return
-      const status = event.task.status
-      if (status !== 'succeeded' && status !== 'failed') return
-      const path = event.artifact?.path ?? event.task.finalPath ?? event.task.outPath
-      const name = path.split(/[\\/]/).pop() || path
-      if (status === 'succeeded') {
-        toast.success(t('library.taskDone', { name }))
-      } else {
-        toast.error(t('library.taskFailedToast', { name, message: event.task.error ?? '' }))
-      }
-    })
-    return off
-  }, [t, windowWorkspaceId])
 
   // Subscribe to LLM connections change events (live updates when models are fetched)
   useEffect(() => {
@@ -1746,7 +1738,19 @@ export default function App() {
     setSessionOptions(prev => {
       const next = new Map(prev)
       const current = next.get(sessionId) ?? defaultSessionOptions
-      next.set(sessionId, mergeSessionOptions(current, updates))
+      if (updates.maskingReset) {
+        // The server drops the session layer; the menu shows the inherited value at once.
+        next.set(sessionId, {
+          ...current,
+          maskingEnabled: current.maskingInheritedEnabled,
+          maskingSource: current.maskingInheritedSource,
+        })
+      } else if (updates.maskingEnabled !== undefined) {
+        // An explicit pick pins this conversation, so the source becomes 'session'.
+        next.set(sessionId, mergeSessionOptions(current, { ...updates, maskingSource: 'session' }))
+      } else {
+        next.set(sessionId, mergeSessionOptions(current, updates))
+      }
       return next
     })
 
@@ -1758,6 +1762,13 @@ export default function App() {
     if (updates.thinkingLevel !== undefined) {
       // Sync thinking level change with backend (session-level, persisted)
       window.electronAPI.sessionCommand(sessionId, { type: 'setThinkingLevel', level: updates.thinkingLevel })
+    }
+    if (updates.maskingReset) {
+      // null clears the session override so project/workspace decide again.
+      window.electronAPI.sessionCommand(sessionId, { type: 'setMasking', enabled: null })
+    } else if (updates.maskingEnabled !== undefined) {
+      // Explicit session-layer override: on/off for this conversation only.
+      window.electronAPI.sessionCommand(sessionId, { type: 'setMasking', enabled: updates.maskingEnabled })
     }
   }, [sessionOptions])
 
@@ -2145,26 +2156,6 @@ export default function App() {
   }, [])
 
   /**
-   * A canvas request the server addressed to this window: the agent's edit, landing in the panel.
-   *
-   * The panel showing the canvas is the only thing that can change it — that is what makes the
-   * change one undoable step of the history the person is looking at, instead of a file that changed
-   * underneath them. When no panel here is showing that canvas, the answer says so and the caller
-   * writes the file (and tells the agent the change is outside anyone's history).
-   */
-  React.useEffect(() => {
-    if (typeof window.electronAPI.onCanvasRequest !== 'function') return
-    return window.electronAPI.onCanvasRequest((id, request) => {
-      void dispatchCanvasRequest(request).then((reply) => {
-        window.electronAPI.respondCanvasRequest(
-          id,
-          reply ?? { ok: false, message: 'no canvas panel in this window is showing that canvas' },
-        )
-      })
-    })
-  }, [])
-
-  /**
    * "Save what you are holding" — the host asks before an agent reads a file.
    *
    * The editor saves on a debounce, so the file trails the screen by a second or two, and by as long
@@ -2220,9 +2211,9 @@ export default function App() {
   /**
    * "Open this file in its editor" — asked by a panel, answered here.
    *
-   * The canvas needs it and cannot do it itself: a node's body is a file, and its editor is the
-   * app's own overlay (markdown, HTML, drawio, office). Routing by path is the same work a link in
-   * chat gets, so there is one place that decides which editor a file opens in.
+   * A panel cannot open a file in its own editor: the editor is the app's own overlay (markdown,
+   * HTML, drawio, office). Routing by path is the same work a link in chat gets, so there is one
+   * place that decides which editor a file opens in.
    */
   const fileEditorRequest = useAtomValue(fileEditorRequestAtom)
   const lastFileEditorAt = React.useRef(0)
@@ -2806,7 +2797,7 @@ export default function App() {
               onOpenFile={handleOpenFile}
               onOpenUrl={handleOpenUrl}
               onOpenFileInBrowser={openFileInBrowser}
-              workspaceId={windowWorkspaceId}
+              workspaceRootPath={workspaces.find((workspace) => workspace.id === windowWorkspaceId)?.rootPath}
             />
             </PreviewErrorBoundary>
           )}
@@ -2910,7 +2901,7 @@ function FilePreviewRenderer({
   onOpenFile,
   onOpenUrl,
   onOpenFileInBrowser,
-  workspaceId,
+  workspaceRootPath,
 }: {
   state: FilePreviewState
   onClose: () => void
@@ -2922,8 +2913,8 @@ function FilePreviewRenderer({
   onOpenUrl: (url: string) => void
   /** Send the HTML being previewed to a browser — the app's window or the person's own (their setting). */
   onOpenFileInBrowser: (path: string) => void
-  /** The window's workspace, for an overlay that talks to the host (a cut's assets). */
-  workspaceId?: string | null
+  /** The window's workspace root, for a cut's exports. */
+  workspaceRootPath?: string | null
 }) {
   // The frame reports a *remark* (see `onNotice`), which has to be worded for the person.
   const { t } = useTranslation()
@@ -2963,7 +2954,7 @@ function FilePreviewRenderer({
           isOpen
           onClose={onClose}
           filePath={state.filePath}
-          workspaceId={workspaceId ?? undefined}
+          workspaceRoot={workspaceRootPath ?? undefined}
         />
       )
     case 'image':

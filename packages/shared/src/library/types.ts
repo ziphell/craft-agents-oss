@@ -13,58 +13,16 @@
  * meaning can go stale.
  */
 
-import type { GenerationRecord } from '../provenance/types.ts'
-
 export type AssetKind = 'text' | 'image' | 'video' | 'audio' | 'other'
 
 /**
  * What the asset is right now.
  *
- * A path is the asset's identity; the file is only the current state of that path:
- *
- * - `pending` — a generation task is queued or running;
- * - `ready` — the file is on disk;
- * - `failed` — the task ended without an artifact;
- * - `missing` — a record exists (a generation note, a task, or a board layout), but no file.
+ * The library lists the files it can see, so an asset here is `ready`; `missing` is kept for a
+ * caller that merges records the folder does not have. Generation tasks and notes are not this
+ * library's business: the agent owns them, and a generated file is an ordinary file here.
  */
-export type AssetStatus = 'pending' | 'ready' | 'failed' | 'missing'
-
-/**
- * Where a card sits on the asset board, in canvas pixels.
- *
- * Stored beside the asset's tags and note, in the same index entry, because the board is a view of
- * the library rather than a second document. Absent size means "size from the media".
- */
-export interface AssetLayout {
-  x: number
-  y: number
-  w?: number
-  h?: number
-  z?: number
-  /** Last move, epoch ms. */
-  at?: number
-  /**
-   * Taken off the board.
-   *
-   * The file stays an asset and keeps its place, so the card can be put back where it was; the
-   * canvas simply does not draw it. Without this flag "no layout" can only mean "not placed yet",
-   * which is why removing a card used to make it reappear on the automatic shelf.
-   */
-  hidden?: boolean
-}
-
-/** A task that may produce an asset at `path`; the library reads it without owning it. */
-export interface AssetTaskInfo {
-  /** Project-relative path the task will write. */
-  path: string
-  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'submission_unknown'
-  updatedAt: number
-  /**
-   * Whether stopping it is real. A queued task can always be dropped; once submitted, only a
-   * provider that declared a cancel endpoint can be stopped — the others keep working.
-   */
-  cancellable?: boolean
-}
+export type AssetStatus = 'ready' | 'missing'
 
 /** Who touched an entry last. The library is written by people and by agents, so this is shown. */
 export type AssetAuthor = 'human' | 'agent'
@@ -75,8 +33,6 @@ export interface LibraryEntry {
   note?: string
   by?: AssetAuthor
   at?: number
-  /** The card's place on the board. An entry with only a layout is still a board record. */
-  layout?: AssetLayout
 }
 
 export interface LibraryDoc {
@@ -84,8 +40,7 @@ export interface LibraryDoc {
   /**
    * Keyed by a project-relative path with `/` (`assets/photo.png`).
    *
-   * The same shape `data.src` uses on a canvas, so both can point at one file without a second
-   * spelling for it.
+   * A path is the one spelling for a file, wherever it is pointed at from.
    */
   entries: Record<string, LibraryEntry>
 }
@@ -108,17 +63,8 @@ export interface LibraryAsset extends AssetFileInfo {
   name: string
   kind: AssetKind
   status: AssetStatus
-  /** For a pending/failed card: whether the provider can actually be stopped. */
-  cancellable?: boolean
   tags: string[]
   note: string
-  /**
-   * What made this file, read from the note beside it. An upload or a hand-made file has none —
-   * the library does not invent a source it cannot prove.
-   */
-  source?: GenerationRecord
-  /** The card's place on the board, when one has been written. */
-  layout?: AssetLayout
 }
 
 export interface TagFacet {
@@ -128,7 +74,7 @@ export interface TagFacet {
 }
 
 /**
- * The library index, beside the files it describes: `<contentRoot>/assets/.index.json`.
+ * The library index, beside the files it describes: `<asset root>/assets/.index.json`.
  *
  * A dotfile inside `assets/` for two reasons — `scanAssets` skips dot entries, so the index is
  * never listed as an asset, and a person browsing the folder does not see it. The filesystem's

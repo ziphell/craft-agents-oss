@@ -23,7 +23,8 @@ import {
   unlinkSync,
   renameSync,
 } from 'fs';
-import { join, basename } from 'path';
+import { join, basename, dirname } from 'path';
+import { constants, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 import { getWorkspaceSessionsPath } from '../workspaces/storage.ts';
 import { generateUniqueSessionId } from './slug-generator.ts';
 import { toPortablePath, expandPath } from '../utils/paths.ts';
@@ -41,7 +42,7 @@ import type { Plan } from '../agent/plan-types.ts';
 import { validateSessionStatus } from '../statuses/validation.ts';
 import { debug } from '../utils/debug.ts';
 import { getStatusCategory } from '../statuses/storage.ts';
-import { readSessionHeader, readSessionJsonl } from './jsonl.ts';
+import { readSessionHeader, readSessionJsonl, parseSessionHeader } from './jsonl.ts';
 import { sessionPersistenceQueue } from './persistence-queue.ts';
 
 // Re-export types for convenience
@@ -185,6 +186,11 @@ export async function createSession(
   options?: {
     name?: string;
     workingDirectory?: string;
+    /**
+     * Use this session's own folder as its working directory. Set when a conversation is bound to
+     * a project but no directory was chosen: the project folder is not a default destination.
+     */
+    useSessionFolderAsWorkingDirectory?: boolean;
     permissionMode?: SessionConfig['permissionMode'];
     enabledSourceSlugs?: string[];
     model?: string;
@@ -215,10 +221,14 @@ export async function createSession(
   // Create session directory with all subdirectories (plans, attachments)
   ensureSessionDir(workspaceRootPath, sessionId);
 
+  const workingDirectory = options?.useSessionFolderAsWorkingDirectory
+    ? getSessionPath(workspaceRootPath, sessionId)
+    : options?.workingDirectory;
+
   // Set sdkCwd to initial working directory or session path - this never changes
   // The SDK stores session transcripts at ~/.claude/projects/{cwd-slugified}/
   // If workingDirectory changes later, sdkCwd stays the same to preserve session resumption
-  const sdkCwd = options?.workingDirectory ?? getSessionPath(workspaceRootPath, sessionId);
+  const sdkCwd = workingDirectory ?? getSessionPath(workspaceRootPath, sessionId);
 
   const session: SessionConfig = {
     id: sessionId,
@@ -230,7 +240,7 @@ export async function createSession(
     // archives it under that name and mints a new one.
     conversationId: sessionId,
     conversationStartedAt: now,
-    workingDirectory: options?.workingDirectory,
+    workingDirectory,
     sdkCwd,
     permissionMode: options?.permissionMode,
     enabledSourceSlugs: options?.enabledSourceSlugs,
@@ -519,8 +529,9 @@ export async function clearSessionMessages(workspaceRootPath: string, sessionId:
 //
 // One stretch of a session's conversation is live (`session.jsonl`, unchanged
 // path, so every reader keeps working). Earlier stretches are archived as
-// `conversations/<conversationId>.jsonl`. Starting a new conversation and
-// switching back to an old one are both just swaps of which file is live.
+// zstd-compressed `conversations/<conversationId>.jsonl.zst` (legacy
+// uncompressed `.jsonl` archives are still read). Starting a new conversation
+// and switching back to an old one are both just swaps of which file is live.
 // ============================================================
 
 /**
@@ -539,7 +550,16 @@ export function getConversationsPath(workspaceRootPath: string, sessionId: strin
   return join(getSessionPath(workspaceRootPath, sessionId), 'conversations');
 }
 
-/** File of one archived conversation stretch. */
+/** zstd level for archived stretches: same trade-off as trace bodies. */
+const ARCHIVE_ZSTD_LEVEL = 6;
+
+function compressArchive(content: Buffer): Buffer {
+  return zstdCompressSync(content, {
+    params: { [constants.ZSTD_c_compressionLevel]: ARCHIVE_ZSTD_LEVEL },
+  });
+}
+
+/** File of one archived conversation stretch (zstd-compressed JSONL). */
 export function getConversationFilePath(
   workspaceRootPath: string,
   sessionId: string,
@@ -549,7 +569,48 @@ export function getConversationFilePath(
   if (!isValidSessionId(conversationId)) {
     throw new Error(`Invalid conversation id: ${conversationId}`);
   }
+  return join(getConversationsPath(workspaceRootPath, sessionId), `${conversationId}.jsonl.zst`);
+}
+
+/** Uncompressed archive written before archives were compressed; read-only compat. */
+function getLegacyConversationFilePath(
+  workspaceRootPath: string,
+  sessionId: string,
+  conversationId: string,
+): string {
+  if (!isValidSessionId(conversationId)) {
+    throw new Error(`Invalid conversation id: ${conversationId}`);
+  }
   return join(getConversationsPath(workspaceRootPath, sessionId), `${conversationId}.jsonl`);
+}
+
+/**
+ * Path of an archived stretch that exists on disk, compressed or legacy.
+ * The compressed copy wins if both exist (a half-finished migration).
+ */
+export function findArchivedConversationPath(
+  workspaceRootPath: string,
+  sessionId: string,
+  conversationId: string,
+): string | undefined {
+  const compressed = getConversationFilePath(workspaceRootPath, sessionId, conversationId);
+  if (existsSync(compressed)) return compressed;
+  const legacy = getLegacyConversationFilePath(workspaceRootPath, sessionId, conversationId);
+  if (existsSync(legacy)) return legacy;
+  return undefined;
+}
+
+/** Header of a compressed archive: decompress, then parse line 1. */
+function readCompressedHeader(archiveFile: string, sessionDir: string): SessionHeader | null {
+  try {
+    const content = zstdDecompressSync(readFileSync(archiveFile));
+    const firstNewline = content.indexOf(0x0a);
+    const firstLine = content.toString('utf-8', 0, firstNewline >= 0 ? firstNewline : content.length);
+    return parseSessionHeader(firstLine, sessionDir);
+  } catch (error) {
+    debug('[sessions] Failed to read compressed conversation header:', archiveFile, error);
+    return null;
+  }
 }
 
 /** The id the live conversation stretch is known by (a legacy session uses its own id). */
@@ -560,10 +621,10 @@ export function getLiveConversationId(workspaceRootPath: string, sessionId: stri
 /**
  * Finish a conversation swap that a crash interrupted.
  *
- * Swapping renames the live file out before the incoming one is renamed in, so
- * the only state a crash can leave is "no `session.jsonl`, archives on disk".
- * The newest archive is the stretch that was live, so restoring it is the honest
- * outcome: the swap simply did not happen.
+ * Swapping writes the archive before removing the live file, so the only state a
+ * crash can leave behind is "no `session.jsonl`, archives on disk" — the incoming
+ * stretch was never written. The newest archive is the stretch that was live, so
+ * restoring it is the honest outcome: the swap simply did not happen.
  */
 function recoverInterruptedConversationSwap(workspaceRootPath: string, sessionId: string): void {
   const liveFile = getSessionFilePath(workspaceRootPath, sessionId);
@@ -572,12 +633,13 @@ function recoverInterruptedConversationSwap(workspaceRootPath: string, sessionId
   const dir = getConversationsPath(workspaceRootPath, sessionId);
   if (!existsSync(dir)) return;
 
-  let newest: { file: string; mtime: number } | undefined;
+  let newest: { file: string; compressed: boolean; mtime: number } | undefined;
   for (const entry of readdirSync(dir)) {
-    if (!entry.endsWith('.jsonl')) continue;
+    const compressed = entry.endsWith('.jsonl.zst');
+    if (!compressed && !entry.endsWith('.jsonl')) continue;
     try {
       const mtime = statSync(join(dir, entry)).mtimeMs;
-      if (!newest || mtime > newest.mtime) newest = { file: join(dir, entry), mtime };
+      if (!newest || mtime > newest.mtime) newest = { file: join(dir, entry), compressed, mtime };
     } catch {
       // The file vanished between readdir and stat; nothing to restore from it.
     }
@@ -585,7 +647,14 @@ function recoverInterruptedConversationSwap(workspaceRootPath: string, sessionId
   if (!newest) return;
 
   try {
-    renameSync(newest.file, liveFile);
+    if (newest.compressed) {
+      const tmpFile = liveFile + '.tmp';
+      writeFileSync(tmpFile, zstdDecompressSync(readFileSync(newest.file)));
+      renameSync(tmpFile, liveFile);
+      unlinkSync(newest.file);
+    } else {
+      renameSync(newest.file, liveFile);
+    }
     debug(`[sessions] Restored interrupted conversation swap for ${sessionId}`);
   } catch (error) {
     debug(`[sessions] Failed to restore interrupted conversation swap for ${sessionId}:`, error);
@@ -597,6 +666,9 @@ function recoverInterruptedConversationSwap(workspaceRootPath: string, sessionId
  *
  * The header inside the file already names the stretch (`conversationId`), or —
  * for a session that never started a second stretch — the session id.
+ *
+ * The copy is compressed: a reset archive is read back only when the person
+ * switches to it, so paying decompression there buys large savings on disk.
  */
 export function archiveLiveConversation(workspaceRootPath: string, sessionId: string): string | undefined {
   const liveFile = getSessionFilePath(workspaceRootPath, sessionId);
@@ -607,10 +679,34 @@ export function archiveLiveConversation(workspaceRootPath: string, sessionId: st
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 
   const target = getConversationFilePath(workspaceRootPath, sessionId, archivedId);
+  const legacy = getLegacyConversationFilePath(workspaceRootPath, sessionId, archivedId);
   // The same id archived twice means an earlier swap left a copy behind; the live
-  // file is the newer truth, so it replaces the copy.
+  // file is the newer truth, so it replaces both old forms.
   try { unlinkSync(target); } catch { /* nothing to replace */ }
-  renameSync(liveFile, target);
+  try { unlinkSync(legacy); } catch { /* nothing to replace */ }
+
+  const tmpFile = target + '.tmp';
+  try {
+    writeFileSync(tmpFile, compressArchive(readFileSync(liveFile)));
+    renameSync(tmpFile, target);
+  } catch (error) {
+    // Compression is an optimization. If the filesystem cannot take the
+    // compressed copy, keep the conversation as the old uncompressed archive
+    // rather than failing the swap.
+    debug(`[sessions] Failed to compress archived conversation ${archivedId}, keeping plain JSONL:`, error);
+    try { unlinkSync(tmpFile); } catch { /* may not exist */ }
+    renameSync(liveFile, legacy);
+    return archivedId;
+  }
+
+  try {
+    unlinkSync(liveFile);
+  } catch (error) {
+    // Do not leave two copies of the same stretch: with the live file still
+    // present, the archive would show up as a duplicate row.
+    try { unlinkSync(target); } catch { /* best effort */ }
+    throw error;
+  }
   return archivedId;
 }
 
@@ -625,14 +721,23 @@ export function promoteArchivedConversation(
   sessionId: string,
   conversationId: string,
 ): boolean {
-  const from = getConversationFilePath(workspaceRootPath, sessionId, conversationId);
-  if (!existsSync(from)) return false;
+  const from = findArchivedConversationPath(workspaceRootPath, sessionId, conversationId);
+  if (!from) return false;
 
   const liveFile = getSessionFilePath(workspaceRootPath, sessionId);
   if (existsSync(liveFile)) {
     throw new Error(`Session ${sessionId} still has a live conversation; archive it before promoting ${conversationId}`);
   }
-  renameSync(from, liveFile);
+
+  if (from.endsWith('.zst')) {
+    const tmpFile = liveFile + '.tmp';
+    writeFileSync(tmpFile, zstdDecompressSync(readFileSync(from)));
+    renameSync(tmpFile, liveFile);
+    unlinkSync(from);
+  } else {
+    // Legacy uncompressed archive: the file itself is the live format.
+    renameSync(from, liveFile);
+  }
   return true;
 }
 
@@ -663,17 +768,36 @@ function headerToConversationSummary(header: SessionHeader, fallbackId: string, 
 /** Every stretch of a session's conversation, newest first. */
 export function listConversations(workspaceRootPath: string, sessionId: string): ConversationSummary[] {
   const summaries: ConversationSummary[] = [];
+  const sessionDir = getSessionPath(workspaceRootPath, sessionId);
 
   const liveHeader = loadSessionHeader(workspaceRootPath, sessionId);
   if (liveHeader) summaries.push(headerToConversationSummary(liveHeader, sessionId, true));
+  // A crash between writing the archive and removing the live file leaves both.
+  // Same conversation id means the same stretch; only the live row belongs.
+  const liveId = liveHeader ? (liveHeader.conversationId ?? sessionId) : undefined;
 
   const dir = getConversationsPath(workspaceRootPath, sessionId);
   if (existsSync(dir)) {
+    // A partial migration can leave both forms on disk; the compressed one is
+    // the newer truth, so it wins and the legacy copy is ignored.
+    const archives = new Map<string, { compressed?: string; legacy?: string }>();
     for (const entry of readdirSync(dir)) {
-      if (!entry.endsWith('.jsonl')) continue;
-      const header = readSessionHeader(join(dir, entry));
+      if (entry.endsWith('.jsonl.zst')) {
+        const id = entry.slice(0, -'.jsonl.zst'.length);
+        archives.set(id, { ...archives.get(id), compressed: join(dir, entry) });
+      } else if (entry.endsWith('.jsonl')) {
+        const id = entry.slice(0, -'.jsonl'.length);
+        archives.set(id, { ...archives.get(id), legacy: join(dir, entry) });
+      }
+    }
+
+    for (const [fallbackId, paths] of archives) {
+      if (liveId && fallbackId === liveId) continue;
+      const header = paths.compressed
+        ? readCompressedHeader(paths.compressed, sessionDir)
+        : paths.legacy ? readSessionHeader(paths.legacy) : null;
       if (!header) continue;
-      summaries.push(headerToConversationSummary(header, entry.replace(/\.jsonl$/, ''), false));
+      summaries.push(headerToConversationSummary(header, fallbackId, false));
     }
   }
 

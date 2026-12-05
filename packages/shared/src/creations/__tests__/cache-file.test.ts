@@ -33,6 +33,7 @@ function cacheWithOne(): CreationsCache {
         projectSlug: null,
         role: 'created',
         explicit: true,
+        inWorkingDirectory: false,
         tool: 'Write',
         messageId: 'm1',
         turnId: 't1',

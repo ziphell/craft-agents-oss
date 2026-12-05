@@ -2,7 +2,6 @@ import { basename, dirname, join, normalize, isAbsolute, parse, resolve, sep } f
 import { homedir, tmpdir } from 'os'
 import { realpath } from 'fs/promises'
 import { getWorkspaceByNameOrId, type Workspace } from '@craft-agent/shared/config'
-import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
 import { loadWorkspaceProjects } from '@craft-agent/shared/projects'
 import type { ISessionManager } from './session-manager-interface'
 import type { PlatformServices } from '../runtime/platform'
@@ -76,10 +75,6 @@ export function getWorkspaceAllowedDirs(
   if (!workspace) return []
 
   const dirs: string[] = [workspace.rootPath]
-  const config = loadWorkspaceConfig(workspace.rootPath)
-  if (config?.defaults?.workingDirectory) {
-    dirs.push(config.defaults.workingDirectory)
-  }
 
   // A project's own folder is always inside the workspace; only its bound working
   // directory can sit outside it, so only that one needs adding.
@@ -117,7 +112,7 @@ function expandHome(p: string): string {
  * A file link can reach the host written the way a message wrote it — relative to the folder the
  * work was happening in (`docs/plan.md`, `README.md`). A click site that knows that folder resolves
  * it first (a document's own `baseDir`); this is the host's fallback for the ones that arrive
- * without, and it uses the workspace's configured working directory, then the workspace root.
+ * without, and it resolves against the workspace root.
  *
  * An absolute path is returned unchanged, and so is a relative one on a host with no workspace to
  * resolve it against — the caller's own boundary check still decides what may be opened.
@@ -129,7 +124,7 @@ export function resolveWorkspacePath(filePath: string, workspaceId?: string | nu
   const workspace = getWorkspaceByNameOrId(workspaceId)
   if (!workspace) return expanded
 
-  const base = loadWorkspaceConfig(workspace.rootPath)?.defaults?.workingDirectory || workspace.rootPath
+  const base = workspace.rootPath
   return join(expandHome(base), expanded)
 }
 
@@ -189,7 +184,7 @@ function isWithinDir(realPath: string, dir: string): boolean {
  * Validates that a file path is within allowed directories to prevent path traversal attacks.
  * Allowed directories: user's home directory, the temp directory (plus `\tmp` at the root of the
  * current/system drive on Windows), and any additional dirs passed by the caller
- * (e.g. workspace root, workspace working directory). Additional dirs may be portable (`~/...`),
+ * (e.g. workspace root, a project's working directory). Additional dirs may be portable (`~/...`),
  * so they are expanded the same way as the path under check.
  *
  * Both sides of the containment check are resolved through symlinks and compared

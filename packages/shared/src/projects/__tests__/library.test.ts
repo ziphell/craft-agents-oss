@@ -1,16 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs'
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import {
   getProjectLibraryFilePath,
   listProjectLibrary,
   scanProjectAssets,
-  setProjectAssetLayout,
   setProjectAssetNote,
   setProjectAssetTags,
 } from '../library.ts'
-import { writeMediaTask, type MediaTask } from '../../media/tasks.ts'
 
 let root: string
 
@@ -43,35 +41,6 @@ describe('what the library scans', () => {
     expect(assets).toHaveLength(2)
     expect(assets.every((asset) => asset.tags.length === 0)).toBe(true)
     expect(facets).toEqual([])
-  })
-})
-
-describe('a generated file carries its source', () => {
-  it('reads the note beside the asset and attaches it to the library entry', () => {
-    writeFileSync(
-      join(root, 'projects', 'demo', 'assets', 'photo.gen.json'),
-      JSON.stringify({
-        file: 'assets/photo.png',
-        prompt: 'a lighthouse at dusk',
-        references: ['assets/brief.md'],
-        channel: 'relay',
-        model: 'image-model',
-        at: 1,
-      }),
-    )
-    const asset = listProjectLibrary(root, 'demo').assets.find((item) => item.path === 'assets/photo.png')
-    expect(asset?.source).toMatchObject({
-      file: 'assets/photo.png',
-      prompt: 'a lighthouse at dusk',
-      references: ['assets/brief.md'],
-      channel: 'relay',
-      model: 'image-model',
-    })
-  })
-
-  it('shows an upload with no source note as having none', () => {
-    const asset = listProjectLibrary(root, 'demo').assets.find((item) => item.path === 'assets/brief.md')
-    expect(asset?.source).toBeUndefined()
   })
 })
 
@@ -114,116 +83,12 @@ describe('files change outside the app', () => {
   })
 })
 
-function writeTask(path: string, status: MediaTask['status']): void {
-  writeMediaTask({
-    id: `task-${path}`,
-    requestVersion: 1,
-    status,
-    outPath: join(root, 'projects', 'demo', path),
-    channelId: 'channel',
-    kind: 'image',
-    prompt: 'a task that declares its artifact',
-    references: [],
-    attempts: 0,
-    createdAt: 1,
-    updatedAt: 2,
-    expiresAt: 99_999_999_999,
-  })
-}
-
 describe('the asset registry', () => {
-  it('keeps a generated asset whose file is gone as missing', () => {
-    writeFileSync(
-      join(root, 'projects', 'demo', 'assets', 'gone.gen.json'),
-      JSON.stringify({
-        file: 'assets/gone.png',
-        prompt: 'a lighthouse at dusk',
-        references: [],
-        at: 10,
-      }),
-    )
-
-    const asset = listProjectLibrary(root, 'demo').assets.find((item) => item.path === 'assets/gone.png')
-    expect(asset).toMatchObject({
-      path: 'assets/gone.png',
-      status: 'missing',
-      sizeBytes: 0,
-      kind: 'image',
-      source: { prompt: 'a lighthouse at dusk' },
-    })
-  })
-
-  it('shows a running generation as pending, before its file exists', () => {
-    writeTask('assets/pending.png', 'running')
-
-    const asset = listProjectLibrary(root, 'demo').assets.find((item) => item.path === 'assets/pending.png')
-    expect(asset).toMatchObject({ status: 'pending', kind: 'image' })
-    expect(asset?.source).toBeUndefined()
-  })
-
-  it('shows a failed generation without an artifact as failed', () => {
-    writeTask('assets/broken.png', 'failed')
-
-    const asset = listProjectLibrary(root, 'demo').assets.find((item) => item.path === 'assets/broken.png')
-    expect(asset?.status).toBe('failed')
-  })
-
-  it('carries a layout from the index onto the asset', () => {
-    setProjectAssetLayout(root, 'demo', 'assets/photo.png', { x: 10, y: 20, w: 100, h: 80, z: 2 })
-
-    const asset = listProjectLibrary(root, 'demo').assets.find((item) => item.path === 'assets/photo.png')
-    expect(asset?.layout).toMatchObject({ x: 10, y: 20, w: 100, h: 80, z: 2 })
-  })
-
-  it('keeps a layout-only record for a path with no file', () => {
-    setProjectAssetLayout(root, 'demo', 'assets/not-yet.png', { x: 1, y: 2 })
-
-    const asset = listProjectLibrary(root, 'demo').assets.find((item) => item.path === 'assets/not-yet.png')
-    expect(asset).toMatchObject({ status: 'missing', layout: { x: 1, y: 2 } })
-  })
-
-  it('moves an entry to where a renamed sound artifact landed', () => {
-    setProjectAssetLayout(root, 'demo', 'assets/speech.mp3', { x: 5, y: 6, w: 100, h: 40 })
-    writeFileSync(join(root, 'projects', 'demo', 'assets', 'speech.wav'), 'x')
-    writeMediaTask({
-      id: 'task-renamed',
-      requestVersion: 1,
-      status: 'succeeded',
-      outPath: join(root, 'projects', 'demo', 'assets', 'speech.mp3'),
-      finalPath: join(root, 'projects', 'demo', 'assets', 'speech.wav'),
-      channelId: 'channel',
-      kind: 'music',
-      prompt: 'a jingle',
-      references: [],
-      attempts: 0,
-      createdAt: 1,
-      updatedAt: 2,
-      expiresAt: 99_999_999_999,
-    })
-
-    const { assets } = listProjectLibrary(root, 'demo')
-    expect(assets.find((item) => item.path === 'assets/speech.wav')?.layout).toMatchObject({
-      x: 5,
-      y: 6,
-    })
-    expect(assets.some((item) => item.path === 'assets/speech.mp3')).toBe(false)
-
-    // A write is where the stale entry is cleaned up for real, not only on the next read.
-    setProjectAssetNote(root, 'demo', 'assets/speech.wav', 'the dub')
-    const doc = JSON.parse(readFileSync(getProjectLibraryFilePath(root, 'demo'), 'utf8')) as {
-      entries: Record<string, unknown>
-    }
-    expect(doc.entries['assets/speech.mp3']).toBeUndefined()
-  })
-
-  it('clears a layout without deleting the tag or note beside it', () => {
-    setProjectAssetTags(root, 'demo', 'assets/photo.png', ['角色:小美'])
-    setProjectAssetLayout(root, 'demo', 'assets/photo.png', { x: 10, y: 20 })
-    setProjectAssetLayout(root, 'demo', 'assets/photo.png', null)
-
-    const asset = listProjectLibrary(root, 'demo').assets.find((item) => item.path === 'assets/photo.png')
-    expect(asset?.layout).toBeUndefined()
-    expect(asset?.tags).toEqual(['角色:小美'])
+  it('does not list a task file as an asset', () => {
+    writeFileSync(join(root, 'projects', 'demo', 'assets', 'clip.task.json'), '{}')
+    expect(
+      listProjectLibrary(root, 'demo').assets.some((item) => item.path.endsWith('.task.json')),
+    ).toBe(false)
   })
 })
 

@@ -14,6 +14,16 @@
  */
 export type EntityType = 'PER' | 'ORG' | 'ADR' | 'PHN' | 'EML' | 'IDN' | 'BNK' | 'PWD' | 'TRM';
 
+/**
+ * Types a person can switch off individually.
+ *
+ * `TRM` is deliberately absent: custom terms have their own per-row switches, and a second
+ * switch for the same list would only give two ways to say the same thing.
+ */
+export const MASKABLE_ENTITY_TYPES = ['PER', 'ORG', 'ADR', 'PHN', 'EML', 'IDN', 'BNK', 'PWD'] as const;
+
+export type MaskableEntityType = (typeof MASKABLE_ENTITY_TYPES)[number];
+
 /** One detected entity. `start`/`end` are character offsets into the scanned text. */
 export interface Span {
   start: number;

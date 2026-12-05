@@ -24,9 +24,7 @@ import { navigate, routes } from '@/lib/navigate'
 import { Spinner } from '@craft-agent/ui'
 import { RenameDialog } from '@/components/ui/rename-dialog'
 import type { PermissionMode, WorkspaceSettings, LoadedSource } from '../../../shared/types'
-import { useDirectoryPicker } from '@/hooks/useDirectoryPicker'
 import { useAvailablePermissionModes } from '@/hooks/useAvailablePermissionModes'
-import { ServerDirectoryBrowser } from '@/components/ServerDirectoryBrowser'
 import { useAtomValue, useSetAtom } from 'jotai'
 import { PERMISSION_MODE_CONFIG, PERMISSION_MODE_ORDER } from '@craft-agent/shared/agent/mode-types'
 import type { DetailsPageMeta } from '@/lib/navigation-registry'
@@ -70,7 +68,6 @@ export default function WorkspaceSettingsPage() {
   const [wsIconUrl, setWsIconUrl] = useState<string | null>(null)
   const [isUploadingIcon, setIsUploadingIcon] = useState(false)
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('ask')
-  const [workingDirectory, setWorkingDirectory] = useState('')
   const [localMcpEnabled, setLocalMcpEnabled] = useState(true)
   /** Undefined = the built-in `default` profile. */
   const [browserProfile, setBrowserProfile] = useState<string | undefined>(undefined)
@@ -105,7 +102,6 @@ export default function WorkspaceSettingsPage() {
           setWsName(settings.name || '')
           setWsNameEditing(settings.name || '')
           setPermissionMode(settings.permissionMode || 'ask')
-          setWorkingDirectory(settings.workingDirectory || '')
           setLocalMcpEnabled(settings.localMcpEnabled ?? true)
           setBrowserProfile(settings.browserProfile)
           // Load cyclable permission modes from workspace settings
@@ -283,30 +279,6 @@ export default function WorkspaceSettingsPage() {
     },
     [updateWorkspaceSetting]
   )
-
-  const handleWorkingDirectorySelected = useCallback(async (selectedPath: string) => {
-    const saved = await updateWorkspaceSetting('workingDirectory', selectedPath)
-    if (saved) {
-      setWorkingDirectory(selectedPath)
-    }
-  }, [updateWorkspaceSetting])
-
-  const {
-    pickDirectory: handleChangeWorkingDirectory,
-    showServerBrowser: showWdBrowser,
-    serverBrowserMode: wdBrowserMode,
-    cancelServerBrowser: cancelWdBrowser,
-    confirmServerBrowser: confirmWdBrowser,
-  } = useDirectoryPicker(handleWorkingDirectorySelected)
-
-  const handleClearWorkingDirectory = useCallback(async () => {
-    if (!window.electronAPI) return
-
-    const saved = await updateWorkspaceSetting('workingDirectory', undefined)
-    if (saved) {
-      setWorkingDirectory('')
-    }
-  }, [updateWorkspaceSetting])
 
   const handleLocalMcpEnabledChange = useCallback(
     async (enabled: boolean) => {
@@ -584,30 +556,6 @@ export default function WorkspaceSettingsPage() {
             {/* Advanced */}
             <SettingsSection title={t("settings.workspace.advanced")}>
               <SettingsCard>
-                <SettingsRow
-                  label={t("settings.workspace.defaultWorkingDir")}
-                  description={workingDirectory || t("settings.workspace.defaultWorkingDirDesc")}
-                  action={
-                    <div className="flex items-center gap-2">
-                      {workingDirectory && (
-                        <button
-                          type="button"
-                          onClick={handleClearWorkingDirectory}
-                          className="inline-flex items-center h-8 px-3 text-sm rounded-lg bg-background shadow-minimal hover:bg-foreground/[0.02] transition-colors text-foreground/60 hover:text-foreground"
-                        >
-                          {t("common.clear")}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleChangeWorkingDirectory}
-                        className="inline-flex items-center h-8 px-3 text-sm rounded-lg bg-background shadow-minimal hover:bg-foreground/[0.02] transition-colors"
-                      >
-                        {t("common.change")}
-                      </button>
-                    </div>
-                  }
-                />
                 <SettingsToggle
                   label={t("settings.workspace.localMcpServers")}
                   description={t("settings.workspace.localMcpServersDesc")}
@@ -621,13 +569,6 @@ export default function WorkspaceSettingsPage() {
         </div>
         </ScrollArea>
       </div>
-      <ServerDirectoryBrowser
-        open={showWdBrowser}
-        mode={wdBrowserMode}
-        onSelect={confirmWdBrowser}
-        onCancel={cancelWdBrowser}
-        initialPath={workingDirectory || undefined}
-      />
     </div>
   )
 }

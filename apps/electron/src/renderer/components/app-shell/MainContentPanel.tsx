@@ -33,6 +33,7 @@ import {
   isAutomationsNavigation,
   isProjectsNavigation,
   isTweaksNavigation,
+  isReelsNavigation,
   isCreationsNavigation,
   isBotNavigation,
 } from '@/contexts/NavigationContext'
@@ -47,8 +48,8 @@ import { AutomationInfoPage } from '../automations/AutomationInfoPage'
 import ProjectInfoPage from '@/pages/ProjectInfoPage'
 import { KanbanBoardContainer } from './kanban/KanbanBoardContainer'
 import { TweakView } from '../tweaks/TweakView'
+import { ReelStudio } from '../reels/ReelStudio'
 import { CreationsHome } from '../creations/CreationsHome'
-import { SessionCanvasWorkspace } from '../canvas/SessionCanvasWorkspace'
 import { BotPage } from '@/pages/BotPage'
 import type { ExecutionEntry } from '../automations/types'
 import { automationsAtom } from '@/atoms/automations'
@@ -384,6 +385,17 @@ export function MainContentPanel({
     )
   }
 
+  // 剪辑 navigator — one cut's timeline. The selected file is view state (the navigator's rows),
+  // not a route, because a cut's name is not a URL segment.
+  if (isReelsNavigation(navState)) {
+    const workspaceRoot = workspaces.find((workspace) => workspace.id === activeWorkspaceId)?.rootPath
+    return wrapWithStoplight(
+      <Panel variant="grow" className={className}>
+        <ReelStudio workspaceRootPath={workspaceRoot} />
+      </Panel>
+    )
+  }
+
   // Creations navigator — the library of works the agent produced. One screen: a work is a file,
   // so opening a card opens that file rather than routing into a detail view.
   if (isCreationsNavigation(navState)) {
@@ -456,8 +468,8 @@ export function MainContentPanel({
     if (navState.details) {
       return wrapWithStoplight(
         <Panel variant="grow" className={className}>
-          {/* The conversation, plus its project's canvas when the project asks for it. */}
-          <SessionCanvasWorkspace sessionId={navState.details.sessionId} />
+          {/* The conversation. The trace has its own window-level dock. */}
+          <ChatPage sessionId={navState.details.sessionId} />
         </Panel>
       )
     }

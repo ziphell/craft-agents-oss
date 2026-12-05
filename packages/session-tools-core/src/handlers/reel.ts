@@ -1,9 +1,10 @@
 /**
- * `reel_tool` — the agent's hands on a project's cuts.
+ * `reel_tool` — the agent's hands on the workspace's cuts.
  *
  * **Named `reel`, not `edit`.** "edit" already means "change a file" in this tool surface, and an
  * agent that confuses the two will rewrite a document when it meant to trim a clip. A cut is a
- * reel: `reels/<slug>.reel`, one of the project's own documents.
+ * reel: `<workspace>/reels/<slug>.reel`, a workspace document rather than a project's own file —
+ * every conversation can open and edit one, with or without a project binding.
  *
  * The document is ours (`@craft-agent/shared/reel/document`), and the panel showing a cut reads
  * that same file — so a batch written here appears in the timeline without a bridge, a message
@@ -16,11 +17,14 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join, resolve } from 'node:path'
+import { dirname, extname, isAbsolute, join, resolve } from 'node:path'
+import { getWorkspaceReelsPath } from '@craft-agent/shared/workspaces'
+import { allowReelMedia } from '@craft-agent/shared/reel/media-allowlist'
 import {
   isInside,
-  resolveContentRoots,
+  resolveContentFolders,
   resolveFilePath,
+  type ContentFolders,
 } from '@craft-agent/shared/agent/content-paths'
 import {
   addClip,
@@ -32,6 +36,7 @@ import {
   clearTransition,
   clipSourceTime,
   clipSpeed,
+  clipVolume,
   clipsOf,
   closeGap,
   cutAt,
@@ -56,6 +61,8 @@ import {
   removeGaps,
   removeMarker,
   removeOverlay,
+  renameMarker,
+  findMarker,
   removeTrack,
   renameDocument,
   quantizeDocument,
@@ -67,6 +74,7 @@ import {
   setClipAudio,
   setClipAudioEffect,
   setClipAutomation,
+  setClipDucking,
   setClipEffect,
   setClipFade,
   setClipCrop,
@@ -117,6 +125,8 @@ import {
   type SubtitleCue,
 } from '@craft-agent/shared/reel/srt'
 import { toFcpxml } from '@craft-agent/shared/reel/fcpxml'
+import { toJianyingDraft, type JianyingFlavor } from '@craft-agent/shared/reel/jianying'
+import { reelJianyingHost } from '@craft-agent/shared/reel/jianying-host'
 import { TEXT_TEMPLATE_IDS, textTemplateOf } from '@craft-agent/shared/reel/text-templates'
 import {
   clearSubtitles,
@@ -130,6 +140,13 @@ import { reelSnapshot } from '@craft-agent/shared/reel/snapshot'
 import { reelExportHost, type ExportContainer, type ReelExportJob } from '@craft-agent/shared/reel/export-host'
 import { reelProbe } from '@craft-agent/shared/reel/probe'
 import { reelAudio } from '@craft-agent/shared/reel/audio'
+import {
+  DEFAULT_DUCKING,
+  DUCKING_PRESETS,
+  duckingEnvelope,
+  type DuckingAmounts,
+  type DuckingPreset,
+} from '@craft-agent/shared/reel/ducking'
 import {
   analyzeBeats,
   clipBeatsOf,
@@ -162,7 +179,7 @@ const SOURCE_SLACK = 0.05
  * (`HELP_DETAIL`) is one flag away.
  */
 const HELP = [
-  "reel_tool — this conversation's cuts: reels/<slug>.reel, the same file the panel edits.",
+  "reel_tool — this workspace's cuts: <workspace>/reels/<slug>.reel, the same file the editor shows.",
   '',
   'Read',
   '  list                                  cuts here (name, revision, duration)',
@@ -176,7 +193,7 @@ const HELP = [
   '',
   'Write',
   '  create [--name <name>] [--width W --height H --fps N]',
-  '                                        a new cut at reels/<name>.reel',
+  '                                        a new cut at <workspace>/reels/<name>.reel',
   '  apply --ops <json|@file> [--expected-revision N] [--label "…"]',
   '                                        1–50 ops, applied whole or not at all',
   '',
@@ -187,6 +204,8 @@ const HELP = [
   '  export --status [<id>] / export --cancel <id>',
   '  subtitles [--out <path>]              SRT',
   '  fcpxml [--out <path>]                 FCPXML 1.9 for FCP / Resolve / Premiere',
+  '  jianying [--flavor jianying|capcut] [--name <draft>]',
+  '                                        剪映 / CapCut 草稿（需桌面端；装进草稿列表）',
   '',
   'Time',
   '  Times are seconds (float), never frames. A batch snaps timeline values — clip start,',
@@ -196,17 +215,17 @@ const HELP = [
   '  prints frame numbers (f5).',
   '',
   'apply ops, by area (`help all` lists every shape and field)',
-  '  timeline    add_track, add_clip, move_clip, trim_clip, split_clip, cut_at, remove_clip,',
-  '              duplicate_clip, ripple_delete, close_gap, remove_gaps, set_speed, freeze_frame,',
-  '              auto_edit',
+  '  timeline    add_track, add_clip, move_clip, trim_clip, split_clip, cut_at, cut_on_beats,',
+  '              remove_clip, duplicate_clip, ripple_delete, close_gap, remove_gaps, set_speed,',
+  '              freeze_frame, auto_edit',
   '  picture     set_transform, set_keyframes, clear_keyframes, set_crop, set_effect,',
   '              set_overlay_frame, set_mask, clear_mask',
   '  sound       set_audio, detach_audio, set_fade, set_track_audio, set_automation,',
-  '              clear_ducking, set_audio_effect',
+  '              apply_ducking, clear_ducking, set_audio_effect',
   '  text        add_overlay, add_subtitles, update_overlay, remove_overlay, clear_subtitles,',
   '              shift_subtitles, replace_subtitle_text, dedupe_subtitles, style_subtitles',
   '  tracks      set_track, move_track, add_track, remove_track',
-  '  document    rename, set_settings, add_marker, remove_marker',
+  '  document    rename, set_settings, add_marker, rename_marker, remove_marker',
   '  transition  set_transition, clear_transition',
   '',
   'Transitions',
@@ -235,7 +254,7 @@ const HELP = [
   '  `set_transform { flipX: true }` mirrors a clip horizontally.',
   '',
   'Notes',
-  '  Cuts live in a project: a conversation not bound to one cannot create or read them.',
+  '  Cuts live at the workspace level (`reels/`), so every conversation can create and read them.',
   '  With more than one cut in the conversation, name the one you mean with `--file`.',
   '  `add_clip` may omit duration — the host probes the file and the window runs from `in` to',
   '  the end. A batch is one edit: an open panel takes the new revision as one undo step.',
@@ -248,7 +267,7 @@ const HELP_DETAIL = [
   '',
   "  list                                  the conversation's cuts (name, revision, duration)",
   '  create [--name <name>] [--file <path>] [--width W --height H --fps N]',
-  '                                        a new cut; defaults to reels/<name>.reel',
+  '                                        a new cut; defaults to <workspace>/reels/<name>.reel',
   '  state [--file <path>] [--json]        the cut: settings, duration, tracks and clips',
   '  probe --src <path>                    a source’s duration, size, frame rate and frame count',
   '  snapshot [--file <path>] [--at <seconds>] [--clip <id> [--edge first|last]]',
@@ -265,12 +284,15 @@ const HELP_DETAIL = [
   '                                        the cut’s subtitles as SRT (stdout, or written to --out)',
   '  fcpxml [--file <path>] [--out <path>]',
   '                                        the cut as FCPXML for FCP / Resolve / Premiere',
+  '  jianying [--file <path>] [--flavor jianying|capcut] [--name <draft>] [--json]',
+  '                                        install a 剪映 / CapCut draft beside the app’s own drafts',
   '  apply [--file <path>] --ops <json|@file> [--expected-revision N] [--label "…"]',
   '                                        one batch, applied whole or not at all',
   '',
-  'A cut lives at <project>/reels/<slug>.reel: { schemaVersion, revision, name, settings, tracks, overlays }.',
-  'Cuts belong to a project; this conversation must be bound to one. Replies print the absolute path.',
-  'A clip is { id, src, start, in, duration } — src is root-relative (`assets/a.mp4`), `start` is',
+  'A cut lives at <workspace>/reels/<slug>.reel: { schemaVersion, revision, name, settings, tracks, overlays }.',
+  'Cuts belong to the workspace, not a project; every conversation in it shares them.',
+  'A clip is { id, src, start, in, duration } — src is stored as an absolute path (a relative',
+  '`assets/a.mp4` is resolved against the conversation’s own folder when it is added), `start` is',
   'where it sits on its track, `in`/`duration` are the window of the source it uses. Times are',
   'seconds (float), never frames: a batch snaps timeline values — clip start, duration, cue and',
   'keyframe times — to the nearest frame of settings.frameRate (0.25s at 30fps lands on 0.2667s),',
@@ -288,7 +310,7 @@ const HELP_DETAIL = [
   '',
   '`probe --src <path>` reads a source’s container: duration, pixel size, frame rate, frame count,',
   'codec and whether it has sound. The reply also shows how a source frame converts to seconds,',
-  'which is what to use for `in` (a cut’s timeline is snapped to the project frame rate; the source',
+  'which is what to use for `in` (a cut’s timeline is snapped to its own frame rate; the source',
   'window is not). `add_clip` uses the same probe silently when a batch leaves out `duration`.',
   '',
   '`export` renders the whole cut — picture, sound and overlays — to `reels/exports/` (or `--out`).',
@@ -299,9 +321,9 @@ const HELP_DETAIL = [
   'clips crossing the head move their source window, overlays are clipped, markers are dropped,',
   'and the file starts at 0 — a range is a slice of the cut, not a second timeline.',
   '',
-  'Markers are named points on the timeline and do not render: `add_marker` ({ time, name? }) and',
-  '`remove_marker` ({ markerId }), with the ids listed by `state`. They are the chapter list a',
-  'person sees and the handles a range export uses.',
+  'Markers are named points on the timeline and do not render: `add_marker` ({ time, name? }),',
+  '`rename_marker` ({ markerId, name }) and `remove_marker` ({ markerId }), with the ids listed by',
+  '`state`. They are the chapter list a person sees and the handles a range export uses.',
   '',
   'Overlays are the track above the picture — subtitles, styled text and picture-in-picture — and',
   'they are the same objects the panel edits. Subtitles usually arrive from speech recognition as',
@@ -324,9 +346,13 @@ const HELP_DETAIL = [
   'Mute and solo belong to a track (`set_track_audio`) and affect sound only — the picture keeps',
   'playing. A picture-in-picture overlay is silent unless it sets "muted": false.',
   '',
-  'Volume keyframes (`automation`) are how ducking is stored: the panel analyses a trigger track and',
-  'bakes the envelope onto the ducked clip, and `set_automation` writes the same points by hand.',
-  '`state` shows the keyframe count and whether a duck was baked.',
+  'Volume keyframes (`automation`) are how ducking is stored. `apply_ducking` ({ id, sourceTrackId,',
+  'preset? }) analyses the trigger track and bakes the envelope onto the ducked clip (the panel’s',
+  'button does the same with its own waveform peaks); `set_automation` writes points by hand, and',
+  '`clear_ducking` removes both. `state` shows the keyframe count and whether a duck was baked.',
+  '',
+  '`cut_on_beats` ({ id, src?, mode? }) analyses a clip’s sound and cuts every track at its beats,',
+  'downbeats or onsets — one call for what `beats --clip` + `cut_at` does in two.',
   '',
   'The picture has its own placement — `transform` (x/y as fractions of the composition, scale,',
   'rotation in degrees, corner radius 0..0.5) and `opacity` — and the usual clip housekeeping:',
@@ -461,6 +487,8 @@ const HELP_DETAIL = [
   '  { "op": "move_track",  "trackId": "video-2", "index": 0 }',
   '  { "op": "remove_track", "trackId": "video-2" }',
   '  { "op": "set_automation", "id": "clip-1", "points": [{ "time": 0, "value": 1 }, { "time": 4.2, "value": 0.35 }] }',
+  '  { "op": "apply_ducking", "id": "clip-music", "sourceTrackId": "audio-2", "preset": "moderate" }',
+  '  { "op": "cut_on_beats", "id": "clip-music", "mode": "beats" }',
   '  { "op": "clear_ducking", "id": "clip-1" }',
   '  { "op": "set_transform", "id": "clip-1", "scale": 1.1, "x": 0.05, "opacity": 0.9 }',
   '  { "op": "set_keyframes", "id": "clip-1", "keyframes": [',
@@ -495,6 +523,7 @@ const HELP_DETAIL = [
   '  { "op": "clear_transition", "id": "clip-2" }',
   '  { "op": "rename",      "name": "预告片" }',
   '  { "op": "add_marker",  "time": 12.5, "name": "第二章" }',
+  '  { "op": "rename_marker", "markerId": "marker-1", "name": "尾声" }',
   '  { "op": "remove_marker", "markerId": "marker-1" }',
   '  { "op": "set_settings", "width": 1080, "height": 1920, "frameRate": 30 }',
   '',
@@ -516,6 +545,7 @@ const VERBS = new Set([
   'export',
   'subtitles',
   'fcpxml',
+  'jianying',
   'apply',
 ])
 
@@ -543,10 +573,24 @@ function parse(tokens: string[]): { verb: string; flags: Map<string, string> } {
   return { verb: verb.toLowerCase(), flags }
 }
 
-const reelsDir = (projectDir: string) => join(projectDir, 'reels')
+/** A source path as a file this host can open: absolute stays absolute, relative joins the root. */
+const sourcePath = (src: string, root: string) => (isAbsolute(src) ? src : resolve(root, src))
 
-function cutsOf(projectDir: string): string[] {
-  const dir = reelsDir(projectDir)
+/**
+ * A media overlay stores its source as an absolute path, like a clip does. A relative one is
+ * resolved once, when the overlay is written; the cut is workspace-level and read by any
+ * conversation, so the file must not depend on who opens it.
+ */
+function absoluteOverlaySource<T>(overlay: T, roots: ContentFolders): T {
+  const record = overlay as Record<string, unknown>
+  if (record.kind !== 'media' || typeof record.src !== 'string') return overlay
+  const resolved = resolveFilePath(record.src, roots)
+  if (!resolved.ok) throw new Error(resolved.error)
+  return { ...record, src: resolved.path } as T
+}
+
+function cutsOf(workspaceRoot: string): string[] {
+  const dir = getWorkspaceReelsPath(workspaceRoot)
   if (!existsSync(dir)) return []
   return readdirSync(dir)
     .filter((name) => isReelPath(name))
@@ -696,29 +740,26 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
     return text(`Unknown command "${verb}" — try ${[...VERBS].join(', ')}.\n\n${HELP}`)
   }
 
-  // A cut is a project document. A conversation outside a project has no place to put one — the
-  // project's `reels/` folder is the one home, so creating one before the conversation is bound to
-  // a project is refused rather than written somewhere that has no assets beside it.
+  // Cuts live at the workspace level, like tweaks: `<workspace>/reels/`. A conversation needs no
+  // project binding to cut, and the folder is one home for every conversation in the workspace.
   const info = ctx.getSessionInfo?.()
-  const resolvedRoots = resolveContentRoots({
+  const resolvedRoots = resolveContentFolders({
     sessionId: ctx.sessionId,
     workspaceRootPath: ctx.workspacePath,
     sessionDir: ctx.sessionPath,
     projectId: info?.projectId,
     workingDirectory: ctx.workingDirectory,
+    // A host running this outside a conversation names the folder it uses instead.
+    hostFolder: ctx.workingDirectory,
   })
   if (!resolvedRoots.ok) return fail(resolvedRoots.error)
   const roots = resolvedRoots.roots
-  if (!roots.projectDir) {
-    return fail('剪辑需要一个项目：这个会话还没有绑定项目。先在项目里开始一个会话，再创建剪辑。')
+  const workspaceRoot = roots.workspaceRoot
+  if (!workspaceRoot) {
+    return fail('这个会话没有工作区，剪辑没有地方可放：先在一个工作区里打开它。')
   }
-  // The project's own switch, off unless it was turned on. A host that does not resolve it sends
-  // nothing, and the visibility rule in the backend has already kept the tool out of the list.
-  if (info?.agentEditing === false) {
-    return fail('这个项目没有开启「让 agent 剪辑」：在项目设置的开关里打开，再来。')
-  }
-  const projectDir = roots.projectDir
-  const cuts = cutsOf(projectDir)
+  const cutsDir = getWorkspaceReelsPath(workspaceRoot)
+  const cuts = cutsOf(workspaceRoot)
 
   if (verb === 'create') {
     const requested = (flags.get('name') ?? '').trim()
@@ -727,12 +768,12 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
     if (namedFile) {
       const resolved = resolveFilePath(namedFile, roots)
       if (!resolved.ok) return fail(resolved.error)
-      if (!isInside(projectDir, resolved.path)) {
-        return fail(`剪辑要放在项目文件夹里：${resolved.path} 不在 ${projectDir} 内。`)
+      if (!isInside(cutsDir, resolved.path)) {
+        return fail(`剪辑要放在工作区的 reels 文件夹里：${resolved.path} 不在 ${cutsDir} 内。`)
       }
       path = resolved.path
     } else {
-      path = join(reelsDir(projectDir), `${safeName(requested || `剪辑 ${cuts.length + 1}`)}${REEL_EXTENSION}`)
+      path = join(cutsDir, `${safeName(requested || `剪辑 ${cuts.length + 1}`)}${REEL_EXTENSION}`)
     }
     if (existsSync(path)) {
       return fail(`${path} already exists. Open it with state, or pick another name.`)
@@ -754,13 +795,13 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
     }
     return text(
       `Created ${path} — ${settings.width}×${settings.height} @ ${settings.frameRate}fps, revision 0.\n` +
-        `Add clips with apply --file ${path} --ops '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'.`,
+        `Add clips with apply --file ${path} --ops '[{"op":"add_clip","src":"${join(workspaceRoot, 'assets', 'a.mp4')}","duration":4}]'.`,
     )
   }
 
   if (verb === 'list') {
     if (!cuts.length) {
-      return text('This conversation has no cuts yet. Create one with `create --name 预告`, or from the side panel.')
+      return text('This workspace has no cuts yet. Create one with `create --name 预告`, or from the 剪辑 view.')
     }
     return text(
       cuts
@@ -780,7 +821,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
   // here when a batch omits it; asking directly is how an agent plans frame-accurate cuts.
   if (verb === 'probe') {
     const src = (flags.get('src') ?? '').trim()
-    if (!src) return fail('probe needs --src <path> (project-relative, e.g. assets/a.mp4).')
+    if (!src) return fail('probe needs --src <path> (absolute, or relative to the conversation’s own folder, e.g. assets/a.mp4).')
     const resolved = resolveFilePath(src, roots)
     if (!resolved.ok) return fail(resolved.error)
     if (STILL.test(resolved.path)) {
@@ -821,7 +862,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
   // the timeline, which is the form `auto_edit` consumes. The host decodes; `beats.ts` decides.
   if (verb === 'beats') {
     const src = (flags.get('src') ?? '').trim()
-    if (!src) return fail('beats needs --src <path> (project-relative, e.g. assets/music.mp3).')
+    if (!src) return fail('beats needs --src <path> (absolute, or relative to the conversation’s own folder, e.g. assets/music.mp3).')
     const resolvedSource = resolveFilePath(src, roots)
     if (!resolvedSource.ok) return fail(resolvedSource.error)
     if (STILL.test(resolvedSource.path)) {
@@ -953,7 +994,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
     return text(`Cancelling ${wanted}. Its partial file is removed; the cut itself is untouched.`)
   }
 
-  // Which cut: `--file` (a handle or an absolute path), or the only one there is.
+  // Which cut: `--file` (an absolute path or one relative to the session folder), or the only one there is.
   let path: string | null = null
   const named = flags.get('file')
   if (named) {
@@ -1037,7 +1078,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
       outPath = resolved.path
     } else {
       outPath = join(
-        reelsDir(projectDir),
+        cutsDir,
         'frames',
         target
           ? `${safeName(doc.name)}-${target.id}-${edge}.jpg`
@@ -1050,10 +1091,11 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
       at,
       outPath,
       ...(maxEdge === undefined ? {} : { maxEdge }),
-      // A project-relative source becomes the file the host's decoder opens.
+      // A source is stored as an absolute path; a relative one in a hand-written or older cut
+      // still resolves against the conversation's own folder.
       pathOf: (src) => {
         const resolved = resolveFilePath(src, roots)
-        return resolved.ok ? resolved.path : resolve(projectDir, src)
+        return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
       },
     })
     if (!result.ok) return fail(result.message ?? 'Could not draw that frame.')
@@ -1134,7 +1176,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
       outPath = resolved.path
     } else {
       outPath = join(
-        reelsDir(projectDir),
+        cutsDir,
         'exports',
         `${safeName(doc.name)}-${Date.now().toString(36)}.${extension}`,
       )
@@ -1149,7 +1191,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
       ...(audioOnly ? { audioOnly: true } : {}),
       pathOf: (src) => {
         const resolved = resolveFilePath(src, roots)
-        return resolved.ok ? resolved.path : resolve(projectDir, src)
+        return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
       },
       // Read the getter when the job settles, not now: the callbacks registry is live.
       onFinished: (finished) => {
@@ -1218,7 +1260,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
     const xml = toFcpxml(doc, {
       fileFor: (src) => {
         const resolved = resolveFilePath(src, roots)
-        return resolved.ok ? resolved.path : resolve(projectDir, src)
+        return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
       },
     })
     const out = (flags.get('out') ?? '').trim()
@@ -1234,6 +1276,46 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
     }
     return text(
       `Wrote ${path} as FCPXML to ${resolved.path}. Picture, timing and layers travel; transitions, overlays and grades stay in the .reel.`,
+    )
+  }
+
+  // The cut as a 剪映 / CapCut draft — the panel's "导出为剪映" button, for the agent. The draft
+  // JSON is shared (`toJianyingDraft`); installing it (draft folder, scaffold, registration) is the
+  // desktop's job, so this asks through the same host seam `snapshot` and `export` use.
+  if (verb === 'jianying') {
+    if (clipsOf(doc).length === 0) return text('This cut has no clips to export yet.')
+    const host = reelJianyingHost()
+    if (!host) {
+      return fail('这个宿主没有剪映安装器：导出成剪映草稿要由桌面端完成，这里只有文件。')
+    }
+    const requestedFlavor = (flags.get('flavor') ?? 'jianying').trim().toLowerCase()
+    if (requestedFlavor !== 'jianying' && requestedFlavor !== 'capcut') {
+      return fail('--flavor must be jianying or capcut.')
+    }
+    const flavor = requestedFlavor as JianyingFlavor
+    const appName = flavor === 'capcut' ? 'CapCut' : '剪映'
+    const draftName = (flags.get('name') ?? '').trim() || doc.name
+    const draft = toJianyingDraft(doc, { draftName, flavor })
+    const result = await host({
+      draftName,
+      flavor,
+      content: draft.content,
+      meta: draft.meta,
+      media: draft.media.map((file) => {
+        const resolved = resolveFilePath(file.src, roots)
+        return {
+          srcPath: resolved.ok ? resolved.path : sourcePath(file.src, roots.sessionDir),
+          destName: file.destName,
+        }
+      }),
+    })
+    if (!result.ok) return fail(result.message ?? `${appName}草稿写入失败。`)
+    if (flags.has('json')) {
+      return text(JSON.stringify({ path: result.path, flavor, warnings: draft.warnings }, null, 2))
+    }
+    const warnings = draft.warnings.length ? `\n${draft.warnings.join('\n')}` : ''
+    return text(
+      `Installed a ${appName} draft at ${result.path}. Restart ${appName} to see it in the draft list.${warnings}`,
     )
   }
 
@@ -1344,7 +1426,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
         }
         case 'add_clip': {
           const src = typeof op.src === 'string' ? op.src : ''
-          if (!src) throw new Error('add_clip needs a src (project-relative, e.g. assets/a.mp4)')
+          if (!src) throw new Error('add_clip needs a src (an absolute path, or relative to the conversation’s own folder)')
           const file = resolveFilePath(src, roots)
           const inPoint = op.in === undefined ? 0 : Number(op.in)
           if (!Number.isFinite(inPoint) || inPoint < 0) throw new Error('add_clip.in must be >= 0')
@@ -1385,8 +1467,11 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
           if (trackId && next.tracks.find((track) => track.id === trackId)?.locked) {
             throw new Error(`track ${trackId} is locked (unlock it with set_track)`)
           }
+          // A cut stores an absolute path: `assets/a.mp4` is resolved once, here, not on every read.
+          // A path the roots refuse is an error, never stored as written.
+          if (!file.ok) throw new Error(file.error)
           next = addClip(next, {
-            src,
+            src: file.path,
             duration,
             in: inPoint,
             start: startPoint,
@@ -1464,7 +1549,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
               ? [op.src]
               : []
           if (listed.length === 0) {
-            throw new Error('auto_edit needs sources[...] (project-relative paths, or {src,duration})')
+            throw new Error('auto_edit needs sources[...] (absolute paths, relative paths, or {src,duration})')
           }
           const sources: ArrangeSource[] = []
           for (const entry of listed) {
@@ -1479,7 +1564,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
                   `auto_edit could not read how long ${src} is — pass {"src":"${src}","duration":<seconds>}`,
                 )
               }
-              sources.push({ src, duration: length })
+              sources.push({ src: file.path, duration: length })
               continue
             }
             if (entry && typeof entry === 'object') {
@@ -1489,7 +1574,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
               if (!src || !Number.isFinite(duration) || duration <= 0) continue
               const file = resolveFilePath(src, roots)
               if (!file.ok) throw new Error(file.error)
-              sources.push({ src, duration })
+              sources.push({ src: file.path, duration })
             }
           }
           if (sources.length === 0) throw new Error('auto_edit needs at least one source with a duration')
@@ -1667,7 +1752,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
                   : {}),
               }
             : rest
-          next = appendOverlay(next, overlay)
+          next = appendOverlay(next, absoluteOverlaySource(overlay, roots))
           break
         }
         case 'add_subtitles': {
@@ -1769,7 +1854,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
             next.overlays.indexOf(existing),
           )
           if (!merged) throw new Error('update_overlay produced an invalid overlay')
-          next = updateOverlay(next, id, merged)
+          next = updateOverlay(next, id, absoluteOverlaySource(merged, roots))
           break
         }
         case 'remove_overlay': {
@@ -1890,6 +1975,105 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
             points.push({ time, value: gain })
           }
           next = setClipAutomation(next, id, points)
+          break
+        }
+        case 'apply_ducking': {
+          const id = String(op.id ?? op.clipId ?? '')
+          const target = id ? findClip(next, id) : undefined
+          if (!target) throw new Error(`no clip ${id} in this cut`)
+          const sourceTrackId = String(op.sourceTrackId ?? '')
+          const sourceTrack = next.tracks.find((track) => track.id === sourceTrackId)
+          if (!sourceTrack) throw new Error(`no track ${sourceTrackId} in this cut`)
+          if (trackOfClip(next, id)?.id === sourceTrackId) {
+            throw new Error('a clip cannot duck itself — name another track as the trigger')
+          }
+          const preset = typeof op.preset === 'string' ? op.preset : undefined
+          if (preset && !(preset in DUCKING_PRESETS)) {
+            throw new Error(`apply_ducking.preset must be one of ${Object.keys(DUCKING_PRESETS).join(', ')}`)
+          }
+          const settings: DuckingAmounts = {
+            ...(preset ? DUCKING_PRESETS[preset as DuckingPreset].settings : DEFAULT_DUCKING),
+          }
+          for (const key of ['threshold', 'reduction', 'attack', 'release', 'holdTime'] as const) {
+            if (op[key] === undefined) continue
+            const value = Number(op[key])
+            if (!Number.isFinite(value)) throw new Error(`apply_ducking.${key} must be a number`)
+            settings[key] = value
+          }
+          const reader = reelAudio()
+          if (!reader) throw new Error('这个宿主没有音频解码器：ducking 要分析触发轨的声音，只有桌面端窗口能听。')
+          const bucketSeconds = 0.02
+          const count = Math.max(1, Math.ceil(target.duration / bucketSeconds))
+          const peaks = new Float32Array(count)
+          let heard = false
+          // The trigger track's own clips supply the level, at the same 50 ticks a second the panel
+          // uses, so the keyframe envelope is the one a person would get from the same button.
+          for (const clip of sourceTrack.clips) {
+            const overlapStart = Math.max(clip.start, target.start)
+            const overlapEnd = Math.min(clip.start + clip.duration, target.start + target.duration)
+            if (overlapEnd <= overlapStart) continue
+            const decoded = await reader(sourcePath(clip.src, roots.sessionDir), {
+              bucketSeconds: 0.01,
+            })
+            if (!decoded.ok) continue
+            heard = true
+            const levels = decoded.levels
+            const gain = clipVolume(clip)
+            const span = Math.max(1e-6, levels.duration)
+            for (let index = 0; index < count; index += 1) {
+              const time = target.start + index * bucketSeconds
+              if (time < overlapStart || time >= overlapEnd) continue
+              const at = clip.in + (time - clip.start)
+              const bucket = Math.min(
+                levels.rms.length - 1,
+                Math.max(0, Math.floor((at / span) * levels.rms.length)),
+              )
+              const level = (levels.rms[bucket] ?? 0) * gain
+              if (level > peaks[index]!) peaks[index] = level
+            }
+          }
+          if (!heard) throw new Error('the trigger track has no readable sound to analyse')
+          const points = duckingEnvelope({
+            peaks,
+            bucketSeconds,
+            duration: target.duration,
+            settings,
+          })
+          if (points.length === 0) {
+            throw new Error(
+              'no speech crossed the ducking threshold — lower threshold, or try another preset',
+            )
+          }
+          next = setClipDucking(next, id, { sourceTrackId, ...settings }, points)
+          break
+        }
+        case 'cut_on_beats': {
+          const id = String(op.id ?? op.clipId ?? '')
+          const clip = id ? findClip(next, id) : undefined
+          if (!clip) throw new Error('cut_on_beats needs clipId so the beat grid can be mapped onto the timeline')
+          const rawSrc = typeof op.src === 'string' && op.src.trim() ? op.src.trim() : clip.src
+          const file = resolveFilePath(rawSrc, roots)
+          if (!file.ok) throw new Error(file.error)
+          const reader = reelAudio()
+          if (!reader) throw new Error('这个宿主没有音频解码器：卡点切割要由桌面端窗口分析声音。')
+          const decoded = await reader(file.path, { bucketSeconds: 0.01 })
+          if (!decoded.ok) throw new Error(decoded.message)
+          const mode = typeof op.mode === 'string' ? op.mode : 'beats'
+          if (mode !== 'beats' && mode !== 'downbeats' && mode !== 'onsets') {
+            throw new Error('cut_on_beats.mode must be beats, downbeats or onsets')
+          }
+          const analysis = clipBeatsOf(
+            clip,
+            analyzeBeats(decoded.levels.rms, { bucketSeconds: decoded.levels.bucketSeconds }),
+          )
+          const times =
+            mode === 'downbeats'
+              ? analysis.downbeats
+              : mode === 'onsets'
+                ? analysis.onsets
+                : analysis.beats.map((beat) => beat.time)
+          if (times.length === 0) throw new Error('no beats or onsets were found in that source')
+          next = cutAt(next, times)
           break
         }
         case 'clear_ducking': {
@@ -2353,6 +2537,15 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
           })
           break
         }
+        case 'rename_marker': {
+          const markerId = String(op.markerId ?? op.id ?? '')
+          if (!markerId) throw new Error('rename_marker needs markerId')
+          if (!findMarker(next, markerId)) {
+            throw new Error(`no marker ${markerId} in this cut (state lists them)`)
+          }
+          next = renameMarker(next, markerId, typeof op.name === 'string' ? op.name : '')
+          break
+        }
         case 'remove_marker': {
           const markerId = String(op.markerId ?? op.id ?? '')
           if (!markerId) throw new Error('remove_marker needs markerId')
@@ -2392,6 +2585,14 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
   next = quantizeDocument(next)
 
   const written: EditDocument = { ...next, revision: doc.revision + 1 }
+  // Media may live outside the workspace; the media host serves absolute picks (never a folder),
+  // so a source this batch references is recorded the same way the person's own pick is.
+  allowReelMedia([
+    ...clipsOf(written).map((clip) => clip.src),
+    ...written.overlays.flatMap((overlay) =>
+      overlay.kind === 'media' && overlay.src ? [overlay.src] : [],
+    ),
+  ].filter((src) => isAbsolute(src) && !isInside(workspaceRoot, src)))
   try {
     // Re-read right before writing. The panel writes the same file, and it may have landed a
     // revision between this call's read and this line — applying our batch over it would replace

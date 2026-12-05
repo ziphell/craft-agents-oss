@@ -15,6 +15,14 @@ describe('maskForRequest', () => {
     expect(result.added).toHaveLength(2);
   });
 
+  it('sends a disabled type as typed and does not count it as residual', async () => {
+    const text = 'Call 13800138000 now';
+    const result = await maskForRequest(text, { types: { PHN: false } });
+    expect(result.masked).toBe(text);
+    expect(result.spans).toEqual([]);
+    expect(result.residual).toEqual([]);
+  });
+
   it('reports a residual when a structured value survives the masking', async () => {
     // a detector set that only knows the user's terms: the phone number is left alone
     const result = await maskForRequest('星云科技 联系人 13800138000', {

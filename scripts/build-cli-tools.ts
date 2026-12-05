@@ -43,6 +43,9 @@ const ARCH = argValue('--arch') ?? process.arch
 /** The models `img-tool text` reads, fetched by `scripts/fetch-ocr-models.ts`. */
 const OCR_MODELS = join(SOURCE, 'models', 'ocr')
 
+/** The layout model `img-tool layout` reads, fetched by the same script. */
+const LAYOUT_MODELS = join(SOURCE, 'models', 'layout')
+
 /** The local speech models that ship with the app (the VAD), fetched by `fetch:sherpa-vad`. */
 const ASR_MODELS = join(ROOT, 'apps', 'electron', 'resources', 'models')
 
@@ -195,6 +198,21 @@ function stageOcrModels(outDir: string): { ok: boolean; label: string; detail: s
 }
 
 /**
+ * The layout model, staged where `img-tool layout` looks (`dist/models/layout`).
+ *
+ * Required when the tools are built: image masking refuses the turn rather than sending
+ * the picture, so a build without this model would turn the feature off at run time.
+ */
+function stageLayoutModel(outDir: string): { ok: boolean; label: string; detail: string } {
+  if (!existsSync(LAYOUT_MODELS)) {
+    return { ok: false, label: 'layout-model', detail: 'not fetched — run `bun run fetch:ocr-models`' }
+  }
+  const dest = join(outDir, 'models', 'layout')
+  cpSync(LAYOUT_MODELS, dest, { recursive: true, force: true })
+  return { ok: true, label: 'layout-model', detail: mb(sizeOf(dest)) }
+}
+
+/**
  * The Silero VAD model, staged where `asr-tool` looks for it (`dist/models/silero_vad.onnx`).
  *
  * Optional like the OCR models: without it a recording is decoded as one chunk, which still
@@ -236,6 +254,11 @@ if (CHECK) {
     label: 'ocr-models',
     detail: existsSync(join(OUT, 'models', 'ocr')) ? mb(sizeOf(join(OUT, 'models', 'ocr'))) : 'missing (optional)',
     required: false,
+  })
+  rows.push({
+    label: 'layout-model',
+    detail: existsSync(join(OUT, 'models', 'layout')) ? mb(sizeOf(join(OUT, 'models', 'layout'))) : 'missing',
+    required: true,
   })
   rows.push({
     label: 'sherpa-onnx-node',
@@ -283,7 +306,7 @@ for (const tool of TOOLS) {
   if (result.exitCode !== 0) throw new Error(`bun build failed for ${tool.name}`)
 }
 
-const staged = [...stageBeside(OUT), stageOnnxruntime(OUT), stageSherpa(OUT), stageOcrModels(OUT), stageAsrModels(OUT)]
+const staged = [...stageBeside(OUT), stageOnnxruntime(OUT), stageSherpa(OUT), stageOcrModels(OUT), stageLayoutModel(OUT), stageAsrModels(OUT)]
 writeFileSync(
   join(OUT, '.cli-tools.json'),
   JSON.stringify(

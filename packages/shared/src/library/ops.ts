@@ -12,12 +12,11 @@
  */
 
 import { normalizeTags } from './merge.ts'
-import type { AssetAuthor, AssetLayout, LibraryDoc, LibraryEntry } from './types.ts'
+import type { AssetAuthor, LibraryDoc, LibraryEntry } from './types.ts'
 
 function setEntry(doc: LibraryDoc, path: string, entry: LibraryEntry): LibraryDoc {
   const entries = { ...doc.entries }
-  // A layout is a board record even when nobody has tagged or noted the asset.
-  if (entry.tags.length === 0 && !entry.note?.trim() && !entry.layout) delete entries[path]
+  if (entry.tags.length === 0 && !entry.note?.trim()) delete entries[path]
   else entries[path] = entry
   return { ...doc, entries }
 }
@@ -53,31 +52,6 @@ export function withNote(
     by: author,
     at,
   })
-}
-
-/**
- * Put a card somewhere on the board, or clear its place with `null`.
- *
- * The layout lives in the same entry as the tags and note, so the board and the panel write one
- * record rather than a second document that has to be kept in step.
- */
-export function withLayout(
-  doc: LibraryDoc,
-  path: string,
-  layout: AssetLayout | null,
-  author: AssetAuthor,
-  at = Date.now(),
-): LibraryDoc {
-  const previous = doc.entries[path]
-  const next: LibraryEntry = {
-    ...previous,
-    tags: previous?.tags ?? [],
-    by: author,
-    at,
-  }
-  if (layout) next.layout = { ...layout, at: layout.at ?? at }
-  else delete next.layout
-  return setEntry(doc, path, next)
 }
 
 /** Forget what was said about a file. The file itself is never touched. */

@@ -23,7 +23,7 @@ import {
 import type { McpClientPool } from '../mcp/mcp-pool.ts';
 import { proxyToolName } from '../mcp/proxy-tool-name.ts';
 import { loadPlanFromPath, type SessionConfig as Session } from '../sessions/storage.ts';
-import { loadProjectById, getProjectAssetsPath, listProjectAssets, getProjectMemoryPath, loadProjectMemory, isAgentEditingEnabled } from '../projects/storage.ts';
+import { loadProjectById, getProjectAssetsPath, listProjectAssets, getProjectMemoryPath, loadProjectMemory } from '../projects/storage.ts';
 import { DEFAULT_MODEL, isClaudeModel, isAdaptiveThinkingAlwaysOnModel, getDefaultSummarizationModel, getModelContextWindow } from '../config/models.ts';
 import { getCredentialManager } from '../credentials/index.ts';
 import { loadPreferences, formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
@@ -62,7 +62,10 @@ import {
   SAFE_MODE_CONFIG,
 } from './mode-manager.ts';
 import { getSessionRuntime } from './masking-hook.ts';
-import { traceReply, traceRequest } from './trace-hook.ts';
+import { pictureBytes } from './attachment-bytes.ts';
+import { maskImageForEgress, maskPdfForEgress } from './masking-media.ts';
+import { MASK_REFUSED } from '../masking/payload.ts';
+import { traceReply, traceRequest, traceTool, traceToolEgress } from './trace-hook.ts';
 import type { MaskingRuntime } from '../masking/runtime.ts';
 import { getSessionDataPath, getSessionPlansPath, getSessionPath } from '../sessions/storage.ts';
 import { getLastApiError } from '../interceptor-common.ts';
@@ -552,6 +555,10 @@ export class ClaudeAgent extends BaseAgent {
    */
   /** Request id of this turn's trace, when tracing is on. */
   private currentTraceRequestId: string | undefined;
+  /** Tools that started in this turn and have not reported a result yet. */
+  private traceTools = new Map<string, { toolName: string; startedAt: number; input?: unknown }>();
+  /** Tool calls whose egress has already been recorded, so a re-emitted start is not a second send. */
+  private traceEgressSent = new Set<string>();
   private maskingRuntimeForSession: MaskingRuntime | null | undefined;
   private async sessionMasking(): Promise<MaskingRuntime | undefined> {
     if (this.maskingRuntimeForSession !== undefined) return this.maskingRuntimeForSession ?? undefined;
@@ -581,6 +588,17 @@ export class ClaudeAgent extends BaseAgent {
     return result.masked.payload as T;
   }
 
+  /** One picture, for `call_llm` and any path that carries an image outside the message. */
+  protected async maskOutboundImage(
+    data: string,
+    mimeType: string,
+  ): Promise<{ data: string; mimeType: string }> {
+    const runtime = await this.sessionMasking();
+    if (!runtime) return { data, mimeType };
+    const masked = await maskImageForEgress(runtime, Buffer.from(data, 'base64'), mimeType);
+    return { data: masked.data.toString('base64'), mimeType: masked.mimeType };
+  }
+
   /**
    * Record this turn's request, when tracing is on.
    *
@@ -591,10 +609,14 @@ export class ClaudeAgent extends BaseAgent {
   private async traceOutbound(payload: unknown, addedText: string): Promise<void> {
     const sessionId = this.config.session?.id;
     if (!sessionId) return;
+    // `sessionMasking()` is cached for the agent's lifetime; the masking call above already
+    // resolved it, so this only tells the trace whether its residual scan has anything to audit.
+    const masked = Boolean(await this.sessionMasking());
     this.currentTraceRequestId = await traceRequest(
       {
         sessionDir: getSessionPath(this.workspaceRootPath, sessionId),
         backend: 'claude',
+        masked,
         ...(this.config.model ? { model: this.config.model } : {}),
         ...(this.config.connectionSlug ? { connection: this.config.connectionSlug } : {}),
       },
@@ -629,6 +651,10 @@ export class ClaudeAgent extends BaseAgent {
           : {}),
       },
     );
+  }
+
+  protected async maskOutboundFileText(text: string): Promise<string> {
+    return this.maskOutboundText(text);
   }
 
   /** Mask one string (a text-only prompt, a pinned system-prompt fragment). */
@@ -1069,6 +1095,9 @@ export class ClaudeAgent extends BaseAgent {
         this.onAuthRequest?.(request);
       },
       queryFn: (request) => this.queryLlm(request),
+      maskImageFn: (data, mimeType) => this.maskOutboundImage(data, mimeType),
+      maskTextFn: (text) => this.maskOutboundFileText(text),
+      maskingEnabledFn: () => this.config.session?.masking?.enabled === true,
       spawnSessionFn: (input) => this.preExecuteSpawnSession(input),
     });
 
@@ -1389,12 +1418,13 @@ export class ClaudeAgent extends BaseAgent {
               // can invalidate earlier thinking blocks. Per-turn context travels on the
               // user-message tail, never in this append.
               snapshot: true,
-              // Working directory included for monorepo context file discovery
+              // Context-file discovery stays project-scoped: the conversation itself now works in
+              // its own session folder, but CLAUDE.md/AGENTS.md still belong to the project.
               append: getSystemPrompt(
                 this.pinnedPreferencesPrompt ?? undefined,
                 this.config.debugMode,
                 this.workspaceRootPath,
-                this.config.session?.workingDirectory,
+                this.projectFolderPath ?? this.config.session?.workingDirectory,
                 undefined, // preset
                 undefined, // backendName
                 this.pinnedIncludeCoAuthoredBy ?? undefined,
@@ -1451,9 +1481,25 @@ export class ClaudeAgent extends BaseAgent {
               }
               const input = _hookInput as Required<Pick<typeof _hookInput, 'tool_name' | 'tool_use_id'>> & typeof _hookInput;
 
+              // Put the real values back before anything reads a path or runs a check. The
+              // model only ever saw placeholders; giving them to the tool would make every
+              // argument that names a person, file or org unusable. `updatedInput` is
+              // execution-only — the SDK transcript keeps what the model wrote.
+              const masking = await this.sessionMasking();
+              const restored = masking ? masking.restore(input.tool_input) : undefined;
+              if (restored && restored.unknown.length > 0) {
+                return blockWithReason(
+                  `This tool call refers to ${restored.unknown.join(', ')}, which this session's masking map cannot resolve. ` +
+                  `Do not invent placeholders; reuse one from an earlier tool result or ask the user.`,
+                );
+              }
+              const toolInput = (restored ? restored.value : input.tool_input) as Record<string, unknown>;
+              /** Execution-only arguments — placeholders restored, never written to the transcript. */
+              const executionInput = restored ? toolInput : undefined;
+
               // Track Read tool calls for prerequisite checking
               if (input.tool_name === 'Read') {
-                this.prerequisiteManager.trackReadTool(input.tool_input as Record<string, unknown>);
+                this.prerequisiteManager.trackReadTool(toolInput);
               }
 
               // --- Image size guard for Read tool ---
@@ -1461,7 +1507,7 @@ export class ClaudeAgent extends BaseAgent {
               // the conversation history, the session becomes permanently stuck
               // (API rejects with 400, SDK reports success, no recovery).
               if (input.tool_name === 'Read') {
-                const filePath = (input.tool_input as { file_path?: string }).file_path;
+                const filePath = (toolInput as { file_path?: string }).file_path;
                 if (filePath) {
                   const ext = filePath.toLowerCase().split('.').pop() || '';
                   if (IMAGE_READ_EXTENSIONS.has(ext)) {
@@ -1480,7 +1526,7 @@ export class ClaudeAgent extends BaseAgent {
                               continue: true,
                               hookSpecificOutput: {
                                 hookEventName: 'PreToolUse' as const,
-                                updatedInput: { ...input.tool_input as Record<string, unknown>, file_path: resizedPath },
+                                updatedInput: { ...toolInput, file_path: resizedPath },
                               },
                             };
                           }
@@ -1502,8 +1548,6 @@ export class ClaudeAgent extends BaseAgent {
               // Get current permission mode (single source of truth)
               const permissionMode = getPermissionMode(sessionId);
               this.onDebug?.(`PreToolUse hook: ${input.tool_name} (sessionId=${sessionId}, permissionMode=${permissionMode})`);
-
-              const toolInput = input.tool_input as Record<string, unknown>;
 
               // Build RTK context fresh per call so toggling the preference
               // takes effect without restart. `getRtkPath()` is cached per
@@ -1551,7 +1595,17 @@ export class ClaudeAgent extends BaseAgent {
               // after this hook returns an emitting allow/modify result.
               switch (checkResult.type) {
                 case 'allow':
-                  return { continue: true };
+                  // Allow still needs the restored arguments when masking is on: `allow`
+                  // alone would hand the tool the placeholders.
+                  return executionInput
+                    ? {
+                        continue: true,
+                        hookSpecificOutput: {
+                          hookEventName: 'PreToolUse' as const,
+                          updatedInput: executionInput,
+                        },
+                      }
+                    : { continue: true };
 
                 case 'modify':
                   return {
@@ -1620,8 +1674,17 @@ export class ClaudeAgent extends BaseAgent {
 
                 case 'call_llm_intercept':
                 case 'spawn_session_intercept':
-                  // Claude's session tools run in-process via SDK — just allow
-                  return { continue: true };
+                  // Claude's session tools run in-process via SDK — just allow, with the
+                  // restored arguments so the tool sees real paths and values.
+                  return executionInput
+                    ? {
+                        continue: true,
+                        hookSpecificOutput: {
+                          hookEventName: 'PreToolUse' as const,
+                          updatedInput: executionInput,
+                        },
+                      }
+                    : { continue: true };
 
                 case 'prompt': {
                   const requestId = `perm-${input.tool_use_id}`;
@@ -1673,7 +1736,8 @@ export class ClaudeAgent extends BaseAgent {
                     };
                   }
 
-                  // User approved — return with modified input if transforms were applied
+                  // User approved — return with modified input if transforms were applied,
+                  // otherwise with the restored arguments.
                   if (checkResult.modifiedInput) {
                     return {
                       continue: true,
@@ -1683,7 +1747,15 @@ export class ClaudeAgent extends BaseAgent {
                       },
                     };
                   }
-                  return { continue: true };
+                  return executionInput
+                    ? {
+                        continue: true,
+                        hookSpecificOutput: {
+                          hookEventName: 'PreToolUse' as const,
+                          updatedInput: executionInput,
+                        },
+                      }
+                    : { continue: true };
                 }
               }
             })],
@@ -1692,7 +1764,7 @@ export class ClaudeAgent extends BaseAgent {
           // summarized or previewed BEFORE the model sees them. API tools (api_*) are guarded in
           // api-tools.ts already and come through unchanged.
           PostToolUse: [{
-            hooks: [async (input) => this.guardLargeMcpToolOutput(input)],
+            hooks: [async (input) => this.maskToolOutput(input)],
           }],
 
           // ═══════════════════════════════════════════════════════════════════════════
@@ -1845,7 +1917,9 @@ This is a branched conversation. All prior messages in this conversation are par
         turnMessageSource = await this.beginPersistentTurn(sdkMessage, optionsWithAbort, thinkingOptions, currentToolSurface);
         persistentTurn = this.activeTurnState;
       } else if (this.keepBackgroundTasksAlive && !isSlashCommand) {
-        const sdkMessage = await this.maskOutbound(this.buildSDKUserMessage(effectiveUserMessage, attachments));
+        const sdkMessage = await this.maskOutbound(await this.buildSDKUserMessage(effectiveUserMessage, attachments));
+        // The persistent-input path is still an outgoing turn: record what the SDK is handed.
+        void this.traceOutbound(sdkMessage, effectiveUserMessage);
         turnMessageSource = await this.beginPersistentTurn(sdkMessage, optionsWithAbort, thinkingOptions, currentToolSurface);
         persistentTurn = this.activeTurnState;
       } else if (isSlashCommand) {
@@ -1855,9 +1929,9 @@ This is a branched conversation. All prior messages in this conversation are par
         this.currentQuery = query({ prompt: trimmedMessage, options: optionsWithAbort });
         turnMessageSource = this.currentQuery;
       } else if (hasBinaryAttachments) {
-        // Masked here, not in the builder: `buildSDKUserMessage` is synchronous and this is
-        // the last point before the object is handed to the SDK.
-        const sdkMessage = await this.maskOutbound(this.buildSDKUserMessage(effectiveUserMessage, attachments));
+        // Attachments are prepared (and masked) inside the builder; the outbound walk still
+        // runs last so every text block it produced gets the same guard.
+        const sdkMessage = await this.maskOutbound(await this.buildSDKUserMessage(effectiveUserMessage, attachments));
         void this.traceOutbound(sdkMessage, effectiveUserMessage);
         async function* singleMessage(): AsyncIterable<SDKUserMessage> {
           yield sdkMessage;
@@ -1877,6 +1951,7 @@ This is a branched conversation. All prior messages in this conversation are par
       const metadataSessionDir = getSessionPath(this.workspaceRootPath, sessionId);
       this.eventAdapter.updateSessionDir(metadataSessionDir);
       this.eventAdapter.startTurn();
+      this.traceEgressSent.clear();
       if (isSlashCommand && commandName === 'compact') {
         this.eventAdapter.expectManualCompaction();
       }
@@ -1929,8 +2004,57 @@ This is a branched conversation. All prior messages in this conversation are par
           }
 
           const events = await this.eventAdapter.adapt(message);
+          // A streamed tool_start can carry partial input; the assistant message repeats it with
+          // the complete arguments, and that second emit is the egress we record.
+          const fromStreamEvent = 'type' in message && message.type === 'stream_event';
           for (const event of events) {
             this.releaseToolHandoffOn(event);
+
+            if (event.type === 'tool_start') {
+              const key = event.toolUseId ?? event.toolName;
+              if (key) this.traceTools.set(key, { toolName: event.toolName ?? 'unknown', startedAt: Date.now(), input: event.input });
+              if (
+                !fromStreamEvent &&
+                event.input !== undefined &&
+                (!key || !this.traceEgressSent.has(key))
+              ) {
+                if (key) this.traceEgressSent.add(key);
+                void traceToolEgress(
+                  {
+                    sessionDir: this.traceSessionDir(),
+                    backend: 'claude',
+                    masked: Boolean(this.config.session?.masking?.enabled),
+                  },
+                  {
+                    requestId: this.currentTraceRequestId,
+                    toolName: event.toolName ?? 'unknown',
+                    ...(event.toolUseId ? { toolUseId: event.toolUseId } : {}),
+                    input: event.input,
+                  },
+                );
+              }
+            }
+            if (event.type === 'tool_result') {
+              const key = event.toolUseId ?? event.toolName;
+              const started = key ? this.traceTools.get(key) : undefined;
+              if (key) this.traceTools.delete(key);
+              void traceTool(
+                { sessionDir: this.traceSessionDir(), backend: 'claude' },
+                {
+                  requestId: this.currentTraceRequestId,
+                  toolName: event.toolName ?? 'unknown',
+                  ...(event.toolUseId ? { toolUseId: event.toolUseId } : {}),
+                  ...(event.input !== undefined
+                    ? { input: event.input }
+                    : started?.input !== undefined
+                      ? { input: started.input }
+                      : {}),
+                  ...(typeof event.result === 'string' ? { result: event.result } : {}),
+                  status: event.isError ? 'error' : 'ok',
+                  ...(started ? { ms: Date.now() - started.startedAt } : {}),
+                },
+              );
+            }
 
             // After source_test (or any session-scoped tool) successfully activates a
             // new source, activateSourceInSessionFn stashes a restart descriptor on the
@@ -2678,7 +2802,7 @@ This is a branched conversation. All prior messages in this conversation are par
    * Prepends date/time context for prompt caching optimization (keeps system prompt static)
    * Injects session state (including mode state) for every message
    */
-  private buildSDKUserMessage(text: string, attachments?: FileAttachment[]): SDKUserMessage {
+  private async buildSDKUserMessage(text: string, attachments?: FileAttachment[]): Promise<SDKUserMessage> {
     const contentBlocks: ContentBlockParam[] = [];
 
     // Add context parts using centralized PromptBuilder
@@ -2704,6 +2828,13 @@ This is a branched conversation. All prior messages in this conversation are par
     // Add attachments - images/PDFs are uploaded inline, text files are path-only
     // Text files are NOT embedded to prevent context overflow; agent uses Read tool
     if (attachments) {
+      // The runtime is only opened when there is a picture or a PDF to prepare. A text-only
+      // message must not pay for a map load it will never use.
+      const needsMedia = attachments.some(
+        (attachment) => !!attachment.base64 && (attachment.type === 'image' || attachment.type === 'pdf'),
+      );
+      const runtime = needsMedia ? await this.sessionMasking() : undefined;
+
       for (const attachment of attachments) {
         // Add path info text block so the agent knows where the file is stored
         // This enables the agent to use the Read tool to access text/office files
@@ -2718,28 +2849,67 @@ This is a branched conversation. All prior messages in this conversation are par
           });
         }
 
-        // Only images and PDFs are uploaded inline (agent cannot read these with Read tool)
-        if (attachment.type === 'image' && attachment.base64) {
-          const mediaType = this.mapImageMediaType(attachment.mimeType);
+        // Only images and PDFs are uploaded inline (agent cannot read these with Read tool).
+        // The bytes come from wherever they are — a fresh send has them inline, a message read
+        // back from disk has a file — and a picture that has no bytes at all is a broken
+        // attachment, not a message without an image.
+        if (attachment.type === 'image') {
+          const picture = await pictureBytes(attachment);
+          if (!picture) {
+            throw new Error(
+              `attachment "${attachment.name}" is an image with no readable bytes (no inline copy, no stored file). It was not sent.`,
+            );
+          }
+          const masked = runtime
+            ? await maskImageForEgress(runtime, picture.data, picture.mimeType)
+            : undefined;
+          const mediaType = this.mapImageMediaType(masked?.mimeType ?? picture.mimeType);
           if (mediaType) {
             contentBlocks.push({
               type: 'image',
               source: {
                 type: 'base64',
                 media_type: mediaType,
+                data: (masked ? masked.data : picture.data).toString('base64'),
+              },
+            });
+          }
+        } else if (attachment.type === 'pdf' && (attachment.base64 || attachment.storedPath)) {
+          if (runtime) {
+            // With masking on the original document never leaves: each page becomes masked
+            // text or a masked page picture, both of which the rest of this pipeline knows.
+            const masked = await maskPdfForEgress(runtime, {
+              ...(attachment.storedPath ? { file: attachment.storedPath } : {}),
+              ...(attachment.base64 ? { data: Buffer.from(attachment.base64, 'base64') } : {}),
+              name: attachment.name,
+            });
+            masked.pages.forEach((page, index) => {
+              if (page.kind === 'text') {
+                contentBlocks.push({
+                  type: 'text',
+                  text: `[PDF page ${index + 1}/${masked.pages.length}]\n${page.text}`,
+                });
+              } else {
+                contentBlocks.push({
+                  type: 'image',
+                  source: {
+                    type: 'base64',
+                    media_type: 'image/png',
+                    data: page.data.toString('base64'),
+                  },
+                });
+              }
+            });
+          } else if (attachment.base64) {
+            contentBlocks.push({
+              type: 'document',
+              source: {
+                type: 'base64',
+                media_type: 'application/pdf',
                 data: attachment.base64,
               },
             });
           }
-        } else if (attachment.type === 'pdf' && attachment.base64) {
-          contentBlocks.push({
-            type: 'document',
-            source: {
-              type: 'base64',
-              media_type: 'application/pdf',
-              data: attachment.base64,
-            },
-          });
         }
         // Text files: path info already added above, agent uses Read tool to access content
       }
@@ -3036,6 +3206,95 @@ This is a branched conversation. All prior messages in this conversation are par
   }
 
   /**
+   * PostToolUse: what the model reads as a tool result is masked too.
+   *
+   * The large-output guard runs first so a megabyte of log is reduced to its summary/path
+   * before we pay for detection. The replacement then keeps the SDK's shape; text blocks
+   * get the full detector stack, image blocks go through the picture white-list, and a
+   * result that cannot be masked becomes a visible marker rather than plaintext.
+   */
+  private async maskToolOutput(input: SdkAutomationInput): Promise<{
+    continue: boolean;
+    reason?: string;
+    hookSpecificOutput?: { hookEventName: 'PostToolUse'; updatedToolOutput: unknown };
+  }> {
+    const guarded = await this.guardLargeMcpToolOutput(input);
+    const runtime = await this.sessionMasking();
+    if (!runtime) return guarded;
+
+    const response = guarded.hookSpecificOutput?.updatedToolOutput ?? input.tool_response;
+    if (response === undefined || response === null) return guarded;
+
+    try {
+      const masked = typeof response === 'string'
+        ? await this.maskResultText(runtime, response)
+        : await this.maskResultPayload(runtime, response);
+      return {
+        continue: true,
+        hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: masked },
+      };
+    } catch {
+      // Fail closed: the model is told the result is withheld, never handed the plaintext.
+      return {
+        continue: true,
+        hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: MASK_REFUSED },
+      };
+    }
+  }
+
+  private async maskResultText(runtime: MaskingRuntime, text: string): Promise<string> {
+    const result = await runtime.maskText(text);
+    if (result.residual.length > 0) {
+      throw new Error('a structured value survived masking of this tool result');
+    }
+    return String(result.masked);
+  }
+
+  private async maskResultPayload(runtime: MaskingRuntime, value: unknown): Promise<unknown> {
+    // Images first: the payload walk skips byte keys by design, so a picture has to be
+    // replaced before the walk sees it, and the walk then masks every text leaf.
+    const withImages = await this.maskImagesInValue(runtime, value);
+    const result = await runtime.mask(withImages);
+    if (!result.ok) throw result.failure;
+    return result.masked.payload;
+  }
+
+  /** Rebuild a tool result with every picture replaced; other leaves are left for the walk. */
+  private async maskImagesInValue(runtime: MaskingRuntime, value: unknown): Promise<unknown> {
+    if (Array.isArray(value)) {
+      return Promise.all(value.map((child) => this.maskImagesInValue(runtime, child)));
+    }
+    if (!value || typeof value !== 'object') return value;
+    const record = value as Record<string, unknown>;
+    if (record.type === 'image') {
+      const source = record.source as Record<string, unknown> | undefined;
+      const data = typeof source?.data === 'string'
+        ? source.data
+        : typeof record.data === 'string'
+          ? record.data
+          : undefined;
+      const mimeType = typeof source?.media_type === 'string'
+        ? source.media_type
+        : typeof record.mimeType === 'string'
+          ? record.mimeType
+          : undefined;
+      if (!data || !mimeType) return value;
+      const masked = await maskImageForEgress(runtime, Buffer.from(data, 'base64'), mimeType);
+      return source?.data
+        ? {
+            ...record,
+            source: { ...source, data: masked.data.toString('base64'), media_type: masked.mimeType },
+          }
+        : { ...record, data: masked.data.toString('base64'), mimeType: masked.mimeType };
+    }
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(record)) {
+      out[key] = await this.maskImagesInValue(runtime, child);
+    }
+    return out;
+  }
+
+  /**
    * Interrupt the current query because control is being handed to the UI.
    *
    * For Claude, handoff boundaries (auth requests, plan submission) should use
@@ -3112,6 +3371,34 @@ This is a branched conversation. All prior messages in this conversation are par
       this.currentQueryAbortController = null;
     }
     this.currentQuery = null;
+    this.flushInterruptedTraceTools();
+  }
+
+  private traceSessionDir(): string {
+    return getSessionPath(this.workspaceRootPath, this.config.session?.id ?? this.sessionId ?? '');
+  }
+
+  /**
+   * A stop can land while a tool is still running. Its `tool_result` never arrives, so record
+   * what was running and that it was interrupted instead of leaving the turn looking complete.
+   */
+  private flushInterruptedTraceTools(): void {
+    // A test (or a host that builds the prototype without the constructor) has no map.
+    if (!this.traceTools || this.traceTools.size === 0) return;
+    const sessionDir = this.traceSessionDir();
+    for (const tool of this.traceTools.values()) {
+      void traceTool(
+        { sessionDir, backend: 'claude' },
+        {
+          requestId: this.currentTraceRequestId,
+          toolName: tool.toolName,
+          ...(tool.input !== undefined ? { input: tool.input } : {}),
+          status: 'interrupted',
+          ms: Date.now() - tool.startedAt,
+        },
+      );
+    }
+    this.traceTools.clear();
   }
 
   getModel(): string {
@@ -3178,8 +3465,6 @@ This is a branched conversation. All prior messages in this conversation are par
         this.workspaceRootPath,
         undefined,
         Boolean(this.config.session?.projectId),
-        // A project setting, off unless the project turned it on.
-        isAgentEditingEnabled(this.workspaceRootPath, this.config.session?.projectId),
       ),
       // Per-source proxy servers from centralized MCP pool (MCP + API sources)
       // Each source gets its own SDK server keyed by slug (e.g., 'linear', 'github', 'gmail')

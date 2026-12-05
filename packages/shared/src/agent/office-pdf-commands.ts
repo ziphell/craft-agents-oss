@@ -123,6 +123,37 @@ export function pageNeedsOcr(stats: PdfPageStats): boolean {
 }
 
 /**
+ * How many pages the document has, or `null` when the engine cannot answer.
+ *
+ * Same engine and same "no second parser" rule as `pdfPageStats`; the masking path needs the
+ * count before it decides how many pages it is willing to read.
+ */
+export async function pdfPageCount(file: string): Promise<number | null> {
+  const engine = loadPdfEngine()
+  if (!engine?.loadPdfium) return null
+  try {
+    const bytes = readFileSync(file)
+    const pdfium = await engine.loadPdfium()
+    const call = (name: string, ...args: number[]): number =>
+      (pdfium[name] as (...a: number[]) => number)(...args)
+
+    const docPointer = pdfium._malloc(bytes.length)
+    pdfium.HEAPU8.set(bytes, docPointer)
+    let doc = 0
+    try {
+      doc = call('_FPDF_LoadMemDocument', docPointer, bytes.length, 0)
+      if (!doc) return null
+      return call('_FPDF_GetPageCount', doc)
+    } finally {
+      if (doc) call('_FPDF_CloseDocument', doc)
+      pdfium._free(docPointer)
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
  * What one page holds: its text layer, and how much of it is one image.
  *
  * Read with the pdfium the engine already ships, in this process — no renderer, no second parser.

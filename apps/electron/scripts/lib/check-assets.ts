@@ -203,6 +203,14 @@ export function checkAssets(electronDir: string): AssetCheck[] {
       'bun run fetch:ocr-models && bun run build:cli-tools',
     )
   }
+  // The layout model `img-tool layout` reads. Required: masking an attached picture refuses
+  // the turn without it, so a package that cannot answer would silently turn the feature off.
+  addPath(
+    'cli-tools/models/layout/layout.onnx',
+    join(resources, 'cli-tools', 'dist', 'models', 'layout', 'layout.onnx'),
+    true,
+    'bun run fetch:ocr-models && bun run build:cli-tools',
+  )
   addPath('pi-agent-server/index.js', join(resources, 'pi-agent-server', 'index.js'), false, 'staged by electron:build:main')
 
   // ── assets every build carries ──

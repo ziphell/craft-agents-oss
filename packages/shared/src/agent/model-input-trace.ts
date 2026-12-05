@@ -8,8 +8,8 @@
  * interceptor also means:
  *
  * - one shape for both backends (`claude`, `pi`), so two traces can be compared;
- * - no provider envelope in the sample (cache markers, betas, headers) — noise for a
- *   masking audit;
+ * - no provider envelope in the sample (cache markers, betas, headers) — noise when the
+ *   question is "did masking work";
  * - nothing depends on HTTP being implemented, mocked or proxied.
  *
  * What it stores is the model input verbatim, images included: that is what a reader
@@ -20,6 +20,10 @@
  * - `residual` — structured values (phone, id card, email, bank card, secret) that
  *   the deterministic detector still finds in the outbound text. On a masked request
  *   this should be 0; anything else is a leak this trace can prove.
+ *
+ * The index row is the part that can be handed to someone else: counts, sizes and the body's
+ * hash, no values. The body is the part that cannot — with masking off it is the plaintext of
+ * everything the model read, which is why the two live in one file with very different trust.
  */
 import { regexDetector } from '../masking/detect.ts';
 import { appendTrace, type TraceEntry, type TraceStoreOptions } from './trace-store.ts';
@@ -60,7 +64,7 @@ export interface ModelInputTrace extends TraceEntry {
 const PLACEHOLDER = /⟦([A-Z]{3})-([0-9A-Z]{4,})⟧/g;
 
 /** Every string the model will read, in order: system prompt, then message blocks. */
-export function modelInputText(input: ModelInput): string {
+export function modelInputTextParts(input: ModelInput): string[] {
   const parts: string[] = [];
   if (input.systemPrompt) parts.push(input.systemPrompt);
   for (const message of input.messages) {
@@ -75,16 +79,44 @@ export function modelInputText(input: ModelInput): string {
       if (block.type === 'tool_use' && block.input) parts.push(JSON.stringify(block.input));
     }
   }
-  return parts.join('\n');
+  return parts;
 }
 
-function countPlaceholders(text: string): Record<string, number> {
-  const counts: Record<string, number> = {};
-  for (const match of text.matchAll(PLACEHOLDER)) {
-    const type = match[1]!;
-    counts[type] = (counts[type] ?? 0) + 1;
+export function modelInputText(input: ModelInput): string {
+  return modelInputTextParts(input).join('\n');
+}
+
+interface TraceNumbers {
+  chars: number;
+  placeholders: Record<string, number>;
+  residual: number;
+  residualTypes: Record<string, number>;
+}
+
+/**
+ * Count what the index carries, one string at a time.
+ *
+ * Joining every block into a single string just to scan it allocates a copy of the whole
+ * conversation on every request; the numbers only need per-block passes.
+ */
+function inspectParts(parts: string[], countResidual = true): TraceNumbers {
+  const placeholders: Record<string, number> = {};
+  const residualTypes: Record<string, number> = {};
+  let residual = 0;
+  let chars = Math.max(0, parts.length - 1); // the '\n' separators a join would add
+  for (const part of parts) {
+    chars += part.length;
+    for (const match of part.matchAll(PLACEHOLDER)) {
+      const type = match[1]!;
+      placeholders[type] = (placeholders[type] ?? 0) + 1;
+    }
+    if (!countResidual) continue;
+    for (const span of regexDetector.detect(part)) {
+      residual += 1;
+      residualTypes[span.type] = (residualTypes[span.type] ?? 0) + 1;
+    }
   }
-  return counts;
+  return { chars, placeholders, residual, residualTypes };
 }
 
 /**
@@ -108,38 +140,37 @@ export function canonicalModelInput(input: ModelInput): Buffer {
  * Record one model input.
  *
  * Returns the entry (with `placeholders` / `residual` filled in), or `undefined` when
- * tracing is off or the write failed — auditing must never fail the turn.
+ * tracing is off or the write failed — the trace must never fail the turn.
  */
 export async function traceModelInput(
   input: ModelInput,
   options: TraceStoreOptions,
 ): Promise<ModelInputTrace | undefined> {
   const body = canonicalModelInput(input);
-  const text = modelInputText(input);
+  // With masking off there is no masked text to scan; skip the whole-text regex pass.
+  const countResidual = options.masked !== false;
+  const { placeholders, residual, residualTypes } = inspectParts(modelInputTextParts(input), countResidual);
 
-  const placeholders = countPlaceholders(text);
-  const residualTypes: Record<string, number> = {};
-  let residual = 0;
-  for (const span of regexDetector.detect(text)) {
-    residual += 1;
-    residualTypes[span.type] = (residualTypes[span.type] ?? 0) + 1;
+  let entry: TraceEntry | undefined;
+  try {
+    entry = await appendTrace(
+      body,
+      {
+        model: input.model,
+        backend: input.backend,
+        cacheRead: input.cacheRead,
+        addedText: input.addedText,
+        ...(Object.keys(placeholders).length > 0 ? { placeholders } : {}),
+        ...(countResidual
+          ? { residual, ...(Object.keys(residualTypes).length > 0 ? { residualTypes } : {}) }
+          : {}),
+      },
+      options,
+    );
+  } catch {
+    // A broken trace must not stop the turn.
+    entry = undefined;
   }
-
-  const entry = await appendTrace(
-    body,
-    {
-      model: input.model,
-      backend: input.backend,
-      cacheRead: input.cacheRead,
-      addedText: input.addedText,
-      ...(Object.keys(placeholders).length > 0 ? { placeholders } : {}),
-      residual,
-      ...(Object.keys(residualTypes).length > 0 ? { residualTypes } : {}),
-    },
-    options,
-  );
-  // The index line already carries the numbers: an audit reads them without opening a
-  // body, which is the only way a "residual" column can be aggregated over a month.
   return entry as ModelInputTrace | undefined;
 }
 
@@ -150,12 +181,6 @@ export function inspectModelInput(input: ModelInput): {
   residual: number;
   residualTypes: Record<string, number>;
 } {
-  const text = modelInputText(input);
-  const residualTypes: Record<string, number> = {};
-  let residual = 0;
-  for (const span of regexDetector.detect(text)) {
-    residual += 1;
-    residualTypes[span.type] = (residualTypes[span.type] ?? 0) + 1;
-  }
-  return { chars: text.length, placeholders: countPlaceholders(text), residual, residualTypes };
+  const { chars, placeholders, residual, residualTypes } = inspectParts(modelInputTextParts(input));
+  return { chars, placeholders, residual, residualTypes };
 }

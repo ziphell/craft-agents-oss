@@ -76,8 +76,7 @@ render <file.xmind> [--sheet <name>]
   file in, on the host that owns one (a desktop's hidden window, a hub's render host); where there is
   none the command says so. `outline` remains the way to check the text.
 
-A relative path counts from the conversation's content root: the project folder, or the session
-folder when the conversation is in no project.
+A relative path counts from the conversation's own folder.
 
 ## Ops
 

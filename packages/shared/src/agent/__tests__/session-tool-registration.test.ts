@@ -45,12 +45,12 @@ function setupConfigDir(): { configDir: string; workspaceRoot: string } {
 function registeredToolNames(
   configDir: string,
   workspaceRoot: string,
-): { on: string[]; off: string[]; sourceDoorsClosed: string[] } {
+): { names: string[]; sourceDoorsClosed: string[] } {
   const script = `
     const { getSessionScopedTools } = await import(${JSON.stringify(SESSION_TOOLS_PATH)});
     const { registerSessionScopedToolCallbacks } = await import(${JSON.stringify(CALLBACK_REGISTRY_PATH)});
-    const build = (agentEditing) => Object.keys(
-      getSessionScopedTools('session-test', ${JSON.stringify(workspaceRoot)}, 'ws-test', true, agentEditing)
+    const names = Object.keys(
+      getSessionScopedTools('session-test', ${JSON.stringify(workspaceRoot)}, 'ws-test', true)
         .instance._registeredTools,
     ).sort();
     // A session whose pool looked and found nothing: both source families must leave the list.
@@ -59,10 +59,10 @@ function registeredToolNames(
       hasSourcePromptsFn: () => false,
     });
     const sourceDoorsClosed = Object.keys(
-      getSessionScopedTools('session-no-publish', ${JSON.stringify(workspaceRoot)}, 'ws-test', true, true)
+      getSessionScopedTools('session-no-publish', ${JSON.stringify(workspaceRoot)}, 'ws-test', true)
         .instance._registeredTools,
     ).sort();
-    console.log(JSON.stringify({ on: build(true), off: build(false), sourceDoorsClosed }));
+    console.log(JSON.stringify({ names, sourceDoorsClosed }));
   `
   const run = Bun.spawnSync([process.execPath, '--eval', script], {
     env: { ...process.env, CRAFT_CONFIG_DIR: configDir },
@@ -77,14 +77,12 @@ function registeredToolNames(
 
 describe('Claude session tool registration', () => {
   let names: string[] = []
-  let off: string[] = []
   let sourceDoorsClosed: string[] = []
 
   beforeAll(() => {
     const { configDir, workspaceRoot } = setupConfigDir()
     const built = registeredToolNames(configDir, workspaceRoot)
-    names = built.on
-    off = built.off
+    names = built.names
     sourceDoorsClosed = built.sourceDoorsClosed
   }, 30_000)
 
@@ -96,9 +94,8 @@ describe('Claude session tool registration', () => {
     expect(names).toEqual(expect.arrayContaining(['drawio_tool', 'xmind_tool', 'markdown_tool', 'html_tool']))
   })
 
-  it('offers the cutting door only when the project turned it on', () => {
+  it('offers the cutting door to every conversation, workspace-level cuts', () => {
     expect(names).toContain('reel_tool')
-    expect(off).not.toContain('reel_tool')
   })
 
   it('keeps the source doors for a host that never registered a pool', () => {

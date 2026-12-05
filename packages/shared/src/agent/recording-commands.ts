@@ -20,11 +20,12 @@ import {
   numberOption,
   resolveLocalPath,
 } from './command-cli.ts';
-import { resolveContentRoots, resolveFilePath } from './content-paths.ts'
+import { resolveContentFolders, resolveFilePath } from './content-paths.ts'
 import type { BrowserPaneFns } from './browser-pane.ts'
 import { frameFileName } from '../recording/sampler-script.ts'
 import { encodeWavFileToMp3, type Mp3Bitrate } from '../media/mp3.ts'
-import { understandRecording, DEFAULT_UNDERSTAND_FRAMES, MAX_UNDERSTAND_FRAMES, type UnderstandMode } from './understand-recording.ts'
+import { understandCapabilities } from '../media/workspace-model.ts'
+import { understandRecording, DEFAULT_UNDERSTAND_FRAMES, MAX_UNDERSTAND_FRAMES, understandRouteMenu, type UnderstandMode } from './understand-recording.ts'
 
 export { frameFileName }
 
@@ -116,7 +117,8 @@ export function getRecordingToolHelp(): string {
     '',
     'Usage:',
     '  probe <path>',
-    '        how long it is, and its picture size — header only, no frames',
+    '        how long it is, its picture size, and which understand routes the settings offer —',
+    '        header only, no frames',
     '  frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]',
     '        decode frames: the reply without --out, numbered JPEGs with it',
     '  audio <path> --out <file> [--format wav|mp3] [--bitrate <kbps>]',
@@ -125,19 +127,22 @@ export function getRecordingToolHelp(): string {
     '  understand <path> --prompt "<question>" [--frames <n|off>] [--audio off] [--mode <mode>]',
     '        one answer about the recording. The route is chosen from the person\'s settings:',
     '        video (a short clip sent whole), frames-audio, audio, frames, transcript, or',
-    '        transcript-frames. --mode names one of those (auto by default); --audio off ignores',
-    '        the soundtrack; --frames off ignores the picture. A mode these knobs make impossible',
-    '        is refused rather than silently replaced. Sound and video go to the person\'s Omni',
+    '        transcript-frames. --mode names one of those; auto (the default) takes the',
+    '        highest-fidelity route the file and settings allow — name a mode for a cheaper or',
+    '        narrower one. --audio off ignores the soundtrack; --frames off drops the picture, so',
+    '        no route that reads it is chosen. A mode these knobs make impossible is refused',
+    '        rather than silently replaced. Sound and video go to the person\'s Omni',
     '        model; pictures alone go to a vision-capable model, and speech recognition can stand',
-    '        in for the soundtrack. Up to 30 minutes.',
+    '        in for the soundtrack. Up to 30 minutes. Without an Omni model, a recording with',
+    '        sound is read from a transcript or its frames; a route that leaves sound or picture',
+    '        behind says so in the reply.',
     '',
     'For one answer about the whole recording use `understand` — a single call that uses the sound',
     'and as many frames as its route allows. To ask about pictures you already hold, compose:',
     '`frames` then `call_llm` with the images and their moments. Speech-to-text is `asr_tool`.',
     '',
-    '<path> is the recording; a relative path counts from the conversation content root — the',
-    'project folder, or the session folder when the conversation is in none. An absolute path is',
-    'taken as it is. The decoding is',
+    '<path> is the recording; a relative path counts from the conversation’s own folder. An',
+    'absolute path is taken as it is. The decoding is',
     "Chromium's — the browser the app already ships (a hidden window on the desktop, the render host",
     "on a hub) — so there is no ffmpeg to install and no window of yours involved. mp4 (H.264),",
     'HEVC reads only where the machine has a hardware decoder for it, and ProRes not at all; a',
@@ -230,14 +235,16 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     )
   }
 
-  // Relative paths count from the conversation's content root, like the other doors that touch the
-  // conversation's own files. An absolute path is taken as it is: this is a local decoder, and a
+  // Relative paths count from the conversation's own folder, like the other doors that touch its
+  // files. An absolute path is taken as it is: this is a local decoder, and a
   // recording elsewhere on the machine is still a recording.
-  const roots = resolveContentRoots({
+  const roots = resolveContentFolders({
     sessionId: ctx.sessionId,
     workspaceRootPath,
     projectId: ctx.projectId,
     workingDirectory: ctx.sessionWorkingDirectory,
+    // A host running this outside a conversation names the folder it uses instead.
+    hostFolder: ctx.sessionWorkingDirectory ?? workspaceRootPath,
   })
   const resolveRecordingPath = (raw: string): string => {
     if (isAbsolute(raw)) return raw
@@ -266,8 +273,16 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     const size = result.viewport
       ? `${result.viewport.width}x${result.viewport.height}`
       : 'picture size not reported'
+    // Which routes this person can ask for, so the agent chooses instead of guessing `auto`.
+    // Read from settings here, in the reply — never in the tool description, which is cached.
+    const routes = understandRouteMenu(understandCapabilities())
     return {
-      output: `${path} — ${durationText(result.durationMs)} (${result.durationMs} ms), ${size}.`,
+      output: [
+        `${path} — ${durationText(result.durationMs)} (${result.durationMs} ms), ${size}.`,
+        routes.length
+          ? `Understand (settings): ${routes.join(', ')}.`
+          : 'Understand (settings): none — no Omni, Vision or ASR model is configured.',
+      ].join('\n'),
       appendReleaseHint: false,
     }
   }
@@ -390,13 +405,36 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     }
 
     // The frames go back with the reply, whether or not they were kept: the files are the record,
-    // and a reader looks at pictures rather than a list of paths.
-    const images: BrowserCommandImage[] = frames.map((frame) => ({
+    // and a reader looks at pictures rather than a list of paths. Under masking every frame is
+    // white-listed first; a frame that cannot be masked is dropped rather than sent as-is.
+    const rawImages: BrowserCommandImage[] = frames.map((frame) => ({
       data: Buffer.from(frame.bytes).toString('base64'),
       mimeType: 'image/jpeg' as const,
       sizeBytes: frame.bytes.length,
       ...(frame.path ? { path: frame.path } : {}),
     }))
+    let images = rawImages
+    const masking = ctx.masking
+    if (masking) {
+      const kept: BrowserCommandImage[] = []
+      let dropped = 0
+      for (const image of rawImages) {
+        if (!masking.maskImage) {
+          dropped += 1
+          continue
+        }
+        try {
+          const masked = await masking.maskImage(image.data, image.mimeType)
+          kept.push({ ...image, data: masked.data, mimeType: masked.mimeType as BrowserCommandImage['mimeType'] })
+        } catch {
+          dropped += 1
+        }
+      }
+      images = kept
+      if (dropped > 0) {
+        lines.push(`${dropped} frame${dropped === 1 ? '' : 's'} could not be masked and ${dropped === 1 ? 'was' : 'were'} not returned.`)
+      }
+    }
 
     return { output: lines.join('\n'), appendReleaseHint: false, images }
   }
@@ -440,6 +478,7 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
       ...(frames !== undefined ? { frames } : {}),
       ...(modeRaw ? { mode: modeRaw as UnderstandMode } : {}),
       ...(stringOption(parts, '--audio') === 'off' ? { audio: false } : {}),
+      ...(ctx.masking ? { masking: ctx.masking } : {}),
       sessionId: ctx.sessionId,
       ...(ctx.workspaceRootPath ? { workspaceRootPath: ctx.workspaceRootPath } : {}),
       ...(ctx.projectId ? { projectId: ctx.projectId } : {}),

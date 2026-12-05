@@ -2,10 +2,10 @@
  * The shape a user's masking settings arrive in, and the checks before they are used.
  *
  * Everything here is about **refusing**, because the input is a settings file that a
- * person edits by hand: a regex that does not compile, a one-character term, a type
- * that is not a type, a list with ten thousand entries. None of those should reach the
- * pipeline, and none of them should fail silently either — each one comes back in
- * `issues` with enough detail for a settings panel to point at the row that is wrong.
+ * person edits by hand: a one-character term, a page width outside the range, a list with
+ * ten thousand entries. None of those should reach the pipeline, and none of them should
+ * fail silently either — each one comes back in `issues` with enough detail for a settings
+ * panel to point at the row that is wrong.
  *
  * Precedence is the one the design already fixed (§7): `session → project → workspace →
  * global`, resolved **per field**, so a session that only turns masking on still gets
@@ -13,53 +13,51 @@
  * makes "not specified" distinguishable from "switched off".
  */
 import { termsDetector } from './terms.ts';
-import { patternDetector, type CustomPattern } from './patterns.ts';
-import type { EntityType } from './types.ts';
-
-export type ImageMaskStyleSetting = 'fill' | 'placeholder';
+import { MASKABLE_ENTITY_TYPES, type MaskableEntityType } from './types.ts';
 
 /**
- * How a PDF is handed over while masking is on.
+ * How wide a page is rasterised when it has to be sent as a picture.
  *
- * `text` is the default: extract the pages' text, mask the text, lose the layout. `image`
- * keeps the layout at the cost of tokens — every page becomes a rasterised page that has
- * to be masked itself.
+ * Only pages without a usable text layer (scans, picture-only pages) are drawn; a page with
+ * prose leaves as masked text. 1240 px is A4 at roughly 150 dpi.
  */
-export type PdfMaskMode = 'text' | 'image';
-
 export const PDF_PAGE_WIDTH = { min: 600, max: 2400, default: 1240 } as const;
 
 export interface MaskingSettings {
   /** Off unless somebody said on. No implicit switch, per §7. */
   enabled: boolean;
   terms: readonly string[];
-  patterns: readonly CustomPattern[];
-  /** What a picture is replaced with: a block, or the placeholder written in its place. */
-  imageStyle: ImageMaskStyleSetting;
-  /**
-   * Whether a tool's `description` is masked with the full detector stack.
-   *
-   * A grey area on purpose: the description teaches the model *how* to use a tool, and a term
-   * list containing a common word can turn it into placeholders. The tool's name and schema are
-   * never touched, so the call still works — what is lost is the prose. Defaults to `true`,
-   * because a description is still text leaving the machine.
-   */
-  maskToolDescriptions: boolean;
-  /** PDF: its text or its page images. Same switch, one decision. */
-  pdf: PdfMaskMode;
-  /** Rasterised page width in pixels; read only when `pdf: 'image'` (A4 ≈ 1240 at 150 dpi). */
+  /** Which detected entity types are replaced. Every key is present after resolution. */
+  types: Readonly<Record<MaskableEntityType, boolean>>;
+  /** Rasterised page width in pixels, read only for pages that have no text layer. */
   pdfPageWidth: number;
 }
 
-export type MaskingSettingsInput = Partial<{
-  enabled: boolean;
-  terms: readonly string[];
-  patterns: readonly CustomPattern[];
-  imageStyle: ImageMaskStyleSetting;
-  maskToolDescriptions: boolean;
-  pdf: PdfMaskMode;
-  pdfPageWidth: number;
-}>;
+export type MaskingSettingsInput = {
+  enabled?: boolean;
+  /**
+   * Per-term overrides: display value → enabled.
+   *
+   * The record is merged per term across layers, so a project can disable one workspace
+   * term without dropping the rest of the inherited list. A legacy `string[]` means every
+   * listed term is enabled.
+   */
+  terms?: TermOverrides | readonly string[];
+  /** Per-type switches. Missing means enabled; a project overrides one type at a time. */
+  types?: TypeOverrides;
+  pdfPageWidth?: number;
+};
+
+/** One layer's per-term overrides. `false` is a term this layer switches off. */
+export type TermOverrides = Readonly<Record<string, boolean>>;
+
+/** One layer's per-type switches. `false` means "send this kind as typed". */
+export type TypeOverrides = Readonly<Partial<Record<MaskableEntityType, boolean>>>;
+
+/** The key two spellings of one term share: NFKC plus case folding. */
+export function canonicalTerm(value: string): string {
+  return value.trim().normalize('NFKC').toLowerCase();
+}
 
 export interface SettingsIssue {
   field: keyof MaskingSettings;
@@ -68,10 +66,7 @@ export interface SettingsIssue {
     | 'too-short'
     | 'too-long'
     | 'too-many'
-    | 'out-of-range'
-    | 'invalid-regex'
-    | 'unknown-type'
-    | 'unknown-flag';
+    | 'out-of-range';
   detail?: string;
 }
 
@@ -80,13 +75,14 @@ export interface NormalizedSettings {
   issues: SettingsIssue[];
 }
 
+const ALL_TYPES_ENABLED = Object.fromEntries(
+  MASKABLE_ENTITY_TYPES.map((type) => [type, true]),
+) as Record<MaskableEntityType, boolean>;
+
 export const DEFAULT_MASKING_SETTINGS: MaskingSettings = {
   enabled: false,
   terms: [],
-  patterns: [],
-  imageStyle: 'fill',
-  maskToolDescriptions: true,
-  pdf: 'text',
+  types: ALL_TYPES_ENABLED,
   pdfPageWidth: PDF_PAGE_WIDTH.default,
 };
 
@@ -94,100 +90,95 @@ export const DEFAULT_MASKING_SETTINGS: MaskingSettings = {
 export const LIMITS = {
   terms: 500,
   termLength: 100,
-  patterns: 50,
-  patternLength: 300,
 } as const;
 
-const ENTITY_TYPES: readonly EntityType[] = ['PER', 'ORG', 'ADR', 'PHN', 'EML', 'IDN', 'BNK', 'PWD', 'TRM'];
-const isEntityType = (value: unknown): value is EntityType =>
-  typeof value === 'string' && (ENTITY_TYPES as readonly string[]).includes(value);
-
-/** Only `i` changes meaning for a mask; `g`/`d` are added by the detector. */
-const ALLOWED_FLAGS = /^[imsu]*$/;
-
-function normalizeTerms(input: unknown, issues: SettingsIssue[]): string[] {
-  if (input === undefined) return [];
-  if (!Array.isArray(input)) {
-    issues.push({ field: 'terms', reason: 'wrong-type' });
-    return [];
-  }
-  const out: string[] = [];
+/**
+ * One layer's terms, validated and folded so two spellings of the same term are one entry.
+ * `false` is preserved: it is how a project disables a workspace term.
+ */
+function normalizeTermOverrides(input: unknown, issues: SettingsIssue[]): Record<string, boolean> {
+  if (input === undefined) return {};
+  const out: Record<string, boolean> = {};
   const seen = new Set<string>();
-  for (const raw of input) {
+  let overflowed = false;
+
+  const add = (raw: unknown, enabled: boolean) => {
     if (typeof raw !== 'string') {
       issues.push({ field: 'terms', reason: 'wrong-type', detail: String(raw) });
-      continue;
+      return;
     }
     const term = raw.trim();
+    if (!term) return;
     if (term.length > LIMITS.termLength) {
       issues.push({ field: 'terms', reason: 'too-long', detail: term.slice(0, 24) });
+      return;
+    }
+    const key = canonicalTerm(term);
+    if (seen.has(key)) return;
+    if (Object.keys(out).length >= LIMITS.terms) {
+      if (!overflowed) {
+        issues.push({ field: 'terms', reason: 'too-many' });
+        overflowed = true;
+      }
+      return;
+    }
+    seen.add(key);
+    out[term] = enabled;
+  };
+
+  if (Array.isArray(input)) {
+    // Legacy shape: every listed term was enabled.
+    for (const term of input) add(term, true);
+    return out;
+  }
+  if (typeof input !== 'object' || input === null) {
+    issues.push({ field: 'terms', reason: 'wrong-type' });
+    return out;
+  }
+  for (const [value, enabled] of Object.entries(input as Record<string, unknown>)) {
+    if (typeof enabled !== 'boolean') {
+      issues.push({ field: 'terms', reason: 'wrong-type', detail: value });
+      add(value, true);
       continue;
     }
-    const key = term.toLowerCase();
-    if (seen.has(key)) continue;
-    // Length is the one rule that cannot be relaxed: a one-character CJK term masks
-    // every sentence containing it.
-    seen.add(key);
-    out.push(term);
-  }
-  if (out.length > LIMITS.terms) {
-    issues.push({ field: 'terms', reason: 'too-many', detail: `${out.length} > ${LIMITS.terms}` });
-    return out.slice(0, LIMITS.terms);
+    add(value, enabled);
   }
   return out;
 }
 
-function normalizePatterns(input: unknown, issues: SettingsIssue[]): CustomPattern[] {
-  if (input === undefined) return [];
-  if (!Array.isArray(input)) {
-    issues.push({ field: 'patterns', reason: 'wrong-type' });
-    return [];
+/** A layer's terms as a record, without validating: used while resolving layers. */
+function readTermRecord(input: MaskingSettingsInput['terms']): Record<string, boolean> {
+  if (!input) return {};
+  if (Array.isArray(input)) return Object.fromEntries(input.map((term) => [term, true]));
+  return { ...(input as TermOverrides) };
+}
+
+/** One layer's type switches, validated. Unknown keys are ignored. */
+function normalizeTypeOverrides(input: unknown, issues: SettingsIssue[]): TypeOverrides {
+  if (input === undefined) return {};
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    issues.push({ field: 'types', reason: 'wrong-type' });
+    return {};
   }
-  const out: CustomPattern[] = [];
-  for (const raw of input) {
-    if (!raw || typeof raw !== 'object') {
-      issues.push({ field: 'patterns', reason: 'wrong-type', detail: String(raw) });
+  const out: Partial<Record<MaskableEntityType, boolean>> = {};
+  for (const type of MASKABLE_ENTITY_TYPES) {
+    const value = (input as Record<string, unknown>)[type];
+    if (value === undefined) continue;
+    if (typeof value !== 'boolean') {
+      issues.push({ field: 'types', reason: 'wrong-type', detail: type });
       continue;
     }
-    const candidate = raw as Record<string, unknown>;
-    const pattern = typeof candidate.pattern === 'string' ? candidate.pattern.trim() : '';
-    if (!pattern) {
-      issues.push({ field: 'patterns', reason: 'wrong-type' });
-      continue;
-    }
-    if (pattern.length > LIMITS.patternLength) {
-      issues.push({ field: 'patterns', reason: 'too-long', detail: pattern.slice(0, 24) });
-      continue;
-    }
-    const flags = typeof candidate.flags === 'string' ? candidate.flags : '';
-    if (!ALLOWED_FLAGS.test(flags)) {
-      issues.push({ field: 'patterns', reason: 'unknown-flag', detail: flags });
-      continue;
-    }
-    if (candidate.type !== undefined && !isEntityType(candidate.type)) {
-      issues.push({ field: 'patterns', reason: 'unknown-type', detail: String(candidate.type) });
-      continue;
-    }
-    const spec: CustomPattern = {
-      pattern,
-      ...(flags ? { flags } : {}),
-      ...(candidate.type ? { type: candidate.type as EntityType } : {}),
-      ...(typeof candidate.label === 'string' ? { label: candidate.label.slice(0, 60) } : {}),
-    };
-    // Compiling here is the difference between "saved" and "works": a settings page
-    // that stores a broken regex has stored a lie.
-    const probe = patternDetector([spec]);
-    if (probe.rejected.length > 0) {
-      issues.push({ field: 'patterns', reason: 'invalid-regex', detail: pattern.slice(0, 40) });
-      continue;
-    }
-    out.push(spec);
-  }
-  if (out.length > LIMITS.patterns) {
-    issues.push({ field: 'patterns', reason: 'too-many', detail: `${out.length} > ${LIMITS.patterns}` });
-    return out.slice(0, LIMITS.patterns);
+    out[type] = value;
   }
   return out;
+}
+
+/** The full map a runtime uses: every type present, missing means enabled. */
+function resolvedTypes(input: unknown, issues: SettingsIssue[]): Record<MaskableEntityType, boolean> {
+  const overrides = normalizeTypeOverrides(input, issues);
+  return Object.fromEntries(
+    MASKABLE_ENTITY_TYPES.map((type) => [type, overrides[type] ?? true]),
+  ) as Record<MaskableEntityType, boolean>;
 }
 
 /** One layer, validated. Anything unrecognized falls back to the safe default. */
@@ -204,27 +195,6 @@ export function normalizeMaskingSettings(input: unknown): NormalizedSettings {
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
     issues.push({ field: 'enabled', reason: 'wrong-type' });
   }
-  const imageStyle: ImageMaskStyleSetting =
-    raw.imageStyle === 'fill' || raw.imageStyle === 'placeholder'
-      ? raw.imageStyle
-      : DEFAULT_MASKING_SETTINGS.imageStyle;
-  if (raw.imageStyle !== undefined && imageStyle !== raw.imageStyle) {
-    issues.push({ field: 'imageStyle', reason: 'wrong-type', detail: String(raw.imageStyle) });
-  }
-
-  const maskToolDescriptions =
-    typeof raw.maskToolDescriptions === 'boolean'
-      ? raw.maskToolDescriptions
-      : DEFAULT_MASKING_SETTINGS.maskToolDescriptions;
-  if (raw.maskToolDescriptions !== undefined && typeof raw.maskToolDescriptions !== 'boolean') {
-    issues.push({ field: 'maskToolDescriptions', reason: 'wrong-type' });
-  }
-
-  const pdf: PdfMaskMode = raw.pdf === 'image' || raw.pdf === 'text' ? raw.pdf : DEFAULT_MASKING_SETTINGS.pdf;
-  if (raw.pdf !== undefined && pdf !== raw.pdf) {
-    issues.push({ field: 'pdf', reason: 'wrong-type', detail: String(raw.pdf) });
-  }
-
   // Clamped rather than refused: a stored 3000 is a typo, not a reason to stop masking.
   const wanted =
     typeof raw.pdfPageWidth === 'number' && Number.isFinite(raw.pdfPageWidth)
@@ -235,7 +205,10 @@ export function normalizeMaskingSettings(input: unknown): NormalizedSettings {
     issues.push({ field: 'pdfPageWidth', reason: 'out-of-range', detail: String(raw.pdfPageWidth) });
   }
 
-  const terms = normalizeTerms(raw.terms, issues);
+  const termOverrides = normalizeTermOverrides(raw.terms, issues);
+  const terms = Object.entries(termOverrides)
+    .filter(([, on]) => on)
+    .map(([value]) => value);
   // Report terms the detector itself would refuse (a one-character CJK term), even
   // though they stay in the list: the settings page has to be able to explain it.
   for (const rejected of termsDetector(terms).rejected) {
@@ -246,14 +219,56 @@ export function normalizeMaskingSettings(input: unknown): NormalizedSettings {
     settings: {
       enabled,
       terms,
-      patterns: normalizePatterns(raw.patterns, issues),
-      imageStyle,
-      maskToolDescriptions,
-      pdf,
+      types: resolvedTypes(raw.types, issues),
       pdfPageWidth,
     },
     issues,
   };
+}
+
+/**
+ * Validate one stored layer without filling defaults: what the caller sent is what is stored.
+ * `false` term entries are preserved so a project can disable one workspace term.
+ */
+export function normalizeMaskingOverride(input: unknown): { settings: MaskingSettingsInput; issues: SettingsIssue[] } {
+  const issues: SettingsIssue[] = [];
+  const settings: MaskingSettingsInput = {};
+  if (input === undefined || input === null) return { settings, issues };
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    issues.push({ field: 'enabled', reason: 'wrong-type' });
+    return { settings, issues };
+  }
+  const raw = input as Record<string, unknown>;
+
+  if (raw.enabled !== undefined) {
+    if (typeof raw.enabled === 'boolean') settings.enabled = raw.enabled;
+    else issues.push({ field: 'enabled', reason: 'wrong-type' });
+  }
+
+  if (raw.terms !== undefined) {
+    const terms = normalizeTermOverrides(raw.terms, issues);
+    if (Object.keys(terms).length > 0) settings.terms = terms;
+  }
+
+  if (raw.types !== undefined) {
+    const types = normalizeTypeOverrides(raw.types, issues);
+    if (Object.keys(types).length > 0) settings.types = types;
+  }
+
+  if (raw.pdfPageWidth !== undefined) {
+    if (typeof raw.pdfPageWidth === 'number' && Number.isFinite(raw.pdfPageWidth)) {
+      const wanted = Math.round(raw.pdfPageWidth);
+      const clamped = Math.min(PDF_PAGE_WIDTH.max, Math.max(PDF_PAGE_WIDTH.min, wanted));
+      if (clamped !== wanted) {
+        issues.push({ field: 'pdfPageWidth', reason: 'out-of-range', detail: String(raw.pdfPageWidth) });
+      }
+      settings.pdfPageWidth = clamped;
+    } else {
+      issues.push({ field: 'pdfPageWidth', reason: 'wrong-type' });
+    }
+  }
+
+  return { settings, issues };
 }
 
 export type SettingsLayer = 'session' | 'project' | 'workspace' | 'global';
@@ -268,28 +283,27 @@ export interface SettingsLayers {
 const ORDER: readonly SettingsLayer[] = ['session', 'project', 'workspace', 'global'];
 
 /**
- * Resolve the four layers **per field**.
+ * Resolve the four layers **per field**, and **per term** for the custom list.
  *
- * A session that only flips `enabled` still inherits the workspace's term list, and a
- * layer that does not mention `imageStyle` cannot silently reset it to the default.
+ * A session that only flips `enabled` still inherits the workspace's term list; a project
+ * that disables one term keeps the rest of that list; a project that switches off one
+ * entity type leaves the other types alone; and a layer that does not mention
+ * `pdfPageWidth` cannot silently reset it to the default.
  */
-export function resolveMaskingSettings(layers: SettingsLayers): NormalizedSettings & { from: Partial<Record<keyof MaskingSettings, SettingsLayer>> } {
+export function resolveMaskingSettings(layers: SettingsLayers): NormalizedSettings & {
+  from: Partial<Record<keyof MaskingSettings, SettingsLayer>>;
+  termFrom: Record<string, SettingsLayer>;
+} {
   const issues: SettingsIssue[] = [];
   const resolved: Record<string, unknown> = {};
   const from: Partial<Record<keyof MaskingSettings, SettingsLayer>> = {};
+  const termFrom: Record<string, SettingsLayer> = {};
 
+  // Whole-value fields: the nearest layer that mentions one decides it.
   for (const layer of ORDER) {
     const input = layers[layer];
     if (!input) continue;
-    for (const field of [
-      'enabled',
-      'terms',
-      'patterns',
-      'imageStyle',
-      'maskToolDescriptions',
-      'pdf',
-      'pdfPageWidth',
-    ] as const) {
+    for (const field of ['enabled', 'pdfPageWidth'] as const) {
       if (input[field] === undefined) continue;
       if (resolved[field] !== undefined) continue; // an earlier layer already decided
       resolved[field] = input[field];
@@ -297,6 +311,38 @@ export function resolveMaskingSettings(layers: SettingsLayers): NormalizedSettin
     }
   }
 
+  // Terms: nearest layer wins per term, so one override does not drop the inherited list.
+  const decisions = new Map<string, { value: string; enabled: boolean }>();
+  for (const layer of ORDER) {
+    const input = layers[layer];
+    if (!input?.terms) continue;
+    for (const [value, enabled] of Object.entries(readTermRecord(input.terms))) {
+      const key = canonicalTerm(value);
+      if (decisions.has(key)) continue;
+      const term = value.trim();
+      decisions.set(key, { value: term, enabled });
+      termFrom[term] = layer;
+      from.terms ??= layer;
+    }
+  }
+  resolved.terms = [...decisions.values()]
+    .filter((entry) => entry.enabled)
+    .map((entry) => entry.value);
+
+  // Types: nearest layer wins per type; the final normalize fills the rest with `true`.
+  const typeDecisions: Partial<Record<MaskableEntityType, boolean>> = {};
+  for (const layer of ORDER) {
+    const input = layers[layer];
+    if (!input?.types) continue;
+    for (const type of MASKABLE_ENTITY_TYPES) {
+      if (input.types[type] === undefined) continue;
+      if (typeDecisions[type] !== undefined) continue;
+      typeDecisions[type] = input.types[type];
+      from.types ??= layer;
+    }
+  }
+  resolved.types = typeDecisions;
+
   const normalized = normalizeMaskingSettings(resolved);
-  return { ...normalized, issues: [...issues, ...normalized.issues], from };
+  return { ...normalized, issues: [...issues, ...normalized.issues], from, termFrom };
 }

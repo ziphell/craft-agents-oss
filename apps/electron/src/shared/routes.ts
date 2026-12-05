@@ -209,6 +209,14 @@ export const routes = {
         : 'tweaks' as const,
 
     /**
+     * The 剪辑 (cuts) view — the workspace's `.reel` files.
+     *
+     * One screen, like Creations: the selected cut is view state (`selectedReelPathAtom`), not a
+     * URL segment, so a name with spaces or Chinese never has to survive a round trip.
+     */
+    reels: () => 'reels' as const,
+
+    /**
      * Creations — the full-width library of works the agent produced.
      *
      * No id segment: a work is a file at its own path, so there is nothing to route *into*. Opening

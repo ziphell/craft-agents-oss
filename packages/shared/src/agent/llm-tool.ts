@@ -26,7 +26,7 @@ import { readFile, mkdtemp, rm } from 'fs/promises';
 import { existsSync, statSync } from 'fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { getModelById, getDefaultSummarizationModel, MODEL_REGISTRY } from '../config/models.ts';
+import { getDefaultSummarizationModel } from '../config/models.ts';
 import { runCliTool } from '../utils/cli-tool.ts';
 
 // ============================================================================
@@ -65,7 +65,7 @@ export interface LLMQueryRequest {
   images?: LLMQueryImage[];
   /** Optional system prompt */
   systemPrompt?: string;
-  /** Model to use (validated against registry) */
+  /** Model to use; omitted means the backend's fast-model default */
   model?: string;
   /** Max output tokens */
   maxTokens?: number;
@@ -90,8 +90,8 @@ export interface LLMQueryResult {
 /**
  * The agent-native query callback, as the registry holds it.
  *
- * Named once because more than one door needs the same call: `call_llm` is a prompt someone else
- * wrote, and the canvas's describe action sends a picture with a prompt this app assembles.
+ * Named once because both call_llm doors share it: the Claude tool handler and the Pi
+ * pre-execution pipeline.
  */
 export type LlmQueryFn = (request: LLMQueryRequest) => Promise<LLMQueryResult>;
 
@@ -198,19 +198,33 @@ export const OUTPUT_FORMATS = {
 // ============================================================================
 
 export interface BuildCallLlmOptions {
-  /** Backend name for error messages (e.g., "Codex", "Copilot") */
+  /** Backend name for error messages (e.g., "Claude", "Pi") */
   backendName: string;
-  /** Optional model validation hook — return undefined to reject (falls back to default), or corrected model ID */
-  validateModel?: (resolvedModelId: string) => string | undefined;
   /** Session directory for resolving relative attachment paths */
   sessionPath?: string;
   /**
    * Lazy resolver for the connection's vision model. Same contract as
    * {@link LLMToolOptions.getImageModel}: consulted only when the call carries
-   * images and no explicit model was given; `undefined` refuses images.
+   * images; `undefined` refuses images.
    */
   getImageModel?: () => string | undefined;
+  /**
+   * Mask text this tool read **from disk** — attachment contents, never the model's own words.
+   *
+   * The prompt and the arguments are already placeholders; masking them again changes nothing.
+   * A file is different: its contents are plaintext, they have never been through a masking layer,
+   * and they leave for a second model (often at another vendor).
+   */
+  maskText?: (text: string) => Promise<string>;
+  /**
+   * Mask one image before it is added to the request. The agent supplies this when the
+   * session's masking switch is on; absent means send the picture as it is.
+   */
+  maskImage?: MaskImageFn;
 }
+
+/** One outbound image, already masked when the session asked for it. */
+export type MaskImageFn = (data: string, mimeType: string) => Promise<{ data: string; mimeType: string }>;
 
 /**
  * Shared pre-execution pipeline for call_llm PreToolUse intercepts.
@@ -233,10 +247,9 @@ export async function buildCallLlmRequest(
   const images: LLMQueryImage[] = [];
   const attachments = input.attachments as Array<string | { path: string; startLine?: number; endLine?: number }> | undefined;
 
-  // Images are accepted only when a model that can read them exists: the
-  // caller's explicit pick, else the connection's vision model. Otherwise the
-  // historical refusal stands (this backend cannot read the picture).
-  const imageModel = (input.model as string | undefined)?.trim() || options.getImageModel?.();
+  // Images are accepted only when the connection's vision model is resolvable.
+  // Otherwise the historical refusal stands (nothing on this connection can see).
+  const imageModel = options.getImageModel?.();
 
   if (attachments?.length) {
     for (let i = 0; i < attachments.length; i++) {
@@ -250,38 +263,25 @@ export async function buildCallLlmRequest(
             `Attachment ${i + 1}: Image attachments are not supported in ${options.backendName} mode. Use text files only.`
           );
         }
-        images.push({ data: result.base64, mimeType: result.mediaType });
+        const image = options.maskImage
+          ? await options.maskImage(result.base64, result.mediaType)
+          : { data: result.base64, mimeType: result.mediaType };
+        images.push({ data: image.data, mimeType: image.mimeType });
         continue;
       }
       if (result.type === 'text') {
-        textParts.push(`<file path="${result.filename}">\n${result.content}\n</file>`);
+        // Read from disk: values the model has never seen, so they go through masking.
+        const fileText = options.maskText ? await options.maskText(result.content) : result.content;
+        textParts.push(`<file path="${result.filename}">\n${fileText}\n</file>`);
       }
     }
   }
 
   textParts.push(prompt);
 
-  // Resolve model against registry, with optional backend-specific validation
-  let model = input.model as string | undefined;
-  if (model) {
-    const modelDef = getModelById(model)
-      || MODEL_REGISTRY.find(m => m.shortName.toLowerCase() === model!.toLowerCase())
-      || MODEL_REGISTRY.find(m => m.name.toLowerCase() === model!.toLowerCase());
-    if (modelDef) {
-      model = modelDef.id;
-    }
-
-    // Backend-specific model validation (e.g., Codex rejects non-OpenAI models)
-    if (options.validateModel) {
-      model = options.validateModel(model) ?? undefined;
-    }
-  }
-
-  // No explicit model but images are present: route them to the resolved vision
-  // model so they reach something that can actually read them.
-  if (!model && images.length > 0) {
-    model = imageModel;
-  }
+  // A picture routes to the vision model so it reaches something that can read
+  // it; a text-only call leaves the model to the backend's fast-model default.
+  const model = images.length > 0 ? imageModel : undefined;
 
   // Build system prompt with structured output injection if needed
   let systemPrompt = (input.systemPrompt as string) || '';
@@ -668,7 +668,7 @@ export interface LLMToolOptions {
   /**
    * Lazy resolver for the connection's vision model (see `resolveImageModel` in
    * `@craft-agent/shared/config`). Consulted only when the call carries image
-   * attachments and no explicit `model` was given.
+   * attachments.
    *
    * `undefined` means no image-capable model can be resolved — images are then
    * refused with the same message as before (the connection has nothing that
@@ -676,6 +676,19 @@ export interface LLMToolOptions {
    * session may switch connection or model between calls.
    */
   getImageModel?: () => string | undefined;
+  /**
+   * Resolve the session's image masker at execution time. Absent means the switch is off,
+   * and pictures are sent exactly as read.
+   */
+  getMaskImageFn?: () => MaskImageFn | undefined;
+  /**
+   * Mask text this tool read **from disk** — attachment contents, never the model's own words.
+   *
+   * The prompt and the arguments are already placeholders; masking them again changes nothing.
+   * A file is different: its contents are plaintext, they have never been through a masking layer,
+   * and they leave for a second model (often at another vendor).
+   */
+  maskText?: (text: string) => Promise<string>;
 }
 
 export function createLLMTool(options: LLMToolOptions) {
@@ -734,10 +747,6 @@ For large files (>2000 lines), use {path, startLine, endLine} to select a portio
         );
       }
 
-      // --- Validate and resolve model against registry ---
-      // The model is the session's own choice (fast/default, or the vision model for pictures),
-      // not something a tool call names.
-
       // ========================================
       // RESOLVE QUERY FUNCTION
       // ========================================
@@ -764,6 +773,7 @@ For large files (>2000 lines), use {path, startLine, endLine} to select a portio
       // No such model -> keep the historical refusal, so an unconfigured setup behaves
       // exactly as before (nothing on this connection can see the picture).
       const imageModel = options.getImageModel?.();
+      const maskImage = options.getMaskImageFn?.();
 
       if (args.attachments?.length) {
         for (let i = 0; i < args.attachments.length; i++) {
@@ -780,7 +790,10 @@ For large files (>2000 lines), use {path, startLine, endLine} to select a portio
                 `Attachment ${i + 1}: Image attachments are not supported. Use text files only.`
               );
             }
-            totalImageBytes += result.bytes;
+            const image = maskImage
+              ? await maskImage(result.base64, result.mediaType)
+              : { data: result.base64, mimeType: result.mediaType };
+            totalImageBytes += Buffer.byteLength(image.data, 'base64');
             if (totalImageBytes > MAX_TOTAL_IMAGE_BYTES) {
               return errorResponse(
                 `Total image size exceeds ${MAX_TOTAL_IMAGE_BYTES / 1_000_000}MB limit.\n\n` +
@@ -790,7 +803,7 @@ For large files (>2000 lines), use {path, startLine, endLine} to select a portio
                 '3. Split into multiple call_llm calls'
               );
             }
-            images.push({ data: result.base64, mimeType: result.mediaType });
+            images.push({ data: image.data, mimeType: image.mimeType });
             continue;
           }
 
@@ -807,7 +820,9 @@ For large files (>2000 lines), use {path, startLine, endLine} to select a portio
               );
             }
 
-            textParts.push(`<file path="${result.filename}">\n${result.content}\n</file>`);
+            // Read from disk: values the model has never seen, so they go through masking.
+            const fileText = options.maskText ? await options.maskText(result.content) : result.content;
+            textParts.push(`<file path="${result.filename}">\n${fileText}\n</file>`);
           }
         }
       }

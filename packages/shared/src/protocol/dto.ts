@@ -117,6 +117,24 @@ export interface Session {
    */
   androidSerial?: string;
   thinkingLevel?: ThinkingLevel;
+  /**
+   * The masking switch this conversation is effectively on.
+   *
+   * Resolved from session override → project → workspace; absent means off. The composer's
+   * model menu reads it and writes it back through `SessionCommand.setMasking`.
+   */
+  maskingEnabled?: boolean;
+  /** True when this conversation has its own switch (the session layer decides). */
+  maskingOverridden?: boolean;
+  /** Which layer decided the effective switch. */
+  maskingSource?: "session" | "project" | "workspace" | "default";
+  /**
+   * The switch this conversation would have without its own override — what "reset" returns to.
+   * Sent so the menu can update immediately without waiting for a session reload.
+   */
+  maskingInheritedEnabled?: boolean;
+  /** The layer the inherited switch comes from. */
+  maskingInheritedSource?: "project" | "workspace" | "default";
   lastMessageRole?: "user" | "assistant" | "plan" | "tool" | "error";
   lastFinalMessageId?: string;
   isAsyncOperationOngoing?: boolean;
@@ -176,7 +194,7 @@ export interface Session {
  * One stretch of a session's conversation, as the switcher lists it.
  *
  * The live stretch is `session.jsonl`; the rest are archived under
- * `conversations/<id>.jsonl`. Only the live one accepts new messages, and only
+ * `conversations/<id>.jsonl.zst`. Only the live one accepts new messages, and only
  * the live one has an SDK session to resume — switching is how you get back to
  * another stretch's model context.
  */
@@ -256,7 +274,8 @@ export interface CreateSessionOptions {
   thinkingLevel?: ThinkingLevel;
   /**
    * Working directory for the session:
-   * - 'user_default' or undefined: Use workspace's configured default working directory
+   * - 'user_default' or undefined: the default chain — the bound project's
+   *   configured working directory when it has one, otherwise the session folder
    * - 'none': No working directory (session folder only)
    * - Absolute path string: Use this specific path
    */
@@ -417,7 +436,8 @@ export interface TaskGenerateRequest {
   title?: string;
   /** Optional model for the orchestrator session (defaults to the session default). */
   model?: string;
-  /** Optional working directory for the orchestrator session (defaults to project/workspace cwd). */
+  /** Optional working directory for the orchestrator session (defaults to the project's working
+   *  directory, else the orchestrator's own session folder). */
   cwd?: string;
   /** Project to bind the draft orchestrator to, so it authors against the project's `<project_context>`. */
   projectId?: string;
@@ -912,6 +932,8 @@ export type SessionCommand =
   | { type: "setActiveViewing"; workspaceId: string }
   | { type: "setPermissionMode"; mode: PermissionMode }
   | { type: "setThinkingLevel"; level: ThinkingLevel }
+  /** Turn masking on/off for this conversation (persisted as its own override). */
+  | { type: "setMasking"; enabled: boolean | null }
   | { type: "updateWorkingDirectory"; dir: string }
   | { type: "setSources"; sourceSlugs: string[] }
   | { type: "setLabels"; labels: string[] }
@@ -1271,7 +1293,6 @@ export interface WorkspaceSettings {
   permissionMode?: PermissionMode;
   cyclablePermissionModes?: PermissionMode[];
   thinkingLevel?: ThinkingLevel;
-  workingDirectory?: string;
   localMcpEnabled?: boolean;
   defaultLlmConnection?: string;
   /**

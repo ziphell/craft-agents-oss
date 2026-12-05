@@ -29,8 +29,18 @@
  *
  * Version 7 keeps **cuts** out of the library: a `.reel` belongs to its project's panel, not to
  * "what this turn produced", so any cached entry that took one is discarded.
+ *
+ * Version 8 adds `inWorkingDirectory` — a created file in the conversation's working directory is
+ * a work even outside the workspace. A session cached under version 7 has no such field, so it
+ * would hide those files; it must be parsed again.
+ *
+ * Version 9 drops the `.gen.json` note as evidence: a cached session that admitted media only
+ * because a note sat beside it must be parsed again under the new rule.
+ *
+ * Version 10 stops tracking images, videos and audio altogether: a cached session that kept a
+ * media hit must be parsed again so those entries leave the library.
  */
-export const CREATIONS_INDEX_VERSION = 7
+export const CREATIONS_INDEX_VERSION = 10
 
 /** What kind of document a creation is. Drives the badge and which host opens it. */
 export type CreationFormat =
@@ -139,8 +149,11 @@ export interface CreationsQuery {
   /** Include files that no longer exist (deleted, moved, renamed). Default false. */
   includeMissing?: boolean
   /**
-   * Also show `source`-placed files — the ones an agent edited inside a code checkout or the
-   * workspace's own machinery. Off by default: on, the library becomes a second file browser.
+   * Also show the files an agent **modified** in place — a source edit inside a code checkout or
+   * the workspace's own machinery. Off by default: on, the library becomes a second file browser.
+   *
+   * Files a tool **created** are shown by their transcript record wherever they live, including a
+   * conversation's working directory; this switch is only about edits.
    */
   includeSources?: boolean
 }

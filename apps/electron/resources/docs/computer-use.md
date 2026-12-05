@@ -98,7 +98,7 @@ is the one that **lies**: a large shot may be scaled before the model sees it, w
 
 A **directory** receives the next `screenshot-0001.png` (so repeated shots never overwrite each
 other); a **file path** is written exactly there, with its extension corrected to the image's real
-format. A relative path counts from the workspace root and `~/…` is expanded. The file is written
+format. A relative path counts from the conversation's own folder and `~/…` is expanded. The file is written
 where the command runs (this app for `computer_tool`); for `device_tool` with a remote device, the
 path it answers is a path on that device.
 

@@ -74,6 +74,19 @@ function normalizeHeaderPermissionModes<T extends SessionHeader>(header: T): T {
 }
 
 /**
+ * Parse a session header line. Shared by plain JSONL and compressed archives.
+ */
+export function parseSessionHeader(firstLine: string, sessionDir: string): SessionHeader | null {
+  try {
+    const parsed = safeJsonParse(expandSessionPath(firstLine, sessionDir)) as SessionHeader;
+    return normalizeHeaderPermissionModes(parsed);
+  } catch (error) {
+    debug('[jsonl] Failed to parse session header:', error);
+    return null;
+  }
+}
+
+/**
  * Read only the header (first line) from a session.jsonl file.
  * Uses low-level fs to read minimal bytes for fast list loading.
  */
@@ -87,9 +100,7 @@ export function readSessionHeader(sessionFile: string): SessionHeader | null {
     const content = buffer.toString('utf-8', 0, bytesRead);
     const firstNewline = content.indexOf('\n');
     const firstLine = firstNewline > 0 ? content.slice(0, firstNewline) : content;
-
-    const parsed = safeJsonParse(expandSessionPath(firstLine, dirname(sessionFile))) as SessionHeader;
-    return normalizeHeaderPermissionModes(parsed);
+    return parseSessionHeader(firstLine, dirname(sessionFile));
   } catch (error) {
     debug('[jsonl] Failed to read session header:', sessionFile, error);
     return null;

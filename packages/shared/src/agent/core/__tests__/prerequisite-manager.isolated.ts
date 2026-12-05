@@ -133,12 +133,12 @@ describe('PrerequisiteManager', () => {
       expect(manager.checkPrerequisites('mcp__session__drawio_tool').allowed).toBe(false);
     });
 
-    // The other door on the same runtime is not gated: `media_tool` reads a recording off a
+    // The other door on the same runtime is not gated: `recording_tool` reads a recording off a
     // hidden window and has no silent failure modes.
     it('does not gate the neighbouring door', () => {
       mockExistsPaths.add(drawioDocPath());
 
-      expect(manager.checkPrerequisites('media_tool').allowed).toBe(true);
+      expect(manager.checkPrerequisites('recording_tool').allowed).toBe(true);
     });
 
     it('allows drawio_tool when the guide is not installed', () => {

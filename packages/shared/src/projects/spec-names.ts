@@ -51,9 +51,10 @@ export const GOAL_FILENAME = 'goal.md'
  * The suffix a **plan** document's name ends with — `<name>.plan.md`.
  *
  * A plan is **one file**, and the file's name is its identity, exactly as a spec's is: the
- * suffix is what tells a plan apart from the material beside it. Files that share a stem are one
- * piece of work — `cart.spec.md` and `cart.plan.md` are the two layers of the same thing — so the
- * spelling here is what lets a reader pair them.
+ * suffix is what tells a plan apart from the material beside it. A plan does not live in the
+ * project folder — it is execution, written into the conversation's own `plans/` folder — but it
+ * keeps the same stem as the spec it serves (`cart.spec.md` → `cart.plan.md`), so the spelling
+ * here is what lets a reader pair them.
  */
 export const PLAN_SUFFIX = '.plan.md'
 
@@ -102,9 +103,9 @@ export function isGoalFile(name: string): boolean {
 /**
  * Whether a file **states a plan** — a `*.plan.md` file.
  *
- * Matched without case against the whole relative name, so a `cart.plan.md` in a subfolder is one
- * too — the suffix is the rule, not the file's depth. A plan and a spec that share a stem are the
- * two layers of one piece of work, and this predicate is what tells the plan half.
+ * Used by the session-side reader (`sessions/plans.ts`): a conversation's `plans/` folder holds
+ * both the safe-mode flow's markdown and the plan layer, and this suffix is what tells them
+ * apart. Matched without case, so a capital letter must not make a plan invisible.
  */
 export function isPlanFile(name: string): boolean {
   return name.toLowerCase().endsWith(PLAN_SUFFIX)

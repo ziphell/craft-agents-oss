@@ -144,21 +144,17 @@ async function getExpectedChannels(): Promise<Set<string>> {
     import('@craft-agent/server-core/handlers/rpc/reel'),
     import('@craft-agent/server-core/handlers/rpc/asr'),
     import('@craft-agent/server-core/handlers/rpc/bot'),
-    import('@craft-agent/server-core/handlers/rpc/canvas'),
     import('@craft-agent/server-core/handlers/rpc/creations'),
     import('@craft-agent/server-core/handlers/rpc/img'),
-    import('@craft-agent/server-core/handlers/rpc/media'),
     import('@craft-agent/server-core/handlers/rpc/office'),
   ])
 
   // GUI handler channels (remain in electron)
-  const [asr, bot, canvas, creations, img, media, office] = await Promise.all([
+  const [asr, bot, creations, img, office] = await Promise.all([
     import('@craft-agent/server-core/handlers/rpc/asr'),
     import('@craft-agent/server-core/handlers/rpc/bot'),
-    import('@craft-agent/server-core/handlers/rpc/canvas'),
     import('@craft-agent/server-core/handlers/rpc/creations'),
     import('@craft-agent/server-core/handlers/rpc/img'),
-    import('@craft-agent/server-core/handlers/rpc/media'),
     import('@craft-agent/server-core/handlers/rpc/office'),
   ])
 
@@ -204,10 +200,8 @@ async function getExpectedChannels(): Promise<Set<string>> {
     ...guiSettings.GUI_HANDLED_CHANNELS,
     ...asr.HANDLED_CHANNELS,
     ...bot.HANDLED_CHANNELS,
-    ...canvas.HANDLED_CHANNELS,
     ...creations.HANDLED_CHANNELS,
     ...img.HANDLED_CHANNELS,
-    ...media.HANDLED_CHANNELS,
     ...office.HANDLED_CHANNELS,
   ])
 }

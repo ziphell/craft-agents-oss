@@ -338,7 +338,7 @@ describe('computer command execution', () => {
     }
   })
 
-  it('writes an exact file path, resolving a relative --out from the workspace', async () => {
+  it('writes an exact file path, resolving a relative --out from the host fallback', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-computer-out-'))
     try {
       const absolute = join(dir, 'shots', 'login.png')
@@ -351,6 +351,21 @@ describe('computer command execution', () => {
         workspaceRootPath: dir,
       })
       expect(existsSync(join(dir, 'frames', 'screenshot-0001.png'))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('counts a relative --out from the session folder when the conversation has one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'computer-out-session-'))
+    try {
+      await executeComputerToolCommand({
+        command: 'screenshot --out frames',
+        fns: makeFns([]),
+        sessionId: 's-1',
+        workspaceRootPath: dir,
+      })
+      expect(existsSync(join(dir, 'sessions', 's-1', 'frames', 'screenshot-0001.png'))).toBe(true)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

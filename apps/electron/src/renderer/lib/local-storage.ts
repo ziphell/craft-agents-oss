@@ -29,6 +29,9 @@ export const KEYS = {
   // Session files panel state
   sessionFilesExpandedFolders: 'session-files-expanded', // Expanded folders in session files tree (keyed by sessionId)
 
+  // Request-trace dock state
+  tracePanelSections: 'trace-panel-sections', // Open/closed sections in the trace dock
+
   // Theme
   theme: 'theme',
 

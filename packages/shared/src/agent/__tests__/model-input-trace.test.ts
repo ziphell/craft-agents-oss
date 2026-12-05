@@ -66,6 +66,17 @@ describe('model input trace', () => {
     expect(entry!.residualTypes).toEqual({ PHN: 1, IDN: 1 });
   });
 
+  it('skips the residual scan when the body was not masked', async () => {
+    const entry = await traceModelInput({ ...leaked, backend: 'pi' }, { ...options(), masked: false });
+    expect(entry).toBeDefined();
+    expect(entry!.residual).toBeUndefined();
+    expect(entry!.residualTypes).toBeUndefined();
+
+    // The body is still stored byte for byte; only the audit number is absent.
+    const [read] = await readTrace(dir);
+    expect(read!.body.toString('utf8')).toContain('13800138000');
+  });
+
   it('shares the prefix across turns and still rebuilds each model input exactly', async () => {
     const turn = (n: number): ModelInput => ({
       ...masked,

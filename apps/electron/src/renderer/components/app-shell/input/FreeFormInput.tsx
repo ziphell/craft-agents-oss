@@ -11,12 +11,15 @@ import {
   ChevronUp,
   AlertCircle,
   Image as ImageIcon,
+  ShieldCheck,
+  RotateCcw,
   X,
 } from 'lucide-react'
 import { Icon_Home, Spinner } from '@craft-agent/ui'
 
 import * as storage from '@/lib/local-storage'
 import { Button } from '@/components/ui/button'
+import { Switch } from '@/components/ui/switch'
 import {
   InlineSlashCommand,
   useInlineSlashCommand,
@@ -170,6 +173,14 @@ export interface FreeFormInputProps {
   thinkingLevel?: ThinkingLevel
   /** Callback when thinking level changes */
   onThinkingLevelChange?: (level: ThinkingLevel) => void
+  /** Effective privacy filter for this conversation. */
+  maskingEnabled?: boolean
+  /** Which layer decided the effective switch ('session' means this conversation overrides). */
+  maskingSource?: 'session' | 'project' | 'workspace' | 'default'
+  /** Callback when the privacy filter changes; present only where a session owns the switch. */
+  onMaskingChange?: (enabled: boolean) => void
+  /** Callback when the conversation should follow project/workspace again. */
+  onMaskingReset?: () => void
   // Advanced options
   permissionMode?: PermissionMode
   /** Mode before the last change: an approved plan leaving Explore returns to Guarded from it */
@@ -287,6 +298,10 @@ export function FreeFormInput({
   onModelChange,
   thinkingLevel = 'medium',
   onThinkingLevelChange,
+  maskingEnabled = false,
+  maskingSource = 'default',
+  onMaskingChange,
+  onMaskingReset,
   permissionMode = 'ask',
   previousPermissionMode,
   onPermissionModeChange,
@@ -515,13 +530,16 @@ export function FreeFormInput({
     && !workingDirectoryCheck.exists
 
   // The layer this conversation works on (`goal`/`spec`/`plan`) — session state, read
-  // from the atom the server's `mode_changed` broadcast feeds. Only conversations
-  // that belong to a project get the commands: those files' home is the project
-  // folder, so for a conversation outside a project there is nothing to point at.
+  // from the atom the server's `mode_changed` broadcast feeds. Goal and Spec write into the
+  // project folder, so they need a project; a Plan is execution and lives in this
+  // conversation's own plans folder, so it is offered in every conversation.
   const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
   const sessionMeta = sessionId ? sessionMetaMap.get(sessionId) : undefined
   const layerMode: SessionMode | undefined = sessionMeta?.mode
-  const layersEnabled = !!sessionMeta?.projectId
+  const availableLayers = React.useMemo<SessionMode[]>(() => {
+    if (!sessionId) return []
+    return sessionMeta?.projectId ? ['goal', 'spec', 'plan'] : ['plan']
+  }, [sessionId, sessionMeta?.projectId])
   const layerCommand = layerMode ? LAYER_COMMANDS.find(c => c.id === layerMode) : undefined
 
   // Shuffle placeholder order once per mount so each session feels fresh.
@@ -1039,7 +1057,7 @@ export function FreeFormInput({
     activeCommands,
     recentFolders,
     homeDir,
-    showLayerCommands: layersEnabled,
+    availableLayers,
   })
 
   // Handle mention selection (sources, skills, files, tabs)
@@ -1980,6 +1998,10 @@ export function FreeFormInput({
               onConnectionChange={onConnectionChange}
               thinkingLevel={thinkingLevel}
               onThinkingLevelChange={onThinkingLevelChange}
+              maskingEnabled={maskingEnabled}
+              maskingSource={maskingSource}
+              onMaskingChange={onMaskingChange}
+              onMaskingReset={onMaskingReset}
               isProcessing={isProcessing}
               connectionUnavailable={connectionUnavailable}
               contextStatus={contextStatus}
@@ -1987,7 +2009,7 @@ export function FreeFormInput({
           )}
           <ComposerPlusMenu
             disabled={disabled}
-            layersEnabled={layersEnabled}
+            availableLayers={availableLayers}
             layerMode={layerMode}
             attachmentCount={attachments.length}
             isProcessing={isProcessing}
@@ -2088,7 +2110,7 @@ export function FreeFormInput({
           {/* 1. Add / Command Badge — files, the layer, compact (`/` still works) */}
           <ComposerPlusMenu
             disabled={disabled}
-            layersEnabled={layersEnabled}
+            availableLayers={availableLayers}
             layerMode={layerMode}
             attachmentCount={attachments.length}
             isProcessing={isProcessing}
@@ -2545,6 +2567,50 @@ export function FreeFormInput({
                       })}
                     </StyledDropdownMenuSubContent>
                   </DropdownMenuSub>
+                </>
+              )}
+
+              {/* Privacy filter — this conversation's own switch, above the workspace/project
+                  default it inherited. Lives here because the model menu is where a turn's
+                  outbound shape is decided. */}
+              {onMaskingChange && (
+                <>
+                  <StyledDropdownMenuSeparator className="my-1" />
+                  <div className="flex items-center gap-3 rounded-lg px-2 py-2">
+                    <ShieldCheck className={cn('h-4 w-4 shrink-0', maskingEnabled ? 'text-foreground/70' : 'text-foreground/30')} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-sm font-medium">
+                        {t('chat.modelPicker.privacyFilter')}
+                        <span className="rounded bg-foreground/5 px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
+                          {maskingSource === 'session'
+                            ? t('chat.modelPicker.privacySession')
+                            : maskingSource === 'project'
+                              ? t('chat.modelPicker.privacyInheritProject')
+                              : maskingSource === 'workspace'
+                                ? t('chat.modelPicker.privacyInheritWorkspace')
+                                : t('chat.modelPicker.privacyInheritDefault')}
+                        </span>
+                      </div>
+                      <div className="text-xs text-muted-foreground">
+                        {maskingEnabled ? t('chat.modelPicker.privacyOn') : t('chat.modelPicker.privacyOff')}
+                      </div>
+                    </div>
+                    <Switch
+                      checked={maskingEnabled}
+                      onCheckedChange={(checked) => onMaskingChange(checked)}
+                      className="shrink-0"
+                    />
+                  </div>
+                  {maskingSource === 'session' && onMaskingReset && (
+                    <button
+                      type="button"
+                      onClick={() => onMaskingReset()}
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-xs text-muted-foreground hover:bg-foreground/5 hover:text-foreground"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      {t('chat.modelPicker.privacyReset')}
+                    </button>
+                  )}
                 </>
               )}
 

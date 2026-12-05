@@ -2,18 +2,23 @@
  * Conversation stretches: one live `session.jsonl` per session folder, the rest
  * archived under `conversations/`. Both `/new` and "switch back" are the same
  * file swap, so the tests drive the storage helpers directly.
+ *
+ * Archives are zstd-compressed (`.jsonl.zst`); plain `.jsonl` archives written by
+ * earlier versions must keep listing and promoting.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync } from 'fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { zstdDecompressSync } from 'node:zlib'
 import type { StoredSession } from '../types.ts'
 import {
   archiveLiveConversation,
   createSession,
   generateConversationId,
   getConversationFilePath,
+  getConversationsPath,
   getLiveConversationId,
   getSessionFilePath,
   listConversations,
@@ -57,7 +62,15 @@ describe('conversation stretches', () => {
 
     expect(archivedId).toBe(stored.id)
     expect(existsSync(getSessionFilePath(root, stored.id))).toBe(false)
-    expect(existsSync(getConversationFilePath(root, stored.id, stored.id))).toBe(true)
+    const archive = getConversationFilePath(root, stored.id, stored.id)
+    expect(archive.endsWith('.jsonl.zst')).toBe(true)
+    expect(existsSync(archive)).toBe(true)
+
+    // The archive is a zstd frame that expands back to the original JSONL.
+    const raw = readFileSync(archive)
+    expect(raw.readUInt32LE(0)).toBe(0xfd2fb528)
+    const lines = zstdDecompressSync(raw).toString('utf-8').split('\n').filter(Boolean)
+    expect(JSON.parse(lines[0] ?? '{}').conversationId).toBe(stored.id)
   })
 
   it('lists the live stretch and the archived ones, newest first', async () => {
@@ -123,5 +136,43 @@ describe('conversation stretches', () => {
     await saveSession({ ...stored, messages: [] } as StoredSession)
 
     expect(() => promoteArchivedConversation(root, stored.id, stored.id)).toThrow(/live conversation/)
+  })
+
+  it('keeps reading plain JSONL archives written by earlier versions', async () => {
+    const stored = await createLiveSession('kept')
+    archiveLiveConversation(root, stored.id)
+
+    // Rewrite the archive in the pre-compression format.
+    const dir = getConversationsPath(root, stored.id)
+    const legacy = join(dir, `${stored.id}.jsonl`)
+    writeFileSync(legacy, zstdDecompressSync(readFileSync(getConversationFilePath(root, stored.id, stored.id))))
+    rmSync(getConversationFilePath(root, stored.id, stored.id))
+
+    const nextId = generateConversationId(Date.now() + 1000)
+    await saveSession({
+      ...stored,
+      conversationId: nextId,
+      conversationStartedAt: Date.now() + 1000,
+      messages: [],
+      sdkSessionId: undefined,
+    } as StoredSession)
+
+    const summaries = listConversations(root, stored.id)
+    expect(summaries.map(s => s.id)).toEqual([nextId, stored.id])
+    expect(summaries[1]?.messageCount).toBe(1)
+  })
+
+  it('promotes a plain JSONL archive written by earlier versions', async () => {
+    const stored = await createLiveSession('kept')
+    archiveLiveConversation(root, stored.id)
+
+    const legacy = join(getConversationsPath(root, stored.id), `${stored.id}.jsonl`)
+    writeFileSync(legacy, zstdDecompressSync(readFileSync(getConversationFilePath(root, stored.id, stored.id))))
+    rmSync(getConversationFilePath(root, stored.id, stored.id))
+
+    // No live conversation, so promote directly; listing would trigger crash recovery.
+    expect(promoteArchivedConversation(root, stored.id, stored.id)).toBe(true)
+    expect(existsSync(legacy)).toBe(false)
+    expect(loadSession(root, stored.id)?.sdkSessionId).toBe('sdk-first')
   })
 })

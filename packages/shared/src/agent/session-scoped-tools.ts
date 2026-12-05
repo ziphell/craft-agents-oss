@@ -41,7 +41,6 @@ import { createDrawioTools } from './drawio-tools.ts';
 import { createXmindTools } from './xmind-tools.ts';
 import { createMarkdownTools } from './markdown-tools.ts';
 import { createHtmlTools } from './html-tools.ts';
-import { createMediaTools } from './media-tools.ts';
 import { createAsrTools } from './asr-tools.ts';
 import { createRecordingTools } from './recording-tools.ts';
 import { createOfficeTools } from './office-tools.ts';
@@ -96,7 +95,6 @@ export const CLAUDE_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'xmind_tool',
   'markdown_tool',
   'html_tool',
-  'media_tool',
   'asr_tool',
   'recording_tool',
   'docx_tool',
@@ -250,16 +248,9 @@ export function getSessionScopedTools(
    * Whether the conversation is bound to a project. Required rather than defaulted: a caller that
    * forgot it would either lose the project-scoped door (cuts) or advertise one the handler then
    * refuses, and both failures are silent. Media generation is offered either way — its output
-   * follows the content root.
+   * follows the conversation's own folder.
    */
   hasProject: boolean,
-  /**
-   * Whether this project lets the agent cut video (`reel_tool`).
-   *
-   * A project setting, off unless the project turned it on. A conversation in no project has
-   * nowhere to put a cut, so this is only ever true beside `hasProject`.
-   */
-  agentEditing: boolean,
 ): ReturnType<typeof createSdkMcpServer> {
   // The surface this list is built for. Read per call rather than cached with the tool list, so a
   // switch turned on in Settings applies from the next message on. The signature is part of the
@@ -269,7 +260,7 @@ export function getSessionScopedTools(
   // so the list changes only at the moments the cached prefix is being rewritten anyway.
   const surface = getToolSurfaceState(sessionId);
   const hasDevices = surface.devices;
-  const cacheKey = `${sessionId}::${workspaceRootPath}::${hasProject ? 'project' : 'session'}::${agentEditing ? 'cut' : '-'}::${toolSurfaceSignature(surface)}`;
+  const cacheKey = `${sessionId}::${workspaceRootPath}::${hasProject ? 'project' : 'session'}::${toolSurfaceSignature(surface)}`;
 
   // Return cached tools if available, but always create a fresh MCP server wrapper
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -329,9 +320,6 @@ export function getSessionScopedTools(
       hasSourcePrompts: surface.sourcePrompts,
     })
       .filter(def => def.handler !== null) // Skip backend-specific tools (call_llm)
-      // Cutting is a project's opt-in: the door is in the registry either way, so the switch
-      // belongs here rather than in the core filter (which also classifies safe-mode behaviour).
-      .filter(def => agentEditing || def.name !== 'reel_tool')
       .map(def => registryTool(def.name, def.inputSchema.shape));
 
     // Add call_llm — backend-specific (not in registry handler)
@@ -347,6 +335,11 @@ export function getSessionScopedTools(
         getImageModel: () => {
           const callbacks = getSessionScopedToolCallbacks(sessionId);
           return callbacks?.getImageModelFn?.();
+        },
+        getMaskImageFn: () => getSessionScopedToolCallbacks(sessionId)?.maskImageFn,
+        maskText: async (text) => {
+          const fn = getSessionScopedToolCallbacks(sessionId)?.maskTextFn;
+          return fn ? fn(text) : text;
         },
       }),
     );
@@ -461,19 +454,6 @@ export function getSessionScopedTools(
           return callbacks?.officeApplyEditFn?.(path, edit) ?? Promise.resolve(null);
         },
       }),
-      // Accounts are not project work: a generated file and its source note land in the
-      // conversation's content root, which is the session folder when it is in no project.
-      ...(surface.media
-        ? createMediaTools({
-            workspaceRootPath,
-            sessionId,
-            // Read per call, like the library: a conversation moved into a project lands there next.
-            getSessionInfo: () => {
-              const callbacks = getSessionScopedToolCallbacks(sessionId);
-              return callbacks?.getSessionInfoFn?.() ?? null;
-            },
-          })
-        : []),
       // Recognition is not an account door and not a decoder: it follows the person's choice of
       // where transcription runs, on either side of the same door.
       ...(surface.asr
@@ -484,6 +464,7 @@ export function getSessionScopedTools(
               const callbacks = getSessionScopedToolCallbacks(sessionId);
               return callbacks?.getSessionInfoFn?.() ?? null;
             },
+            getMaskingEnabled: () => getSessionScopedToolCallbacks(sessionId)?.maskingEnabledFn?.() === true,
           })
         : []),
       // Decoding is Chromium's, so a host needs a browser to offer this door — but not a *pane*.
@@ -500,6 +481,14 @@ export function getSessionScopedTools(
             },
             getBrowserPaneFns: () => getSessionScopedToolCallbacks(sessionId)?.browserPaneFns,
             getRecordingFns: () => getSessionScopedToolCallbacks(sessionId)?.recordingFns,
+            getMasking: () => {
+              const callbacks = getSessionScopedToolCallbacks(sessionId);
+              if (callbacks?.maskingEnabledFn?.() !== true) return undefined;
+              return {
+                ...(callbacks.maskImageFn ? { maskImage: callbacks.maskImageFn } : {}),
+                ...(callbacks.maskTextFn ? { maskText: callbacks.maskTextFn } : {}),
+              };
+            },
           })
         : []),
       ...createMarkdownTools({

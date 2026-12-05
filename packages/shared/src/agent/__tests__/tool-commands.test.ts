@@ -1,7 +1,7 @@
 /**
  * Tests for the pane tool factories.
  *
- * `browser_tool`, `media_tool`, `recording_tool` and `drawio_tool` are doors onto one command table, and the suite
+ * `browser_tool`, `recording_tool` and `drawio_tool` are doors onto one command table, and the suite
  * drives each command through the door that owns it. All of them delegate to `BrowserPaneFns` via
  * CLI commands.
  */
@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { describe, it, expect, afterEach, beforeEach } from 'bun:test'
 import { createBrowserTools } from '../browser-tools'
-import { createMediaTools } from '../media-tools'
 import { createRecordingTools } from '../recording-tools'
 import { createDrawioTools } from '../drawio-tools'
 import { createMarkdownTools } from '../markdown-tools'
@@ -179,9 +178,6 @@ describe('the pane tools', () => {
         sessionId: 'test-session',
         getBrowserPaneFns: () => mockFns,
       }),
-      ...createMediaTools({
-        sessionId: 'test-session',
-      }),
       ...createRecordingTools({
         sessionId: 'test-session',
         getBrowserPaneFns: () => mockFns,
@@ -219,7 +215,7 @@ describe('the pane tools', () => {
       expect(help).toContain('pages <diagram-file>')
       expect(help).toContain('export <diagram-file> --to <path>')
       expect(help).toContain('render <diagram-file>')
-      expect(help).toContain('content root')
+      expect(help).toContain('conversation’s own folder')
     })
 
     // A rendering is a picture in the reply — that is the whole of `render` — and this door is
@@ -278,7 +274,7 @@ describe('the pane tools', () => {
       expect(help).toContain('frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]')
       expect(help).toContain('--out <dir>')
       expect(help).toContain('Chromium')
-      expect(help).toContain('content root')
+      expect(help).toContain('conversation’s own folder')
     })
 
     it('probes a recording for its length and picture size, decoding no frames', async () => {
@@ -436,8 +432,7 @@ describe('the pane tools', () => {
       expect(result.content[0].text).not.toContain('browser_tool')
     })
 
-    // A relative path counts from the conversation's content root — its own session folder when
-    // the conversation belongs to no project.
+    // A relative path counts from the conversation's own folder — its session folder.
     it('counts a relative path from the session folder when the conversation is in no project', async () => {
       const workspaceRoot = mkdtempSync(join(tmpdir(), 'craft-video-ws-'))
       tempDirs.push(workspaceRoot)
@@ -454,9 +449,9 @@ describe('the pane tools', () => {
       })
       await executeTool(scoped, 'recording_tool', { command: 'frames clips/demo.mp4 --out frames/here' })
 
-      const contentRoot = join(workspaceRoot, 'sessions', 'test-session')
-      expect(received.path).toBe(resolve(contentRoot, 'clips/demo.mp4'))
-      expect(received.out).toBe(resolve(contentRoot, 'frames/here'))
+      const sessionFolder = join(workspaceRoot, 'sessions', 'test-session')
+      expect(received.path).toBe(resolve(sessionFolder, 'clips/demo.mp4'))
+      expect(received.out).toBe(resolve(sessionFolder, 'frames/here'))
     })
   })
 
@@ -1320,13 +1315,13 @@ it('routes drop-files to a drop zone, ref or selector', async () => {
       })
 
       function writeScript(relativePath: string, source: string): string {
-        const absolute = join(workspaceRoot, relativePath)
+        const absolute = join(workspaceRoot, 'sessions', 'test-session', relativePath)
         mkdirSync(dirname(absolute), { recursive: true })
         writeFileSync(absolute, source)
         return absolute
       }
 
-      it('runs a script named by a workspace-relative path, and says which file it ran', async () => {
+      it('runs a script named by a session-relative path, and says which file it ran', async () => {
         const absolute = writeScript('scripts/cart-total.js', 'document.title + "!"\n')
 
         let evaluatedExpression = ''
@@ -1403,7 +1398,7 @@ it('routes drop-files to a drop zone, ref or selector', async () => {
         expect(result.content[0].text).toContain('--file needs a path')
       })
 
-      it('refuses a relative path when no workspace root is known', async () => {
+      it('refuses a relative path when no session folder is known', async () => {
         const result = await executeTool(tools, 'browser_tool', { command: 'evaluate --file probe.js' })
 
         expect(result.isError).toBe(true)

@@ -123,7 +123,7 @@ Returns an accessibility tree with refs and element metadata.
 Read the page currently loaded in the tab as an **article**: markdown plus the facts the page states about itself (title, source url, author, published, description, site, language, word count). Extraction is [Defuddle](https://github.com/kepano/defuddle)'s, run over the HTML the window already rendered — so a page behind a login, or one a script built after load, is read the way the person sees it (an HTTP fetch would get the empty shell instead).
 
 - `read` — the note comes back in the reply (capped at 40k chars; the cap is stated when it hits).
-- `read --save <path>` — the note is written to that file and only a summary comes back. A relative path counts from the workspace root. Use it when the page is worth keeping or will be processed again later; a one-off read needs no file. The saved note is an ordinary workspace file — `Read`/`Edit` work on it, and its frontmatter and body can be handled separately.
+- `read --save <path>` — the note is written to that file and only a summary comes back. A relative path counts from the conversation's own folder. Use it when the page is worth keeping or will be processed again later; a one-off read needs no file. The saved note is an ordinary workspace file — `Read`/`Edit` work on it, and its frontmatter and body can be handled separately.
 - `read --save <path> --images` — also keeps the article's images beside the note. This is opt-in: without it, `--save` writes the note alone, because a page can reference a whole gallery and keeping its text does not imply downloading its media.
 
 **With `--images`, its images are kept too.** Every image the article references is brought down and written into `<note>.assets/` beside the note (`page.md` → `page.assets/`, so the folder says which file it belongs to). The note's links are rewritten to those relative paths, which is how a picture beside a document is resolved and drawn. Two doors, tried in this order. First **the page's own `fetch`** — the request the page itself would make, with its referrer and its origin, which some hosts require of an image. The browser will not let script *read* a cross-origin response that carries no CORS header, though, and an image a page may **display** is exactly the kind it may not **read** — so a failure there falls through to **the window's own session**: the network stack behind the window, carrying that session's cookies and not subject to the page's CORS. That is how an image on a host that allows no cross-origin read still comes down. An image the page itself can read costs one request; only one it cannot read reaches the second door. Names are readable and stable: the stem comes from the url, then a short content hash, so re-capturing an unchanged image lands on the same name instead of accumulating copies, and two different `photo.jpg`s do not collide. A capture only ever **writes**: an image that changed, or that the page no longer carries, leaves its earlier file behind rather than being pruned — the folder is the person's, and nothing here deletes from it. An image that could not be fetched at all **keeps its remote url** and the reply says how many were kept and why the rest were not (`Images left as links (2): HTTP 403, over 8 MB`) — a working link is not improved by becoming a hole. Ceilings: 100 images, 8 MB each, 100 MB in total, after which the rest stay as links. Images arrive from Defuddle already made absolute (root-relative, `../`, protocol-relative all resolved against the page), lazy-load placeholders already replaced by the real `data-src`, and `srcset` already narrowed to its largest candidate. Plain `read` writes nothing and downloads nothing; `--save` without `--images` writes only the note and says how many images were left as links.
@@ -181,7 +181,7 @@ Useful flags:
 Attach local file(s) to a file input (`<input type="file">`) using a ref from `snapshot`.
 
 Notes:
-- Use absolute file paths.
+- Use absolute file paths; a relative one counts from the conversation's own folder.
 - Multiple files are supported: `upload @e3 /path/a.pdf /path/b.jpg`
 - Files must exist and pass safety validation (sensitive paths are blocked).
 
@@ -217,7 +217,7 @@ Capture full-window or targeted screenshots. `--annotated` overlays `@eN` labels
 `--out <dir|file>` writes the shot to disk and answers with its path **instead of** the image — the
 same rule `computer_tool` and `recording_tool frames` follow. A directory receives the next
 `screenshot-0001.png`; a file path is written exactly there (extension corrected to the real format);
-a relative path counts from the workspace. Use it when the picture is for a file (or for measuring
+a relative path counts from the conversation's own folder. Use it when the picture is for a file (or for measuring
 pixels — the attached image may be scaled, the file is not), and drop it when you want to look.
 
 Every shot reports its own size (`Image: <w>x<h> CSS px`). Those are **CSS pixels** — the same units `click-at` and `drag` take.
@@ -239,7 +239,8 @@ never showed, and page breaks fall where the document's own CSS says.
 
 `--out` is required, and it is the whole answer: the reply names the file (`Printed: <path>`,
 with its size) and nothing is attached, because a PDF cannot be shown as a picture. A directory
-receives `page-0001.pdf`; a file path is written exactly there. Use `--ranges 1-3` for a subset and
+receives `page-0001.pdf`; a file path is written exactly there, and a relative path counts from the
+conversation's own folder. Use `--ranges 1-3` for a subset and
 `--landscape` for wide content. Backgrounds are always printed: Chrome's default drops every colour
 on the page, which is never what was meant.
 
@@ -263,7 +264,7 @@ Use this instead of guessing a CSS selector when the target is easier to point a
 ### `evaluate <expression>` / `evaluate --file <path>`
 Run JavaScript in the page and return what it evaluated to: `evaluate document.title`.
 
-- **`--file <path>` runs a script kept in a file instead of one spelled out in the command.** A relative path is counted from the workspace root (`evaluate --file scripts/probe.js`), `~/…` is expanded, and an absolute path is used as it is. Prefer it for anything longer than a one-line probe: the script is written once — with the Write tool — and the source never has to be produced a second time inside the command, nor re-escaped through the command string. The command says which file it ran and how many characters that was.
+- **`--file <path>` runs a script kept in a file instead of one spelled out in the command.** A relative path counts from the conversation's own folder (`evaluate --file probe.js`), `~/…` is expanded, and an absolute path is used as it is. Prefer it for anything longer than a one-line probe: the script is written once — with the Write tool — and the source never has to be produced a second time inside the command, nor re-escaped through the command string. The command says which file it ran and how many characters that was.
 - **A probe, not persistence.** What `evaluate` runs is not registered for any future document, so a reload restores the page and the change is gone. Use `evaluate --file` to answer a question about the page, not to leave something behind.
 - **The expression is taken exactly as typed** — it is source code, so the quotes inside it belong to the program and not to the command line. `evaluate document.title + ' | ' + location.href` runs that expression, quotes and all; so does `evaluate "document.title + ';' + location.href"`, whose one wrapping pair of quotes is the shell's and is taken off. Every other command reads its arguments with shell quoting (a value with spaces needs its quotes), which is the one difference worth remembering.
 - Array mode (`["evaluate", "a(); b()"]`) still exists for what the command line cannot hold: an unquoted `;` splits a batch, so a script with statements in it is safest as an array. The result is rendered as JSON and truncated at 6000 characters, so return a summary rather than a whole document.

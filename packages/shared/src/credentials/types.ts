@@ -41,12 +41,8 @@ export type CredentialType =
   | 'search_api_key'
   // Page-fetching service API key (e.g. DeepSeek fetch), keyed by service id via `name`
   | 'fetch_api_key'
-  // Media generation channel API key, keyed by channel id via `name`
-  | 'media_channel_api_key'
   // Speech recognition cloud provider API key, keyed by provider id via `name`
-  | 'asr_api_key'
-  // Reference-material object storage (S3-compatible) secret access key
-  | 'object_storage_secret';
+  | 'asr_api_key';
 
 /** Valid credential types for validation */
 const VALID_CREDENTIAL_TYPES: readonly CredentialType[] = [
@@ -65,9 +61,7 @@ const VALID_CREDENTIAL_TYPES: readonly CredentialType[] = [
   'decision_api_key',
   'search_api_key',
   'fetch_api_key',
-  'media_channel_api_key',
   'asr_api_key',
-  'object_storage_secret',
 ] as const;
 
 /** Check if a string is a valid CredentialType */
@@ -183,11 +177,6 @@ function isFetchCredential(type: CredentialType): boolean {
   return type === 'fetch_api_key';
 }
 
-/** Check if type is a media channel credential (channel id via `name`) */
-function isMediaChannelCredential(type: CredentialType): boolean {
-  return type === 'media_channel_api_key';
-}
-
 /** Check if type is a speech recognition provider credential (provider id via `name`) */
 function isAsrCredential(type: CredentialType): boolean {
   return type === 'asr_api_key';
@@ -263,13 +252,6 @@ export function credentialIdToAccount(id: CredentialId): string {
   // Page-fetching format:
   // fetch_api_key::{service}
   if (isFetchCredential(id.type) && id.name) {
-    parts.push(id.name);
-    return parts.join(CREDENTIAL_DELIMITER);
-  }
-
-  // Media-channel format:
-  // media_channel_api_key::{channelId}
-  if (isMediaChannelCredential(id.type) && id.name) {
     parts.push(id.name);
     return parts.join(CREDENTIAL_DELIMITER);
   }
@@ -364,12 +346,6 @@ export function accountToCredentialId(account: string): CredentialId | null {
   // Page-fetching format:
   // fetch_api_key::{service}
   if (isFetchCredential(type) && parts.length === 2 && parts[1] && parts[1] !== 'global') {
-    return { type, name: parts[1] };
-  }
-
-  // Media-channel format:
-  // media_channel_api_key::{channelId}
-  if (isMediaChannelCredential(type) && parts.length === 2 && parts[1] && parts[1] !== 'global') {
     return { type, name: parts[1] };
   }
 

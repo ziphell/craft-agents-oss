@@ -62,6 +62,7 @@ export function createComputerTools(options: ComputerToolOptions) {
           const result = await executeComputerToolCommand({
             command: args.command ?? '',
             fns,
+            sessionId: options.sessionId,
             ...(options.workspaceRootPath ? { workspaceRootPath: options.workspaceRootPath } : {}),
           })
           return toToolResult(result.output, result)

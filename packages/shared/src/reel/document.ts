@@ -2,7 +2,7 @@
  * A cut, as a document — ours, not an editor's.
  *
  * A cut is **time**, not space: the canvas is for arranging things next to each other, a timeline
- * for arranging them one after another. So a cut is a project document (`reels/<slug>.reel`),
+ * for arranging them one after another. So a cut is a workspace document (`<workspace>/reels/<slug>.reel`),
  * revisioned like every other document here, and addressable by path — which is how the agent
  * names it (`reels/预告.reel`). The suffix is ours on purpose: a cut is not "a JSON file" to any
  * other app.
@@ -38,7 +38,7 @@ export type TrackKind = 'video' | 'audio'
 
 export interface EditClip {
   id: string
-  /** Project-relative media path (`assets/a.mp4`). */
+  /** Absolute path to the media file (`/Users/me/clips/a.mp4`). */
   src: string
   /** Seconds into the track where this piece begins. */
   start: number
@@ -552,6 +552,26 @@ export const addMarker = (
   return {
     ...doc,
     markers: [...markersOf(doc), marker].sort((left, right) => left.time - right.time),
+  }
+}
+
+/** Rename a marker; an empty name turns it back into an unnamed flag. */
+export const renameMarker = (doc: EditDocument, markerId: string, name: string): EditDocument => {
+  const trimmed = name.trim()
+  const markers = markersOf(doc)
+  if (!markers.some((marker) => marker.id === markerId)) return doc
+  const renamed = markers.map((marker) =>
+    marker.id === markerId
+      ? { ...marker, ...(trimmed ? { name: trimmed } : { name: undefined }) }
+      : marker,
+  )
+  return {
+    ...doc,
+    markers: renamed.map((marker) => {
+      if (marker.name !== undefined) return marker
+      const { name: _name, ...rest } = marker
+      return rest
+    }),
   }
 }
 

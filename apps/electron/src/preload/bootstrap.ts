@@ -33,7 +33,6 @@ import {
   CLIENT_SHOW_IN_FOLDER,
   CLIENT_OFFICE_APPLY_EDIT,
   CLIENT_DOCUMENT_FLUSH,
-  CLIENT_CANVAS_REQUEST,
   CLIENT_CONFIRM_DIALOG,
   CLIENT_OPEN_FILE_DIALOG,
   CLIENT_SAVE_FILE_DIALOG,
@@ -710,49 +709,6 @@ client.handleCapability(
     }),
 )
 
-/**
- * A canvas request the server addressed to this window's panel.
- *
- * Same hop as the office edit, and for the same reason: the panel that owns a canvas lives in the
- * page, and a preload with context isolation cannot reach it. The answer comes back through
- * `respondCanvasRequest`, and a window with no panel answers "no" instead of holding the agent.
- */
-let onCanvasRequest: ((id: number, request: unknown) => void) | null = null
-let canvasRequestSeq = 0
-const pendingCanvasRequests = new Map<number, (reply: { ok: boolean; message?: string; revision?: number; ids?: string[]; doc?: unknown }) => void>()
-
-client.handleCapability(CLIENT_CANVAS_REQUEST, (request: unknown) =>
-  new Promise((resolve) => {
-    const id = ++canvasRequestSeq
-    pendingCanvasRequests.set(id, resolve as (reply: { ok: boolean }) => void)
-    onCanvasRequest?.(id, request)
-    setTimeout(() => {
-      const waiting = pendingCanvasRequests.get(id)
-      if (!waiting) return
-      pendingCanvasRequests.delete(id)
-      waiting({ ok: false, message: 'no canvas panel in this window could take the request' })
-    }, 8000)
-  }),
-)
-
-/**
- * The half of the canvas bridge that belongs to the page.
- *
- * The page subscribes (`onCanvasRequest`) and answers (`respondCanvasRequest`); this side matches
- * the answer to the call the server is waiting on.
- */
-;(api as ElectronAPI).onCanvasRequest = (handler) => {
-  onCanvasRequest = handler as (id: number, request: unknown) => void
-  return () => {
-    if (onCanvasRequest === (handler as unknown as typeof onCanvasRequest)) onCanvasRequest = null
-  }
-}
-;(api as ElectronAPI).respondCanvasRequest = (id, reply) => {
-  const resolve = pendingCanvasRequests.get(id)
-  if (!resolve) return
-  pendingCanvasRequests.delete(id)
-  resolve(reply as { ok: boolean })
-}
 /**
  * The half of the office-edit bridge that belongs to the page.
  *

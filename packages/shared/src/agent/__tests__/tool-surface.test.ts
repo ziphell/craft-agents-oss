@@ -37,7 +37,6 @@ function baseState(overrides: Partial<ToolSurfaceState> = {}): ToolSurfaceState 
     computer: false,
     android: false,
     devices: false,
-    media: false,
     asr: false,
     sourceResources: false,
     sourcePrompts: false,
@@ -47,8 +46,8 @@ function baseState(overrides: Partial<ToolSurfaceState> = {}): ToolSurfaceState 
 
 describe('toolSurfaceSignature', () => {
   it('is stable for the same surface', () => {
-    expect(toolSurfaceSignature(baseState({ browser: true, android: true, media: true })))
-      .toBe(toolSurfaceSignature(baseState({ browser: true, android: true, media: true })))
+    expect(toolSurfaceSignature(baseState({ browser: true, android: true })))
+      .toBe(toolSurfaceSignature(baseState({ browser: true, android: true })))
   })
 
   it('changes when any single door changes', () => {
@@ -58,7 +57,6 @@ describe('toolSurfaceSignature', () => {
     expect(toolSurfaceSignature(baseState({ computer: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ android: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ devices: true }))).not.toBe(off)
-    expect(toolSurfaceSignature(baseState({ media: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ asr: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ sourceResources: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ sourcePrompts: true }))).not.toBe(off)

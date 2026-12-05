@@ -45,7 +45,7 @@ import type {
 
 // Pi AI types
 import { InMemoryCredentialStore, InMemoryModelsStore } from '@earendil-works/pi-ai';
-import type { TextContent as PiTextContent } from '@earendil-works/pi-ai';
+import type { ImageContent, TextContent as PiTextContent } from '@earendil-works/pi-ai';
 
 // Pre-register the Bedrock provider module so the Pi SDK doesn't attempt a
 // dynamic import of "./amazon-bedrock.js" — which fails in the bundled output
@@ -163,9 +163,16 @@ interface RuntimeConfigUpdateMessage {
 /** Messages from main process (stdin) */
 type InboundMessage =
   | InitMessage
-  | { type: 'prompt'; id: string; message: string; systemPrompt: string; images?: Array<{ type: 'image'; data: string; mimeType: string }> }
+  | { type: 'prompt'; id: string; message: string; systemPrompt: string; images?: Array<{ type: 'image'; data: string; mimeType: string }>; maskingEnabled?: boolean }
   | { type: 'register_tools'; tools: ProxyToolDef[] }
   | { type: 'tool_execute_response'; requestId: string; result: { content: string; isError: boolean } }
+  | {
+      type: 'mask_tool_result_response';
+      requestId: string;
+      ok: boolean;
+      content?: (PiTextContent | ImageContent)[];
+      error?: string;
+    }
   | { type: 'pre_tool_use_response'; requestId: string; action: 'allow' | 'block' | 'modify'; input?: Record<string, unknown>; reason?: string }
   | PiLargeResultGateResponse
   | { type: 'abort' }
@@ -258,6 +265,11 @@ interface OutboundSessionIdUpdate { type: 'session_id_update'; sessionId: string
  */
 interface OutboundAbortSettled { type: 'abort_settled' }
 interface OutboundError { type: 'error'; message: string; code?: string; id?: string }
+interface OutboundMaskToolResultReq {
+  type: 'mask_tool_result_request';
+  requestId: string;
+  content: (PiTextContent | ImageContent)[];
+}
 
 type OutboundMessage =
   | OutboundReady
@@ -274,6 +286,7 @@ type OutboundMessage =
   | OutboundSessionIdUpdate
   | PiLargeResultGateRequest
   | OutboundAbortSettled
+  | OutboundMaskToolResultReq
   | OutboundError;
 
 // ============================================================
@@ -313,6 +326,46 @@ let currentUserMessage = '';
 
 // Pending promises for async handshakes
 const pendingPreToolUse = new Map<string, { resolve: (response: { action: string; input?: Record<string, unknown>; reason?: string }) => void }>();
+
+/**
+ * Whether the current prompt's session has masking on.
+ *
+ * Set with each prompt, not once at session creation: a switch turned on mid-conversation
+ * must apply to the next tool result, and one turned off must stop the extra round trip.
+ */
+let currentMaskingEnabled = false;
+
+type MaskToolResultResponse = {
+  ok: boolean;
+  content?: (PiTextContent | ImageContent)[];
+  error?: string;
+};
+const pendingMaskToolResult = new Map<string, { resolve: (response: MaskToolResultResponse) => void }>();
+let maskRequestCounter = 0;
+
+/**
+ * Ask the main process to mask one tool result.
+ *
+ * The map lives in main (single writer), so the subprocess cannot mask locally without a
+ * second copy of the map. A timeout or a refusal answers `ok: false`; the caller then
+ * returns a withheld-result message instead of the plaintext.
+ */
+function requestToolResultMask(content: (PiTextContent | ImageContent)[]): Promise<MaskToolResultResponse> {
+  const requestId = `mask_${process.pid}_${++maskRequestCounter}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingMaskToolResult.delete(requestId);
+      resolve({ ok: false, error: 'masking timed out' });
+    }, 60_000);
+    pendingMaskToolResult.set(requestId, {
+      resolve: (response) => {
+        clearTimeout(timer);
+        resolve(response);
+      },
+    });
+    send({ type: 'mask_tool_result_request', requestId, content });
+  });
+}
 const pendingToolExecutions = new Map<string, { resolve: (result: { content: string; isError: boolean }) => void }>();
 
 // Pending session MCP tool calls for completion detection
@@ -983,6 +1036,15 @@ function makeErrorResult(message: string): AgentToolResult<any> {
   };
 }
 
+/** Mask a tool result through main; a refusal is withheld rather than sent as plaintext. */
+async function maskToolResult(result: AgentToolResult<any>): Promise<AgentToolResult<any>> {
+  const masked = await requestToolResultMask(result.content);
+  if (!masked.ok || !masked.content) {
+    return makeErrorResult(`Tool result withheld: ${masked.error ?? 'masking failed'}`);
+  }
+  return { ...result, content: masked.content };
+}
+
 function wrapSingleTool(tool: ToolDefinition<any, any>): ToolDefinition<any, any> {
   const originalExecute = tool.execute;
   const parameters = allowCraftMetadataProperties(tool.parameters);
@@ -1049,10 +1111,11 @@ function wrapSingleTool(tool: ToolDefinition<any, any>): ToolDefinition<any, any
         });
 
         if (largeResult) {
-          return {
+          const replacement: AgentToolResult<any> = {
             content: [{ type: 'text', text: largeResult.message }],
             details: result.details,
           };
+          return currentMaskingEnabled ? maskToolResult(replacement) : replacement;
         }
       } catch (error) {
         debugLog(
@@ -1061,7 +1124,7 @@ function wrapSingleTool(tool: ToolDefinition<any, any>): ToolDefinition<any, any
       }
     }
 
-    return result;
+    return currentMaskingEnabled ? maskToolResult(result) : result;
   };
 
   return {
@@ -1576,6 +1639,7 @@ async function handleInit(msg: Extract<InboundMessage, { type: 'init' }>): Promi
 
 async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): Promise<void> {
   currentUserMessage = msg.message;
+  currentMaskingEnabled = msg.maskingEnabled === true;
 
   try {
     // If proxy tools changed since last session creation, dispose and recreate.
@@ -1721,6 +1785,10 @@ async function handleAbort(): Promise<void> {
     pending.resolve({ action: 'block', reason: 'Aborted' });
   }
   pendingPreToolUse.clear();
+  for (const [, pending] of pendingMaskToolResult) {
+    pending.resolve({ ok: false, error: 'Aborted' });
+  }
+  pendingMaskToolResult.clear();
 
   // Clear speculative prefetch cache — in-flight prefetches will resolve but never be consumed
   prefetchCache.clear();
@@ -1981,6 +2049,10 @@ function handleShutdown(): void {
     pending.resolve({ action: 'block', reason: 'Server shutting down' });
   }
   pendingPreToolUse.clear();
+  for (const [, pending] of pendingMaskToolResult) {
+    pending.resolve({ ok: false, error: 'Server shutting down' });
+  }
+  pendingMaskToolResult.clear();
 
   for (const [, pending] of pendingToolExecutions) {
     pending.resolve({ content: 'Server shutting down', isError: true });
@@ -2011,6 +2083,15 @@ async function processMessage(msg: InboundMessage): Promise<void> {
     case 'tool_execute_response':
       handleToolExecuteResponse(msg);
       break;
+
+    case 'mask_tool_result_response': {
+      const pending = pendingMaskToolResult.get(msg.requestId);
+      if (pending) {
+        pendingMaskToolResult.delete(msg.requestId);
+        pending.resolve({ ok: msg.ok, content: msg.content, error: msg.error });
+      }
+      break;
+    }
 
     case 'pre_tool_use_response':
       handlePreToolUseResponse(msg);

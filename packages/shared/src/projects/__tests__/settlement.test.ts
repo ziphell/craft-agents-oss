@@ -30,23 +30,15 @@ describe('brokenLinkNotices', () => {
     expect(buildWorkLayers(dir, slug).brokenLinkNotices).toEqual([])
   })
 
-  // The folder is split by what a file *is*, not by its format: each `*.spec.md` is one piece of
-  // work, the entry is the specification's first row, and everything else is the material.
+  // The folder is split by what a file *is*, not by its format: each `*.spec.md` is one spec,
+  // the entry is the specification's first row, and everything else is the material.
   it('separates the layer files from the rest of the folder', () => {
     const status = buildWorkLayers(dir, slug)
 
     expect(status.entry?.name).toBe('spec.md')
-    expect(status.pieces).toEqual([
-      {
-        stem: 'cart-line',
-        spec: { file: 'cart-line.spec.md', title: 'A cart holds its line' },
-        plan: null,
-      },
-      {
-        stem: 'pricing',
-        spec: { file: 'pricing.spec.md', title: 'The cart is priced by the service' },
-        plan: null,
-      },
+    expect(status.specs).toEqual([
+      { file: 'cart-line.spec.md', title: 'A cart holds its line' },
+      { file: 'pricing.spec.md', title: 'The cart is priced by the service' },
     ])
     expect(status.files.map((file) => file.name)).toEqual(['cart.js'])
   })
@@ -54,7 +46,7 @@ describe('brokenLinkNotices', () => {
   // The entry's name is `spec.md`, which does not end in `.spec.md`, so it must not collide
   // with the "one spec per *.spec.md file" rule: the entry is the specification's first row
   // and never a spec, while a `cart.spec.md` beside it is one.
-  it('keeps the entry spec.md out of the pieces, and reads cart.spec.md as one', () => {
+  it('keeps the entry spec.md out of the specs, and reads cart.spec.md as one', () => {
     writeFileSync(join(dir, 'cart.spec.md'), '# A cart holds its line\n', 'utf-8')
 
     const status = buildWorkLayers(dir, slug)
@@ -64,7 +56,7 @@ describe('brokenLinkNotices', () => {
     expect(status.files.map((file) => file.name)).not.toContain('spec.md')
 
     // `spec.md` states nothing — the suffix, not the word "spec", is what makes a spec.
-    const specFiles = status.pieces.map((piece) => piece.spec?.file)
+    const specFiles = status.specs.map((spec) => spec.file)
     expect(specFiles).not.toContain('spec.md')
     expect(specFiles).toContain('cart.spec.md')
   })
@@ -72,15 +64,15 @@ describe('brokenLinkNotices', () => {
   // The entry is the specification's first row whether or not the folder holds a spec: it is
   // where the specification begins, so naming it among the material would tell the reader the wrong
   // thing about the folder. One file belongs to one list.
-  it('holds the entry out of the material and the pieces, even when it states nothing', () => {
+  it('holds the entry out of the material and the specs, even when it states nothing', () => {
     writeFileSync(join(dir, 'spec.md'), 'Prose only.\n', 'utf-8')
 
     const status = buildWorkLayers(dir, slug)
 
     expect(status.entry?.name).toBe('spec.md')
     expect(status.files.map((file) => file.name)).toEqual(['cart.js'])
-    // The entry states nothing; the pieces are exactly the `.spec.md` files.
-    expect(status.pieces.map((piece) => piece.spec?.file)).toEqual([
+    // The entry states nothing; the specs are exactly the `.spec.md` files.
+    expect(status.specs.map((spec) => spec.file)).toEqual([
       'cart-line.spec.md',
       'pricing.spec.md',
     ])
@@ -88,13 +80,13 @@ describe('brokenLinkNotices', () => {
 
   // Being markdown is not the test: a document that merely *mentions* a spec — a research
   // report carrying a `## R-001` heading — is material, and goes to `files`, with no issue raised.
-  it('keeps a markdown document that is not *.spec.md out of the pieces, in the files', () => {
+  it('keeps a markdown document that is not *.spec.md out of the specs, in the files', () => {
     mkdirSync(join(dir, 'research'), { recursive: true })
     writeFileSync(join(dir, 'research', 'report.md'), '## R-001 A cart holds its line\n', 'utf-8')
 
     const status = buildWorkLayers(dir, slug)
 
-    expect(status.pieces.map((piece) => piece.spec?.file)).toEqual([
+    expect(status.specs.map((spec) => spec.file)).toEqual([
       'cart-line.spec.md',
       'pricing.spec.md',
     ])
@@ -103,10 +95,10 @@ describe('brokenLinkNotices', () => {
     expect(status.briefIssues).toEqual([])
   })
 
-  it('lists a piece as its file and the title its first heading states', () => {
+  it('lists a spec as its file and the title its first heading states', () => {
     const status = buildWorkLayers(dir, slug)
 
-    expect(status.pieces[0]?.spec).toEqual({
+    expect(status.specs[0]).toEqual({
       file: 'cart-line.spec.md',
       title: 'A cart holds its line',
     })

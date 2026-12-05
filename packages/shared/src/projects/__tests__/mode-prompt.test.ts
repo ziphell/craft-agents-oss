@@ -6,6 +6,7 @@ function makeContext(overrides: Partial<ModePromptContext> = {}): ModePromptCont
   return {
     mode: 'spec',
     folderPath: '/tmp/projects/checkout-flow',
+    projectFolderPath: '/tmp/projects/checkout-flow',
     ...overrides,
   }
 }
@@ -27,6 +28,47 @@ describe('formatModeContextForPrompt', () => {
     expect(formatModeContextForPrompt(makeContext({ mode: 'plan' }))).toContain('`*.plan.md`')
   })
 
+  // A plan is execution: it is written into the conversation's own plans folder, while the spec
+  // it serves stays in the project folder. The block names both, so there is one answer to
+  // "where does it go" and one to "what does it read".
+  it('sends a plan to the session plans folder and names the project it reads from', () => {
+    const text = formatModeContextForPrompt(
+      makeContext({
+        mode: 'plan',
+        folderPath: '/work/sessions/s1/plans',
+        projectFolderPath: '/work/projects/checkout-flow',
+      }),
+    )
+
+    expect(text).toContain('mode="plan"')
+    expect(text).toContain('folder="/work/sessions/s1/plans"')
+    expect(text).toContain('project="/work/projects/checkout-flow"')
+    expect(text).toContain("this conversation's plans folder")
+    expect(text).toContain('/work/projects/checkout-flow')
+    expect(text).toContain('named with the stem of the spec it serves')
+
+    // The other two layers write into the project folder itself; they carry no second folder.
+    const spec = formatModeContextForPrompt(makeContext({ mode: 'spec' }))
+    expect(spec).not.toContain('project="')
+    expect(spec).toContain('the goal and the specifications are files in it')
+  })
+
+  // A plan does not need a project: it is execution, written beside the transcript. With no
+  // project there is no spec to read, so the block says nothing about one.
+  it('writes a plan into the conversation folder when there is no project', () => {
+    const text = formatModeContextForPrompt({
+      mode: 'plan',
+      folderPath: '/work/sessions/s1/plans',
+    })
+
+    expect(text).toContain('mode="plan"')
+    expect(text).toContain('folder="/work/sessions/s1/plans"')
+    expect(text).not.toContain('project="')
+    expect(text).toContain("this conversation's plans folder")
+    expect(text).not.toContain('project folder')
+    expect(text).not.toContain('against the steps in this plan')
+  })
+
   // The plan is the last layer of thinking — the block says this very file is handed to the
   // task generator, which turns the steps it states into nodes rather than inventing a
   // decomposition, so a reader never invents a `*.tasks.md` layer of its own.
@@ -44,7 +86,8 @@ describe('formatModeContextForPrompt', () => {
   // which of it has no step. It stays a reading of two files — nothing is written down, nothing
   // is counted, and it never becomes a record of which plan implements which specification.
   it('sets the plan against its specification only when the person asks what is missing', () => {
-    const plan = formatModeContextForPrompt(makeContext({ mode: 'plan' }))
+    // The block wraps its sentences across lines; compare the prose, not the line breaks.
+    const plan = formatModeContextForPrompt(makeContext({ mode: 'plan' })).replace(/\s+/g, ' ')
 
     expect(plan).toContain('asks for against the steps in this plan')
     expect(plan).toContain('say which of it has no step')

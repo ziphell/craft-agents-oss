@@ -10,10 +10,11 @@ import type { SessionMode } from '../sessions/types.ts'
  * being written specifications for. A project whose conversations are ordinary work gets
  * none of this.
  *
- * The folder is the whole of the answer to "where do these files live": each layer is a
- * file, and the project's own folder is where those files are. Nothing here names a second
- * place to look, and nothing here asks the agent to remember anything — the report it may
- * be asked for is read off the disk, every time.
+ * The folder is the whole of the answer to "where does this file live". It is the project
+ * folder for the goal and the specifications, and the conversation's own `plans/` folder for
+ * a plan — execution is session-scoped, while the intent it serves stays in the project.
+ * Nothing here asks the agent to remember anything: the report it may be asked for is read
+ * off the disk, every time.
  *
  * One mode is rendered at a time: `goal`, `spec` and `plan` are stages of the same work,
  * never switches that sit on together, so only the current one is ever injected.
@@ -23,7 +24,8 @@ import type { SessionMode } from '../sessions/types.ts'
  */
 
 /**
- * What the block needs: which layer, and the folder the files live in.
+ * What the block needs: which layer, the folder this layer's file goes into, and — for a
+ * plan — the project folder it reads the spec from.
  *
  * Deliberately not the whole project — the name, the assets and the memory are already in
  * `<project_context>`, and a second copy of them here would be the same facts said twice.
@@ -31,8 +33,16 @@ import type { SessionMode } from '../sessions/types.ts'
 export interface ModePromptContext {
   /** Which layer this conversation is working in. */
   mode: SessionMode
-  /** Absolute path to the project's folder — where this mode's files live. */
+  /**
+   * Absolute path to the folder this mode writes into: the project folder for `goal` and
+   * `spec`, the conversation's own `plans/` folder for `plan`.
+   */
   folderPath: string
+  /**
+   * Absolute path to the project folder — where the goal and the specifications live. Required
+   * by `plan`, whose spec is read from there, and redundant for the other two.
+   */
+  projectFolderPath?: string
 }
 
 /**
@@ -101,20 +111,52 @@ const MODE_WORDING: Record<SessionMode, ModeWording> = {
     intro:
       'This conversation is working out a plan: how one piece of the specification gets built.',
     artifact:
-      'A plan is one `*.plan.md` file in that folder — at its root or in a subfolder. Files that share a stem are one piece of work: `cart.spec.md` and `cart.plan.md` are the two layers of the same thing, so the stem is the grouping key.',
+      'A plan is one `*.plan.md` file in this folder, named with the stem of the spec it serves — `cart.spec.md` in the project is served by `cart.plan.md` here.',
     boundary:
       'Write the steps, not the requirements: do not change what the specification asks for. If the intent itself needs to change, go back and change the `*.spec.md` it is written in.',
     readBefore:
-      'Before writing, read the `*.spec.md` with the same stem — a plan is written for one piece of the specification and must not drift from it — and `goal.md` if there is one.',
+      'Before writing, read the `*.spec.md` with the same stem from the project folder — a plan is written for one piece of the specification and must not drift from it — and `goal.md` if there is one.',
     handoff:
       'A plan is where the thinking ends: once the steps are settled, hand this `*.plan.md` file itself to the task generator, which reads it and turns the steps it states into nodes — it does not re-invent a decomposition. This family adds no `*.tasks.md` file.',
     whenAsked:
-      '- "What is missing" here does not stop at the folder: set what the `*.spec.md` with the same\n  stem asks for against the steps in this plan, and say which of it has no step. Read both files\n  then — and leave the answer in the conversation: do not write it down, do not give it a\n  number, and never record which plan implements which specification.',
+      '- "What is missing" here does not stop at this folder: set what the `*.spec.md` with the same\n  stem in the project folder asks for against the steps in this plan, and say which of it has no\n  step. Read both files then — and leave the answer in the conversation: do not write it down, do\n  not give it a number, and never record which plan implements which specification.',
   },
+}
+
+/**
+ * Escape a value written into the block's text.
+ *
+ * Paths are chosen by the app rather than typed into the conversation, but a workspace folder
+ * may be named anything; a stray `&` or `<` must not be read as markup.
+ */
+function escapeText(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
 export function formatModeContextForPrompt(ctx: ModePromptContext): string {
   const wording = MODE_WORDING[ctx.mode]
+
+  // A plan in a conversation that belongs to no project has no specification to serve. It is
+  // still a plan — steps for this conversation — so the block leaves out the parts that would
+  // point at a project folder that is not there.
+  const hasProject = Boolean(ctx.projectFolderPath)
+
+  // Where this layer's file goes. A plan is execution and lives in the conversation's own
+  // plans folder; the goal and the specifications are intent and live in the project folder.
+  const location =
+    ctx.mode === 'plan'
+      ? `This folder is this conversation's plans folder — the plan is written here, and it is not the working directory.${
+          hasProject
+            ? ` The goal and the specifications stay in the project folder: ${escapeText(ctx.projectFolderPath!)}.`
+            : ''
+        }`
+      : `This folder is where the thinking is written down — the goal and the specifications are files in it, and it is not the working directory.`
+
+  // Without a project there is no same-stem spec to read; a plan must not invent one.
+  const readBefore =
+    ctx.mode === 'plan' && !hasProject
+      ? 'Before writing, read any plan files already in this folder and anything the person points you at — do not invent a specification to plan against.'
+      : wording.readBefore
 
   // The rules that hold in every layer. Kept as bullets so a layer can add one in the right
   // place — what "what is missing" means beyond the folder belongs next to the folder answer.
@@ -122,7 +164,7 @@ export function formatModeContextForPrompt(ctx: ModePromptContext): string {
     `- When the person asks what is missing, read that folder and answer from what is there: which
   files exist, what sits beside them, and which links point at a file that is not there. Read it
   again each time — never answer from memory, and never from what an earlier turn said.`,
-    ...(wording.whenAsked ? [wording.whenAsked] : []),
+    ...(wording.whenAsked && !(ctx.mode === 'plan' && !hasProject) ? [wording.whenAsked] : []),
     `- Leave the person's files where they are. Do not move, rename or delete them; saying that one is
   in the wrong place is fine.`,
     `- The longer form of these rules is in ${DOC_REFS.layers}. Read it before the first file of a
@@ -131,15 +173,23 @@ export function formatModeContextForPrompt(ctx: ModePromptContext): string {
 
   const parts = [
     wording.intro,
-    'This folder is where the thinking is written down — the goal, the specifications and the plans are all files in it, and it is not the working directory.',
+    location,
     wording.artifact,
     wording.boundary,
-    wording.readBefore,
+    readBefore,
     ...(wording.handoff ? [wording.handoff] : []),
     commonRules.join('\n'),
   ]
 
-  return `<work mode="${ctx.mode}" folder="${escapeAttr(ctx.folderPath)}">
+  const attributes = [
+    `mode="${ctx.mode}"`,
+    `folder="${escapeAttr(ctx.folderPath)}"`,
+    ...(ctx.mode === 'plan' && ctx.projectFolderPath
+      ? [`project="${escapeAttr(ctx.projectFolderPath)}"`]
+      : []),
+  ]
+
+  return `<work ${attributes.join(' ')}>
 ${parts.join('\n\n')}
 </work>`
 }

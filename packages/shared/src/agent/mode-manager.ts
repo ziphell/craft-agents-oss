@@ -2238,7 +2238,13 @@ export function getSessionState(sessionId: string): { permissionMode: Permission
  */
 export function formatSessionState(
   sessionId: string,
-  options?: { plansFolderPath?: string; dataFolderPath?: string; projectFolderPath?: string; consumeModeChangeUserSignal?: boolean }
+  options?: {
+    sessionFolderPath?: string;
+    plansFolderPath?: string;
+    dataFolderPath?: string;
+    projectFolderPath?: string;
+    consumeModeChangeUserSignal?: boolean;
+  }
 ): string {
   const diagnostics = getPermissionModeDiagnostics(sessionId);
 
@@ -2349,6 +2355,12 @@ export function formatSessionState(
       'deployment — not a setup error, and not a reason to retry browser_tool.';
   }
 
+  // The conversation's own folder: where its files live and where tool commands count relative
+  // paths from. It is the one folder every conversation has, so it leads the path lines.
+  if (options?.sessionFolderPath) {
+    result += `\nsessionFolderPath: ${sanitizePromptLine(options.sessionFolderPath, sessionStateTags)}`;
+  }
+
   // Always include plans folder path so agent knows where plans are stored
   if (options?.plansFolderPath) {
     result += `\nplansFolderPath: ${sanitizePromptLine(options.plansFolderPath, sessionStateTags)}`;
@@ -2360,9 +2372,10 @@ export function formatSessionState(
   }
 
   // Include the project's folder path so the agent knows where this session's specs go — and,
-  // being one of the folders Explore mode allows writes to, where it may write them.
+  // being one of the folders Explore mode allows writes to, where it may write them. Only a
+  // session bound to a project has one; a session in no project names none.
   if (options?.projectFolderPath) {
-    result += `\nprojectFolderPath: ${options.projectFolderPath}`;
+    result += `\nprojectFolderPath: ${sanitizePromptLine(options.projectFolderPath, sessionStateTags)}`;
   }
 
   result += '\n</session_state>';

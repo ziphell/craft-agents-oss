@@ -259,6 +259,14 @@ export interface CoreBackendConfig {
    * When provided and non-empty, BaseAgent injects a hidden context block before the first user turn.
    */
   getBranchSeedMessages?: () => RecoveryMessage[];
+  /**
+   * The pictures in the seeded transcript, so a context rebuilt without a provider session does
+   * not quietly become a transcript of a conversation that never had images.
+   *
+   * They go through the same path as this turn's attachments, which means they are masked before
+   * they are sent — the point of turning masking on is to re-send masked, not to drop.
+   */
+  getBranchSeedImages?: () => FileAttachment[];
 
   /** Callback invoked after branch seed context has been injected. */
   markBranchSeedApplied?: () => void;

@@ -59,39 +59,34 @@
 
 ---
 
-## 2. 三个副本
+## 2. 一份权威，三份派生
 
-> 2026-12-03 修订：存储改为**掩码**。原方案是“存明文、发送时现掩”，它有两个代价——历史明文每轮随 `resume` 重放、改一次词表就翻动整段前缀。存储即掩码之后，这两条都不存在。
+> 2026-12-05 定稿：内存里**从来是两层**——一份权威明文，与若干份派生出来的掩码副本。掩码只发生在派生的那一刻，不发生在接收、展示或编辑上。
 
-| 副本 | 内容 | 存在哪 |
-|---|---|---|
-| 应用存储 | **掩码** | `session.jsonl`（`transcriptMasked: true`） |
-| 应用显示 | **明文** | 渲染时用映射表还原，不回写 |
-| 送给模型的那份 | **就是存储那份** | 不另算、不二次掩码 |
-| 工具实际收到的参数 | **明文**，分派前还原 | 内存，不落库、不进模型视图 |
-| 占位符 ↔ 真值 | 明文 | 加密文件（`MaskStore`，AES-256-GCM） |
+| 层 | 内容 | 存在哪 | 生命周期 |
+|---|---|---|---|
+| **权威明文** | 用户原话、模型原文、工具结果原文 | `managed.messages` + 映射表 | 整个会话；UI、编辑、搜索、还原都读它 |
+| **磁盘副本** | 掩码 | `session.jsonl` | 持久；读回时用映射表还原成明文 |
+| **出站副本**（每轮） | 掩码 | 请求体 | 一次请求，发完即弃 |
+| **执行副本**（每次工具调用） | 明文，从占位符还原 | 工具参数 | 一次调用，执行后即弃 |
 
-**代价转移**：映射表从“工具参数的钥匙”变成“整个会话的钥匙”。丢了它，转录对**用户**也不可读。所以它必须与会话同生命周期、同目录、一起备份，且 salt 不得轮换；删除映射 = 加密擦除，这是特性，但必须显式。
+三条规则把它锁住：
 
-保留原结论：模型只见过掩码，所以它产出的参数必然是占位符；还原发生在应用侧，**不进入模型视图**。
+1. **权威只有一层**（那份明文）。磁盘、出站、执行都是它的派生，谁都不是第二个真相来源——所以"存的和发的对不上"这类问题在结构上不会出现。
+2. **磁盘是可还原的，不是有损的**。`value → ⟦TYPE-ID⟧ → value` 由映射表保证；读回来与原文一致的前提只有一条：映射表还在。所以"丢 map 等于丢转录"是这条设计的代价，不是 bug。
+3. **明文只在本地两处出现**：内存里的权威副本，和映射表（静态加密）。跨出本机的只有掩码副本；磁盘上也只有掩码副本。
 
-模型只见过掩码，所以它产出的参数必然是占位符；还原发生在应用侧，**不进入模型视图**。
+**为什么是这两个边界，而不是"写入即掩码"**：模型的回复是流式到达的，一个占位符会被切成 `⟦PER-` 与 `7QX2M⟧` 两半——接收过程中掩码既做不到也无意义。所以接收保持原样，只在**整条消息完成之后**做一次替换；而磁盘和出站都是"整份文本"，才掩。
+
+**磁盘侧的掩码只碰散文字段**（`content` / `toolResult` / `toolIntent` 全量检测，`toolInput` 只做已知值替换）。`attachments[].storedPath`、`markdownPath` 这些是应用自己的索引，掩了附件就打不开了。
+
+**代价转移**：映射表从"工具参数的钥匙"变成"磁盘上转录的钥匙"。丢了它，文件对**用户**也不可读。所以它与会话同生命周期、同目录、一起备份，salt 不得轮换；删除映射 = 加密擦除，是特性，但必须显式。
+
+**模型层是懒创建的**：`masking-hook` 在第一次真正需要时建一个进程级共享的 NER detector（约 400 ms / 12 MB）。没有它，栈里只剩正则与词表——**一个人名也认不出来**，所以加载失败是抛错，不是降级。
 
 已实测（`probe-updated-input.ts`，SDK 0.3.280）：PreToolUse 的 `updatedInput` 只作用于执行，**SDK 转录里记的仍是占位符**。这是整个方案的立足点——否则一次还原会随历史永久泄露。
 
-**一条推论**：参数是占位符这件事，依赖“模型没见过明文”这个前提。所以历史里一旦残留明文（见 §7.1），模型就会学会真名并写进参数——参数不再是占位符。这也是为什么历史重写必须覆盖 `tool_use.input`，而不只是消息正文。
-
-```
-list → 明文（应用）
-     ↓ 发给模型时打码
-     模型看到 ⟦DOC-7QX2M⟧
-     ↓ 传参
-     Read("⟦DOC-7QX2M⟧.docx")
-     ↓ 分派前还原
-     读到真文件
-     ↓ 结果明文
-     打码后才回到模型
-```
+**一条推论**：参数是占位符这件事，依赖"模型没见过明文"这个前提。所以历史里一旦残留明文（见 §7.1），模型就会学会真名并写进参数——参数不再是占位符。这也是为什么历史重写（升级）必须覆盖 `tool_use.input`，而不只是消息正文。
 
 ---
 
@@ -102,27 +97,45 @@ list → 明文（应用）
 | **检测与分档**（新增） | `packages/shared/src/masking/payload.ts` `maskPayload` | 按字段两档：正文检测、其余已知值替换、字节与协议跳过 | ✅ 库已完成 |
 | **历史重写**（新增） | `masking/neutralize.ts` `neutralizeMessages` | 已知值替换，覆盖 `content` / `tool_use.input` / `tool_result` | ✅ 库已完成 |
 | **单段文本**（新增） | `masking/pipeline.ts` `maskForRequest` | 分层检测 + 掩码 + 残余自检 | ✅ 库已完成 |
-| **设置**（新增） | `masking/settings.ts` | 形状、校验、逐字段优先级 | ✅ 库已完成 |
-| **设置页** | `settings/MaskingSection.tsx` + `workspaceSettings:update('masking')` | 总开关 + 工具描述开关；写入时用 `normalizeMaskingSettings` 校验 | ✅ 已接 |
+| **设置**（新增） | `masking/settings.ts` | 形状、校验、逐字段优先级；词表额外逐词条 | ✅ 库已完成 |
+| **设置页** | `settings/MaskingSection.tsx` + `workspaceSettings:update('masking')` | 总开关；写入时用 `normalizeMaskingSettings` 校验 | ✅ 已接 |
 | **运行时**（新增） | `masking/runtime.ts` | 映射表生命周期、`mask`/`maskText`/`upgradeHistory`/`unwrap` | ✅ 库已完成 |
 | **分块缓存**（新增） | `masking/onnx-detector.ts` `chunkCacheSize`（默认 512） | 按 chunk 文本 memo 解码结果；模型确定性，所以输出逐 span 不变 | ✅ 实测 27.6×（合成 10 轮）/ 未变文本 70ms→0ms |
 | **密钥**（新增） | `masking/codec.ts` | `aesGcmCodec(getMachineIdentity())` | ✅ 库已完成 |
-| **Pi 接线** | `pi-agent.ts` `send({type:'prompt'})` 之前 `maskPrompt` | 掩 `message` + `systemPrompt`，图片不动 | ✅ 已接（默认关时不变） |
-| **Claude 接线** | `claude-agent.ts` 三个 query 分支 + `pinnedPreferencesPrompt` / `pinnedProjectContext` | 在调用点前置 `maskOutbound` / `maskOutboundText`；preset 与 `snapshot:true` 不动，只换喂进去的内容 | ✅ 已接（默认关时不变） |
-| **惰性升级** | `SessionManager.getOrCreateAgent` → `upgradeTranscriptForMasking` | 解析设置 → `upgradeHistory` → 丢 `sdkSessionId` → `transcriptMasked = true` → 持久化 | ✅ 已接 |
-| **工作区默认** | 同上（`loadWorkspaceConfig().defaults.masking`） | 逐字段：会话覆盖 → 工作区 → 关 | ✅ 已接 |
+| **Pi 接线** | `pi-agent.ts` `send({type:'prompt'})` 之前 `maskPrompt`；`images[]` 逐张走图片白名单；PDF 只交存储路径，由 agent 读取（结果走工具结果掩码） | 掩 `message` + `systemPrompt` + 图片；PDF 正文不进 prompt | ✅ 已接（默认关时不变） |
+| **Claude 接线** | `claude-agent.ts` 三个 query 分支 + `pinnedPreferencesPrompt` / `pinnedProjectContext` | 在调用点前置 `maskOutbound` / `maskOutboundText`；图片/PDF 在 `buildSDKUserMessage` 内换路 | ✅ 已接（默认关时不变） |
+| **图片覆盖** | `masking/image.ts` 的 `fillBoxes` + `text-geometry.ts` 的 `subtractBoxes` + `agent/masking-media.ts` | **有 layout 盒时只盖盒**（页边、表格线、页面形状保留），盒内再挖掉“干净行”与 PII 区；layout 给不出盒时才退回整页白名单（黑页）。结果按 `sha256(图)+设置+映射` 缓存 8 条 | ✅ 已接 |
+| **行方向模型** | `cli-tools/ocr.ts` + `models/ocr/textline.onnx`（`PP-LCNet_x0_25_textline_ori`，1.02 MB） | 每个 crop 判 0°/180°，倒置先转正。**默认关闭**，只有打码链（`img-tool text --precise`）打开——它唯一无可替代的场景是**一页里混着倒置的行** | ✅ 已接（按需） |
+| **原图保真** | `ocr.ts` 内部转正 + `unturnBox` 回原帧；`masking-media` **转正 → 打码 → 转回** | 出去的图与用户手上那张同朝向（只应用 EXIF）；几何在“文字水平”的帧里算 | ✅ 已定 |
+| **整页方向模型** | `cli-tools/ocr.ts` + `models/ocr/doc_ori.onnx`（`PP-LCNet_x1_0_doc_ori`，6.8 MB） | 四候选取“判为 0 最自信”的那个转向（~40 ms），识别前转正；长条先补白成页比例；`OcrAnswer.pageOrientation.applied` 报实际转了多少 | ✅ 已接 |
+| **原图保真** | `ocr.ts` 内部转正 + `unturnBox` 回原帧；`masking-media` **转正 → 打码 → 转回** | 出去的图与用户手上那张同朝向（只应用 EXIF）；几何在“文字水平”的帧里算 | ✅ 已定 |
+| **整页方向模型** | `cli-tools/ocr.ts` + `models/ocr/doc_ori.onnx`（`PP-LCNet_x1_0_doc_ori`，6.8 MB） | 四候选取“判为 0 最自信”的那个转向（~40 ms），识别前转正；长条先补白成页比例；`OcrAnswer.pageOrientation.applied` 报实际转了多少 | ✅ 已接 |
+| **预览还原** | `SessionManager.restoreTextForSession` + `GET_SESSIONS` / `LIST_CONVERSATIONS` | 列表与分段列表的 `preview` 来自掩码文件，返回前用映射表还原 | ✅ 已接 |
+| **重建上下文带图** | `attachment-bytes.ts` + `getBranchSeedImages` | seed 生效时（压缩 / 回卷 / 开脱敏）把**最近 2 个用户轮次、最多 4 张**图作为附件并入本轮，走同一条打码链 = **重掩而不是丢**；图片字节三级回退 `base64 → storedPath → resizedBase64`，全无则显式报错 | ✅ 已接 |
+| **拒绝的人话** | `CodedError('MASKING_REFUSED')` | 残余 / 过大 / 检测失败三种分别是不同句子，日志留 code 与计数 | ✅ 已接 |
+| **关掉即还原** | `masking/transcript.ts` + `SessionManager.restoreTranscriptAfterMasking` | 关闭脱敏时把内存与磁盘**一起**换回明文（纯字典替换，不跑检测）；磁盘先备份 `session.jsonl.pre-restore`；映射解析不了的占位符保留并计数上报 | ✅ 已接 |
+| **映射表密钥** | `masking/codec.ts` | 密钥文件 `~/.craft-agent/masking.key`（32 随机字节，0600，首次使用时生成），**不绑定机器身份**；无第二把钥匙、无迁移路径 | ✅ 已接 |
+| **表写入去重** | `MaskStore.save` 的签名比对 | 载荷没变就不落盘（AES 每次随机 IV，所以"文件字节没变"就是"没写"）；掩码每次派生后都要提交，多数提交没有新实体 | ✅ 已接 |
+| **映射表读不出来要说** | `readSessionMaskMap`（三态：`ok` / `none` / `unreadable`）+ `noticeMaskMapUnreadable` | 显示路径打开转录时若表不可读，插一条一次性 info（`maskMapUnreadable` 持久化，不重复）；失败不缓存，修好钥匙文件后无需重启 | ✅ 已接 |
+| **PDF 换路** | `agent/masking-media.ts` | `pdf: text` 逐页文本/OCR；`pdf: image` 逐页渲染后走图片白名单；永不发原 PDF | ✅ 已接 |
+| **call_llm 图片** | `llm-tool.ts` 两条附件路径 | push 前调用 session 的图片掩码器 | ✅ 已接 |
+| **落库掩码** | `SessionManager.enqueuePersist` → `maskStoredSession`（按会话串行） | 写盘前掩 `content` / `toolResult` / `toolIntent`，`toolInput` 只替换已知值；失败拒绝写盘 | ✅ 已接 |
+| **惰性升级** | `SessionManager.getOrCreateAgent` → `upgradeTranscriptForMasking` | 解析设置 → `upgradeHistoryForMasking`（user / 工具结果跑检测，assistant / `tool_use.input` 只做已知值替换）→ 丢 `sdkSessionId` → 以掩码历史播种 → `transcriptMasked = true` → 持久化 | ✅ 已接 |
+| **开关关闭后重开** | 同上（创建分支） | `enabled = false` 时把 `transcriptMasked` 复位，下一次打开重新升级（关闭期间写入的是明文） | ✅ 已接 |
+| **展示还原** | 会话消息 RPC（`GET_MESSAGES` / `SEARCH_MESSAGES` / `GET_QUESTIONS`）→ `restoreMessagesForDisplay` | 读映射表只还原返回给 UI 的副本，不回写存储；开关关闭后仍可还原 | ✅ 已接 |
+| **工作区默认** | 同上（`loadWorkspaceConfig().defaults.masking`） | 逐字段：会话覆盖 → 工作区 → 关；词表逐条覆盖 | ✅ 已接 |
 | **重启签名** | `runtime-config.ts` + 两处 `sigInput` | 指纹只在 `enabled` 时为非空，默认关的行为与此前完全一致 | ✅ 已接 |
 | **trace 接线** | `agent/trace-hook.ts` → Pi（`send` 前 + `message_end`）、Claude（两个真实分支 + assistant 消息） | 记**掩码后**的 payload；**默认一直开**（每轮几 KB），`CRAFT_TRACE_REQUESTS=0` 是唯一关闭口；写失败不影响对话 | ✅ 已接 |
-| 用户消息、附件 | `packages/shared/src/agent/claude-agent.ts:2572` `buildSDKUserMessage`、`:2523` `buildTextPrompt` | 掩码 | 改 |
-| 系统提示 | `packages/shared/src/prompts/system.ts:555` `getSystemPrompt`，调用点 `claude-agent.ts:1289` | 掩码 | 改 |
+| 用户消息、附件 | `packages/shared/src/agent/claude-agent.ts:2770` `buildSDKUserMessage`、`:2721` `buildTextPrompt` | 掩码 | 改 |
+| 系统提示 | `packages/shared/src/prompts/system.ts:555` `getSystemPrompt`，调用点 `claude-agent.ts:1414` | 掩码 | 改 |
 | 工具定义 | 同一处 `options` 装配（`mcpServers` / 内置工具） | 掩码 | 改 |
-| `call_llm` | `packages/shared/src/agent/llm-tool.ts:222` `buildCallLlmRequest`（`:262` 内联附件） | 掩码 | 改 |
-| **小模型调用**（摘要、标题、连接测试） | `runMiniCompletion`（`base-agent.ts:1135`） | 掩码 | 改 |
-| 工具结果 | `claude-agent.ts:1590` 的 `PostToolUse` → `updatedToolOutput`（已有先例 `:2895` `guardLargeMcpToolOutput`） | 掩码 | 加一个 handler |
-| 工具参数 | `claude-agent.ts` 的 PreToolUse 管线（`:1379` 已用 `updatedInput` 换图片路径） | 还原 + 校验 | 加一步 |
-| 助手文本 | 落盘：**原样**（只做已知值替换，不跑检测）；渲染时用映射表还原 | 替换 / 还原 | 改 |
+| `call_llm` | `packages/shared/src/agent/llm-tool.ts:228` `buildCallLlmRequest` | 掩码 | 改 |
+| **小模型调用**（摘要、标题、连接测试） | `runMiniCompletion`（`base-agent.ts:1138` 抽象，`:1265` 调用） | 掩码 | 改 |
+| 工具结果 | Claude `PostToolUse` → `updatedToolOutput`；Pi 子进程 → 主进程 `mask_tool_result_request` | 文本全量检测、图片白名单；失败以 `⟦MASK-REFUSED⟧`/拒绝结果收口 | ✅ 已接 |
+| 工具参数 | `claude-agent.ts` 的 PreToolUse 管线（`:1477` 已用 `updatedInput` 换图片路径）；Pi 主进程 `handlePreToolUseRequest` | 还原 + 校验 | ✅ 已接 |
+| 助手文本 | 落盘：**原样**（只做已知值替换，不跑检测）；渲染时用映射表还原（加载历史、搜索、完成消息） | 替换 / 还原 | ✅ 已接（流式增量仍是占位符，`text_complete` 时替换） |
 
-**Pi 后端有等价机制**，不用重写：`packages/pi-agent-server/src/index.ts:315` 的 `pendingPreToolUse` 响应里带 `input`（可改写），`:720` 的工具包装层负责"大响应摘要"——两处与 Claude 的 hook 一一对应。
+**Pi 后端有等价机制**，不用重写：`packages/pi-agent-server/src/index.ts:328` 的 `pendingPreToolUse` 响应里带 `input`（可改写），`:423` 的 `largeResultGate` 客户端负责"大响应摘要"——两处与 Claude 的 hook 一一对应。
 
 ---
 
@@ -258,28 +271,127 @@ raw.replaceAll('周敏', '⟦PER-7QX2M⟧');
 
 ## 6. 附件与图片
 
-**PDF 现在是把原文件发出去**（`claude-agent.ts:2625` 的 `document` 块）。脱敏模式下这条路整条换掉，只发两种东西：
+实现在 `packages/shared/src/agent/masking-media.ts`（编排）+ `masking/image-policy.ts`（哪些像素留）+ `masking/image.ts`（怎么盖）。三块分开是刻意的：`masking/` 不依赖 sharp、不依赖文档引擎，所以规则可以脱开模型测。
 
-| 发什么 | 怎么脱敏 | 代价 |
+### 映射表用哪把钥匙（2026-12-05 修正）
+
+原实现用 `getMachineIdentity()`（Windows `MachineGuid` / macOS `IOPlatformUUID` / Linux `machine-id`）派生密钥，"拷走目录也读不出值"。这个取舍是错的：**目录里本来就有原图**，能拷走的人已经拿到了明文；而换来的代价是重装系统、换机器、换主板之后，**每一份转录里的占位符都永久读不回来**——映射表里的值是全世界唯一的一份。
+
+现在密钥是 `~/.craft-agent/masking.key`（32 随机字节，0600，首次使用时生成）：
+
+- 跟着用户的数据目录走 → 重装、换机、迁移都不丢；
+- 分享/同步**单个 workspace** 时仍然不带它 → 密文还是密文；
+- 读不出来时**抛错而不是当成空表**——空表会把每一处历史占位符悄悄变成"未知"，而"关掉即还原"正依赖这张表；
+  - 但显示路径过去把"没有表"和"表打不开"混成一个 `undefined`：用户只看到占位符，不知道值已经永久丢了。现在 `readSessionMaskMap` 返回三态，`SessionManager` 在打开转录时把 `unreadable` 变成一条一次性的 info 消息（`maskMapUnreadable` 持久化），并把 errno 从 `MaskStore.open` 带出来以区分"缺失"与"损坏"；
+- **没有迁移代码**：开发阶段只有这一种密钥格式，为没人发布过的旧格式留回退路径等于给自己加负担。
+
+### 开关的语义：开 = 掩，关 = 还原（2026-12-05 定）
+
+早先"关掉只清标志、历史保持占位符"的写法制造了一个死胡同：文本回不去、图片却是原文，同一个会话一半占位符一半明文，模型既读不到真值也无法自洽。
+
+现在关掉就是真的关掉：
+
+- **内存与磁盘一起还原**——只改磁盘没有意义，因为内存是每次保存的源，下一轮就会把占位符写回去；
+- **纯字典替换，不跑检测**：`restoreTranscript` 用 map 把 `⟦PER-RT273⟧` 换回值，一条消息一次 pass，成本可忽略；
+- **解析不了的保留原样并计数上报**——这是 map 的属性，不是开关的属性（显示层一直有同样的限制）；写盘前留一份 `session.jsonl.pre-restore`，因为"字典错一次"的后果是内容被写错，而不只是少几个值；
+- 还原后再打开脱敏会走完整的检测路径（不是已知值替换），40k 字约 1.2 s，一次性。
+
+**为什么它安全**：脱敏关着的时候明文本来就是允许的；还原发生在用户明确关闭之后，且是显式动作（会话记录里有那条 info 提示）。
+
+### 重建上下文时图片怎么办（2026-12-05 定）
+
+seed（压缩、回卷、打开脱敏开关）会把 transcript 压成**一段文本**，图片原本根本进不去——不是被过滤，是那条路没有图片通道。于是"关掉脱敏再打开"或"压缩一次"之后，一场以截图为主的对话会变成"一场关于空气的对话"。
+
+决定：**不做占位符 + 按需重读**（重读路径可能绕过掩码，且模型会"假装看过"），改成最朴素的一条——**seed 时把最近 2 个用户轮次里的图（最多 4 张）作为附件并入这一轮**，于是它们走和普通附件完全相同的 `pictureBytes → maskImageForEgress`：
+
+- 打开脱敏 = **重掩后重发**，不是丢；
+- 更早的图不带（1.5–2k token 一张，文字早已不再指代它们）；
+- 队列恢复仍然能出图：`pictureBytes` 的三级回退让"只有文件"的附件也能发。
+
+### 一张图片：盖盒还是盖整页
+
+早期实现是**白名单**：只保留 OCR 里可信的行，其余一律涂黑。安全的理由成立（认不出的字可能在任何地方），但代价是整页变黑底白条——版面、表格线、公章位置全没了，模型等于看不到图。
+
+现在分两条路（2026-12-05）：
+
+- **layout 模型给了盒** → `fillBoxes`：盖住每个盒，再把“读出来且干净的行”和“PII 区”从盒里挖掉。页边、表格线、页面形状保留，未识别的字按构造仍落在某个盒里。
+- **layout 没给出盒**（模型缺失/失败/空）→ 退回白名单，整页涂黑。**默认安全的那一边**。
+
+同一个模块还加了两条性能约束：
+
+- **结果缓存 + 持久叠加层**（2026-12-05）：`maskImage` 被拆成 `base ⊕ overlay`。**overlay 才是要留的那一半**——几 KB 的块与占位符字形，透明 PNG，不含任何值。存到 `sessions/<id>/mask-overlays/<图片哈希>-<设置指纹>-<salt哈希>.png`，命中即合成，**完全跳过 OCR / layout / 实体检测**。实测（700×560 登记表）：合成 **15 ms**、叠加层 **2 KB**；未命中时才付 665–840 ms 的识别。键含设置指纹与 salt：换词表/样式/映射就是另一层，旧层不会被误用（每张图最多留 2 层，按 mtime 清理）。内存里另有 8 条 LRU 覆盖同进程内的重复。
+- **一次解码**：整页方向与识别共用同一份 raw（此前各解一次，多花 90–130 ms/张）。
+
+实测（700×560、20 行登记表）：默认 580 ms，`--precise` 672 ms。
+
+### 一张图片：一次 MaskImageForEgress 的六步（现状）
+
+```
+1. 缓存                                                   8 条 LRU，按像素+设置+salt
+2. 叠加层命中   mask-overlays/<图哈希>-<设置>-<salt>.png    命中 → 合成，15 ms，跳过 3–5
+3. ocr / layout（并行）                                     media-analysis.ts → img-tool text|layout
+4. planImageWhitelist + runtime.maskLines                  哪些行留下、留下的行里哪些是 PII
+5. renderOverlay                                           盖盒 / span 子框 / 印章 → 一张透明 PNG
+6. 转回存储帧 → 落盘 → 与交付的那份原图合成
+```
+
+**保留集** = 置信度高、且不与印章重叠的行。重叠的即使读出来了也不留——印章的弧形文字正是识别器乐意转写的那种。签名、logo 没有专门检测器，靠"读不出 → 不在保留集里"落进被盖的部分。
+
+**正文是在保留下来的行里掩的**，不是"整页只盖印章"。这一点在早期文档里写错过，实际实现是对的。
+### 粒度：整行 → 每个 span 一个子框（2026-12-05）
+
+早期实现一行只出一个 region（取 `outcome.spans[0]`），同一行里的姓名和手机号会被第一个类型吃掉。现在按 `masking/text-geometry.ts` 的 `spanBox` 逐 span 出框：字符区间 → 行内比例（按字符类别估字宽）→ 用像素墨迹收紧。实测中心命中 ~95%，紧度 xIoU 天花板 ~0.6（相邻字形无墨隙），所以产出单位是 **span 框**而不是逐字框。
+
+### 失败即拒绝
+
+图片路径上每一处失败都是拒绝，不允许退回原图：
+
+| 情形 | 处理 |
+|---|---|
+| 边长 > 4096 或像素 > 4000 万 | 拒绝 |
+| 打码后 > 20 MB | 拒绝 |
+| OCR / layout 任一失败 | 拒绝 |
+
+### PDF：永远不发原文件，且逐页决定形态（2026-12-05 改）
+
+`maskPdfForEgress` 不再有全局的 `pdf` 模式，形态由每一页自己决定：
+
+| 页面 | 做法 | 代价 |
 |---|---|---|
-| 文本（默认） | 文本掩码 | 丢版面：表格、分栏靠阅读顺序 |
-| 图片（版面重要时） | 图片打码 | 每页算图，token 更贵；继承图片风险 |
+| 有可用文本层 | 取文本层，跑文本掩码 | 丢版面 |
+| 无文本层（扫描页 / 整页图片） | 按 `pdfPageWidth` 渲染，再走图片白名单 | token 更贵 |
 
-本地能力齐了：`packages/office-host/src/pdf-raster.ts` 逐页既给 `pageText` 也给页图像。扫描件抽不出文本 → 本地 OCR；OCR 也读不出 → **拒绝**。
+同一份 PDF 可以一部分页是文本、一部分页是图片，`contentBlocks` 里混排即可。
+页数上限 100；需要渲图的页渲染或打码失败 → **拒绝**；文本页掩完有残余 → **拒绝**。
 
-**图片打码**用 `PP-DocLayout-S`（4.9 MB，PaddleOCR，Apache-2.0，经仓库已有的 `paddleocr` 包）：
+### EXIF 与朝向（2026-12-05 定稿）
 
-```
-seal 区域          → 填色
-OCR 置信行          → 保留
-其余墨迹            → 盖（白名单）
-```
+三条规则，缺一条都会错位：
 
-**保留集必须按 OCR 置信度定义，不能按 layout 的 `text` 类**——实测同一页 layout 只给 3 个框，正文几乎没框住；而签名既不在 layout 类别里，也读不出字，正好落在"其余墨迹"。
+1. **交付的图只听 EXIF**。`sharp().rotate()` 应用 Orientation 并剥掉元数据（顺带去掉 GPS/相机信息）；用户倒着拍的照片不会被我们"顺手扶正"。
+2. **转正是为了读**。`readText` 内部把页面转正再识别，但**所有行框在返回前用 `unturnBox` 映射回存储帧**，`width/height` 也报存储尺寸。
+3. **打码是「转正 → 打码 → 转回」**。不能直接在存储帧打：`spanBox` 假设字符沿 x 前进，侧放页面的一行在存储帧里是竖条，字符区间会被算成 x 方向的窄边（实测号码 span 框"高=整行 337px、宽=36px"），墨迹基本没盖住。转正帧里算几何，结果再 `rotate(360 - turn)` 转回，两个问题一起消掉。
 
-其他附件类型不受影响：`office` / `text` 只把路径交给模型，正文走 `Read` → `PostToolUse`。**但这条链是它们的全部保护**——链断了它们就不安全。
+方向由两个模型分工：
 
----
+| 模型 | 判什么 | 实测 |
+|---|---|---|
+| `PP-LCNet_x1_0_doc_ori`（6.8 MB） | 整页 0/90/180/270，**四候选投票**（各转一次、取"判为 0 最自信"），长条先补白成页比例 | 800×320 四向全中；真实登记表转 90° → 0.92、20 行全读；分类 24–43 ms + 一次解码 |
+| `PP-LCNet_x0_25_textline_ori`（1 MB） | 每 crop 0/180，**默认关**，只有打码链 `--precise` 打开 | 倒置行：关 `0008EL008EL三`(0.84) / 开 `张三13800138000`(1.00)；+7–9 ms/行 |
+
+为什么整页模型处理不了裁剪图：**它读的是版面，不是字形**。同一行倒置字原样喂进去 → `0`(0.431，错)；把同样的像素贴到页比例白纸上 → `180`(0.921，对)。字形一个像素没变，只是有了页边与页眉页脚。所以 `shapeForPage` 会对长宽比不在 0.65–1.55 的"条子"先补白。
+
+**用四候选投票而不是读标签**：四类是在页框上定义的，补过白的条子对同一角度给出相反的旋转约定（按标签转 → 文字 180° 倒着出来）。`pageOrientation.applied` 报的是**实际转了多少**——"发现的角度"没有唯一含义（转 90 和转 270 都能让同一条竖排变正）。
+### 实测性能（700×560 登记表，20 行）
+
+| 环节 | 时间 | 备注 |
+|---|---|---|
+| 图片掩码（未命中） | **665–840 ms** | `img-tool text --max-side 1600 --precise` + layout + 实体检测 |
+| 图片掩码（命中叠加层） | **15 ms** | 合成，层 2 KB |
+| 整页方向判断 | 24–43 ms 分类 + 一次解码 | 四候选投票 |
+| 行方向（`--precise`） | +7–9 ms/行 | 只在打码链开 |
+| NER 增量 / 全量 | 50 ms（2k 字）/ 1.2 s（40k 字） | chunk cache |
+| 开关关闭时的还原 | 一次 pass + 一次写盘 | 纯字典替换，不跑检测 |
 
 ## 7. 开关
 
@@ -293,10 +405,12 @@ OCR 置信行          → 保留
 | 工作区 `WorkspaceConfig.defaults` | `on` / `off` | 新会话的默认 |
 | 项目 `ProjectConfig` | `on` / `off` / 继承 | 同 `agentEditing` 的写法 |
 | 任务 / 自动化 spec | `on` / `off` | "客户资料整理"这类任务可以在创建时就声明 |
-| 工具描述 | `maskToolDescriptions`（默认 `on`） | 灰区唯一值得给的开关：关掉后只替换已知值，工具名与 schema 从不改 |
 | 会话 `SessionMetadata` | `on` / `off` | 用户实际拨的那个 |
+| 图片 / PDF | 图片固定写占位符；PDF 逐页自动选文本或页图；`pdfPageWidth`（1240）只影响需要渲图的页 | 与总开关同组；关闭时不可编辑 |
 
 优先级照抄 `SessionManager.ts:3747` 已注释明确的模式：`caller override → workspace default → global default`，即**会话 → 项目 → 工作区 defaults → 全局**。
+
+**工具描述始终按散文全量检测，不设开关。** 它是每轮都出站的文本，接上 MCP 后更是服务方提供的任意内容；工具的 name 与 schema 从不改，所以即使描述变成占位符，调用仍然成立。
 
 **连接不是开关，也不参与判定。** 早先设计里"本地模型自动不掩"的闸门被去掉了——那是一条用户看不见的隐式规则，而且它会制造一条泄露路径（见下）。本地模型要不要掩，由用户自己决定，UI 不做任何暗示。
 
@@ -324,7 +438,7 @@ OCR 置信行          → 保留
 | 关 → 开，历史非空 | 下一次发送时惰性升级，**不新开对话** |
 | 关 → 开，历史为空 | 纯开关 |
 | 开 → 关 | 新消息明文，旧消息保持掩码；映射表不随开关删除 |
-| 子字段变化（`terms` / `patterns` / `pdf` / `imageStyle`） | 只影响后续内容，历史字节不动 |
+| 子字段变化（`terms` / `pdf`） | 只影响后续内容，历史字节不动 |
 
 **代价：开后的第一轮必然一次 cache miss**（前缀变了），之后恢复命中。这比“新开对话”便宜——后者是整段前缀作废，而且对话断开。
 
@@ -389,7 +503,7 @@ OCR 置信行          → 保留
 上表前四条是同一件事的四种形态：**开关开着、明文照样出去**。所以它们不是日志里的一行，而是调用方的阻塞条件：
 
 ```ts
-const result = await maskPayload(payload, { map, terms, patterns })
+const result = await maskPayload(payload, { map, terms })
 if (!result.ok) {
   // 不要发送。result.failure.code 是可上报的枚举，
   // failure.field 是字段路径，消息里不含任何原文。
@@ -405,7 +519,21 @@ send(result.payload)
 - **错误里没有原文**：`MaskingError` 只带 code、字段路径和计数。失败消息本身不能再变成一条泄露。
 - **`redact` 是我们的第二选择**：有些调用（例如后台摘要）宁可让这一轮过去，也不愿把整段对话卡住。那时字段被换成 `⟦MASK-REFUSED⟧`——模型看得见"这里缺东西"，不会再假装知道。
 
-### 8.2 出口拿不到凭据就发不出去
+### 8.2 出口清点（2026-12-05）
+
+| 出口 | 出去的东西 | 现状 |
+|---|---|---|
+| 主请求（文本 / 系统提示 / 工具结果 / 图片） | — | ✅ 已掩 |
+| `call_llm` 的图片 | 图片 | ✅ `maskOutboundImage`（Claude 与 Pi 都覆盖） |
+| `call_llm` 的**文件文本** | 附件原文 | ✅ 新增 `maskText` 钩子 |
+| `call_llm` 的 `prompt` | 模型自己写的 | **刻意不掩**：它只见过占位符，再掩一次是空操作 |
+| `recording_tool understand` 的帧 | JPEG | ❌ 走自己的 `askText`，不经 `maskImage` |
+| 录屏音轨 / `asr_tool` 云端 | 音频 | ❌ 原理上不可掩，需策略 |
+| `spawn_session` / `send_agent_message` | 文本 | ❌ 未掩 |
+
+关键区别：**模型写的字已经是占位符，工具从磁盘读出来的才是新明文**。要掩的是后者。
+
+### 8.3 出口拿不到凭据就发不出去
 
 上面所有拒绝都假设"调用方调了掩码"。遗漏一个出口（新增的 provider、一次临时拼的请求）时，什么都不抛——这正是最难发现的一类静默失效。
 
@@ -417,7 +545,7 @@ const body = unwrapMasked(request, { required: masking.enabled })
 
 `required: true` 时，任何不是 `MaskedRequest` 的东西直接 `MASKING_DISABLED`——**漏掉的调用点会当场失败，而不是悄悄发出去**。`required: false`（开关关着）原样放行，零开销。
 
-凭据里带 `requestId`、`maskedAt`、`map` 与本次掩掉的 spans，正好喂给 §9 的报告与 audit 日志。
+凭据里带 `requestId`、`maskedAt`、`map` 与本次掩掉的 spans，正好喂给 §9 的报告。
 
 ### 掩结果与还原参数是同一件事的两半
 
@@ -470,16 +598,15 @@ device_tool read {path: "⟦PER-7QX2M⟧.docx"}   远端执行：不还原就永
 
 ### P0.5 检测与分档（已完成，2026-12-03）
 
-`packages/shared/src/masking/` 新增：`terms`（用户词表）、`patterns`（自定义正则）、
+`packages/shared/src/masking/` 新增：`terms`（用户词表）、
 `compose`（分层 + 并集）、`pipeline`（`maskForRequest`）、`replace` / `neutralize`
 （已知值替换）、`payload`（请求体两档）、`prose`（内联字节）、`settings`（形状与校验）、
-`image`（图片打码两态）、`audit`（合规审计流）。测试 143 条全绿，`tsc` 干净。
+`image`（图片打码两态）。测试 **1501** 条全绿（masking + agent 相关，含 masking-media / text-geometry / overlay-store / attachment-bytes / call-llm-mask / transcript；另 server-core 会话 223），`tsc` 干净（shared / server-core / electron）。
 
 验收取自实测而不是假设：
 
 1. 真实登记表：10 个 span、4 次并集、0 残余、单页 75–81 ms。
 2. 词表：`Ark` 不命中 `Arkanoid`；`１３８００…` 全角能命中且偏移回原串；单字词被拒。
-3. 自定义正则：有捕获组只掩组；不编译进 `rejected`；零长与 >500 字符跳过。
 4. 字节：1×1 PNG（96 字符）、短 WAV、`file_data`、`data:` 内联 URL 全部原样。
 5. 已知值替换：命令里的真名被换、`⟦…⟧` 内部不被改、跑两次零改动。
 6. 请求体两档：`input.path` 只走 Tier 2、图片 `data` 跳过、未知键兜底、超大串降级。
@@ -497,17 +624,17 @@ device_tool read {path: "⟦PER-7QX2M⟧.docx"}   远端执行：不还原就永
 5. `spawn_session` 出来的子会话**继承**父会话的开关。
 6. `rewind` / `fork` 出的会话带着同一个开关和同一张映射表。
 
-### P2 工具链闭环
+### P2 工具链闭环（已完成）
 
-`PostToolUse` 掩结果 + PreToolUse 还原参数与路径。
+`PostToolUse` 掩结果 + PreToolUse 还原参数与路径。还原走 `restoreValues`（`masking/restore.ts`，walk 的负载模式，不跳 key）：Claude 用 `updatedInput` 把还原结果交给执行、转录仍记占位符；Pi 主进程把还原后的 `input` 作为 `modify` 响应发回子进程。映射表里没有的占位符（模型编造或改坏）**阻塞本次调用**并说明原因，不猜。
 
 验收：让 agent `Read` 一个以人名命名的文件，能读到；`grep` 一个真名，能搜到；两者在转录里都是占位符。
 
-### P3 附件与图片
+### P3 附件与图片（已完成）
 
-PDF 改路（文本 / 页图）、图片打码（layout seal + 白名单）。
+PDF 逐页改路（有文本层走文本、无文本层走页图）、图片打码（layout seal + OCR 白名单，固定写占位符）、`pdfPageWidth` 设置项、`img-tool layout` 与模型打包。
 
-验收：电子版 PDF 与扫描件各一份，前者走文本、后者走 OCR；含章的图片检测出章并盖住。
+验收：电子版 PDF 与扫描件各一份，前者走文本、后者走页图。
 
 ### P4 设置与报告
 
@@ -517,17 +644,17 @@ PDF 改路（文本 / 页图）、图片打码（layout seal + 白名单）。
 
 ## 10. 检测分层与字段分档
 
-### 10.1 四个检测层
+### 10.1 三个检测层
 
 | 层 | 认领什么 | 为什么在这个位置 |
 |---|---|---|
 | `regex` | 身份证、手机、邮箱、银行卡、密码/token | 确定性、可审计；永远最先占位 |
-| `patterns` | **用户自定义正则** | 用户显式指定，紧跟内置规则 |
-| `terms` | **用户词表** | 客户名、项目代号、内部系统 |
+| `terms` | **用户词表**（逐词条开关） | 客户名、项目代号、内部系统 |
 | `ner` | 人名、机构、地址（`electra-kd` int8，12.3 MB） | 唯一会"猜"的一层，所以排最后 |
 
-**冲突规则**（实现在 `compose.ts`）：
+检测完成后还会按 `types` 过滤：关掉某一类，该类的 span 不替换，也不计入 `residual`。`TRM` 不受 `types` 控制，它由自定义词条的逐行开关决定。
 
+**冲突规则**（实现在 `compose.ts`）：
 - **包含关系 → 取并集**。词表命中 `星云科技` 而模型给出 `北京星云科技有限公司` 时，掩整个公司名；如果按优先级保内层、丢外层，就会"只掩住名字中间一段"，比不掩更糟。范围取宽，**类型取更高优先级那一层**。
 - **部分重叠 → 先到先得，被挤掉的那个整段丢弃**（剪一半等于没剪），并记录 `dropped` + winner。
 - 诊断：`detectWithLayers` 返回 `{ spans, dropped, merged }`，"这条为什么没掩"能直接回答。
@@ -570,9 +697,9 @@ base64 在请求里只出现在固定字段。因此：
 ```ts
 MaskingSettings {
   enabled: boolean                    // 默认 false，唯一默认
-  terms: string[]                     // 用户词表
-  patterns: CustomPattern[]           // 用户自定义正则
-  imageStyle: 'fill' | 'placeholder'  // 图片：涂黑 or 写占位符
+  terms: Record<string, boolean>      // 词表覆盖：词条 → 开/关；解析后只留启用项
+  types: Record<MaskableEntityType, boolean> // 识别类型：false = 按原文发送；解析后八项齐全
+  // 图片固定写 ⟦PER-7QX2M⟧ 占位符，不提供色块选项
   pdf: 'text' | 'image'               // PDF：抽文本（默认）or 逐页渲图后打码
   pdfPageWidth: number                // 渲图宽度，默认 1240（A4 ≈ 150dpi）
 }
@@ -586,14 +713,11 @@ PDF 两项和脱敏放在同一个块里：选哪条路完全取决于脱敏—�
 |---|---|
 | `enabled: 'yes'` | 保持 `false`，报 `wrong-type` |
 | 单字 CJK 词 | 保留在列表里但报 `too-short`（不替用户删） |
-| 正则不编译 | 不入库，报 `invalid-regex`——存进去但不能用才是骗人 |
-| `flags: 'g'` | 拒绝；`g`/`d` 由模块加，只接受 `imsu` |
-| `type: 'NOPE'` | 拒绝，必须是九类之一 |
-| 列表超上限 | 截断（`terms` 500 / `patterns` 50），报 `too-many` |
+| 列表超上限 | 截断（`terms` 500），报 `too-many` |
 | `pdfPageWidth: 3000` | **夹到 2400** 并报 `out-of-range`——打字错误不该让脱敏停摆 |
 | `pdfPageWidth: NaN` | 落默认 1240 |
 
-**优先级逐字段计算**：`session → project → workspace → global`。会话只拨了开关时，词表仍来自工作区；某层没提 `imageStyle` 也重置不了它。
+**优先级逐字段计算**：`session → project → workspace → global`。会话只拨了开关时，词表仍来自工作区；词表本身再逐条合并，项目关掉一个词条不会丢掉工作区的其余词条；类型也逐项合并，项目关掉一个类型不影响其他类型；某层没提 `pdf` 也重置不了它。
 
 ---
 
@@ -602,10 +726,14 @@ PDF 两项和脱敏放在同一个块里：选哪条路完全取决于脱敏—�
 - **`packages/shared` 引入 `onnxruntime-node`**：会不会影响 renderer 打包？可能要把 mask 拆成只被 main/subprocess 引用的子路径。
 - **Pi 后端的工具结果改写**：`pi-agent-server:720` 的包装层能改响应，但要确认改的是"发给模型的"而不是"给 UI 的"。
 - **工具定义 89%**：接入 MCP 源之后，服务方提供的 `description` 要不要掩？掩了可能让工具不可用，不掩可能带客户名。倾向：只在检测到实体时掩，并报告。
-- **真实扫描件**：图片链只在合成图上验过，没有任何真实样本的召回数字。
+- **工具自行联网**：只覆盖本应用发往模型的请求；MCP 服务、CLI 工具或命令自己发起的网络访问不在脱敏范围内。
+- **真实扫描件**：图片链只在合成图上验过（合成登记表 + 七种朝向），没有任何真实扫描件的召回数字。
+- **`recording_tool understand` 的帧**：`understand-recording.ts` 自己调 `askText`/`ask`，不经 `maskImage`。改法同 `call_llm`（把 `maskOutboundImage` 传进 options），未做——**这是目前最意外的泄漏面**：录屏里就是明文界面。
+- **音频不可掩**：`recording_tool understand` 的音轨与 `asr_tool` 云端都把声音发出去，原理上无法掩码。需要策略：脱敏开着时拒绝并提供本地识别，或如实记录"本轮有音频外发"。
+- **`call_llm` 附件路径要不要收紧**：`processAttachment` 只对相对路径做会话目录解析，绝对路径直接读。附件由模型决定，而模型上下文里可能刚出现过某个路径。候选方案：限制在会话目录 + workspace 内，或加 `safeMode` 之外的读白名单。**未决，需产品判断**。
 - ~~**模型分发**~~：已定**随包**（见 §9）。仍需确认的是升级路径——模型换版本时，旧会话里的占位符不受影响（id 由 salt 派生，与模型无关），但**历史里已有的 span 不会被重算**，这点要写进发布说明。
 - **`@anush008/tokenizers` 的平台包命名**：win 是 `tokenizers-win32-x64-msvc`，mac 是 `darwin-universal`，linux 分 gnu/musl——所以按整个 `@anush008` scope 复制，不写逐平台条目。
 - **`tools[].description`**：现在是 Tier 1（全检测）。它来自技能/MCP 源配置，是用户写的；要确认扫它会不会把"工具说明里的示例路径"改成占位符，导致模型照着念。
 - **文件名与人名**：`attachments[].name` / `storedPath` 里常有人名。替换会破坏引用（文件打不开），改名才是正解——迁移时要不要连文件一起改名？
-- **`session header.name` 与 `labels`**：用户起的名字可能就含客户名；它们不在请求里，但落库是明文。
+- **`header.name` 与 `labels`**：用户起的名字可能就含客户名；它们不在请求里，但落库是明文。要不要掩是产品判断（掩了列表就认不出会话，不掩则索引带 PII）。
 - **`thinking` / `reasoning_content`**：现在归 Tier 2（只替换已知值）。要确认各家回传格式里这个字段是否每次都带，以及模型复述用户内容的比例。

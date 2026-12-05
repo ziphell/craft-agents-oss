@@ -30,7 +30,6 @@ export {
   loadProject,
   loadProjectById,
   loadWorkspaceProjects,
-  isAgentEditingEnabled,
   // Create/update/delete
   generateProjectSlug,
   createProject,
@@ -57,7 +56,6 @@ export {
   listProjectLibrary,
   setProjectAssetTags,
   setProjectAssetNote,
-  setProjectAssetLayout,
   forgetProjectAsset,
 } from './library.ts';
 export type { ProjectLibraryRead, ProjectLibrarySnapshot } from './library.ts';

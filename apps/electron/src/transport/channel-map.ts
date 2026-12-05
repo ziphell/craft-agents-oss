@@ -104,20 +104,6 @@ export const CHANNEL_MAP = {
   setTrafficLightsVisible: invoke(RPC_CHANNELS.window.SET_TRAFFIC_LIGHTS),
 
   // File operations
-  // This machine's generators. Both travel to the server that owns the GPU, which is why a
-  // browser tab can press ✨ on a card and get a picture.
-  getMediaTask: invoke(RPC_CHANNELS.media.TASK),
-  retryMediaTask: invoke(RPC_CHANNELS.media.RETRY),
-  onMediaTaskChanged: listener(RPC_CHANNELS.media.TASK_CHANGED),
-  mediaGenerate: invoke(RPC_CHANNELS.media.GENERATE),
-  mediaChannels: invoke(RPC_CHANNELS.media.CHANNELS),
-  mediaChannelsSave: invoke(RPC_CHANNELS.media.CHANNELS_SAVE),
-  mediaChannelsProbe: invoke(RPC_CHANNELS.media.PROBE),
-  mediaObjectStorage: invoke(RPC_CHANNELS.media.OBJECT_STORAGE),
-  mediaObjectStorageSave: invoke(RPC_CHANNELS.media.OBJECT_STORAGE_SAVE),
-  mediaObjectStorageTest: invoke(RPC_CHANNELS.media.OBJECT_STORAGE_TEST),
-  mediaSettings: invoke(RPC_CHANNELS.media.SETTINGS),
-  mediaSettingsSave: invoke(RPC_CHANNELS.media.SETTINGS_SAVE),
   llmComplete: invoke(RPC_CHANNELS.llm.COMPLETE),
   asrConfig: invoke(RPC_CHANNELS.asr.CONFIG),
   asrConfigSave: invoke(RPC_CHANNELS.asr.CONFIG_SAVE),
@@ -301,16 +287,6 @@ export const CHANNEL_MAP = {
   unwatchProjectFiles: invoke(RPC_CHANNELS.projects.UNWATCH_FILES),
   onProjectFilesChanged: listener(RPC_CHANNELS.projects.FILES_CHANGED),
 
-  // Canvases (a project's boards — the panel showing one owns it, its history and its saves)
-  listCanvases: invoke(RPC_CHANNELS.canvas.LIST),
-  createCanvas: invoke(RPC_CHANNELS.canvas.CREATE),
-  openCanvas: invoke(RPC_CHANNELS.canvas.OPEN),
-  closeCanvas: invoke(RPC_CHANNELS.canvas.CLOSE),
-  readCanvas: invoke(RPC_CHANNELS.canvas.READ),
-  writeCanvas: invoke(RPC_CHANNELS.canvas.WRITE),
-  setCanvasViewport: invoke(RPC_CHANNELS.canvas.VIEWPORT),
-  deleteCanvas: invoke(RPC_CHANNELS.canvas.DELETE),
-  onCanvasChanged: listener(RPC_CHANNELS.canvas.CHANGED),
   // A file the office hosts wrote (an agent save). Absolute path, unlike the project watcher's
   // relative one, so a preview can tell whether it is the file it drew.
   onOfficeFileWritten: listener(RPC_CHANNELS.office.FILE_WRITTEN),
@@ -579,8 +555,7 @@ export const CHANNEL_MAP = {
   // Projects
   getProjects: invoke(RPC_CHANNELS.projects.GET),
   getProject: invoke(RPC_CHANNELS.projects.GET_ONE),
-  getProjectLayers: invoke(RPC_CHANNELS.projects.LAYERS),
-  getProjectProvenance: invoke(RPC_CHANNELS.projects.PROVENANCE),
+  getProjectPlans: invoke(RPC_CHANNELS.projects.PLANS),
   getProjectFiles: invoke(RPC_CHANNELS.projects.FILES),
   createProject: invoke(RPC_CHANNELS.projects.CREATE),
   updateProject: invoke(RPC_CHANNELS.projects.UPDATE),
@@ -591,6 +566,9 @@ export const CHANNEL_MAP = {
   getProjectLibrary: invoke(RPC_CHANNELS.projects.LIBRARY),
   updateProjectAssetMeta: invoke(RPC_CHANNELS.projects.UPDATE_ASSET_META),
   onProjectsChanged: listener(RPC_CHANNELS.projects.CHANGED),
+
+  // Cuts — media picked outside the workspace, recorded for the media host
+  allowReelMedia: invoke(RPC_CHANNELS.reels.ALLOW_MEDIA),
 
   getDrawioOrigin: invoke(RPC_CHANNELS.drawio.GET_ORIGIN),
   getXmindOrigin: invoke(RPC_CHANNELS.xmind.GET_ORIGIN),

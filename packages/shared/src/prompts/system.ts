@@ -349,8 +349,8 @@ export function getWorkingDirectoryContext(
   if (isSessionRoot) {
     // Add context explaining this is the session folder, not a code project
     parts.push(`<working_directory_context>
-This is the session's root folder (default). It contains session files (conversation history, plans, attachments) - not a code repository.
-You can access any files the user attaches here. If the user wants to work with a code project, they can set a working directory via the UI or provide files directly.
+This is the conversation's own folder (the default). It holds the conversation's files — history, plans, attachments — and is not a code repository.
+Generated files and the relative paths of tool commands land here. You can access any files the user attaches here.
 </working_directory_context>`);
   } else {
     // Check if bash cwd differs from working directory (changed mid-session)
@@ -359,12 +359,12 @@ You can access any files the user attaches here. If the user wants to work with 
 
     if (hasMismatch) {
       // Working directory was changed mid-session - bash still runs from original location
-      parts.push(`<working_directory_context>The user explicitly selected this as the working directory for this session.
+      parts.push(`<working_directory_context>This is this conversation's working directory: the folder Bash commands and file edits run in. Tool commands count their relative paths from the conversation's own folder, not from here.
 
 Note: The bash shell runs from a different directory (${sanitizePromptLine(bashCwd, WORKING_DIRECTORY_TAGS)}) because the working directory was changed mid-session. Use absolute paths when running bash commands to ensure they target the correct location.</working_directory_context>`);
     } else {
       // Normal case - working directory matches bash cwd
-      parts.push(`<working_directory_context>The user explicitly selected this as the working directory for this session.</working_directory_context>`);
+      parts.push(`<working_directory_context>This is this conversation's working directory: the folder Bash commands and file edits run in. Tool commands count their relative paths from the conversation's own folder, not from here.</working_directory_context>`);
     }
   }
 
@@ -759,7 +759,7 @@ export function getPermissionModesSection(): string {
 | **${PERMISSION_MODE_CONFIG['guarded'].displayName}** | Autonomous execution; a call the decision model judges risky (hard to undo, outside the project, reaching other people or services) asks the user first. While the decision model is off it behaves like ${PERMISSION_MODE_CONFIG['ask'].displayName}. |
 | **${PERMISSION_MODE_CONFIG['allow-all'].displayName}** | Full autonomous execution. No prompts. |
 
-Current mode and writable planning/data folders are in \`<session_state>\`.
+Current mode and the conversation's own folder, its writable planning/data folders, and its project folder (when bound) are in \`<session_state>\`.
 
 If permissionMode is **${PERMISSION_MODE_CONFIG['safe'].displayName}**:
 - Read/search freely.

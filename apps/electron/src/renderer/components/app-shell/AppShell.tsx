@@ -34,6 +34,7 @@ import {
   MailOpen,
   FolderKanban,
   Wand2,
+  Scissors,
   Bookmark,
   Mail,
 } from "lucide-react"
@@ -79,7 +80,9 @@ import { MainContentPanel } from "./MainContentPanel"
 import { BoardListToggle } from "./kanban/BoardListToggle"
 import { PanelStackContainer } from "./PanelStackContainer"
 import { BotWorkbenchDock } from "./bot/BotWorkbenchDock"
+import { SessionTraceDock } from "./SessionTraceDock"
 import { botWorkbenchOpenAtom } from "@/atoms/bot-workbench"
+import { traceDockOpenAtom } from "@/atoms/trace-dock"
 import { RemoteBrowserPanel } from "../browser/RemoteBrowserPanel"
 import { RemoteAndroidPanel } from "../device/RemoteAndroidPanel"
 import { CompactSessionListFilter } from "./CompactSessionListFilter"
@@ -96,7 +99,6 @@ import { useFocusZone } from "@/hooks/keyboard"
 import { useFocusContext } from "@/context/FocusContext"
 import { getSessionTitle } from "@/utils/session"
 import { useSetAtom } from "jotai"
-import { chromeFocusRequestAtom } from '@/atoms/chrome-focus'
 import type { Session, Workspace, FileAttachment, PermissionRequest, LoadedSource, LoadedSkill, PermissionMode, SourceFilter, AutomationFilter, BrowserInstanceInfo } from "../../../shared/types"
 import { sessionMetaMapAtom, sendToWorkspaceAtom, type SessionMeta } from "@/atoms/sessions"
 import { filterInstancesForWorkspace, openBrowserViewAtom } from "@/atoms/browser-pane"
@@ -134,6 +136,7 @@ import {
   isAutomationsNavigation,
   isProjectsNavigation,
   isTweaksNavigation,
+  isReelsNavigation,
   isCreationsNavigation,
   isBotNavigation,
   type NavigationState,
@@ -144,10 +147,12 @@ import { SkillsListPanel } from "./SkillsListPanel"
 import { AutomationsListPanel } from "../automations/AutomationsListPanel"
 import { ProjectsListPanel } from "./ProjectsListPanel"
 import { TweaksListPanel } from "./TweaksListPanel"
+import { ReelsListPanel } from "../reels/ReelsListPanel"
 import { APP_EVENTS, AGENT_EVENTS, type AutomationFilterKind, AUTOMATION_TYPE_TO_FILTER_KIND } from "../automations/types"
 import { useAutomations } from "@/hooks/useAutomations"
 import { useProjects } from "@/hooks/useProjects"
 import { useTweaks } from "@/hooks/useTweaks"
+import { useReels } from "@/hooks/useReels"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
 import { PanelHeader } from "./PanelHeader"
 import { FabNewChat } from "./FabNewChat"
@@ -700,6 +705,15 @@ function AppShellContent({
   )
   const workbenchDockVisible = workbenchOpen && hasAssistantPanel
 
+  // One trace dock, and it follows the focused panel: `focusedSessionIdAtom` says whose trace it
+  // shows, so switching panels switches content instead of opening a second dock. Leaving a
+  // session (settings, board, an empty panel) puts it away rather than letting it reappear later.
+  const traceDockOpen = useAtomValue(traceDockOpenAtom)
+  const setTraceDockOpen = useSetAtom(traceDockOpenAtom)
+  React.useEffect(() => {
+    if (traceDockOpen && !focusedSessionId) setTraceDockOpen(false)
+  }, [traceDockOpen, focusedSessionId, setTraceDockOpen])
+
   // The workbench takes the session list's place, like the assistant's own view does. With a fixed
   // 320px column and a panel that refuses to go below 440, the list is what has to give: otherwise
   // opening work **from** the workbench pushes the new panel off the right edge — a worse answer
@@ -1127,6 +1141,21 @@ function AppShellContent({
   })
 
   const { tweaks } = useTweaks(activeWorkspaceId)
+  const {
+    reels,
+    selectedPath: selectedReelPath,
+    select: selectReel,
+    refresh: refreshReels,
+    create: createReel,
+    remove: deleteReel,
+  } = useReels(activeWorkspace?.rootPath)
+
+  // The agent writes the same workspace folder: re-read it when the view is entered, so a cut it
+  // created in the conversation beside this one is in the list.
+  const onReelsView = isReelsNavigation(navState)
+  React.useEffect(() => {
+    if (onReelsView) void refreshReels()
+  }, [onReelsView, refreshReels])
 
   const projectMenuOptions = useMemo(
     () => projects.map(p => ({ id: p.config.id, slug: p.config.slug, name: p.config.name, color: p.config.color })),
@@ -1448,19 +1477,6 @@ function AppShellContent({
 
   // Focus mode toggle (CMD+.) - hides both sidebars
   useAction('view.toggleFocusMode', () => setIsSidebarAndNavigatorHidden(v => !v))
-
-  /**
-   * The side panel's focus mode asks for the same layout as Ctrl+.: the conversation is covered,
-   * so the sidebar and navigator are in the way. A request carries a timestamp, so the same
-   * value asked for twice still lands.
-   */
-  const chromeFocusRequest = useAtomValue(chromeFocusRequestAtom)
-  const lastChromeFocusAt = React.useRef(0)
-  React.useEffect(() => {
-    if (!chromeFocusRequest || chromeFocusRequest.at === lastChromeFocusAt.current) return
-    lastChromeFocusAt.current = chromeFocusRequest.at
-    setIsSidebarAndNavigatorHidden(chromeFocusRequest.hidden)
-  }, [chromeFocusRequest])
 
   // Panel focus navigation (CMD+SHIFT+[ / ])
   const focusNextPanel = useSetAtom(focusNextPanelAtom)
@@ -2094,6 +2110,11 @@ function AppShellContent({
     navigate(routes.view.tweaks())
   }, [])
 
+  // Handler for the workspace's 剪辑 view
+  const handleReelsClick = useCallback(() => {
+    navigate(routes.view.reels())
+  }, [])
+
   // Handler for creations view
   const handleCreationsClick = useCallback(() => {
     navigate(routes.view.creations())
@@ -2440,10 +2461,11 @@ function AppShellContent({
     }
     flattenTree(labelTree)
 
-    // 3. Sources, Skills, Projects, Tweaks, Pages, Automations, Settings (visual order)
+    // 3. Sources, Skills, Projects, Reels, Tweaks, Pages, Automations, Settings (visual order)
     result.push({ id: 'nav:sources', type: 'nav', action: handleSourcesClick })
     result.push({ id: 'nav:skills', type: 'nav', action: handleSkillsClick })
     result.push({ id: 'nav:projects', type: 'nav', action: handleProjectsClick })
+    result.push({ id: 'nav:reels', type: 'nav', action: handleReelsClick })
     result.push({ id: 'nav:tweaks', type: 'nav', action: handleTweaksClick })
     result.push({ id: 'nav:creations', type: 'nav', action: handleCreationsClick })
     result.push({ id: 'nav:automations', type: 'nav', action: handleAutomationsClick })
@@ -2451,7 +2473,7 @@ function AppShellContent({
     result.push({ id: 'nav:whats-new', type: 'nav', action: handleWhatsNewClick })
 
     return result
-  }, [handleAllSessionsClick, handleFlaggedClick, handleArchivedClick, handleSessionStatusClick, effectiveSessionStatuses, handleLabelClick, labelConfigs, labelTree, viewConfigs, handleViewClick, handleSourcesClick, handleSkillsClick, handleProjectsClick, handleAutomationsClick, handleTweaksClick, handleCreationsClick, handleSettingsClick, handleWhatsNewClick])
+  }, [handleAllSessionsClick, handleFlaggedClick, handleArchivedClick, handleSessionStatusClick, effectiveSessionStatuses, handleLabelClick, labelConfigs, labelTree, viewConfigs, handleViewClick, handleSourcesClick, handleSkillsClick, handleProjectsClick, handleAutomationsClick, handleTweaksClick, handleReelsClick, handleCreationsClick, handleSettingsClick, handleWhatsNewClick])
 
   // Toggle folder expanded state
   const handleToggleFolder = React.useCallback((path: string) => {
@@ -2583,6 +2605,11 @@ function AppShellContent({
     // Tweaks navigator
     if (isTweaksNavigation(navState)) {
       return t("sidebar.allTweaks")
+    }
+
+    // 剪辑 navigator
+    if (isReelsNavigation(navState)) {
+      return t("sidebar.allReels")
     }
 
     // Creations navigator
@@ -3005,6 +3032,17 @@ function AppShellContent({
                       icon: FolderOpen,
                       variant: isCreationsNavigation(navState) ? "default" : "ghost",
                       onClick: handleCreationsClick,
+                    },
+                    {
+                      // The workspace's cuts — one row per `.reel` file; every conversation
+                      // can open one, so the entry lives on the main sidebar rather than in a
+                      // project's panel.
+                      id: "nav:reels",
+                      title: t("sidebar.reels"),
+                      label: String(reels.length),
+                      icon: Scissors,
+                      variant: isReelsNavigation(navState) ? "default" : "ghost",
+                      onClick: handleReelsClick,
                     },
                     {
                       id: "nav:tweaks",
@@ -3879,6 +3917,19 @@ function AppShellContent({
                       onClick={openAddProject}
                     />
                   )}
+                  {/* New clip — the same header affordance as “Add project” */}
+                  {isReelsNavigation(navState) && activeWorkspace && (
+                    <HeaderIconButton
+                      icon={<Plus className="h-4 w-4" />}
+                      tooltip={t("reels.newReel")}
+                      onClick={() => {
+                        void (async () => {
+                          const path = await createReel()
+                          if (path) navigate(routes.view.reels())
+                        })()
+                      }}
+                    />
+                  )}
                 </>
               }
             />
@@ -3924,6 +3975,27 @@ function AppShellContent({
                 onTweakClick={(slug) => navigate(routes.view.tweaks(slug))}
                 onAskAgent={() => navigate(routes.action.newSession({ input: t('tweaks.askAgentPrompt') }))}
                 selectedTweakSlug={isTweaksNavigation(navState) ? navState.details?.tweakSlug ?? null : null}
+              />
+            )}
+            {isReelsNavigation(navState) && (
+              /* 剪辑 List — one row per `.reel`; the timeline is in the content panel */
+              <ReelsListPanel
+                reels={reels}
+                selectedPath={selectedReelPath}
+                onSelect={selectReel}
+                onNew={() => {
+                  void (async () => {
+                    const path = await createReel()
+                    if (path) navigate(routes.view.reels())
+                  })()
+                }}
+                onAskAgent={(path, name) =>
+                  navigate(routes.action.newSession({ input: t('reels.askAgentPrompt', { name, path }) }))
+                }
+                onDelete={(path, name) => {
+                  if (!window.confirm(t('reels.deleteConfirm', { name }))) return
+                  void deleteReel(path)
+                }}
               />
             )}
             {isAutomationsNavigation(navState) && (
@@ -4018,9 +4090,30 @@ function AppShellContent({
           isSidebarAndNavigatorHidden={effectiveSidebarAndNavigatorHidden}
           isRightSidebarVisible={false}
           botDockSlot={workbenchDockVisible && workbenchAsColumn ? <BotWorkbenchDock /> : undefined}
+          // The trace is a column of the panel row, not a sibling that steals width from it:
+          // opening it behaves like opening another panel — the conversation keeps its minimum
+          // width and the row gains a horizontal scrollbar.
+          traceDockSlot={traceDockOpen && focusedSessionId && !isAutoCompact ? (
+            <SessionTraceDock
+              sessionId={focusedSessionId}
+              onClose={() => setTraceDockOpen(false)}
+            />
+          ) : undefined}
           isCompact={isAutoCompact}
           isResizing={!!isResizing}
         />
+
+        {/* A phone-sized window gets the dock as a full-screen sheet — the same answer the
+            workbench gives. */}
+        {traceDockOpen && focusedSessionId && isAutoCompact && (
+          <div className="fixed inset-0 z-[60] flex flex-col bg-background">
+            <SessionTraceDock
+              compact
+              sessionId={focusedSessionId}
+              onClose={() => setTraceDockOpen(false)}
+            />
+          </div>
+        )}
 
         {/* A window too narrow for the column gets a **drawer**: the workbench keeps its own width
             and covers the panel's right edge, instead of stretching across a 990px sheet or

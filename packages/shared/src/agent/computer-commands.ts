@@ -20,6 +20,7 @@
  */
 
 import type { BrowserCommandImage } from './command-cli.ts'
+import { sessionDirOf } from './command-cli.ts'
 import { writeScreenshotBytes } from './screenshot-file.ts'
 import type {
   ComputerActionOutcome,
@@ -41,10 +42,9 @@ export interface ComputerToolCommandArgs {
   /** One command, or several run in order. */
   command: string | string[]
   fns: ComputerPaneFns
-  /**
-   * Where a relative `--out` path counts from — the same rule `read --save` follows. Omitted for
-   * probes and device calls with no workspace, where only an absolute path can be written.
-   */
+  /** The conversation whose folder a relative `--out` path counts from. */
+  sessionId?: string
+  /** Fallback base when the host has no session folder. */
   workspaceRootPath?: string
 }
 
@@ -336,9 +336,9 @@ function toImage(result: { data: string; mimeType: 'image/png' | 'image/jpeg' })
 function writeScreenshot(
   shot: { data: string; mimeType: 'image/png' | 'image/jpeg' },
   requested: string,
-  workspaceRootPath?: string,
+  baseDir?: string,
 ): string {
-  return writeScreenshotBytes(Buffer.from(shot.data, 'base64'), shot.mimeType, requested, workspaceRootPath)
+  return writeScreenshotBytes(Buffer.from(shot.data, 'base64'), shot.mimeType, requested, baseDir)
 }
 
 // ============================================================================
@@ -348,7 +348,7 @@ function writeScreenshot(
 async function runOne(
   parsed: ParsedCommand,
   fns: ComputerPaneFns,
-  workspaceRootPath?: string,
+  baseDir?: string,
 ): Promise<ComputerToolCommandResult> {
   const { verb, positional, windowRef, elementRef, outRef, query, excludeSelf } = parsed
   if (outRef !== undefined && verb !== 'screenshot') {
@@ -388,7 +388,7 @@ async function runOne(
         ...(excludeSelf ? { excludeSelf: true } : {}),
       })
       const where = shot.windowId ? `w${shot.windowId}` : 'the active window'
-      const savedAt = outRef ? writeScreenshot(shot, outRef, workspaceRootPath) : null
+      const savedAt = outRef ? writeScreenshot(shot, outRef, baseDir) : null
       const scaleNote = shot.scale != null && Math.abs(shot.scale - 1) > 0.01
         ? ` · image scale ${shot.scale} px per window unit`
         : ''
@@ -499,8 +499,12 @@ export async function executeComputerToolCommand(
   const outputs: string[] = []
   const images: BrowserCommandImage[] = []
   let appendReleaseHint = false
+  const baseDir = sessionDirOf({
+    sessionId: opts.sessionId,
+    workspaceRootPath: opts.workspaceRootPath,
+  }) ?? opts.workspaceRootPath
   for (const line of lines) {
-    const result = await runOne(parseComputerCommand(line), opts.fns, opts.workspaceRootPath)
+    const result = await runOne(parseComputerCommand(line), opts.fns, baseDir)
     outputs.push(result.output)
     if (result.image) images.push(result.image)
     if (result.images) images.push(...result.images)

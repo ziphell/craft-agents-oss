@@ -250,7 +250,7 @@ describe('formatProjectContextForPrompt', () => {
     // Single source of truth for working dir is <working_directory> in the user message.
   })
 
-  it('always renders the memory path; assets path is always present', () => {
+  it('always renders the assets and memory paths', () => {
     const block = formatProjectContextForPrompt(baseCtx())
     expect(block).toContain('<project_assets_path>/ws/projects/acme/assets</project_assets_path>')
     expect(block).toContain('<project_memory_path>/ws/projects/acme/MEMORY.md</project_memory_path>')

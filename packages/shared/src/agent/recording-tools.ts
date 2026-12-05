@@ -44,6 +44,14 @@ export interface RecordingToolOptions {
    * same question on different hosts; the pane wins when both exist, being one hop instead of two.
    */
   getRecordingFns?: () => RecordingFns | undefined;
+  /**
+   * Egress masking for the frames this door hands to a model, and for the transcript/audio it
+   * may send through `understand`. Absent means the session's masking switch is off.
+   */
+  getMasking?: () => {
+    maskImage?: (data: string, mimeType: string) => Promise<{ data: string; mimeType: string }>;
+    maskText?: (text: string) => Promise<string>;
+  } | undefined;
   readOnly?: boolean
   /** Injected by a test so `understand` does not reach the network. */
   fetchImpl?: typeof fetch;
@@ -78,12 +86,14 @@ export function createRecordingTools(options: RecordingToolOptions) {
             );
           }
           const session = options.getSessionInfo?.();
+          const masking = options.getMasking?.();
           const result = await executeRecordingToolCommand({
             command: args.command,
             sessionId: options.sessionId ?? '',
             ...(options.workspaceRootPath ? { workspaceRootPath: options.workspaceRootPath } : {}),
             ...(session?.projectId ? { projectId: session.projectId } : {}),
             ...(session?.workingDirectory ? { sessionWorkingDirectory: session.workingDirectory } : {}),
+            ...(masking ? { masking } : {}),
             // This door reads one method of the pane; a decoder-only value is the same method.
             fns: decoder as BrowserPaneFns,
             ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),

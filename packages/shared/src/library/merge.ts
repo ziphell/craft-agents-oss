@@ -6,13 +6,9 @@
  * and a lost or unreadable index costs tags, never files.
  */
 
-import { generationOf } from '../provenance/graph.ts'
-import type { GenerationRecord } from '../provenance/types.ts'
 import type {
   AssetFileInfo,
   AssetKind,
-  AssetStatus,
-  AssetTaskInfo,
   LibraryAsset,
   LibraryDoc,
   TagFacet,
@@ -20,7 +16,7 @@ import type {
 
 /** Extensions decide a kind. A kind that is not listed is `other`, never a reason to hide a file. */
 const KIND_BY_EXTENSION: ReadonlyArray<readonly [AssetKind, ReadonlySet<string>]> = [
-  // Subtitles are text: a transcript written as .srt should be readable on the board, not a
+  // Subtitles are text: a transcript written as .srt should be readable in the library, not a
   // generic file icon. JSON stays `other` — it is data, and a Markdown view of it helps nobody.
   ['text', new Set(['md', 'mdx', 'txt', 'srt', 'vtt'])],
   ['image', new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp'])],
@@ -83,13 +79,11 @@ export function dimensionOf(tag: string): string {
 export function mergeLibrary(
   files: readonly AssetFileInfo[],
   doc: LibraryDoc,
-  records: readonly GenerationRecord[] = [],
 ): LibraryAsset[] {
   return [...files]
     .sort((a, b) => b.modifiedAt - a.modifiedAt || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     .map((file) => {
       const entry = doc.entries[file.path]
-      const source = generationOf(records, file.path)
       return {
         ...file,
         name: file.path.slice(file.path.lastIndexOf('/') + 1),
@@ -97,8 +91,6 @@ export function mergeLibrary(
         status: 'ready' as const,
         tags: entry?.tags ?? [],
         note: entry?.note ?? '',
-        ...(entry?.layout ? { layout: entry.layout } : {}),
-        ...(source ? { source } : {}),
       }
     })
 }
@@ -106,69 +98,36 @@ export function mergeLibrary(
 export interface AssetRegistryInput {
   /** Files on disk, as `scanAssets` found them. */
   files: readonly AssetFileInfo[]
-  /** The index: tags, notes, layouts, and board records for paths without files. */
+  /** The index: the tags and notes people wrote about paths. */
   doc: LibraryDoc
-  /** Generation notes, including ones whose artifact is gone. */
-  records?: readonly GenerationRecord[]
-  /** Generation tasks, including pending and failed ones. */
-  tasks?: readonly AssetTaskInfo[]
 }
 
 /**
- * The asset registry: a path is an asset when **any** of its records says so.
+ * The asset registry: a file is an asset; the index only annotates it.
  *
- * A file is one state of a path, not the proof that the path is an asset. A path qualifies when it
- * has a file, a generation note, a task, or a board layout; its `status` then says which of those
- * is true right now. Index entries with only tags or a note stay dormant (the old "the index never
- * asserts existence" rule), which is why a deleted file does not resurrect its tags.
+ * The folder is the truth. A path with no file is not returned, and an index entry with only tags
+ * or a note stays dormant (the old "the index never asserts existence" rule), which is why a
+ * deleted file does not resurrect its tags.
  *
- * Status precedence: an active task is `pending`; a file is `ready`; a terminal task without a
- * file is `failed`; everything else with a record is `missing`.
+ * Generation tasks and notes are deliberately absent: they belong to the agent, not to the
+ * library, and a generated file becomes an asset only when it is put in `assets/` by hand.
  */
-export function mergeRegistry({ files, doc, records = [], tasks = [] }: AssetRegistryInput): LibraryAsset[] {
-  const filesByPath = new Map(files.map((file) => [file.path, file]))
-  const recordsByPath = new Map(records.map((record) => [record.file, record]))
-  const tasksByPath = new Map(tasks.map((task) => [task.path, task]))
-
-  const paths = new Set<string>()
-  for (const file of files) paths.add(file.path)
-  for (const record of records) paths.add(record.file)
-  for (const task of tasks) paths.add(task.path)
-  for (const [path, entry] of Object.entries(doc.entries)) {
-    if (entry.layout) paths.add(path)
-  }
-
-  const statusOf = (file: AssetFileInfo | undefined, task: AssetTaskInfo | undefined): AssetStatus => {
-    if (task?.status === 'queued' || task?.status === 'running' || task?.status === 'submission_unknown') {
-      return 'pending'
-    }
-    if (file) return 'ready'
-    if (task?.status === 'failed' || task?.status === 'cancelled') return 'failed'
-    return 'missing'
-  }
-
-  return [...paths]
-    .map((path) => {
-      const file = filesByPath.get(path)
-      const record = recordsByPath.get(path)
-      const task = tasksByPath.get(path)
-      const entry = doc.entries[path]
-      const modifiedAt = file?.modifiedAt ?? task?.updatedAt ?? record?.at ?? entry?.at ?? 0
+export function mergeRegistry({ files, doc }: AssetRegistryInput): LibraryAsset[] {
+  return [...files]
+    .sort((a, b) => b.modifiedAt - a.modifiedAt || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    .map((file) => {
+      const entry = doc.entries[file.path]
       return {
-        path,
-        sizeBytes: file?.sizeBytes ?? 0,
-        modifiedAt,
-        name: path.slice(path.lastIndexOf('/') + 1),
-        kind: kindOfPath(path),
-        status: statusOf(file, task),
-        ...(task?.cancellable !== undefined ? { cancellable: task.cancellable } : {}),
+        path: file.path,
+        sizeBytes: file.sizeBytes,
+        modifiedAt: file.modifiedAt,
+        name: file.path.slice(file.path.lastIndexOf('/') + 1),
+        kind: kindOfPath(file.path),
+        status: 'ready' as const,
         tags: entry?.tags ?? [],
         note: entry?.note ?? '',
-        ...(entry?.layout ? { layout: entry.layout } : {}),
-        ...(record ? { source: record } : {}),
       }
     })
-    .sort((a, b) => b.modifiedAt - a.modifiedAt || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
 }
 
 /**

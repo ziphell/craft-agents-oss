@@ -27,6 +27,7 @@ import {
   type BrowserCommandImage,
   formatBytes,
   requiredDurationOption,
+  sessionDirOf,
 } from './command-cli.ts'
 
 export interface AndroidToolResult {
@@ -56,7 +57,7 @@ Coordinates are 1× screen units: the x,y you read off a screenshot are the ones
 
 Screenshot files: \`--out\` naming a directory receives the next free \`screenshot-0001.png\`; a file
 name is written exactly there (always PNG, the extension is corrected). A relative path counts
-from the workspace root.
+from the conversation's own folder.
 
 Typing: ASCII travels as keystrokes. Anything else goes through Craft's input method on the phone
 when one is in use, which reaches every field and shows no keyboard (\`status.keyboard: craft\`);
@@ -172,6 +173,13 @@ export async function executeAndroidToolCommand(options: {
     .filter(Boolean)
   if (commands.length === 0) fail('No command given.')
 
+  // Files this conversation writes count from its own folder; a host with no session folder
+  // still names a workspace root to fall back to.
+  const baseDir = sessionDirOf({
+    sessionId: options.sessionId,
+    workspaceRootPath: options.workspaceRootPath,
+  }) ?? options.workspaceRootPath
+
   const lines: string[] = []
   const images: BrowserCommandImage[] = []
 
@@ -255,7 +263,7 @@ export async function executeAndroidToolCommand(options: {
           fail('screenshot --out needs a directory or file path.')
         }
         const out = outIndex >= 0 ? args[outIndex + 1] : undefined
-        const shot = await options.fns.screenshot({ out, workspaceRootPath: options.workspaceRootPath })
+        const shot = await options.fns.screenshot({ out, baseDir })
         if (shot.path) lines.push(`Saved: ${shot.path} (${shot.width}×${shot.height} px, 1× logical)`)
         else if (shot.image) {
           images.push(shot.image)

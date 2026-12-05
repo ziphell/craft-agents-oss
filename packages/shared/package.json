@@ -26,14 +26,7 @@
     "./media": "./src/media/index.ts",
     "./media/asr-config": "./src/media/asr-config.ts",
     "./media/file-kind": "./src/media/file-kind.ts",
-    "./media/media-settings": "./src/media/media-settings.ts",
-    "./media/media-settings-schema": "./src/media/media-settings-schema.ts",
-    "./media/modes": "./src/media/modes.ts",
-    "./media/params": "./src/media/params.ts",
-    "./media/protocols": "./src/media/protocols.ts",
-    "./media/reference-prompt": "./src/media/reference-prompt.ts",
     "./media/workspace-model": "./src/media/workspace-model.ts",
-    "./media/object-storage-config": "./src/media/object-storage-config.ts",
     "./automations/resolve-config-path": "./src/automations/resolve-config-path.ts",
     "./branding": "./src/branding.ts",
     "./colors": "./src/colors/index.ts",
@@ -41,12 +34,6 @@
     "./config/client-config": "./src/config/client-config.ts",
     "./config/paths": "./src/config/paths.ts",
     "./config/types": "./src/config/types.ts",
-    "./canvas": "./src/canvas/index.ts",
-    "./canvas/document": "./src/canvas/document.ts",
-    "./canvas/title": "./src/canvas/title.ts",
-    "./canvas/history": "./src/canvas/history.ts",
-    "./canvas/versions": "./src/canvas/versions.ts",
-    "./canvas/bridge": "./src/canvas/bridge.ts",
     "./creations": "./src/creations/index.ts",
     "./creations/merge": "./src/creations/merge.ts",
     "./creations/types": "./src/creations/types.ts",
@@ -90,8 +77,6 @@
     "./projects": "./src/projects/index.ts",
     "./projects/types": "./src/projects/types.ts",
     "./prompts": "./src/prompts/index.ts",
-    "./provenance": "./src/provenance/index.ts",
-    "./provenance/storage": "./src/provenance/storage.ts",
     "./protocol": "./src/protocol/index.ts",
     "./resources": "./src/resources/index.ts",
     "./search": "./src/search/index.ts",
@@ -176,6 +161,14 @@
       "types": "./src/reel/jianying.ts",
       "import": "./src/reel/jianying.ts"
     },
+    "./reel/jianying-host": {
+      "types": "./src/reel/jianying-host.ts",
+      "import": "./src/reel/jianying-host.ts"
+    },
+    "./reel/media-allowlist": {
+      "types": "./src/reel/media-allowlist.ts",
+      "import": "./src/reel/media-allowlist.ts"
+    },
     "./reel/overlay": {
       "types": "./src/reel/overlay.ts",
       "import": "./src/reel/overlay.ts"
@@ -217,6 +210,9 @@
       "import": "./src/reel/probe-node.ts"
     },
     "./masking": "./src/masking/index.ts",
+    "./masking/detect": "./src/masking/detect.ts",
+    "./masking/types": "./src/masking/types.ts",
+    "./masking/text-geometry": "./src/masking/text-geometry.ts",
     "./agent/masking-hook": "./src/agent/masking-hook.ts"
   },
   "dependencies": {

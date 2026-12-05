@@ -96,7 +96,7 @@ export async function createTaskFromSpec(
     // Stable linkage: this session orchestrates task `spec.id` across all of its runs.
     taskSlug: spec.id,
     // Explicit cwd from the spec seeds the orchestrator; children inherit it at dispatch.
-    // Omitted → orchestrator falls back to the project/workspace default working directory.
+    // Omitted → the project's working directory, else the orchestrator's own session folder.
     ...(spec.cwd ? { workingDirectory: spec.cwd } : {}),
     ...(spec.defaults?.model ? { model: spec.defaults.model } : {}),
     ...(spec.defaults?.llmConnection ? { llmConnection: spec.defaults.llmConnection } : {}),

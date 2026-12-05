@@ -29,7 +29,7 @@ import { SourceSelectorPopover } from '@/components/ui/SourceSelectorPopover'
 import { SkillSelectorPopover } from '@/components/ui/SkillSelectorPopover'
 import { WorkingDirectorySelector } from '../input/WorkingDirectorySelector'
 import type { LoadedSource, LoadedSkill } from '../../../../shared/types'
-import type { WorkLayers } from '@craft-agent/shared/projects'
+import type { SessionPlanFile } from '@craft-agent/shared/sessions'
 
 // Client-side fallback for async generate: a touch longer than the server's GENERATE_TIMEOUT_MS
 // (180s) so the orchestrator's own timeout + result push can land before we give up locally.
@@ -537,10 +537,10 @@ export function TaskEditor({
   const [boundProjectId, setBoundProjectId] = React.useState('')
   const [subtasks, setSubtasks] = React.useState<EditorSubtask[]>([])
   const [cwd, setCwd] = React.useState('')
-  // The plan file pointed at for generation, as its folder-relative path ('' = none). Its home is the
-  // project folder, so it is only meaningful while a project is bound; the layers below supply the list.
+  // The plan file pointed at for generation, as an absolute path ('' = none). Plans live in the
+  // conversations that wrote them, so the list is read across the project's sessions.
   const [planFilePath, setPlanFilePath] = React.useState('')
-  const [projectLayers, setProjectLayers] = React.useState<WorkLayers | null>(null)
+  const [planOptions, setPlanOptions] = React.useState<SessionPlanFile[]>([])
   // The origin plan this task was generated from (its spec `from`, absolute). Prefilled in edit mode
   // and carried back on save so an edit can't silently drop it; empty when the task has no origin.
   const [fromPath, setFromPath] = React.useState('')
@@ -725,39 +725,32 @@ export function TaskEditor({
 
   const project = projects.find((p) => p.config.id === projectId)
 
-  // Plan files live in the project folder, so the picker can only exist once a project is bound — a
-  // task pointing at no project has no folder to read a plan from. Read the layers per project (the
-  // folder is the source of truth) and drop a stale selection when the project changes.
+  // Plans are written by conversations, so the picker can only exist once a project is bound — it
+  // reads the plans of every conversation in that project. Drop a stale selection when it changes.
   const projectSlug = project?.config.slug
   React.useEffect(() => {
     setPlanFilePath('')
     if (!projectSlug) {
-      setProjectLayers(null)
+      setPlanOptions([])
       return
     }
     let cancelled = false
     void window.electronAPI
-      .getProjectLayers(workspaceId, projectSlug)
-      .then((report) => {
-        if (!cancelled) setProjectLayers(report ?? null)
+      .getProjectPlans(workspaceId, projectSlug)
+      .then((plans) => {
+        if (!cancelled) setPlanOptions(plans ?? [])
       })
       .catch(() => {
-        if (!cancelled) setProjectLayers(null)
+        if (!cancelled) setPlanOptions([])
       })
     return () => {
       cancelled = true
     }
   }, [workspaceId, projectSlug])
 
-  // The plans written for this project, each named by its title; its file carries the path back.
-  const planOptions = React.useMemo(
-    () =>
-      (projectLayers?.pieces ?? [])
-        .map((piece) => piece.plan)
-        .filter((plan): plan is NonNullable<typeof plan> => plan !== null),
-    [projectLayers],
-  )
-  const selectedPlan = planOptions.find((plan) => plan.file === planFilePath)
+  // The plans written by this project's conversations, each named by its title; its path is
+  // absolute, because the file lives in a session folder rather than under the project.
+  const selectedPlan = planOptions.find((plan) => plan.path === planFilePath)
   // Last path segment of the origin plan (handles both separators), shown by the "From plan" row.
   const fromName = fromPath.split(/[\\/]/).pop() || fromPath
 
@@ -855,9 +848,9 @@ export function TaskEditor({
       const ack = await window.electronAPI.generateTask(workspaceId, {
         goal: g,
         // A plan pointed at replaces the goal's decomposition: the generator reads this file and turns
-        // the steps it states into nodes. Sent as an absolute path — the project folder is the plan's
-        // home, so the folder-relative name the picker carries is joined onto it.
-        ...(planFilePath ? { planPath: `${projectLayers?.dir ?? ''}/${planFilePath}` } : {}),
+        // the steps it states into nodes. Sent as an absolute path — the plan lives in the session
+        // that wrote it.
+        ...(planFilePath ? { planPath: planFilePath } : {}),
         title: title.trim() || undefined,
         model: orchModel,
         // Route the authoring turn through the preserved connection (falls back to the model's default),
@@ -921,12 +914,10 @@ export function TaskEditor({
       modelToConnection,
     )
     const yaml = JSON.stringify(spec, null, 2) // JSON is a valid YAML subset
-    // The origin plan to record on the spec. Generate/create: the plan picked for authoring (joined
-    // onto its project folder, exactly as the generate call built it). Edit: the task's existing
-    // origin, carried back so a save can't drop it. Either way it rides the same createTask channel.
-    const planPath = planFilePath
-      ? `${projectLayers?.dir ?? ''}/${planFilePath}`
-      : fromPath || undefined
+    // The origin plan to record on the spec. Generate/create: the plan picked for authoring.
+    // Edit: the task's existing origin, carried back so a save can't drop it. Either way it rides
+    // the same createTask channel, as the absolute path the picker (or the spec) carries.
+    const planPath = planFilePath || fromPath || undefined
     // Adopt the generate draft in place whenever we have one — spec edits run fine on the draft
     // orchestrator, so there's no need to mint a fresh session.
     const draftId = generatedDraftRef.current
@@ -1113,9 +1104,9 @@ export function TaskEditor({
                     {!planFilePath && <Check className="ml-auto h-3.5 w-3.5" strokeWidth={2} />}
                   </DropdownMenuItem>
                   {planOptions.map((plan) => (
-                    <DropdownMenuItem key={plan.file} className="text-xs" onSelect={() => setPlanFilePath(plan.file)}>
+                    <DropdownMenuItem key={plan.path} className="text-xs" onSelect={() => setPlanFilePath(plan.path)}>
                       <span className="truncate">{plan.title}</span>
-                      {planFilePath === plan.file && <Check className="ml-auto h-3.5 w-3.5 shrink-0" strokeWidth={2} />}
+                      {planFilePath === plan.path && <Check className="ml-auto h-3.5 w-3.5 shrink-0" strokeWidth={2} />}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>

@@ -27,6 +27,7 @@ import sharp from 'sharp'
 import { decimal, emit, fail, integer, parseArgs, text, toggle } from './args'
 import { normalizeImage } from './normalize'
 import { DEFAULT_MAX_SIDE, OCR_ENGINE, readText } from './ocr'
+import { LAYOUT_ENGINE, readLayout } from './layout'
 
 const USAGE = `Usage:
   img-tool resize <file> [--width n] [--height n] [--scale f] [--keep-aspect|--no-keep-aspect] -o <out>
@@ -38,6 +39,7 @@ const USAGE = `Usage:
   img-tool normalize <file> -o <out> [--quality n]
   img-tool info <file> [-o <out>]
   img-tool text <file> [--max-side n] [-o <out>]
+  img-tool layout <file> [-o <out>]
   img-tool watermark <file> --text "…" [--font-size n] [--opacity 0-255] [--position …] [--color #rrggbb] -o <out>
   img-tool composite <base> <overlay> [--x n] [--y n] [--opacity 0-1] [--blend 0-1] -o <out>
 
@@ -57,24 +59,16 @@ function formatOf(path: string): Writable | null {
   return (WRITABLE as readonly string[]).includes(extension) ? (extension as Writable) : null
 }
 
-/** The conversation folder a `session:` handle is counted from, set by the tool shell. */
-const SESSION_DIR = process.env.CRAFT_SESSION_DIR?.trim() || null
-
 /**
- * A path from the command line.
- *
- * `session:assets/x.png` names a file in the conversation's own folder — the same handle the
- * media and library tools print — so a session outside a project can hand over a generated file
- * without an absolute path. Without `CRAFT_SESSION_DIR` there is no folder to count from, and the
- * refusal says so by name instead of guessing one.
+ * A path from the command line: an absolute path is used as written, a relative one counts from
+ * the shell's working directory. Path prefixes are refused by name — the tools no longer use them.
  */
 function resolveFile(raw: string): string {
   const value = raw.trim()
-  if (!/^session:/i.test(value)) return resolve(value)
-  if (!SESSION_DIR) {
-    fail('`session:` names the conversation folder, and this shell has no CRAFT_SESSION_DIR. Pass a normal path instead.')
+  if (/^(project|session|cwd|workspace):/i.test(value)) {
+    fail('Path prefixes are gone. Pass an absolute path, or a path relative to the working directory.')
   }
-  return resolve(SESSION_DIR!, value.slice('session:'.length))
+  return resolve(value)
 }
 
 /** Encode and write; `-o` is where the result goes, and it is never the input. */
@@ -284,7 +278,9 @@ async function main(): Promise<void> {
       // `--max-side` trades small-text accuracy for memory and time; 960 is the measured default.
       const maxSide = integer(parsed, 'max-side') ?? DEFAULT_MAX_SIDE
       if (maxSide < 320) fail('--max-side takes 320 or more.')
-      const answer = await readText(path, { maxSide }).catch((error: unknown) =>
+      // `--precise` turns on the per-line orientation pass (6 ms a line). The masking path asks
+      // for it; reading a picture to describe it does not need it.
+      const answer = await readText(path, { maxSide, precise: Boolean(parsed.flags['precise']) }).catch((error: unknown) =>
         fail(error instanceof Error ? error.message : String(error)),
       )
       emit(
@@ -300,6 +296,30 @@ async function main(): Promise<void> {
             lineCount: answer.lines.length,
             text: answer.text,
             lines: answer.lines,
+          },
+          null,
+          2,
+        ),
+      )
+      return
+    }
+
+    case 'layout': {
+      // Read-only like `text`: the answer is where the page's regions are. `seal` is the
+      // class the masking path cares about; the rest are reported for whoever asks.
+      const answer = await readLayout(path).catch((error: unknown) =>
+        fail(error instanceof Error ? error.message : String(error)),
+      )
+      emit(
+        output,
+        JSON.stringify(
+          {
+            path,
+            engine: LAYOUT_ENGINE,
+            width: answer.width,
+            height: answer.height,
+            boxCount: answer.boxes.length,
+            boxes: answer.boxes,
           },
           null,
           2,

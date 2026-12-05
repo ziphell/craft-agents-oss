@@ -37,7 +37,7 @@ export const SESSION_PERSISTENT_FIELDS = [
   // Config
   'enabledSourceSlugs', 'permissionMode', 'previousPermissionMode', 'workingDirectory',
   // Masking: the session's own overrides, and whether its transcript is already masked
-  'masking', 'transcriptMasked',
+  'masking', 'transcriptMasked', 'maskMapUnreadable',
   // Model/Connection
   'model', 'llmConnection', 'connectionLocked', 'thinkingLevel',
   // Browser profile this conversation's browser work runs in (one window per profile)
@@ -90,8 +90,9 @@ export type SessionPersistentField = typeof SESSION_PERSISTENT_FIELDS[number];
  * - `spec` — a specification: one `*.spec.md` per piece of work;
  * - `plan` — how one piece gets built: one `*.plan.md` sharing a spec's stem.
  *
- * The mode is the session's own declaration; its home is the folder of the
- * workspace project the session belongs to, so a mode on a session outside a
+ * The mode is the session's own declaration. The goal and the specifications
+ * live in the workspace project the session belongs to; a plan is execution and
+ * lives in this session's own `plans/` folder, so a mode on a session outside a
  * project means nothing.
  */
 export type SessionMode = 'goal' | 'spec' | 'plan';
@@ -154,7 +155,7 @@ export interface SessionConfig {
    * Which stretch of this session's conversation is live.
    *
    * A session folder holds one conversation at a time (`session.jsonl`) and keeps
-   * the earlier ones archived (`conversations/<id>.jsonl`). This id names the live
+   * the earlier ones archived (`conversations/<id>.jsonl.zst`). This id names the live
    * one, so switching back to an archived stretch reuses its identity instead of
    * minting a new one every time. Absent on sessions that never started a second
    * stretch — those are a single conversation with the session's own id.
@@ -182,6 +183,8 @@ export interface SessionConfig {
    * being remembered as done.
    */
   transcriptMasked?: boolean;
+  /** Set once the session's masking map was found unreadable; the notice is shown once. */
+  maskMapUnreadable?: boolean;
   /** Permission mode for this session ('safe', 'ask', 'guarded', 'allow-all') */
   permissionMode?: PermissionMode;
   /** Previous permission mode (used to preserve modeTransition context across restarts) */
@@ -372,6 +375,8 @@ export interface SessionHeader {
    * being remembered as done.
    */
   transcriptMasked?: boolean;
+  /** Set once the session's masking map was found unreadable; the notice is shown once. */
+  maskMapUnreadable?: boolean;
   /** Permission mode for this session ('safe', 'ask', 'guarded', 'allow-all') */
   permissionMode?: PermissionMode;
   /** Previous permission mode (used to preserve modeTransition context across restarts) */

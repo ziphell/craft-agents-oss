@@ -42,7 +42,7 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import {
-  contentRootOf,
+  sessionDirOf,
   tokenizeCommand,
   resolveLocalPath,
   type BrowserCommandImage,
@@ -148,6 +148,25 @@ export function resolveGenofficeCli(): string | null {
   ].filter((path): path is string => !!path)
 
   return [...new Set(candidates)].find((path) => existsSync(path)) ?? null
+}
+
+/**
+ * Run one document-engine command and return its answer.
+ *
+ * The masking path needs the same command line the tool path uses — principally
+ * `render <pdf> --page n` — but not the agent's command parsing. This is the smallest door
+ * that keeps the engine's own environment (pdfium wasm) attached.
+ */
+export async function runGenofficeCli(
+  args: readonly string[],
+  cwd: string,
+): Promise<{ ok: boolean; output: string }> {
+  const cliPath = resolveGenofficeCli()
+  if (!cliPath) {
+    return { ok: false, output: 'The document engine is not available in this build.' }
+  }
+  const { ok, result } = await runCli(cliPath, [...args], cwd)
+  return { ok, output: result.output }
 }
 
 const say = (output: string): BrowserCommandResult => ({ output, appendReleaseHint: false })
@@ -1136,7 +1155,7 @@ function help(): string {
     'guide docs|sheets|slides [spec|design]',
     '    The op reference and design guides. Read `guide docs` before writing ops.',
     '',
-    'Nothing here opens a window. A path relative to the conversation content root is resolved against it.',
+    'Nothing here opens a window. A relative path counts from the conversation’s own folder.',
     'Each door has its own guide (docs/docx-tools.md, xlsx-tools.md, pptx-tools.md, pdf-tools.md, convert-tools.md) — read the one for the file in hand.',
   ].join('\n')
 }
@@ -1861,7 +1880,7 @@ export async function executeOfficeToolCommand(
   args: {
     command: string | string[]
     workspaceRootPath?: string | undefined
-    /** The session's own place: bare paths count from the content root it names. */
+    /** The session's own place: bare paths count from its own folder. */
     sessionId?: string | undefined
     projectId?: string | undefined
     sessionWorkingDirectory?: string | undefined
@@ -1880,7 +1899,7 @@ export async function executeOfficeToolCommand(
   const wrongDoor = doorRefusal(args.command, args.tool)
   if (wrongDoor) return say(wrongDoor)
 
-  const cwd = contentRootOf(args) ?? args.workspaceRootPath ?? process.cwd()
+  const cwd = sessionDirOf(args) ?? args.workspaceRootPath ?? process.cwd()
   const first = Array.isArray(args.command) ? args.command[0] : tokenizeCommand((args.command ?? '').trim())[0]
 
   if (!first || ['help', '--help', '-h'].includes(first.toLowerCase())) return say(help())

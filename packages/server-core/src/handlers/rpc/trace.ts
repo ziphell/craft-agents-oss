@@ -7,7 +7,7 @@
  */
 
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { grepTrace, pruneSession, readTrace, sessionUsage, type SessionUsage } from '@craft-agent/shared/agent'
+import { grepTrace, listTrace, pruneSession, readTrace, sessionUsage, type SessionUsage } from '@craft-agent/shared/agent'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
 import { join } from 'node:path'
@@ -27,15 +27,18 @@ function traceDir(deps: HandlerDeps, sessionId: string): string | null {
 }
 
 /**
- * Base64 is elided before a body leaves the server.
+ * Base64 is elided before a body leaves the server, unless the reader asked for pictures.
  *
- * The panel is for reading what the model saw; a 2 MB string of image bytes makes the page
- * unusable and tells nobody anything. The size and the hash stay, so "there was a picture here,
- * this big" is still visible.
+ * The list and search only need a snippet, so a 2 MB string of image bytes there costs the page
+ * for no gain. The detail view is different: the picture *is* what the person opened the entry to
+ * see, so image bytes are handed through and the renderer turns them back into an image. Other
+ * payloads (a PDF document, say) stay elided with their size, so "there was bytes here, this big"
+ * is still visible.
  */
-function elideBytes(text: string): string {
+function elideBytes(text: string, options: { keepImages?: boolean } = {}): string {
   return text.replace(/data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g, (match) => {
     const mime = /^data:([^;]+)/.exec(match)?.[1] ?? 'bytes'
+    if (options.keepImages && mime.startsWith('image/')) return match
     return `⟪${mime} · ${Math.round((match.length * 3) / 4 / 1024)} KB elided⟫`
   })
 }
@@ -54,10 +57,9 @@ export function registerTraceHandlers(server: RpcServer, deps: HandlerDeps): voi
     async (_ctx, request: { sessionId: string; limit?: number }) => {
       const dir = traceDir(deps, request.sessionId)
       if (!dir) return { ok: false, message: 'Session not found' }
-      const all = await readTrace(dir)
-      const limit = Math.max(1, Math.min(500, request.limit ?? 200))
-      // Newest first: the thing you are looking for is almost always the last turn.
-      const entries = all.slice(-limit).reverse().map(({ entry, body }) => ({
+      // The index only: listing must not rebuild bodies (the panel asks on a timer).
+      const { entries: rows, total } = await listTrace(dir, request.limit ?? 200)
+      const entries = rows.map((entry) => ({
         id: entry.id,
         for: entry.for,
         kind: entry.kind ?? 'request',
@@ -72,13 +74,18 @@ export function registerTraceHandlers(server: RpcServer, deps: HandlerDeps): voi
         stopReason: entry.response?.stopReason,
         ms: entry.response?.ms,
         usage: entry.response?.usage,
-        preview: elideBytes(body.toString('utf8').slice(0, 400)).replace(/\s+/g, ' '),
+        toolName: entry.toolName,
+        toolUseId: entry.toolUseId,
+        toolStatus: entry.toolStatus,
+        toolMs: entry.toolMs,
+        egressTarget: entry.egressTarget,
+        preview: elideBytes((entry.addedText ?? '').slice(0, 400)).replace(/\s+/g, ' '),
       }))
-      return { ok: true, entries, total: all.length }
+      return { ok: true, entries, total }
     },
   )
 
-  /** One entry, whole — minus the bytes, which no panel can draw usefully. */
+  /** One entry, whole — image bytes included, so the panel can show the picture. */
   server.handle(
     RPC_CHANNELS.trace.ENTRY,
     async (_ctx, request: { sessionId: string; id: string }) => {
@@ -91,7 +98,7 @@ export function registerTraceHandlers(server: RpcServer, deps: HandlerDeps): voi
         id: found.entry.id,
         kind: found.entry.kind ?? 'request',
         ts: found.entry.ts,
-        text: elideBytes(found.body.toString('utf8')),
+        text: elideBytes(found.body.toString('utf8'), { keepImages: true }),
       }
     },
   )

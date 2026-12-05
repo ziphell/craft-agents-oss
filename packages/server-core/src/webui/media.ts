@@ -4,7 +4,7 @@
  * The browser tab has no `craft-local://`, so the hub serves the files itself. This is the same
  * job `media-host.ts` does on the desktop, and the same rules: a `<video>` needs a URL it can seek
  * (a data URL cannot be seeked, and base64 doubles the bytes in memory), and only files under the
- * workspaces root may be named.
+ * workspaces root — plus the exact media files a person picked for a cut — may be named.
  *
  * Behind the session on purpose: the hub is not a file server, and media is somebody's work.
  */
@@ -14,6 +14,7 @@ import { stat } from 'node:fs/promises'
 import { extname, normalize, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
+import { isAllowedReelMedia } from '@craft-agent/shared/reel/media-allowlist'
 
 export const MEDIA_ROUTE = '/api/media'
 
@@ -70,7 +71,9 @@ export async function serveMediaRoute(request: Request, path: string): Promise<R
   } catch {
     return new Response('Not found.', { status: 404 })
   }
-  if (!isInsideRoot(file)) return new Response('Media outside the workspace is not served.', { status: 403 })
+  if (!isInsideRoot(file) && !isAllowedReelMedia(file)) {
+    return new Response('Media outside the workspace is not served.', { status: 403 })
+  }
 
   const type = MIME[extname(file).toLowerCase()] ?? 'application/octet-stream'
   const range = parseRange(request.headers.get('range'), size)

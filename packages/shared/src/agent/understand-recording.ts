@@ -14,12 +14,14 @@ import { readFileSync, statSync, unlinkSync } from 'node:fs'
 import type { BrowserCommandResult } from './command-cli.ts'
 import type { BrowserPaneFns } from './browser-pane.ts'
 import { encodeWavFileToMp3 } from '../media/mp3.ts'
+import { asrRunsLocally } from '../media/asr.ts'
 import {
   askOmniModel,
   askWorkspaceModel,
   OMNI_MAX_AUDIO_BYTES,
   OMNI_MAX_VIDEO_BYTES,
   understandCapabilities,
+  understandLocality,
   type UnderstandCapabilities,
 } from '../media/workspace-model.ts'
 
@@ -53,6 +55,74 @@ const UNDERSTAND_MAX_MS = 30 * 60_000
 const UNDERSTAND_MAX_AUDIO_BYTES = OMNI_MAX_AUDIO_BYTES
 
 /**
+ * What a route needs, from the file and from the settings — one table every reader shares:
+ * route selection, the `probe` menu, and the explanation of an unavailable mode.
+ */
+interface RouteRequirements {
+  omni?: boolean
+  vision?: boolean
+  asr?: boolean
+  picture?: boolean
+  audio?: boolean
+  maxDurationMs?: number
+  maxBytes?: number
+}
+
+const ROUTE_REQUIREMENTS: Record<Exclude<UnderstandMode, 'auto'>, RouteRequirements> = {
+  video: {
+    omni: true,
+    picture: true,
+    audio: true,
+    maxDurationMs: VIDEO_MAX_MS,
+    maxBytes: VIDEO_MAX_BYTES,
+  },
+  'frames-audio': { omni: true, picture: true, audio: true },
+  audio: { omni: true, audio: true },
+  // A picture question belongs to the vision chain; omni means "reads sound and video".
+  frames: { vision: true, picture: true },
+  'transcript-frames': { asr: true, vision: true, picture: true, audio: true },
+  // The words alone need no picture and no sound: any text model can answer this one.
+  transcript: { asr: true, audio: true },
+}
+
+/** Least lossy first. */
+const ROUTE_ORDER: Exclude<UnderstandMode, 'auto'>[] = [
+  'video',
+  'frames-audio',
+  'audio',
+  'transcript-frames',
+  'frames',
+  'transcript',
+]
+
+/** The menu's order: grouped by the role a route needs, so `probe` reads like the settings. */
+const MENU_ORDER: Exclude<UnderstandMode, 'auto'>[] = [
+  'video',
+  'frames-audio',
+  'audio',
+  'frames',
+  'transcript',
+  'transcript-frames',
+]
+
+/** Whether this file, with these settings, can take that route. */
+function routeFits(
+  mode: Exclude<UnderstandMode, 'auto'>,
+  facts: UnderstandFacts,
+  capabilities: UnderstandCapabilities,
+): boolean {
+  const need = ROUTE_REQUIREMENTS[mode]
+  if (need.omni && !capabilities.omni) return false
+  if (need.vision && !capabilities.vision) return false
+  if (need.asr && !capabilities.asr) return false
+  if (need.picture && !facts.hasPicture) return false
+  if (need.audio && !facts.hasAudio) return false
+  if (need.maxDurationMs !== undefined && facts.durationMs > need.maxDurationMs) return false
+  if (need.maxBytes !== undefined && facts.bytes > need.maxBytes) return false
+  return true
+}
+
+/**
  * Which route `understand` takes.
  *
  * `auto` prefers the least lossy route the settings allow: a short video whole, then sound with
@@ -63,26 +133,12 @@ export function chooseUnderstandStrategy(
   requested: UnderstandMode,
   facts: UnderstandFacts,
   capabilities: UnderstandCapabilities,
+  isAllowed?: (mode: Exclude<UnderstandMode, 'auto'>) => boolean,
 ): UnderstandMode | null {
-  const possible: Record<Exclude<UnderstandMode, 'auto'>, boolean> = {
-    video:
-      capabilities.omni &&
-      facts.hasPicture &&
-      facts.hasAudio &&
-      facts.durationMs <= VIDEO_MAX_MS &&
-      facts.bytes <= VIDEO_MAX_BYTES,
-    'frames-audio': capabilities.omni && facts.hasPicture && facts.hasAudio,
-    audio: capabilities.omni && facts.hasAudio,
-    // A picture question belongs to the vision chain; omni means "reads sound and video".
-    frames: facts.hasPicture && capabilities.vision,
-    'transcript-frames': facts.hasPicture && facts.hasAudio && capabilities.asr && capabilities.vision,
-    // The words alone need no picture and no sound: any text model can answer this one.
-    transcript: facts.hasAudio && capabilities.asr,
-  }
-  if (requested !== 'auto') return possible[requested] ? requested : null
-
-  const order = ['video', 'frames-audio', 'audio', 'transcript-frames', 'frames', 'transcript'] as const
-  return order.find((mode) => possible[mode]) ?? null
+  const fits = (mode: Exclude<UnderstandMode, 'auto'>): boolean =>
+    routeFits(mode, facts, capabilities) && (isAllowed?.(mode) ?? true)
+  if (requested !== 'auto') return fits(requested) ? requested : null
+  return ROUTE_ORDER.find(fits) ?? null
 }
 
 export interface UnderstandRecordingOptions {
@@ -105,6 +161,17 @@ export interface UnderstandRecordingOptions {
   ask?: typeof askOmniModel
   askText?: typeof askWorkspaceModel
   transcribe?: (path: string) => Promise<string>
+  /**
+   * Egress masking. When present, frames are white-listed before they are sent and a transcript
+   * is masked before it leaves; raw audio/video is only used when the omni model is on this
+   * machine. `omniLocal`/`asrLocal` are test seams for the live settings.
+   */
+  masking?: {
+    maskImage?: (data: string, mimeType: string) => Promise<{ data: string; mimeType: string }>
+    maskText?: (text: string) => Promise<string>
+    omniLocal?: boolean
+    asrLocal?: boolean
+  }
 }
 
 interface Frame {
@@ -124,23 +191,94 @@ function megabytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-/** The sentence a person can act on when no route is possible. */
+/**
+ * The `understand` routes the live settings can serve, with the role each one needs.
+ *
+ * File facts decide the rest (a route also needs the picture or sound it reads); this lists only
+ * what the settings side permits, so `probe` can tell the agent what it may ask for without
+ * putting settings into the tool description — which would change the cached prompt on every
+ * configuration change.
+ */
+export function understandRouteMenu(capabilities: UnderstandCapabilities): string[] {
+  const groups = new Map<string, string[]>()
+  for (const mode of MENU_ORDER) {
+    const need = ROUTE_REQUIREMENTS[mode]
+    if (
+      (need.omni && !capabilities.omni) ||
+      (need.vision && !capabilities.vision) ||
+      (need.asr && !capabilities.asr)
+    ) {
+      continue
+    }
+    const roles = [
+      need.omni ? 'Omni' : '',
+      need.asr ? 'ASR' : '',
+      need.vision ? 'Vision' : '',
+    ]
+      .filter(Boolean)
+      .join(' + ')
+    groups.set(roles, [...(groups.get(roles) ?? []), mode])
+  }
+  return [...groups].map(([roles, modes]) => `${modes.join('/')} (${roles})`)
+}
+
+/** What the file or the settings lack for the route that was wanted — facts, not directions. */
 function missingHint(
   requested: UnderstandMode,
   capabilities: UnderstandCapabilities,
-  hasPicture: boolean,
-  hasAudio: boolean,
+  facts: UnderstandFacts,
+  audioOff: boolean,
+  pictureOff: boolean,
 ): string {
-  if (requested !== 'auto') return `模式「${requested}」在当前设置/文件下不可用。`
-  if (!hasPicture && !hasAudio) return '这个文件没有可读的画面或声音。'
+  const { hasPicture, hasAudio } = facts
+
+  if (requested !== 'auto') {
+    const need = ROUTE_REQUIREMENTS[requested]
+    const missing: string[] = []
+    if (need.omni && !capabilities.omni) missing.push('缺少能听声音的 Omni model')
+    if (need.vision && !capabilities.vision) missing.push('缺少能读画面的 Vision model')
+    if (need.asr && !capabilities.asr) missing.push('缺少语音转写')
+    if (need.picture && !hasPicture) missing.push(pictureOff ? '画面按 --frames off 未使用' : '文件没有画面')
+    if (need.audio && !hasAudio) missing.push(audioOff ? '声音按 --audio off 未使用' : '文件没有声音')
+    if (need.maxDurationMs !== undefined && facts.durationMs > need.maxDurationMs) {
+      missing.push(`录像超过 ${need.maxDurationMs / 1000}s`)
+    }
+    if (need.maxBytes !== undefined && facts.bytes > need.maxBytes) {
+      missing.push(`文件超过 ${megabytes(need.maxBytes)}`)
+    }
+    return missing.length
+      ? `模式「${requested}」不可用：${missing.join('；')}。`
+      : `模式「${requested}」在当前文件下不可用。`
+  }
+
+  if (!hasPicture && !hasAudio) {
+    return audioOff ? '文件没有可读的画面，声音按 --audio off 未使用。' : '这个文件没有可读的画面或声音。'
+  }
   const parts: string[] = []
-  if (hasPicture && !capabilities.vision) {
-    parts.push('在 设置 → 模型 → 连接 里指定 Vision model（读画面；omni 的角色是听声音）')
+  if (hasPicture && !capabilities.vision) parts.push('缺少能读画面的 Vision model')
+  if (hasAudio && !capabilities.omni && !capabilities.asr) parts.push('缺少能听声音的 Omni model 或语音转写')
+  return parts.length ? `当前设置不可用：${parts.join('；')}。` : '当前设置里没有可用于这个文件的模型。'
+}
+
+/**
+ * Why masking left no route. Separate from `missingHint` because the fix is a policy one
+ * (local model, frames-only, local ASR), not "install a model".
+ */
+function maskingRouteHint(
+  requested: UnderstandMode,
+  options: { allowRawMedia: boolean; asrLocal: boolean; hasPicture: boolean; hasAudio: boolean },
+): string {
+  if (requested === 'video' || requested === 'frames-audio' || requested === 'audio') {
+    return '掩码已开启：原始音频/视频只在本机 omni 模型时发送。改用 frames，或把 omni 指向本机端点。'
   }
-  if (hasAudio && !capabilities.omni && !capabilities.asr) {
-    parts.push('指定 Omni model（听声音）或配置语音转写（设置 → 语音转写）')
+  if (requested === 'transcript' || requested === 'transcript-frames') {
+    return '掩码已开启且语音识别走云端：音频不会发给云端 ASR。改用本地 ASR，或只用 frames。'
   }
-  return `${parts.length ? parts.join('，') : '在 设置 → 模型 里配置一个可用的模型'}后重试。`
+  if (!options.hasPicture && !options.hasAudio) return '文件没有可读的画面或声音。'
+  if (!options.allowRawMedia && !options.hasPicture && !options.asrLocal) {
+    return '掩码已开启：没有画面可发，音频也不能发给云端模型。'
+  }
+  return '掩码已开启：至少需要能读画面的 Vision model（frames），或本地 ASR（transcript）。'
 }
 
 /** A transcript through whatever recognition the person configured. */
@@ -150,6 +288,7 @@ async function transcribeWithSettings(options: UnderstandRecordingOptions): Prom
   const result = await executeAsrToolCommand({
     command: ['transcribe', options.path],
     sessionId: options.sessionId ?? '',
+    ...(options.masking ? { maskingEnabled: true } : {}),
     ...(options.workspaceRootPath ? { workspaceRootPath: options.workspaceRootPath } : {}),
     ...(options.projectId ? { projectId: options.projectId } : {}),
     ...(options.sessionWorkingDirectory ? { sessionWorkingDirectory: options.sessionWorkingDirectory } : {}),
@@ -224,19 +363,49 @@ export async function understandRecording(options: UnderstandRecordingOptions): 
 
   const capabilities = options.capabilities ?? understandCapabilities()
   const requested = options.mode ?? 'auto'
-  let strategy = chooseUnderstandStrategy(
-    requested,
-    { hasPicture, hasAudio: audio !== null, durationMs: probe.durationMs, bytes },
-    capabilities,
-  )
+  // `--frames off` means "ignore the picture": a route that reads it (a whole video includes it)
+  // is not eligible, rather than merely being handed zero sampled frames.
+  const pictureOff = options.frames === 0
+  const facts: UnderstandFacts = {
+    hasPicture: hasPicture && !pictureOff,
+    hasAudio: audio !== null,
+    durationMs: probe.durationMs,
+    bytes,
+  }
+
+  // Under masking only content we can white-list leaves: frames are masked, a transcript is
+  // masked, and raw audio/video is used only when the omni model is on this machine.
+  const masking = options.masking
+  const maskingOn = Boolean(masking)
+  const omniLocal = maskingOn ? (masking?.omniLocal ?? understandLocality().omniLocal) : true
+  const asrLocal = maskingOn ? (masking?.asrLocal ?? asrRunsLocally()) : true
+  const allowRawMedia = !maskingOn || omniLocal
+  const allowedByMasking = (mode: Exclude<UnderstandMode, 'auto'>): boolean => {
+    if (!maskingOn) return true
+    if (mode === 'frames') return true
+    if (mode === 'video' || mode === 'frames-audio' || mode === 'audio') return allowRawMedia
+    if (mode === 'transcript' || mode === 'transcript-frames') return asrLocal
+    return false
+  }
+
+  let strategy = chooseUnderstandStrategy(requested, facts, capabilities, allowedByMasking)
   if (!strategy) {
+    const hint = maskingOn
+      ? maskingRouteHint(requested, {
+          allowRawMedia,
+          asrLocal,
+          hasPicture: facts.hasPicture,
+          hasAudio: facts.hasAudio,
+        })
+      : missingHint(requested, capabilities, facts, options.audio === false, pictureOff)
     return {
-      output: `Error: ${missingHint(requested, capabilities, hasPicture, audio !== null)}`,
+      output: `Error: ${hint}`,
       appendReleaseHint: true,
     }
   }
 
   let frames: Frame[] = []
+  let framesDropped = 0
   const loadFrames = async (): Promise<Frame[]> => {
     if (!frames.length && frameCount > 0) {
       const sampled = await options.fns.sampleVideo({
@@ -245,16 +414,34 @@ export async function understandRecording(options: UnderstandRecordingOptions): 
         everyMs: Math.max(1_000, Math.round(probe.durationMs / frameCount)),
         maxFrames: frameCount,
       })
-      frames = sampled.frames.slice(0, frameCount).map((frame) => ({
-        offsetMs: frame.offsetMs,
-        dataUrl: `data:image/jpeg;base64,${Buffer.from(frame.bytes).toString('base64')}`,
-      }))
+      const raw = sampled.frames.slice(0, frameCount)
+      const encoded = await Promise.all(
+        raw.map(async (frame): Promise<Frame | null> => {
+          const base64 = Buffer.from(frame.bytes).toString('base64')
+          if (!maskingOn) {
+            return { offsetMs: frame.offsetMs, dataUrl: `data:image/jpeg;base64,${base64}` }
+          }
+          if (!masking?.maskImage) {
+            framesDropped += 1
+            return null
+          }
+          try {
+            const masked = await masking.maskImage(base64, 'image/jpeg')
+            return { offsetMs: frame.offsetMs, dataUrl: `data:${masked.mimeType};base64,${masked.data}` }
+          } catch {
+            framesDropped += 1
+            return null
+          }
+        }),
+      )
+      frames = encoded.filter((frame): frame is Frame => frame !== null)
     }
     return frames
   }
 
-  /** Whether this route really carries the soundtrack — an explicit `frames` run does not. */
-  const sendsAudio = (): boolean => strategy !== 'frames' && audio !== null
+  /** Whether this route really carries the soundtrack — frames-only and transcript routes do not. */
+  const sendsAudio = (): boolean =>
+    (strategy === 'video' || strategy === 'frames-audio' || strategy === 'audio') && audio !== null
 
   const instruction = (extra?: string): string =>
     [
@@ -265,17 +452,33 @@ export async function understandRecording(options: UnderstandRecordingOptions): 
         ? [`Frames, in time order: ${frames.map((frame) => `${(frame.offsetMs / 1000).toFixed(1)}s`).join(', ')}.`]
         : []),
       ...(sendsAudio() ? ['Its whole soundtrack is attached as one audio file.'] : []),
+      ...(maskingOn ? ['Frames were masked, and no raw audio or video was sent to a remote model.'] : []),
       ...(extra ? ['', extra] : []),
     ].join('\n')
+
+  // Set when the provider refuses a whole-video body: the answer comes from frames + sound, and
+  // the reply has to say so instead of presenting it as a `video` read.
+  let fallbackNote = ''
 
   const done = (text: string, model: string | undefined, via: UnderstandMode): BrowserCommandResult => {
     const facts = [
       ...(via !== 'video' && audio && sendsAudio() ? [`heard ${durationText(audio.durationMs)}`] : []),
       ...(frames.length ? [`looked at ${frames.length} frame${frames.length === 1 ? '' : 's'}`] : []),
+      // A route that leaves a modality behind says so, so a partial answer is not taken for one
+      // about the whole recording.
+      ...(audio !== null && via === 'frames' ? ['sound not used'] : []),
+      ...(hasPicture && (via === 'audio' || via === 'transcript') ? ['picture not used'] : []),
+      ...(maskingOn ? ['masked'] : []),
+      ...(framesDropped > 0
+        ? [`${framesDropped} frame${framesDropped === 1 ? '' : 's'} not shown (masking failed)`]
+        : []),
       `via ${via}`,
       ...(model ? [`model ${model}`] : []),
     ]
-    return { output: `${text}\n\n— ${facts.join(', ')}.`, appendReleaseHint: false }
+    return {
+      output: `${fallbackNote ? `${fallbackNote}\n\n` : ''}${text}\n\n— ${facts.join(', ')}.`,
+      appendReleaseHint: false,
+    }
   }
 
   const failed = (message: string | undefined): BrowserCommandResult => ({
@@ -296,6 +499,7 @@ export async function understandRecording(options: UnderstandRecordingOptions): 
     if (answer.ok) return done(answer.text!, answer.model, 'video')
     // A provider that will not take a video in the body is worth one fallback, not a retry loop.
     if (!/HTTP 4\d\d/.test(answer.message ?? '')) return failed(answer.message)
+    fallbackNote = '(The provider refused the video; this answer came from frames + its soundtrack.)'
     strategy = 'frames-audio'
     await loadFrames()
   }
@@ -334,6 +538,10 @@ export async function understandRecording(options: UnderstandRecordingOptions): 
   let transcript: string
   try {
     transcript = await transcribeWithSettings(options)
+    if (maskingOn) {
+      if (!masking?.maskText) throw new Error('掩码已开启，但没有可用的文本掩码器')
+      transcript = await masking.maskText(transcript)
+    }
   } catch (error) {
     return failed(error instanceof Error ? error.message : String(error))
   }

@@ -1,9 +1,10 @@
 /**
- * Fetch the OCR models `img-tool text` reads.
+ * Fetch the OCR models `img-tool text` reads and the layout model `img-tool layout` reads.
  *
- * They are not vendored in git: the pair is 6 MB of ONNX, and like drawio (`fetch-drawio-assets.ts`)
- * a pinned upstream release is fetched into a gitignored folder instead. `resources/cli-tools/models/`
- * is that folder; `build:cli-tools` copies it into `dist/models/ocr`, which is where the bundle looks.
+ * They are not vendored in git: the models are about 19 MB of ONNX, and like drawio
+ * (`fetch-drawio-assets.ts`) a pinned upstream release is fetched into a gitignored folder
+ * instead. `resources/cli-tools/models/` is that folder; `build:cli-tools` copies it into
+ * `dist/models/ocr` and `dist/models/layout`, which is where the bundle looks.
  *
  *   bun scripts/fetch-ocr-models.ts            # fetch once
  *   bun scripts/fetch-ocr-models.ts --force    # refetch even if the stamp matches
@@ -34,6 +35,10 @@ import { join } from 'node:path'
 
 const OUT_DIR = join(import.meta.dir, '..', 'apps', 'electron', 'resources', 'cli-tools', 'models', 'ocr')
 const STAMP_FILE = join(OUT_DIR, 'manifest.json')
+
+/** The layout model `img-tool layout` reads, staged beside the OCR pair. */
+const LAYOUT_DIR = join(import.meta.dir, '..', 'apps', 'electron', 'resources', 'cli-tools', 'models', 'layout')
+const LAYOUT_STAMP = join(LAYOUT_DIR, 'manifest.json')
 
 /** An upstream file. `bytes`/`sha256` pin the content when it is a model we load at run time. */
 interface UpstreamFile {
@@ -66,6 +71,50 @@ const DICT = {
   sha256: '46e1b34ef45684cb46d75ac76d355341fe7f0a2c38d6ee02e63ae6b3878019fc',
 }
 const REC_CONFIG = { repo: REC.repo, revision: REC.revision, file: 'inference.yml' }
+
+/**
+ * `PP-LCNet_x0_25_textline_ori`: is a cropped line upside down?
+ *
+ * It comes from PaddlePaddle's own ONNX repository, not `paddleocr-js-onnx`: the library's README
+ * points at a `pp_lcnet_x0_25_textline_ori/` directory there, but that repository does not carry
+ * it. Same pinning rules as the OCR pair once the source is known.
+ */
+const TEXTLINE_ORI: UpstreamFile = {
+  repo: 'PaddlePaddle/PP-LCNet_x0_25_textline_ori_onnx',
+  revision: 'aea1f18d97338aaf84b463f90192f2820524a00a',
+  file: 'inference.onnx',
+  bytes: 1_019_454,
+  sha256: '94a6a0a0425f2b5f08b5df72086f2d72abe40f1d22f6d12d2cd83674f11f2ff3',
+}
+
+/**
+ * `PP-LCNet_x1_0_doc_ori`: which way up is the whole page?
+ *
+ * Four classes — 0°/90°/180°/270° — so a sideways page is covered here. The textline model above
+ * only separates a line's 0° from its 180° and cannot stand in for this one.
+ */
+const DOC_ORI: UpstreamFile = {
+  repo: 'PaddlePaddle/PP-LCNet_x1_0_doc_ori_onnx',
+  revision: '7330ab7039123e46af2dc03154b9969aa412c61d',
+  file: 'inference.onnx',
+  bytes: 6_788_069,
+  sha256: 'af9a0a4f317ff0709ce752067807f819cb15d883f8ecad89f28df1c6ee2d9c92',
+}
+
+/**
+ * `PP-DocLayout-S`: the page-layout model that finds seals and tells text blocks apart.
+ *
+ * Same pinning rules as OCR. The file lives in a different repository because this is the
+ * ONNX mirror the research measured, not a PaddlePaddle model card.
+ */
+const LAYOUT: UpstreamFile = {
+  repo: 'x3zvawq/paddleocr-js-onnx',
+  revision: '51c2133b5a7ea27b795fa8c400fdbfbd5337dd6a',
+  file: 'pp_doclayout_s/PP-DocLayout-S_infer.onnx',
+  bytes: 4_914_586,
+  sha256: 'bcd972f88de67d43a91de50e9cd2335a10b27e9d1dc56fe63a283a793b71c3a9',
+}
+const LAYOUT_OUTPUT = 'layout.onnx'
 
 const FORCE = process.argv.includes('--force')
 
@@ -151,14 +200,32 @@ function characterDict(yml: string): string[] {
 
 const mb = (bytes: number): string => `${(bytes / 1024 / 1024).toFixed(1)} MB`
 
-/** The three files `img-tool text` reads, and whether they are all on disk and match the pins. */
-const OUTPUTS = { det: 'det.onnx', rec: 'rec.onnx', dict: 'dict.txt' } as const
+/** The OCR bundle, and whether every file is on disk and matches the pins. */
+const OUTPUTS = {
+  det: 'det.onnx',
+  rec: 'rec.onnx',
+  dict: 'dict.txt',
+  textline: 'textline.onnx',
+  docOri: 'doc_ori.onnx',
+} as const
 
 function installed(): boolean {
   try {
     assertBytes(OUTPUTS.det, readFileSync(join(OUT_DIR, OUTPUTS.det)), DET)
     assertBytes(OUTPUTS.rec, readFileSync(join(OUT_DIR, OUTPUTS.rec)), REC)
     assertBytes(OUTPUTS.dict, readFileSync(join(OUT_DIR, OUTPUTS.dict)), DICT)
+    assertBytes(OUTPUTS.textline, readFileSync(join(OUT_DIR, OUTPUTS.textline)), TEXTLINE_ORI)
+    assertBytes(OUTPUTS.docOri, readFileSync(join(OUT_DIR, OUTPUTS.docOri)), DOC_ORI)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The layout model, and whether it is on disk and matches the pin. */
+function layoutInstalled(): boolean {
+  try {
+    assertBytes(LAYOUT_OUTPUT, readFileSync(join(LAYOUT_DIR, LAYOUT_OUTPUT)), LAYOUT)
     return true
   } catch {
     return false
@@ -166,49 +233,90 @@ function installed(): boolean {
 }
 
 async function main(): Promise<void> {
-  if (!FORCE && installed()) {
-    console.log('✓ resources/cli-tools/models/ocr is already at PP-OCRv6_tiny (pass --force to refetch)')
-    return
+  let fetchedOcr = false
+  if (FORCE || !installed()) {
+    console.log('Fetching PP-OCRv6_tiny + orientation models → resources/cli-tools/models/ocr …')
+    if (FORCE) rmSync(OUT_DIR, { recursive: true, force: true })
+    mkdirSync(OUT_DIR, { recursive: true })
+
+    const det = await download(DET, join(OUT_DIR, OUTPUTS.det))
+    const rec = await download(REC, join(OUT_DIR, OUTPUTS.rec))
+    const textline = await download(TEXTLINE_ORI, join(OUT_DIR, OUTPUTS.textline))
+    const docOri = await download(DOC_ORI, join(OUT_DIR, OUTPUTS.docOri))
+    const config = await download(REC_CONFIG, join(OUT_DIR, 'rec-inference.yml'))
+    const characters = characterDict(config.toString('utf-8'))
+    if (characters.length === 0) throw new Error('the character_dict block is empty')
+
+    const dict = Buffer.from(`${characters.join('\n')}\n`, 'utf-8')
+    assertBytes(OUTPUTS.dict, dict, DICT)
+    writeFileSync(join(OUT_DIR, OUTPUTS.dict), dict)
+    rmSync(join(OUT_DIR, 'rec-inference.yml'))
+
+    writeFileSync(
+      STAMP_FILE,
+      `${JSON.stringify(
+        {
+          model: 'PP-OCRv6_tiny',
+          det: DET.revision,
+          rec: REC.revision,
+          textline: TEXTLINE_ORI.revision,
+          docOri: DOC_ORI.revision,
+          files: {
+            [OUTPUTS.det]: { bytes: det.byteLength, sha256: sha256(det) },
+            [OUTPUTS.rec]: { bytes: rec.byteLength, sha256: sha256(rec) },
+            [OUTPUTS.dict]: { bytes: dict.byteLength, sha256: sha256(dict) },
+            [OUTPUTS.textline]: { bytes: textline.byteLength, sha256: sha256(textline) },
+            [OUTPUTS.docOri]: { bytes: docOri.byteLength, sha256: sha256(docOri) },
+          },
+          characters: characters.length,
+          fetchedAt: new Date().toISOString(),
+        },
+        null,
+        2,
+      )}\n`,
+      'utf-8',
+    )
+
+    console.log(
+      `\n✓ det.onnx ${mb(det.byteLength)} · rec.onnx ${mb(rec.byteLength)} · textline.onnx ${mb(textline.byteLength)} · doc_ori.onnx ${mb(docOri.byteLength)} · dict.txt ${characters.length} characters`,
+    )
+    fetchedOcr = true
+  } else {
+    console.log('✓ resources/cli-tools/models/ocr is already at PP-OCRv6_tiny (+ orientation models) (pass --force to refetch)')
   }
 
-  console.log('Fetching PP-OCRv6_tiny → resources/cli-tools/models/ocr …')
-  if (FORCE) rmSync(OUT_DIR, { recursive: true, force: true })
-  mkdirSync(OUT_DIR, { recursive: true })
-
-  const det = await download(DET, join(OUT_DIR, OUTPUTS.det))
-  const rec = await download(REC, join(OUT_DIR, OUTPUTS.rec))
-  const config = await download(REC_CONFIG, join(OUT_DIR, 'rec-inference.yml'))
-  const characters = characterDict(config.toString('utf-8'))
-  if (characters.length === 0) throw new Error('the character_dict block is empty')
-
-  const dict = Buffer.from(`${characters.join('\n')}\n`, 'utf-8')
-  assertBytes(OUTPUTS.dict, dict, DICT)
-  writeFileSync(join(OUT_DIR, OUTPUTS.dict), dict)
-  rmSync(join(OUT_DIR, 'rec-inference.yml'))
-
-  writeFileSync(
-    STAMP_FILE,
-    `${JSON.stringify(
-      {
-        model: 'PP-OCRv6_tiny',
-        det: DET.revision,
-        rec: REC.revision,
-        files: {
-          [OUTPUTS.det]: { bytes: det.byteLength, sha256: sha256(det) },
-          [OUTPUTS.rec]: { bytes: rec.byteLength, sha256: sha256(rec) },
-          [OUTPUTS.dict]: { bytes: dict.byteLength, sha256: sha256(dict) },
+  if (FORCE || !layoutInstalled()) {
+    console.log('\nFetching PP-DocLayout-S → resources/cli-tools/models/layout …')
+    if (FORCE) rmSync(LAYOUT_DIR, { recursive: true, force: true })
+    mkdirSync(LAYOUT_DIR, { recursive: true })
+    const layout = await download(LAYOUT, join(LAYOUT_DIR, LAYOUT_OUTPUT))
+    writeFileSync(
+      LAYOUT_STAMP,
+      `${JSON.stringify(
+        {
+          model: 'PP-DocLayout-S',
+          revision: LAYOUT.revision,
+          files: {
+            [LAYOUT_OUTPUT]: { bytes: layout.byteLength, sha256: sha256(layout) },
+          },
+          fetchedAt: new Date().toISOString(),
         },
-        characters: characters.length,
-        fetchedAt: new Date().toISOString(),
-      },
-      null,
-      2,
-    )}\n`,
-    'utf-8',
-  )
+        null,
+        2,
+      )}\n`,
+      'utf-8',
+    )
+    console.log(`✓ ${LAYOUT_OUTPUT} ${mb(layout.byteLength)}`)
+    fetchedOcr = true
+  } else {
+    console.log('✓ resources/cli-tools/models/layout is already at PP-DocLayout-S (pass --force to refetch)')
+  }
 
-  console.log(`\n✓ det.onnx ${mb(det.byteLength)} · rec.onnx ${mb(rec.byteLength)} · dict.txt ${characters.length} characters`)
-  console.log('  next: bun run build:cli-tools (stages them as dist/models/ocr)')
+  console.log(
+    fetchedOcr
+      ? '  next: bun run build:cli-tools (stages the models as dist/models/{ocr,layout})'
+      : '  nothing to do',
+  )
 }
 
 await main()

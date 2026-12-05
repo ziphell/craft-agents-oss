@@ -4,10 +4,10 @@ import type { SessionMode } from '@craft-agent/shared/protocol'
  * The composer's `+` menu, as data.
  *
  * One description of what that menu offers, so the surface that draws it keeps
- * no rules of its own: whether the layer commands are offered at all (a
- * conversation that belongs to no project has nowhere to keep those files),
- * which one the conversation is on, and that `compact` is the single command
- * that cannot run while a turn is being generated.
+ * no rules of its own: which layer commands are offered (goal and spec need a
+ * project folder; plan only needs the conversation), which one the conversation
+ * is on, and that `compact` is the single command that cannot run while a turn
+ * is being generated.
  *
  * Items carry ids only. Labels and icons come from the command definitions
  * themselves (`components/ui/slash-command-menu`), so no command is described
@@ -30,8 +30,9 @@ export interface ComposerMenuItem {
 
 export interface ComposerMenuState {
   /**
-   * The layer commands to offer, in the order to offer them. Empty when the
-   * conversation belongs to no project.
+   * The layer commands to offer, in the order to offer them. Empty when none is
+   * available — a conversation with no session yet, or one that has no project
+   * (where only plan would be available anyway).
    */
   layers: readonly SessionMode[]
   /** The layer the conversation is on, if any. */

@@ -2,11 +2,9 @@
  * Local image edits — the picture's own arithmetic.
  *
  * Crop, right angles, mirrors, scaling and format changes need no provider, no workflow and no key.
- * Kept out of the canvas component so the geometry can be checked without a DOM, and kept in the
- * renderer because the browser already decodes every format the person can drop on the board.
+ * The geometry is kept apart from the UI so it can be checked without a DOM, and kept in the
+ * renderer because the browser already decodes every format a person can drop in.
  */
-
-import type { CanvasNode } from '@craft-agent/shared/canvas/document'
 
 export type ImageEditOp = 'crop' | 'rotate' | 'flip' | 'resize' | 'convert'
 
@@ -135,19 +133,6 @@ export function imageFormat(
   if (ext === 'jpg' || ext === 'jpeg') return { ext: 'jpg', mime: 'image/jpeg', quality: 0.92 }
   if (ext === 'webp') return { ext: 'webp', mime: 'image/webp', quality: 0.92 }
   return { ext: 'png', mime: 'image/png' }
-}
-
-/** Keep a node's footprint while making its aspect match the new picture. */
-export function fitNodeToImage(
-  node: Pick<CanvasNode, 'w' | 'h'>,
-  width: number,
-  height: number,
-): { w: number; h: number } {
-  if (!width || !height) return { w: node.w, h: node.h }
-  const base = Math.max(node.w, node.h)
-  return width >= height
-    ? { w: base, h: Math.max(48, Math.round((base * height) / width)) }
-    : { w: Math.max(48, Math.round((base * width) / height)), h: base }
 }
 
 export function loadImage(url: string): Promise<HTMLImageElement> {

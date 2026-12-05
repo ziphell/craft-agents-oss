@@ -57,8 +57,7 @@ const FORMAT_BY_EXTENSION: Record<string, CreationFormat> = {
   webp: 'image',
   svg: 'image',
   bmp: 'image',
-  // Clips and recordings made through an account. A generated one is a work; a copied file is not,
-  // which is why the scan also asks who named it (see `isMediaFormat`).
+  // Media parses as a format, but Creations does not track it.
   mp4: 'video',
   mov: 'video',
   m4v: 'video',
@@ -88,9 +87,8 @@ const FORMAT_BY_EXTENSION: Record<string, CreationFormat> = {
  * the library read like a directory listing with extra steps, which is the one thing it must not
  * be. They still open in their own previews; they simply are not *works*.
  *
- * **Images are not documents** — but a picture a tool named as its output *is* a work. The scan
- * keeps them apart with `isMediaFormat` plus the hit's `explicit` flag: a `Write` copies a file,
- * while `--out` / a `.gen.json` note proves something was made.
+ * **Images, videos and audio are not works.** They belong to the asset library, which lists the
+ * files in `assets/`; Creations tracks documents only.
  */
 export const WORK_FORMATS: ReadonlySet<CreationFormat> = new Set<CreationFormat>([
   'md',
@@ -103,19 +101,8 @@ export const WORK_FORMATS: ReadonlySet<CreationFormat> = new Set<CreationFormat>
   'pdf',
 ])
 
-/** Media formats: a work only when something proves it was produced (see `WORK_FORMATS`). */
-export const MEDIA_FORMATS: ReadonlySet<CreationFormat> = new Set<CreationFormat>([
-  'image',
-  'video',
-  'audio',
-])
-
 export function isWorkFormat(format: CreationFormat): boolean {
   return WORK_FORMATS.has(format)
-}
-
-export function isMediaFormat(format: CreationFormat): boolean {
-  return MEDIA_FORMATS.has(format)
 }
 
 /** The library's badge for a path, or null when the format is not a document. */

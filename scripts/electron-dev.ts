@@ -299,7 +299,15 @@ function getElectronEnv(): Record<string, string> {
 //   TLA-free ESM, so the runtime `require('@anthropic-ai/claude-agent-sdk')`
 //   resolves correctly. Mirror of the same flag in `scripts/electron-build-main.ts`
 //   and `apps/electron/package.json` build:main.
-const MAIN_BUNDLE_EXTERNALS = ["electron", "@anthropic-ai/claude-agent-sdk", "koffi"];
+// - `onnxruntime-node` / `@anush008/tokenizers`: the PII model layer's native half. Only the
+//   main process loads it, and its `.node` binaries cannot be bundled — Node resolves them.
+const MAIN_BUNDLE_EXTERNALS = [
+  "electron",
+  "@anthropic-ai/claude-agent-sdk",
+  "koffi",
+  "onnxruntime-node",
+  "@anush008/tokenizers",
+];
 
 // Run a one-shot esbuild using the JavaScript API
 async function runEsbuild(

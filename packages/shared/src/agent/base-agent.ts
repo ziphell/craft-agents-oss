@@ -200,6 +200,8 @@ export abstract class BaseAgent implements AgentBackend {
   // ============================================================
   protected config: BackendConfig;
   protected workingDirectory: string;
+  /** The bound project's folder, when this conversation belongs to a project. */
+  protected projectFolderPath: string | undefined;
   protected _sessionId: string;
 
   // ============================================================
@@ -304,19 +306,20 @@ export abstract class BaseAgent implements AgentBackend {
 
     // Initialize core modules
     // PermissionManager: handles permission evaluation, mode management, and command whitelisting
+    // The session's project folder — resolved from the same source the project/spec prompt
+    // blocks use (the session's bound project id), and absent for a session in no project.
+    this.projectFolderPath = resolveBoundProjectFolderPath(
+      config.workspace.rootPath,
+      config.session?.projectId,
+      (message) => this.debug(message),
+    );
     this.permissionManager = new PermissionManager({
       workspaceId: config.workspace.id,
       sessionId: this._sessionId,
       workingDirectory: this.workingDirectory,
       plansFolderPath: getSessionPlansPath(config.workspace.rootPath, this._sessionId),
       dataFolderPath: getSessionDataPath(config.workspace.rootPath, this._sessionId),
-      // The session's project folder — resolved from the same source the project/spec prompt
-      // blocks use (the session's bound project id), and absent for a session in no project.
-      projectFolderPath: resolveBoundProjectFolderPath(
-        config.workspace.rootPath,
-        config.session?.projectId,
-        (message) => this.debug(message),
-      ),
+      projectFolderPath: this.projectFolderPath,
     });
 
     // SourceManager: tracks active/inactive sources and formats state for context injection
@@ -1022,8 +1025,15 @@ ${formattedMessages}
 
     // Prepend branch seed context (for seeded branch sessions) and transferred-session summary.
     const branchSeedContext = this.buildBranchSeedContext(this.config.getBranchSeedMessages?.());
+    let turnAttachments = attachments;
     if (branchSeedContext) {
       this.config.markBranchSeedApplied?.();
+      // The seed is text: images from the seeded turns have to ride along as attachments or the
+      // model reads a transcript of a conversation with pictures it cannot see.
+      const seedImages = this.config.getBranchSeedImages?.() ?? [];
+      if (seedImages.length > 0) {
+        turnAttachments = [...(attachments ?? []), ...seedImages];
+      }
     }
 
     const carriedContext = this.config.getTransferredSessionSummary?.();
@@ -1043,7 +1053,7 @@ ${formattedMessages}
     // what we want to resend when an activation forces a turn restart.
     this.setCurrentTurnUserMessage(cleanMessage);
     try {
-      yield* this.chatImpl(effectiveMessage, attachments, options);
+      yield* this.chatImpl(effectiveMessage, turnAttachments, options);
     } finally {
       this.setCurrentTurnUserMessage(null);
     }
@@ -1148,28 +1158,38 @@ ${formattedMessages}
   abstract queryLlm(request: LLMQueryRequest): Promise<LLMQueryResult>;
 
   /**
-   * Pre-execute a call_llm request: resolve attachments, validate model, run query.
-   * Shared across all backends. Codex overrides validateCallLlmModel() for provider filtering.
+   * Pre-execute a call_llm request: resolve attachments, then run the query.
+   * Shared across all backends.
    */
   protected async preExecuteCallLlm(input: Record<string, unknown>): Promise<LLMQueryResult> {
     const sessionPath = getSessionPath(this.config.workspace.rootPath, this._sessionId);
     const request = await buildCallLlmRequest(input, {
       backendName: this.backendName,
       sessionPath,
-      validateModel: this.validateCallLlmModel?.bind(this),
       // The session layer resolved this from the connection (`resolveImageModel`), so a call
       // carrying pictures reaches a model that can see instead of being refused by default.
       getImageModel: () => this.config.imageModel,
+      maskImage: (data, mimeType) => this.maskOutboundImage(data, mimeType),
+      maskText: (text) => this.maskOutboundFileText(text),
     });
     return this.queryLlm(request);
   }
 
   /**
-   * Optional model validation hook for call_llm.
-   * Override in subclasses to filter models (e.g., Codex rejects non-OpenAI models).
-   * Return undefined to fall back to miniModel.
+   * Mask one outbound picture. Identity unless a backend overrides it with the session's
+   * runtime — a backend without masking support must not silently pretend it did.
    */
-  protected validateCallLlmModel?(modelId: string): string | undefined;
+  protected async maskOutboundImage(data: string, mimeType: string): Promise<{ data: string; mimeType: string }> {
+    return { data, mimeType };
+  }
+
+  /**
+   * Mask text a tool read from disk (`call_llm` attachment contents). Identity unless a backend
+   * has a session runtime — a backend without masking must not pretend it masked anything.
+   */
+  protected async maskOutboundFileText(text: string): Promise<string> {
+    return text;
+  }
 
   /**
    * Pre-execute a spawn_session request: handle help mode or delegate to onSpawnSession.

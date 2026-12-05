@@ -12,7 +12,7 @@ import type { DeviceExecArgs, DeviceExecResult, DeviceFsArgs, DeviceFsResult } f
  * Where a call works on the receiving machine.
  *
  * `hubDeviceId` names the hub, and `workspaceId` is **that hub's** workspace id (the session's,
- * not the connection's). The device uses the pair only to keep one default working directory per
+ * not the connection's). The device uses the pair only to keep one scratch root per
  * (hub, workspace) apart, so two workspaces never share a scratch directory. It is not path
  * authorization: a request may only touch the folders that connection saved on the device.
  *

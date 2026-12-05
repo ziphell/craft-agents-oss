@@ -17,7 +17,7 @@ import { executeDrawioToolCommand, getDrawioToolHelp } from '../drawio-commands'
 import type { BrowserPaneFns } from '../browser-pane'
 
 let workspace = ''
-/** The content root for a session with no project: its own folder. */
+/** The conversation's own folder for a session in no project. */
 const sessionRoot = () => join(workspace, 'sessions', 'test-session')
 
 beforeEach(() => {

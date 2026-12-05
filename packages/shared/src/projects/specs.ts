@@ -1,15 +1,16 @@
 /**
  * A project's layers — the report over the project's own folder.
  *
- * A project's thinking is written down in three layers, each a file in **the project folder**: the
- * goal (`goal.md`), the specifications (`*.spec.md`) and the plans (`*.plan.md`). The rule the
- * workbench applies to a folder is the rule here, unchanged — one file per layer, its path
- * relative to that folder is its identity, links between documents are ordinary markdown. Nothing
- * about a layer is stored anywhere else, and nothing is read from anywhere else.
+ * A project's thinking is written down in **two layers**, each a file in **the project folder**:
+ * the goal (`goal.md`) and the specifications (`*.spec.md`). The rule the workbench applies to a
+ * folder is the rule here, unchanged — one file per layer, its path relative to that folder is
+ * its identity, links between documents are ordinary markdown. Nothing about a layer is stored
+ * anywhere else, and nothing is read from anywhere else.
  *
- * `spec.md` at the root is the conventional index; every other `*.spec.md` — at the root or in a
- * subfolder — is one spec, named by its first heading, and a spec and a plan that share a stem are
- * the two layers of one piece of work.
+ * A **plan** is the exception: it is execution rather than intent, so it lives in the
+ * conversation's own `plans/` folder (`sessions/<id>/plans/*.plan.md`) and is not part of this
+ * report. `spec.md` at the root is the conventional index; every other `*.spec.md` — at the root
+ * or in a subfolder — is one spec, named by its first heading.
  *
  * This is the "one project's work" surface: the parsing layer (`spec-docs.ts`) and the report
  * (`layers.ts`) are gathered here, beside the project-level entry point

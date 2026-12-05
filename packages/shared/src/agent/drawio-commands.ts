@@ -140,8 +140,7 @@ export function getDrawioToolHelp(): string {
     'Reach for it to check what you drew: XML that is well-formed is not a diagram that reads',
     'well, and the only way to see a wall of overlapping boxes is to look.',
     '',
-    'A relative path counts from the conversation content root: the project folder, or the',
-    'session folder when the conversation is in none.',
+    'A relative path counts from the conversation’s own folder.',
     '',
     'Full rules and examples: docs/drawio-tools.md — read it before your first drawio command.',
     '',
@@ -338,7 +337,7 @@ function describeDrawioPages(named: string, pages: DrawioPage[]): string {
  */
 export async function runDrawioCommand(ctx: ToolCommandContext): Promise<BrowserCommandResult | null> {
   const { fns, parts, cmd } = ctx;
-  // A diagram is one of the conversation's own files: a bare path counts from its content root.
+  // A diagram is one of the conversation's own files: a bare path counts from its own folder.
   const resolveDiagram = (raw: string) => resolveToolPath(raw, ctx);
 
   // Before the drawing commands: they read flags, and this one takes none.

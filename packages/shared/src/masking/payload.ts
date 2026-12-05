@@ -4,8 +4,8 @@
  * The rule comes from where a field's text is born:
  *
  * - **Tier 1 — prose the user wrote or a file contained.** The system prompt, message text,
- *   tool results, a tool's description. Full detector stack: regex, the user's terms and
- *   patterns, and the model if one was given.
+ *   tool results, a tool's description. Full detector stack: regex, the user's terms,
+ *   and the model if one was given.
  * - **Tier 2 — everything else that is a string and is not bytes or protocol.** Names,
  *   paths, ids, the values inside a tool call's `input`. Detection here would be reckless (a
  *   command's argument is not prose), but *known value* replacement is not: it only makes
@@ -26,8 +26,10 @@
  * - **Nothing throws.** A detector that fails or a leaf of the wrong shape is returned
  *   unchanged and counted; a masking bug must not take the turn down.
  * - **The input is never mutated** — the walk rebuilds.
- * - **Bounded work.** Above `maxProseChars` a string drops to tier 2 instead of being fed to
- *   a model chunk by chunk, and the report says how many did.
+ * - **Bounded work.** A prose string above `maxProseChars` is **refused, not degraded**: a
+ *   detector run that stops at the cut-off misses everything behind it, and a partial result
+ *   does not look partial. It is counted in `tooLarge`, and `onFailure` decides between
+ *   refusing the payload and writing a visible marker.
  */
 import { BYTE_KEYS } from './neutralize.ts';
 import { addReport, emptyReport, replaceKnownValues, type NeutralizeReport } from './replace.ts';

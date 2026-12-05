@@ -19,9 +19,8 @@ import { routes } from '@/lib/navigate'
 import { X, MoreHorizontal, Pencil, Trash2, Star, ChevronDown, ChevronRight, CheckCircle2, AlertTriangle, RefreshCcw, Settings2 } from 'lucide-react'
 import type { CredentialHealthStatus, CredentialHealthIssue } from '../../../shared/types'
 import { Spinner, FullscreenOverlayBase, Tooltip, TooltipTrigger, TooltipContent } from '@craft-agent/ui'
-import { useAtomValue, useSetAtom } from 'jotai'
+import { useSetAtom } from 'jotai'
 import { fullscreenOverlayOpenAtom } from '@/atoms/overlay'
-import { activeSessionIdAtom } from '@/atoms/sessions'
 import { DECISION_SETTINGS_CHANGED_EVENT } from '@/atoms/permission-modes'
 import { motion, AnimatePresence } from 'motion/react'
 import type { LlmConnectionWithStatus, ThinkingLevel, WorkspaceSettings, Workspace, WebSearchProviderPreference, WebFetchMode } from '../../../shared/types'
@@ -48,11 +47,8 @@ import {
   SettingsToggle,
   SettingsInput,
 } from '@/components/settings'
-import { MediaChannelsSection } from '@/components/settings/MediaChannelsSection'
 import { AsrSection } from '@/components/settings/AsrSection'
 import { MaskingSection } from '@/components/settings/MaskingSection'
-import { TraceSection } from '@/components/settings/TraceSection'
-import { ObjectStorageSection } from '@/components/settings/ObjectStorageSection'
 import { useOnboarding } from '@/hooks/useOnboarding'
 import { RtkUpdateDialog, type RtkStatusInfo } from '@/components/RtkUpdateDialog'
 import { useWorkspaceIcon } from '@/hooks/useWorkspaceIcon'
@@ -629,8 +625,6 @@ function getApiKeyMethodForConnection(conn: LlmConnectionWithStatus): ApiSetupMe
 
 export default function AiSettingsPage() {
   const { t } = useTranslation()
-  // The trace lives in a session folder, so the panel needs whichever conversation is open.
-  const activeSessionId = useAtomValue(activeSessionIdAtom)
   const { llmConnections, refreshLlmConnections, activeWorkspaceId } = useAppShellContext()
 
   // API Setup overlay state
@@ -1527,6 +1521,10 @@ export default function AiSettingsPage() {
                 </SettingsCard>
               </SettingsSection>
 
+              {/* Privacy filtering — the workspace default for what leaves the machine, right
+                  after performance because both decide how a request is shaped. */}
+              <MaskingSection workspaceId={activeWorkspaceId ?? undefined} />
+
               {/* Decision model (Jev) — opt-in decision layer, off by default */}
               {decisionStatus && (
                 <SettingsSection title={t("settings.ai.decisions.title")} description={t("settings.ai.decisions.sectionDesc")}>
@@ -1861,17 +1859,6 @@ export default function AiSettingsPage() {
               {/* Speech to text — after the decision model, where the page's other doors end. */}
               <AsrSection />
 
-              {/* Masking: what leaves the machine, and the one grey area worth a switch. */}
-              <MaskingSection workspaceId={activeWorkspaceId ?? undefined} />
-
-              {/* The request trace: what it costs, and a way to clear it. */}
-              <TraceSection sessionId={activeSessionId ?? undefined} />
-
-              {/* Media generation — the accounts that draw pictures and films, then the bucket that
-                  hosts their reference files. Last, because they are the account doors. */}
-              <MediaChannelsSection />
-
-              <ObjectStorageSection />
 
               {/* API Setup Fullscreen Overlay */}
               <FullscreenOverlayBase

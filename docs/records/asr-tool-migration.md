@@ -93,7 +93,7 @@ export interface AsrConfig {
   - `asr:transcribe` → `validateFilePath` 后 spawn `audio-tool transcribe <path> --json`，解析 stdout 返回 `{ ok, text?, srt?, model?, message? }`；超时杀子进程。不调用同步 N-API。
 - 新建 `packages/server-core/src/services/cli-tool.ts`：解析 `CRAFT_CLI_TOOLS` → `getBundledAssetsDir('cli-tools/dist')`，Bun 用 `CRAFT_BUN`（desktop 启动时已设）或 `process.execPath`（server 就是 bun），找不到时给出「运行 bun run build:cli-tools」的可读错误。
 - `apps/electron/src/transport/channel-map.ts`：删 `mediaTranscribe`，加 4 个 asr invoke；`apps/electron/src/shared/types.ts` 同步替换（约 825-847 与 kind 联合类型）；之后跑 `bun scripts/refresh-channel-inventory.ts`。
-- `apps/electron/src/renderer/components/canvas/CanvasWorkspace.tsx`（924-979）：转写按钮改调 `asrTranscribe`，注释同步。
+- `apps/electron/src/renderer/components/canvas/CanvasWorkspace.tsx`（924-979）：转写按钮改调 `asrTranscribe`，注释同步。（该文件已随画布删除；同一 RPC 现在由资产库详情面板调用。）
 
 ## 五、UI（并入 AI 设置页）
 

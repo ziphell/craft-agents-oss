@@ -12,7 +12,6 @@
 import {
   emptyLibraryDoc,
   LIBRARY_SCHEMA_VERSION,
-  type AssetLayout,
   type LibraryDoc,
   type LibraryEntry,
 } from './types.ts'
@@ -20,23 +19,6 @@ import {
 export type LibraryFileReadResult =
   | { ok: true; doc: LibraryDoc }
   | { ok: false; doc: LibraryDoc; message: string }
-
-const isFiniteNumber = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value)
-
-/** A layout is only read when its two anchors are usable; bad numbers drop the whole layout. */
-function readLayout(value: unknown): AssetLayout | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const record = value as Record<string, unknown>
-  if (!isFiniteNumber(record.x) || !isFiniteNumber(record.y)) return undefined
-  const layout: AssetLayout = { x: record.x, y: record.y }
-  if (isFiniteNumber(record.w)) layout.w = record.w
-  if (isFiniteNumber(record.h)) layout.h = record.h
-  if (isFiniteNumber(record.z)) layout.z = record.z
-  if (isFiniteNumber(record.at)) layout.at = record.at
-  if (record.hidden === true) layout.hidden = true
-  return layout
-}
 
 function readEntry(value: unknown): LibraryEntry | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -48,8 +30,6 @@ function readEntry(value: unknown): LibraryEntry | null {
   if (typeof record.note === 'string') entry.note = record.note
   if (record.by === 'human' || record.by === 'agent') entry.by = record.by
   if (typeof record.at === 'number' && Number.isFinite(record.at)) entry.at = record.at
-  const layout = readLayout(record.layout)
-  if (layout) entry.layout = layout
   return entry
 }
 

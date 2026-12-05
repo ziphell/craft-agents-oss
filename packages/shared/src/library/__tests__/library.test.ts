@@ -14,7 +14,6 @@ import {
   type AssetFileInfo,
   type LibraryAsset,
 } from '../index.ts'
-import type { GenerationRecord } from '../../provenance/types.ts'
 
 const file = (path: string, modifiedAt = 0): AssetFileInfo => ({ path, sizeBytes: 1, modifiedAt })
 
@@ -141,23 +140,5 @@ describe('merge is not affected by the index having extra detail', () => {
     )
     const assets: LibraryAsset[] = mergeLibrary([file('assets/a.png')], doc)
     expect(assets[0]).toMatchObject({ tags: ['角色:小美'], note: '开场', name: 'a.png' })
-  })
-
-  it('carries the generation note onto the asset that names it', () => {
-    const record: GenerationRecord = {
-      file: 'assets/a.png',
-      prompt: 'a lighthouse at dusk',
-      references: ['assets/ref.png'],
-      channel: 'relay',
-      model: 'image-model',
-      at: 1,
-    }
-    const assets = mergeLibrary([file('assets/a.png')], emptyLibraryDoc(), [record])
-    expect(assets[0]?.source).toEqual(record)
-  })
-
-  it('leaves an upload without a source, rather than inventing one', () => {
-    const [asset] = mergeLibrary([file('assets/upload.png')], emptyLibraryDoc(), [])
-    expect(asset?.source).toBeUndefined()
   })
 })

@@ -1633,20 +1633,6 @@ html.dark[data-scenic] .fullscreen-overlay-background {
   padding: 6px 8px;
 }
 
-/* ==========================================================================
-   Canvas: a selected wire flows. The dash pattern is already on the path;
-   moving the offset is what makes a connection read as carrying something.
-   ========================================================================== */
-@keyframes canvas-edge-flow {
-  to {
-    stroke-dashoffset: -40;
-  }
-}
-.canvas-edge-flow {
-  stroke-dasharray: 10 14;
-  animation: canvas-edge-flow 1.1s linear infinite;
-}
-
 /* Chromium < 119 has no relative-colour syntax (`oklch(from X l c h / a)`), and the
    Android shell still ships System WebView 116 on some ROMs. There the declarations
    above parse to an invalid value, so every `var(--border)` / `var(--muted)` falls back

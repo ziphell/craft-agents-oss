@@ -655,7 +655,7 @@ export interface EditPopoverProps {
   /**
    * Working directory for the new session:
    * - 'none' (default): No working directory (session folder only) - best for config edits
-   * - 'user_default': Use workspace's configured default
+   * - 'user_default': The project's configured working directory, else the session folder
    * - Absolute path string: Use this specific path
    */
   workingDirectory?: string | 'user_default' | 'none'

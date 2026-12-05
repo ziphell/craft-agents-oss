@@ -1,11 +1,11 @@
 /**
  * ProjectInfoPage
  *
- * Workspace-project detail page with three tabs: Sessions, Creations, Settings.
+ * Workspace-project detail page with four tabs: Sessions, Assets, Creations, Settings.
  *
- * The asset library is not one of them: it is the project's media, which a person browses beside a
- * conversation, so it opens as its own tab of the side panel (`PROJECT_ASSETS_PATH`) rather than a
- * second-level tab inside this page.
+ * The asset library is one of them: it is the project's media, managed where the project is,
+ * rather than a tab of a conversation's side panel. The side panel is the conversation's own
+ * bench — generation and the conversation's files — and no longer belongs to a project.
  *
  * The **Creations** tab lists the works the agent produced for this project. Creations are
  * derived, never registered (`@craft-agent/shared/creations`): a file is listed because a
@@ -28,7 +28,10 @@ import { windowIsRemoteAtom } from '@/atoms/window-mode'
 import { useDirectoryPicker } from '@/hooks/useDirectoryPicker'
 import { ServerDirectoryBrowser } from '@/components/ServerDirectoryBrowser'
 import { SettingsMenuSelect } from '@/components/settings'
+import { MaskingFields } from '@/components/settings/MaskingSection'
+import type { MaskingSettingsInput } from '@craft-agent/shared/masking'
 import { CreationCard } from '@/components/creations/CreationsHome'
+import { AssetLibrary } from '@/components/library/AssetLibrary'
 import { useCreations } from '@/hooks/useCreations'
 import type { Creation } from '@craft-agent/shared/creations/types'
 import {
@@ -39,7 +42,6 @@ import {
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
-import { Switch } from '@/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 import { PROJECT_COLOR_PALETTE } from '@/utils/project-colors'
@@ -55,7 +57,7 @@ interface ProjectInfoPageProps {
   embedded?: boolean
 }
 
-type TabKey = 'sessions' | 'creations' | 'settings'
+type TabKey = 'sessions' | 'assets' | 'creations' | 'settings'
 
 export default function ProjectInfoPage({ projectSlug, embedded = false }: ProjectInfoPageProps) {
   const { t } = useTranslation()
@@ -81,9 +83,11 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
   const [editDescription, setEditDescription] = useState('')
   const [editWorkingDir, setEditWorkingDir] = useState('')
   const [editBrowserProfile, setEditBrowserProfile] = useState('')
-  const [editAgentEditing, setEditAgentEditing] = useState(false)
   const [editDetails, setEditDetails] = useState('')
   const [editColor, setEditColor] = useState<string>('')
+  const [editMasking, setEditMasking] = useState<MaskingSettingsInput>({})
+  /** The workspace layer, shown when a project field has no override of its own. */
+  const [workspaceMasking, setWorkspaceMasking] = useState<MaskingSettingsInput>({})
   const [saving, setSaving] = useState(false)
 
   // A saved pick may name a profile that has since been deleted. The picker only lists what exists,
@@ -113,9 +117,9 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
       setEditDescription(loaded.config.description ?? '')
       setEditWorkingDir(loaded.config.workingDirectory ?? '')
       setEditBrowserProfile(loaded.config.browserProfile ?? '')
-      setEditAgentEditing(loaded.config.agentEditing === true)
       setEditDetails(loaded.config.details ?? '')
       setEditColor(loaded.config.color ?? '')
+      setEditMasking(loaded.config.masking ?? {})
     } catch (err) {
       console.error('[ProjectInfoPage] Failed to load project:', err)
       setError(err instanceof Error ? err.message : String(err))
@@ -127,6 +131,19 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
   useEffect(() => {
     loadProject()
   }, [loadProject])
+
+  // The workspace layer is what an unmodified project field inherits, so the form can show
+  // the effective value instead of "off" while the workspace is actually on.
+  useEffect(() => {
+    if (!workspaceId) return
+    let alive = true
+    void window.electronAPI.getWorkspaceSettings(workspaceId).then((value) => {
+      if (alive) setWorkspaceMasking(value?.masking ?? {})
+    })
+    return () => {
+      alive = false
+    }
+  }, [workspaceId])
 
   useEffect(() => {
     if (!workspaceId) return
@@ -176,10 +193,15 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
     pickWorkingDirectory()
   }, [pickWorkingDirectory])
 
+  /** Drop every masking override so the project follows the workspace again. */
+  const resetAllMasking = useCallback(() => setEditMasking({}), [])
+
   const handleSaveSettings = useCallback(async () => {
     if (!workspaceId || !project) return
     setSaving(true)
     try {
+      const hadMasking = Object.keys(project.config.masking ?? {}).length > 0
+      const hasMasking = Object.keys(editMasking).length > 0
       await window.electronAPI.updateProject(workspaceId, project.config.slug, {
         name: editName.trim() || project.config.name,
         // Optional text goes as the trimmed value, so an emptied field arrives as '' — which
@@ -188,11 +210,12 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
         description: editDescription.trim(),
         workingDirectory: editWorkingDir.trim(),
         browserProfile: editBrowserProfile.trim(),
-        // The switch is a boolean, so it travels as one: `false` is a real answer here, and the
-        // writer keeps it (unlike the text fields, where '' is the clear).
-        agentEditing: editAgentEditing,
         details: editDetails.trim(),
         color: editColor.trim(),
+        // An untouched project sends nothing. A project that had overrides and reset them sends
+        // `{}` so the stored layer is replaced by an empty one and resolution falls through to
+        // the workspace; the handler keeps only explicitly supplied keys.
+        ...(hasMasking || hadMasking ? { masking: editMasking } : {}),
       })
       toast.success(t('projectInfo.saved'))
     } catch (err) {
@@ -201,7 +224,7 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
     } finally {
       setSaving(false)
     }
-  }, [workspaceId, project, editName, editDescription, editWorkingDir, editBrowserProfile, editAgentEditing, editDetails, editColor, t])
+  }, [workspaceId, project, editName, editDescription, editWorkingDir, editBrowserProfile, editDetails, editColor, editMasking, t])
 
   const handleDeleteProject = useCallback(async () => {
     if (!workspaceId || !project) return
@@ -234,6 +257,9 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
           <div className="flex items-center gap-1 border-b border-border/50 px-2 mb-4">
             <TabButton active={tab === 'sessions'} onClick={() => setTab('sessions')}>
               {t('projectInfo.tabSessions')}
+            </TabButton>
+            <TabButton active={tab === 'assets'} onClick={() => setTab('assets')}>
+              {t('projectInfo.tabAssets')}
             </TabButton>
             <TabButton active={tab === 'creations'} onClick={() => setTab('creations')}>
               {t('projectInfo.tabCreations')}
@@ -273,6 +299,21 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
                   ))}
                 </ul>
               )}
+            </Info_Section>
+          )}
+
+          {/* Assets tab — the project's curated media. It lives here, not in a conversation's side
+              panel: the library is the project's, while a conversation's panel is its own bench. */}
+          {tab === 'assets' && (
+            <Info_Section title={t('projectInfo.tabAssets')}>
+              <div className="h-[60vh] min-h-[420px]">
+                <AssetLibrary
+                  workspaceId={workspaceId}
+                  projectId={project.config.id}
+                  projectSlug={project.config.slug}
+                  folderPath={project.folderPath}
+                />
+              </div>
             </Info_Section>
           )}
 
@@ -344,18 +385,6 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
                   </button>
                 </Field>
                 <Field
-                  label={t('projectInfo.agentEditing')}
-                  hint={t('projectInfo.agentEditingHint')}
-                >
-                  <div className="flex items-center gap-2">
-                    <Switch
-                      checked={editAgentEditing}
-                      onCheckedChange={setEditAgentEditing}
-                      aria-label={t('projectInfo.agentEditing')}
-                    />
-                  </div>
-                </Field>
-                <Field
                   label={t('projectInfo.color')}
                   hint={t('projectInfo.colorHint')}
                 >
@@ -379,6 +408,33 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
                     placeholder={t('projectInfo.detailsPlaceholder')}
                   />
                 </Field>
+                {/* Project-level privacy defaults: field-by-field over the workspace, saved
+                    with the same Save button as the rest of this tab. */}
+                <div className="space-y-2 border-t border-border/40 pt-4">
+                  <div>
+                    <div className="text-sm font-medium">{t('settings.ai.privacy')}</div>
+                    <p className="text-xs text-muted-foreground">{t('projectInfo.maskingHint')}</p>
+                  </div>
+                  <MaskingFields
+                    settings={editMasking}
+                    inherited={workspaceMasking}
+                    saving={saving}
+                    scope="project"
+                    onUseWorkspace={resetAllMasking}
+                    onChange={(patch) => setEditMasking((current) => {
+                      const next = { ...current, ...patch }
+                      // An empty term record means "no overrides", not "disable everything":
+                      // drop it so the project follows the workspace list again.
+                      if (next.terms && !Array.isArray(next.terms) && Object.keys(next.terms).length === 0) {
+                        delete next.terms
+                      }
+                      if (next.types && Object.keys(next.types).length === 0) {
+                        delete next.types
+                      }
+                      return next
+                    })}
+                  />
+                </div>
                 <div className="flex justify-between pt-2">
                   <Button
                     variant="ghost"

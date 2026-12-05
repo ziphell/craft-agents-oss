@@ -176,6 +176,24 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const sessions = sessionManager.getSessions(workspaceId ?? undefined)
     end()
 
+    // A session's file holds placeholders, and `preview` is derived from those messages. The
+    // list is the one place that reads it straight off disk, so it is restored here — a list
+    // that says `⟦PER-…⟧` is a bug the person sees before anything else.
+    const rootPath = workspaceId ? getWorkspaceByNameOrId(workspaceId)?.rootPath : undefined
+    const restored = rootPath
+      ? await Promise.all(
+          sessions.map(async (session) => ({
+            ...session,
+            preview: session.preview
+              ? await sessionManager.restoreTextForSession(
+                  sessionManager.getSessionPath(session.id) ?? session.id,
+                  session.preview,
+                )
+              : session.preview,
+          })),
+        )
+      : sessions
+
     log.info('[sessions:get] result', {
       ctxWorkspaceId: ctx.workspaceId,
       webContentsId: ctx.webContentsId,
@@ -186,7 +204,7 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       returnedIds: summarizeIds(sessions.map(s => s.id)),
     })
 
-    return sessions
+    return restored
   })
 
   // Get unread summary across all workspaces
@@ -212,6 +230,9 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     async (_ctx, sessionId: string, options?: { limit?: number; before?: string }) => {
       const end = perf.start('rpc.getSessionMessages')
       const session = await sessionManager.getSession(sessionId, options)
+      if (session) {
+        session.messages = await sessionManager.restoreMessagesForDisplay(sessionId, session.messages)
+      }
       end()
       return session
     },
@@ -229,7 +250,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       const session = await sessionManager.getSession(sessionId)
       end()
       if (!session) return { total: 0, hits: [], limited: false }
-      return searchMessages(session.messages, query)
+      const messages = await sessionManager.restoreMessagesForDisplay(sessionId, session.messages)
+      return searchMessages(messages, query)
     },
   )
 
@@ -245,7 +267,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
       const session = await sessionManager.getSession(sessionId)
       end()
       if (!session) return []
-      return listQuestions(session.messages)
+      const messages = await sessionManager.restoreMessagesForDisplay(sessionId, session.messages)
+      return listQuestions(messages)
     },
   )
 
@@ -282,7 +305,18 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
 
   // Every stretch of a session's conversation, newest first (for the switcher).
   server.handle(RPC_CHANNELS.sessions.LIST_CONVERSATIONS, async (_ctx, sessionId: string) => {
-    return sessionManager.listConversations(sessionId)
+    const conversations = sessionManager.listConversations(sessionId)
+    // Same rule as the session list: the summaries are read from files that hold placeholders.
+    const dir = sessionManager.getSessionPath(sessionId)
+    if (!dir) return conversations
+    return Promise.all(
+      conversations.map(async (conversation) => ({
+        ...conversation,
+        preview: conversation.preview
+          ? await sessionManager.restoreTextForSession(dir, conversation.preview)
+          : conversation.preview,
+      })),
+    )
   })
 
   // Make an archived conversation the live one again.
@@ -434,6 +468,8 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
           throw new Error(`Invalid thinking level: ${command.level}. Valid values: ${VALID_THINKING_LEVELS_LIST}`)
         }
         return sessionManager.setSessionThinkingLevel(sessionId, command.level)
+      case 'setMasking':
+        return sessionManager.setSessionMasking(sessionId, command.enabled)
       case 'updateWorkingDirectory':
         return sessionManager.updateWorkingDirectory(sessionId, command.dir)
       case 'setSources':

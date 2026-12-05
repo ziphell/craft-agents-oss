@@ -898,7 +898,8 @@ export function clearGitBashPath(): void {
 }
 
 // Note: getDefaultWorkingDirectory/setDefaultWorkingDirectory removed
-// Working directory is now stored per-workspace in workspace config.json (defaults.workingDirectory)
+// Working directories now come from the session (explicit) or its bound project
+// (project config). There is no workspace-level default.
 // Note: getDefaultPermissionMode/getEnabledPermissionModes removed
 // Permission settings are now stored per-workspace in workspace config.json (defaults.permissionMode, defaults.cyclablePermissionModes)
 

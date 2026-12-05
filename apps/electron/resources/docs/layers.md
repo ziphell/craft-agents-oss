@@ -1,30 +1,34 @@
 # Layers
 
-This folder is where a project is thought through. Its **goal**, its **specifications** and its **plans** are files here, and what follows is the detail behind the rules the work block states.
+This is where a project is thought through. Its **goal** and its **specifications** are files in the project folder; a **plan** is execution, so it is a file in the conversation's own `plans/` folder. What follows is the detail behind the rules the work block states.
 
-Each layer is one kind of file — one `goal.md` for the project, one file per piece of work for a spec and a plan. They are **stages** — a conversation works in one at a time — and the work block names the one it is in.
+Each layer is one kind of file — one `goal.md` for the project, one file per piece of work for a spec and a plan. They are **stages** — a conversation works in one at a time — and the work block names the one it is in, and the folder that stage writes into.
 
-Nothing claims that a specification is implemented: the folder *is* the work, and what is in it is read for what it is. Which folder a given piece of work lives in is named where the work starts (a conversation working in a mode is told its folder), so nothing here names a second place to look and nothing here is remembered: a report is read off the disk, every time.
+**Everything else you generate belongs to the conversation.** The project folder is not a default destination: write there only when the work block names it (goal/spec) or the person asks you to put the file in the project. Default output — reports, exports, pictures, clips — goes to the conversation's own folder, which is why `assets/…` in a command resolves there. Writing to the project explicitly means using an absolute path: the `projectFolderPath` in `<session_state>` is the project's.
 
-What follows is what is *not* said anywhere else — the three layers, how the documents point at each other, how a diagram takes part in one, and how each layer is written.
+Nothing claims that a specification is implemented: the files *are* the work, and what is in them is read for what it is. Which folder a given piece of work lives in is named where the work starts (a conversation working in a mode is told its folders), so nothing here names a second place to look and nothing here is remembered: a report is read off the disk, every time.
+
+What follows is what is *not* said anywhere else — the layers and their homes, how the documents point at each other, how a diagram takes part in one, and how each layer is written.
 
 ---
 
-## The three layers
+## The layers
 
-| Mode | One file per | Name | Must not |
-|---|---|---|---|
-| `goal` | project | `goal.md`, at the folder's root | say how anything is done, or the detail of any one piece |
-| `spec` | piece of work | `*.spec.md` | say how it is built (tech stack, APIs, code structure) |
-| `plan` | piece of work | `*.plan.md` | change what the spec asks for |
+| Mode | One file per | Name | Home | Must not |
+|---|---|---|---|---|
+| `goal` | project | `goal.md`, at the folder's root | the project folder | say how anything is done, or the detail of any one piece |
+| `spec` | piece of work | `*.spec.md` | the project folder | say how it is built (tech stack, APIs, code structure) |
+| `plan` | piece of work | `*.plan.md` | the conversation's `plans/` folder | change what the spec asks for |
 
-- **`goal` — why the project exists.** One `goal.md` at the folder's root: a fixed name, one per project. Say what it is for and what it is not; leave "how" and the detail of any single piece to the layers below. Read the project's name, its description and its details before writing.
-- **`spec` — what is needed, in the words of the people it is for.** One `*.spec.md` per piece of work, at the folder's root or in a subfolder. Say what is needed, not how it is built — no tech stack, no APIs, no code structure; that belongs in a plan. Write it for the people who asked, not the people who will build. Where something is not settled, say so; never guess. Read the `*.spec.md` files already here, and `goal.md` if there is one, before writing.
-- **`plan` — how one piece gets built.** One `*.plan.md` per piece of work, sharing the spec's stem. Write the steps, not the requirements: do not change what the specification asks for; if the intent itself needs to change, go back and change the `*.spec.md` it is written in. Read the same-stem `*.spec.md` — required, a plan is written for one piece of the specification and must not drift from it — and `goal.md` if there is one, before writing.
+- **`goal` — why the project exists.** One `goal.md` at the project folder's root: a fixed name, one per project. Say what it is for and what it is not; leave "how" and the detail of any single piece to the layers below. Read the project's name, its description and its details before writing.
+- **`spec` — what is needed, in the words of the people it is for.** One `*.spec.md` per piece of work, in the project folder, at its root or in a subfolder. Say what is needed, not how it is built — no tech stack, no APIs, no code structure; that belongs in a plan. Write it for the people who asked, not the people who will build. Where something is not settled, say so; never guess. Read the `*.spec.md` files already there, and `goal.md` if there is one, before writing.
+- **`plan` — how one piece gets built.** One `*.plan.md` in the conversation's own `plans/` folder, named with the stem of the spec it serves (`cart.spec.md` in the project is served by `cart.plan.md` here). Write the steps, not the requirements: do not change what the specification asks for; if the intent itself needs to change, go back and change the `*.spec.md` it is written in, in the project folder. Read the same-stem `*.spec.md` — required, a plan is written for one piece of the specification and must not drift from it — and `goal.md` if there is one, before writing.
+
+**A plan is execution, so it lives with the execution.** It stays in the conversation that wrote it, beside the transcript. Deleting the conversation deletes its plans; if a plan must outlive the conversation, move it into the project as an ordinary file — there is no second store and no promotion flow.
 
 **A plan is where the thinking ends.** Once its steps are settled, the `*.plan.md` file itself is handed to the task generator, which reads it and turns the steps it states into nodes rather than re-inventing a decomposition; this family adds no `*.tasks.md` file.
 
-**The stem is the grouping key.** `cart.spec.md` and `cart.plan.md` are the two layers of one piece of work — and that is the whole of the grouping: nothing else records which plan belongs to which spec, because the name already says it. No feature directory, no pointer file.
+**The stem is the grouping key.** `cart.spec.md` and `cart.plan.md` are the two layers of one piece of work — and that is the whole of the grouping: nothing else records which plan belongs to which spec, because the name already says it. The two files sit in different folders, but they share the stem. No feature directory, no pointer file.
 
 ---
 
@@ -84,5 +88,5 @@ Given a line is in the cart, when another shopper takes the last unit…
 
 - The file's **name** is the entire mechanism: it is the spec's identity — short, stable when you rewrite the prose inside it, and travelling with the folder. There is no id to keep in sync, and no two documents can collide over one.
 - Think from first principles about the value — what the person cannot do today, and what actually changes for them. A spec that restates a screen, a competitor's feature or the user's own phrasing has not been thought about, and nothing here can check that for you: the report can say what a spec is about, never that it was worth writing.
-- Material that outgrows the entry (personas, a glossary, the flow as it stands today) becomes its own document **in the folder** rather than one file nobody can skim, and the entry points at it. A document is a spec only if its name ends in `.spec.md`; the entry `spec.md` is the index, `goal.md` and the plans are their own layers, and any other markdown here is material.
+- Material that outgrows the entry (personas, a glossary, the flow as it stands today) becomes its own document **in the project folder** rather than one file nobody can skim, and the entry points at it. A document is a spec only if its name ends in `.spec.md`; the entry `spec.md` is the index, `goal.md` is its own layer, and any other markdown here is material. A plan is not here at all — it lives in the conversation's `plans/` folder.
 - **Write the specs before building the work they describe.** Something nobody can read a spec out of is a picture, not a proposal. The work's own files are written with the `Write` tool, beside the specification: nothing in the folder declares what it serves, and nothing has to.

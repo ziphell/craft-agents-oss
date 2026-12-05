@@ -5,6 +5,7 @@ import { Check, Minimize2, Target, FileText, ListChecks, Replace, FileStack } fr
 import { Icon_Folder } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 import { DEFAULT_PERMISSION_MODES, PERMISSION_MODE_CONFIG, PERMISSION_MODE_ORDER, isPermissionMode, type PermissionMode } from '@craft-agent/shared/agent/modes'
+import type { SessionMode } from '@craft-agent/shared/protocol'
 
 // ============================================================================
 // Types
@@ -604,8 +605,8 @@ export interface UseInlineSlashCommandOptions {
   activeCommands?: SlashCommandId[]
   recentFolders?: string[]
   homeDir?: string
-  /** Add the project-layer commands (Goal / Spec / Plan) to the Commands section */
-  showLayerCommands?: boolean
+  /** The project-layer commands to offer (Goal / Spec / Plan). Empty = none. */
+  availableLayers?: readonly SessionMode[]
 }
 
 export interface UseInlineSlashCommandReturn {
@@ -628,7 +629,7 @@ export function useInlineSlashCommand({
   activeCommands = [],
   recentFolders = [],
   homeDir,
-  showLayerCommands = false,
+  availableLayers = [],
 }: UseInlineSlashCommandOptions): UseInlineSlashCommandReturn {
   const [isOpen, setIsOpen] = React.useState(false)
   const [filter, setFilter] = React.useState('')
@@ -636,6 +637,12 @@ export function useInlineSlashCommand({
   const [slashStart, setSlashStart] = React.useState(-1)
   // Store current input state for handleSelect
   const currentInputRef = React.useRef({ value: '', cursorPosition: 0 })
+
+  // Only the layers this conversation can take: goal/spec need a project folder, plan does not.
+  const offeredLayerCommands = React.useMemo(
+    () => layerCommands.filter((command) => availableLayers.includes(command.id as SessionMode)),
+    [availableLayers],
+  )
 
   // Build sections from commands and folders.
   //
@@ -651,7 +658,7 @@ export function useInlineSlashCommand({
     result.push({
       id: 'commands',
       label: 'Commands',
-      items: [...(showLayerCommands ? layerCommands : []), compactCommand, newConversationCommand, resetWithSummaryCommand],
+      items: [...offeredLayerCommands, compactCommand, newConversationCommand, resetWithSummaryCommand],
     })
 
     // Recent folders section - sorted alphabetically by folder name, show all
@@ -677,7 +684,7 @@ export function useInlineSlashCommand({
     }
 
     return result
-  }, [recentFolders, homeDir, showLayerCommands])
+  }, [recentFolders, homeDir, offeredLayerCommands])
 
   const handleInputChange = React.useCallback((value: string, cursorPosition: number) => {
     // Store current state for handleSelect

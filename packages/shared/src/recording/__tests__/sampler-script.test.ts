@@ -43,8 +43,12 @@ describe('the sampler script', () => {
     const read = buildSamplerScript('blob:x', options('timeline', 1))
 
     // One script stops at the metadata; the other keeps walking the range.
-    expect(probe).toContain('if (true) return { durationMs, width, height, truncated: false, frames: [] }')
-    expect(read).toContain('if (false) return')
+    expect(probe).toContain('const probeOnly = true')
+    expect(probe).toContain('if (probeOnly) return { durationMs, width, height, truncated: false, frames: [] }')
+    expect(read).toContain('const probeOnly = false')
+    // An audio-only file is a fact for a probe (viewport null), and a refusal for a frame read.
+    expect(probe).toContain('if (!probeOnly && (!width || !height))')
+    expect(read).toContain('if (!probeOnly && (!width || !height))')
   })
 
   it('names frames so a plain ls is already in order', () => {

@@ -59,6 +59,24 @@ describe('mode transition session_state context', () => {
     cleanupModeState(sessionId);
   });
 
+  it('renders the conversation folder with the plans, data, and project paths', () => {
+    const sessionId = `mode-paths-${Date.now()}`;
+
+    const stateBlock = formatSessionState(sessionId, {
+      sessionFolderPath: '/tmp/sessions/s1',
+      plansFolderPath: '/tmp/sessions/s1/plans',
+      dataFolderPath: '/tmp/sessions/s1/data',
+      projectFolderPath: '/tmp/projects/checkout',
+    });
+
+    expect(stateBlock).toContain('sessionFolderPath: /tmp/sessions/s1');
+    expect(stateBlock).toContain('plansFolderPath: /tmp/sessions/s1/plans');
+    expect(stateBlock).toContain('dataFolderPath: /tmp/sessions/s1/data');
+    expect(stateBlock).toContain('projectFolderPath: /tmp/projects/checkout');
+
+    cleanupModeState(sessionId);
+  });
+
   it('does not emit a synthetic modeTransition on initial restore', () => {
     const sessionId = `mode-restore-${Date.now()}`;
 

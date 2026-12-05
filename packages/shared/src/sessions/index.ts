@@ -50,6 +50,7 @@ export {
   generateConversationId,
   getConversationsPath,
   getConversationFilePath,
+  findArchivedConversationPath,
   getLiveConversationId,
   archiveLiveConversation,
   promoteArchivedConversation,
@@ -95,6 +96,9 @@ export {
   // Header metadata signature (for self-triggered event suppression)
   getHeaderMetadataSignature,
 } from './storage.ts';
+
+// Plan files written into the conversation's own plans folder
+export { listProjectPlanFiles, listSessionPlanFiles, type SessionPlanFile } from './plans.ts';
 
 // JSONL helpers (for direct access if needed)
 export {

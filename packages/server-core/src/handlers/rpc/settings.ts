@@ -12,7 +12,6 @@ import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { ServerHandlerContext } from '@craft-agent/server-core/bootstrap'
 import type { HandlerDeps } from '../handler-deps'
 import { pushTyped, requestClientOpenFileDialog } from '@craft-agent/server-core/transport'
-import { isValidWorkingDirectory } from '../../utils/path-validation'
 
 export const HANDLED_CHANNELS = [
   RPC_CHANNELS.workspace.SETTINGS_GET,
@@ -185,7 +184,7 @@ export function registerSettingsHandlers(
   // Workspace Settings (per-workspace configuration)
   // ============================================================
 
-  // Get workspace settings (model, permission mode, working directory, credential strategy)
+  // Get workspace settings (model, permission mode, connection, browser profile, masking)
   server.handle(RPC_CHANNELS.workspace.SETTINGS_GET, async (_ctx, workspaceId: string) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) {
@@ -203,7 +202,6 @@ export function registerSettingsHandlers(
       permissionMode: config?.defaults?.permissionMode,
       cyclablePermissionModes: config?.defaults?.cyclablePermissionModes,
       thinkingLevel: normalizeThinkingLevel(config?.defaults?.thinkingLevel),
-      workingDirectory: config?.defaults?.workingDirectory,
       localMcpEnabled: config?.localMcpServers?.enabled ?? true,
       defaultLlmConnection: config?.defaults?.defaultLlmConnection,
       browserProfile: config?.defaults?.browserProfile,
@@ -215,12 +213,10 @@ export function registerSettingsHandlers(
   // Update a workspace setting
   server.handle(RPC_CHANNELS.workspace.SETTINGS_UPDATE, async (_ctx, workspaceId: string, key: string, value: unknown) => {
     const workspace = getWorkspaceOrThrow(workspaceId)
-    const normalizedValue = key === 'workingDirectory' && typeof value === 'string'
-      ? value.trim()
-      : value
+    const normalizedValue = value
 
     // Validate key is a known workspace setting
-    const validKeys = ['name', 'model', 'enabledSourceSlugs', 'permissionMode', 'cyclablePermissionModes', 'thinkingLevel', 'workingDirectory', 'localMcpEnabled', 'defaultLlmConnection', 'browserProfile', 'masking']
+    const validKeys = ['name', 'model', 'enabledSourceSlugs', 'permissionMode', 'cyclablePermissionModes', 'thinkingLevel', 'localMcpEnabled', 'defaultLlmConnection', 'browserProfile', 'masking']
     if (!validKeys.includes(key)) {
       throw new Error(`Invalid workspace setting key: ${key}. Valid keys: ${validKeys.join(', ')}`)
     }
@@ -241,25 +237,17 @@ export function registerSettingsHandlers(
       }
     }
 
-    if (key === 'workingDirectory' && normalizedValue !== undefined && normalizedValue !== null) {
-      const validation = isValidWorkingDirectory(String(normalizedValue))
-      if (!validation.valid) {
-        throw new Error(validation.reason!)
-      }
-    }
-
     const { loadWorkspaceConfig, saveWorkspaceConfig } = await import('@craft-agent/shared/workspaces')
     const config = loadWorkspaceConfig(workspace.rootPath)
     if (!config) {
       throw new Error(`Failed to load workspace config: ${workspaceId}`)
     }
 
-    // Handle 'name' specially - it's a top-level config property, not in defaults
-    // Masking is stored whole and validated on the way in: a settings panel writes the object
-    // it shows, and the normalizer is the only thing allowed to decide what is legal.
+    // Masking is stored as the layer the panel sent, not as a resolved blob: a missing field
+    // follows the layer above, and term `false` entries stay so one term can be switched off.
     if (key === 'masking') {
-      const { normalizeMaskingSettings } = await import('@craft-agent/shared/masking')
-      const normalized = normalizeMaskingSettings(normalizedValue)
+      const { normalizeMaskingOverride } = await import('@craft-agent/shared/masking')
+      const normalized = normalizeMaskingOverride(normalizedValue)
       config.defaults = config.defaults || {}
       config.defaults.masking = normalized.settings
       saveWorkspaceConfig(workspace.rootPath, config)

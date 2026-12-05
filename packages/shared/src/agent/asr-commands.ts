@@ -29,9 +29,9 @@ import {
 } from '../media/index.ts'
 import { runBundledCliTool } from '../media/local-cli.ts'
 import {
-  resolveContentRoots,
+  resolveContentFolders,
   resolveFilePath,
-  type ContentRoots,
+  type ContentFolders,
 } from './content-paths.ts'
 import { tokenizeCommand, type BrowserCommandResult } from './command-cli.ts'
 
@@ -86,13 +86,15 @@ function rootsOf(args: {
   sessionWorkingDirectory?: string
   projectId?: string
   getSessionInfo?: () => { projectId?: string; workingDirectory?: string } | null
-}): { roots: ContentRoots } | { error: string } {
+}): { roots: ContentFolders } | { error: string } {
   const info = args.getSessionInfo?.()
-  const resolved = resolveContentRoots({
+  const resolved = resolveContentFolders({
     sessionId: args.sessionId,
     workspaceRootPath: args.workspaceRootPath,
     projectId: args.projectId ?? info?.projectId,
     workingDirectory: args.sessionWorkingDirectory ?? info?.workingDirectory,
+    // A host running this outside a conversation names the folder it uses instead.
+    hostFolder: args.sessionWorkingDirectory ?? info?.workingDirectory ?? args.workspaceRootPath,
   })
   return resolved.ok ? { roots: resolved.roots } : { error: resolved.error }
 }
@@ -168,6 +170,11 @@ export interface AsrCommandArgs {
   config?: AsrConfig
   /** Injected by a test: the key for the chosen provider. `null` means "there is none". */
   cloudKey?: string | null
+  /**
+   * Whether this session's masking switch is on. Cloud recognition is another egress, so a
+   * masked session must not send the recording to it; local recognition still runs.
+   */
+  maskingEnabled?: boolean
 }
 
 export async function executeAsrToolCommand(args: AsrCommandArgs): Promise<BrowserCommandResult> {
@@ -186,6 +193,12 @@ export async function executeAsrToolCommand(args: AsrCommandArgs): Promise<Brows
   const roots = resolvedRoots.roots
 
   if (command === 'transcribe') {
+    if (args.maskingEnabled && config.mode === 'cloud') {
+      return say(
+        '掩码已开启：音频不会发给云端语音识别。改用本地识别，或在设置里关闭掩码。',
+        true,
+      )
+    }
     const inputRaw = positionalAfter(tokens, 'transcribe')[0]
     if (!inputRaw) return say('transcribe needs a recording: transcribe <file> [--out <path>].', true)
     const input = resolveFilePath(inputRaw, roots)
@@ -224,7 +237,7 @@ export async function executeAsrToolCommand(args: AsrCommandArgs): Promise<Brows
           ...(format ? ['--format', format] : []),
           ...(language ? ['--language', language] : []),
         ],
-        { cwd: roots.contentRoot },
+        { cwd: roots.sessionDir },
       )
       if (!run.ok) return say(run.message ?? run.stderr.trim() ?? 'Speech recognition failed.', true)
       return say(run.stdout.trim() || (out && out.ok ? `Wrote ${out.path}` : run.stderr.trim()))

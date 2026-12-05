@@ -60,6 +60,14 @@ interface PanelStackContainerProps {
    * maths — its width is its own.
    */
   botDockSlot?: React.ReactNode
+  /**
+   * A column appended to the **end of the panel row** — the request trace dock.
+   *
+   * It sits in the same scrollable row as the panels, not outside it: opening it must behave like
+   * opening another panel. The conversation keeps its minimum width and the row scrolls, instead of
+   * the dock squeezing the chat to a sliver.
+   */
+  traceDockSlot?: React.ReactNode
   /** Compact mode: single-panel, list/content toggle (mobile or narrow window) */
   isCompact?: boolean
   isResizing?: boolean
@@ -73,6 +81,7 @@ export function PanelStackContainer({
   isSidebarAndNavigatorHidden,
   isRightSidebarVisible,
   botDockSlot,
+  traceDockSlot,
   isCompact = false,
   isResizing,
 }: PanelStackContainerProps) {
@@ -95,6 +104,8 @@ export function PanelStackContainer({
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const prevCountRef = useRef(contentPanels.length)
+  const hasTraceDock = Boolean(traceDockSlot)
+  const prevHasTraceDockRef = useRef(hasTraceDock)
 
   const hasSidebar = sidebarWidth > 0
   // Desktop: navigator is shown when AppShell asks for it. Compact: navigator
@@ -117,6 +128,20 @@ export function PanelStackContainer({
     }
     prevCountRef.current = contentPanels.length
   }, [contentPanels.length, isCompact])
+
+  // The trace dock is appended at the far right of the row, so opening it has to bring it into
+  // view — the same scroll a newly pushed panel gets.
+  useEffect(() => {
+    if (hasTraceDock && !prevHasTraceDockRef.current && scrollRef.current && !isCompact) {
+      requestAnimationFrame(() => {
+        scrollRef.current?.scrollTo({
+          left: scrollRef.current.scrollWidth,
+          behavior: 'smooth',
+        })
+      })
+    }
+    prevHasTraceDockRef.current = hasTraceDock
+  }, [hasTraceDock, isCompact])
 
   const transition = (isResizing || isCompact) ? { duration: 0 } : PANEL_SPRING
 
@@ -269,7 +294,9 @@ export function PanelStackContainer({
             <Fragment key={entry.id}>
             <PanelSlot
               entry={entry}
-              isOnly={visiblePanels.length === 1}
+              // A lone panel only stretches when nothing follows it: with the trace dock in the
+              // row, it keeps its minimum width and the row scrolls, exactly like a new panel.
+              isOnly={visiblePanels.length === 1 && !hasTraceDock}
               isFocusedPanel={isMultiPanel ? entry.id === focusedPanelId : true}
               isSidebarAndNavigatorHidden={isSidebarAndNavigatorHidden}
               isAtLeftEdge={index === 0 && isLeftEdge}
@@ -277,6 +304,7 @@ export function PanelStackContainer({
                 index === visiblePanels.length - 1
                 && !isRightSidebarVisible
                 && !(isAssistantPanel && botDockSlot)
+                && !hasTraceDock
               }
               proportion={entry.proportion}
               isCompact={false}
@@ -292,6 +320,7 @@ export function PanelStackContainer({
             )
           })
         )}
+        {traceDockSlot}
       </motion.div>
     </div>
   )

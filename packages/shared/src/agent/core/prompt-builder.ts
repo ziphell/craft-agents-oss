@@ -13,6 +13,7 @@
  */
 
 import { isLocalMcpEnabled } from '../../workspaces/storage.ts';
+import { resolve } from 'node:path';
 import { formatPreferencesForPrompt } from '../../config/preferences.ts';
 import { formatSessionState } from '../mode-manager.ts';
 import { getDateTimeContext, getWorkingDirectoryContext } from '../../prompts/system.ts';
@@ -63,6 +64,11 @@ export class PromptBuilder {
    * it goes out when the mode is set or changed, not on every turn. See buildSessionModeBlock().
    */
   private announcedSessionMode: SessionMode | null | typeof MODE_NOT_ANNOUNCED = MODE_NOT_ANNOUNCED;
+  /**
+   * Whether the announced block carried a project folder. A plan can be announced without one
+   * and re-announced once the conversation is bound, so the same mode can need a new block.
+   */
+  private announcedSessionModeHadProject = false;
   private stableDeveloperContextCache: { workingDirectory: string | undefined; value: string | null } | null = null;
 
   constructor(config: PromptBuilderConfig) {
@@ -132,9 +138,12 @@ export class PromptBuilder {
     // Date/time first (kept on the user tail to preserve prompt caching)
     parts.push(getDateTimeContext());
 
-    // Session state (permission mode, plans folder path, data folder path, project folder path).
-    // Only this volatile builder may consume the one-shot mode-change signal.
+    // Session state (permission mode, the conversation's own folder, plans/data folder paths,
+    // project folder path). Only this volatile builder may consume the one-shot mode-change signal.
     const sessionId = this.config.session?.id ?? `temp-${Date.now()}`;
+    // Every conversation has its own folder: artifacts live there and tool commands count
+    // relative paths from it. It is the one path line that is never conditional on a project.
+    const sessionFolderPath = getSessionPath(this.workspaceRootPath, sessionId);
     const plansFolderPath = options.plansFolderPath ??
       getSessionPlansPath(this.workspaceRootPath, sessionId);
     const dataFolderPath = options.dataFolderPath ??
@@ -143,6 +152,7 @@ export class PromptBuilder {
     // one, and a session in no project names none — so it travels only when a caller resolved it.
     const projectFolderPath = options.projectFolderPath;
     parts.push(formatSessionState(sessionId, {
+      sessionFolderPath,
       plansFolderPath,
       dataFolderPath,
       projectFolderPath,
@@ -152,7 +162,7 @@ export class PromptBuilder {
     // The session's work mode (`goal`/`spec`/`plan`), announced once when it is set or changed.
     // It rides the user tail for the same reason as the blocks above: the mode's rules must not
     // live in the cached system prefix, or setting/changing a mode would invalidate it.
-    const modeBlock = this.buildSessionModeBlock(options.projectFolderPath);
+    const modeBlock = this.buildSessionModeBlock(options.projectFolderPath, plansFolderPath);
     if (modeBlock) {
       parts.push(modeBlock);
     }
@@ -182,31 +192,40 @@ export class PromptBuilder {
    * change costs only the tail of the new message — never the history behind it.
    *
    * The live mode is read from the session config, which the session layer keeps current through
-   * `setSessionMode()`; a change is detected by comparing against the last announced value. A mode
-   * on a session with no project folder names nowhere, so it renders as absent and is deliberately
-   * left un-announced so it can go out once the session is bound.
+   * `setSessionMode()`; a change is detected by comparing against the last announced value. A
+   * `goal` or `spec` on a session with no project folder names nowhere, so it renders as absent
+   * and is deliberately left un-announced so it can go out once the session is bound. A `plan`
+   * does not need a project: it is execution, written into the conversation's own folder.
+   *
+   * The folder it names is the one this mode writes into: the project folder for `goal` and
+   * `spec`, the conversation's own `plans/` folder for `plan`. When the conversation belongs to
+   * a project, a plan also names that folder, because it reads the spec it serves from there.
    */
-  private buildSessionModeBlock(projectFolderPath?: string): string | null {
+  private buildSessionModeBlock(projectFolderPath: string | undefined, plansFolderPath: string): string | null {
     const mode = this.config.session?.mode ?? null;
 
-    if (mode === this.announcedSessionMode) {
+    if (mode === this.announcedSessionMode && Boolean(projectFolderPath) === this.announcedSessionModeHadProject) {
       return null;
     }
 
     // Mode off: nothing to say, and remember it so "off" is not re-checked every turn.
     if (mode == null) {
       this.announcedSessionMode = null;
+      this.announcedSessionModeHadProject = false;
       return null;
     }
 
-    // Mode on but no project folder to point at: the block would name nowhere. Leave it
-    // un-announced so it still goes out once a folder exists (or on the next mode change).
-    if (!projectFolderPath) {
+    // The goal and the specifications live in the project folder, so a session in no project has
+    // nowhere to write them. A plan is different: execution lives in this conversation's own
+    // plans folder, so it is offered and announced even with no project bound.
+    const folderPath = mode === 'plan' ? plansFolderPath : projectFolderPath;
+    if (!folderPath) {
       return null;
     }
 
     this.announcedSessionMode = mode;
-    return formatModeContextForPrompt({ mode, folderPath: projectFolderPath });
+    this.announcedSessionModeHadProject = Boolean(projectFolderPath);
+    return formatModeContextForPrompt({ mode, folderPath, projectFolderPath });
   }
 
   /**
@@ -274,9 +293,13 @@ export class PromptBuilder {
    */
   getWorkingDirectoryContext(): string | null {
     const sessionId = this.config.session?.id;
-    const effectiveWorkingDir = this.config.session?.workingDirectory ??
-      (sessionId ? getSessionPath(this.workspaceRootPath, sessionId) : undefined);
-    const isSessionRoot = !this.config.session?.workingDirectory && !!sessionId;
+    const sessionDir = sessionId ? getSessionPath(this.workspaceRootPath, sessionId) : undefined;
+    const configured = this.config.session?.workingDirectory;
+    const effectiveWorkingDir = configured ?? sessionDir;
+    // A project-bound conversation now defaults its working directory to the session folder.
+    // That is the session root, not a directory the user chose — say so in the prompt.
+    const isSessionRoot =
+      !!sessionDir && (!configured || resolve(configured) === resolve(sessionDir));
 
     return getWorkingDirectoryContext(
       effectiveWorkingDir,
@@ -289,7 +312,12 @@ export class PromptBuilder {
     // Developer context is only for an explicitly selected CWD. The default
     // session folder can contain attachments/plans but should not be treated as
     // a code repository even if it happens to live under git-controlled storage.
-    return this.config.session?.workingDirectory;
+    const workingDirectory = this.config.session?.workingDirectory;
+    if (!workingDirectory) return undefined;
+    const sessionId = this.config.session?.id;
+    const sessionDir = sessionId ? getSessionPath(this.workspaceRootPath, sessionId) : undefined;
+    if (sessionDir && resolve(workingDirectory) === resolve(sessionDir)) return undefined;
+    return workingDirectory;
   }
 
   getStableDeveloperContext(): string | null {

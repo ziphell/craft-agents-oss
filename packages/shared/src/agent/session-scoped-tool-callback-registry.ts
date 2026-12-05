@@ -53,6 +53,26 @@ export interface SessionScopedToolCallbacks {
   getImageModelFn?: () => string | undefined;
 
   /**
+   * Mask one outbound picture for this session. The backend registers it so `call_llm`
+   * pictures take the same white-list path as an attached image; absent means masking is
+   * off, and the picture is sent as read.
+   */
+  maskImageFn?: import('./llm-tool.ts').MaskImageFn;
+
+  /**
+   * Mask text a tool read from disk before it leaves for another model. The backend registers
+   * it so `call_llm` attachment contents and transcripts take the same masking path as the
+   * session's own egress; absent means masking is off.
+   */
+  maskTextFn?: (text: string) => Promise<string>;
+
+  /**
+   * Whether this session's masking switch is on. Callbacks exist even when it is off (they are
+   * identity then), so a tool that must not fall back to raw media asks this instead.
+   */
+  maskingEnabledFn?: () => boolean;
+
+  /**
    * The phone attached to this machine, or `undefined` when there is none.
    *
    * Resolved per call, not once per session: a phone comes and goes with a cable, and a cached

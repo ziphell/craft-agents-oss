@@ -40,7 +40,7 @@ Hub（编排） ──delegate:invoke(agent)──► 设备 App（执行）
 | interaction / unattended | 审批只看 hub；没有设备侧交互 |
 | delegation chain / depth | 不做多跳 |
 | agent memory | instructions 来自 `AGENTS.md` |
-| per-delegate workingDirectory / 授权目录 | cwd 来自连接层或 workspace 配置；本次连接层不做 |
+| per-delegate workingDirectory / 授权目录 | cwd 来自连接层或 conversation 绑定项目；本次连接层不做 |
 | 设备侧审批 / approval-request | 审批只看 hub；设备侧不弹审批 |
 | AgentSummary 里的 models / requires | 执行侧自己决定，hub 不需要按模型/条件选 |
 
@@ -103,7 +103,7 @@ App    ──device link─► Hub     client:device:exec / fs / browser（原�
 | **Grant** | 后台授权：某 hub 可以调用某 workspace 的 agent | 见 §5 |
 
 ```text
-Hub ──delegate:invoke(agentId, prompt, cwd?)──► Agent = Workspace
+Hub ──delegate:invoke(agentId, prompt)──► Agent = Workspace
                                                    │
                                                    ├── Session ──► 最终文本 + artifacts
                                                    │
@@ -222,11 +222,11 @@ type TaskState =
   `CONVERSATION_NOT_FOUND`。
 - **每个 task 是一个 turn**：有自己的 `prompt` 和 `requestId`；conversation 的历史连续累积。
 - **同一 conversation 一次只有一个未结束的 turn**：并发 invoke → `TASK_CONFLICT`。
-- **远端没有 projectId 参数**：project 只是 cwd 下的目录；如果 workspace 配置的 cwd 落在
-  某个 project 目录，执行侧按路径注入 project memory。
+- **远端没有 projectId 参数**：cwd 来自连接层或 conversation 绑定项目；执行侧按 cwd 路径
+  判断它是否落在某个 project 目录，是则注入该 project 的 memory。
 - **远端同一 `Meta.requestId` 重复提交返回同一 `taskId`。**
-- 没有 budget、outputs、interaction、workingDirectory。cwd 来自连接层或 workspace 配置；
-  未配置就为空。hub 的节点超时是本地策略，通过 `delegate:cancel` 传播。
+- 没有 budget、outputs、interaction、workingDirectory。cwd 来自连接层或 conversation 绑定项目；
+  都没有就用会话文件夹。hub 的节点超时是本地策略，通过 `delegate:cancel` 传播。
 
 ### 4.5 结果（`delegate:get` / terminal）
 
@@ -347,8 +347,8 @@ interface Grant {
 3. 解析 conversation：传了 `conversationId` → 载入并校验归属，**复用该 child session，不新建**
    （远端按 `principalId + agentId`，本地按 workspace；未知/过期/别人的 →
    `CONVERSATION_NOT_FOUND`）；没传 → 新建 child session，生成 `conversationId`。
-4. 确定 cwd：连接层配置（本次不做）`??` `workspace.defaults.workingDirectory`；
-   两者都没有就不设 cwd。
+4. 确定 cwd：连接层配置（本次不做）`??` conversation 绑定项目的 `workingDirectory`；
+   两者都没有就用会话文件夹。workspace 不提供默认工作目录。
 5. 在 child session 上创建本次 turn：`deviceId`、`agentId`、`workspaceId`、`workingDirectory?`、
    `role = worker`。同一 conversation 已有未结束的 turn → `TASK_CONFLICT`。
 6. 注入 workspace 的 `AGENTS.md` / `CLAUDE.md`；按 `WorkspaceConfig.defaults` 和 sources / skills
@@ -371,14 +371,14 @@ interface Grant {
 | 工具开关 / 策略 | app 级 settings |
 
 - **没有 memory**：跨会话的项目知识进 `projects/<slug>/MEMORY.md`；workspace 级规则进 `AGENTS.md`。
-- **没有 workingDirectory**：cwd 来自连接层或 workspace 配置；本次连接层不做，未配置则 session 无 cwd。
+- **没有 workingDirectory**：cwd 来自连接层或 conversation 绑定项目；本次连接层不做，未配置则用会话文件夹。
 - **没有 delegate 工具**：配置里写了也拒绝保存/启动。
 - 要不同的人格或配置，就再建一个 workspace；不在同一个 workspace 里做多 agent。
 
 ### 6.3 工作目录
 
-- `cwd = 连接层配置（本次不做）?? workspace.defaults.workingDirectory`；两者都没有就**不设 cwd**，
-  和当前 session 可以没有工作目录一致。
+- `cwd = 连接层配置（本次不做）?? conversation 绑定项目的 workingDirectory`；两者都没有就用
+  会话文件夹。workspace 本身不是默认工作目录。
 - 不由 delegate 传，也不做远端路径授权。
 - **cwd 落在某个 project 的目录时**，执行侧按该 project 注入 project memory；
   否则只用 workspace 级上下文。
@@ -479,7 +479,7 @@ interface AgentExecutor {
 - **流式**：`delta` 只含助手可见回答，不含 tool 参数/结果。
 - **审批**：不跨设备；hub 在委派前决定，设备侧不弹审批。
 - **历史**：完整过程留在设备侧；hub 只拿最终文本 + artifacts。
-- **cwd**：不由远端传；只来自连接层或 workspace 配置。
+- **cwd**：不由远端传；只来自连接层或 conversation 绑定项目，未配置则用会话文件夹。
 
 ---
 
@@ -543,7 +543,7 @@ workingDirectory?, state, errorCode
 |---|---|
 | 一个 workspace 一个人格 | 已定；需要不同行为就再建一个 workspace |
 | workspace 名称作为 agent 名称 | 是；`agentId` 用 workspaceId，改名不影响 |
-| 连接层工作目录 | 本次不做；cwd 取 workspace 配置，未设置则无 cwd |
+| 连接层工作目录 | 本次不做；cwd 取连接层或绑定项目，未设置则用会话文件夹 |
 | conversation 保留 | 设备侧 TTL；过期 → `CONVERSATION_NOT_FOUND` |
 | 同一 conversation 并发 | 一次一个 task；第二个 → `TASK_CONFLICT`；UI 侧自己排队 |
 | `delta` 是否可关 | 默认发；hub 可忽略，最终文本为准 |

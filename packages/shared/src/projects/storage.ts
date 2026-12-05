@@ -24,8 +24,6 @@ import { basename, extname, join, relative } from 'path';
 import { randomUUID } from 'crypto';
 import { atomicWriteFileSync, readJsonFileSync, getMimeType } from '../utils/files.ts';
 import { kindOfPath } from '../library/merge.ts';
-import { readGenerationRecord, writeGenerationRecord } from '../provenance/storage.ts';
-import { toPosix } from '../provenance/paths.ts';
 import { generateUniqueSlug } from '../utils/slug.ts';
 import { debug } from '../utils/debug.ts';
 import { expandPath, toPortablePath } from '../utils/paths.ts';
@@ -249,20 +247,6 @@ export function loadProjectById(
   const project = loadWorkspaceProjects(workspaceRootPath).find((p) => p.config.id === projectId) ?? null;
   projectByIdCache.set(key, { readAt: now, project });
   return project;
-}
-
-/**
- * Whether a project lets the agent cut video (`reel_tool`).
- *
- * Off unless the project says so, and off for a conversation that is in no project: a cut lives in
- * the project's own `reels/` folder, which is the only place one belongs.
- */
-export function isAgentEditingEnabled(
-  workspaceRootPath: string,
-  projectId: string | undefined,
-): boolean {
-  if (!projectId) return false;
-  return loadProjectById(workspaceRootPath, projectId)?.config.agentEditing === true;
 }
 
 /**
@@ -500,26 +484,6 @@ function mayHardLink(sourcePath: string): boolean {
   return kind === 'image' || kind === 'video' || kind === 'audio';
 }
 
-/**
- * A generated file's note follows it into the library.
- *
- * The note is what makes a file an *asset with a source* rather than a copy with a name. It is
- * rewritten to point at the asset's own path, so provenance and the library agree on one spelling.
- * A note that cannot be written is a lost line of history, never a failed copy.
- */
-function carryGenerationRecord(sourcePath: string, targetPath: string, projectPath: string): void {
-  try {
-    const record = readGenerationRecord(sourcePath)
-    if (!record) return
-    writeGenerationRecord(targetPath, {
-      ...record,
-      file: toPosix(relative(projectPath, targetPath)),
-    })
-  } catch (error) {
-    debug('[writeProjectAsset] Failed to carry generation record:', sourcePath, error)
-  }
-}
-
 function writeProjectAsset(
   workspaceRootPath: string,
   projectSlug: string,
@@ -528,17 +492,17 @@ function writeProjectAsset(
   if (!projectExists(workspaceRootPath, projectSlug)) {
     throw new Error(`Project not found: ${projectSlug}`);
   }
-  return writeAssetToContentRoot(getProjectPath(workspaceRootPath, projectSlug), input);
+  return writeAssetToRoot(getProjectPath(workspaceRootPath, projectSlug), input);
 }
 
 /**
- * The folder-level form: copy a file into `<contentRoot>/assets/`, note included.
+ * The folder-level form: copy a file into `<root>/assets/`, note included.
  *
  * A project's root is its folder; a conversation outside a project has a root too (its session
  * folder), so the library's `add` works in both without a second copy of this logic.
  */
-function writeAssetToContentRoot(contentRoot: string, input: UploadProjectAssetInput): AddedProjectAsset {
-  const assetsDir = join(contentRoot, 'assets');
+function writeAssetToRoot(rootDir: string, input: UploadProjectAssetInput): AddedProjectAsset {
+  const assetsDir = join(rootDir, 'assets');
   if (!existsSync(assetsDir)) mkdirSync(assetsDir, { recursive: true });
 
   const safeName = sanitizeAssetFilename(input.filename);
@@ -554,7 +518,6 @@ function writeAssetToContentRoot(contentRoot: string, input: UploadProjectAssetI
       throw new Error(`Source file does not exist: ${input.sourcePath}`);
     }
     linked = placeSourceFile(input.sourcePath, targetPath, input.link === true && mayHardLink(input.sourcePath));
-    carryGenerationRecord(input.sourcePath, targetPath, contentRoot);
   } else {
     throw new Error('uploadProjectAsset requires one of: base64, text, sourcePath');
   }

@@ -5,45 +5,10 @@
  */
 export const RPC_CHANNELS = {
   /**
-   * This machine's own generators.
-   *
-   * A card's ✨ is a request to draw something, not a request to have a conversation about drawing
-   * something. These channels are what makes that true in a browser tab as well as on the desktop:
-   * the work happens against a configured API account, and the caller only ever sees a path to the
-   * file that came out.
-   */
-  media: {
-    /** Draw a picture through a configured *channel* (an API account). */
-    GENERATE: "media:generate",
-    /** One generation task, by the path its artifact will take. `null` when nothing is running. */
-    TASK: "media:task",
-    /** Start a failed or cancelled task again from the request it stored. */
-    RETRY: "media:task:retry",
-    /** A task moved: submitted, still running, landed, failed. Pushed to the workspace. */
-    TASK_CHANGED: "media:taskChanged",
-    /** The channels this machine has, so a card can offer them by name. */
-    CHANNELS: "media:channels",
-    /** Write the channel list back (the settings page is the only caller). */
-    CHANNELS_SAVE: "media:channels:save",
-    /** Ask a channel's account whether its key works and which models it lists. */
-    PROBE: "media:channels:probe",
-    /** The object storage that hosts reference files for providers that need a public URL. */
-    OBJECT_STORAGE: "media:objectStorage",
-    /** Write the object storage settings back (the secret goes to the credential store). */
-    OBJECT_STORAGE_SAVE: "media:objectStorage:save",
-    /** Upload a probe, read it back through the public URL, and remove it. */
-    OBJECT_STORAGE_TEST: "media:objectStorage:test",
-    /** What the agent may generate, and where speech runs — the person's choices, not an account. */
-    SETTINGS: "media:settings",
-    /** Write those choices back. */
-    SETTINGS_SAVE: "media:settings:save",
-  },
-
-  /**
    * Speech to text on this machine.
    *
    * No account and no network: the model is a directory of ONNX files, and the work is done by
-   * `asr-tool` in its own process. These channels are what the settings page and the canvas read.
+   * `asr-tool` in its own process. These channels are what the settings page reads.
    */
   asr: {
     /** The local engine's settings, where they are read from, and what cannot be read. */
@@ -85,7 +50,7 @@ export const RPC_CHANNELS = {
     PRUNE: "trace:prune",
     /** The index lines for a session, newest first — what the panel lists. */
     LIST: "trace:list",
-    /** One entry's body, with image bytes elided so a panel can draw it. */
+    /** One entry's body. Image bytes are kept so the panel can draw the picture. */
     ENTRY: "trace:entry",
     /** Full-text search inside this session's trace — which turn said it. */
     SEARCH: "trace:search",
@@ -723,9 +688,8 @@ export const RPC_CHANNELS = {
   projects: {
     GET: "projects:get",
     GET_ONE: "projects:getOne",
-    LAYERS: "projects:layers",
-    /** What this project's files were made from — read off the notes beside them. */
-    PROVENANCE: "projects:provenance",
+    /** Plans written by this project's conversations — read from their session folders. */
+    PLANS: "projects:plans",
     /** Recursive file tree of a project's own folder, for the session info panel. */
     FILES: "projects:getFiles",
     CREATE: "projects:create",
@@ -749,6 +713,15 @@ export const RPC_CHANNELS = {
     WATCH_FILES: "projects:watchFiles",
     UNWATCH_FILES: "projects:unwatchFiles",
     FILES_CHANGED: "projects:filesChanged",
+  },
+  reels: {
+    /**
+     * Record media files the person picked for a cut from outside the workspace.
+     *
+     * The media host serves the workspaces root only; this is the one narrow addition — exact
+     * files chosen in a dialog, never a directory.
+     */
+    ALLOW_MEDIA: "reels:allowMedia",
   },
   /**
    * Creations — the works an agent produced, derived from the transcripts.
@@ -902,36 +875,6 @@ export const RPC_CHANNELS = {
     DISMISS_PENDING_SENDER: "messaging:access:dismissPending",
     ALLOW_PENDING_SENDER: "messaging:access:allowPending",
     SET_BINDING_ACCESS: "messaging:access:setBindingAccess",
-  },
-
-  /**
-   * Canvases — a project's one board (`<project>/canvas.json`).
-   *
-   * A person and an agent edit the same document, so every write goes through the store that owns
-   * the revision counter and the undo stack: APPLY is a batch of operations, and the answer says
-   * what landed. OPEN/CLOSE are what give a canvas its history — see canvas/store.ts.
-   *
-   * LIST/CREATE/DELETE are kept for older clients; the app now has one canvas per project and
-   * these answer that singleton.
-   */
-  canvas: {
-    /** The project's one canvas, without opening anything. */
-    LIST: "canvas:list",
-    /** Create the project's canvas if it does not exist; answers the singleton slug and document. */
-    CREATE: "canvas:create",
-    /** The panel is showing a canvas: it owns the document and its undo stack from here. */
-    OPEN: "canvas:open",
-    /** The panel stopped showing it. The last one out takes the history with it. */
-    CLOSE: "canvas:close",
-    /** Read a canvas without holding it (a preview). The editor's copy wins while one is open. */
-    READ: "canvas:read",
-    /** The editor saving what it holds: `{ doc, expectedRevision, ids }`. */
-    WRITE: "canvas:write",
-    /** Pan/zoom. Written to the file, never revisioned and never undoable. */
-    VIEWPORT: "canvas:viewport",
-    DELETE: "canvas:delete",
-    /** A canvas moved: the editor saved it, or someone wrote it with nobody watching. */
-    CHANGED: "canvas:changed",
   },
 } as const;
 

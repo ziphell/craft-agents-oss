@@ -31,7 +31,7 @@ describe('buildProjectLayers', () => {
 
     expect(report.goal).toBeNull();
     expect(report.entry).toBeNull();
-    expect(report.pieces).toEqual([]);
+    expect(report.specs).toEqual([]);
     expect(report.files).toEqual([]);
     expect(report.brokenLinkNotices).toEqual([]);
     expect(report.dir).toBe(getProjectPath(workspaceRoot, slug));
@@ -50,11 +50,11 @@ describe('buildProjectLayers', () => {
 
     // The entry is the specification's first row whether or not it states anything.
     expect(report.entry?.name).toBe('spec.md');
-    // Each layer file is one piece, grouped by the stem its name carries — a spec in a subfolder
-    // keeps its subfolder in the stem, and its title is its own first heading.
-    expect(report.pieces).toEqual([
-      { stem: 'cart', spec: { file: 'cart.spec.md', title: 'Cart total' }, plan: null },
-      { stem: 'docs/flows', spec: { file: 'docs/flows.spec.md', title: 'Checkout flows' }, plan: null },
+    // Each spec is one file; its folder-relative path is its identity, and its title is its own
+    // first heading.
+    expect(report.specs).toEqual([
+      { file: 'cart.spec.md', title: 'Cart total' },
+      { file: 'docs/flows.spec.md', title: 'Checkout flows' },
     ]);
     expect(report.files).toEqual([]);
   });
@@ -84,9 +84,9 @@ describe('buildProjectLayers', () => {
     expect(report.brokenLinkNotices).toHaveLength(1);
   });
 
-  // A spec and a plan that share a stem are the two layers of **one** piece of work: the report
-  // groups them by stem rather than listing the files twice.
-  it('groups a spec and a plan that share a stem into one piece', () => {
+  // A plan is execution, not a project layer: a `*.plan.md` a person keeps in the project folder
+  // is material, and the report names no plan of its own.
+  it('treats a plan file in the project folder as material', () => {
     const { slug } = createProject(workspaceRoot, { name: 'Cart' });
     const dir = getProjectPath(workspaceRoot, slug);
 
@@ -95,54 +95,30 @@ describe('buildProjectLayers', () => {
 
     const report = buildProjectLayers(workspaceRoot, slug);
 
-    expect(report.pieces).toEqual([
-      {
-        stem: 'cart',
-        spec: { file: 'cart.spec.md', title: 'Cart total' },
-        plan: { file: 'cart.plan.md', title: 'How the total is computed' },
-      },
+    expect(report.specs).toEqual([
+      { file: 'cart.spec.md', title: 'Cart total' },
     ]);
-    expect(report.files).toEqual([]);
+    expect(report.files.map((file) => file.name)).toEqual(['cart.plan.md']);
   });
 
-  // A plan written with no spec beside it is still one piece: the missing layer is simply absent,
-  // and the report raises nothing about it.
-  it('makes a piece out of a plan that has no spec', () => {
-    const { slug } = createProject(workspaceRoot, { name: 'Cart' });
-    const dir = getProjectPath(workspaceRoot, slug);
-
-    writeFileSync(join(dir, 'cart.plan.md'), '# How the total is computed\n');
-
-    const report = buildProjectLayers(workspaceRoot, slug);
-
-    expect(report.pieces).toEqual([
-      { stem: 'cart', spec: null, plan: { file: 'cart.plan.md', title: 'How the total is computed' } },
-    ]);
-  });
-
-  // The stem is the file's path relative to the folder with its layer suffix stripped, so two
-  // files in a subfolder are paired by `docs/cart` rather than by `cart`.
-  it('pairs layers in a subfolder by their folder-relative stem', () => {
+  // A spec in a subfolder keeps its folder in its identity; there is no second layer to pair it
+  // with any more.
+  it('reads a spec in a subfolder by its folder-relative path', () => {
     const { slug } = createProject(workspaceRoot, { name: 'Cart' });
     const dir = getProjectPath(workspaceRoot, slug);
 
     mkdirSync(join(dir, 'docs'), { recursive: true });
     writeFileSync(join(dir, 'docs', 'cart.spec.md'), '# Cart total\n');
-    writeFileSync(join(dir, 'docs', 'cart.plan.md'), '# How the total is computed\n');
 
     const report = buildProjectLayers(workspaceRoot, slug);
 
-    expect(report.pieces).toEqual([
-      {
-        stem: 'docs/cart',
-        spec: { file: 'docs/cart.spec.md', title: 'Cart total' },
-        plan: { file: 'docs/cart.plan.md', title: 'How the total is computed' },
-      },
+    expect(report.specs).toEqual([
+      { file: 'docs/cart.spec.md', title: 'Cart total' },
     ]);
   });
 
-  // The goal is the root `goal.md`, read as its own layer — not as material, and not as a piece.
-  it('reads the root goal.md as the goal, out of the material and the pieces', () => {
+  // The goal is the root `goal.md`, read as its own layer — not as material, and not as a spec.
+  it('reads the root goal.md as the goal, out of the material and the specs', () => {
     const { slug } = createProject(workspaceRoot, { name: 'Cart' });
     const dir = getProjectPath(workspaceRoot, slug);
 
@@ -153,7 +129,7 @@ describe('buildProjectLayers', () => {
 
     expect(report.goal?.file.name).toBe('goal.md');
     expect(report.goal?.title).toBe('Why the cart exists');
-    expect(report.pieces.map((piece) => piece.stem)).toEqual(['cart']);
+    expect(report.specs.map((spec) => spec.file)).toEqual(['cart.spec.md']);
     expect(report.files).toEqual([]);
   });
 });

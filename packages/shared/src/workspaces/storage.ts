@@ -21,7 +21,6 @@ import {
 import { join } from 'path';
 import { homedir } from 'os';
 import { randomUUID } from 'crypto';
-import { expandPath, toPortablePath } from '../utils/paths.ts';
 import { atomicWriteFileSync, readJsonFileSync } from '../utils/files.ts';
 import { CONFIG_DIR, DEFAULT_CONFIG_DIR_NAME } from '../config/paths.ts';
 import { getDefaultStatusConfig, saveStatusConfig, ensureDefaultIconFiles } from '../statuses/storage.ts';
@@ -123,6 +122,22 @@ export function getWorkspaceTweaksPath(rootPath: string): string {
   return join(rootPath, TWEAKS_DIRNAME);
 }
 
+/**
+ * Directory name (under a workspace root) holding cuts (`.reel` documents).
+ *
+ * Workspace level, like `tweaks/`: a cut is a standing document rather than something one
+ * project owns, so every conversation can open and edit one regardless of its project binding.
+ */
+export const REELS_DIRNAME = 'reels';
+
+/**
+ * Get path to the workspace reels directory.
+ * @param rootPath - Absolute path to workspace root folder
+ */
+export function getWorkspaceReelsPath(rootPath: string): string {
+  return join(rootPath, REELS_DIRNAME);
+}
+
 // ============================================================
 // Config Operations
 // ============================================================
@@ -137,11 +152,6 @@ export function loadWorkspaceConfig(rootPath: string): WorkspaceConfig | null {
 
   try {
     const config = readJsonFileSync<WorkspaceConfig>(configPath);
-
-    // Expand path variables in defaults for portability
-    if (config.defaults?.workingDirectory) {
-      config.defaults.workingDirectory = expandPath(config.defaults.workingDirectory);
-    }
 
     // Compatibility: accept canonical or legacy permission mode names on read
     if (config.defaults?.permissionMode && typeof config.defaults.permissionMode === 'string') {
@@ -186,13 +196,6 @@ export function saveWorkspaceConfig(rootPath: string, config: WorkspaceConfig): 
     ...config,
     updatedAt: Date.now(),
   };
-
-  if (storageConfig.defaults?.workingDirectory) {
-    storageConfig.defaults = {
-      ...storageConfig.defaults,
-      workingDirectory: toPortablePath(storageConfig.defaults.workingDirectory),
-    };
-  }
 
   // Use atomic write to prevent corruption on crash/interrupt
   atomicWriteFileSync(join(rootPath, 'config.json'), JSON.stringify(storageConfig, null, 2));
@@ -345,7 +348,6 @@ export function createWorkspaceAtPath(
     permissionMode: globalDefaults.workspaceDefaults.permissionMode,
     cyclablePermissionModes: globalDefaults.workspaceDefaults.cyclablePermissionModes,
     enabledSourceSlugs: [],
-    workingDirectory: undefined,
     ...defaults, // User-provided defaults override global defaults
   };
 

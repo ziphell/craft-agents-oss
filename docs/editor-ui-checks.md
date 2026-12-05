@@ -51,7 +51,7 @@ bun run electron:build:renderer && bun scripts/md-editor-buildcheck.ts
 #    browser_tool: evaluate localStorage.setItem('playground-selected-component','markdown-editor-source')
 #    browser_tool: reload ; evaluate --file … ; evaluate window.__selfcheck   ← 6 checks
 #
-#    `--file` resolves a relative path from the workspace root, so pass an absolute repo path.
+#    `--file` resolves a relative path from the conversation's own folder, so pass an absolute repo path.
 ```
 
 `scripts/md-editor-buildcheck.ts` looks for one marker per behaviour inside the built bundle

@@ -9,6 +9,7 @@ import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS, expandPath
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { isReelPath } from '@craft-agent/shared/reel/document'
+import { allowReelMedia } from '@craft-agent/shared/reel/media-allowlist'
 import { resizeImageForAPI, inspectImageBuffer, officeToMarkdown } from '@craft-agent/server-core/services'
 import { runCliTool } from '../../services/cli-tool.ts'
 import { sanitizeFilename, validateFilePath, getWorkspaceAllowedDirs, resolveWorkspacePath } from '@craft-agent/server-core/handlers'
@@ -24,6 +25,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.file.WRITE,
   RPC_CHANNELS.file.WRITE_BINARY,
   RPC_CHANNELS.file.DELETE_EDIT,
+  RPC_CHANNELS.reels.ALLOW_MEDIA,
   RPC_CHANNELS.file.OPEN_DIALOG,
   RPC_CHANNELS.file.SAVE_DIALOG,
   RPC_CHANNELS.file.READ_ATTACHMENT,
@@ -144,6 +146,13 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       deps.platform.logger.error('deleteEdit error:', path, message)
       throw new Error(`Failed to delete cut: ${message}`)
     }
+  })
+
+  // Remember the media files a person picked for a cut outside the workspace. The media host
+  // serves the workspaces root; this adds exact files (never a directory), which is what lets a
+  // clip reference `<somewhere>/music.mp3` by absolute path without copying it.
+  server.handle(RPC_CHANNELS.reels.ALLOW_MEDIA, async (_ctx, paths: string[]) => {
+    allowReelMedia(Array.isArray(paths) ? paths : [])
   })
 
   // The binary half of `file:write`.

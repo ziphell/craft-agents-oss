@@ -41,8 +41,8 @@ import type { SessionMode } from '@craft-agent/shared/protocol'
  */
 export interface ComposerPlusMenuProps {
   disabled?: boolean
-  /** The conversation belongs to a project, so goal/spec/plan have a home. */
-  layersEnabled: boolean
+  /** The layers this conversation can take: goal/spec need a project, plan needs only itself. */
+  availableLayers: readonly SessionMode[]
   /** The layer the conversation is on, if any. */
   layerMode?: SessionMode
   attachmentCount: number
@@ -65,7 +65,7 @@ export interface ComposerPlusMenuProps {
 
 export function ComposerPlusMenu({
   disabled = false,
-  layersEnabled,
+  availableLayers,
   layerMode,
   attachmentCount,
   isProcessing,
@@ -83,11 +83,11 @@ export function ComposerPlusMenu({
   const items = React.useMemo(
     () =>
       buildComposerMenuItems({
-        layers: layersEnabled ? LAYER_COMMANDS.map(command => command.id as SessionMode) : [],
+        layers: availableLayers,
         layerMode,
         isProcessing,
       }),
-    [layersEnabled, layerMode, isProcessing],
+    [availableLayers, layerMode, isProcessing],
   )
 
   const layerCommandsById = React.useMemo(

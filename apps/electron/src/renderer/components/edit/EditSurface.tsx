@@ -6,9 +6,10 @@
  * document and exports it, a media column with searchable assets, a player over a transport bar,
  * and a timeline whose toolbar sits above a ruler and its tracks.
  *
- * What is ours is everything underneath: the document is `reels/<slug>.reel`
- * (`@craft-agent/shared/reel/document`), the media is the project's own `assets/`, and the agent
- * writes the same file through `reel_tool`. No second app, no project store, no chat.
+ * What is ours is everything underneath: the document is `<workspace>/reels/<slug>.reel`
+ * (`@craft-agent/shared/reel/document`), each clip's media is an absolute path to the file the
+ * person picked, and the agent writes the same file through `reel_tool`. No second app, no
+ * project store, no chat.
  */
 
 import { viewportPxToOwnPx } from '@/lib/input-viewport'
@@ -82,15 +83,18 @@ import {
   removeGaps,
   removeMarker,
   removeOverlay,
+  renameMarker,
   removeTrack,
   rippleDelete,
   setClipAudio,
   setClipAudioEffect,
+  setClipAutomation,
   setClipDucking,
   setClipEffect,
   setClipFade,
   setClipSpeed,
   setClipTransform,
+  renameDocument,
   setTrack,
   setTrackAudio,
   setTransition,
@@ -126,6 +130,7 @@ import {
   type EditTrack,
   type KeyframeEasing,
   type MaskKeyframe,
+  type MaskPoint,
   type MaskShape,
   type TransformKeyframe,
   type TransitionKind,
@@ -143,12 +148,15 @@ import {
 import { cuesFromOverlays, formatSrt, parseSrt } from '@craft-agent/shared/reel/srt'
 import { TEXT_TEMPLATES, type TextTemplate } from '@craft-agent/shared/reel/text-templates'
 import {
+  clearSubtitles,
   dedupeSubtitles,
   replaceSubtitleText,
   shiftSubtitles,
   styleSubtitles,
+  type SubtitleRange,
 } from '@craft-agent/shared/reel/subtitles'
 import { analyzeBeats, clipBeatsOf } from '@craft-agent/shared/reel/beats'
+import { arrangeOnCutPoints, type ArrangeSource } from '@craft-agent/shared/reel/arrange'
 import { toFcpxml } from '@craft-agent/shared/reel/fcpxml'
 import { toJianyingDraft } from '@craft-agent/shared/reel/jianying'
 import { exportPlanOf } from '@craft-agent/shared/reel/export-job'
@@ -178,14 +186,16 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 type SaveState = 'idle' | 'loading' | 'saving' | 'saved' | 'error' | 'conflict'
 type Tab = 'media' | 'text' | 'graphics' | 'effects' | 'transitions' | 'adjust'
 
 const nameOf = (path: string) => (path.split(/[\\/]/).pop() ?? path)
 const cutNameOf = (path: string) => reelNameOf(path)
-const absolute = (folder: string, relative: string) =>
-  `${folder.replace(/[\\/]+$/, '')}/${relative.replace(/^[\\/]+/, '')}`
+/** Cuts and their media are absolute paths now; a relative one still joins the workspace root. */
+const absolute = (root: string, src: string) =>
+  /^([a-zA-Z]:[\\/]|[\\/])/.test(src) ? src : `${root.replace(/[\\/]+$/, '')}/${src.replace(/^[\\/]+/, '')}`
 
 const VIDEO = /\.(mp4|mov|m4v|webm|mkv)$/i
 const IMAGE = /\.(png|jpe?g|webp|gif|avif)$/i
@@ -360,6 +370,58 @@ function OverlayInspector({
                 </option>
               ))}
             </select>
+          </div>
+          {overlay.animation ? (
+            <div className="flex items-center gap-1.5">
+              <span className="w-12 shrink-0 text-muted-foreground">{t('edit.animationIn')}</span>
+              <input
+                type="number"
+                min={0}
+                max={5}
+                step={0.1}
+                defaultValue={overlay.animation.inDuration ?? 0.4}
+                key={`in-${overlay.id}-${overlay.animation.inDuration ?? ''}`}
+                onBlur={(event) =>
+                  onChange({
+                    animation: {
+                      ...overlay.animation!,
+                      inDuration: Math.max(0, Number(event.target.value) || 0),
+                    },
+                  })
+                }
+                className={`${inputClass} w-14`}
+              />
+              <span className="shrink-0 text-muted-foreground">{t('edit.animationOut')}</span>
+              <input
+                type="number"
+                min={0}
+                max={5}
+                step={0.1}
+                defaultValue={overlay.animation.outDuration ?? 0.3}
+                key={`out-${overlay.id}-${overlay.animation.outDuration ?? ''}`}
+                onBlur={(event) =>
+                  onChange({
+                    animation: {
+                      ...overlay.animation!,
+                      outDuration: Math.max(0, Number(event.target.value) || 0),
+                    },
+                  })
+                }
+                className={`${inputClass} w-14`}
+              />
+            </div>
+          ) : null}
+          <div className="flex items-center gap-2">
+            <span className="w-12 shrink-0 text-muted-foreground">{t('edit.fontFamily')}</span>
+            <input
+              defaultValue={style.fontFamily ?? ''}
+              key={`font-${overlay.id}-${style.fontFamily ?? ''}`}
+              onBlur={(event) =>
+                onChange({ style: { ...overlay.style, fontFamily: event.target.value.trim() || undefined } })
+              }
+              placeholder={t('edit.fontFamilyPlaceholder')}
+              className={`${inputClass} min-w-0 flex-1`}
+            />
           </div>
           <div className="flex items-center gap-2">
             <span className="w-12 shrink-0 text-muted-foreground">{t('edit.fontSize')}</span>
@@ -585,6 +647,31 @@ function OverlayInspector({
           onChange={(event) => setDuration(event.target.value)}
           onBlur={() => commitNumber('duration', duration)}
           className={`${inputClass} w-14`}
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        {overlay.kind === 'media' ? (
+          <>
+            <span className="shrink-0 text-muted-foreground">{t('edit.sourceIn')}</span>
+            <input
+              type="number"
+              min={0}
+              step={0.1}
+              defaultValue={overlay.in ?? 0}
+              key={`src-in-${overlay.id}-${overlay.in ?? 0}`}
+              onBlur={(event) => onChange({ in: Math.max(0, Number(event.target.value) || 0) })}
+              className={`${inputClass} w-14`}
+            />
+          </>
+        ) : null}
+        <span className="shrink-0 text-muted-foreground">{t('edit.layer')}</span>
+        <input
+          type="number"
+          step={1}
+          defaultValue={overlay.z ?? 10}
+          key={`z-${overlay.id}-${overlay.z ?? 10}`}
+          onBlur={(event) => onChange({ z: Number(event.target.value) })}
+          className={`${inputClass} w-12`}
         />
       </div>
       <div className="flex items-center gap-1.5">
@@ -914,17 +1001,12 @@ const TABS: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
 ]
 
 export function EditSurface({
-  workspaceId,
-  projectSlug,
-  projectFolder,
+  workspaceRoot,
   path,
   active = true,
 }: {
-  workspaceId: string
-  /** The project whose cuts and assets this surface edits. */
-  projectSlug: string
-  /** The project folder a cut's `src` paths are relative to. */
-  projectFolder: string
+  /** The workspace root: exports and any relative `src` resolve against it, never a project. */
+  workspaceRoot: string
   path: string
   /** False while another tab is in front: the surface is still mounted, but not the one typing. */
   active?: boolean
@@ -980,6 +1062,39 @@ export function EditSurface({
   /** The track whose name is being edited in the timeline header, and the draft it holds. */
   const [renamingTrack, setRenamingTrack] = React.useState<string | null>(null)
   const [trackNameDraft, setTrackNameDraft] = React.useState('')
+  /** The cut's own name, drafted locally so typing is one undo step. */
+  const [nameDraft, setNameDraft] = React.useState('')
+  /** Canvas settings: width, height, frame rate, and whether content scales with the height. */
+  const [canvasDraft, setCanvasDraft] = React.useState({
+    width: '1920',
+    height: '1080',
+    frameRate: '30',
+    rescale: true,
+  })
+  /** Which beat grid the auto-arrangement uses. */
+  const [arrangeMode, setArrangeMode] = React.useState<'beats' | 'downbeats'>('beats')
+  /** Optional subtitle batch range, in timeline seconds; empty means the whole cut. */
+  const [subtitleFrom, setSubtitleFrom] = React.useState('')
+  const [subtitleTo, setSubtitleTo] = React.useState('')
+
+  // Primitive dependencies: a document object changes on every edit, and resetting the drafts
+  // then would fight the person's typing.
+  const docName = doc?.name
+  const docWidth = doc?.settings.width
+  const docHeight = doc?.settings.height
+  const docFrameRate = doc?.settings.frameRate
+  React.useEffect(() => {
+    if (docName !== undefined) setNameDraft(docName)
+  }, [docName, path])
+  React.useEffect(() => {
+    if (docWidth === undefined || docHeight === undefined || docFrameRate === undefined) return
+    setCanvasDraft((previous) => ({
+      ...previous,
+      width: String(docWidth),
+      height: String(docHeight),
+      frameRate: String(docFrameRate),
+    }))
+  }, [docWidth, docHeight, docFrameRate, path])
 
   // A range belongs to one cut: opening another one starts with no range.
   React.useEffect(() => {
@@ -1163,7 +1278,6 @@ export function EditSurface({
     [pxPerSecond, seekPlayhead, snap],
   )
 
-  const fileInput = React.useRef<HTMLInputElement>(null)
   /** The hidden picker behind "import SRT". */
   const srtInput = React.useRef<HTMLInputElement>(null)
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1348,7 +1462,7 @@ export function EditSurface({
       if (known) return known
       strips.current.set(src, [])
       void (async () => {
-        const url = mediaUrl(absolute(projectFolder, src))
+        const url = mediaUrl(absolute(workspaceRoot, src))
         const video = document.createElement('video')
         video.src = url
         video.muted = true
@@ -1385,7 +1499,7 @@ export function EditSurface({
       })()
       return []
     },
-    [projectFolder],
+    [workspaceRoot],
   )
 
   /**
@@ -1421,7 +1535,7 @@ export function EditSurface({
       if (known) return known
       const loading = (async () => {
         try {
-          const response = await fetch(mediaUrl(absolute(projectFolder, src)))
+          const response = await fetch(mediaUrl(absolute(workspaceRoot, src)))
           const buffer = await response.arrayBuffer()
           const context = new AudioContext()
           const audio = await context.decodeAudioData(buffer.slice(0))
@@ -1463,7 +1577,7 @@ export function EditSurface({
       peakLoads.current.set(src, loading)
       return loading
     },
-    [projectFolder],
+    [workspaceRoot],
   )
 
   const peaksFor = React.useCallback(
@@ -1501,8 +1615,8 @@ export function EditSurface({
 
   /** `assets/x.mp4` → a URL the player can seek in (see `lib/media-url`). */
   const urlOf = React.useCallback(
-    (src: string) => (src ? mediaUrl(absolute(projectFolder, src)) : null),
-    [projectFolder],
+    (src: string) => (src ? mediaUrl(absolute(workspaceRoot, src)) : null),
+    [workspaceRoot],
   )
 
   /**
@@ -1528,43 +1642,53 @@ export function EditSurface({
     [urlOf],
   )
 
+  /** `<workspace>/reels` — the one home for cuts, their frames and their renders. */
+  const reelsRoot = React.useMemo(
+    () => `${workspaceRoot.replace(/[\\/]+$/, '')}/reels`,
+    [workspaceRoot],
+  )
+
   const refreshAssets = React.useCallback(async () => {
-    try {
-      const tree = (await window.electronAPI.getProjectFiles(workspaceId, projectSlug)) as Array<{
-        path: string
-        children?: unknown
-      }>
-      const leaves: string[] = []
-      const walk = (entries: Array<{ path: string; children?: unknown }>) => {
-        for (const entry of entries) {
-          const children = Array.isArray(entry.children)
-            ? (entry.children as Array<{ path: string; children?: unknown }>)
-            : []
-          if (children.length) walk(children)
-          else leaves.push(entry.path)
-        }
+    // A cut stores absolute paths, so the media column is: every source already in this document,
+    // plus whatever media sits in the workspace's `reels/` (and `reels/assets/`) folder.
+    const found = new Set<string>()
+    const current = docRef.current
+    if (current) {
+      for (const clip of clipsOf(current)) found.add(absolute(workspaceRoot, clip.src))
+      for (const overlay of current.overlays) {
+        if (overlay.kind === 'media' && overlay.src) found.add(absolute(workspaceRoot, overlay.src))
       }
-      walk(tree)
-      // The tree names files absolutely; a cut stores root-relative paths (`assets/a.mp4`).
-      const folder = projectFolder.replace(/[\\/]+$/, '').replace(/\\/g, '/')
-      const relative = leaves
-        .map((leaf) => leaf.replace(/\\/g, '/'))
-        .map((leaf) => (leaf.startsWith(`${folder}/`) ? leaf.slice(folder.length + 1) : leaf))
-      setAssets(relative.filter((candidate) => candidate.startsWith('assets/') && MEDIA.test(candidate)))
-    } catch {
-      setAssets([])
     }
-  }, [projectFolder, projectSlug, workspaceId])
+    for (const dir of [reelsRoot, `${reelsRoot}/assets`]) {
+      try {
+        const listing = await window.electronAPI.listServerDirectory(dir, { includeFiles: true })
+        for (const entry of listing.entries) {
+          if (!entry.isDirectory && MEDIA.test(entry.name)) found.add(entry.path)
+        }
+      } catch {
+        // The folder does not exist until the first cut or media file lands there.
+      }
+    }
+    setAssets([...found].filter((candidate) => MEDIA.test(candidate)))
+  }, [reelsRoot, workspaceRoot])
 
   React.useEffect(() => {
     void refreshAssets()
   }, [refreshAssets])
 
+  // The document arrives after the first refresh: once it is here, its own sources join the list.
+  const assetsLoadedFor = React.useRef<string | null>(null)
+  React.useEffect(() => {
+    if (!doc || assetsLoadedFor.current === path) return
+    assetsLoadedFor.current = path
+    void refreshAssets()
+  }, [doc, path, refreshAssets])
+
   const insert = React.useCallback(
     async (sources: string[]) => {
       let next = docRef.current ?? emptyDocument(cutNameOf(path))
       for (const src of sources) {
-        const duration = (await probeDuration(absolute(projectFolder, src), IMAGE.test(src))) || 5
+        const duration = (await probeDuration(absolute(workspaceRoot, src), IMAGE.test(src))) || 5
         // A recording belongs on a sound track, not on the picture track: one clip under the
         // playhead is the viewer's picture, and sound is allowed to mix.
         if (AUDIO.test(src) && tracksOf(next, 'audio').length === 0) next = addTrack(next, 'audio')
@@ -1575,30 +1699,21 @@ export function EditSurface({
       }
       commit(next)
     },
-    [commit, path, projectFolder],
+    [commit, path, workspaceRoot],
   )
 
-  const upload = React.useCallback(
-    async (files: File[]) => {
-      const added: string[] = []
-      for (const file of files) {
-        const base64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '')
-          reader.onerror = () => reject(new Error(t('canvas.readFailed')))
-          reader.readAsDataURL(file)
-        })
-        const asset = await window.electronAPI.uploadProjectAsset(workspaceId, projectSlug, {
-          filename: file.name,
-          base64,
-        })
-        added.push(`assets/${asset.filename}`)
-      }
-      await refreshAssets()
-      await insert(added)
-    },
-    [insert, projectSlug, refreshAssets, t, workspaceId],
-  )
+  /** Pick media anywhere on disk and reference it by absolute path — nothing is copied. */
+  const pickMedia = React.useCallback(async () => {
+    const chosen = await window.electronAPI.openFileDialog()
+    const media = chosen.filter((candidate) => MEDIA.test(candidate))
+    if (media.length === 0) return
+    // Picked files may live outside the workspace; the media host serves these exact paths.
+    const root = workspaceRoot.replace(/[\\/]+$/, '')
+    const outside = media.filter((candidate) => !candidate.startsWith(`${root}/`) && !candidate.startsWith(`${root}\\`))
+    if (outside.length > 0) await window.electronAPI.allowReelMedia(outside)
+    await insert(media)
+    await refreshAssets()
+  }, [insert, refreshAssets, workspaceRoot])
 
   // ── Playback ─────────────────────────────────────────────────────────────────────────────
   const total = doc ? durationOf(doc) : 0
@@ -1718,11 +1833,28 @@ export function EditSurface({
   const [findText, setFindText] = React.useState('')
   const [replaceValue, setReplaceValue] = React.useState('')
 
+  /** The optional from/to window, in timeline seconds; empty fields mean the whole cut. */
+  const subtitleRange = (): SubtitleRange | undefined => {
+    const from = subtitleFrom.trim() === '' ? undefined : Number(subtitleFrom)
+    const to = subtitleTo.trim() === '' ? undefined : Number(subtitleTo)
+    if (from === undefined && to === undefined) return undefined
+    return {
+      ...(from !== undefined && Number.isFinite(from) ? { from: Math.max(0, from) } : {}),
+      ...(to !== undefined && Number.isFinite(to) ? { to: Math.max(0, to) } : {}),
+    }
+  }
+
   const shiftAllSubtitles = () => {
     const current = docRef.current
     const by = Number(shiftSeconds)
     if (!current || !Number.isFinite(by) || by === 0) return
-    commit(shiftSubtitles(current, by))
+    commit(shiftSubtitles(current, by, subtitleRange()))
+  }
+
+  /** Drop every subtitle in the range — the agent's `clear_subtitles`. */
+  const clearAllSubtitles = () => {
+    const current = docRef.current
+    if (current) commit(clearSubtitles(current, subtitleRange()))
   }
 
   const replaceAllSubtitles = () => {
@@ -1742,7 +1874,10 @@ export function EditSurface({
     if (!current) return
     const source = current.overlays.find((overlay) => overlay.id === selectedOverlay)
     if (!source?.style) return
-    commit(styleSubtitles(current, source.style))
+    // The base look travels only when the source is itself a subtitle; a title's preset must not
+    // turn every subtitle into a title.
+    const preset = source.preset === 'subtitle' ? ('subtitle' as const) : undefined
+    commit(styleSubtitles(current, source.style, { ...(preset ? { preset } : {}), range: subtitleRange() }))
   }
 
   /** Default the PiP picker to the first picture or clip the project has. */
@@ -1796,7 +1931,7 @@ export function EditSurface({
       successKey: string,
     ) => {
       if (isWebUI) {
-        const target = `${projectFolder.replace(/[\\/]+$/, '')}/reels/exports/${fileName}`
+        const target = `${reelsRoot}/exports/${fileName}`
         await window.electronAPI.writeFile(target, content)
         const link = document.createElement('a')
         link.href = mediaUrl(target)
@@ -1809,14 +1944,14 @@ export function EditSurface({
       }
       const answer = await window.electronAPI.saveFileDialog({
         title,
-        defaultPath: absolute(projectFolder, fileName),
+        defaultPath: `${reelsRoot}/exports/${fileName}`,
         filters,
       })
       if (answer.canceled || !answer.filePath) return
       await window.electronAPI.writeFile(answer.filePath, content)
       toast.success(t(successKey))
     },
-    [projectFolder, t],
+    [reelsRoot, t],
   )
 
   /** The cut's subtitles as SRT — the same cues `reel_tool subtitles` prints. */
@@ -1856,7 +1991,7 @@ export function EditSurface({
     try {
       await deliverSidecar(
         `${current.name}.fcpxml`,
-        toFcpxml(current, { fileFor: (src) => absolute(projectFolder, src) }),
+        toFcpxml(current, { fileFor: (src) => absolute(workspaceRoot, src) }),
         t('edit.exportProject'),
         [{ name: 'FCPXML', extensions: ['fcpxml'] }],
         'edit.projectExported',
@@ -1864,7 +1999,7 @@ export function EditSurface({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     }
-  }, [deliverSidecar, projectFolder, t])
+  }, [deliverSidecar, workspaceRoot, t])
 
   /**
    * A 剪映 draft, installed into the editor's own draft folder. The JSON is built here (this is
@@ -1897,7 +2032,7 @@ export function EditSurface({
       content: draft.content,
       meta: draft.meta,
       media: draft.media.map((file) => ({
-        srcPath: absolute(projectFolder, file.src),
+        srcPath: absolute(workspaceRoot, file.src),
         destName: file.destName,
       })),
     })
@@ -1907,7 +2042,7 @@ export function EditSurface({
     }
     toast.success(t('edit.jianyingDone'))
     if (draft.warnings.length > 0) toast.message(draft.warnings.join('；'))
-  }, [projectFolder, t])
+  }, [workspaceRoot, t])
 
   // ── Timeline gestures ────────────────────────────────────────────────────────────────────
   const [drag, setDrag] = React.useState<{
@@ -2769,7 +2904,7 @@ export function EditSurface({
     // Every track goes into the render: the picture track supplies frames, the sound tracks (and
     // the audio inside video clips) are mixed. `start` is kept, so a gap stays a gap.
     // The flattening is shared with the agent's `export`, so both doors render the same film.
-    const plan = exportPlanOf(exported, (src) => absolute(projectFolder, src))
+    const plan = exportPlanOf(exported, (src) => absolute(workspaceRoot, src))
     const off = api.onEditExportProgress?.((ratio) => setExportProgress(ratio))
     setExportProgress(0)
     try {
@@ -2777,7 +2912,7 @@ export function EditSurface({
         ...plan,
         // The render lands beside the cuts it was made from, in the project's `reels/exports/`:
         // it belongs to that project's editing work, not to the generation history or the library.
-        outPath: `${projectFolder.replace(/[\\/]+$/, '')}/reels/exports/${doc.name}-${Date.now().toString(36)}.${
+        outPath: `${reelsRoot}/exports/${doc.name}-${Date.now().toString(36)}.${
           container === 'mp3' ? 'mp3' : audioOnly ? 'm4a' : container
         }`,
         container,
@@ -2791,7 +2926,7 @@ export function EditSurface({
       off?.()
       setExportProgress(null)
     }
-  }, [projectFolder, t, inPoint, outPoint])
+  }, [reelsRoot, workspaceRoot, t, inPoint, outPoint])
 
   // The key handler is declared above this callback, so it reaches the exporter through a ref.
   runExportRef.current = runExport
@@ -2831,6 +2966,32 @@ export function EditSurface({
     commit(resizeComposition(current, aspectSize(entry, current)))
   }
 
+  /** Rename the cut — the same field `reel_tool rename` writes. */
+  const commitName = () => {
+    const current = docRef.current
+    if (!current) return
+    const name = nameDraft.trim()
+    if (!name || name === current.name) {
+      setNameDraft(current.name)
+      return
+    }
+    commit(renameDocument(current, name))
+  }
+
+  /** Canvas settings, with the agent's `set_settings` semantics: rescale is the default. */
+  const applyCanvas = () => {
+    const current = docRef.current
+    if (!current) return
+    const width = Math.round(Number(canvasDraft.width))
+    const height = Math.round(Number(canvasDraft.height))
+    const frameRate = Number(canvasDraft.frameRate)
+    if (!Number.isFinite(width) || width <= 0) return
+    if (!Number.isFinite(height) || height <= 0) return
+    if (!Number.isFinite(frameRate) || frameRate <= 0) return
+    commit(resizeComposition(current, { width, height, frameRate }, { rescale: canvasDraft.rescale }))
+    setCanvasDraft((previous) => ({ ...previous, width: String(width), height: String(height) }))
+  }
+
   /** The clip whose sound is controllable: the selection, or the picture under the playhead. */
   const audioClipId = selected ?? current?.clip.id ?? null
   const audioClip = audioClipId ? clipsOf(doc).find((clip) => clip.id === audioClipId) ?? null : null
@@ -2840,6 +3001,9 @@ export function EditSurface({
     ? Math.min(audioClip.duration, Math.max(0, playhead - audioClip.start))
     : 0
   const selectedMaskAt = selectedMask ? maskAt(selectedMask, maskLocal) : undefined
+  const maskKeyframes = selectedMask?.keyframes ?? []
+  const maskKeyframeAt =
+    maskKeyframes.find((frame) => Math.abs(frame.time - maskLocal) <= 0.02) ?? null
   const audioOnSoundTrack = audioClip ? trackOfClip(doc, audioClip.id)?.kind === 'audio' : false
   const audioLevel = audioClip ? clipVolume(audioClip) : 0
 
@@ -2977,6 +3141,85 @@ export function EditSurface({
     }
   }
 
+  /**
+   * Fill the picture track from the beat grid — the UI form of `reel_tool auto_edit`.
+   *
+   * The sources are the media already in this cut's library, taken in turn; the plan is the same
+   * `arrangeOnCutPoints` the agent uses, so the result is ordinary clips the person can drag.
+   */
+  const arrangeOnBeats = async () => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    setBeatBusy(true)
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const strip = await loadPeaks(audioClip.src)
+      if (!strip || strip.duration <= 0) {
+        toast.error(t('edit.beatsNoAudio'))
+        return
+      }
+      const mapped = clipBeatsOf(
+        audioClip,
+        analyzeBeats(strip.rms, { bucketSeconds: strip.bucketSeconds }),
+      )
+      const times =
+        arrangeMode === 'downbeats'
+          ? mapped.downbeats
+          : mapped.beats.length
+            ? mapped.beats.map((beat) => beat.time)
+            : mapped.onsets
+      if (times.length === 0) {
+        toast.error(t('edit.beatsNone'))
+        return
+      }
+      const unique = [...new Set(assets.filter((src) => VIDEO.test(src) || IMAGE.test(src)))]
+      if (unique.length === 0) {
+        toast.error(t('edit.arrangeNoSources'))
+        return
+      }
+      const sources: ArrangeSource[] = []
+      for (const src of unique.slice(0, 20)) {
+        const known = sourceLengths.current.get(src)
+        const duration = known ?? (await probeDuration(urlOf(src) ?? '', IMAGE.test(src)))
+        if (duration > 0) sources.push({ src, duration })
+      }
+      if (sources.length === 0) {
+        toast.error(t('edit.arrangeNoSources'))
+        return
+      }
+      const plan = arrangeOnCutPoints({
+        cutPoints: times,
+        sources,
+        totalDuration: durationOf(currentDoc),
+        inPoint: 'walk',
+      })
+      if (plan.clips.length === 0) {
+        toast.error(t('edit.arrangeNone'))
+        return
+      }
+      let next = currentDoc
+      const track = primaryTrack(currentDoc)
+      if (track.locked) {
+        toast.error(t('edit.arrangeLocked'))
+        return
+      }
+      for (const clip of track.clips) next = removeClip(next, clip.id)
+      for (const clip of plan.clips) {
+        next = addClip(next, {
+          src: clip.src,
+          duration: clip.duration,
+          in: clip.in,
+          start: clip.start,
+          trackId: track.id,
+        })
+      }
+      commit(next)
+      toast.success(t('edit.arrangeDone', { count: plan.clips.length }))
+    } finally {
+      setBeatBusy(false)
+    }
+  }
+
   // ── Transform and clip operations (the "adjust" tab) ────────────────────────────────────────
   /** Where the playhead sits inside the selected clip, in clip-local seconds. */
   const clipLocal = audioClip
@@ -2988,6 +3231,59 @@ export function EditSurface({
   const editTransform = editVisual.transform
   const editOpacity = editVisual.opacity ?? 1
   const clipKeyframes = audioClip?.keyframes ?? []
+  // Volume keyframes — the same `automation` list `set_automation` writes and ducking bakes.
+  const automationPoints = audioClip?.automation ?? []
+  const automationAt =
+    automationPoints.find((point) => Math.abs(point.time - clipLocal) <= 0.02) ?? null
+
+  const commitAutomation = (points: VolumePoint[] | undefined) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    commit(setClipAutomation(currentDoc, audioClip.id, points))
+  }
+
+  const recordAutomationPoint = () => {
+    if (!audioClip) return
+    const at = Math.round(clipLocal * 1000) / 1000
+    const value = Math.min(1, Math.max(0, audioLevel))
+    commitAutomation(
+      [...automationPoints.filter((point) => Math.abs(point.time - at) > 1e-4), { time: at, value }].sort(
+        (left, right) => left.time - right.time,
+      ),
+    )
+  }
+
+  const removeAutomationPoint = (time: number) => {
+    commitAutomation(automationPoints.filter((point) => Math.abs(point.time - time) > 1e-4))
+  }
+
+  const setAutomationPointValue = (time: number, value: number) => {
+    commitAutomation(
+      automationPoints.map((point) =>
+        Math.abs(point.time - time) <= 1e-4
+          ? { ...point, value: Math.min(1, Math.max(0, value)) }
+          : point,
+      ),
+    )
+  }
+
+  /** Slider drag: repaint on every tick, commit once the drag ends. */
+  const previewAutomationPointValue = (time: number, value: number) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    if (!gestureStart.current) gestureStart.current = currentDoc
+    setDoc(
+      setClipAutomation(
+        currentDoc,
+        audioClip.id,
+        automationPoints.map((point) =>
+          Math.abs(point.time - time) <= 1e-4
+            ? { ...point, value: Math.min(1, Math.max(0, value)) }
+            : point,
+        ),
+      ),
+    )
+  }
 
   /**
    * Write one value into the keyframe at the playhead — creating it when that moment has none.
@@ -3070,6 +3366,8 @@ export function EditSurface({
     expansion?: number
     opacity?: number
     inverted?: boolean
+    points?: MaskPoint[]
+    shape?: MaskShape
   }) => {
     const currentDoc = docRef.current
     if (!currentDoc || !audioClip) return
@@ -3151,6 +3449,26 @@ export function EditSurface({
   const commitMask = () => {
     const currentDoc = docRef.current
     if (currentDoc) commit(currentDoc)
+  }
+
+  /** Change how the segment arriving at the mask keyframe under the playhead travels. */
+  const changeMaskEasing = (easing: KeyframeEasing) => {
+    const currentDoc = docRef.current
+    const mask = currentDoc && audioClip ? masksForClip(currentDoc, audioClip.id)[0] : undefined
+    if (!currentDoc || !audioClip || !mask?.keyframes?.length) return
+    const at = maskLocal
+    const keyframes = mask.keyframes.map((frame) =>
+      Math.abs(frame.time - at) <= 0.02 ? { ...frame, easing } : frame,
+    )
+    commit(setMask(currentDoc, { clipId: audioClip.id, keyframes }))
+  }
+
+  const removeMaskKeyframeAt = (time: number) => {
+    const currentDoc = docRef.current
+    const mask = currentDoc && audioClip ? masksForClip(currentDoc, audioClip.id)[0] : undefined
+    if (!currentDoc || !audioClip || !mask?.keyframes?.length) return
+    const keyframes = mask.keyframes.filter((frame) => Math.abs(frame.time - time) > 1e-4)
+    commit(setMask(currentDoc, { clipId: audioClip.id, keyframes }))
   }
 
   const removeMask = () => {
@@ -3489,7 +3807,17 @@ export function EditSurface({
       {/* Top bar: what this is, and the one thing to do with it. */}
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border/60 px-3">
         <Film className="h-4 w-4 text-muted-foreground" />
-        <span className="truncate text-[13px] font-medium">{doc.name}</span>
+        <input
+          value={nameDraft}
+          onChange={(event) => setNameDraft(event.target.value)}
+          onBlur={commitName}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') event.currentTarget.blur()
+            if (event.key === 'Escape') setNameDraft(doc.name)
+          }}
+          title={t('edit.renameHint')}
+          className="min-w-0 max-w-[240px] truncate rounded border border-transparent bg-transparent px-1 py-0.5 text-[13px] font-medium outline-none hover:border-border/60 focus:border-foreground/40"
+        />
         <span className="text-[11px] tabular-nums text-muted-foreground">{timecode(total, fps)}</span>
         <span className="text-[11px] text-muted-foreground/70">
           {save === 'saving'
@@ -3543,6 +3871,69 @@ export function EditSurface({
             ) : null}
           </select>
         </label>
+        <Popover>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              title={t('edit.canvasSettings')}
+              className="h-7 shrink-0 rounded-md border border-border/60 px-2 text-[11px] text-muted-foreground hover:bg-foreground/[0.05]"
+            >
+              {t('edit.canvas')}
+            </button>
+          </PopoverTrigger>
+          <PopoverContent align="end" className="w-64 space-y-2 text-[11px]">
+            <div className="flex items-center gap-2">
+              <span className="w-14 shrink-0 text-muted-foreground">{t('edit.canvasWidth')}</span>
+              <input
+                type="number"
+                min={16}
+                step={2}
+                value={canvasDraft.width}
+                onChange={(event) => setCanvasDraft((previous) => ({ ...previous, width: event.target.value }))}
+                className={`${inputClass} flex-1`}
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="w-14 shrink-0 text-muted-foreground">{t('edit.canvasHeight')}</span>
+              <input
+                type="number"
+                min={16}
+                step={2}
+                value={canvasDraft.height}
+                onChange={(event) => setCanvasDraft((previous) => ({ ...previous, height: event.target.value }))}
+                className={`${inputClass} flex-1`}
+              />
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="w-14 shrink-0 text-muted-foreground">{t('edit.canvasFrameRate')}</span>
+              <input
+                type="number"
+                min={1}
+                max={120}
+                step={1}
+                value={canvasDraft.frameRate}
+                onChange={(event) => setCanvasDraft((previous) => ({ ...previous, frameRate: event.target.value }))}
+                className={`${inputClass} flex-1`}
+              />
+            </div>
+            <label className="flex items-center gap-1.5 text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={canvasDraft.rescale}
+                onChange={() => setCanvasDraft((previous) => ({ ...previous, rescale: !previous.rescale }))}
+                className="h-3 w-3 accent-foreground"
+              />
+              {t('edit.canvasRescale')}
+            </label>
+            <button
+              type="button"
+              onClick={applyCanvas}
+              className="h-7 w-full rounded-md bg-foreground text-[11px] font-medium text-background hover:bg-foreground/90"
+            >
+              {t('edit.apply')}
+            </button>
+          </PopoverContent>
+        </Popover>
         <button
           type="button"
           onClick={() => setShortcutsOpen(true)}
@@ -3637,7 +4028,7 @@ export function EditSurface({
       ) : null}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Media column: the project's own assets, searchable, one click to place. */}
+        {/* Media column: files referenced by this cut plus media in the workspace's reels folder. */}
         <div className="flex w-[232px] shrink-0 flex-col border-r border-border/60">
           <div className="flex h-14 shrink-0 items-center justify-between gap-1 border-b border-border/60 px-1">
             {TABS.map((entry) => (
@@ -3672,7 +4063,7 @@ export function EditSurface({
                 <button
                   type="button"
                   className="grid h-7 w-7 place-items-center rounded-md border border-border/60 text-muted-foreground hover:bg-foreground/[0.05]"
-                  onClick={() => fileInput.current?.click()}
+                  onClick={() => void pickMedia()}
                   title={t('edit.addClip')}
                 >
                   <Plus className="h-3.5 w-3.5" />
@@ -3806,16 +4197,85 @@ export function EditSurface({
                             {t('edit.duckingClear')}
                           </button>
                         ) : null}
-                        {audioClip.automation?.length ? (
-                          <span className="text-[9px] tabular-nums text-muted-foreground">
-                            {audioClip.automation.length} pts
-                          </span>
-                        ) : null}
                       </div>
                     </>
                   ) : null}
-                  {/* Beat cutting: the selected clip's sound sets the grid for every track. */}
-                  <div className="flex items-center gap-1.5">
+                  {/* Volume keyframes: the list `set_automation` writes and ducking bakes. */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="w-12 shrink-0 text-muted-foreground">
+                      {t('edit.volumeKeyframes')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={recordAutomationPoint}
+                      className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                    >
+                      {t('edit.volumePointAdd')}
+                    </button>
+                    {automationPoints.length ? (
+                      <button
+                        type="button"
+                        onClick={() => commitAutomation(undefined)}
+                        className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                      >
+                        {t('edit.volumePointClear')}
+                      </button>
+                    ) : null}
+                    <span className="text-[9px] tabular-nums text-muted-foreground">
+                      {automationPoints.length} pts
+                    </span>
+                  </div>
+                  {automationPoints.length ? (
+                    <div className="flex flex-wrap items-center gap-1 pl-12">
+                      {automationPoints.map((point) => (
+                        <span
+                          key={point.time}
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] tabular-nums ${
+                            Math.abs(point.time - clipLocal) <= 0.02
+                              ? 'border-foreground/60 bg-foreground/[0.08]'
+                              : 'border-border/60'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => seekPlayhead(audioClip.start + point.time)}
+                          >
+                            {point.time.toFixed(2)}s · {Math.round(point.value * 100)}%
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeAutomationPoint(point.time)}
+                            title={t('edit.keyframeRemove')}
+                            className="text-muted-foreground hover:text-foreground"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                  {automationAt ? (
+                    <div className="flex items-center gap-1.5 pl-12">
+                      <span className="shrink-0 text-muted-foreground">{t('edit.volumeAtPoint')}</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={Math.round(automationAt.value * 100)}
+                        onChange={(event) =>
+                          previewAutomationPointValue(automationAt.time, Number(event.target.value) / 100)
+                        }
+                        onPointerUp={commitClipVisual}
+                        onKeyUp={commitClipVisual}
+                        className="h-1 min-w-0 flex-1 accent-foreground"
+                      />
+                      <span className="w-9 shrink-0 text-right tabular-nums text-muted-foreground">
+                        {Math.round(automationAt.value * 100)}%
+                      </span>
+                    </div>
+                  ) : null}
+                  {/* Beat cutting and arrangement: the selected clip's sound sets the grid. */}
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="w-12 shrink-0 text-muted-foreground">{t('edit.beats')}</span>
                     <button
                       type="button"
@@ -3826,6 +4286,23 @@ export function EditSurface({
                     >
                       {beatBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
                       {t('edit.beatsApply')}
+                    </button>
+                    <select
+                      value={arrangeMode}
+                      onChange={(event) => setArrangeMode(event.target.value as 'beats' | 'downbeats')}
+                      className={`${inputClass} w-16`}
+                    >
+                      <option value="beats">{t('edit.beatsModeBeats')}</option>
+                      <option value="downbeats">{t('edit.beatsModeDownbeats')}</option>
+                    </select>
+                    <button
+                      type="button"
+                      disabled={beatBusy}
+                      onClick={() => void arrangeOnBeats()}
+                      className="flex h-6 items-center gap-1 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05] disabled:opacity-40"
+                      title={t('edit.arrangeHint')}
+                    >
+                      {t('edit.arrangeApply')}
                     </button>
                   </div>
                 </div>
@@ -3844,7 +4321,7 @@ export function EditSurface({
                     <button
                       type="button"
                       className="h-7 rounded-md border border-border/60 px-3 text-[11px] hover:bg-foreground/[0.05]"
-                      onClick={() => fileInput.current?.click()}
+                      onClick={() => void pickMedia()}
                     >
                       {t('edit.importMedia')}
                     </button>
@@ -3953,6 +4430,22 @@ export function EditSurface({
               {/* Subtitle batches: shift, find/replace, dedupe and one style for every line. */}
               <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 pb-1 text-[10px]">
                 <input
+                  value={subtitleFrom}
+                  onChange={(event) => setSubtitleFrom(event.target.value)}
+                  placeholder={t('edit.subtitleFrom')}
+                  className={`${inputClass} w-10`}
+                  title={t('edit.subtitleRange')}
+                />
+                <span className="text-muted-foreground">–</span>
+                <input
+                  value={subtitleTo}
+                  onChange={(event) => setSubtitleTo(event.target.value)}
+                  placeholder={t('edit.subtitleTo')}
+                  className={`${inputClass} w-10`}
+                  title={t('edit.subtitleRange')}
+                />
+                <span className="mx-0.5 h-4 w-px bg-border" />
+                <input
                   value={shiftSeconds}
                   onChange={(event) => setShiftSeconds(event.target.value)}
                   className={`${inputClass} w-12`}
@@ -3997,6 +4490,13 @@ export function EditSurface({
                   className="h-6 rounded border border-border/60 px-1.5 hover:bg-foreground/[0.05]"
                 >
                   {t('edit.subtitleStyleAll')}
+                </button>
+                <button
+                  type="button"
+                  onClick={clearAllSubtitles}
+                  className="h-6 rounded border border-border/60 px-1.5 text-muted-foreground hover:bg-foreground/[0.05] hover:text-destructive"
+                >
+                  {t('edit.subtitleClearAll')}
                 </button>
               </div>
               <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
@@ -4341,6 +4841,34 @@ export function EditSurface({
                             {t('edit.maskInvert')}
                           </label>
                         </div>
+                        {selectedMask.shape === 'polygon' ? (
+                          <div className="space-y-1">
+                            <span className="text-[10px] text-muted-foreground">{t('edit.maskPoints')}</span>
+                            <textarea
+                              key={`mask-points-${selectedMask.id}-${JSON.stringify(selectedMask.points ?? [])}`}
+                              defaultValue={(selectedMask.points ?? [])
+                                .map((point) => `${point.x.toFixed(3)}, ${point.y.toFixed(3)}`)
+                                .join('\n')}
+                              onBlur={(event) => {
+                                const points = event.target.value
+                                  .split('\n')
+                                  .map((line) => line.split(/[,，\s]+/).map(Number))
+                                  .filter((pair) => pair.length >= 2 && pair.slice(0, 2).every(Number.isFinite))
+                                  .map(([x, y]) => ({
+                                    x: Math.min(1, Math.max(0, x!)),
+                                    y: Math.min(1, Math.max(0, y!)),
+                                  }))
+                                const current = docRef.current
+                                if (current && points.length >= 3) {
+                                  commit(setMask(current, { clipId: audioClip.id, points }))
+                                }
+                              }}
+                              rows={3}
+                              placeholder={t('edit.maskPointsHint')}
+                              className="w-full resize-none rounded border border-border/60 bg-transparent px-1.5 py-1 font-mono text-[10px] leading-relaxed outline-none focus:border-foreground/40"
+                            />
+                          </div>
+                        ) : null}
                         {/* A tracked box is a mask with two or more keyframes: pin the box here,
                             move the playhead, drag again. Times are clip-local. */}
                         <div className="flex items-center gap-1">
@@ -4368,6 +4896,54 @@ export function EditSurface({
                             </>
                           ) : null}
                         </div>
+                        {maskKeyframes.length ? (
+                          <>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {maskKeyframes.map((frame) => (
+                                <span
+                                  key={frame.time}
+                                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] tabular-nums ${
+                                    Math.abs(frame.time - maskLocal) <= 0.02
+                                      ? 'border-foreground/60 bg-foreground/[0.08]'
+                                      : 'border-border/60'
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => seekPlayhead(audioClip.start + frame.time)}
+                                  >
+                                    {frame.time.toFixed(2)}s
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removeMaskKeyframeAt(frame.time)}
+                                    title={t('edit.keyframeRemove')}
+                                    className="text-muted-foreground hover:text-foreground"
+                                  >
+                                    ×
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="w-16 shrink-0 text-muted-foreground">
+                                {t('edit.maskEasing')}
+                              </span>
+                              <select
+                                value={maskKeyframeAt?.easing ?? 'linear'}
+                                disabled={!maskKeyframeAt}
+                                onChange={(event) => changeMaskEasing(event.target.value as KeyframeEasing)}
+                                className={inputClass}
+                              >
+                                {(Object.keys(KEYFRAME_EASINGS) as KeyframeEasing[]).map((easing) => (
+                                  <option key={easing} value={easing}>
+                                    {KEYFRAME_EASINGS[easing].label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          </>
+                        ) : null}
                         <ClipSlider
                           label={t('edit.maskX')}
                           value={selectedMaskAt.x}
@@ -4412,7 +4988,7 @@ export function EditSurface({
                           label={t('edit.maskFeather')}
                           value={selectedMaskAt.feather}
                           min={0}
-                          max={80}
+                          max={200}
                           step={1}
                           display={`${Math.round(selectedMaskAt.feather)}px`}
                           onChange={(value) => updateMask({ feather: value })}
@@ -4421,8 +4997,8 @@ export function EditSurface({
                         <ClipSlider
                           label={t('edit.maskExpansion')}
                           value={selectedMaskAt.expansion}
-                          min={-80}
-                          max={80}
+                          min={-200}
+                          max={200}
                           step={1}
                           display={`${Math.round(selectedMaskAt.expansion)}px`}
                           onChange={(value) => updateMask({ expansion: value })}
@@ -4773,16 +5349,19 @@ export function EditSurface({
                 </div>
                 <div className="flex items-center gap-2 text-[11px]">
                   <span className="w-16 shrink-0 text-muted-foreground">{t('edit.highpass')}</span>
-                  <select
-                    value={audioEffectValues.highpass}
-                    onChange={(event) => commitAudioEffect({ highpass: Number(event.target.value) })}
-                    className={inputClass}
-                  >
-                    <option value={0}>{t('edit.off')}</option>
-                    <option value={80}>80 Hz</option>
-                    <option value={120}>120 Hz</option>
-                    <option value={200}>200 Hz</option>
-                  </select>
+                  <input
+                    type="number"
+                    min={0}
+                    max={500}
+                    step={10}
+                    defaultValue={audioEffectValues.highpass}
+                    key={`highpass-${audioClip.id}-${audioEffectValues.highpass}`}
+                    onBlur={(event) =>
+                      commitAudioEffect({ highpass: Math.min(500, Math.max(0, Number(event.target.value) || 0)) })
+                    }
+                    className={`${inputClass} w-16`}
+                  />
+                  <span className="text-[9px] text-muted-foreground">Hz · 0 = {t('edit.off')}</span>
                 </div>
                 {(
                   [
@@ -4913,7 +5492,7 @@ export function EditSurface({
         <button
           type="button"
           className="grid h-8 w-8 place-items-center rounded text-muted-foreground hover:bg-foreground/[0.06]"
-          onClick={() => fileInput.current?.click()}
+          onClick={() => void pickMedia()}
           title={t('edit.addClip')}
         >
           <Plus className="h-4 w-4" />
@@ -5175,6 +5754,15 @@ export function EditSurface({
                     setPlaying(false)
                     seekPlayhead(marker.time)
                   }}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    const name = window.prompt(t('edit.markerName'), marker.name ?? '')
+                    if (name === null) return
+                    const current = docRef.current
+                    if (!current) return
+                    commit(renameMarker(current, marker.id, name))
+                  }}
                   title={marker.name ?? t('edit.marker')}
                   className="absolute top-0.5 z-20 -translate-x-1/2 text-amber-500 hover:text-amber-400"
                   style={{ left: marker.time * pxPerSecond }}
@@ -5266,7 +5854,7 @@ export function EditSurface({
                   if (!src) return
                   event.preventDefault()
                   void (async () => {
-                    const duration = (await probeDuration(absolute(projectFolder, src), IMAGE.test(src))) || 5
+                    const duration = (await probeDuration(absolute(workspaceRoot, src), IMAGE.test(src))) || 5
                     let current = docRef.current
                     if (!current) return
                     // A drop routes by what the file is, not only by the row it landed on:
@@ -5461,19 +6049,6 @@ export function EditSurface({
           const file = event.target.files?.[0]
           event.target.value = ''
           if (file) void importSrt(file)
-        }}
-      />
-
-      <input
-        ref={fileInput}
-        type="file"
-        accept="video/*,image/*,audio/*"
-        multiple
-        className="hidden"
-        onChange={(event) => {
-          const files = Array.from(event.target.files ?? [])
-          event.target.value = ''
-          void upload(files)
         }}
       />
 

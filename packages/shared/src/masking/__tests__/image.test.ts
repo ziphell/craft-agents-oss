@@ -95,4 +95,41 @@ describe('maskImage', () => {
     };
     await expect(maskImage(png, [outside])).resolves.toBeDefined();
   });
+
+  it('keeps only the white-listed boxes and blocks the rest of the page', async () => {
+    const { png } = await card();
+    const keep = { x: 150, y: 0, width: 60, height: 60 };
+    const result = await maskImage(png, [], { keep: [keep], blockFill: '#000000' });
+    expect(result.kept).toEqual([keep]);
+
+    const { at } = await pixels(result.image);
+    // outside the kept area: the seal / signature / logo area is gone
+    expect(dark(at(10, 30))).toBe(true);
+    // inside the kept area the white card is still there
+    expect(dark(at(200, 10))).toBe(false);
+  });
+
+  it('paints the whole picture when the white-list is empty', async () => {
+    const { png } = await card();
+    const result = await maskImage(png, [], { keep: [], blockFill: '#000000' });
+    expect(result.kept).toEqual([]);
+    const { at } = await pixels(result.image);
+    expect(dark(at(10, 10))).toBe(true);
+    expect(dark(at(200, 50))).toBe(true);
+  });
+
+  it('lets one region override the page style', async () => {
+    const { png, box } = await card();
+    const result = await maskImage(png, [region({ box, style: 'fill' })], { style: 'placeholder' });
+    expect(result.modes).toEqual(['block']);
+  });
+
+  it('applies EXIF orientation before masking', async () => {
+    const { png } = await card();
+    const sideways = await sharp(png).jpeg().withMetadata({ orientation: 6 }).toBuffer();
+    const result = await maskImage(sideways, []);
+    const meta = await sharp(result.image).metadata();
+    expect(meta.width).toBe(60);
+    expect(meta.height).toBe(240);
+  });
 });

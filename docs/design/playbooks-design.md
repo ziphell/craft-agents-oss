@@ -179,7 +179,7 @@ demo.events.jsonl   侧车：观察到的步骤，与影片同一台时钟
 ② **必须在录制时说出来。** 那个按钮今天的意思是"录屏"；加上"同时记下你点了哪个元素、填了哪个字段"，意思就变了。**按下去的时候**要可见，否则是人不知道自己在录什么。
 ✅ **已做**：录制中那条红从只显示计时，变成 `0:07 · 点击与输入已记下`——**按下之后立刻出现**，所以这次按下是知情的。放在**常驻可见**的位置而不是悬停提示里，是因为"要可见"不是"悬停可见"。（代价：红条变长，窄窗口下会挤。）
 
-③ **值记，但"自称秘密"的字段不记。** `fill` 带上填了什么——否则"搜索框"这一步等于没写内容。**例外写在字段自己的声明上**：`type=password`、或 `autocomplete` 指名凭据的，只记字段名（不是靠猜字段的标签，是读它自己的声明）。判据：这个文件会躺在 `Downloads` 里，被人递给别人。
+③ **值记，但"自称秘密"的字段不记。** `fill` 带上填了什么——否则"搜索框"这一步等于没写内容。**例外写在字段自己的声明上**：`type=password`、或 `autocomplete` 指名凭据的，只记字段名（不是靠猜字段的标签，是读它自己的声明）。判据：这个文件可能被递出去给别人。
 
 ④ **侧车的描述不是锚点——两种东西，各有各的用途。** 这是**已定的结论**，不是遗留问题：
 
@@ -383,7 +383,7 @@ CDP screencast **只在重绘时出帧**（[video-plan §5.2](video-understandin
   **判据只数"开着的"入口**：关掉的 automation 不跑它，那个 skill 就不该说自己会自己跑——与 tweaks 的"关 = 不在跑"同一条。所以列表那枚 chip 的文案是「会自己运行 / runs on its own」，不是「有入口」——**标的是会发生的事，不是配置里存在的东西**。
 - **第 3 步**：`recording-sidecar.ts`（`<录名>.events.jsonl`，与影片同一台时钟）；`TabRecorder` 在 `arm` 开、`finish` 关，并新增 `noteEvent(tabId, event)`；`BrowserPaneManager` 在四处喂事件——`did-navigate`、`did-navigate-in-page`、`webRequest` 的 `onCompleted` / `onErrorOccurred`。
   **只记"页面做了什么"（导航 + 请求），不记"人点了什么"**——后者要页面里的观察者，是第 3 步之后的事。**写者只有录制器**（照 `hits.json` 的规矩）；**一次事件写给这张 tab 的每一路录制**（人和会话可以是两路，页面只做了一件事）。**暂无条数上限**——见 U5。
-  ✅ **已实测**（2026-10-03，真人按录制键）：指南同步到 `~/.craft-agent/docs/`；三次录制都在 `Downloads` 落下同名侧车；`navigate` 的**两条路**（`inPage` 与整页）都记到了；`start` / `stop` 首尾俱全；`ms` 单调且与 `seconds` 对得上。实测数据见 §5.4。
+  ✅ **已实测**（2026-10-03，真人按录制键）：指南同步到 `~/.craft-agent/docs/`；三次录制都在应用的 `records/`（`~/.craft-agent/records/`）落下同名侧车；`navigate` 的**两条路**（`inPage` 与整页）都记到了；`start` / `stop` 首尾俱全；`ms` 单调且与 `seconds` 对得上。实测数据见 §5.4。
 - **第 3 步（续）· 页面观察者**：`recording-observer.ts`。录制期间把一个小脚本放进这张 tab——**init script 管未来的文档，注入管眼前这一份**（录制是关于"现在"的，与 tweak 的"只管下一个文档"正相反）；只报 `isTrusted` 的动作（页面自己 `click()` 不算人做的）；`click` 带 `{tag, role, name}`，`fill` 另带 `value`（**自称秘密的字段不带**，§5.2③）；回传走**带前缀的 console 信号**（照 `THEME_COLOR_SIGNAL_PREFIX` 那条现成的路，识别后不进 console 日志）。
   ✅ **已实测**（真人录一段），并**当场抓出两个 bug**：字段的 `name` 曾被读成它的内容（textarea 的名字成了里面那句话）、以及按 `type` 判角色那段曾被 `ROLE_BY_TAG` 短路成死代码（提交按钮报成 textbox）。两者都已修、都有测试钉住。
 - **第 4 步**：`skills/anchors.ts`——`@anchor <css>` 写在**步骤行自己的 markdown 注释**里（`cleanMarkerValue` 本来就会剥 `-->`）；`hits.json` 的读 / 合并 / 写 + `getSkillHitsPath`；类型进 `skills/types.ts`（零依赖，渲染层将来可直接读）。**写者是一次运行**（跑它的 agent），且只写它真看到的——没有时间就是"从没匹配上"，有旧时间没有新时间就是"页面变了"。指南已把这三样写给 agent。

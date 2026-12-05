@@ -279,7 +279,8 @@ export function registerTasksHandlers(server: RpcServer, deps: HandlerDeps): voi
       // Bind the draft to the project so it authors against the project's <project_context>.
       ...(req.projectId ? { projectId: req.projectId } : {}),
       // Seed the orchestrator with the cwd chosen in the composer so the authored spec and any
-      // dispatched children inherit it. Omitted → project/workspace default working directory.
+      // dispatched children inherit it. Omitted → the project's working directory, else the
+      // orchestrator's own session folder.
       ...(req.cwd ? { workingDirectory: req.cwd } : {}),
       ...(req.model ? { model: req.model } : {}),
       // Non-default (pi/*) models need their serving connection to resolve a backend — without it the

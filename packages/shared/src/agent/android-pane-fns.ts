@@ -141,7 +141,7 @@ export interface AndroidPaneFns {
   useDevice: (serial: string) => Promise<{ serial: string; model: string | null }>
   /** Reads the current screen; mints a new set of element tokens. */
   snapshot: (options: { query?: string }) => Promise<AndroidSnapshot>
-  screenshot: (options: { out?: string; workspaceRootPath?: string }) => Promise<AndroidScreenshotResult>
+  screenshot: (options: { out?: string; baseDir?: string }) => Promise<AndroidScreenshotResult>
   /** `ref` from the latest snapshot, or absolute 1× logical pixels. Answers what it acted on. */
   tap: (target: { ref: string } | { x: number; y: number }) => Promise<string>
   /**

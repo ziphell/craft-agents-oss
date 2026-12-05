@@ -759,13 +759,6 @@ export interface SessionInfo {
   workingDirectory?: string;
   /** The workspace project this session belongs to (undefined = unbound). */
   projectId?: string;
-  /**
-   * Whether that project lets the agent cut video (`reel_tool`).
-   *
-   * Absent means "not told", which is not the same as off: a host that does not resolve the project
-   * setting leaves the door's own project check in charge. A host that resolves it always says.
-   */
-  agentEditing?: boolean;
   llmConnection?: string;
   model?: string;
   /**

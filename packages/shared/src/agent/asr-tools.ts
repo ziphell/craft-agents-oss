@@ -17,6 +17,8 @@ export interface AsrToolOptions {
   workspaceRootPath?: string;
   sessionId?: string;
   getSessionInfo?: () => { projectId?: string; workingDirectory?: string } | null;
+  /** Whether this session's masking switch is on — cloud recognition is refused when it is. */
+  getMaskingEnabled?: () => boolean;
   /** What this machine / account pair can do, as the brief the model reads. */
   description?: string;
 }
@@ -38,6 +40,7 @@ export function createAsrTools(options: AsrToolOptions) {
             ...(options.workspaceRootPath ? { workspaceRootPath: options.workspaceRootPath } : {}),
             ...(options.sessionId ? { sessionId: options.sessionId } : {}),
             ...(options.getSessionInfo ? { getSessionInfo: options.getSessionInfo } : {}),
+            ...(options.getMaskingEnabled?.() === true ? { maskingEnabled: true } : {}),
           });
           const content: ContentBlock[] = [{ type: 'text' as const, text: result.output }];
           return { content };

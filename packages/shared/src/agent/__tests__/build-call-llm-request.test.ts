@@ -3,7 +3,7 @@
  * used by PiAgent's call_llm PreToolUse intercept.
  *
  * Tests cover input validation, attachment processing, schema injection,
- * and the validateModel callback hook.
+ * and vision-model routing for image attachments.
  */
 import { describe, it, expect } from 'bun:test';
 import { buildCallLlmRequest } from '../llm-tool.ts';
@@ -115,6 +115,23 @@ describe('buildCallLlmRequest()', () => {
     expect(result.images?.length).toBe(1);
   });
 
+  it('masks an image before it is added to the request', async () => {
+    const seen: string[] = [];
+    const result = await buildCallLlmRequest(
+      { prompt: 'What is in this?', attachments: [join(TMP_DIR, 'image.png')] },
+      {
+        backendName: 'Test',
+        getImageModel: () => 'vision-1',
+        maskImage: async (_data, mimeType) => {
+          seen.push(mimeType);
+          return { data: 'MASKED', mimeType: 'image/png' };
+        },
+      }
+    );
+    expect(seen).toEqual(['image/png']);
+    expect(result.images?.[0]).toEqual({ data: 'MASKED', mimeType: 'image/png' });
+  });
+
   it('rejects missing file attachments', async () => {
     await expect(
       buildCallLlmRequest(
@@ -187,45 +204,6 @@ describe('buildCallLlmRequest()', () => {
       { backendName: 'Test' }
     );
     expect(result.outputSchema).toBeUndefined();
-  });
-
-  // --- validateModel callback ---
-
-  it('calls validateModel with resolved model ID', async () => {
-    let receivedModel = '';
-    await buildCallLlmRequest(
-      { prompt: 'test', model: 'some-model-id' },
-      {
-        backendName: 'Test',
-        validateModel: (modelId) => {
-          receivedModel = modelId;
-          return modelId;
-        },
-      }
-    );
-    expect(receivedModel).toBe('some-model-id');
-  });
-
-  it('clears model when validateModel returns undefined', async () => {
-    const result = await buildCallLlmRequest(
-      { prompt: 'test', model: 'some-model-id' },
-      {
-        backendName: 'Test',
-        validateModel: () => undefined,
-      }
-    );
-    expect(result.model).toBeUndefined();
-  });
-
-  it('uses corrected model from validateModel', async () => {
-    const result = await buildCallLlmRequest(
-      { prompt: 'test', model: 'some-model-id' },
-      {
-        backendName: 'Test',
-        validateModel: () => 'corrected-model',
-      }
-    );
-    expect(result.model).toBe('corrected-model');
   });
 });
 

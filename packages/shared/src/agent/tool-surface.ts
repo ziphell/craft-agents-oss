@@ -14,7 +14,7 @@
  * - A door with an explicit switch (browser, desktop, phone) has **two** gates: the host must be
  *   able to serve it at all, and then the person's switch must be on. A headless server has no
  *   browser, desktop or phone provider, so those doors stay out however the switches are set.
- * - A door with no switch (devices, media accounts, speech setup) is off until something has been
+ * - A door with no switch (devices, speech setup) is off until something has been
  *   configured, then on. That first appearance is the only definition change; afterwards the latch
  *   keeps the door through forget/remove/offline changes, so the cached prompt prefix survives.
  *
@@ -34,7 +34,6 @@ import {
   getRecordingHostState,
 } from './browser-host-state.ts'
 import { getSessionScopedToolCallbacks } from './session-scoped-tool-callback-registry.ts'
-import { readMediaChannels, isLegacyChatChannel } from '../media/channels.ts'
 import { asrReady } from '../media/asr.ts'
 
 export interface ToolSurfaceState {
@@ -48,8 +47,6 @@ export interface ToolSurfaceState {
   android: boolean
   /** `device_tool`: a device has been paired at some point during this session. */
   devices: boolean
-  /** `media_tool`: an account has been configured at some point during this session. */
-  media: boolean
   /** `asr_tool`: speech recognition has been set up at some point during this session. */
   asr: boolean
   /**
@@ -92,9 +89,8 @@ export function getAndroidHostState(sessionId: string): boolean | undefined {
   return androidHostStates.get(sessionId)
 }
 
-/** Sessions that have already had a device / media account / speech setup during their lifetime. */
+/** Sessions that have already had a device / speech setup during their lifetime. */
 const deviceToolLatches = new Set<string>()
-const mediaToolLatches = new Set<string>()
 const asrToolLatches = new Set<string>()
 const sourceResourceToolLatches = new Set<string>()
 const sourcePromptToolLatches = new Set<string>()
@@ -107,8 +103,8 @@ const androidToolLatches = new Set<string>()
 /**
  * On the first answer that says "there is something", remember it for the rest of the session.
  *
- * This is what makes the door on-demand without making it flicker: pairing a first device or adding
- * a first account brings the tool in, and later forgetting/removing/reconnecting never takes it out
+ * This is what makes the door on-demand without making it flicker: pairing a first device brings
+ * the tool in, and later forgetting/removing/reconnecting never takes it out
  * again. The single 0→1 transition is the accepted definition change; everything after it is
  * invisible to the cached prompt prefix.
  */
@@ -147,7 +143,6 @@ export function releaseToolSurfaceForCompaction(sessionId: string): void {
   computerToolLatches.delete(sessionId)
   androidToolLatches.delete(sessionId)
   deviceToolLatches.delete(sessionId)
-  mediaToolLatches.delete(sessionId)
   asrToolLatches.delete(sessionId)
   sourceResourceToolLatches.delete(sessionId)
   sourcePromptToolLatches.delete(sessionId)
@@ -164,7 +159,7 @@ export function clearToolSurfaceState(sessionId: string): void {
  * Read once per turn.
  *
  * Nothing here is "unknown": a door without a switch is off until it has been configured once, so
- * a machine that never paired a device or added an account does not pay for the door's brief.
+ * a machine that never paired a device does not pay for the door's brief.
  */
 export function getToolSurfaceState(sessionId: string): ToolSurfaceState {
   const hasBrowser = getBrowserHostState(sessionId) !== false
@@ -175,16 +170,12 @@ export function getToolSurfaceState(sessionId: string): ToolSurfaceState {
   // them, and only until the next source publishes something.
   const hasSourceResources = callbacks?.hasSourceResourcesFn?.() !== false
   const hasSourcePrompts = callbacks?.hasSourcePromptsFn?.() !== false
-  // "Configured" is the account record, not its enabled state, kind or model: those are exactly the
-  // changes the latch exists to ignore.
-  const hasMediaAccount = readMediaChannels().channels.some((channel) => !isLegacyChatChannel(channel))
   return {
     browser: switchDoorOffered(sessionId, browserToolLatches, getBrowserToolEnabled(), hasBrowser),
     recording: getRecordingHostState(sessionId) ?? hasBrowser,
     computer: switchDoorOffered(sessionId, computerToolLatches, getComputerUseEnabled(), getComputerHostState(sessionId) !== false),
     android: switchDoorOffered(sessionId, androidToolLatches, getAndroidUseEnabled(), getAndroidHostState(sessionId) !== false),
     devices: latch(sessionId, deviceToolLatches, hasDevices),
-    media: latch(sessionId, mediaToolLatches, hasMediaAccount),
     asr: latch(sessionId, asrToolLatches, asrReady()),
     // Latched like the other unswitched doors: a source publishing its first resource opens it on
     // the next message, and only a compaction closes it again.
@@ -207,7 +198,6 @@ export function toolSurfaceSignature(state: ToolSurfaceState): string {
     state.computer ? 'computer' : '-',
     state.android ? 'android' : '-',
     state.devices ? 'devices' : '-',
-    state.media ? 'media' : '-',
     state.asr ? 'asr' : '-',
     state.sourceResources ? 'source-resources' : '-',
     state.sourcePrompts ? 'source-prompts' : '-',

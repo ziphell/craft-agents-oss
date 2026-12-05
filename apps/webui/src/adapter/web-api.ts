@@ -12,12 +12,10 @@ import i18n from 'i18next'
 import { toast } from 'sonner'
 import { openExternalUrl } from '@craft-agent/ui'
 import {
-  CLIENT_CANVAS_REQUEST,
   CLIENT_DOCUMENT_FLUSH,
   CLIENT_OFFICE_APPLY_EDIT,
 } from '@craft-agent/server-core/transport'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import type { CanvasEditorReply, CanvasEditorRequest } from '@craft-agent/shared/canvas'
 import { WsRpcClient } from '../../../electron/src/transport/client'
 import { buildClientApi } from '../../../electron/src/transport/build-api'
 import { CHANNEL_MAP } from '../../../electron/src/transport/channel-map'
@@ -113,7 +111,7 @@ export function createWebApi(options: WebApiOptions): {
     // The three page hops are declared here because the server refuses to invoke a capability a
     // client did not advertise (`invokeClientWithTimeout` checks `client.capabilities`). This tab
     // does answer them — the relay below reaches the same page the desktop window uses.
-    clientCapabilities: [CLIENT_OFFICE_APPLY_EDIT, CLIENT_DOCUMENT_FLUSH, CLIENT_CANVAS_REQUEST],
+    clientCapabilities: [CLIENT_OFFICE_APPLY_EDIT, CLIENT_DOCUMENT_FLUSH],
   })
 
   // Build the API proxy from the same channel map the Electron app uses.
@@ -147,7 +145,6 @@ export function createWebApi(options: WebApiOptions): {
   }
   let officeEditHandler: ((id: number, payload: OfficeEditPayload) => void) | null = null
   let documentFlushHandler: ((id: number, path: string) => void) | null = null
-  let canvasRequestHandler: ((id: number, request: CanvasEditorRequest) => void) | null = null
   let hopSeq = 0
   const pendingHops = new Map<number, (result: HopResult) => void>()
 
@@ -181,12 +178,6 @@ export function createWebApi(options: WebApiOptions): {
   client.handleCapability(CLIENT_DOCUMENT_FLUSH, (payload: { path?: string }) =>
     relayToPage(documentFlushHandler ? (id) => documentFlushHandler?.(id, payload?.path ?? '') : null),
   )
-  // A canvas batch reaches the panel in this tab exactly like an office edit: the page owns the
-  // document while it is open, and the answer carries the revision it landed on.
-  client.handleCapability(CLIENT_CANVAS_REQUEST, (request: CanvasEditorRequest) =>
-    relayToPage(canvasRequestHandler ? (id) => canvasRequestHandler?.(id, request) : null, 8_000),
-  )
-
   // Override LOCAL_ONLY methods with web-compatible implementations
   const webOverrides = {
     // Shell operations — use browser APIs
@@ -228,18 +219,9 @@ export function createWebApi(options: WebApiOptions): {
     },
     respondDocumentFlush: (id, result) => settleHop(id, result),
 
-    /**
-     * The canvas half of the same hop: the panel subscribes and answers, and the relay above
-     * carries the batch to it. A page with no canvas panel open answers "no" at once.
-     */
-    onCanvasRequest: (handler) => {
-      canvasRequestHandler = handler
-      return () => {
-        if (canvasRequestHandler === handler) canvasRequestHandler = null
-      }
-    },
-    respondCanvasRequest: (id: number, reply: CanvasEditorReply) =>
-      settleHop(id, reply as CanvasEditorReply & Record<string, unknown>),
+
+
+
 
     // File dialogs
     openFileDialog: webFilePicker,
@@ -401,6 +383,12 @@ export function createWebApi(options: WebApiOptions): {
     // Power settings — not applicable
     getKeepAwakeWhileRunning: () => Promise.resolve(false),
     setKeepAwakeWhileRunning: () => Promise.resolve(),
+
+    // Default zoom — an Electron main-process display pref that applies to every window.
+    // A browser tab has no main process and hides the control (AppearanceSettingsPage),
+    // so answer with the identity value rather than rejecting.
+    getDefaultZoomLevel: () => Promise.resolve(100),
+    setDefaultZoomLevel: (level: number) => Promise.resolve(level),
 
     // Transport state
     getTransportConnectionState: () => Promise.resolve(client.getConnectionState() as TransportConnectionState),

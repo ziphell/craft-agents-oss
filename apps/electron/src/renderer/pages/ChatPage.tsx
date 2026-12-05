@@ -7,12 +7,12 @@
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { useAtomValue, useSetAtom } from 'jotai'
-import { Activity, AlertCircle, Globe, Copy, RefreshCw, Link2Off, Info, Pencil, PanelRight, PanelRightClose } from 'lucide-react'
+import { useAtom, useAtomValue, useSetAtom } from 'jotai'
+import { Activity, AlertCircle, Globe, Copy, RefreshCw, Link2Off, Info, Pencil } from 'lucide-react'
 import type { FileLinkClick } from '@craft-agent/ui'
 import { ChatDisplay, type ChatDisplayHandle } from '@/components/app-shell/ChatDisplay'
 import { PanelHeader } from '@/components/app-shell/PanelHeader'
-import { TRACE_TAB_PATH, useSidePanel } from '@/atoms/side-panel'
+import { traceDockOpenAtom } from '@/atoms/trace-dock'
 import { SessionMenu } from '@/components/app-shell/SessionMenu'
 import { CompactSessionMenu } from '@/components/app-shell/CompactSessionMenu'
 import { ConversationSuffix } from '@/components/app-shell/ConversationSuffix'
@@ -31,7 +31,6 @@ import { coerceInputText } from '@/lib/input-text'
 import { deriveSessionMessagesLoadState, formatSessionLoadFailure } from '@/lib/session-load'
 import { ensureSessionMessagesLoadedAtom, forceSessionMessagesReloadAtom, loadOlderSessionMessagesAtom, revealSessionMessageAtom, searchSessionMessagesAtom, sessionQuestionsAtom, loadedSessionsAtom, sessionMetaMapAtom } from '@/atoms/sessions'
 import { projectsAtom } from '@/atoms/projects'
-import { nextCanvasLayout, useCanvasLayout } from '@/atoms/canvas-layout'
 import { kanbanEditorTargetAtom } from '@/atoms/kanban'
 import { getSessionTitle } from '@/utils/session'
 // Model resolution: connection.defaultModel (no hardcoded defaults)
@@ -126,6 +125,7 @@ const ChatPage = React.memo(function ChatPage({ sessionId, assistantHeader }: Ch
   const {
     options: sessionOpts,
     setOption,
+    setOptions,
     setPermissionMode,
   } = useSessionOptionsFor(sessionId)
 
@@ -139,12 +139,6 @@ const ChatPage = React.memo(function ChatPage({ sessionId, assistantHeader }: Ch
   // Check if session exists in metadata (for loading state detection)
   const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
   const sessionMeta = sessionMetaMap.get(sessionId)
-
-  // Which board this conversation works on is the project's; how the board is shown beside the
-  // conversation is the project's layout (see `atoms/canvas-layout`). A conversation with no
-  // project has neither, so the control below does not exist there.
-  const sessionProjectId = session?.projectId ?? sessionMeta?.projectId ?? null
-  const [canvasLayoutMode, setCanvasLayoutMode] = useCanvasLayout(sessionProjectId)
 
   // Fallback: ensure messages are loaded when session is viewed
   const ensureMessagesLoaded = useSetAtom(ensureSessionMessagesLoadedAtom)
@@ -631,39 +625,17 @@ const ChatPage = React.memo(function ChatPage({ sessionId, assistantHeader }: Ch
     )
   }, [isTaskOrchestrator, handleEditTask, t])
 
-  // One button opens and closes the project panel. The conversation stays where it is; opening the
-  // panel is not a mode change, so there is no third state to cycle through. Only the focused pane
-  // owns the panel, so only it carries the control — an unfocused pane would be toggling a panel
-  // it does not render.
-  // The trace is a tab of the project panel, opened from the conversation it describes: one
-  // button that makes sure the panel is up and puts its trace tab in front.
-  const sidePanel = useSidePanel(sessionProjectId)
-  const traceButton = sessionProjectId && isFocusedPanel !== false ? (
+  // One dock, owned by the focused panel. Only the focused pane carries the toggle, and the dock's
+  // content follows focus (AppShell reads `focusedSessionIdAtom`), so a second panel never has to
+  // fight the first for "the" trace.
+  const [traceOpen, setTraceOpen] = useAtom(traceDockOpenAtom)
+  const traceButton = isFocusedPanel !== false ? (
     <PanelHeaderCenterButton
       icon={<Activity className="h-4 w-4" />}
       tooltip={t('chat.openTrace')}
       aria-label={t('chat.openTrace')}
-      onClick={() => {
-        if (canvasLayoutMode !== 'split') setCanvasLayoutMode('split')
-        sidePanel.open(TRACE_TAB_PATH)
-      }}
-    />
-  ) : undefined
-
-  const canvasLayoutButton = sessionProjectId && isFocusedPanel !== false ? (
-    <PanelHeaderCenterButton
-      icon={
-        canvasLayoutMode === 'split'
-          ? <PanelRightClose className="h-4 w-4" />
-          : <PanelRight className="h-4 w-4" />
-      }
-      tooltip={
-        canvasLayoutMode === 'split'
-          ? t('chat.panelClose')
-          : t('chat.panelOpen')
-      }
-      aria-label={t('chat.layoutToggle')}
-      onClick={() => setCanvasLayoutMode(nextCanvasLayout(canvasLayoutMode))}
+      aria-pressed={traceOpen}
+      onClick={() => setTraceOpen(open => !open)}
     />
   ) : undefined
 
@@ -676,7 +648,6 @@ const ChatPage = React.memo(function ChatPage({ sessionId, assistantHeader }: Ch
       {assistantHeader ? assistantHeader.actions : (
         <>
           {editTaskButton}
-          {canvasLayoutButton}
           {traceButton}
           {primaryHeaderAction}
         </>
@@ -831,6 +802,10 @@ const ChatPage = React.memo(function ChatPage({ sessionId, assistantHeader }: Ch
                 onRespondToCredential={onRespondToCredential}
                 thinkingLevel={sessionOpts.thinkingLevel}
                 onThinkingLevelChange={(level) => setOption('thinkingLevel', level)}
+                maskingEnabled={sessionOpts.maskingEnabled}
+                maskingSource={sessionOpts.maskingSource}
+                onMaskingChange={(enabled) => setOption('maskingEnabled', enabled)}
+                onMaskingReset={() => setOptions({ maskingReset: true })}
                 permissionMode={sessionOpts.permissionMode}
                 previousPermissionMode={sessionOpts.previousPermissionMode}
                 onPermissionModeChange={setPermissionMode}
@@ -918,6 +893,10 @@ const ChatPage = React.memo(function ChatPage({ sessionId, assistantHeader }: Ch
             onRespondToCredential={onRespondToCredential}
             thinkingLevel={sessionOpts.thinkingLevel}
             onThinkingLevelChange={(level) => setOption('thinkingLevel', level)}
+            maskingEnabled={sessionOpts.maskingEnabled}
+            maskingSource={sessionOpts.maskingSource}
+            onMaskingChange={(enabled) => setOption('maskingEnabled', enabled)}
+            onMaskingReset={() => setOptions({ maskingReset: true })}
             permissionMode={sessionOpts.permissionMode}
             previousPermissionMode={sessionOpts.previousPermissionMode}
             onPermissionModeChange={setPermissionMode}

@@ -45,6 +45,7 @@ import {
   getPageMetrics,
   requiredDurationOption,
   resolveLocalPath,
+  sessionDirOf,
   tokenizeCommand,
 } from './command-cli.ts';
 
@@ -291,8 +292,8 @@ const MAX_EVALUATE_FILE_BYTES = 256 * 1024;
  * same code out a second time — which costs the conversation twice, and escapes the
  * code through a command string on the way.
  */
-export function readEvaluateFile(filePath: string, workspaceRootPath?: string): { source: string; path: string } {
-  const absolute = resolveLocalPath(filePath, workspaceRootPath);
+export function readEvaluateFile(filePath: string, baseDir?: string): { source: string; path: string } {
+  const absolute = resolveLocalPath(filePath, baseDir);
 
   if (!existsSync(absolute)) {
     throw new Error(`evaluate --file: no such file: ${absolute}`);
@@ -968,6 +969,9 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
   // Only file-taking commands (`read --save`, `evaluate --file`) and the record commands
   // read these; tab targeting is settled by the host before the command runs.
   const { sessionId, workspaceRootPath } = ctx;
+  // Files this conversation writes or reads count from its own folder, like every other door.
+  // A host with no session folder still names a workspace root to fall back to.
+  const baseDir = sessionDirOf({ sessionId, workspaceRootPath }) ?? workspaceRootPath;
 
   if (cmd === 'navigate') {
     const url = parts.slice(1).join(' ').trim();
@@ -1134,7 +1138,7 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
       if (!requested || requested.startsWith('--')) {
         throw new Error('--save needs a path. Example: read --save notes/my-page.md');
       }
-      savePath = resolveLocalPath(requested, ctx.workspaceRootPath);
+      savePath = resolveLocalPath(requested, baseDir);
     }
 
     const extra = [...args];
@@ -1481,7 +1485,7 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
     // The dropzone form: an upload surface whose control is the box itself, with no file input to
     // point `upload` at. The drop lands in the middle of the element.
     const target = parts[1];
-    const filePaths = parts.slice(2);
+    const filePaths = parts.slice(2).map((file) => resolveLocalPath(file, baseDir));
     if (!target || filePaths.length === 0) {
       throw new Error(
         'drop-files requires a ref or a CSS selector, then file path(s). ' +
@@ -1505,7 +1509,7 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
     // what reaches the input an uploader keeps hidden — it is not in the accessibility tree, so it
     // has no ref, and it is the one input that matters for a dropzone-style uploader.
     const target = parts[1];
-    const filePaths = parts.slice(2);
+    const filePaths = parts.slice(2).map((file) => resolveLocalPath(file, baseDir));
     if (!target || filePaths.length === 0) {
       throw new Error(
         'upload requires a ref or a CSS selector, then file path(s). ' +
@@ -1606,7 +1610,7 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
 
     const ext = result.imageFormat === 'jpeg' ? 'JPG' : 'PNG';
     const mimeType = result.imageFormat === 'jpeg' ? 'image/jpeg' as const : 'image/png' as const;
-    const savedAt = outRef ? writeScreenshotBytes(buf, mimeType, outRef, workspaceRootPath) : null;
+    const savedAt = outRef ? writeScreenshotBytes(buf, mimeType, outRef, baseDir) : null;
     const lines = [
       annotate
         ? `Annotated screenshot captured (${formatBytes(buf.length)} ${ext}) — element refs (@eN) are overlaid on interactive elements`
@@ -1668,7 +1672,7 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
       ...(pageRanges ? { pageRanges } : {}),
     });
     const elapsedMs = Date.now() - started;
-    const file = writePdfBytes(printed.pdf, outRef, workspaceRootPath);
+    const file = writePdfBytes(printed.pdf, outRef, baseDir);
 
     return {
       output: [
@@ -1753,7 +1757,7 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
 
     const ext = result.imageFormat === 'jpeg' ? 'JPG' : 'PNG';
     const mimeType = result.imageFormat === 'jpeg' ? 'image/jpeg' as const : 'image/png' as const;
-    const savedAt = outRef ? writeScreenshotBytes(buf, mimeType, outRef, workspaceRootPath) : null;
+    const savedAt = outRef ? writeScreenshotBytes(buf, mimeType, outRef, baseDir) : null;
     const lines = [
       `Region screenshot captured (${formatBytes(buf.length)} ${ext})`,
       `Target: ${targetDescription}${typeof padding === 'number' ? `, padding=${padding}` : ''}`,
@@ -2094,7 +2098,7 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
           'Put the whole script in the file, or drop --file.',
         );
       }
-      const read = readEvaluateFile(filePath, ctx.workspaceRootPath);
+      const read = readEvaluateFile(filePath, baseDir);
       expression = read.source;
       from = read.path;
     }

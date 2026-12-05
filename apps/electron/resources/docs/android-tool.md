@@ -72,7 +72,7 @@ agent that asked for "tap then type" should not type into whatever happened to b
 | `status` | model, size, `helper` (`ready` / `off` / `outdated`), `input` (`controller` / `helper`), `keyboard` (`craft` / `system`), and the attached phones |
 | `use <serial>` | with several phones attached, which one this session drives |
 | `snapshot [--query <text>]` | the element list (**needs the helper**); `--query` keeps only matching elements, which is how you check a value that was just typed |
-| `screenshot [--out <dir\|file>]` | with `--out` the reply names the file instead of carrying the picture; the file is the same 1× picture. A directory gets the next free `screenshot-0001.png` (an existing capture is not overwritten); a file name is written exactly there, always as PNG; a relative path counts from the workspace root |
+| `screenshot [--out <dir\|file>]` | with `--out` the reply names the file instead of carrying the picture; the file is the same 1× picture. A directory gets the next free `screenshot-0001.png` (an existing capture is not overwritten); a file name is written exactly there, always as PNG; a relative path counts from the conversation's own folder |
 | `tap <eN>` / `tap <x> <y>` | prefer the token |
 | `swipe <x1> <y1> <x2> <y2> [ms]` | one finger, straight line |
 | `scroll up\|down [n]` | a flick at the middle of the screen; `n` is 1–10 |

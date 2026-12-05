@@ -10,9 +10,10 @@
  * query parameter, and `Range` answered properly — the browser then seeks by asking for bytes it
  * does not have, and a filmstrip can sample a clip without holding it in memory.
  *
- * The whitelist is the workspaces root: a media URL may name a file under `~/.craft-agent/workspaces`
- * and nothing else. The scheme is installed on the app's own session only, but a scheme handler
- * that answers for any path would still be a file server, and this is not one.
+ * The whitelist is the workspaces root, plus the exact media files a person picked for a cut (see
+ * `reel/media-allowlist`): a media URL may name a file under `~/.craft-agent/workspaces` or one of
+ * those picks, and nothing else. The scheme is installed on the app's own session only, but a scheme
+ * handler that answers for any path would still be a file server, and this is not one.
  */
 
 import { createReadStream } from 'node:fs'
@@ -21,6 +22,7 @@ import { extname, normalize, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { net } from 'electron'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
+import { isAllowedReelMedia } from '@craft-agent/shared/reel/media-allowlist'
 import { localHostOrigin } from '@craft-agent/shared/local-origin'
 import { textResponse } from './local-http'
 
@@ -117,7 +119,9 @@ export async function serveMediaRequest(request: Request): Promise<Response | nu
     return textResponse(404, 'Not found.')
   }
   // After the stat, so a missing file is a plain 404 rather than a hint about the whitelist.
-  if (!isInsideRoot(path)) return textResponse(403, 'Media outside the workspace is not served.')
+  if (!isInsideRoot(path) && !isAllowedReelMedia(path)) {
+    return textResponse(403, 'Media outside the workspace is not served.')
+  }
 
   const type = MIME[extname(path).toLowerCase()] ?? 'application/octet-stream'
   const range = parseRange(request.headers.get('range'), size)

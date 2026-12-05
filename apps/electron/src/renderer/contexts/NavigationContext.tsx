@@ -72,6 +72,7 @@ import {
   isAutomationsNavigation,
   isProjectsNavigation,
   isTweaksNavigation,
+  isReelsNavigation,
   isCreationsNavigation,
   isBotNavigation,
   DEFAULT_NAVIGATION_STATE,
@@ -97,7 +98,7 @@ export type { Route }
 
 // Re-export navigation state types for consumers
 export type { NavigationState, SessionFilter }
-export { isSessionsNavigation, isSourcesNavigation, isSettingsNavigation, isSkillsNavigation, isAutomationsNavigation, isProjectsNavigation, isTweaksNavigation, isCreationsNavigation, isBotNavigation }
+export { isSessionsNavigation, isSourcesNavigation, isSettingsNavigation, isSkillsNavigation, isAutomationsNavigation, isProjectsNavigation, isTweaksNavigation, isReelsNavigation, isCreationsNavigation, isBotNavigation }
 
 // =============================================================================
 // Context

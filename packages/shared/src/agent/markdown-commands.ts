@@ -25,7 +25,7 @@ import { blockTexts, layoutMarkdown, spliceBlocks } from '../markdown/blocks.ts'
 import { buildFrontmatterRaw, frontmatterInner, parseDocText, serializeDocText } from '../markdown/envelope.ts'
 import { replaceOnce } from '../text/replace-once.ts'
 import {
-  contentRootOf,
+  sessionDirOf,
   resolveLocalPath,
   tokenizeCommand,
   type BrowserCommandImage,
@@ -51,7 +51,7 @@ document takes the change in its own editor (one undo step, caret kept); otherwi
 \`frontmatter <file>\` prints the YAML above the body — \`--set "<yaml>"\` replaces it, \`--remove\` takes it off.
 Frontmatter is never a block.
 
-Paths count from the workspace root.`
+Paths count from the conversation's own folder.`
 }
 
 const say = (output: string, failed = false): BrowserCommandResult => ({
@@ -169,7 +169,7 @@ function kindOf(text: string): string {
 export async function executeMarkdownToolCommand(args: {
   command: string | string[]
   workspaceRootPath?: string | undefined
-  /** The session's own place: bare paths count from the content root it names. */
+  /** The session's own place: bare paths count from its own folder. */
   sessionId?: string | undefined
   projectId?: string | undefined
   sessionWorkingDirectory?: string | undefined
@@ -178,7 +178,7 @@ export async function executeMarkdownToolCommand(args: {
   /** See `ToolCommandArgs.captureMarkdownShot` — `shot` is the one command that reads it. */
   captureMarkdownShot?: ToolCommandArgs['captureMarkdownShot']
 }): Promise<BrowserCommandResult> {
-  const cwd = contentRootOf(args) ?? args.workspaceRootPath ?? process.cwd()
+  const cwd = sessionDirOf(args) ?? args.workspaceRootPath ?? process.cwd()
   const tokens = Array.isArray(args.command)
     ? args.command.flatMap((part) => tokenizeCommand(part))
     : tokenizeCommand(args.command ?? '')

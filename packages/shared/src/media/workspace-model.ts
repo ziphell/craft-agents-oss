@@ -311,6 +311,36 @@ export function understandCapabilities(): UnderstandCapabilities {
   return evaluateUnderstandCapabilities(connections, asr)
 }
 
+/**
+ * Whether a connection's endpoint is on this machine.
+ *
+ * Only loopback counts. A private-LAN endpoint still receives the bytes over the network, so the
+ * masking policy treats it like any other remote model; a person who wants that opt-in can add
+ * one later without weakening the default.
+ */
+export function isLocalBaseUrl(baseUrl?: string): boolean {
+  if (!baseUrl?.trim()) return false
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '')
+    return host === 'localhost' || host === '::1' || host === '0.0.0.0' || /^127\./.test(host)
+  } catch {
+    return false
+  }
+}
+
+/** Which media roles resolve to a model on this machine, for the masking policy. */
+export interface UnderstandLocality {
+  /** The omni connection is local, so raw audio/video do not leave the machine. */
+  omniLocal: boolean
+}
+
+export function understandLocality(): UnderstandLocality {
+  const stored = loadStoredConfig()
+  const connections = (stored?.llmConnections ?? []) as ConnectionShape[]
+  const omni = pickOmniConnection(connections)
+  return { omniLocal: omni ? isLocalBaseUrl(omni.baseUrl) : false }
+}
+
 /** A resolved endpoint, for callers that already found the connection (a host, or a test). */
 export interface OmniEndpoint {
   /** Full chat-completions URL or a base that ends before `/chat/completions`. */

@@ -43,7 +43,7 @@ the work is written — the format is in "Writing the file" below. No command cr
 
 Neither command needs a window of yours: the drawing is the drawio webapp the app already ships, in
 a hidden window of its own — nothing is installed, no network is reached, and a diagram never leaves
-the machine. A relative path counts from the workspace root.
+the machine. A relative path counts from the conversation's own folder.
 
 ### `svg` or `svg --editable`?
 

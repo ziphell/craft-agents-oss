@@ -3,18 +3,17 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  handleForPath,
-  resolveContentRoots,
+  resolveContentFolders,
   resolveFilePath,
-  type ContentRoots,
+  type ContentFolders,
 } from '../content-paths.ts'
 
 let workspace = ''
 let project = ''
 let sessionDir = ''
 
-function projectRoots(): ContentRoots {
-  const resolved = resolveContentRoots({
+function projectRoots(): ContentFolders {
+  const resolved = resolveContentFolders({
     sessionId: 's-1',
     workspaceRootPath: workspace,
     projectId: 'proj_demo',
@@ -24,8 +23,8 @@ function projectRoots(): ContentRoots {
   return resolved.roots
 }
 
-function sessionRoots(): ContentRoots {
-  const resolved = resolveContentRoots({
+function sessionRoots(): ContentFolders {
+  const resolved = resolveContentFolders({
     sessionId: 's-1',
     workspaceRootPath: workspace,
     workingDirectory: workspace,
@@ -48,21 +47,30 @@ beforeEach(() => {
 
 afterEach(() => rmSync(workspace, { recursive: true, force: true }))
 
-describe('the content root', () => {
-  it('is the project a conversation belongs to', () => {
+describe('the session folder', () => {
+  // The project is never a default destination, even when the conversation is bound to one.
+  // Its files are reached by an absolute path; the conversation's own files stay in its folder.
+  it('is the session folder even when the conversation belongs to a project', () => {
     const roots = projectRoots()
-    expect(roots.contentRoot).toBe(project)
-    expect(roots.bareHandles).toBe(true)
+    expect(roots.sessionDir).toBe(sessionDir)
   })
 
   it('is the session folder when the conversation is in no project', () => {
     const roots = sessionRoots()
-    expect(roots.contentRoot).toBe(sessionDir)
-    expect(roots.bareHandles).toBe(false)
+    expect(roots.sessionDir).toBe(sessionDir)
+  })
+
+  it('refuses a host with no session folder rather than guessing one', () => {
+    const resolved = resolveContentFolders({
+      workspaceRootPath: workspace,
+      workingDirectory: project,
+    })
+    expect(resolved.ok).toBe(false)
+    if (!resolved.ok) expect(resolved.error).toContain('session folder')
   })
 
   it('refuses a project binding whose project is gone, rather than falling back', () => {
-    const resolved = resolveContentRoots({
+    const resolved = resolveContentFolders({
       sessionId: 's-1',
       workspaceRootPath: workspace,
       projectId: 'proj_missing',
@@ -72,7 +80,7 @@ describe('the content root', () => {
   })
 
   it('does not treat a working directory inside a project as a binding', () => {
-    const resolved = resolveContentRoots({
+    const resolved = resolveContentFolders({
       sessionId: 's-1',
       workspaceRootPath: workspace,
       // The agent happens to stand in the project folder, but the conversation is attached to none.
@@ -82,71 +90,41 @@ describe('the content root', () => {
     const roots = resolved.roots
 
     expect(roots.projectDir).toBeNull()
-    expect(roots.contentRoot).toBe(sessionDir)
-    expect(roots.bareHandles).toBe(false)
-    expect(resolveFilePath('project:assets/a.png', roots).ok).toBe(false)
-
-    // The same folder is still reachable by naming it as the working directory.
-    const viaCwd = resolveFilePath('cwd:assets/a.png', roots)
-    expect(viaCwd.ok && viaCwd.path).toBe(join(project, 'assets', 'a.png'))
+    expect(roots.sessionDir).toBe(sessionDir)
   })
 })
 
-describe('handles', () => {
-  it('anchors a bare path to the project and prints it bare', () => {
+describe('paths', () => {
+  it('anchors a relative path to the session folder, never to the project', () => {
     const resolved = resolveFilePath('assets/a.png', projectRoots())
-    expect(resolved.ok).toBe(true)
-    if (resolved.ok) {
-      expect(resolved.path).toBe(join(project, 'assets', 'a.png'))
-      expect(resolved.handle).toBe('assets/a.png')
-    }
+    expect(resolved.ok && resolved.path).toBe(join(sessionDir, 'assets', 'a.png'))
   })
 
-  it('anchors a bare path to the session folder outside a project, and says so', () => {
+  it('anchors a relative path to the session folder outside a project', () => {
     const resolved = resolveFilePath('assets/a.png', sessionRoots())
-    expect(resolved.ok).toBe(true)
-    if (resolved.ok) {
-      expect(resolved.path).toBe(join(sessionDir, 'assets', 'a.png'))
-      expect(resolved.handle).toBe('session:assets/a.png')
-    }
+    expect(resolved.ok && resolved.path).toBe(join(sessionDir, 'assets', 'a.png'))
   })
 
-  it('names the project, session, cwd and workspace explicitly', () => {
+  it('accepts an absolute path inside any place the conversation may reach', () => {
     const roots = projectRoots()
-    const cases: Array<[string, string, string]> = [
-      ['project:assets/a.png', join(project, 'assets', 'a.png'), 'assets/a.png'],
-      ['session:assets/a.png', join(sessionDir, 'assets', 'a.png'), 'session:assets/a.png'],
-      ['cwd:assets/a.png', join(project, 'assets', 'a.png'), 'assets/a.png'],
-      ['workspace:notes/a.md', join(workspace, 'notes', 'a.md'), 'workspace:notes/a.md'],
+    const cases = [
+      join(sessionDir, 'assets', 'a.png'),
+      join(project, 'docs', 'spec.md'),
+      join(project, 'assets', 'b.png'),
+      join(workspace, 'notes', 'a.md'),
     ]
-    for (const [handle, path, printed] of cases) {
-      const resolved = resolveFilePath(handle, roots)
-      expect(resolved.ok).toBe(true)
-      if (resolved.ok) {
-        expect(resolved.path).toBe(path)
-        expect(resolved.handle).toBe(printed)
-      }
+    for (const path of cases) {
+      const resolved = resolveFilePath(path, roots)
+      expect(resolved.ok && resolved.path).toBe(path)
     }
   })
 
-  it('refuses project: outside a project, by name', () => {
-    const resolved = resolveFilePath('project:assets/a.png', sessionRoots())
-    expect(resolved.ok).toBe(false)
-    if (!resolved.ok) expect(resolved.error).toContain('not in one')
+  it('reaches a project file by its absolute path when the conversation is bound', () => {
+    const resolved = resolveFilePath(join(project, 'docs', 'spec.md'), projectRoots())
+    expect(resolved.ok && resolved.path).toBe(join(project, 'docs', 'spec.md'))
   })
 
-  it('normalises an absolute path inside a root to the matching handle', () => {
-    const roots = projectRoots()
-    const inside = resolveFilePath(join(project, 'assets', 'a.png'), roots)
-    expect(inside.ok).toBe(true)
-    if (inside.ok) expect(inside.handle).toBe('assets/a.png')
-
-    const inSession = resolveFilePath(join(sessionDir, 'assets', 'b.png'), roots)
-    expect(inSession.ok).toBe(true)
-    if (inSession.ok) expect(inSession.handle).toBe('session:assets/b.png')
-  })
-
-  it('refuses an absolute path outside every root', () => {
+  it('refuses an absolute path outside every place the conversation may reach', () => {
     const outside = join(tmpdir(), 'elsewhere', 'a.png')
     const resolved = resolveFilePath(outside, projectRoots())
     expect(resolved.ok).toBe(false)
@@ -161,34 +139,34 @@ describe('handles', () => {
     }
   })
 
-  it('refuses a bare path that climbs out of the root', () => {
-    const resolved = resolveFilePath('../outside.png', projectRoots())
-    expect(resolved.ok).toBe(false)
-    if (!resolved.ok) expect(resolved.error).toContain('outside')
+  it('refuses the retired handle prefixes by name', () => {
+    const roots = projectRoots()
+    for (const value of ['project:docs/spec.md', 'session:assets/a.png', 'cwd:assets/a.png', 'workspace:notes/a.md']) {
+      const resolved = resolveFilePath(value, roots)
+      expect(resolved.ok).toBe(false)
+      if (!resolved.ok) {
+        expect(resolved.error).toContain('prefix')
+        expect(resolved.error).toContain('absolute path')
+      }
+    }
   })
 
-  it('prints the same handle for the same file, so the next command takes it', () => {
-    const roots = projectRoots()
-    const first = resolveFilePath('assets/a.png', roots)
-    expect(first.ok).toBe(true)
-    if (!first.ok) return
-    const again = resolveFilePath(first.handle, roots)
-    expect(again.ok).toBe(true)
-    if (again.ok) {
-      expect(again.path).toBe(first.path)
-      expect(again.handle).toBe(first.handle)
-    }
+  it('refuses a relative path that climbs out of the session folder', () => {
+    const resolved = resolveFilePath('../outside.png', projectRoots())
+    expect(resolved.ok).toBe(false)
+    if (!resolved.ok) expect(resolved.error).toContain('outside the session folder')
   })
 })
 
 describe('moving a conversation in and out of a project', () => {
-  it('points the same bare handle at the project after the move, and at the session before it', () => {
+  it('keeps the session folder as the default before and after the move', () => {
     const before = resolveFilePath('assets/a.png', sessionRoots())
     const after = resolveFilePath('assets/a.png', projectRoots())
     expect(before.ok && before.path).toBe(join(sessionDir, 'assets', 'a.png'))
-    expect(after.ok && after.path).toBe(join(project, 'assets', 'a.png'))
+    expect(after.ok && after.path).toBe(join(sessionDir, 'assets', 'a.png'))
 
-    // A file left in the session folder is still reachable after the move, by its own handle.
-    if (before.ok) expect(handleForPath(before.path, projectRoots())).toBe('session:assets/a.png')
+    // The project's own file is named by its absolute path, whatever the conversation is bound to.
+    const projectFile = resolveFilePath(join(project, 'assets', 'a.png'), projectRoots())
+    expect(projectFile.ok && projectFile.path).toBe(join(project, 'assets', 'a.png'))
   })
 })

@@ -35,24 +35,17 @@ describe('session tool filtering helpers', () => {
     expect(SESSION_TOOL_DEFS.some(d => d.name === 'decide' && d.executionMode === 'registry' && d.readOnly === true)).toBe(true);
   });
 
-  it('hides project-scoped tools when the conversation has no project', () => {
-    const projectNames = ['reel_tool'];
+  it('offers reel_tool without a project, because cuts live in the workspace', () => {
     const without = getSessionToolDefs({ hasProject: false }).map(d => d.name);
     const withProject = getSessionToolDefs({ hasProject: true }).map(d => d.name);
 
-    for (const name of projectNames) {
-      expect(without.includes(name)).toBe(false);
-      expect(withProject.includes(name)).toBe(true);
-    }
-    // Media generation follows the conversation's content root, so it is offered either way.
-    expect(without.includes('media_tool')).toBe(true);
-    // A caller that does not know the binding keeps the tools (tests, hosts).
-    expect(getSessionToolDefs().some(d => d.name === 'media_tool')).toBe(true);
+    expect(without.includes('reel_tool')).toBe(true);
+    expect(withProject.includes('reel_tool')).toBe(true);
     expect(
       getToolDefsAsJsonSchema({ prefix: 'mcp__session__', hasProject: false }).some(
         d => d.name === 'mcp__session__reel_tool',
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it('hides the device door on a hub that has never paired a device', () => {

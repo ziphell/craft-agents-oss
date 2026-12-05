@@ -199,6 +199,14 @@ interface ChatDisplayProps {
   thinkingLevel?: ThinkingLevel
   /** Callback when thinking level changes */
   onThinkingLevelChange?: (level: ThinkingLevel) => void
+  /** Effective privacy filter for this conversation (session → project → workspace). */
+  maskingEnabled?: boolean
+  /** Which layer decided the effective switch ('session' means this conversation overrides). */
+  maskingSource?: 'session' | 'project' | 'workspace' | 'default'
+  /** Callback when the privacy filter changes (writes the session override). */
+  onMaskingChange?: (enabled: boolean) => void
+  /** Callback when the conversation should follow project/workspace again. */
+  onMaskingReset?: () => void
   // Advanced options
   /** Current permission mode */
   permissionMode?: PermissionMode
@@ -545,6 +553,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // Thinking level
   thinkingLevel = 'medium',
   onThinkingLevelChange,
+  // Privacy filter (session-level switch)
+  maskingEnabled = false,
+  maskingSource = 'default',
+  onMaskingChange,
+  onMaskingReset,
   // Advanced options
   permissionMode = 'ask',
   previousPermissionMode,
@@ -2770,6 +2783,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
               onModelChange,
               thinkingLevel,
               onThinkingLevelChange,
+              maskingEnabled,
+              maskingSource,
+              onMaskingChange,
+              onMaskingReset,
               enabledModes,
               enableCompactModelPicker,
               structuredInput,

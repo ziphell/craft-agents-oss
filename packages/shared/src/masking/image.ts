@@ -37,6 +37,11 @@ export interface ImageMaskRegion {
   /** What the box covers. Used for the id and never written to the image. */
   value: string;
   /**
+   * Per-region override. A seal is always a block even when the page style is
+   * `placeholder`; a PII line follows the page style unless its residual scan failed.
+   */
+  style?: ImageMaskStyle;
+  /**
    * Average glyph width inside the box, when the caller knows it (OCR does).
    *
    * Two uses: how far the erase may grow past the box to swallow a stroke that the
@@ -56,6 +61,26 @@ export interface ImageMaskOptions {
   salt?: Uint8Array;
   /** Block colour, and the ink colour of a written placeholder. */
   fill?: string;
+  /**
+   * The white-list: only these boxes keep their pixels. Everything else becomes
+   * `blockFill`, which is how a seal, a signature or a logo is removed without
+   * trying to classify every stroke. Omitted means "keep the whole picture".
+   */
+  keep?: readonly ImageBox[];
+  /**
+   * Boxes to paint out, without turning the page into a white-list.
+   *
+   * `keep` answers "which pixels survive" and therefore has to cover everything else too. This one
+   * answers the narrower question the layout model can: "these regions hold something we could not
+   * read, paint them". What is left — margins, rules, the shape of the page — stays visible, which
+   * is most of what a reader means by "look at this picture". Coverage is the caller's claim: a
+   * region nobody reported is still sent.
+   */
+  fillBoxes?: readonly ImageBox[];
+  /** The colour outside the white-list. Defaults to `fill`. */
+  blockFill?: string;
+  /** Apply EXIF orientation first (default true); the boxes are in displayed pixels. */
+  orient?: boolean;
   /** Below this the placeholder is unreadable and the region falls back to a block. */
   minFontSize?: number;
   /** Extra room around the box, in px. Defaults to a share of `glyphWidth`. */
@@ -68,6 +93,8 @@ export interface ImageMaskResult {
   modes: Array<'text' | 'block'>;
   /** Placeholders that had to become blocks because the box was too narrow. */
   fellBack: number;
+  /** The white-list boxes that were actually kept, clipped to the picture. */
+  kept: ImageBox[];
 }
 
 const FONT_STACK = '"Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif';
@@ -157,41 +184,150 @@ function inkOf(fb: Framebuffer, box: ImageBox): [number, number, number] {
   return ink;
 }
 
+/** A box as integer pixels inside the picture, or `undefined` when nothing of it is left. */
+function clipBox(box: ImageBox, width: number, height: number): ImageBox | undefined {
+  const left = Math.max(0, Math.floor(box.x));
+  const top = Math.max(0, Math.floor(box.y));
+  const right = Math.min(width, Math.ceil(box.x + box.width));
+  const bottom = Math.min(height, Math.ceil(box.y + box.height));
+  if (right - left < 1 || bottom - top < 1) return undefined;
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
 /**
  * Mask every region and return the picture.
  *
  * Regions are drawn in order, so a caller that knows two entities touch can decide
  * which one wins by ordering — the later box paints over the earlier one.
+ *
+ * When `keep` is given the result is a white-list: only those boxes survive, and the
+ * rest of the page is painted with `blockFill`. That is how a seal or a signature is
+ * removed without classifying every stroke.
  */
 export async function maskImage(
   source: Buffer,
   regions: readonly ImageMaskRegion[],
   options: ImageMaskOptions = {},
 ): Promise<ImageMaskResult> {
+  const prepared = await prepare(source, regions, options);
+  const base = await baseLayer(source, prepared, options);
+  const merged = await sharp(base)
+    .composite([{ input: prepared.overlay }])
+    .ensureAlpha()
+    .png()
+    .toBuffer();
+  return { image: merged, modes: prepared.modes, fellBack: prepared.fellBack, kept: prepared.kept };
+}
+
+/**
+ * The mask layer on its own: a transparent PNG the same size as the picture.
+ *
+ * `maskImage` is `base ⊕ layer`; this is the layer. It is worth separating because it is the
+ * durable part — a few kilobytes of blocks and placeholder glyphs that can be kept beside the
+ * picture and composited again later, instead of running detection and recognition a second time
+ * to arrive at the same rectangles. It carries no values (a block says nothing; a placeholder says
+ * a type and an id), so it can live in the clear next to the picture it covers.
+ *
+ * A white-list (`keep`) is expressed as an opaque layer with holes: the same rule, "everything but
+ * these boxes", without needing a different composition path.
+ */
+export async function renderOverlay(
+  source: Buffer,
+  regions: readonly ImageMaskRegion[],
+  options: ImageMaskOptions = {},
+): Promise<{ overlay: Buffer; modes: Array<'text' | 'block'>; fellBack: number; kept: ImageBox[] }> {
+  const prepared = await prepare(source, regions, options);
+  return { overlay: prepared.overlay, modes: prepared.modes, fellBack: prepared.fellBack, kept: prepared.kept };
+}
+
+/**
+ * What the layer is painted on: always the picture itself.
+ *
+ * A white-list used to be its own canvas with the kept boxes pasted back, which meant a second
+ * copy of every kept pixel. With the coverage expressed in the layer, the base is just the
+ * picture — the kept pixels are the picture showing through the holes.
+ */
+async function baseLayer(
+  source: Buffer,
+  prepared: Prepared,
+  options: ImageMaskOptions,
+): Promise<Buffer> {
+  void prepared;
+  return options.orient === false ? source : sharp(source).rotate().png().toBuffer();
+}
+
+/** `maskImage` with the caller's own base: the picture has already been turned and re-encoded. */
+export async function compositeOverlay(base: Buffer, overlay: Buffer): Promise<Buffer> {
+  return sharp(base).composite([{ input: overlay }]).ensureAlpha().png().toBuffer();
+}
+
+interface Prepared {
+  overlay: Buffer;
+  modes: Array<'text' | 'block'>;
+  fellBack: number;
+  kept: ImageBox[];
+  width: number;
+  height: number;
+  blockFill: string;
+}
+
+async function prepare(
+  source: Buffer,
+  regions: readonly ImageMaskRegion[],
+  options: ImageMaskOptions = {},
+): Promise<Prepared> {
   const style = options.style ?? 'fill';
   const label = options.label ?? 'short';
   const fill = options.fill ?? DEFAULT_FILL;
+  const blockFill = options.blockFill ?? fill;
   const minFontSize = options.minFontSize ?? 9;
+
+  // EXIF first: OCR and layout report boxes in the pixels a viewer shows. Everything
+  // below reads the same oriented buffer so a sideways phone photo is not masked askew.
+  const oriented = options.orient === false ? source : await sharp(source).rotate().png().toBuffer();
 
   // One shape for every input: RGBA, sRGB. A greyscale or CMYK source otherwise fails
   // raw output with "colourspace: parameter space not set".
-  const { data, info } = await sharp(source)
+  const { data, info } = await sharp(oriented)
     .toColourspace('srgb')
     .ensureAlpha()
     .raw()
     .toBuffer({ resolveWithObject: true });
   const fb: Framebuffer = { data, width: info.width, height: info.height, channels: info.channels };
 
+  // A white-list is "cover everything except these"; it is drawn as an opaque layer with holes,
+  // so the kept pixels are the picture showing through rather than a second copy of it.
+  const kept: ImageBox[] = [];
+  const holes: string[] = [];
+  for (const candidate of options.keep ?? []) {
+    const box = clipBox(candidate, info.width, info.height);
+    if (!box) continue;
+    kept.push(box);
+    holes.push(
+      `<rect x="${box.x}" y="${box.y}" width="${box.width}" height="${box.height}" fill="#000"/>`,
+    );
+  }
+
   const parts: string[] = [];
   const modes: Array<'text' | 'block'> = [];
   let fellBack = 0;
+  // `fillBoxes` first, so a PII placeholder drawn later still lands on top of the block it sits in.
+  for (const raw of options.fillBoxes ?? []) {
+    const box = clipBox(raw, info.width, info.height);
+    if (!box) continue;
+    parts.push(
+      `<rect x="${(box.x - 2).toFixed(1)}" y="${(box.y - 1).toFixed(1)}" width="${(box.width + 4).toFixed(1)}" height="${(box.height + 2).toFixed(1)}" fill="${blockFill}"/>`,
+    );
+    modes.push('block');
+  }
 
   for (const region of regions) {
     const box = region.box;
+    const regionStyle = region.style ?? style;
     const padX = options.pad ?? Math.max(2, (region.glyphWidth ?? box.height * 0.4) * 0.28);
     const erase = `<rect x="${(box.x - padX).toFixed(1)}" y="${(box.y - 1).toFixed(1)}" width="${(box.width + padX * 2).toFixed(1)}" height="${(box.height + 2).toFixed(1)}" fill="${hex(...backgroundOf(fb, box))}"/>`;
 
-    if (style === 'fill') {
+    if (regionStyle === 'fill') {
       parts.push(
         `<rect x="${(box.x - 2).toFixed(1)}" y="${(box.y - 1).toFixed(1)}" width="${(box.width + 4).toFixed(1)}" height="${(box.height + 2).toFixed(1)}" rx="1.5" fill="${fill}"/>`,
       );
@@ -235,14 +371,14 @@ export async function maskImage(
     modes.push('text');
   }
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${info.width}" height="${info.height}">${parts.join('')}</svg>`;
+  // `keep: []` means keep nothing — an empty white-list paints the page, it is not "no white-list".
+  const whitelist = options.keep !== undefined
+    ? `<defs><mask id="keep"><rect x="0" y="0" width="${info.width}" height="${info.height}" fill="#fff"/>${holes.join('')}</mask></defs>` +
+      `<rect x="0" y="0" width="${info.width}" height="${info.height}" fill="${blockFill}" mask="url(#keep)"/>`
+    : '';
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${info.width}" height="${info.height}">${whitelist}${parts.join('')}</svg>`;
   // The overlay is rasterised first: a raw SVG layer on a JPEG base makes libvips ask
   // for a colourspace nobody set, and the PNG is what the composite actually wants.
   const overlay = await sharp(Buffer.from(svg)).png().toBuffer();
-  const image = await sharp(source)
-    .toColourspace('srgb')
-    .composite([{ input: overlay }])
-    .png()
-    .toBuffer();
-  return { image, modes, fellBack };
+  return { overlay, modes, fellBack, kept, width: info.width, height: info.height, blockFill };
 }

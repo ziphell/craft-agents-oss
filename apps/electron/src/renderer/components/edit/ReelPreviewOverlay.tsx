@@ -1,9 +1,9 @@
 /**
  * A cut opened on its own — the timeline, full screen.
  *
- * The project side panel is one door onto a `.reel`; this is the other, for a cut opened from a
- * file link or a conversation whose panel is not in front. The cut is still a file at a path, so
- * the only thing this component decides is which project folder its `assets/` are relative to.
+ * The 剪辑 view is one door onto a `.reel`; this is the other, for a cut opened from a file link.
+ * Cuts are workspace documents, and every clip's media is an absolute path, so the only thing this
+ * component needs is the workspace root its exports land under.
  */
 
 import * as React from 'react'
@@ -12,45 +12,19 @@ import { X } from 'lucide-react'
 import { reelNameOf } from '@craft-agent/shared/reel/document'
 import { EditSurface } from './EditSurface'
 
-interface CutContext {
-  /** The folder a cut's `src` paths are relative to. */
-  contentRoot: string
-  projectSlug?: string
-}
-
-/**
- * Which root owns a cut, read from the path itself.
- *
- * Cuts live in a project's `reels/` folder, so the folder two levels above it is the project. A
- * cut somewhere else is still editable — its grandparent is the best root it can have.
- */
-export function cutContextOf(filePath: string): CutContext {
-  const separator = filePath.includes('\\') ? '\\' : '/'
-  const parts = filePath.split(/[\\/]+/)
-  const reelsAt = parts.lastIndexOf('reels')
-  if (reelsAt >= 2 && parts[reelsAt - 2] === 'projects') {
-    return {
-      contentRoot: parts.slice(0, reelsAt).join(separator),
-      projectSlug: parts[reelsAt - 1],
-    }
-  }
-  return { contentRoot: parts.slice(0, -2).join(separator) || '.' }
-}
-
 export function ReelPreviewOverlay({
   isOpen,
   onClose,
   filePath,
-  workspaceId,
+  workspaceRoot,
 }: {
   isOpen: boolean
   onClose: () => void
   filePath: string
-  /** Passed down by the window: this overlay is drawn outside the shell's own context. */
-  workspaceId?: string
+  /** The workspace root a cut's exports resolve against. */
+  workspaceRoot?: string
 }) {
   const { t } = useTranslation()
-  const context = React.useMemo(() => cutContextOf(filePath), [filePath])
 
   if (!isOpen) return null
 
@@ -71,13 +45,7 @@ export function ReelPreviewOverlay({
         </button>
       </div>
       <div className="relative min-h-0 flex-1">
-        <EditSurface
-          workspaceId={workspaceId ?? ''}
-          projectFolder={context.contentRoot}
-          projectSlug={context.projectSlug ?? ''}
-          path={filePath}
-          active
-        />
+        <EditSurface workspaceRoot={workspaceRoot ?? ''} path={filePath} active />
       </div>
     </div>
   )

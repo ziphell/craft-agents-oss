@@ -352,6 +352,11 @@ async function main(): Promise<void> {
       // Without this, esbuild inlines the module into the single-file CJS bundle anyway: 129 KB of
       // JS whose native half cannot load here.
       "--external:sharp",
+      // The on-device PII model layer's native half. `onnx-detector.ts` imports them lazily and
+      // only the main process constructs a detector; their `.node` binaries cannot be bundled,
+      // so Node resolves them at runtime.
+      "--external:onnxruntime-node",
+      "--external:@anush008/tokenizers",
       // Replace grammY's bundled polyfills (node-fetch@2 + abort-controller@3)
       // with native Node globals. esbuild otherwise renames the polyfill's
       // `class AbortSignal` to `_AbortSignal` to dodge collision with the

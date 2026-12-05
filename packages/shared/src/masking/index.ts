@@ -7,12 +7,19 @@
  *
  * Nothing here touches the agent or the network — that wiring comes at P1.
  */
-export type { EntityType, MaskEntries, MaskEntry, MaskMap, Span } from './types.ts';
-export { PLACEHOLDER_SOURCE, PROTOCOL_SKIP_KEYS, placeholder, placeholderPattern } from './types.ts';
+export type { EntityType, MaskEntries, MaskEntry, MaskMap, MaskableEntityType, Span } from './types.ts';
+export {
+  MASKABLE_ENTITY_TYPES,
+  PLACEHOLDER_SOURCE,
+  PROTOCOL_SKIP_KEYS,
+  placeholder,
+  placeholderPattern,
+} from './types.ts';
 
 export { allocateId, DEFAULT_ID_LENGTH, deriveId } from './ids.ts';
 
 export { containsPlaceholder, maskText, unmaskText, type MaskResult, type UnmaskResult } from './mask.ts';
+export { restoreValues, type RestoreResult } from './restore.ts';
 
 export { collectStrings, mapStrings, type WalkOptions } from './walk.ts';
 
@@ -48,15 +55,18 @@ export {
 export {
   DEFAULT_MASKING_SETTINGS,
   LIMITS as MASKING_LIMITS,
+  canonicalTerm,
+  normalizeMaskingOverride,
   normalizeMaskingSettings,
   resolveMaskingSettings,
-  type ImageMaskStyleSetting,
   type MaskingSettings,
   type MaskingSettingsInput,
   type NormalizedSettings,
   type SettingsIssue,
   type SettingsLayer,
   type SettingsLayers,
+  type TermOverrides,
+  type TypeOverrides,
 } from './settings.ts';
 
 export { maskingCodec } from './codec.ts';
@@ -96,39 +106,9 @@ export {
   type ReplaceResult,
 } from './replace.ts';
 
-export {
-  patternDetector,
-  type CustomPattern,
-  type PatternDetector,
-  type RejectedPattern,
-} from './patterns.ts';
-
 export { termsDetector, type RejectedTerm, type TermDetector, type TermDetectorOptions } from './terms.ts';
 
 export { createOnnxDetector, MODEL_LABELS, type OnnxDetectorOptions } from './onnx-detector.ts';
-
-export {
-  appendAudit,
-  asMaskedBody,
-  auditFiles,
-  dayStamp,
-  DEFAULT_MAX_TOTAL_BYTES,
-  DEFAULT_RETENTION_DAYS,
-  newAuditRequestId,
-  pruneAudit,
-  verifyAuditDir,
-  verifyAuditFile,
-  type AuditConfig,
-  type AuditEvent,
-  type AuditLeakSuspect,
-  type AuditLine,
-  type AuditOptions,
-  type AuditRequest,
-  type AuditRestore,
-  type AuditSpan,
-  type AuditVerification,
-  type MaskedBody,
-} from './audit.ts';
 
 export {
   maskImage,
@@ -138,3 +118,12 @@ export {
   type ImageMaskResult,
   type ImageMaskStyle,
 } from './image.ts';
+
+export {
+  KEEP_MIN_CONFIDENCE,
+  planImageWhitelist,
+  type ImageWhitelistPlan,
+  type LayoutBox,
+  type OcrLine,
+} from './image-policy.ts';
+export * from './transcript.ts';

@@ -174,11 +174,12 @@ import { snapshotCut } from './edit-snapshot'
 import { readReelAudio } from './edit-audio'
 import { setReelSnapshot } from '@craft-agent/shared/reel/snapshot'
 import { setReelAudio } from '@craft-agent/shared/reel/audio'
+import { setReelJianyingHost } from '@craft-agent/shared/reel/jianying-host'
 import { setReelExportHost } from '@craft-agent/shared/reel/export-host'
 import { setReelProbe } from '@craft-agent/shared/reel/probe'
 import { setXmindRender } from '@craft-agent/shared/xmind'
 import { renderXmindPoster } from './xmind-render'
-import { registerJianyingIpc } from './jianying-draft'
+import { installJianyingDraft, registerJianyingIpc } from './jianying-draft'
 import { registerDefaultZoomIpc } from './zoom'
 import { createWebuiHandler, nodeHttpAdapter, validateSession, deriveWebuiSessionKey, type WebuiHandler } from '@craft-agent/server-core/webui'
 
@@ -629,6 +630,9 @@ setReelProbe(probeReelSources)
 // `reel_tool beats` needs a decoder: a hidden window decodes the sound and answers a level
 // envelope. The beat rule itself stays in shared code, so every host agrees on the grid.
 setReelAudio(readReelAudio)
+// `reel_tool jianying` builds the same draft the panel's export menu does; the installer owns the
+// 剪映 draft folder and its scaffold, which only the app knows.
+setReelJianyingHost((request) => installJianyingDraft(request))
 
 /**
  * A path that does not exist yet, by suffixing a counter: `report (1).pdf`.

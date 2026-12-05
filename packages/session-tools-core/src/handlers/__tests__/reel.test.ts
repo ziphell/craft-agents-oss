@@ -7,12 +7,16 @@ import { setReelSnapshot } from '@craft-agent/shared/reel/snapshot'
 import { setReelExportHost, type ReelExportJob } from '@craft-agent/shared/reel/export-host'
 import { setReelProbe } from '@craft-agent/shared/reel/probe'
 import { setReelAudio } from '@craft-agent/shared/reel/audio'
+import { setReelJianyingHost } from '@craft-agent/shared/reel/jianying-host'
 import type { EditDocument } from '@craft-agent/shared/reel/document'
 import type { SessionToolContext } from '../../context.ts'
 
-/** The workspace root; the project lives at `<workspace>/projects/p1`. */
+/** The workspace root; the project lives at `<workspace>/projects/p1`, cuts at `<workspace>/reels`. */
 let workspace = ''
 let project = ''
+const reelsOf = () => join(workspace, 'reels')
+/** Relative handles in a conversation resolve against its own session folder. */
+const sessionOf = () => join(workspace, 'sessions', 's1')
 
 beforeEach(() => {
   workspace = mkdtempSync(join(tmpdir(), 'craft-reel-tool-'))
@@ -50,31 +54,13 @@ describe('reel_tool outside a project', () => {
 
   afterEach(() => rmSync(room, { recursive: true, force: true }))
 
-  test('refuses to create a cut: cuts belong to a project', async () => {
+  test('creates a cut at the workspace level, with no project binding', async () => {
     const result = await handleReelTool(
       { sessionId: 's2', workspacePath: room, workingDirectory: room } as unknown as SessionToolContext,
       { command: 'create --name 预告' },
     )
-    expect(result.isError).toBe(true)
-    expect(textOf(result)).toContain('需要一个项目')
-    expect(existsSync(join(room, 'sessions', 's2', 'reels', '预告.reel'))).toBe(false)
-  })
-})
-
-describe('reel_tool when the project has it off', () => {
-  test('refuses a write and names the switch', async () => {
-    const off = {
-      sessionId: 's1',
-      workspacePath: workspace,
-      workingDirectory: project,
-      getSessionInfo: () => ({ projectId: 'p1', agentEditing: false }),
-    } as unknown as SessionToolContext
-
-    const result = await handleReelTool(off, { command: 'create --name 预告' })
-
-    expect(result.isError).toBe(true)
-    expect(textOf(result)).toContain('没有开启')
-    expect(existsSync(join(project, 'reels', '预告.reel'))).toBe(false)
+    expect(result.isError).toBeFalsy()
+    expect(existsSync(join(room, 'reels', '预告.reel'))).toBe(true)
   })
 })
 
@@ -102,7 +88,7 @@ describe('reel_tool create', () => {
     const result = await handleReelTool(ctx(project), { command: 'create --name 预告 --fps 24' })
     expect(result.isError).toBeFalsy()
 
-    const path = join(project, 'reels', '预告.reel')
+    const path = join(reelsOf(), '预告.reel')
     expect(existsSync(path)).toBe(true)
     const doc = JSON.parse(readFileSync(path, 'utf8')) as {
       revision: number
@@ -118,11 +104,11 @@ describe('reel_tool create', () => {
 
   test('takes an explicit file and size, for a vertical cut', async () => {
     const result = await handleReelTool(ctx(project), {
-      command: 'create --file drafts/竖屏.reel --width 1080 --height 1920 --name 竖屏',
+      command: `create --file ${join(reelsOf(), '竖屏.reel')} --width 1080 --height 1920 --name 竖屏`,
     })
     expect(result.isError).toBeFalsy()
 
-    const doc = JSON.parse(readFileSync(join(project, 'drafts/竖屏.reel'), 'utf8'))
+    const doc = JSON.parse(readFileSync(join(reelsOf(), '竖屏.reel'), 'utf8'))
     expect(doc.name).toBe('竖屏')
     expect(doc.settings).toEqual({ width: 1080, height: 1920, frameRate: 30 })
   })
@@ -149,7 +135,7 @@ describe('reel_tool create', () => {
     const doc = JSON.parse(textOf(state))
     expect(doc.revision).toBe(1)
     expect(doc.tracks[0].clips).toHaveLength(1)
-    expect(doc.tracks[0].clips[0].src).toBe('assets/a.mp4')
+    expect(doc.tracks[0].clips[0].src).toBe(join(sessionOf(), 'assets', 'a.mp4'))
 
     const list = await handleReelTool(ctx(project), { command: 'list' })
     expect(textOf(list)).toContain('rev 1')
@@ -170,7 +156,7 @@ describe('reel_tool create', () => {
     const doc = JSON.parse(textOf(state))
     const audio = doc.tracks.find((track: { id: string }) => track.id === 'audio-1')
     expect(audio.kind).toBe('audio')
-    expect(audio.clips[0].src).toBe('assets/music.mp3')
+    expect(audio.clips[0].src).toBe(join(sessionOf(), 'assets', 'music.mp3'))
     // The picture track is untouched by a sound clip.
     expect(doc.tracks[0].clips).toEqual([])
   })
@@ -236,7 +222,7 @@ describe('reel_tool create', () => {
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
     expect(doc.overlays[0]).toMatchObject({
       kind: 'media',
-      src: 'assets/face.mp4',
+      src: join(sessionOf(), 'assets', 'face.mp4'),
       start: 1,
       duration: 3,
       box: { x: 0.7, y: 0.1, w: 0.2, h: 0.2 },
@@ -245,8 +231,9 @@ describe('reel_tool create', () => {
 
   test('an .srt from speech recognition lands on the subtitle track, and comes back out as SRT', async () => {
     await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    mkdirSync(sessionOf(), { recursive: true })
     writeFileSync(
-      join(project, 'voice.srt'),
+      join(sessionOf(), 'voice.srt'),
       '1\n00:00:01,000 --> 00:00:03,000\n第一句\n\n2\n00:00:04,000 --> 00:00:05,500\n第二句\n',
     )
 
@@ -272,7 +259,7 @@ describe('reel_tool create', () => {
 
     const written = await handleReelTool(ctx(project), { command: 'subtitles --out subs/预告.srt' })
     expect(written.isError).toBeFalsy()
-    const srt = readFileSync(join(project, 'subs', '预告.srt'), 'utf8')
+    const srt = readFileSync(join(sessionOf(), 'subs', '预告.srt'), 'utf8')
     expect(srt).toContain('2\n00:00:04,000 --> 00:00:05,500\n第二句')
 
     // SRT is the one envelope; WebVTT is refused rather than written under a name that lies.
@@ -342,7 +329,7 @@ describe('reel_tool create', () => {
     doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
     const audio = doc.tracks.find((track: { kind: string }) => track.kind === 'audio')
     expect(audio.clips).toHaveLength(1)
-    expect(audio.clips[0]).toMatchObject({ src: 'assets/a.mp4', start: 0, in: 0, duration: 4, volume: 0.8 })
+    expect(audio.clips[0]).toMatchObject({ src: join(sessionOf(), 'assets', 'a.mp4'), start: 0, in: 0, duration: 4, volume: 0.8 })
 
     // Detaching again would double the sound, so it is refused.
     const again = await handleReelTool(ctx(project), {
@@ -706,7 +693,7 @@ describe('reel_tool create', () => {
 
     const written = await handleReelTool(ctx(project), { command: 'fcpxml --out exports/cut.fcpxml' })
     expect(written.isError).toBeFalsy()
-    expect(existsSync(join(project, 'exports', 'cut.fcpxml'))).toBe(true)
+    expect(existsSync(join(sessionOf(), 'exports', 'cut.fcpxml'))).toBe(true)
   })
 
   test('a clip tone merges, shows in state, and clears', async () => {
@@ -1173,7 +1160,7 @@ describe('reel_tool snapshot', () => {
     expect(asked.maxEdge).toBe(960)
     expect(asked.src?.endsWith('a.mp4')).toBe(true)
     // The frame lands beside the cut by default, named for the moment.
-    expect(asked.outPath).toBe(join(project, 'reels', 'frames', '预告-1.500.jpg'))
+    expect(asked.outPath).toBe(join(reelsOf(), 'frames', '预告-1.500.jpg'))
     expect(textOf(result)).toContain(asked.outPath!)
     expect(textOf(result)).toContain('960×540')
   })
@@ -1218,7 +1205,7 @@ describe('reel_tool snapshot', () => {
     expect(textOf(last)).toContain('last frame')
     // Sampled just inside the piece, so the decoder's last frame is the one drawn.
     expect(asked[1]).toBeCloseTo(3.999, 3)
-    expect(textOf(last)).toContain(join(project, 'reels', 'frames', `预告-${id}-last.jpg`))
+    expect(textOf(last)).toContain(join(reelsOf(), 'frames', `预告-${id}-last.jpg`))
   })
 
   test('--edge needs --clip, and --clip does not mix with --at', async () => {
@@ -1252,7 +1239,7 @@ describe('reel_tool export', () => {
     id: 'export-1',
     sessionId: 's1',
     name: '预告',
-    outPath: join(project, 'reels', 'exports', '预告-x.mp4'),
+    outPath: join(reelsOf(), 'exports', '预告-x.mp4'),
     container: 'mp4',
     audioOnly: false,
     status: 'running',
@@ -1291,7 +1278,7 @@ describe('reel_tool export', () => {
     expect(asked.sessionId).toBe('s1')
     expect(asked.container).toBe('mp4')
     expect(asked.audioOnly).toBeUndefined()
-    expect(asked.outPath?.startsWith(join(project, 'reels', 'exports'))).toBe(true)
+    expect(asked.outPath?.startsWith(join(reelsOf(), 'exports'))).toBe(true)
     expect(asked.outPath?.endsWith('.mp4')).toBe(true)
     expect(asked.src?.endsWith('a.mp4')).toBe(true)
   })
@@ -1313,7 +1300,7 @@ describe('reel_tool export', () => {
 
     await handleReelTool(ctx(project), { command: 'export --out drafts/clip.webm' })
     expect(asked.container).toBe('webm')
-    expect(asked.outPath).toBe(join(project, 'drafts', 'clip.webm'))
+    expect(asked.outPath).toBe(join(sessionOf(), 'drafts', 'clip.webm'))
 
     // MP3 is sound only, whatever the flags say.
     await handleReelTool(ctx(project), { command: 'export --out drafts/voice.mp3' })
@@ -1908,10 +1895,10 @@ describe('reel_tool auto_edit — 卡点 arrangement in one op', () => {
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
     expect(doc.tracks[0].clips.map((clip: { start: number }) => clip.start)).toEqual([0, 0.5, 1, 1.5])
     expect(doc.tracks[0].clips.map((clip: { src: string }) => clip.src)).toEqual([
-      'assets/a.mp4',
-      'assets/b.mp4',
-      'assets/a.mp4',
-      'assets/b.mp4',
+      join(sessionOf(), 'assets', 'a.mp4'),
+      join(sessionOf(), 'assets', 'b.mp4'),
+      join(sessionOf(), 'assets', 'a.mp4'),
+      join(sessionOf(), 'assets', 'b.mp4'),
     ])
   })
 
@@ -1940,7 +1927,7 @@ describe('reel_tool auto_edit — 卡点 arrangement in one op', () => {
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
     expect(doc.tracks[0].clips.map((clip: { start: number }) => clip.start)).toEqual([0, 2, 4])
     expect(
-      doc.tracks[0].clips.every((clip: { src: string }) => clip.src === 'assets/a.mp4'),
+      doc.tracks[0].clips.every((clip: { src: string }) => clip.src === join(sessionOf(), 'assets', 'a.mp4')),
     ).toBe(true)
   })
 
@@ -1968,6 +1955,62 @@ describe('reel_tool auto_edit — 卡点 arrangement in one op', () => {
   })
 })
 
+describe('reel_tool beat cutting and ducking — the panel\'s one-click edits', () => {
+  afterEach(() => setReelAudio(null))
+
+  test('cut_on_beats cuts every track at the selected clip’s grid', async () => {
+    await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    await handleReelTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/music.mp3","duration":4}]'],
+    })
+    const before = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
+    const clipId = before.tracks[0].clips[0].id
+    setReelAudio(async () => ({
+      ok: true,
+      levels: { duration: 10, bucketSeconds: 0.01, rms: clickRms() },
+    }))
+
+    const applied = await handleReelTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"cut_on_beats","id":"${clipId}","mode":"beats"}]`],
+    })
+    expect(applied.isError).toBeFalsy()
+    const after = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
+    expect(after.tracks[0].clips.length).toBeGreaterThan(2)
+    expect(after.tracks[0].clips.every((clip: { src: string }) => clip.src.endsWith('music.mp3'))).toBe(true)
+  })
+
+  test('apply_ducking bakes the envelope onto the ducked clip', async () => {
+    await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    await handleReelTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        '[{"op":"add_clip","src":"assets/music.mp3","duration":4},{"op":"add_track","kind":"audio"},' +
+          '{"op":"add_clip","src":"assets/voice.mp3","duration":4,"trackId":"audio-1"}]',
+      ],
+    })
+    const before = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
+    const musicId = before.tracks[0].clips[0].id
+    setReelAudio(async () => ({
+      ok: true,
+      levels: { duration: 10, bucketSeconds: 0.01, rms: clickRms() },
+    }))
+
+    const applied = await handleReelTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        `[{"op":"apply_ducking","id":"${musicId}","sourceTrackId":"audio-1","preset":"moderate"}]`,
+      ],
+    })
+    expect(applied.isError).toBeFalsy()
+    const after = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
+    const ducked = after.tracks[0].clips.find((clip: { id: string }) => clip.id === musicId)
+    expect(ducked.ducking.sourceTrackId).toBe('audio-1')
+    expect(ducked.automation.length).toBeGreaterThan(1)
+  })
+})
+
 describe('reel_tool markers and a range export', () => {
   afterEach(() => setReelExportHost(null))
 
@@ -1989,6 +2032,17 @@ describe('reel_tool markers and a range export', () => {
     expect(doc.markers.map((marker: { time: number }) => marker.time)).toEqual([1, 3])
     expect(doc.markers[1].name).toBe('第二章')
     expect(textOf(await handleReelTool(ctx(project), { command: 'state' }))).toContain('(marker)')
+
+    const renamed = await handleReelTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        `[{"op":"rename_marker","markerId":"${doc.markers[1].id}","name":"尾声"}]`,
+      ],
+    })
+    expect(renamed.isError).toBeFalsy()
+    doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
+    expect(doc.markers[1].name).toBe('尾声')
 
     const removed = await handleReelTool(ctx(project), {
       command: ['apply', '--ops', `[{"op":"remove_marker","markerId":"${doc.markers[0].id}"}]`],
@@ -2238,5 +2292,58 @@ describe('reel_tool mirror, regional blur and audio mastering', () => {
     })
     doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
     expect(doc.tracks[0].clips[0].audioEffect).toBeUndefined()
+  })
+})
+
+describe('reel_tool jianying — a 剪映 / CapCut draft', () => {
+  afterEach(() => setReelJianyingHost(null))
+
+  const withClip = async () => {
+    await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    await handleReelTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
+    })
+  }
+
+  test('refuses in words on a host with no installer', async () => {
+    await withClip()
+    const result = await handleReelTool(ctx(project), { command: 'jianying' })
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toContain('剪映')
+  })
+
+  test('builds the draft, sends absolute media paths and answers where it was installed', async () => {
+    await withClip()
+    const request: {
+      draftName?: string
+      flavor?: string
+      content?: Record<string, unknown>
+      meta?: Record<string, unknown>
+      media?: Array<{ srcPath: string; destName: string }>
+    } = {}
+    setReelJianyingHost(async (input) => {
+      Object.assign(request, input)
+      return { ok: true, path: '/drafts/预告' }
+    })
+
+    const result = await handleReelTool(ctx(project), { command: 'jianying --flavor capcut --name 成片' })
+    expect(result.isError).toBeFalsy()
+    expect(request.flavor).toBe('capcut')
+    expect(request.draftName).toBe('成片')
+    expect(request.content?.canvas_config).toBeDefined()
+    expect(request.meta?.draft_name).toBe('成片')
+    expect(request.media?.length).toBe(1)
+    // Media travel as absolute paths — 剪映 resolves them absolutely.
+    expect(request.media?.[0]?.srcPath).toBe(join(sessionOf(), 'assets', 'a.mp4'))
+    expect(textOf(result)).toContain('/drafts/预告')
+    expect(textOf(result)).toContain('CapCut')
+  })
+
+  test('an empty cut is said plainly rather than written as a blank draft', async () => {
+    await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    setReelJianyingHost(async () => ({ ok: true, path: '/drafts/空' }))
+    const result = await handleReelTool(ctx(project), { command: 'jianying' })
+    expect(result.isError).toBeFalsy()
+    expect(textOf(result)).toContain('no clips')
   })
 })

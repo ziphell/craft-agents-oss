@@ -49,7 +49,7 @@ import { EventQueue } from './backend/event-queue.ts';
 import { getSystemPrompt } from '../prompts/system.ts';
 import { PromptDriftNotices, collectPromptDrift, formatPromptDriftNotice } from './core/prompt-drift.ts';
 import { formatPreferencesForPrompt, getCoAuthorPreference } from '../config/preferences.ts';
-import { loadProjectById, getProjectAssetsPath, listProjectAssets, getProjectMemoryPath, loadProjectMemory, isAgentEditingEnabled } from '../projects/storage.ts';
+import { loadProjectById, getProjectAssetsPath, listProjectAssets, getProjectMemoryPath, loadProjectMemory } from '../projects/storage.ts';
 import type { LoadedProject, ProjectPromptContext } from '../projects/types.ts';
 
 // Credential manager for token storage
@@ -123,12 +123,12 @@ import { executeXmindToolCommand } from './xmind-commands.ts';
 import { executeOfficeToolCommand } from './office-commands.ts';
 import { executeMarkdownToolCommand } from './markdown-commands.ts';
 import { executeHtmlToolCommand } from './html-commands.ts'
-import { executeMediaToolCommand } from './media-commands.ts';
 import { executeAsrToolCommand } from './asr-commands.ts';
 import { executeDeviceToolCommand, type DeviceToolName } from './device-tools.ts';
 import { saveBinaryResponse } from '../utils/binary-detection.ts';
-import { maskPrompt } from './masking-hook.ts';
-import { traceReply, traceRequest } from './trace-hook.ts';
+import { maskPrompt, getSessionRuntime } from './masking-hook.ts';
+import { maskImageForEgress } from './masking-media.ts';
+import { traceReply, traceRequest, traceTool, traceToolEgress } from './trace-hook.ts';
 
 // ============================================================
 // PiAgent Implementation
@@ -144,7 +144,6 @@ export const PI_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'xmind_tool',
   'markdown_tool',
   'html_tool',
-  'media_tool',
   'asr_tool',
   'recording_tool',
   'docx_tool',
@@ -159,9 +158,9 @@ export const PI_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
 /**
  * Which command table a pane tool name runs — the doors, in one place.
  *
- * One command table per door: `browser_tool` for the window itself, `media_tool` for accounts,
- * `recording_tool` for a recording's frames. A name not in here is not a pane tool at all, and falls
- * through to the registry below.
+ * One command table per door: `browser_tool` for the window itself, `recording_tool` for a
+ * recording's frames. A name not in here is not a pane tool at all, and falls through to the
+ * registry below.
  */
 /**
  * One dispatcher, six doors. The only thing a door changes is which commands it answers, and
@@ -208,7 +207,6 @@ const PANE_TOOL_EXECUTORS: Record<string, typeof executeBrowserToolCommand> = {
   convert_tool: officeDoor('convert_tool'),
   markdown_tool: executeMarkdownToolCommand,
   html_tool: executeHtmlToolCommand,
-  media_tool: executeMediaToolCommand,
   asr_tool: executeAsrToolCommand,
   recording_tool: executeRecordingToolCommand,
 };
@@ -328,6 +326,10 @@ export class PiAgent extends BaseAgent {
   private _isProcessing: boolean = false;
   /** Request id of this turn's trace, when tracing is on. */
   private currentTraceRequestId: string | undefined
+  /** Tools that started in this turn and have not reported a result yet. */
+  private traceTools = new Map<string, { toolName: string; startedAt: number; input?: unknown }>()
+  /** Tool calls whose egress has already been recorded, so a re-emitted start is not a second send. */
+  private traceEgressSent = new Set<string>()
   private abortReason?: AbortReason;
   /** Aborted when the current turn stops; tool checks started in the turn watch it. */
   private turnAbort = new AbortController();
@@ -607,6 +609,45 @@ export class PiAgent extends BaseAgent {
         `PiAgent missing backend session tool implementations: ${missing.join(', ')}`,
       );
     }
+  }
+
+  /**
+   * One picture, for `call_llm` and any path that carries an image outside the prompt text.
+   *
+   * The runtime is opened through the same per-session cache `maskPrompt` uses, so the map
+   * and ids agree between the text and the picture.
+   */
+  protected async maskOutboundFileText(text: string): Promise<string> {
+    const sessionDir = join(
+      this.config.workspace.rootPath,
+      'sessions',
+      this.config.session?.id || this._sessionId,
+    );
+    const runtime = await getSessionRuntime(
+      sessionDir,
+      this.config.session?.masking ? this.config.session.masking : undefined,
+    );
+    if (!runtime) return text;
+    const result = await runtime.maskText(text);
+    return String(result.masked);
+  }
+
+  protected async maskOutboundImage(
+    data: string,
+    mimeType: string,
+  ): Promise<{ data: string; mimeType: string }> {
+    const sessionDir = join(
+      this.config.workspace.rootPath,
+      'sessions',
+      this.config.session?.id || this._sessionId,
+    );
+    const runtime = await getSessionRuntime(
+      sessionDir,
+      this.config.session?.masking ? this.config.session.masking : undefined,
+    );
+    if (!runtime) return { data, mimeType };
+    const masked = await maskImageForEgress(runtime, Buffer.from(data, 'base64'), mimeType);
+    return { data: masked.data.toString('base64'), mimeType: masked.mimeType };
   }
 
   // ============================================================
@@ -917,19 +958,10 @@ export class PiAgent extends BaseAgent {
       defs = defs.filter(d => d.name !== 'mcp__session__recording_tool');
     }
 
-    // These two follow their latch, not the live count: a machine that never configured an account
-    // or speech setup pays for neither brief, and one that has keeps the door through later changes.
-    if (!surface.media) {
-      defs = defs.filter(d => d.name !== 'mcp__session__media_tool');
-    }
+    // Speech follows its latch, not the live count: a machine that never set it up pays for no
+    // brief, and one that has keeps the door through later changes.
     if (!surface.asr) {
       defs = defs.filter(d => d.name !== 'mcp__session__asr_tool');
-    }
-
-    // Cutting is a project's opt-in (default off). The registry carries the door either way; this
-    // is the same visibility rule the Claude factory applies.
-    if (!isAgentEditingEnabled(this.config.workspace.rootPath, this.config.session?.projectId)) {
-      defs = defs.filter(d => d.name !== 'mcp__session__reel_tool');
     }
 
     // Patch call_llm description with provider-specific model hint.
@@ -1322,6 +1354,14 @@ export class PiAgent extends BaseAgent {
         });
         break;
 
+      case 'mask_tool_result_request':
+        // Subprocess has a tool result and the session has masking on; the map lives here.
+        void this.handleMaskToolResultRequest(msg as {
+          requestId: string;
+          content: Array<Record<string, unknown>>;
+        });
+        break;
+
       case 'large_result_gate_request':
         // Subprocess asks whether a large tool result needs a summary (toggle `largeResults`)
         void this.handleLargeResultGateRequest(msg as unknown as PiLargeResultGateRequest);
@@ -1680,6 +1720,51 @@ export class PiAgent extends BaseAgent {
     // The event adapter expects typed PiAgentEvent/AgentSessionEvent objects,
     // but since we're receiving plain JSON, we cast through unknown.
     for (const agentEvent of this.adapter.adaptEvent(adaptedEvent as any)) {
+      if (agentEvent.type === 'tool_start') {
+        const key = agentEvent.toolUseId ?? agentEvent.toolName;
+        if (key) this.traceTools.set(key, { toolName: agentEvent.toolName ?? 'unknown', startedAt: Date.now(), input: agentEvent.input });
+        // Pi's tool_execution_start carries the complete arguments, so this is the hand-off.
+        if (
+          agentEvent.input !== undefined &&
+          (!key || !this.traceEgressSent.has(key))
+        ) {
+          if (key) this.traceEgressSent.add(key);
+          void traceToolEgress(
+            {
+              sessionDir: this.traceSessionDir(),
+              backend: 'pi',
+              masked: Boolean(this.config.session?.masking?.enabled),
+            },
+            {
+              requestId: this.currentTraceRequestId,
+              toolName: agentEvent.toolName ?? 'unknown',
+              ...(agentEvent.toolUseId ? { toolUseId: agentEvent.toolUseId } : {}),
+              input: agentEvent.input,
+            },
+          );
+        }
+      }
+      if (agentEvent.type === 'tool_result') {
+        const key = agentEvent.toolUseId ?? agentEvent.toolName;
+        const started = key ? this.traceTools.get(key) : undefined;
+        if (key) this.traceTools.delete(key);
+        void traceTool(
+          { sessionDir: this.traceSessionDir(), backend: 'pi' },
+          {
+            requestId: this.currentTraceRequestId,
+            toolName: agentEvent.toolName ?? 'unknown',
+            ...(agentEvent.toolUseId ? { toolUseId: agentEvent.toolUseId } : {}),
+            ...(agentEvent.input !== undefined
+              ? { input: agentEvent.input }
+              : started?.input !== undefined
+                ? { input: started.input }
+                : {}),
+            ...(typeof agentEvent.result === 'string' ? { result: agentEvent.result } : {}),
+            status: agentEvent.isError ? 'error' : 'ok',
+            ...(started ? { ms: Date.now() - started.startedAt } : {}),
+          },
+        );
+      }
       // Track Read tool calls for prerequisite checking
       if (agentEvent.type === 'tool_start' && agentEvent.toolName === 'Read') {
         this.prerequisiteManager.trackReadTool(agentEvent.input as Record<string, unknown>);
@@ -1714,6 +1799,98 @@ export class PiAgent extends BaseAgent {
     // auto-retry.
     if (this.adapter.shouldCompleteQueue(eventType === 'agent_end')) {
       this.eventQueue.complete();
+    }
+  }
+
+  private traceSessionDir(): string {
+    return join(this.config.workspace.rootPath, 'sessions', this.config.session?.id || this._sessionId);
+  }
+
+  /**
+   * A stop can land while a tool is still running. Its `tool_result` never arrives, so record
+   * what was running and that it was interrupted instead of leaving the turn looking complete.
+   */
+  private flushInterruptedTraceTools(): void {
+    if (this.traceTools.size === 0) return;
+    const sessionDir = this.traceSessionDir();
+    for (const tool of this.traceTools.values()) {
+      void traceTool(
+        { sessionDir, backend: 'pi' },
+        {
+          requestId: this.currentTraceRequestId,
+          toolName: tool.toolName,
+          ...(tool.input !== undefined ? { input: tool.input } : {}),
+          status: 'interrupted',
+          ms: Date.now() - tool.startedAt,
+        },
+      );
+    }
+    this.traceTools.clear();
+  }
+
+  /**
+   * Mask one tool result on behalf of the subprocess.
+   *
+   * The child has no map and must not write one; it sends the content blocks here, this
+   * process masks text with the session runtime and pictures with the same white-list the
+   * attachment path uses, then answers. A refusal answers `ok: false` and the child returns
+   * a withheld-result message — the plaintext never reaches the model.
+   */
+  private async handleMaskToolResultRequest(req: {
+    requestId: string;
+    content: Array<Record<string, unknown>>;
+  }): Promise<void> {
+    try {
+      const sessionDir = join(
+        this.config.workspace.rootPath,
+        'sessions',
+        this.config.session?.id || this._sessionId,
+      );
+      const runtime = await getSessionRuntime(
+        sessionDir,
+        this.config.session?.masking ? this.config.session.masking : undefined,
+      );
+      if (!runtime) {
+        this.send({ type: 'mask_tool_result_response', requestId: req.requestId, ok: true, content: req.content });
+        return;
+      }
+
+      const content: Array<Record<string, unknown>> = [];
+      for (const block of req.content) {
+        if (block.type === 'text' && typeof block.text === 'string') {
+          const result = await runtime.maskText(block.text);
+          if (result.residual.length > 0) {
+            throw new Error('a structured value survived masking of this tool result');
+          }
+          content.push({ ...block, text: String(result.masked) });
+        } else if (
+          block.type === 'image' &&
+          typeof block.data === 'string' &&
+          typeof block.mimeType === 'string'
+        ) {
+          const masked = await maskImageForEgress(
+            runtime,
+            Buffer.from(block.data, 'base64'),
+            block.mimeType,
+          );
+          content.push({
+            ...block,
+            data: masked.data.toString('base64'),
+            mimeType: masked.mimeType,
+          });
+        } else {
+          content.push(block);
+        }
+      }
+
+      this.send({ type: 'mask_tool_result_response', requestId: req.requestId, ok: true, content });
+    } catch (error) {
+      this.send({
+        type: 'mask_tool_result_response',
+        requestId: req.requestId,
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
@@ -1758,6 +1935,48 @@ export class PiAgent extends BaseAgent {
     // the step — a `Read`, a `Bash cat`, an `office_tool` command — see the screen.
     await this.flushOpenDocuments(toolName);
 
+    // Put the real values back before any check or dispatch. The child model only ever saw
+    // placeholders, so a path or command it wrote is a placeholder too — running with those
+    // would break every tool that names a person, file or org. The restored arguments are
+    // execution-only; the transcript keeps what the model wrote.
+    let executionInput = input;
+    let maskingActive = false;
+    try {
+      const sessionDir = join(
+        this.config.workspace.rootPath,
+        'sessions',
+        this.config.session?.id || this._sessionId,
+      );
+      const runtime = await getSessionRuntime(
+        sessionDir,
+        this.config.session?.masking ? this.config.session.masking : undefined,
+      );
+      if (runtime) {
+        const restored = runtime.restore(input);
+        if (restored.unknown.length > 0) {
+          this.send({
+            type: 'pre_tool_use_response',
+            requestId,
+            action: 'block',
+            reason:
+              `This tool call refers to ${restored.unknown.join(', ')}, which this session's masking map cannot resolve. ` +
+              `Do not invent placeholders; reuse one from an earlier tool result or ask the user.`,
+          });
+          return;
+        }
+        executionInput = restored.value as Record<string, unknown>;
+        maskingActive = true;
+      }
+    } catch (error) {
+      this.send({
+        type: 'pre_tool_use_response',
+        requestId,
+        action: 'block',
+        reason: `Masking is on but this session's mapping table could not be opened: ${error instanceof Error ? error.message : String(error)}`,
+      });
+      return;
+    }
+
     const rootPath = this.config.workspace.rootPath ?? this.workingDirectory;
     const workspaceSlug = extractWorkspaceSlug(rootPath, this.config.workspace.id);
     const sessionId = this.config.session?.id || this._sessionId;
@@ -1781,7 +2000,7 @@ export class PiAgent extends BaseAgent {
     // Recomputed per run: activating a source changes the active slugs.
     const buildCheckInput = (): PreToolUseInput => ({
       toolName,
-      input,
+      input: executionInput,
       sessionId,
       permissionMode: this.permissionManager.getPermissionMode(),
       workspaceRootPath: rootPath,
@@ -1853,7 +2072,11 @@ export class PiAgent extends BaseAgent {
 
     switch (checkResult.type) {
       case 'allow':
-        this.send({ type: 'pre_tool_use_response', requestId, action: 'allow' });
+        this.send(
+          maskingActive
+            ? { type: 'pre_tool_use_response', requestId, action: 'modify', input: executionInput }
+            : { type: 'pre_tool_use_response', requestId, action: 'allow' },
+        );
         return;
 
       case 'modify':
@@ -1907,7 +2130,7 @@ export class PiAgent extends BaseAgent {
         // Re-run pipeline after activation
         const postResult = runPreToolUseChecks({
           toolName,
-          input,
+          input: executionInput,
           sessionId,
           permissionMode: this.permissionManager.getPermissionMode(),
           workspaceRootPath: rootPath,
@@ -1929,6 +2152,8 @@ export class PiAgent extends BaseAgent {
           this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: postResult.input });
         } else if (postResult.type === 'block') {
           this.send({ type: 'pre_tool_use_response', requestId, action: 'block', reason: postResult.reason });
+        } else if (maskingActive) {
+          this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: executionInput });
         } else {
           this.send({ type: 'pre_tool_use_response', requestId, action: 'allow' });
         }
@@ -1937,8 +2162,13 @@ export class PiAgent extends BaseAgent {
 
       case 'call_llm_intercept':
       case 'spawn_session_intercept':
-        // These tools are proxy tools handled via tool_execute_request — just allow
-        this.send({ type: 'pre_tool_use_response', requestId, action: 'allow' });
+        // These tools are proxy tools handled via tool_execute_request — allow, with the
+        // restored arguments when masking is on.
+        this.send(
+          maskingActive
+            ? { type: 'pre_tool_use_response', requestId, action: 'modify', input: executionInput }
+            : { type: 'pre_tool_use_response', requestId, action: 'allow' },
+        );
         return;
 
       case 'prompt': {
@@ -1992,6 +2222,8 @@ export class PiAgent extends BaseAgent {
 
         if (checkResult.modifiedInput) {
           this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.modifiedInput });
+        } else if (maskingActive) {
+          this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: executionInput });
         } else {
           this.send({ type: 'pre_tool_use_response', requestId, action: 'allow' });
         }
@@ -2251,7 +2483,7 @@ export class PiAgent extends BaseAgent {
       }
 
       // The pane tools — one command table per door, reached by name: `browser_tool` for the
-      // window itself, `media_tool` for accounts, `recording_tool` for a recording's frames.
+      // window itself, `recording_tool` for a recording's frames.
       const paneExecute = PANE_TOOL_EXECUTORS[toolName];
       if (paneExecute) {
         const callbacks = getSessionScopedToolCallbacks(this._sessionId);
@@ -2277,7 +2509,6 @@ export class PiAgent extends BaseAgent {
           toolName !== 'office_tool' &&
           toolName !== 'markdown_tool' &&
           toolName !== 'html_tool' &&
-          toolName !== 'media_tool' &&
           toolName !== 'asr_tool' &&
           // A workbook is a file, not a page: reading, creating and editing need the disk alone.
           // Only `render` needs a renderer, and the command refuses by name where there is none.
@@ -2431,7 +2662,7 @@ export class PiAgent extends BaseAgent {
 
     // A frame that came back as a file is shown from that file — the file is the record, and
     // saving a second copy would be a second record of the same moment. A frame that did not
-    // (`media_tool sample` without `--out`) has no file of its own, so it is saved here for the
+    // (`recording_tool frames` without `--out`) has no file of its own, so it is saved here for the
     // person to look at, the same way a screenshot is.
     for (const [index, frame] of (result.images ?? []).entries()) {
       let src = frame.path;
@@ -2901,6 +3132,9 @@ export class PiAgent extends BaseAgent {
         onPlanSubmitted: (planPath) => this.onPlanSubmitted?.(planPath),
         onAuthRequest: (request) => this.onAuthRequest?.(request),
         queryFn: (request) => this.queryLlm(request),
+        maskImageFn: (data, mimeType) => this.maskOutboundImage(data, mimeType),
+        maskTextFn: (text) => this.maskOutboundFileText(text),
+        maskingEnabledFn: () => this.config.session?.masking?.enabled === true,
       });
     }
 
@@ -2995,7 +3229,8 @@ export class PiAgent extends BaseAgent {
         this.pinnedPreferencesPrompt ?? undefined,
         this.config.debugMode,
         this.config.workspace.rootPath,
-        this.config.session?.workingDirectory,
+        // Project context files stay project-scoped; the working directory is the session folder.
+        this.projectFolderPath ?? this.config.session?.workingDirectory,
         this.config.systemPromptPreset,
         'Craft Agents Backend', // backendName
         this.pinnedIncludeCoAuthoredBy ?? undefined,
@@ -3036,17 +3271,34 @@ export class PiAgent extends BaseAgent {
       // Process attachments
       const attachmentParts: string[] = [];
       const images: Array<{ type: string; data: string; mimeType: string }> = [];
+
+      // The runtime is also what tells the subprocess to mask tool results: the map lives
+      // here (single writer), so the child asks back rather than opening its own copy.
+      const sessionDir = join(this.config.workspace.rootPath, 'sessions', this.config.session?.id || this._sessionId);
+      const runtime = await getSessionRuntime(
+        sessionDir,
+        this.config.session?.masking ? this.config.session.masking : undefined,
+      );
+
       for (const att of attachments || []) {
         if (att.mimeType?.startsWith('image/') && att.base64) {
+          const masked = runtime
+            ? await maskImageForEgress(runtime, Buffer.from(att.base64, 'base64'), att.mimeType)
+            : undefined;
           images.push({
             type: 'image',
-            data: att.base64,
-            mimeType: att.mimeType,
+            data: masked ? masked.data.toString('base64') : att.base64,
+            mimeType: masked ? masked.mimeType : att.mimeType,
           });
         } else if (att.mimeType?.startsWith('image/') && (att.storedPath || att.path)) {
           attachmentParts.push(`[Attached image: ${att.name}]\n[Stored at: ${att.storedPath || att.path}]`);
-        } else if (att.mimeType === 'application/pdf' && att.storedPath) {
-          attachmentParts.push(`[Attached PDF: ${att.name}]\n[Stored at: ${att.storedPath}]`);
+        } else if (att.mimeType === 'application/pdf') {
+          // Pi's prompt takes images but not PDF documents. Hand over the stored copy and
+          // let the agent read it: the read result comes back through this process and is
+          // masked there, so inlining the text here would duplicate that chain with worse
+          // layout. The file name is masked with the rest of the prompt like any path.
+          const pdfPath = att.storedPath || att.path;
+          if (pdfPath) attachmentParts.push(`[Attached PDF: ${att.name}]\n[Stored at: ${pdfPath}]`);
         } else if (att.storedPath) {
           let pathInfo = `[Attached file: ${att.name}]\n[Stored at: ${att.storedPath}]`;
           if (att.markdownPath) {
@@ -3090,10 +3342,12 @@ export class PiAgent extends BaseAgent {
       // Trace what the model is about to read (post-mask), so "did masking work" can be
       // answered by looking rather than by trusting. Off unless CRAFT_TRACE_REQUESTS=1.
       const traceSessionDir = join(this.config.workspace.rootPath, 'sessions', this.config.session?.id || this._sessionId);
+      this.traceEgressSent.clear();
       this.currentTraceRequestId = await traceRequest(
         {
           sessionDir: traceSessionDir,
           backend: 'pi',
+          masked: maskedPrompt !== undefined,
           ...(this._model ? { model: this._model } : {}),
           ...(this.config.connectionSlug ? { connection: this.config.connectionSlug } : {}),
         },
@@ -3118,6 +3372,7 @@ export class PiAgent extends BaseAgent {
         message: outboundMessage,
         systemPrompt: outboundSystemPrompt,
         images: images.length > 0 ? images : undefined,
+        maskingEnabled: !!runtime,
       });
 
       // Yield events as they arrive. The source-activation drain controller
@@ -3317,6 +3572,7 @@ export class PiAgent extends BaseAgent {
 
     // Clear bridge cache for this interrupted turn.
     this.preToolMetadataByCallId.clear();
+    this.flushInterruptedTraceTools();
   }
 
   forceAbort(reason: AbortReason): void {
@@ -3351,6 +3607,7 @@ export class PiAgent extends BaseAgent {
 
     // Clear bridge cache for aborted turn.
     this.preToolMetadataByCallId.clear();
+    this.flushInterruptedTraceTools();
 
     // For PlanSubmitted and AuthRequest, just interrupt the turn
     if (reason === AbortReason.PlanSubmitted || reason === AbortReason.AuthRequest) {

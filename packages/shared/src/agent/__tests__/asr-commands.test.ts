@@ -9,7 +9,7 @@ let dir = ''
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'craft-asr-'))
-  // A project folder, so `assets/` has a content root to live under.
+  // A workspace folder, so `assets/` has somewhere to live.
   writeFileSync(join(dir, 'config.json'), '{}')
 })
 
@@ -59,6 +59,30 @@ describe('asr_tool', () => {
     const srt = readFileSync(out, 'utf8')
     expect(srt).toContain('00:00:00,000 --> 00:00:01,200')
     expect(srt).toContain('hello world')
+  })
+
+  it('refuses cloud transcription under masking before any request', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const recording = join(dir, 'assets', 'a.wav')
+    writeFileSync(recording, 'not-really-wav')
+
+    let calls = 0
+    const fetchImpl = (async () => {
+      calls += 1
+      return new Response('', { status: 200 })
+    }) as unknown as typeof fetch
+
+    const result = await executeAsrToolCommand({
+      command: ['transcribe', recording],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', { provider: 'doubao' }),
+      cloudKey: 'k',
+      fetchImpl,
+      maskingEnabled: true,
+    })
+
+    expect(result.output).toContain('掩码已开启')
+    expect(calls).toBe(0)
   })
 
   it('refuses an output name it cannot write, before spending a request', async () => {

@@ -7,7 +7,6 @@ import { registerAutomationsHandlers } from './automations'
 import { registerBrowserProfileHandlers } from './browser-profiles'
 import { registerDecisionsHandlers } from './decisions'
 import { registerFilesHandlers } from './files'
-import { registerMediaHandlers } from './media'
 import { registerAsrHandlers } from './asr'
 import { registerImgHandlers } from './img'
 import { registerTraceHandlers } from './trace'
@@ -18,7 +17,6 @@ import { registerResourcesHandlers } from './resources'
 import { registerOnboardingHandlers } from './onboarding'
 import { registerSessionsHandlers } from './sessions'
 export { registerSessionsHandlers, cleanupSessionFileWatchForClient } from './sessions'
-import { registerCanvasHandlers } from './canvas'
 import { registerProjectFilesHandlers } from './project-files'
 export { registerProjectFilesHandlers, cleanupProjectFilesWatchForClient } from './project-files'
 import { registerServerHandlers } from './server'
@@ -53,7 +51,6 @@ export function registerCoreRpcHandlers(
   registerBrowserProfileHandlers(server, deps)
   registerDecisionsHandlers(server, deps)
   registerFilesHandlers(server, deps)
-  registerMediaHandlers(server, deps)
   registerAsrHandlers(server, deps)
   registerImgHandlers(server, deps)
   registerTraceHandlers(server, deps)
@@ -64,7 +61,6 @@ export function registerCoreRpcHandlers(
   registerResourcesHandlers(server, deps)
   registerSessionsHandlers(server, deps)
   registerProjectFilesHandlers(server, deps)
-  registerCanvasHandlers(server, deps)
   if (serverCtx) registerServerHandlers(server, deps, serverCtx)
   registerSettingsHandlers(server, deps, serverCtx)
   registerProjectsHandlers(server, deps)

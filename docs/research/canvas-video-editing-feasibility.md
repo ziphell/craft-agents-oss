@@ -147,7 +147,7 @@ packages/agent AI 编辑工具与路由
 
 ### 6.1 现状（必须先认）
 
-当前工作树里**没有画布**：`apps/electron/src/renderer/components/canvas/` 只剩 `SessionCanvasWorkspace.tsx`（会话 + 资产库分栏），`packages/shared/src/canvas/__tests__/` 为空。`packages/shared/src/media/`（1,937 行）只有生成渠道（image/video/audio/transcribe），没有 probe/remux/合成。**明确不捆 ffmpeg**（`recording-encoder.ts`、`video-frames.ts` 的注释），编码靠 `MediaRecorder`（视频-only，`mp4-duration.ts` 事后改 box）。
+当前工作树里**没有画布**：`apps/electron/src/renderer/components/canvas/` 已删除，原来的会话分栏迁到 `components/side-panel/SessionPanelWorkspace.tsx`；`packages/shared/src/canvas/` 也已删除。`packages/shared/src/media/`（1,937 行）只有生成渠道（image/video/audio/transcribe），没有 probe/remux/合成。**明确不捆 ffmpeg**（`recording-encoder.ts`、`video-frames.ts` 的注释），编码靠 `MediaRecorder`（视频-only，`mp4-duration.ts` 事后改 box）。
 
 ### 6.2 建议的四步
 

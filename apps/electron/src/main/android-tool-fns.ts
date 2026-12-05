@@ -452,7 +452,7 @@ function buildAndroidPaneFns(options: {
       return { width: size.width, height: size.height, elements: scaled, truncated }
     },
 
-    async screenshot({ out, workspaceRootPath }) {
+    async screenshot({ out, baseDir }) {
       const device = await serial()
       // `screencap` answers at device pixels; the still is scaled to the **logical screen**, which
       // is the space everything else is in. On this phone that is an exact third (2340/3 = 780),
@@ -474,8 +474,9 @@ function buildAndroidPaneFns(options: {
         // The same `--out` rules every other door follows (`screenshot-file.ts`): a directory
         // receives the next free `screenshot-NNNN.png`, an explicit file is written exactly there
         // (its extension corrected to the real format), and a relative path counts from the
-        // workspace. The picture is always PNG here — `screencap` gives one and nothing re-encodes.
-        const path = writeScreenshotBytes(bytes, 'image/png', out, workspaceRootPath)
+        // conversation's own folder. The picture is always PNG here — `screencap` gives one and
+        // nothing re-encodes.
+        const path = writeScreenshotBytes(bytes, 'image/png', out, baseDir)
         mainLog.info(`android screenshot written to ${path} (${size.width}x${size.height}, logical size)`)
         return { path, width: size.width, height: size.height }
       }

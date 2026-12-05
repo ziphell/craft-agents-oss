@@ -13,9 +13,12 @@
  */
 import { createHash } from 'node:crypto';
 import type { Detector } from '../masking/detect.ts';
+import { createOnnxDetector } from '../masking/onnx-detector.ts';
 import { MaskingRuntime } from '../masking/runtime.ts';
 import { maskingCodec } from '../masking/codec.ts';
-import { resolveMaskingSettings, type MaskingSettings, type MaskingSettingsInput } from '../masking/settings.ts';
+import { MaskStore } from '../masking/store.ts';
+import type { MaskMap } from '../masking/types.ts';
+import { resolveMaskingSettings, type MaskingSettings, type MaskingSettingsInput, type TermOverrides } from '../masking/settings.ts';
 
 export interface MaskPromptRequest {
   /** `sessions/<id>` — where `masking.map` lives. */
@@ -37,11 +40,33 @@ export interface MaskedPrompt {
 
 const runtimes = new Map<string, Promise<MaskingRuntime>>();
 
+/**
+ * The model layer, created once per process and only when masking is on.
+ *
+ * Without it the stack is regex, patterns and terms — which finds phone numbers and the person's
+ * own word list, and **no names at all**. Every session would open its own 12 MB model, so the
+ * instance is shared; a failure to load is thrown rather than degraded away, because "masking on,
+ * names not detected" is the silent hole this feature exists to close.
+ */
+let modelLayer: Promise<Detector> | undefined;
+function defaultModelLayer(): Promise<Detector> {
+  modelLayer ??= createOnnxDetector({}).catch((error: unknown) => {
+    modelLayer = undefined; // retry on the next call instead of caching the failure
+    throw error;
+  });
+  return modelLayer;
+}
+/** Display-only map readers for sessions whose switch is off now. One decrypt per directory. */
+const displayStores = new Map<string, Promise<MaskStore>>();
+
 /** Same session directory → same runtime (and therefore the same map) for the process. */
 async function runtimeFor(sessionDir: string, settings: ReturnType<typeof resolveMaskingSettings>['settings'], ner?: Detector): Promise<MaskingRuntime> {
   const existing = runtimes.get(sessionDir);
   if (existing) return existing;
-  const opening = MaskingRuntime.open({ dir: sessionDir, settings, codec: maskingCodec(), ...(ner ? { ner } : {}) });
+  // The detector is additive: a caller that passed one keeps it (tests), otherwise the shared
+  // on-device model is created on first use.
+  const detector = ner ?? (await defaultModelLayer());
+  const opening = MaskingRuntime.open({ dir: sessionDir, settings, codec: maskingCodec(), ner: detector });
   runtimes.set(sessionDir, opening);
   try {
     return await opening;
@@ -70,6 +95,63 @@ export async function getSessionRuntime(
 /** Drop a session's cached runtime — after a map change, or when a test is done with it. */
 export function forgetMaskingRuntime(sessionDir: string): void {
   runtimes.delete(sessionDir);
+  displayStores.delete(sessionDir);
+}
+
+/**
+ * The session's map for display, whether or not the switch is on now.
+ *
+ * A transcript that was upgraded while masking was on keeps its placeholders after the
+ * switch is turned off, and the person must still read the real values. There is no map
+ * file when nothing was ever masked; that is not an error, it just means nothing to restore.
+ */
+export type MaskMapRead =
+  | { state: 'ok'; map: MaskMap }
+  /** No map file: nothing in this session was ever masked, so nothing needs restoring. */
+  | { state: 'none' }
+  /** A map file is there but cannot be opened — the values in it are out of reach. */
+  | { state: 'unreadable'; reason: string };
+
+/**
+ * The session's map for display, and **why** it is missing when it is.
+ *
+ * "No map" and "a map nobody can open" used to be the same `undefined`. They are not the same
+ * thing at all: the first means the transcript is already what the person typed, the second means
+ * every placeholder in it is permanently unreadable. Anything that shows a transcript has to be
+ * able to tell those apart, or the person is left staring at `⟦PER-…⟧` with no explanation.
+ */
+export async function readSessionMaskMap(sessionDir: string): Promise<MaskMapRead> {
+  const runtime = runtimes.get(sessionDir);
+  if (runtime) {
+    try {
+      return { state: 'ok', map: (await runtime).map };
+    } catch (error) {
+      return { state: 'unreadable', reason: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  let store = displayStores.get(sessionDir);
+  if (!store) {
+    store = MaskStore.open(sessionDir, maskingCodec(), { createIfMissing: false });
+    displayStores.set(sessionDir, store);
+  }
+  try {
+    const opened = await store;
+    return { state: 'ok', map: opened.map };
+  } catch (error) {
+    // A failure is not a result: do not let it sit in the cache, or fixing the key file would
+    // need a restart.
+    displayStores.delete(sessionDir);
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return { state: 'none' };
+    return { state: 'unreadable', reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** The map, when there is one to read. Callers that only draw keep using this. */
+export async function getSessionMaskMap(sessionDir: string): Promise<MaskMap | undefined> {
+  const read = await readSessionMaskMap(sessionDir);
+  return read.state === 'ok' ? read.map : undefined;
 }
 
 /**
@@ -96,8 +178,16 @@ export async function maskPrompt(request: MaskPromptRequest): Promise<MaskedProm
 /** A short, non-reversible fingerprint of the settings — for restart signatures and audits. */
 export function maskingSettingsFingerprint(settings?: MaskingSettingsInput | MaskingSettings): string {
   if (!settings) return 'off';
+  // A stored layer may hold per-term overrides; the fingerprint only cares about the enabled
+  // terms, and sorts them so two orders of the same list produce the same signature.
+  const terms = Array.isArray(settings.terms)
+    ? settings.terms
+    : Object.entries((settings.terms ?? {}) as TermOverrides)
+        .filter(([, on]) => on)
+        .map(([value]) => value);
+  const types = Object.entries(settings.types ?? {}).sort(([a], [b]) => a.localeCompare(b));
   return createHash('sha256')
-    .update(JSON.stringify({ enabled: settings.enabled ?? false, terms: settings.terms ?? [], patterns: settings.patterns ?? [], imageStyle: settings.imageStyle ?? 'fill', pdf: settings.pdf ?? 'text', pdfPageWidth: settings.pdfPageWidth ?? 1240 }))
+    .update(JSON.stringify({ enabled: settings.enabled ?? false, terms: [...terms].sort(), types, pdfPageWidth: settings.pdfPageWidth ?? 1240 }))
     .digest('hex')
     .slice(0, 16);
 }

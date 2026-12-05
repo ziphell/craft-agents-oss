@@ -28,7 +28,7 @@ describe('buildComposerMenuItems', () => {
   })
 
   describe('layers', () => {
-    it('offers no layer for a conversation that belongs to no project', () => {
+    it('offers no layer when none is available', () => {
       const items = buildComposerMenuItems({ layers: [], layerMode: null, isProcessing: false })
 
       expect(items.filter(i => i.id !== 'attach' && i.id !== 'compact' && i.id !== 'reset' && i.id !== 'reset-summary')).toEqual([])

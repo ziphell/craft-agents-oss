@@ -7,18 +7,6 @@ export * from "@craft-agent/shared/protocol";
 // Package re-exports (convenience for renderer imports)
 // =============================================================================
 
-// Canvas documents (a project's boards)
-import type {
-  CanvasChange,
-  CanvasDoc,
-  CanvasEditorReply,
-  CanvasEditorRequest,
-  CanvasFileEntry,
-  CanvasViewport,
-  CanvasWriteReply,
-  CanvasWriteRequest,
-} from "@craft-agent/shared/canvas";
-
 // Core types
 import type {
   Message as CoreMessage,
@@ -848,295 +836,6 @@ export interface ElectronAPI {
     via?: string;
     message?: string;
   }>;
-  /**
-   * This machine's generators.
-   *
-   * A card's ✨ is a request to draw something, not a conversation about drawing something. The work
-   * happens where the GPU is; the caller gets the path of the file that came out.
-   */
-  /** The configured generation channels. */
-  mediaChannels(): Promise<{
-    channels: Array<{
-      id: string;
-      name: string;
-      protocol: string;
-      kind?: import("@craft-agent/shared/media").MediaKind;
-      models: string[];
-      defaultModel?: string;
-      /** Per-model canonical id and declared rules, for labels and preflight hints. */
-      modelInfo?: import("@craft-agent/shared/media").MediaModelInfo[];
-      /** Models that edit the input video instead of generating a new one. */
-      modelModes?: Record<string, "generate" | "video-edit">;
-      options?: {
-        duration?: number[];
-        resolution?: string[];
-        ratio?: string[];
-        size?: string[];
-        voice?: string[];
-        format?: string[];
-      };
-      /** The panel's controls, typed; `models` limits a control to the models that accept it. */
-      paramSpecs?: import("@craft-agent/shared/media").MediaParamSpec[];
-      /** How this provider wants references named in the prompt: `图片{n}`, `Image {n}`… */
-      referenceLabels?: {
-        image?: string;
-        video?: string;
-        audio?: string;
-        firstFrame?: string;
-        lastFrame?: string;
-      };
-      baseUrl?: string;
-      /** `lyrics` on a single-kind channel: the card's text is the lyrics. */
-      textRole?: "lyrics";
-      /** Where this capability submits, and where it submits when references are attached. */
-      submitPath?: string;
-      editPath?: string;
-      apiKeyEnv?: string;
-      /** False when the account is turned off: kept, but never chosen automatically. */
-      enabled?: boolean;
-      /** A key is present, either inline or through the env var — never the key itself. */
-      hasKey?: boolean;
-      preset?: string;
-      /** Who the account is with, and who names its models. */
-      providerType?: string;
-      modelIdSource?: "registered" | "open";
-      params?: Record<string, string | number>;
-      /** Which header carries the key. Bearer by default; Gemini wants `x-goog-api-key`. */
-      auth?: { header: string; prefix?: string };
-      /** Where a local reference is uploaded first, when the provider wants an id, not bytes. */
-      upload?: { path: string; purpose: string; refPrefix: string };
-      /**
-       * One account may offer several capabilities — an image endpoint, a video task endpoint, a
-       * TTS endpoint. Each carries its own models, choices and wire.
-       */
-      endpoints?: Array<{
-        kind: import("@craft-agent/shared/media").MediaKind;
-        /** The catalog this account can reach. */
-        models: string[];
-        /** The subset the person enabled for the agent, in chosen order. */
-        enabledModels: string[];
-        defaultModel?: string;
-        modelInfo?: import("@craft-agent/shared/media").MediaModelInfo[];
-        modelModes?: Record<string, "generate" | "video-edit">;
-        options?: {
-          duration?: number[];
-          resolution?: string[];
-          ratio?: string[];
-          size?: string[];
-          voice?: string[];
-          format?: string[];
-        };
-        paramSpecs?: import("@craft-agent/shared/media").MediaParamSpec[];
-        referenceLabels?: {
-          image?: string;
-          video?: string;
-          audio?: string;
-          firstFrame?: string;
-          lastFrame?: string;
-        };
-        params?: Record<string, string | number>;
-        /** A host this capability uses instead of the account's. */
-        baseUrl?: string;
-        submitPath?: string;
-        editPath?: string;
-        pollPath?: string;
-        cancelPath?: string;
-        taskIdPath?: string;
-        statusPath?: string;
-        resultPath?: string;
-        pollMs?: number;
-        bodyShape?: string;
-        /** What the card's main text means here: `lyrics` for composing music. */
-        textRole?: "lyrics";
-        submitHeaders?: Record<string, string>;
-        /** Protocol ids for models that speak differently from the capability. */
-        modelProtocols?: Record<string, string>;
-        /** A protocol a single model speaks instead of the capability's. */
-        modelWires?: Record<
-          string,
-          import("@craft-agent/shared/media").MediaModelWire
-        >;
-        responseShape?: import("@craft-agent/shared/media").MediaResponseShape;
-      }>;
-    }>;
-    /** The catalogue a person may add from, so nothing has to be typed from a README. */
-    presets?: Array<{
-      id: string;
-      name: string;
-      protocol?: string;
-      kind?: import("@craft-agent/shared/media").MediaKind;
-      /** Who the account is with, and who names its models. */
-      providerType?: string;
-      modelIdSource?: "registered" | "open";
-      baseUrl?: string;
-      models?: string[];
-      defaultModel?: string;
-      modelInfo?: import("@craft-agent/shared/media").MediaModelInfo[];
-      /** The choices a channel made from this preset starts with. */
-      paramSpecs?: import("@craft-agent/shared/media").MediaParamSpec[];
-      docs?: string;
-      /** The capabilities a channel made from this preset starts with. */
-      endpoints?: Array<{
-        kind: import("@craft-agent/shared/media").MediaKind;
-        models: string[];
-        defaultModel?: string;
-        modelInfo?: import("@craft-agent/shared/media").MediaModelInfo[];
-        paramSpecs?: import("@craft-agent/shared/media").MediaParamSpec[];
-        /** The wire this capability uses, carried so a merged connection can save it. */
-        baseUrl?: string;
-        submitPath?: string;
-        editPath?: string;
-        pollPath?: string;
-        cancelPath?: string;
-        taskIdPath?: string;
-        statusPath?: string;
-        resultPath?: string;
-        pollMs?: number;
-        bodyShape?: string;
-        /** What the card's main text means here: `lyrics` for composing music. */
-        textRole?: "lyrics";
-        submitHeaders?: Record<string, string>;
-        /** Protocol ids for models that speak differently from the capability. */
-        modelProtocols?: Record<string, string>;
-        /** Protocols that models in this capability speak instead of its default wire. */
-        modelWires?: Record<
-          string,
-          import("@craft-agent/shared/media").MediaModelWire
-        >;
-        responseShape?: import("@craft-agent/shared/media").MediaResponseShape;
-      }>;
-    }>;
-    problem?: string;
-  }>;
-  /**
-   * What the agent may generate, and where speech runs.
-   *
-   * The person's choices, not an account's: handing the agent a capability is not the same act as
-   * adding a key, and moving speech to the cloud is a decision about uploading a recording.
-   */
-  mediaSettings(): Promise<{
-    settings: import("@craft-agent/shared/media").MediaSettings;
-    path?: string;
-    problem?: string;
-  }>;
-  /** Write those choices back. A cloud speech choice is checked against the accounts on disk. */
-  mediaSettingsSave(request: {
-    settings: import("@craft-agent/shared/media").MediaSettings;
-  }): Promise<{
-    ok: boolean;
-    settings?: import("@craft-agent/shared/media").MediaSettings;
-    message?: string;
-  }>;
-  /** Write the channel list back. A channel without `apiKey` keeps the one already on disk. */
-  mediaChannelsSave(request: {
-    channels: Array<Record<string, unknown> & { id: string }>;
-  }): Promise<{ ok: boolean; count?: number; message?: string }>;
-  /**
-   * Ask an account whether its key works and which models it lists.
-   *
-   * One `GET …/models` — no generation. `apiKey` is sent only when the person just typed one;
-   * omitting it means "use the key already stored for this channel", and an empty string means
-   * "there is no key" (so a cleared field cannot be answered with the old key).
-   */
-  mediaChannelsProbe(request: {
-    channelId?: string;
-    preset?: string;
-    protocol?: string;
-    kind?: import("@craft-agent/shared/media").MediaKind;
-    baseUrl?: string;
-    apiKey?: string;
-    apiKeyEnv?: string;
-    model?: string;
-  }): Promise<{
-    ok: boolean;
-    reason?: "key" | "model" | "unsupported" | "network" | "server";
-    status?: number;
-    models: string[];
-    detail?: string;
-  }>;
-  /**
-   * The bucket that hosts reference files for providers that only read `http(s)`.
-   *
-   * The secret is never returned — `hasSecret` says whether one is stored.
-   */
-  mediaObjectStorage(): Promise<{
-    config: {
-      enabled: boolean;
-      vendor:
-        | "aliyun"
-        | "tencent"
-        | "volcengine"
-        | "qiniu"
-        | "cloudflare"
-        | "aws"
-        | "custom";
-      endpoint: string;
-      region: string;
-      bucket: string;
-      accessKeyId: string;
-      keyPrefix: string;
-      pathStyle: boolean;
-      publicBaseUrl: string;
-    };
-    hasSecret: boolean;
-    problem?: string;
-  }>;
-  /** Write the bucket settings back. A secret absent from the request keeps the stored one. */
-  mediaObjectStorageSave(request: {
-    config: {
-      enabled: boolean;
-      vendor:
-        | "aliyun"
-        | "tencent"
-        | "volcengine"
-        | "qiniu"
-        | "cloudflare"
-        | "aws"
-        | "custom";
-      endpoint: string;
-      region: string;
-      bucket: string;
-      accessKeyId: string;
-      keyPrefix: string;
-      pathStyle: boolean;
-      publicBaseUrl: string;
-    };
-    secretAccessKey?: string;
-    clearSecret?: boolean;
-  }): Promise<{
-    ok: boolean;
-    reason?:
-      "config" | "secret" | "network" | "auth" | "bucket" | "upload" | "read";
-    message?: string;
-  }>;
-  /** Upload a probe, read it through the public URL, then remove it. */
-  mediaObjectStorageTest(request: {
-    config: {
-      enabled: boolean;
-      vendor:
-        | "aliyun"
-        | "tencent"
-        | "volcengine"
-        | "qiniu"
-        | "cloudflare"
-        | "aws"
-        | "custom";
-      endpoint: string;
-      region: string;
-      bucket: string;
-      accessKeyId: string;
-      keyPrefix: string;
-      pathStyle: boolean;
-      publicBaseUrl: string;
-    };
-    secretAccessKey?: string;
-  }): Promise<{
-    ok: boolean;
-    reason?:
-      "config" | "secret" | "network" | "auth" | "bucket" | "upload" | "read";
-    status?: number;
-    detail?: string;
-  }>;
   /** Speech to text: settings, models, and one recording read back as words. */
   asrConfig(): Promise<{
     config: import("@craft-agent/shared/media").AsrConfig;
@@ -1218,7 +917,7 @@ export interface ElectronAPI {
     entries?: Array<{
       id: string
       for?: string
-      kind: 'request' | 'response'
+      kind: 'request' | 'response' | 'tool' | 'egress'
       ts: string
       model?: string
       backend?: string
@@ -1230,16 +929,17 @@ export interface ElectronAPI {
       stopReason?: string
       ms?: number
       usage?: { tokIn?: number; tokOut?: number; cacheRead?: number; cacheWrite?: number }
+      egressTarget?: 'file' | 'mcp' | 'llm' | 'web'
       preview: string
     }>
     total?: number
     message?: string
   }>
-  /** One entry's body, with image bytes elided. */
+  /** One entry's body; image bytes are kept so the panel can draw the picture. */
   traceEntry(request: { sessionId: string; id: string }): Promise<{
     ok: boolean
     id?: string
-    kind?: 'request' | 'response'
+    kind?: 'request' | 'response' | 'tool' | 'egress'
     ts?: string
     text?: string
     message?: string
@@ -1284,80 +984,6 @@ export interface ElectronAPI {
     height?: number;
     message?: string;
   }>;
-  /** Draw a picture through a channel. The bytes land on this machine; the caller gets a path. */
-  mediaGenerate(request: {
-    channelId?: string;
-    model?: string;
-    prompt: string;
-    size?: string;
-    outPath: string;
-    timeoutMs?: number;
-    kind?: import("@craft-agent/shared/media").MediaKind;
-    params?: Record<string, string | number>;
-    /** Reference images as data URLs — what is already on the node, fed into the next run. */
-    images?: string[];
-    /** Video/audio references as data URLs. Carried by `content`-shaped async channels. */
-    videos?: string[];
-    audios?: string[];
-    /** First/last frame, as project-relative paths — a role, not a numbered reference. */
-    firstFrame?: string;
-    lastFrame?: string;
-    /** The same references as project-relative paths, recorded beside the result. */
-    references?: string[];
-    /**
-     * Paths recorded beside the result but never sent as inputs — a lyrics or context text node.
-     * Kept out of `references` so an async task does not upload a `.md` as an image.
-     */
-    provenance?: string[];
-  }): Promise<{
-    ok: boolean;
-    path?: string;
-    providerTaskId?: string;
-    mimeType?: string;
-    byteLength?: number;
-    via?: string;
-    message?: string;
-    /** A stable reason and the request field, so the UI can offer an action. */
-    code?: import("@craft-agent/shared/media").MediaFailureCode;
-    field?: string;
-    retryable?: boolean;
-    uncertain?: boolean;
-    /** Set when the provider answers with a task: the artifact is not there yet. */
-    taskId?: string;
-    /** `running` means "it will land later"; anything else is what the file already is. */
-    status?:
-      | "queued"
-      | "running"
-      | "succeeded"
-      | "failed"
-      | "cancelled"
-      | "submission_unknown";
-  }>;
-  /** The task that will produce this file, when one is still running. */
-  getMediaTask(
-    outPath: string,
-  ): Promise<import("@craft-agent/shared/media").MediaTaskLookup>;
-  /** Start a failed or cancelled task again, from the request its task file already holds. */
-  retryMediaTask(outPath: string): Promise<{
-    ok: boolean;
-    taskId?: string;
-    status?:
-      | "queued"
-      | "running"
-      | "succeeded"
-      | "failed"
-      | "cancelled"
-      | "submission_unknown";
-    path?: string;
-    message?: string;
-  }>;
-  /** A task moved: submitted, still running, landed, failed. */
-  onMediaTaskChanged(
-    callback: (
-      workspaceId: string,
-      event: import("@craft-agent/shared/media").MediaTaskEvent,
-    ) => void,
-  ): () => void;
   // File operations
   /** Read a UTF-8 file. `maxBytes` reads only the head, for a thumbnail of a large text file. */
   readFile(path: string, maxBytes?: number): Promise<string>;
@@ -1381,6 +1007,8 @@ export interface ElectronAPI {
   ): Promise<{ path: string }>;
   /** Remove a cut (`reels/<slug>.reel`). Refuses every other file. */
   deleteEdit(path: string): Promise<{ path: string }>;
+  /** Let the media host serve media a person picked for a cut from outside the workspace. */
+  allowReelMedia(paths: string[]): Promise<void>;
   openFileDialog(): Promise<string[]>;
   /**
    * Where to put a copy — `null` when the person cancelled.
@@ -1628,58 +1256,6 @@ export interface ElectronAPI {
   onProjectFilesChanged(
     callback: (workspaceId: string, file: string | null) => void,
   ): () => void;
-
-  // Canvas (a project's one board — a file the person and the agent edit through one history)
-  listCanvases(
-    workspaceId: string,
-    projectId: string,
-  ): Promise<CanvasFileEntry[]>;
-  createCanvas(
-    workspaceId: string,
-    projectId: string,
-    name: string,
-  ): Promise<{ slug: string; doc: CanvasDoc }>;
-  openCanvas(
-    workspaceId: string,
-    projectId: string,
-    slug: string,
-  ): Promise<{ slug: string; doc: CanvasDoc; openers: number }>;
-  closeCanvas(
-    workspaceId: string,
-    projectId: string,
-    slug: string,
-  ): Promise<{ closed: boolean }>;
-  readCanvas(
-    workspaceId: string,
-    projectId: string,
-    slug: string,
-  ): Promise<CanvasDoc>;
-  /** The panel saving what it holds. `conflict` carries the document that is actually there. */
-  writeCanvas(
-    workspaceId: string,
-    projectId: string,
-    slug: string,
-    request: CanvasWriteRequest,
-  ): Promise<CanvasWriteReply>;
-  setCanvasViewport(
-    workspaceId: string,
-    projectId: string,
-    slug: string,
-    viewport: Partial<CanvasViewport>,
-  ): Promise<{ revision: number }>;
-  deleteCanvas(
-    workspaceId: string,
-    projectId: string,
-    slug: string,
-  ): Promise<{ deleted: boolean }>;
-  onCanvasChanged(
-    callback: (workspaceId: string, change: CanvasChange) => void,
-  ): () => void;
-  /** A batch the server asked this window's panel to apply (the agent's edit, landing in it). */
-  onCanvasRequest(
-    callback: (id: number, request: CanvasEditorRequest) => void,
-  ): () => void;
-  respondCanvasRequest(id: number, reply: CanvasEditorReply): void;
 
   /**
    * A link clicked where React cannot see it — a sandboxed preview frame navigates the top
@@ -2209,18 +1785,11 @@ export interface ElectronAPI {
     workspaceId: string,
     projectIdOrSlug: string,
   ): Promise<unknown | null>;
-  getProjectLayers(
+  /** Plans this project's conversations wrote, newest first. Files stay in their session folders. */
+  getProjectPlans(
     workspaceId: string,
     projectSlug: string,
-  ): Promise<import("@craft-agent/shared/projects").WorkLayers>;
-  /** What this project's files were made from, and the folder those paths are relative to. */
-  getProjectProvenance(
-    workspaceId: string,
-    projectSlug: string,
-  ): Promise<{
-    dir: string;
-    records: import("@craft-agent/shared/provenance").GenerationRecord[];
-  }>;
+  ): Promise<import("@craft-agent/shared/sessions").SessionPlanFile[]>;
   /** Recursive file tree of a project's own folder (project files tab in the session info panel). */
   getProjectFiles(
     workspaceId: string,
@@ -2247,7 +1816,7 @@ export interface ElectronAPI {
     workspaceId: string,
     projectSlug: string,
   ): Promise<import("@craft-agent/shared/projects").ProjectLibrarySnapshot>;
-  /** Change one asset's tags, note or board layout. The file is not touched; the path is project-relative. */
+  /** Change one asset's tags or note. The file is not touched; the path is project-relative. */
   updateProjectAssetMeta(
     workspaceId: string,
     projectSlug: string,
@@ -2255,7 +1824,6 @@ export interface ElectronAPI {
     patch: {
       tags?: string[];
       note?: string;
-      layout?: import("@craft-agent/shared/library").AssetLayout | null;
     },
   ): Promise<import("@craft-agent/shared/projects").ProjectLibrarySnapshot>;
   uploadProjectAsset(
@@ -2891,6 +2459,18 @@ export interface TweaksNavigationState {
 }
 
 /**
+ * The 剪辑 (cuts) view — workspace-level `.reel` files.
+ *
+ * Like Creations, one screen: the selected cut is view state rather than a route, because a file
+ * name is not a URL segment. Every conversation can be on it; nothing here is project-scoped.
+ */
+export interface ReelsNavigationState {
+  navigator: "reels";
+  details: null;
+  rightSidebar?: RightSidebarPanel;
+}
+
+/**
  * Creations — the library of works an agent produced.
  *
  * It has no detail view of its own: a work *is* a file, and opening one goes to that file's own
@@ -2926,6 +2506,7 @@ export type NavigationState =
   | AutomationsNavigationState
   | ProjectsNavigationState
   | TweaksNavigationState
+  | ReelsNavigationState
   | CreationsNavigationState
   | BotNavigationState;
 
@@ -2956,6 +2537,10 @@ export const isProjectsNavigation = (
 export const isTweaksNavigation = (
   state: NavigationState,
 ): state is TweaksNavigationState => state.navigator === "tweaks";
+
+export const isReelsNavigation = (
+  state: NavigationState,
+): state is ReelsNavigationState => state.navigator === "reels";
 
 export const isCreationsNavigation = (
   state: NavigationState,
@@ -3001,6 +2586,9 @@ export const getNavigationStateKey = (state: NavigationState): string => {
       return `tweaks/tweak/${state.details.tweakSlug}`;
     }
     return "tweaks";
+  }
+  if (state.navigator === "reels") {
+    return "reels";
   }
   if (state.navigator === "creations") {
     return "creations";
@@ -3083,6 +2671,9 @@ export const parseNavigationStateKey = (
     }
     return { navigator: "tweaks", details: null };
   }
+
+  // Handle the 剪辑 view (one screen, selected cut is view state)
+  if (key === "reels") return { navigator: "reels", details: null };
 
   // Handle creations (one screen, so the key is the whole state)
   if (key === "creations") return { navigator: "creations", details: null };

@@ -56,7 +56,7 @@ describe('screenshot output paths', () => {
     expect(path).toBe(join(root, 'demo.png'))
   })
 
-  it('counts a relative path from the workspace', () => {
+  it('counts a relative path from the session folder', () => {
     const root = workspace()
     mkdirSync(join(root, 'shots'))
     expect(screenshotOutputPath('shots', 'image/jpeg', root)).toBe(
@@ -64,7 +64,7 @@ describe('screenshot output paths', () => {
     )
   })
 
-  it('refuses a relative path when there is no workspace', () => {
+  it('refuses a relative path when there is no session folder', () => {
     expect(() => screenshotOutputPath('shots/demo.png', 'image/png')).toThrow(/not absolute/)
   })
 

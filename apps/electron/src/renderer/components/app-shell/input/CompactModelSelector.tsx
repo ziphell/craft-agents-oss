@@ -6,6 +6,8 @@ import {
   ChevronDown,
   ChevronRight,
   Image as ImageIcon,
+  RotateCcw,
+  ShieldCheck,
 } from 'lucide-react'
 import { Spinner } from '@craft-agent/ui'
 import {
@@ -54,6 +56,14 @@ interface CompactModelSelectorProps {
   onConnectionChange?: (connectionSlug: string) => void
   thinkingLevel?: ThinkingLevel
   onThinkingLevelChange?: (level: ThinkingLevel) => void
+  /** Effective privacy filter for this conversation. */
+  maskingEnabled?: boolean
+  /** Which layer decided the effective switch ('session' means this conversation overrides). */
+  maskingSource?: 'session' | 'project' | 'workspace' | 'default'
+  /** Callback when the privacy filter changes; absent hides the row. */
+  onMaskingChange?: (enabled: boolean) => void
+  /** Callback when the conversation should follow project/workspace again. */
+  onMaskingReset?: () => void
   /** True while the session is generating — switching is only allowed between turns */
   isProcessing?: boolean
   connectionUnavailable?: boolean
@@ -67,6 +77,10 @@ export function CompactModelSelector({
   onConnectionChange,
   thinkingLevel = 'medium',
   onThinkingLevelChange,
+  maskingEnabled = false,
+  maskingSource = 'default',
+  onMaskingChange,
+  onMaskingReset,
   isProcessing = false,
   connectionUnavailable = false,
   contextStatus,
@@ -444,6 +458,47 @@ export function CompactModelSelector({
                   </DrawerClose>
                 )
               })}
+            </>
+          )}
+
+          {/* === Privacy filter (session switch) === */}
+          {onMaskingChange && (
+            <>
+              <div className="px-3 pt-4 pb-1 text-xs font-medium text-foreground/60 uppercase tracking-wide select-none">
+                {t('chat.modelPicker.privacyFilter')}
+              </div>
+              <button
+                type="button"
+                onClick={() => onMaskingChange(!maskingEnabled)}
+                className="flex items-center justify-between w-full px-3 py-2 rounded-lg text-left transition-colors hover:bg-foreground/5"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-sm font-medium">
+                    <ShieldCheck className={cn('h-3.5 w-3.5', maskingEnabled ? 'text-foreground/70' : 'text-foreground/30')} />
+                    {maskingEnabled ? t('chat.modelPicker.privacyOn') : t('chat.modelPicker.privacyOff')}
+                  </div>
+                  <div className="text-xs text-foreground/50">
+                    {maskingSource === 'session'
+                      ? t('chat.modelPicker.privacySession')
+                      : maskingSource === 'project'
+                        ? t('chat.modelPicker.privacyInheritProject')
+                        : maskingSource === 'workspace'
+                          ? t('chat.modelPicker.privacyInheritWorkspace')
+                          : t('chat.modelPicker.privacyInheritDefault')}
+                  </div>
+                </div>
+                {maskingEnabled && <Check className="h-3 w-3 text-foreground/60 shrink-0 ml-3" />}
+              </button>
+              {maskingSource === 'session' && onMaskingReset && (
+                <button
+                  type="button"
+                  onClick={() => onMaskingReset()}
+                  className="flex items-center gap-1.5 w-full px-3 py-1.5 rounded-lg text-left text-xs text-foreground/50 transition-colors hover:bg-foreground/5"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  {t('chat.modelPicker.privacyReset')}
+                </button>
+              )}
             </>
           )}
 

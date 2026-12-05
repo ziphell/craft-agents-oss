@@ -54,10 +54,10 @@ import {
   type WorkspaceInfo,
 } from '@craft-agent/shared/config'
 import type { ActiveSessionInfo, ContextUsageSnapshot, PermissionRisk, SessionProcessingStatus } from '@craft-agent/core/types'
-import { resolveMaskingSettings, type MaskingSettings } from '@craft-agent/shared/masking'
-import { getSessionRuntime, maskingSettingsFingerprint } from '@craft-agent/shared/agent/masking-hook'
+import { resolveMaskingSettings, MaskingError, unmaskText, restoreValues, restoreTranscript, type MaskingSettings, type MaskingSettingsInput } from '@craft-agent/shared/masking'
+import { getSessionRuntime, getSessionMaskMap, readSessionMaskMap, maskingSettingsFingerprint } from '@craft-agent/shared/agent/masking-hook'
 import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
-import { loadProjectById, loadProjectConfig, isAgentEditingEnabled } from '@craft-agent/shared/projects'
+import { loadProjectById, loadProjectConfig } from '@craft-agent/shared/projects'
 import { formatChildReport, type ChildReportEntry } from './child-report'
 import { formatRunReport, type RunReportEntry } from './run-report'
 import type { RunSettledInfo } from '../tasks/TaskRunner'
@@ -82,7 +82,7 @@ import {
   getSessionFilePath,
   // Conversation stretches (one live per session, the rest archived)
   generateConversationId,
-  getConversationFilePath,
+  findArchivedConversationPath,
   archiveLiveConversation,
   promoteArchivedConversation,
   listConversations as listStoredConversations,
@@ -751,8 +751,6 @@ async function resolveToolDisplayMeta(
     'NotebookEdit': 'Edit Notebook',
     'KillShell': 'Kill Shell',
     'TaskOutput': 'Task Output',
-    // One media file: generation, local transforms, and frames out of a recording.
-    'media_tool': 'Media',
     // Recordings into words, on this machine or through the account the person chose.
     'asr_tool': 'Transcription',
     // Drawn by the app's own drawio — no window of the person's involved.
@@ -828,6 +826,8 @@ interface ManagedSession {
   masking?: import('@craft-agent/shared/masking').MaskingSettingsInput
   /** True once this transcript has been rewritten under masking. */
   transcriptMasked?: boolean
+  /** Set when the map turned out to be unreadable; the notice is shown once and then remembered. */
+  maskMapUnreadable?: boolean
   agent: AgentInstance | null  // Lazy-loaded - null until first message
   messages: Message[]
   isProcessing: boolean
@@ -1264,6 +1264,18 @@ export function createManagedSession(
   }
 
   return managed
+}
+
+/**
+ * The project folder a conversation belongs to, when it belongs to one.
+ *
+ * Discovery that is project-scoped (skills, AGENTS.md context) must keep reading the project even
+ * though the conversation's working directory now defaults to its own session folder.
+ */
+function projectFolderOfSession(managed: Pick<ManagedSession, 'projectId' | 'workspace'>): string | undefined {
+  return managed.projectId
+    ? loadProjectById(managed.workspace.rootPath, managed.projectId)?.folderPath
+    : undefined
 }
 
 /**
@@ -1848,7 +1860,7 @@ export class SessionManager implements ISessionManager {
       ? (async () => {
           const workspaceRoot = managed.workspace.rootPath
           const candidates = collectSuggestionCandidates({
-            skills: loadAllSkills(workspaceRoot, managed.workingDirectory),
+            skills: loadAllSkills(workspaceRoot, projectFolderOfSession(managed) ?? managed.workingDirectory),
             sources: loadAllSources(workspaceRoot),
             activeSourceSlugs: managed.enabledSourceSlugs ?? [],
           })
@@ -2517,7 +2529,7 @@ export class SessionManager implements ISessionManager {
      * The hub and workspace that scope the call.
      *
      * `workspaceId` is **this hub's** workspace (the conversation's, not the connection's). The
-     * device uses the pair only to keep one default working directory per (hub, workspace) apart,
+     * device uses the pair only to keep one scratch root per (hub, workspace) apart,
      * so two workspaces never share a scratch directory. It is not path authorization — that is
      * the folder list saved on the connection.
      */
@@ -3100,9 +3112,6 @@ export class SessionManager implements ISessionManager {
       for (const workspace of workspaces) {
         const workspaceRootPath = workspace.rootPath
         const sessionMetadata = listStoredSessions(workspaceRootPath)
-        // Load workspace config once per workspace for default working directory
-        const wsConfig = loadWorkspaceConfig(workspaceRootPath)
-        const wsDefaultWorkingDir = wsConfig?.defaults?.workingDirectory
 
         for (const meta of sessionMetadata) {
           // Create managed session from metadata only (messages lazy-loaded on demand)
@@ -3114,7 +3123,8 @@ export class SessionManager implements ISessionManager {
             // session list shows the right chips — sessions without one hydrate any legacy
             // body value on message load (see hydrateMessagesForColdPersist).
             enabledSourceSlugs: meta.enabledSourceSlugs,
-            workingDirectory: meta.workingDirectory ?? wsDefaultWorkingDir,
+            // A session that predates concrete directories reads as working in its own folder.
+            workingDirectory: meta.workingDirectory ?? getSessionStoragePath(workspaceRootPath, meta.id),
           })
 
           // Migration: clear orphaned llmConnection references (e.g., after connection was deleted)
@@ -3235,25 +3245,72 @@ export class SessionManager implements ISessionManager {
 
   // Build the StoredSession snapshot and hand it to the persistence queue.
   // Caller must ensure `managed.messagesLoaded` is true.
+  /** The snapshot that goes to disk, before masking. Pure: no I/O, no settings. */
+  private buildStoredSession(managed: ManagedSession): StoredSession {
+    // Filter out transient status messages (progress indicators like "Compacting...")
+    // Error messages are now persisted with rich fields for diagnostics
+    const persistableMessages = managed.messages.filter(m => m.role !== 'status')
+    return {
+      ...pickSessionFields(managed),
+      workspaceRootPath: managed.workspace.rootPath,
+      createdAt: managed.createdAt ?? Date.now(),
+      lastUsedAt: Date.now(),
+      messages: persistableMessages.map(messageToStored),
+      tokenUsage: managed.tokenUsage ?? DEFAULT_TOKEN_USAGE,
+    } as StoredSession
+  }
+
+  /**
+   * Mask the snapshot before it is written.
+   *
+   * The rule the transcript keeps: **memory and screen are plaintext, the file is not.** Masking
+   * here — rather than when a message is created — is what lets the streaming reply be shown as it
+   * arrives and still leaves nothing readable on disk. Only the prose fields are touched; paths
+   * (`attachments[].storedPath`, `markdownPath`) are the app's own index and stay literal, or the
+   * attachment would stop opening.
+   */
+  private async maskStoredSession(managed: ManagedSession, stored: StoredSession): Promise<StoredSession> {
+    const settings = this.maskingSettingsFor(managed)
+    if (!settings.enabled) return stored
+
+    const runtime = await getSessionRuntime(
+      getSessionStoragePath(managed.workspace.rootPath, managed.id),
+      settings,
+    )
+    if (!runtime) return stored
+
+    const projection = stored.messages.map(m => ({
+      content: m.content,
+      toolResult: m.toolResult,
+      toolIntent: m.toolIntent,
+      toolInput: m.toolInput,
+    }))
+    const result = await runtime.mask(projection)
+    // Refusing to write is the whole point: a save that silently kept plaintext would be worse
+    // than a save that failed and was retried.
+    if (!result.ok) throw result.failure
+
+    const masked = result.masked.payload
+    return { ...stored, messages: stored.messages.map((m, i) => ({ ...m, ...masked[i] })) }
+  }
+
   private enqueuePersist(managed: ManagedSession): void {
     try {
-      // Filter out transient status messages (progress indicators like "Compacting...")
-      // Error messages are now persisted with rich fields for diagnostics
-      const persistableMessages = managed.messages.filter(m =>
-        m.role !== 'status'
-      )
-
-      const storedSession: StoredSession = {
-        ...pickSessionFields(managed),
-        workspaceRootPath: managed.workspace.rootPath,
-        createdAt: managed.createdAt ?? Date.now(),
-        lastUsedAt: Date.now(),
-        messages: persistableMessages.map(messageToStored),
-        tokenUsage: managed.tokenUsage ?? DEFAULT_TOKEN_USAGE,
-      } as StoredSession
-
-      // Queue for async persistence with debouncing
-      sessionPersistenceQueue.enqueue(storedSession)
+      const id = managed.id
+      // One chain per session: masking is async, and two saves must not land out of order — an
+      // older snapshot arriving last would resurrect text the newer one had masked.
+      const previous = this.persistChains.get(id) ?? Promise.resolve()
+      const next = previous
+        .catch(() => undefined)
+        .then(async () => {
+          const snapshot = this.buildStoredSession(managed)
+          try {
+            sessionPersistenceQueue.enqueue(await this.maskStoredSession(managed, snapshot))
+          } catch (error) {
+            sessionLog.error(`[masking] refusing to persist session ${id}:`, error)
+          }
+        })
+      this.persistChains.set(id, next)
     } catch (error) {
       sessionLog.error(`Failed to queue session ${managed.id} for persistence:`, error)
     }
@@ -3263,6 +3320,9 @@ export class SessionManager implements ISessionManager {
   // Cold-persist hydration is synchronous, so by the time we reach here the
   // queue already has an entry whenever persistSession was just called.
   async flushSession(sessionId: string): Promise<void> {
+    // The masking step runs before the write is queued, so a flush that did not wait for it
+    // would report "flushed" while the newest message was still unmasked in the chain.
+    await this.persistChains.get(sessionId)?.catch(() => undefined)
     await sessionPersistenceQueue.flush(sessionId)
   }
 
@@ -3547,7 +3607,7 @@ export class SessionManager implements ISessionManager {
     }
 
     return sessions
-      .map(m => managedToSession(m))
+      .map(m => managedToSession(m, this.maskingOverridesFor(m)))
       .sort((a, b) => (b.lastMessageAt ?? 0) - (a.lastMessageAt ?? 0))
   }
 
@@ -3627,11 +3687,15 @@ export class SessionManager implements ISessionManager {
     const wantsPage = !!messagePage
       && (messagePage.before !== undefined || messagePage.limit !== undefined || messagePage.minQuestions !== undefined)
     if (!wantsPage) {
-      return managedToSession(m, { messages: m.messages })
+      return managedToSession(m, { messages: m.messages, ...this.maskingOverridesFor(m) })
     }
 
     const page = takeMessagePage(m.messages, messagePage)
-    return managedToSession(m, { messages: page.messages, messagesTruncated: page.truncated })
+    return managedToSession(m, {
+      messages: page.messages,
+      messagesTruncated: page.truncated,
+      ...this.maskingOverridesFor(m),
+    })
   }
 
   /**
@@ -3755,7 +3819,19 @@ export class SessionManager implements ISessionManager {
       ?? wsConfig?.defaults?.permissionMode
       ?? globalDefaults.workspaceDefaults.permissionMode
 
-    const userDefaultWorkingDir = wsConfig?.defaults?.workingDirectory || undefined
+    // Resolve working directory from options:
+    // - an absolute path: use as-is
+    // - 'none' (or nothing): this conversation's own folder — never a workspace-wide default
+    // - 'user_default': the default chain, which is the project's directory when it has one
+    // There is deliberately no workspace-level default: the workspace is a container, not a folder.
+    const choseOwnFolder = options?.workingDirectory === 'none'
+    const explicitWorkingDir =
+      options?.workingDirectory && options.workingDirectory !== 'none' && options.workingDirectory !== 'user_default'
+        ? options.workingDirectory
+        : undefined
+    let resolvedWorkingDir: string | undefined = explicitWorkingDir
+    let useSessionFolderAsWorkingDirectory = !explicitWorkingDir
+
     // Resolve thinking level with caller-first precedence, matching permissionMode above:
     //   caller override → workspace default → global default.
     // normalizeThinkingLevel() tolerates undefined/unknown inputs.
@@ -3796,19 +3872,6 @@ export class SessionManager implements ISessionManager {
       ?? (targetBackendContext.provider === 'pi' ? 'pi' : 'anthropic')
     const targetPiAuthProvider = targetBackendContext.connection?.piAuthProvider
 
-    // Resolve working directory from options:
-    // - 'user_default' or undefined: Use workspace's configured default
-    // - 'none': No working directory (empty string means session folder only)
-    // - Absolute path: Use as-is
-    let resolvedWorkingDir: string | undefined
-    if (options?.workingDirectory === 'none') {
-      resolvedWorkingDir = undefined  // No working directory
-    } else if (options?.workingDirectory === 'user_default' || options?.workingDirectory === undefined) {
-      resolvedWorkingDir = userDefaultWorkingDir
-    } else {
-      resolvedWorkingDir = options.workingDirectory
-    }
-
     // Resolve project binding. When a projectId is provided and the project has a
     // workingDirectory configured, inherit it (only when the caller didn't pass an
     // explicit override). This lets "+ New session in {project}" reuse the project's
@@ -3821,6 +3884,9 @@ export class SessionManager implements ISessionManager {
       : undefined
     const requestedProjectId = options?.projectId ?? inheritedProjectId
     let resolvedProjectId: string | undefined
+    // A project-bound conversation with no directory chosen works in its own folder. The project
+    // folder is not a default destination: generated files belong to the conversation, and the
+    // project is written only when something names it (its absolute path, or a goal/spec mode).
     if (requestedProjectId) {
       const { loadProjectById } = await import('@craft-agent/shared/projects')
       const project = loadProjectById(workspaceRootPath, requestedProjectId)
@@ -3832,14 +3898,12 @@ export class SessionManager implements ISessionManager {
         }
       } else {
         resolvedProjectId = project.config.id
-        // A session in a project works in the project's own place: the folder the project
-        // configured, or the project's own folder when it configured none. The project folder
-        // is the default because that is where the project's files live — a conversation that
-        // starts somewhere else makes "which folder is this project about" have several answers.
-        // Only an explicit directory escapes it: an absolute path, or 'none'. 'user_default' is
-        // still "no choice was made", so it takes the project's place just as undefined does.
-        if (options?.workingDirectory === undefined || options?.workingDirectory === 'user_default') {
-          resolvedWorkingDir = project.config.workingDirectory ?? project.folderPath
+        // The project may configure a working directory (a repo, usually). That is an explicit
+        // project choice, so it is the default for its conversations — unless the caller chose
+        // a directory, or explicitly chose this conversation's own folder.
+        if (!explicitWorkingDir && !choseOwnFolder && project.config.workingDirectory) {
+          resolvedWorkingDir = project.config.workingDirectory
+          useSessionFolderAsWorkingDirectory = false
         }
       }
     }
@@ -4038,6 +4102,7 @@ export class SessionManager implements ISessionManager {
       name: options?.name,
       permissionMode: defaultPermissionMode,
       workingDirectory: resolvedWorkingDir,
+      useSessionFolderAsWorkingDirectory,
       hidden: options?.hidden,
       sessionStatus: options?.sessionStatus,
       labels: options?.labels,
@@ -4137,7 +4202,6 @@ export class SessionManager implements ISessionManager {
 
     const managed = createManagedSession(storedSession, workspace, {
       permissionMode: defaultPermissionMode,
-      workingDirectory: resolvedWorkingDir,
       model: resolvedModel,
       llmConnection: options?.llmConnection,
       thinkingLevel: defaultThinkingLevel,
@@ -4243,7 +4307,10 @@ export class SessionManager implements ISessionManager {
       this.notifySessionCreated(workspaceId, storedSession.id, internal?.excludeClientId)
     }
 
-    return managedToSession(managed, isBranch ? { messages: managed.messages } : undefined)
+    return managedToSession(managed, {
+      ...(isBranch ? { messages: managed.messages } : {}),
+      ...this.maskingOverridesFor(managed),
+    })
   }
 
   /**
@@ -4375,7 +4442,7 @@ export class SessionManager implements ISessionManager {
       masking: (() => {
         const resolved = resolveMaskingSettings({
           ...(managed.masking ? { session: managed.masking } : {}),
-          ...(workspaceConfig?.defaults?.masking ? { workspace: workspaceConfig.defaults.masking } : {}),
+          ...this.maskingLayersFor(managed),
         }).settings
         return resolved.enabled ? maskingSettingsFingerprint(resolved) : undefined
       })(),
@@ -4509,6 +4576,98 @@ export class SessionManager implements ISessionManager {
    * Throws if masking is on and this cannot be done: a send that silently keeps the plaintext
    * history is exactly the failure the switch exists to prevent.
    */
+  /** The session's effective masking settings: its own layer over project, then workspace. */
+  private maskingSettingsFor(managed: ManagedSession): MaskingSettings {
+    return resolveMaskingSettings({
+      ...(managed.masking ? { session: managed.masking } : {}),
+      ...this.maskingLayersFor(managed),
+    }).settings
+  }
+
+  /** The inherited masking layers, most specific first: project over workspace. */
+  private maskingLayersFor(managed: ManagedSession): { project?: MaskingSettingsInput; workspace?: MaskingSettingsInput } {
+    const project = managed.projectId
+      ? loadProjectById(managed.workspace.rootPath, managed.projectId)?.config.masking
+      : undefined
+    const workspace = loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.masking
+    return {
+      ...(project ? { project } : {}),
+      ...(workspace ? { workspace } : {}),
+    }
+  }
+
+  /**
+   * The effective switch, which layer decided it, and what it would be without this
+   * conversation's own override. Read layer by layer.
+   *
+   * Cheap on purpose: the session list asks this once per row, so it reads only `enabled`
+   * (no normalization, no regex compilation). The full settings are resolved where the turn
+   * actually builds its runtime.
+   */
+  private maskingStateFor(managed: ManagedSession): {
+    enabled: boolean
+    overridden: boolean
+    source: 'session' | 'project' | 'workspace' | 'default'
+    inheritedEnabled: boolean
+    inheritedSource: 'project' | 'workspace' | 'default'
+  } {
+    const projectEnabled = managed.projectId
+      ? loadProjectById(managed.workspace.rootPath, managed.projectId)?.config.masking?.enabled
+      : undefined
+    const workspaceEnabled = loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.masking?.enabled
+    const inheritedSource = projectEnabled !== undefined
+      ? 'project' as const
+      : workspaceEnabled !== undefined
+        ? 'workspace' as const
+        : 'default' as const
+    const inheritedEnabled = projectEnabled ?? workspaceEnabled ?? false
+    const sessionEnabled = managed.masking?.enabled
+    const overridden = sessionEnabled !== undefined
+    return {
+      enabled: sessionEnabled ?? inheritedEnabled,
+      overridden,
+      source: overridden ? 'session' : inheritedSource,
+      inheritedEnabled,
+      inheritedSource,
+    }
+  }
+
+  /** The masking fields a session DTO carries, computed once per session. */
+  private maskingOverridesFor(managed: ManagedSession): Pick<
+    Session,
+    'maskingEnabled' | 'maskingOverridden' | 'maskingSource' | 'maskingInheritedEnabled' | 'maskingInheritedSource'
+  > {
+    const state = this.maskingStateFor(managed)
+    return {
+      maskingEnabled: state.enabled,
+      maskingOverridden: state.overridden,
+      maskingSource: state.source,
+      maskingInheritedEnabled: state.inheritedEnabled,
+      maskingInheritedSource: state.inheritedSource,
+    }
+  }
+
+/**
+ * One sentence for a refused masking upgrade.
+ *
+ * The codes mean different things to the person: a residual is "a value I could not hide, tell me
+ * where", where a failure or an oversized field is "this conversation is not being masked right
+ * now". Neither is retryable by pressing again, so neither says "try again".
+ */
+  private maskingRefusalMessage(error: MaskingError): string {
+  const { residual, errors, tooLarge } = error.counts
+  if (residual > 0) {
+    return `This turn was not sent: masking could not hide ${residual} value(s) in this conversation's history. Check your term list, then try again.`
+  }
+  if (tooLarge > 0) {
+    return 'This turn was not sent: part of the history is too large to inspect, so masking cannot guarantee it is clean. Start a new conversation, or turn masking off for this one.'
+  }
+  return `This turn was not sent: masking failed (${errors} field(s)). Nothing left the machine. Check the log for the field that failed.`
+}
+
+  /** Serialises the async masking step ahead of each save, per session. */
+  private persistChains = new Map<string, Promise<void>>()
+
   private async upgradeTranscriptForMasking(
     managed: ManagedSession,
     settings: MaskingSettings,
@@ -4518,16 +4677,153 @@ export class SessionManager implements ISessionManager {
     if (!runtime) return
 
     await this.ensureMessagesLoaded(managed)
-    const { messages, report } = runtime.upgradeHistory(managed.messages)
+    const { messages, detected, residual, report } = await runtime.upgradeHistoryForMasking(managed.messages)
+
+    // A structured value that survived detection must not go out: refuse the turn instead
+    // of sending a history the switch promised to mask.
+    if (residual > 0) {
+      throw new MaskingError('MASKING_RESIDUAL', ['messages'], { errors: 0, residual, tooLarge: 0 })
+    }
 
     managed.messages = messages
     managed.transcriptMasked = true
+    // The provider's own session still holds the plaintext history, so it cannot be resumed.
+    // Seed the next turn from the masked transcript instead — dropping the id alone would
+    // silently start a new conversation.
     managed.sdkSessionId = undefined
+    managed.branchContextStrategy = 'seeded-fresh-session'
+    managed.branchSeedApplied = false
     this.persistSession(managed)
 
     sessionLog.info(
-      `[masking] transcript upgraded for ${managed.id}: ${report.replacements} replacement(s), ${report.ids.length} id(s)`,
+      `[masking] transcript upgraded for ${managed.id}: ${detected} message(s) detected, ` +
+      `${report.replacements} known-value replacement(s), ${report.ids.length} id(s)`,
     )
+  }
+
+  /**
+   * Restore placeholders for display only.
+   *
+   * Once a transcript has been upgraded, storage keeps the masked form, but the person
+   * must keep reading real values. Copies are restored on the way out; nothing is written
+   * back. Available when the switch is off too, because a masked transcript stays masked.
+   */
+  /**
+   * Put a masked transcript back the way the person wrote it, memory and file together.
+   *
+   * Memory is the source of every later save, so restoring the file alone would be undone by the
+   * next message. A copy of the masked file is kept as `session.jsonl.pre-restore`: the map is a
+   * dictionary, and if a dictionary is ever wrong the only protection is the text it replaced.
+   */
+  private async restoreTranscriptAfterMasking(managed: ManagedSession): Promise<void> {
+    const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
+    const map = await getSessionMaskMap(dir)
+    if (!map) {
+      // Nothing was ever masked under a map we can read (or the map is gone): there is nothing to
+      // resolve, and refusing to touch the transcript is the only honest answer.
+      sessionLog.warn(`[masking] cannot restore ${managed.id}: no readable map`)
+      managed.transcriptMasked = false
+      this.persistSession(managed)
+      return
+    }
+
+    await this.ensureMessagesLoaded(managed)
+    const { messages, restored: restoredMessages, unresolved } = restoreTranscript(managed.messages, map)
+    managed.messages = messages
+    if (restoredMessages === 0) {
+      managed.transcriptMasked = false
+      this.persistSession(managed)
+      return
+    }
+
+    // The masked file survives as a backup, written before the plaintext one replaces it.
+    const file = join(dir, 'session.jsonl')
+    await readFile(file).then((text) => writeFile(join(dir, 'session.jsonl.pre-restore'), text)).catch(() => undefined)
+
+    managed.transcriptMasked = false
+    this.persistSession(managed)
+
+    // Placeholders the map could not resolve are reported once, where the person will see them.
+    const left = unresolved;
+    if (left > 0) {
+      managed.messages.push({
+        id: generateMessageId(),
+        role: 'info',
+        content:
+          `脱敏已关闭，本会话历史已换回明文。其中 ${left} 处占位符没有对应映射，保留原样` +
+          `（掩码前的文件备份为 session.jsonl.pre-restore）。`,
+        timestamp: this.monotonic(),
+      })
+      this.persistSession(managed)
+    }
+    sessionLog.info(
+      `[masking] restored ${managed.id}: ${restoredMessages} message(s), ${left} unresolved placeholder(s)`,
+    )
+  }
+
+  async restoreMessagesForDisplay(sessionId: string, messages: Message[]): Promise<Message[]> {
+    if (messages.length === 0) return messages
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return messages
+    const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
+    const read = await readSessionMaskMap(dir)
+    // A map that exists and cannot be opened is not "nothing was masked": it means the placeholders
+    // in this transcript will never resolve. The person is told once, where they are looking.
+    if (read.state === 'unreadable') this.noticeMaskMapUnreadable(managed)
+    if (read.state !== 'ok') return messages
+    const map = read.map
+
+    return messages.map((message) => {
+      const restored: Message = { ...message }
+      if (restored.content) restored.content = unmaskText(restored.content, map).text
+      if (restored.toolResult) restored.toolResult = unmaskText(restored.toolResult, map).text
+      if (restored.toolIntent) restored.toolIntent = unmaskText(restored.toolIntent, map).text
+      if (restored.toolInput) restored.toolInput = restoreValues(restored.toolInput, map).value
+      return restored
+    })
+  }
+
+  /**
+   * Say once that this session's map cannot be read.
+   *
+   * The flag is on the session, not in memory, so a restart does not produce the message again and
+   * a repaired key file does not leave a stale warning behind — the notice is about a fact that
+   * does not change while the file stays unreadable.
+   */
+  private noticeMaskMapUnreadable(managed: ManagedSession): void {
+    if (managed.maskMapUnreadable) return
+    managed.maskMapUnreadable = true
+    managed.messages.push({
+      id: generateMessageId(),
+      role: 'info',
+      content:
+        '此会话的脱敏映射表无法解密（可能已删除、被替换，或来自另一台机器的旧版本）。' +
+        '历史里的 ⟦…⟧ 占位符无法还原成原值；关闭脱敏也不会把它们换回来。',
+      timestamp: this.monotonic(),
+    })
+    this.persistSession(managed)
+  }
+
+  /**
+   * Restore one string on its way to the renderer. Storage keeps the masked form.
+   */
+  /**
+   * Restore a line of stored text for display when the session is not in memory.
+   *
+   * The list is assembled from `session.jsonl`, which holds placeholders; without this the
+   * session list shows `⟦PER-…⟧` instead of what the person typed. Same map, same rule as the
+   * message path — restore a copy, never the file.
+   */
+  async restoreTextForSession(sessionDir: string, text: string): Promise<string> {
+    if (!text) return text
+    const map = await getSessionMaskMap(sessionDir)
+    return map ? unmaskText(text, map).text : text
+  }
+
+  private async restoreTextForDisplay(managed: ManagedSession, text: string): Promise<string> {
+    if (!text) return text
+    const map = await getSessionMaskMap(getSessionStoragePath(managed.workspace.rootPath, managed.id))
+    return map ? unmaskText(text, map).text : text
   }
 
   private async getOrCreateAgent(managed: ManagedSession): Promise<AgentInstance> {
@@ -4554,7 +4850,7 @@ export class SessionManager implements ISessionManager {
       masking: (() => {
         const resolved = resolveMaskingSettings({
           ...(managed.masking ? { session: managed.masking } : {}),
-          ...(workspaceConfig?.defaults?.masking ? { workspace: workspaceConfig.defaults.masking } : {}),
+          ...this.maskingLayersFor(managed),
         }).settings
         return resolved.enabled ? maskingSettingsFingerprint(resolved) : undefined
       })(),
@@ -4607,21 +4903,39 @@ export class SessionManager implements ISessionManager {
 
       const sessionPath = getSessionStoragePath(managed.workspace.rootPath, managed.id)
 
-      // Masking, resolved per build: session override → workspace default → off. Written into
+      // Masking, resolved per build: session override → project → workspace → off. Written into
       // the session config so the agent (which only reads `config.session.masking`) sees the
       // effective value, not just the local one.
       const maskingSettings: MaskingSettings = resolveMaskingSettings({
         ...(managed.masking ? { session: managed.masking } : {}),
-        ...(loadWorkspaceConfig(managed.workspace.rootPath)?.defaults?.masking
-          ? { workspace: loadWorkspaceConfig(managed.workspace.rootPath)!.defaults!.masking! }
-          : {}),
+        ...this.maskingLayersFor(managed),
       }).settings
 
       // Lazy upgrade, on the send path and not on the switch: an older transcript is brought
       // under masking here, right before the agent is built. Dropping the SDK session id is
       // what stops the provider from replaying the plaintext history.
+      if (!maskingSettings.enabled && managed.transcriptMasked) {
+        // Turning the switch off means the conversation goes back to being a conversation: the
+        // placeholders in memory and in the file are replaced by the values the map remembers.
+        // Anything the map cannot resolve stays a placeholder and is reported — that is a
+        // property of the map, not of turning the switch off, and it is the same limit the display
+        // path already has. Nothing here runs detection: it is a substitution, a pass over the
+        // messages and one write.
+        await this.restoreTranscriptAfterMasking(managed)
+      }
       if (maskingSettings.enabled && !managed.transcriptMasked) {
-        await this.upgradeTranscriptForMasking(managed, maskingSettings)
+        try {
+          await this.upgradeTranscriptForMasking(managed, maskingSettings)
+        } catch (error) {
+          // A refusal is the right behaviour — a history that cannot be masked must not be sent —
+          // but its message has to be a sentence a person can act on, not a code path. The detail
+          // stays in the log, the sentence goes to the turn.
+          if (error instanceof MaskingError) {
+            sessionLog.warn(`[masking] refused to build a runtime for ${managed.id}:`, error)
+            throw new CodedError('MASKING_REFUSED', this.maskingRefusalMessage(error))
+          }
+          throw error
+        }
       }
       const enabledSlugs = managed.enabledSourceSlugs || []
       const allSources = loadAllSources(managed.workspace.rootPath)
@@ -4744,6 +5058,11 @@ export class SessionManager implements ISessionManager {
           }))
       }
 
+      /** A picture is 1.5–2k tokens; four is already a heavy first turn. */
+      const SEED_IMAGE_LIMIT = 4
+      /** How far back the seed reaches for pictures: the turns the conversation is still about. */
+      const SEED_IMAGE_TURNS = 2
+
       const getBranchSeedMessages = () => {
         if (managed.branchContextStrategy !== 'seeded-fresh-session') return []
         if (managed.branchSeedApplied) return []
@@ -4756,6 +5075,46 @@ export class SessionManager implements ISessionManager {
           type: m.role as 'user' | 'assistant',
           content: m.content,
         }))
+      }
+
+      const getBranchSeedImages = () => {
+        if (managed.branchContextStrategy !== 'seeded-fresh-session') return []
+        if (managed.branchSeedApplied) return []
+
+        // The pictures of the last few turns, and nothing older.
+        //
+        // A seed is a rebuilt context: without these, a conversation that was mostly about a
+        // screenshot comes back as a transcript of a conversation about nothing. Going further
+        // back than a couple of turns only spends tokens — by then the text no longer refers to
+        // them, and a picture nobody mentions is a picture the model will try to explain anyway.
+        const picked: FileAttachment[] = []
+        const seen = new Set<string>()
+        let turns = 0
+        for (let i = managed.messages.length - 1; i >= 0; i -= 1) {
+          const message = managed.messages[i]!
+          if (message.role === 'user') {
+            turns += 1
+            if (turns > SEED_IMAGE_TURNS) break
+          }
+          for (const attachment of message.attachments ?? []) {
+            if (attachment.type !== 'image') continue
+            const key = attachment.id ?? attachment.name
+            if (seen.has(key)) continue
+            seen.add(key)
+            // No inline bytes on a stored attachment: it points at the file, and the egress path
+            // reads it from there (`pictureBytes`). Same picture, one copy on disk.
+            picked.push({
+              type: 'image',
+              path: attachment.storedPath,
+              name: attachment.name,
+              mimeType: attachment.mimeType,
+              size: attachment.size,
+              storedPath: attachment.storedPath,
+            })
+            if (picked.length >= SEED_IMAGE_LIMIT) return picked.reverse()
+          }
+        }
+        return picked.reverse()
       }
 
       const markBranchSeedApplied = () => {
@@ -4805,6 +5164,7 @@ export class SessionManager implements ISessionManager {
         getRecoveryMessages,
         getBranchFallbackMessages,
         getBranchSeedMessages,
+        getBranchSeedImages,
         markBranchSeedApplied,
         getTransferredSessionSummary,
         markTransferredSessionSummaryApplied,
@@ -6276,7 +6636,7 @@ export class SessionManager implements ISessionManager {
               recordingFns: createRecordingCliFns({ command: renderCli }),
             }
           : {}),
-        // Which model reads images for this session (`call_llm`, and the canvas's describe
+        // Which model reads images for this session (`call_llm`, and the library's describe
         // action). Re-resolved per call so switching connection or model between calls is honoured.
         getImageModelFn: () => {
           const ctx = resolveBackendContext({
@@ -6417,11 +6777,6 @@ export class SessionManager implements ISessionManager {
             createdAt: session.createdAt ?? 0,
             workingDirectory: session.workingDirectory,
             projectId: session.projectId,
-            // A project setting, off unless the project turned it on. Resolved here so a call that
-            // outlives the switch still refuses instead of writing a cut the project does not want.
-            agentEditing: session.projectId
-              ? isAgentEditingEnabled(managed.workspace.rootPath, session.projectId)
-              : false,
             llmConnection: session.llmConnection,
             model: session.model,
             isActive: session.agent != null,
@@ -8074,7 +8429,7 @@ export class SessionManager implements ISessionManager {
   // Conversation stretches
   //
   // A session folder holds one live conversation (`session.jsonl`) and archives
-  // the earlier ones (`conversations/<id>.jsonl`). `/new` and "switch back" are
+  // the earlier ones (`conversations/<id>.jsonl.zst`). `/new` and "switch back" are
   // both swaps of which file is live; the session itself — folder, memory,
   // sources, model, permission mode — never changes.
   // -------------------------------------------------------------------------
@@ -8200,9 +8555,9 @@ export class SessionManager implements ISessionManager {
     }
 
     // Validate the target before touching any file: a bad id must not leave the
-    // session without a live conversation.
-    const targetPath = getConversationFilePath(managed.workspace.rootPath, sessionId, conversationId)
-    if (!existsSync(targetPath)) {
+    // session without a live conversation. Archives may be compressed or legacy.
+    const targetPath = findArchivedConversationPath(managed.workspace.rootPath, sessionId, conversationId)
+    if (!targetPath) {
       throw new Error(`Conversation not found: ${conversationId}`)
     }
 
@@ -8871,7 +9226,6 @@ export class SessionManager implements ISessionManager {
         )
       }
       const automatic = options?.origin === 'agent' || options?.origin === 'system'
-      // Create user message for UI
       const userMessage: Message = {
         id: generateMessageId(),
         role: 'user',
@@ -9110,7 +9464,7 @@ export class SessionManager implements ISessionManager {
 
         const requiredSources = new Set<string>()
         for (const slug of options.skillSlugs) {
-          const skill = loadSkillBySlug(workspaceRoot, slug, managed.workingDirectory)
+          const skill = loadSkillBySlug(workspaceRoot, slug, projectFolderOfSession(managed) ?? managed.workingDirectory)
           if (skill?.metadata.requiredSources) {
             for (const src of skill.metadata.requiredSources) {
               requiredSources.add(src)
@@ -11070,6 +11424,33 @@ export class SessionManager implements ISessionManager {
   }
 
   /**
+   * Turn masking on or off for one conversation.
+   *
+   * `managed.masking` is the session layer, so an explicit value here overrides the project and
+   * workspace defaults. The next send rebuilds the backend from the changed fingerprint and the
+   * existing transcript is upgraded (on) or restored (off) by the same build path.
+   */
+  setSessionMasking(sessionId: string, enabled: boolean | null): void {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return
+    if (enabled === null) {
+      // "Reset to default": drop the session layer so project/workspace decide again.
+      if (managed.masking) {
+        const next = { ...managed.masking }
+        delete next.enabled
+        managed.masking = Object.keys(next).length > 0 ? next : undefined
+      }
+    } else {
+      managed.masking = { ...(managed.masking ?? {}), enabled }
+    }
+    this.persistSession(managed)
+    const effective = enabled === null
+      ? `inherited (${this.maskingStateFor(managed).source})`
+      : enabled ? 'enabled' : 'disabled'
+    sessionLog.info(`Session ${sessionId}: masking ${effective} for this conversation`)
+  }
+
+  /**
    * Generate an AI title for a session from the user's first message.
    * Uses the agent's generateTitle() method which handles provider-specific SDK calls.
    * If no agent exists, creates a temporary one using the session's connection.
@@ -11221,6 +11602,10 @@ export class SessionManager implements ISessionManager {
         managed.streamingText = ''
         managed.streamingTurnId = undefined
 
+        // The model only saw placeholders, so its answer may carry them too. Store what it
+        // wrote, but hand the renderer the real values.
+        const displayText = await this.restoreTextForDisplay(managed, event.text)
+
         // Update lastMessageRole and lastFinalMessageId for badge/unread display (only for final messages)
         if (!event.isIntermediate) {
           managed.lastMessageRole = 'assistant'
@@ -11258,7 +11643,7 @@ export class SessionManager implements ISessionManager {
           }
         }
 
-        this.sendEvent({ type: 'text_complete', sessionId, text: event.text, isIntermediate: event.isIntermediate, turnId: event.turnId, parentToolUseId: event.parentToolUseId, timestamp: assistantMessage.timestamp, messageId: assistantMessage.id }, workspaceId)
+        this.sendEvent({ type: 'text_complete', sessionId, text: displayText, isIntermediate: event.isIntermediate, turnId: event.turnId, parentToolUseId: event.parentToolUseId, timestamp: assistantMessage.timestamp, messageId: assistantMessage.id }, workspaceId)
 
         // Persist session after complete message to prevent data loss on quit
         this.persistSession(managed)
@@ -12946,3 +13331,4 @@ export class SessionManager implements ISessionManager {
     sessionLog.info('Cleanup complete')
   }
 }
+

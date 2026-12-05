@@ -2,30 +2,17 @@
 
 Invoke a secondary LLM for focused subtasks. The tool loads file content automatically from paths you provide.
 
+There is no per-call model parameter: answers come from the session's **fast model**, configured on the LLM connection. Calls that carry images are routed to the connection's **vision model** (falling back through the small model to the main model); when no vision model is resolvable, image attachments are refused.
+
 ## When to Use
 
-| Use Case | Model | Features |
-|----------|-------|----------|
-| Summarize large file | haiku | `attachments` |
-| Classify content | haiku | `outputFormat: "classification"` |
-| Extract structured data | haiku | `outputSchema` |
-| Deep analysis | sonnet/opus | `thinking: true` (API key only) |
-| Parallel processing | any | Multiple calls in one message |
-
-## Authentication Paths
-
-Features depend on how you authenticate:
-
-| Feature | API Key | OAuth |
-|---------|---------|-------|
-| Text attachments | Yes | Yes |
-| Image attachments | Yes | No |
-| Structured output | Guaranteed (tool_choice) | Prompt-based |
-| Extended thinking | Yes | No |
-| All models | Yes | Yes |
-
-- **API key**: Full features via direct Anthropic SDK
-- **OAuth**: Basic features via agent-native callback
+| Use Case | Features |
+|----------|----------|
+| Summarize large file | `attachments` |
+| Classify content | `outputFormat: "classification"` |
+| Extract structured data | `outputSchema` |
+| Parallel processing | Multiple calls in one message |
+| Read an image your own model cannot see | `attachments` + a vision-capable connection |
 
 ## Parameters
 
@@ -33,12 +20,9 @@ Features depend on how you authenticate:
 |-----------|------|-------------|
 | `prompt` | string | Instructions for the LLM (required) |
 | `attachments` | array | File/image paths to include |
-| `model` | string | Any model from the model registry. Defaults to Haiku (fastest) |
 | `systemPrompt` | string | Optional system prompt |
 | `maxTokens` | number | Max output tokens (1-64000, default 4096) |
-| `temperature` | number | Sampling temperature 0-1 (ignored if thinking=true) |
-| `thinking` | boolean | Enable extended thinking (API key only) |
-| `thinkingBudget` | number | Token budget for thinking (1024-100000, default 10000) |
+| `temperature` | number | Sampling temperature 0-1 |
 | `outputFormat` | enum | Predefined output format |
 | `outputSchema` | object | Custom JSON Schema |
 
@@ -48,10 +32,10 @@ Features depend on how you authenticate:
 // Simple file
 attachments: ["/src/auth.ts"]
 
-// Large file - use line range (required for files >2000 lines)
+// Large file - use line range (required for files >2000 lines or >500KB)
 attachments: [{ path: "/logs/app.log", startLine: 1000, endLine: 1500 }]
 
-// Mix of files and images (API key only for images)
+// Mix of files and images
 attachments: ["/src/component.tsx", "/designs/mockup.png"]
 ```
 
@@ -68,7 +52,17 @@ The tool will tell you the file structure if you try to load a file that's too l
 ### Supported Formats
 
 - **Text files**: Any UTF-8 encoded file (`.ts`, `.js`, `.py`, `.md`, `.json`, etc.)
-- **Images**: `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` (max 5MB each, API key only)
+- **Images**: `.png`, `.jpg`/`.jpeg`, `.gif`, `.webp` (max 5MB each). `.heic`/`.heif`/`.avif` are converted to JPEG first when the bundled image tool is available.
+
+Images require a resolvable vision model on the session's connection; otherwise the call is refused with an explanation.
+
+## Audio, Video and Recordings
+
+`call_llm` reads text and pictures only — audio and video files are not attachments it can load.
+
+- Words spoken in an audio file: `asr_tool transcribe`.
+- One answer about a whole recording (video or screen capture): `recording_tool understand`.
+- Only the pictures inside a recording: `recording_tool frames`, then pass those images here.
 
 ## Output Formats
 
@@ -80,6 +74,8 @@ The tool will tell you the file structure if you try to load a file that's too l
 | `analysis` | `{ findings[], issues[], recommendations[] }` |
 | `comparison` | `{ similarities[], differences[], verdict }` |
 | `validation` | `{ valid, errors[], warnings[] }` |
+
+Structured output is enforced natively by backends that support JSON-schema output; otherwise the schema is injected into the prompt as an instruction.
 
 ## Parallel Processing
 
@@ -105,8 +101,7 @@ Use cases for parallel calls:
 ```typescript
 call_llm({
   prompt: "Summarize the main functionality",
-  attachments: ["/src/auth/handler.ts"],
-  model: "claude-haiku-4-5-20251001"
+  attachments: ["/src/auth/handler.ts"]
 })
 ```
 
@@ -147,25 +142,12 @@ call_llm({
 // Returns: { category: "billing", confidence: 0.92, reasoning: "..." }
 ```
 
-### Deep Analysis with Thinking (API Key Only)
-
-```typescript
-call_llm({
-  prompt: "Analyze this algorithm for edge cases and potential bugs",
-  attachments: ["/src/sorting.ts"],
-  model: "claude-sonnet-4-6",
-  thinking: true,
-  thinkingBudget: 15000
-})
-```
-
-### Analyze Screenshot (API Key Only)
+### Analyze a Screenshot
 
 ```typescript
 call_llm({
   prompt: "Describe the UI issues in this screenshot",
-  attachments: ["/screenshots/bug-report.png"],
-  model: "claude-sonnet-4-6"
+  attachments: ["/screenshots/bug-report.png"]
 })
 ```
 
@@ -175,12 +157,10 @@ call_llm({
 |------------|-------|
 | Max attachments | 20 per call |
 | Max text file size | 2000 lines or 500KB |
-| Max image size | 5MB |
-| Max total content | 2MB across all attachments |
-| thinking + structured output | Mutually exclusive |
-| thinking + haiku | Not supported (use Sonnet/Opus) |
-| thinking + OAuth | Not supported (use API key) |
-| images + OAuth | Not supported (use API key) |
+| Max line range | 2000 lines |
+| Max image size | 5MB each, 20MB total |
+| Max total content | 2MB across all text attachments |
+| `outputFormat` + `outputSchema` | Mutually exclusive |
 
 ## Error Handling
 
@@ -197,27 +177,14 @@ The tool provides detailed error messages with recovery suggestions. Common erro
 | Permission denied | Cannot read file | Check file permissions |
 | Empty file | File has no content | Skip empty files |
 | Broken symlink | Symlink target missing | Fix or remove symlink |
+| Image attachments not supported | No vision model on the connection | Configure a vision model or use text files |
 
 ### Parameter Errors
 
 | Error | Cause | Solution |
 |-------|-------|----------|
-| thinking + outputFormat | Incompatible modes | Remove one option |
-| thinking + haiku | Haiku doesn't support thinking | Use Sonnet or Opus |
-| thinking + OAuth | OAuth doesn't support thinking | Use API key or remove thinking |
-| images + OAuth | OAuth doesn't support images | Use API key or remove images |
-| thinkingBudget without thinking | Missing thinking=true | Add `thinking: true` |
+| `outputFormat` + `outputSchema` | Incompatible modes | Remove one option |
 | Invalid line range | startLine > endLine | Fix range values |
-| Unknown model | Model not in registry | Check available models in settings |
-
-### API Errors (API Key Path)
-
-| Status | Meaning | Recovery |
-|--------|---------|----------|
-| 401 | Invalid API key | Check/refresh credentials |
-| 403 | Access denied | Verify model access on your plan |
-| 429 | Rate limited | Reduce parallel calls, wait before retry |
-| 500/502/503 | API unavailable | Retry in a few seconds |
 
 ## When NOT to Use
 

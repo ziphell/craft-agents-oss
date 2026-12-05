@@ -48,16 +48,6 @@ export const CLIENT_OFFICE_APPLY_EDIT = 'client:office:applyEdit'
  * than a timeout.
  */
 export const CLIENT_DOCUMENT_FLUSH = 'client:document:flush'
-/**
- * Capability: apply a batch of operations **inside the panel showing a canvas**.
- *
- * Same rule as `CLIENT_OFFICE_APPLY_EDIT`: the panel owns the document while it is open, so an
- * agent's change is delivered to it rather than written to the file underneath it. It answers with
- * the revision it landed on, or `ok: false` when it is showing something else — which the caller
- * reports instead of writing behind a screen it cannot see.
- */
-export const CLIENT_CANVAS_REQUEST = 'client:canvas:request'
-
 /** Capability: drive a local `BrowserPaneManager` instance for a remote agent. */
 export const CLIENT_BROWSER_INVOKE = 'client:browser:invoke'
 

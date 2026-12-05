@@ -3,6 +3,7 @@ import { describe, expect, it } from 'bun:test';
 import {
   DEFAULT_MASKING_SETTINGS,
   LIMITS,
+  normalizeMaskingOverride,
   normalizeMaskingSettings,
   PDF_PAGE_WIDTH,
   resolveMaskingSettings,
@@ -29,19 +30,6 @@ describe('masking settings', () => {
     expect(issues.map((i) => i.reason).sort()).toEqual(['too-long', 'too-short', 'wrong-type']);
   });
 
-  it('refuses a pattern that does not compile, and keeps the rest', () => {
-    const { settings, issues } = normalizeMaskingSettings({
-      patterns: [
-        { pattern: '(unclosed' },
-        { pattern: 'PRJ-[0-9]+', type: 'ORG', label: '项目代号' },
-        { pattern: 'X', flags: 'g' },
-        { pattern: 'Y', type: 'NOPE' },
-      ],
-    });
-    expect(settings.patterns).toEqual([{ pattern: 'PRJ-[0-9]+', type: 'ORG', label: '项目代号' }]);
-    expect(issues.map((i) => i.reason)).toEqual(['invalid-regex', 'unknown-flag', 'unknown-type']);
-  });
-
   it('caps the lists instead of accepting an unbounded file', () => {
     const many = Array.from({ length: LIMITS.terms + 10 }, (_, i) => `词${i}号`);
     const { settings, issues } = normalizeMaskingSettings({ terms: many });
@@ -49,46 +37,80 @@ describe('masking settings', () => {
     expect(issues.some((i) => i.reason === 'too-many')).toBe(true);
   });
 
-  it('accepts only the two image styles', () => {
-    expect(normalizeMaskingSettings({ imageStyle: 'placeholder' }).settings.imageStyle).toBe('placeholder');
-    const bad = normalizeMaskingSettings({ imageStyle: 'blur' as never });
-    expect(bad.settings.imageStyle).toBe('fill');
-    expect(bad.issues[0]?.field).toBe('imageStyle');
+  it('captures a layer without filling fields the caller did not send', () => {
+    const { settings, issues } = normalizeMaskingOverride({
+      terms: { '星云科技': true, 'Project Falcon': false },
+    });
+    expect(settings).toEqual({ terms: { '星云科技': true, 'Project Falcon': false } });
+    expect(issues).toEqual([]);
+  });
+
+  it('merges terms per entry, so one override does not drop the inherited list', () => {
+    const { settings, termFrom } = resolveMaskingSettings({
+      project: { terms: { '星云科技': false, 'Project Falcon': true } },
+      workspace: { terms: { '星云科技': true, '王敏': true } },
+    });
+    expect([...settings.terms].sort()).toEqual(['Project Falcon', '王敏']);
+    expect(termFrom).toEqual({
+      '星云科技': 'project',
+      'Project Falcon': 'project',
+      '王敏': 'workspace',
+    });
+  });
+
+  it('treats a legacy list as all enabled and folds case across layers', () => {
+    const { settings } = resolveMaskingSettings({
+      project: { terms: { 'PROJECT FALCON': false } },
+      workspace: { terms: ['Project Falcon', '星云科技'] },
+    });
+    expect(settings.terms).toEqual(['星云科技']);
+  });
+
+  it('captures only the type switches a layer sends', () => {
+    const { settings } = normalizeMaskingOverride({ types: { PHN: false } });
+    expect(settings).toEqual({ types: { PHN: false } });
+  });
+
+  it('resolves type switches per type and fills missing ones as enabled', () => {
+    const { settings, from } = resolveMaskingSettings({
+      project: { types: { PHN: false } },
+      workspace: { types: { BNK: false } },
+    });
+    expect(settings.types).toEqual({
+      PER: true,
+      ORG: true,
+      ADR: true,
+      PHN: false,
+      EML: true,
+      IDN: true,
+      BNK: false,
+      PWD: true,
+    });
+    expect(from.types).toBe('project');
   });
 
   it('resolves per field: a session that flips the switch inherits the workspace terms', () => {
     const { settings, from } = resolveMaskingSettings({
       session: { enabled: true },
-      workspace: { terms: ['星云科技'], patterns: [{ pattern: 'PRJ-[0-9]+' }] },
-      global: { enabled: false, imageStyle: 'placeholder' },
+      workspace: { terms: ['星云科技'] },
+      global: { enabled: false },
     });
     expect(settings.enabled).toBe(true);
     expect(settings.terms).toEqual(['星云科技']);
-    expect(settings.patterns).toHaveLength(1);
-    expect(settings.imageStyle).toBe('placeholder');
-    expect(from).toEqual({ enabled: 'session', terms: 'workspace', patterns: 'workspace', imageStyle: 'global' });
+    expect(from).toEqual({ enabled: 'session', terms: 'workspace' });
   });
 
-  it('lets the nearest layer win a field, and does not let an empty layer reset it', () => {
+  it('lets a project disable one term without dropping the rest of the list', () => {
     const { settings } = resolveMaskingSettings({
-      session: {},
-      project: { terms: [] },
+      project: { terms: { '甲': false } },
       workspace: { terms: ['甲', '乙'] },
     });
-    expect(settings.terms).toEqual([]);
+    expect(settings.terms).toEqual(['乙']);
   });
 
   it('reports issues from the resolved input, not just the first layer', () => {
-    const { issues } = resolveMaskingSettings({ workspace: { patterns: [{ pattern: '([a' }] } });
-    expect(issues.map((i) => i.reason)).toContain('invalid-regex');
-  });
-
-  it('carries the PDF decision in the same block, defaulting to text', () => {
-    expect(normalizeMaskingSettings(undefined).settings.pdf).toBe('text');
-    expect(normalizeMaskingSettings({ pdf: 'image' }).settings.pdf).toBe('image');
-    const bad = normalizeMaskingSettings({ pdf: 'both' as never });
-    expect(bad.settings.pdf).toBe('text');
-    expect(bad.issues[0]).toMatchObject({ field: 'pdf', reason: 'wrong-type' });
+    const { issues } = resolveMaskingSettings({ workspace: { types: { PER: 'yes' as never } } });
+    expect(issues.map((i) => i.reason)).toContain('wrong-type');
   });
 
   it('clamps the page width instead of refusing a typo', () => {
@@ -99,14 +121,13 @@ describe('masking settings', () => {
     expect(normalizeMaskingSettings({ pdfPageWidth: Number.NaN }).settings.pdfPageWidth).toBe(PDF_PAGE_WIDTH.default);
   });
 
-  it('inherits the PDF choice from the nearest layer that mentions it', () => {
+  it('inherits the page width from the nearest layer that mentions it', () => {
     const { settings, from } = resolveMaskingSettings({
       session: { enabled: true },
-      project: { pdf: 'image' },
-      workspace: { pdf: 'text', pdfPageWidth: 1600 },
+      project: { pdfPageWidth: 1600 },
+      workspace: { pdfPageWidth: 900 },
     });
-    expect(settings.pdf).toBe('image');
     expect(settings.pdfPageWidth).toBe(1600);
-    expect(from).toMatchObject({ pdf: 'project', pdfPageWidth: 'workspace' });
+    expect(from).toMatchObject({ pdfPageWidth: 'project' });
   });
 });

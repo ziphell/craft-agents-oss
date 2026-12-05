@@ -18,7 +18,7 @@ import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { indexHtml, patchElementHtml, replaceOnce } from '../html/source-edits.ts'
 import {
-  contentRootOf,
+  sessionDirOf,
   resolveLocalPath,
   tokenizeCommand,
   type BrowserCommandImage,
@@ -47,7 +47,7 @@ own address, so its relative stylesheets and images resolve and its scripts run:
 rather than its skeleton. It waits for the page to finish loading its own resources and for the timers and fetches it
 started.
 
-Paths count from the workspace root.`
+Paths count from the conversation's own folder.`
 }
 
 const say = (output: string, failed = false): BrowserCommandResult => ({
@@ -145,7 +145,7 @@ async function shotPage(args: {
 export async function executeHtmlToolCommand(args: {
   command: string | string[]
   workspaceRootPath?: string | undefined
-  /** The session's own place: bare paths count from the content root it names. */
+  /** The session's own place: bare paths count from its own folder. */
   sessionId?: string | undefined
   projectId?: string | undefined
   sessionWorkingDirectory?: string | undefined
@@ -154,7 +154,7 @@ export async function executeHtmlToolCommand(args: {
   /** See `ToolCommandArgs.captureWebShot` — `shot` is the one command that reads it. */
   captureWebShot?: ToolCommandArgs['captureWebShot']
 }): Promise<BrowserCommandResult> {
-  const cwd = contentRootOf(args) ?? args.workspaceRootPath ?? process.cwd()
+  const cwd = sessionDirOf(args) ?? args.workspaceRootPath ?? process.cwd()
   const tokens = Array.isArray(args.command)
     ? args.command.flatMap((part) => tokenizeCommand(part))
     : tokenizeCommand(args.command ?? '')

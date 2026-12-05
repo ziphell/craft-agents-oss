@@ -25,7 +25,7 @@ export interface XmindToolOptions {
   workspaceRootPath?: string
   /** Live read: the conversation's project binding can change during its life. */
   getSessionInfo?: () => { projectId?: string; workingDirectory?: string } | null
-  /** The session whose files these are, when the command needs its content root. */
+  /** The session whose files these are, when the command needs its own folder. */
   sessionId?: string
 }
 

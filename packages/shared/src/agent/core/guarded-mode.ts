@@ -98,7 +98,7 @@ export function getGuardedModeCall(
   ctx: Pick<PreToolUseInput, 'workspaceRootPath' | 'activeSourceSlugs' | 'plansFolderPath' | 'dataFolderPath' | 'workingDirectory'>,
 ): GuardedModeCall | null {
   const permissionsContext: PermissionsContext = { workspaceRootPath: ctx.workspaceRootPath, activeSourceSlugs: ctx.activeSourceSlugs };
-  // Without a session working directory the agent runs in the workspace root.
+  // A call without a session working directory falls back to the workspace root.
   const workingDirectory = ctx.workingDirectory ?? ctx.workspaceRootPath;
 
   if (FILE_WRITE_TOOLS.has(toolName)) {

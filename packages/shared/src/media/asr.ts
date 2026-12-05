@@ -118,6 +118,16 @@ export function asrReady(config: AsrConfig = readAsrConfig().config): boolean {
 }
 
 /**
+ * Whether recognition runs on this machine.
+ *
+ * The masking policy cares because a local engine reads the audio without it leaving; a cloud
+ * provider is another egress and must not be used while masking is on.
+ */
+export function asrRunsLocally(config: AsrConfig = readAsrConfig().config): boolean {
+  return config.mode === 'local'
+}
+
+/**
  * The model these settings resolve to, or null when nothing usable is installed.
  *
  * `resolveLocalSherpaModel` throws for the settings page's benefit this does not need; a page that

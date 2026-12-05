@@ -10,7 +10,7 @@
  * The path rules are `media_tool --out`'s, so every door behaves the same: a directory gets the next
  * `screenshot-0001.ext`, anything that reads as a file is written exactly there (its extension
  * corrected to the image's real format rather than leaving PNG bytes in a `.jpg`), and a relative
- * path counts from the workspace.
+ * path counts from the session folder.
  */
 
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs'
@@ -22,9 +22,9 @@ export type ScreenshotMimeType = 'image/png' | 'image/jpeg'
 export function screenshotOutputPath(
   requested: string,
   mimeType: ScreenshotMimeType,
-  workspaceRootPath?: string,
+  baseDir?: string,
 ): string {
-  return outputPath(requested, mimeType === 'image/jpeg' ? 'jpg' : 'png', 'screenshot', workspaceRootPath)
+  return outputPath(requested, mimeType === 'image/jpeg' ? 'jpg' : 'png', 'screenshot', baseDir)
 }
 
 /**
@@ -33,22 +33,22 @@ export function screenshotOutputPath(
  * Same rules, different extension and a `page-` prefix: a directory receives `page-0001.pdf`, which
  * reads as what it is beside `screenshot-0001.png` in the same folder.
  */
-export function pdfOutputPath(requested: string, workspaceRootPath?: string): string {
-  return outputPath(requested, 'pdf', 'page', workspaceRootPath)
+export function pdfOutputPath(requested: string, baseDir?: string): string {
+  return outputPath(requested, 'pdf', 'page', baseDir)
 }
 
 function outputPath(
   requested: string,
   ext: string,
   prefix: string,
-  workspaceRootPath?: string,
+  baseDir?: string,
 ): string {
   let resolved: string
   try {
-    resolved = resolveLocalPath(requested, workspaceRootPath)
+    resolved = resolveLocalPath(requested, baseDir)
   } catch {
     throw new Error(
-      `--out: "${requested}" is not absolute and there is no workspace to count a relative path from. ` +
+      `--out: "${requested}" is not absolute and there is no session folder to count a relative path from. ` +
       'Pass an absolute path.',
     )
   }
@@ -83,9 +83,9 @@ export function writeScreenshotBytes(
   bytes: Uint8Array,
   mimeType: ScreenshotMimeType,
   requested: string,
-  workspaceRootPath?: string,
+  baseDir?: string,
 ): string {
-  const file = screenshotOutputPath(requested, mimeType, workspaceRootPath)
+  const file = screenshotOutputPath(requested, mimeType, baseDir)
   writeFileSync(file, bytes)
   return file
 }
@@ -94,9 +94,9 @@ export function writeScreenshotBytes(
 export function writePdfBytes(
   bytes: Uint8Array,
   requested: string,
-  workspaceRootPath?: string,
+  baseDir?: string,
 ): string {
-  const file = pdfOutputPath(requested, workspaceRootPath)
+  const file = pdfOutputPath(requested, baseDir)
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, bytes)
   return file

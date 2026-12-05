@@ -11,8 +11,8 @@
  * obtained — the app passes whatever it already uses for credentials, and tests
  * pass a constant.
  */
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import type { EntityType, MaskMap } from './types.ts';
@@ -20,6 +20,11 @@ import type { EntityType, MaskMap } from './types.ts';
 export interface MaskCodec {
   encode(plain: Uint8Array): Buffer;
   decode(sealed: Buffer): Uint8Array;
+}
+
+/** The payload on disk, as a hash: same bytes, same hash, nothing to write. */
+function signatureOf(payload: StoredFile): string {
+  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
 const KEY_LENGTH = 32;
@@ -82,6 +87,8 @@ export class MaskStore {
     private salt: Uint8Array,
     private entries: Map<string, { value: string; type: EntityType }>,
     private readonly options: { createIfMissing: boolean },
+    /** Signature of the payload already on disk; `undefined` until something is written. */
+    private written?: string,
   ) {}
 
   static async open(
@@ -101,18 +108,24 @@ export class MaskStore {
       }
       const entries = new Map<string, { value: string; type: EntityType }>();
       for (const [id, value, type] of parsed.entries) entries.set(id, { value, type });
-      return new MaskStore(path, codec, Buffer.from(parsed.salt, 'base64'), entries, {
+      const store = new MaskStore(path, codec, Buffer.from(parsed.salt, 'base64'), entries, {
         createIfMissing,
       });
+      // What is on disk right now, so the first commit that adds nothing writes nothing.
+      store.written = signatureOf({ v: 1, salt: parsed.salt, entries: parsed.entries });
+      return store;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT' && createIfMissing) {
         return new MaskStore(path, codec, randomBytes(32), new Map(), { createIfMissing });
       }
       // A map that cannot be read is not an empty map: pretending it is would
-      // quietly turn every past placeholder into an unknown.
-      throw new Error(
+      // quietly turn every past placeholder into an unknown. The errno is carried over so a
+      // caller can tell "there is no map" from "there is a map nobody can open".
+      const failed = new Error(
         `cannot open the masking map at ${path}: ${(error as Error).message}`,
-      );
+      ) as NodeJS.ErrnoException;
+      failed.code = (error as NodeJS.ErrnoException).code;
+      throw failed;
     }
   }
 
@@ -126,17 +139,33 @@ export class MaskStore {
     this.entries = new Map(map.entries);
   }
 
+  /**
+   * Write the map, unless what would be written is what is already on disk.
+   *
+   * Masking commits after every derivation — each text attachment, each tool result, each picture —
+   * because a placeholder must never leave before the entry that explains it is durable. Most of
+   * those commits add nothing new (the history is already all placeholders), and without this check
+   * each one would still serialise and re-seal the whole map: hundreds of kilobytes rewritten, a
+   * hundred times an hour, to arrive at the same file.
+   */
   async save(): Promise<void> {
     const payload: StoredFile = {
       v: 1,
       salt: Buffer.from(this.salt).toString('base64'),
       entries: [...this.entries].map(([id, e]) => [id, e.value, e.type] as [string, string, EntityType]),
     };
-    const sealed = this.codec.encode(Buffer.from(JSON.stringify(payload), 'utf8'));
+    const plain = JSON.stringify(payload);
+    const signature = signatureOf(payload);
+
+    // The file, not the signature alone: a map deleted underneath us has to come back.
+    if (signature === this.written && (await stat(this.path).catch(() => undefined))) return;
+
+    const sealed = this.codec.encode(Buffer.from(plain, 'utf8'));
 
     await mkdir(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp`;
     await writeFile(tmp, sealed, { mode: 0o600 });
     await rename(tmp, this.path);
+    this.written = signature;
   }
 }

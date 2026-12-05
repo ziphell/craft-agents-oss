@@ -146,8 +146,6 @@ export const CallLlmSchema = z.object({
   systemPrompt: z.string().optional().describe('Optional system prompt'),
   maxTokens: z.number().optional().describe('Max output tokens (1-64000). Defaults to 4096'),
   temperature: z.number().optional().describe('Sampling temperature 0-1'),
-  thinking: z.boolean().optional().describe('Enable extended thinking. Incompatible with outputFormat/outputSchema'),
-  thinkingBudget: z.number().optional().describe('Token budget for thinking (1024-100000). Defaults to 10000'),
   outputFormat: z.enum(['summary', 'classification', 'extraction', 'analysis', 'comparison', 'validation']).optional()
     .describe('Predefined output format'),
   outputSchema: z.object({
@@ -279,13 +277,6 @@ export const XmindToolSchema = z.object({
     z.string(),
     z.array(z.string()),
   ]).describe('Mind-map command as a string (e.g., "outline mind/plan.xmind") or array (e.g., ["apply", "mind/plan.xmind", "--ops", "ops.json"]). One command per call — batches are not supported here.'),
-});
-
-export const MediaToolSchema = z.object({
-  command: z.union([
-    z.string(),
-    z.array(z.string()),
-  ]).describe('Media command as a string (e.g., "generate --prompt @brief.md --out out.png") or array. One command per call — batches are not supported here.'),
 });
 
 export const AsrToolSchema = z.object({
@@ -710,7 +701,7 @@ that, quotes and all). A string argument is otherwise parsed like a shell line, 
 spaces in it needs its quotes.
 
 \`evaluate --file <path>\` runs a script that is kept in a file instead of in the command (a relative path
-counts from the workspace root): write it once with the Write tool and name it here, so the same code is
+counts from the conversation's own folder): write it once with the Write tool and name it here, so the same code is
 never spelled out a second time in a command. Use it for anything longer than a one-line probe. What it
 runs is **not registered**, so a reload drops it.
 Detailed rules and the full command reference: docs/browser-tools.md — read it before using this tool.
@@ -869,45 +860,17 @@ no tree, and for showing a person.
 rotation closes the file and starts the next one. Without \`--wait\` it answers at the start and
 the end is reported to you later; with it, the answer already lists the files.`,
 
-  reel_tool: `A conversation's cuts — a timeline the person and you both edit, stored as one JSON document at <project>/reels/<slug>.reel.
+  reel_tool: `The workspace's cuts — a timeline the person and you both edit, stored at <workspace>/reels/<slug>.reel. All conversations in the workspace share them.
 
 Commands: list · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] [--clip <id> [--edge first|last]] · export [--out <path>] [--status [<id>]] · subtitles [--out <path>] · fcpxml [--out <path>] · apply --ops <json|@file>.
 
-A clip is { id, src, start, in, duration }: src is project-relative (\`assets/a.mp4\`), start is where it sits on the timeline, in/duration are the source window it uses — omit duration and the host reads it from the file. Overlays above the picture carry subtitles, 花字 and picture-in-picture.
+A clip is { id, src, start, in, duration }: src is an absolute path (a relative \`assets/a.mp4\` resolves against the conversation’s folder when added), start is where it sits on the timeline, in/duration are the source window; omit duration and the host reads it from the file. Overlays above the picture carry subtitles, 花字 and picture-in-picture.
 
 Beat-synced cuts: \`beats --src <path> --clip <id> --json\` gives BPM and beat/downbeat times; \`auto_edit\` fills a track from them.
 
-Read first: state prints settings, duration, every clip and overlay id. apply writes against the revision you read, and a stale one is refused — re-read, then retry. One call is one batch of 1–50 ops, applied whole or not at all. An open panel takes a new revision as one undo step.
+Read first: state prints settings, duration, and every clip/overlay id. apply writes against the revision you read; a stale one is refused. One call is one batch of 1–50 ops, all or nothing. An open panel takes a new revision as one undo step.
 
-\`reel_tool help\` is the compact reference — commands, units, op groups, transition rules; \`reel_tool help all\` lists every op shape and field. Read the short one before the first write, the long one when an op's fields are unclear.`,
-  media_tool: `Make a media file through a configured account. One command per call. Nothing that writes a file runs without an account.
-
-\`channels\` — which accounts exist, what each one can make (one account may make several kinds), the models each capability can reach, and the values each model accepts. \`models --channel <id> [--kind <k>] [--model <m>]\` is the detailed guide for one account: parameter names, voices, formats, limits and usage.
-
-\`generate --prompt <text|@file> [--out <path>] [flags]\` — one prompt, one file. \`--out\` is optional: omitted, the file lands under \`<contentRoot>/assets/<timestamp>-<slug>.<ext>\` (ext picked from \`--kind\`), already an asset with its source note beside it. The content root is the project this conversation is in, or its own session folder when it is in none. A path may be a handle (\`assets/x.png\`, \`session:\`, \`project:\`, \`cwd:\`, \`workspace:\`) or absolute; replies print the absolute path. The provider's bytes are written as they arrive (or, when the channel answers with a task id, later — the call returns as soon as it is submitted). A note is left beside the result recording the prompt, the references and the channel.
-
-\`--prompt\` takes the text itself, or \`@briefs/shot.md\` to read it from a file. It is repeatable: the values are joined in order, so a brief can be one argument and the direction for this shot the next.
-
-\`--input\` a reference file to send with the prompt, repeatable. Images, videos and audios may be mixed; text is not a reference (put it in \`--prompt\`). Order matters: \`{{ref 1}}\` in the prompt names the first input, and the channel rewrites it to its own wording (\`图片1\`, \`Image 1\`…). \`--first-frame\` / \`--last-frame\` pick those two frame roles for a clip.
-
-Reading a **picture** or a **recording** is not this door's: what a picture *shows* goes to \`call_llm\` with its path as an attachment, while the **words printed on one** are \`img-tool text\` (local, exact characters, no account). A recording is understood with \`recording_tool understand\`, or transcribed with \`recording_tool audio\` then \`asr_tool transcribe\`.
-
-Local pixel changes (crop, rotate, flip, resize, convert, watermark, composite) are \`img-tool\`'s.
-
-\`task --out <path>\` — how the task behind that file is doing: running, failed with its reason, or gone because the file landed.
-\`tasks [--kind image|video|music|audio|tts] [--status <s>]\` — every unfinished job under the conversation's content root, with the path each will land at, so a path can be found again.
-\`detach --out <path>\` — stop waiting. Most providers cannot stop a job they already accepted, so the file may still arrive later; this only changes whether anything is watching.
-
-\`--channel\` an id from \`channels\`; omitted, the first account that makes this kind. One account may make several kinds, so the same id can answer for a picture and for a clip.
-\`--model\`   a model that channel lists; omitted, the channel's default.
-\`--kind\`    \`image\` (default), \`video\`, \`music\`, \`audio\` or \`tts\`. A speech channel reads text aloud through an account that offers it; a music channel composes a song; an audio channel generates a sound from the prompt.
-\`--duration\`, \`--quality\`, \`--ratio\`, \`--lyrics\`, \`--voice\`, \`--format\` — the choices \`channels\` lists for that account. Omitted: its default. \`--lyrics\` is \`--kind music\` only and takes text or \`@song.txt\`; the prompt is the style brief.
-\`--param\`   a parameter the model lists, \`key=value\`, repeatable; \`channels\` prints the names and values each one accepts.
-
-Failures name their layer — 上传失败 / 审核不通过 / 生成失败 / 下载失败 — because the four are fixed differently: a rejected asset is not retried, a failed download is not regenerated.
-
-A generation writes a file. The asset library and the project graph read the folder, so the result appears without a second write: do not write an index for it.`,
-
+\`reel_tool help\` is the compact reference — commands, units, op groups, transition rules; \`reel_tool help all\` lists every op shape and field.`,
   asr_tool: `Read an audio file into words. One command per call.
 
 \`transcribe <audio> [--out <path>] [--format text|srt|json] [--language auto|zh|en|ja|ko|yue]\` — the words. Without \`--out\` the reply is text by default, or SRT/JSON when \`--format\` asks for it; \`--out\` writes them, and the name decides (.txt, .md, .srt, .json) unless \`--format\` overrides.
@@ -950,7 +913,7 @@ itself, at its own address, with **its scripts run**, so the picture is the page
 CDN library is in the picture, and so is a stylesheet beside it. The draw waits for the page's own resources and for the
 work its scripts started; a page that never settles is photographed after four seconds anyway.
 
-Paths count from the conversation's content root (the project folder, or the session folder).
+Paths count from the conversation’s own folder.
 
 Examples:
 - \`elements previews/report.html\`
@@ -986,7 +949,7 @@ picture in the reply: what the file says — headings, tables, code, and the fen
 Craft". Those are not standard markdown, so anyone opening the file in another editor gets a code block; the picture
 shows exactly that, which is how you check what you are about to hand over.
 
-Paths count from the conversation's content root (the project folder, or the session folder).
+Paths count from the conversation’s own folder.
 
 Examples:
 - \`blocks docs/spec.md\`
@@ -1028,7 +991,7 @@ pages share — is refused rather than drawn.
 
 The drawing is the drawio webapp the app already ships, in a hidden window of its own — no window of
 yours is involved, nothing is installed, and no diagram reaches the network. A relative path counts
-from the conversation's content root (the project folder, or the session folder).
+from the conversation’s own folder.
 
 Read \`docs/drawio-tools.md\` before your first drawio command: it is the whole guide — the file
 format and the rules that fail silently, where the shapes come from, and how a diagram takes part in
@@ -1066,7 +1029,7 @@ nothing — the way to see a tree that is correct but does not read well.
 \`--force\` is given — that is what stops an edit from replacing a person's open work. Do not assume
 your write will stick while the same workbook is open in an editor.
 
-Paths count from the conversation's content root (the project folder, or the session folder).
+Paths count from the conversation’s own folder.
 Read \`docs/xmind-tools.md\` before your first command: it has the file shape, the op list and the
 rules that fail silently.
 
@@ -1270,8 +1233,6 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'browser_tool', description: TOOL_DESCRIPTIONS.browser_tool, inputSchema: BrowserToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // Device tool (backend-specific — reaches shell/files/browser on any connected device)
   { name: 'device_tool', description: TOOL_DESCRIPTIONS.device_tool, inputSchema: DeviceToolSchema, executionMode: 'backend', safeMode: 'block', handler: null },
-  // Media tool (backend — accounts only: generate / tasks)
-  { name: 'media_tool', description: TOOL_DESCRIPTIONS.media_tool, inputSchema: MediaToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // Transcription (backend — recordings into words, routed by the person's setting)
   { name: 'asr_tool', description: TOOL_DESCRIPTIONS.asr_tool, inputSchema: AsrToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // Video tool (backend — local decoding: probe / frames; needs the app's Chromium)
@@ -1330,10 +1291,8 @@ export interface SessionToolFilterOptions {
   /**
    * Whether this conversation is bound to a project.
    *
-   * `false` hides the tools whose work belongs to a project's own store — cuts — so a conversation
-   * without one is never invited to call them. `undefined` keeps them for callers that do not know
-   * the binding (tests, hosts). Media generation is not here: a file and its source note are
-   * meaningful wherever the conversation lives.
+   * No longer gates any tool: cuts moved to the workspace store (like tweaks), so a conversation
+   * without a project is still offered `reel_tool`. Kept for callers that already pass it.
    */
   hasProject?: boolean;
   /**
@@ -1357,9 +1316,6 @@ export interface SessionToolFilterOptions {
   hasSourcePrompts?: boolean;
 }
 
-/** Tools whose output is project-scoped; they are not offered without a project. */
-const PROJECT_SCOPED_TOOL_NAMES = new Set(['reel_tool']);
-
 /** Resource tools, offered only when a source published resources. */
 const SOURCE_RESOURCE_TOOL_NAMES = new Set(['source_list_resources', 'source_read_resource']);
 
@@ -1375,15 +1331,11 @@ const SOURCE_PROMPT_TOOL_NAMES = new Set(['source_list_prompts', 'source_get_pro
 export function getSessionToolDefs(options?: SessionToolFilterOptions): SessionToolDef[] {
   const includeDeveloperFeedback = options?.includeDeveloperFeedback ?? true;
   const includeDecide = options?.includeDecide ?? false;
-  const hasProject = options?.hasProject !== false;
   return SESSION_TOOL_DEFS.filter(def => {
     if (!includeDeveloperFeedback && def.name === 'send_developer_feedback') {
       return false;
     }
     if (!includeDecide && def.name === 'decide') {
-      return false;
-    }
-    if (!hasProject && PROJECT_SCOPED_TOOL_NAMES.has(def.name)) {
       return false;
     }
     if (options?.hasDevices === false && def.name === 'device_tool') {

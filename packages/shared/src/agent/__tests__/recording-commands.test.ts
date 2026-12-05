@@ -16,7 +16,7 @@ import {
   frameFileName,
   getRecordingToolHelp,
 } from '../recording-commands'
-import { chooseUnderstandStrategy, understandRecording } from '../understand-recording'
+import { chooseUnderstandStrategy, understandRecording, understandRouteMenu } from '../understand-recording'
 import type { BrowserPaneFns } from '../browser-pane'
 import type { OmniModelRequest } from '../../media/workspace-model'
 
@@ -45,7 +45,7 @@ async function run(command: string | string[], fns: BrowserPaneFns) {
     command,
     fns,
     sessionId: 'test-session',
-    // Relative paths anchor to the conversation's content root, which here is its working folder.
+    // Relative paths anchor to the folder the host names, used here as the conversation folder.
     sessionWorkingDirectory: WORKSPACE,
   })
 }
@@ -82,6 +82,7 @@ describe('recording_tool commands', () => {
     expect(seen[0]!.path).toBe(resolve(WORKSPACE, 'demo.mp4'))
     expect(seen[0]!.out).toBeUndefined()
     expect(result.output).toContain('demo.mp4 — 1m 5s (65000 ms), 1920x1080.')
+    expect(result.output).toContain('Understand (settings):')
   })
 
   it('anchors a relative path to the session folder when the conversation is in no project', async () => {
@@ -98,7 +99,7 @@ describe('recording_tool commands', () => {
       workspaceRootPath: '/tmp/ws',
     })
     await executeRecordingToolCommand({
-      command: 'probe session:assets/demo.mp4',
+      command: 'probe assets/demo.mp4',
       fns,
       sessionId: 's-9',
       workspaceRootPath: '/tmp/ws',
@@ -237,7 +238,7 @@ describe('recording_tool commands', () => {
     expect(receivedMode).toBe('changes')
   })
 
-  it('resolves a relative --out from the content root', async () => {
+  it('resolves a relative --out from the conversation folder', async () => {
     let receivedOut: string | undefined
     const fns = stubFns(async ({ out }) => {
       receivedOut = out
@@ -468,6 +469,188 @@ describe('recording_tool understand', () => {
     }
   })
 
+  it('under masking with a remote omni, sends masked frames only and no raw media', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
+    try {
+      const askedText: Array<{ instruction: string; images?: string[] }> = []
+      let rawMediaAsked = false
+
+      const result = await understandRecording({
+        path: '/tmp/demo.mp4',
+        prompt: 'What happens here?',
+        capabilities: CAPABILITIES,
+        masking: {
+          maskImage: async (data, mimeType) => ({ data: `MASKED:${data}`, mimeType }),
+          maskText: async (text) => `MASKED:${text}`,
+          omniLocal: false,
+          asrLocal: false,
+        },
+        fns: {
+          sampleVideo: (async (args: { probeOnly?: boolean }) =>
+            args.probeOnly
+              ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+              : { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+          extractAudio: async ({ out }) => {
+            writeTinyWav(out, 1)
+            return { path: out, durationMs: 1_000, sampleRate: 16_000, byteLength: 32_044 }
+          },
+        },
+        ask: async () => {
+          rawMediaAsked = true
+          return { ok: false, message: 'raw media must not be sent' }
+        },
+        askText: async (request) => {
+          askedText.push({ instruction: request.instruction, ...(request.images ? { images: request.images } : {}) })
+          return { ok: true, text: 'A cat crosses the room.', model: 'vision' }
+        },
+      })
+
+      expect(rawMediaAsked).toBe(false)
+      expect(askedText).toHaveLength(1)
+      expect(askedText[0]!.images![0]).toContain('MASKED:')
+      expect(result.output).toContain('masked')
+      expect(result.output).not.toContain('heard 1s')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('under masking with local ASR, masks the transcript and the frames', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
+    try {
+      const askedText: Array<{ instruction: string; images?: string[] }> = []
+
+      const result = await understandRecording({
+        path: '/tmp/demo.mp4',
+        prompt: 'What happens here?',
+        capabilities: CAPABILITIES,
+        masking: {
+          maskImage: async (data, mimeType) => ({ data: `MASKED:${data}`, mimeType }),
+          maskText: async (text) => `MASKED:${text}`,
+          omniLocal: false,
+          asrLocal: true,
+        },
+        transcribe: async () => 'secret words',
+        fns: {
+          sampleVideo: (async (args: { probeOnly?: boolean }) =>
+            args.probeOnly
+              ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+              : { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+          extractAudio: async ({ out }) => {
+            writeTinyWav(out, 1)
+            return { path: out, durationMs: 1_000, sampleRate: 16_000, byteLength: 32_044 }
+          },
+        },
+        ask: async () => ({ ok: false, message: 'raw media must not be sent' }),
+        askText: async (request) => {
+          askedText.push({ instruction: request.instruction, ...(request.images ? { images: request.images } : {}) })
+          return { ok: true, text: 'ok', model: 'vision' }
+        },
+      })
+
+      expect(askedText).toHaveLength(1)
+      expect(askedText[0]!.instruction).toContain('MASKED:secret words')
+      expect(askedText[0]!.images![0]).toContain('MASKED:')
+      expect(result.output).toContain('masked')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('says when a refused video fell back to frames and sound', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
+    const clip = join(dir, 'demo.mp4')
+    writeFileSync(clip, Buffer.from([0, 0, 0, 0]))
+    const seen: OmniModelRequest[] = []
+
+    try {
+      const result = await understandRecording({
+        path: clip,
+        prompt: 'What happens?',
+        capabilities: CAPABILITIES,
+        fns: {
+          sampleVideo: (async (args: { probeOnly?: boolean }) =>
+            args.probeOnly
+              ? { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+              : { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+          extractAudio: async ({ out }) => {
+            writeTinyWav(out, 0.5)
+            return { path: out, durationMs: 500, sampleRate: 16_000, byteLength: 16_044 }
+          },
+        },
+        ask: async (request) => {
+          seen.push(request)
+          return seen.length === 1
+            ? { ok: false, message: 'HTTP 400: the video body was rejected' }
+            : { ok: true, text: 'A cat crosses the room.', model: 'qwen-omni' }
+        },
+      })
+
+      expect(seen).toHaveLength(2)
+      expect(result.output).toContain('provider refused the video')
+      expect(result.output).toContain('via frames-audio')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('honours --frames off by never choosing a route that sends the picture', async () => {
+    const seen: OmniModelRequest[] = []
+
+    const result = await understandRecording({
+      path: '/tmp/demo.mp4',
+      prompt: 'What is said?',
+      frames: 0,
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: { probeOnly?: boolean }) =>
+          args.probeOnly
+            ? { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async ({ out }) => {
+          writeTinyWav(out, 0.5)
+          return { path: out, durationMs: 500, sampleRate: 16_000, byteLength: 16_044 }
+        },
+      },
+      ask: async (request) => {
+        seen.push(request)
+        return { ok: true, text: 'A decision.', model: 'qwen-omni' }
+      },
+    })
+
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.video).toBeUndefined()
+    expect(seen[0]!.images).toBeUndefined()
+    expect(result.output).toContain('via audio')
+    expect(result.output).toContain('picture not used')
+  })
+
+  it('refuses a picture route when --frames off drops the picture', async () => {
+    const result = await understandRecording({
+      path: '/tmp/clip.mp4',
+      prompt: 'What happens?',
+      frames: 0,
+      mode: 'video',
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: { probeOnly?: boolean }) =>
+          args.probeOnly
+            ? { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async ({ out }) => {
+          writeTinyWav(out, 0.5)
+          return { path: out, durationMs: 500, sampleRate: 16_000, byteLength: 16_044 }
+        },
+      },
+      ask: async () => {
+        throw new Error('should not ask')
+      },
+    })
+
+    expect(result.output).toContain('模式「video」不可用')
+    expect(result.output).toContain('画面按 --frames off 未使用')
+  })
+
   it('listens only when --frames off is asked for', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
     try {
@@ -535,6 +718,7 @@ describe('recording_tool understand', () => {
     expect(seenText[0]!.instruction).not.toContain('soundtrack')
     expect(result.output).toContain('A whiteboard.')
     expect(result.output).not.toContain('heard')
+    expect(result.output).toContain('sound not used')
     expect(result.output).toContain('via frames')
   })
 
@@ -567,6 +751,39 @@ describe('recording_tool understand', () => {
     expect(asked).toBe(false)
     expect(result.output).toContain('Vision model')
     expect(result.output).not.toContain('Omni model（听声音）或')
+  })
+
+  it('names the missing capability when an explicit route cannot run', async () => {
+    let asked = false
+
+    const result = await understandRecording({
+      path: '/tmp/clip.mp4',
+      prompt: 'What happens?',
+      mode: 'video',
+      capabilities: { omni: false, vision: true, asr: true },
+      fns: {
+        sampleVideo: (async (args: { probeOnly?: boolean }) =>
+          args.probeOnly
+            ? { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async ({ out }) => {
+          writeTinyWav(out, 0.5)
+          return { path: out, durationMs: 500, sampleRate: 16_000, byteLength: 16_044 }
+        },
+      },
+      ask: async () => {
+        asked = true
+        return { ok: true, text: 'never' }
+      },
+      askText: (async () => {
+        asked = true
+        return { ok: true, text: 'never' }
+      }) as unknown as typeof import('../../media/workspace-model').askWorkspaceModel,
+    })
+
+    expect(asked).toBe(false)
+    expect(result.output).toContain('模式「video」不可用')
+    expect(result.output).toContain('缺少能听声音的 Omni model')
   })
 
   it('refuses to ask when no frame could be sampled', async () => {
@@ -665,6 +882,17 @@ describe('understanding route', () => {
 
   it('says nothing can be done when no model is configured', () => {
     expect(chooseUnderstandStrategy('auto', facts(), { omni: false, vision: false, asr: false })).toBeNull()
+  })
+
+  it('lists the understand routes the settings can serve', () => {
+    expect(understandRouteMenu({ omni: true, vision: true, asr: true })).toEqual([
+      'video/frames-audio/audio (Omni)',
+      'frames (Vision)',
+      'transcript (ASR)',
+      'transcript-frames (ASR + Vision)',
+    ])
+    expect(understandRouteMenu({ omni: false, vision: true, asr: false })).toEqual(['frames (Vision)'])
+    expect(understandRouteMenu({ omni: false, vision: false, asr: false })).toEqual([])
   })
 })
 

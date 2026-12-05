@@ -26,16 +26,37 @@ export interface SessionOptions {
   previousPermissionMode?: PermissionMode
   /** Session-level thinking level — sticky, persisted. See {@link ThinkingLevel}. */
   thinkingLevel: ThinkingLevel
+  /**
+   * This conversation's effective privacy filter. Seeded from the server's resolved value
+   * (session → project → workspace) and written back as a session override.
+   */
+  maskingEnabled: boolean
+  /** Which layer decided the effective switch; 'session' means this conversation overrides. */
+  maskingSource: MaskingSource
+  /** What the switch would be without this conversation's override — restored by "reset". */
+  maskingInheritedEnabled: boolean
+  /** The layer that inherited switch comes from. */
+  maskingInheritedSource: MaskingInheritedSource
 }
+
+export type MaskingSource = 'session' | 'project' | 'workspace' | 'default'
+export type MaskingInheritedSource = 'project' | 'workspace' | 'default'
 
 /** Default values for new sessions */
 export const defaultSessionOptions: SessionOptions = {
   permissionMode: 'ask', // Default to ask mode (prompt for permissions)
   thinkingLevel: DEFAULT_THINKING_LEVEL, // Default to 'medium' level
+  maskingEnabled: false, // Off unless the session/workspace says otherwise
+  maskingSource: 'default',
+  maskingInheritedEnabled: false,
+  maskingInheritedSource: 'default',
 }
 
 /** Type for partial updates to session options */
-export type SessionOptionUpdates = Partial<SessionOptions>
+export type SessionOptionUpdates = Partial<SessionOptions> & {
+  /** Drop this conversation's masking override and follow project/workspace again. */
+  maskingReset?: boolean
+}
 
 /** Helper to merge session options with updates */
 export function mergeSessionOptions(

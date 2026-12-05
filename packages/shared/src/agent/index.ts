@@ -231,12 +231,16 @@ export {
 export type { GuardedModeCheck, GuardedModeCall, GuardedModeRisk, GuardedModeVerdict } from './core/guarded-mode.ts';
 
 export {
+  appendEgress,
   appendResponse,
   appendTrace,
+  appendTool,
   grepTrace,
+  listTrace,
   pruneSession,
   readTrace,
   sessionUsage,
   type SessionUsage,
   type TraceEntry,
+  type TraceListResult,
 } from './trace-store.ts';

@@ -42,8 +42,8 @@ const delta = viewportPxToOwnPx(event.clientX - startX)
 
 两个助手都在 `apps/electron/src/renderer/lib/input-viewport.ts`，`z = 1` 时是恒等函数，桌面端零成本。
 
-已经按此处理的位置（改动前都踩过）：`browser/BrowserStreamViewer`、`canvas/SessionCanvasWorkspace`、
-`canvas/CanvasMinimap`、`canvas/CanvasLightbox`、`edit/EditSurface`、`app-shell/AppShell`、`app-shell/PanelResizeSash`。
+已经按此处理的位置（改动前都踩过）：`browser/BrowserStreamViewer`、`side-panel/SessionPanelWorkspace`、
+`edit/EditSurface`、`app-shell/AppShell`、`app-shell/PanelResizeSash`。
 
 ### 2. 满屏高度用 `#root`，不要用 `100vh` / `h-screen`
 

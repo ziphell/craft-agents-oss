@@ -14,14 +14,13 @@
  * `residual` only covers the regex layer by construction. Names and organisations have
  * no second check — that is what a human reading the trace is for.
  */
-import { asMaskedBody, type MaskedBody } from './audit.ts';
 import { detectWithLayers, type DetectorLayer, type DroppedSpan, type MergedSpan } from './compose.ts';
 import { regexDetector, type Detector } from './detect.ts';
 import { maskText } from './mask.ts';
 import { proseRanges } from './prose.ts';
-import { patternDetector, type CustomPattern, type RejectedPattern } from './patterns.ts';
 import { termsDetector, type RejectedTerm } from './terms.ts';
 import type { MaskMap, Span } from './types.ts';
+import { MASKABLE_ENTITY_TYPES, type MaskableEntityType } from './types.ts';
 
 export interface MaskPipelineOptions {
   /** The session's map. Omitted means a fresh one is created from `salt`. */
@@ -30,8 +29,8 @@ export interface MaskPipelineOptions {
   salt?: Uint8Array;
   /** Terms the user added by hand. */
   terms?: readonly string[];
-  /** Regexes the user wrote. Run right after the built-in rules, before `terms`. */
-  patterns?: readonly CustomPattern[];
+  /** Per-type switches. A disabled type is sent as typed and never counts as a residual. */
+  types?: Partial<Record<MaskableEntityType, boolean>>;
   /** Model layer (names, organisations, addresses). Usually `createOnnxDetector`. */
   ner?: Detector;
   /** Replaces the default `[regex, terms, ner]` composition entirely. */
@@ -39,8 +38,8 @@ export interface MaskPipelineOptions {
 }
 
 export interface MaskPipelineResult {
-  /** The text to send. Branded so it cannot be handed to a logger by accident. */
-  masked: MaskedBody;
+  /** The text to send. */
+  masked: string;
   map: MaskMap;
   /** Spans that were masked, in document order. */
   spans: Span[];
@@ -52,20 +51,15 @@ export interface MaskPipelineResult {
   residual: Span[];
   /** Terms the list refused for being too short — a settings panel should show these. */
   rejectedTerms: RejectedTerm[];
-  /** User patterns that did not compile — shown in settings, never silently dropped. */
-  rejectedPatterns: RejectedPattern[];
   /** Ids added by this call; empty means the text was already fully masked. */
   added: string[];
 }
 
 /** The default composition, in the order that decides who wins a partial overlap. */
 export function defaultLayers(
-  options: Pick<MaskPipelineOptions, 'terms' | 'patterns' | 'ner'>,
+  options: Pick<MaskPipelineOptions, 'terms' | 'ner'>,
 ): DetectorLayer[] {
   const layers: DetectorLayer[] = [{ name: 'regex', detector: regexDetector }];
-  if (options.patterns && options.patterns.length > 0) {
-    layers.push({ name: 'patterns', detector: patternDetector(options.patterns) });
-  }
   if (options.terms && options.terms.length > 0) {
     layers.push({ name: 'terms', detector: termsDetector(options.terms) });
   }
@@ -89,14 +83,11 @@ export async function maskForRequest(
   // The rejected terms belong to the list, not to a text; build it once to report it.
   const termList = options.terms ? termsDetector(options.terms) : undefined;
   const rejectedTerms = termList ? [...termList.rejected] : [];
-  const patternList = options.patterns ? patternDetector(options.patterns) : undefined;
-  const rejectedPatterns = patternList ? [...patternList.rejected] : [];
 
   const layers =
     options.detectors ??
     defaultLayers({
       ...(options.terms ? { terms: options.terms } : {}),
-      ...(options.patterns ? { patterns: options.patterns } : {}),
       ...(options.ner ? { ner: options.ner } : {}),
     });
 
@@ -120,25 +111,35 @@ export async function maskForRequest(
   }
   spans.sort((a, b) => a.start - b.start);
 
-  const maskResult = maskText(text, map, spans);
+  // A type the person switched off is sent as typed; custom terms (TRM) have their own
+  // per-row switches, so they are never filtered here.
+  const allowed = new Set(
+    MASKABLE_ENTITY_TYPES.filter((type) => options.types?.[type] !== false),
+  );
+  const maskedSpans = spans.filter(
+    (span) => span.type === 'TRM' || allowed.has(span.type as MaskableEntityType),
+  );
+
+  const maskResult = maskText(text, map, maskedSpans);
 
   // Second pass over the output: what the deterministic layer can still read in the prose.
+  // A disabled type is not a residual — the person asked for it to stay readable.
   const residual: Span[] = [];
   for (const [start, end] of proseRanges(maskResult.text)) {
     for (const span of regexDetector.detect(maskResult.text.slice(start, end))) {
+      if (!allowed.has(span.type as MaskableEntityType)) continue;
       residual.push({ ...span, start: span.start + start, end: span.end + start });
     }
   }
 
   return {
-    masked: asMaskedBody(maskResult.text),
+    masked: maskResult.text,
     map: maskResult.map,
-    spans,
+    spans: maskedSpans,
     dropped,
     merged,
     residual,
     rejectedTerms,
-    rejectedPatterns,
     added: maskResult.added,
   };
 }
@@ -146,7 +147,7 @@ export async function maskForRequest(
 /** A quick "would this leak" answer without building a map or masking anything. */
 export async function inspectForLeaks(
   text: string,
-  options: Pick<MaskPipelineOptions, 'terms' | 'patterns' | 'ner'> = {},
+  options: Pick<MaskPipelineOptions, 'terms' | 'types' | 'ner'> = {},
 ): Promise<{ spans: Span[]; dropped: DroppedSpan[]; merged: MergedSpan[]; residual: Span[] }> {
   const result = await maskForRequest(text, { ...options, salt: new Uint8Array(32) });
   return { spans: result.spans, dropped: result.dropped, merged: result.merged, residual: result.residual };

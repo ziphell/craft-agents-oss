@@ -53,7 +53,23 @@
 
 范围：应用内可见文案——标签、说明、按钮、空态、toast。**提示词、开发者文档、代码注释不适用**：那里要的是精确的规则与理由，不要拿这一条去砍它们。
 
-## 5. 现状：没有自动守卫
+## 5. 对话的文件：一个对话一个文件夹
+
+**一句话：默认写哪儿叫"这个对话自己的文件夹"（the conversation's own folder / 会话文件夹）；"工作目录"只指它实际干活的地方；"项目文件夹"是一个可以用绝对路径直接写的普通目录。**
+
+| 说的是 | 用 | 不用 |
+|---|---|---|
+| 相对路径、省略 `--out` 的工具输出、媒体生成落的地方 | **会话文件夹 / the conversation's own folder**（`<session_state>` 的 `sessionFolderPath`） | content root（内容根）、workspace default |
+| 对话显式选的目录，或它的项目配置的目录；Bash / 文件编辑在这里跑 | **工作目录 / working directory** | 默认目录、会话目录 |
+| 项目自己的文件夹（`<session_state>` 的 `projectFolderPath` 给出绝对路径） | **项目文件夹** | 默认输出目录 |
+
+规则只有两条：**相对路径 = 会话文件夹；绝对路径 = 原样使用**（仍校验它落在会话文件夹、项目、工作目录或工作区内）。不再有 `project:` / `session:` / `cwd:` / `workspace:` 这类句柄——旧写法会被拒绝，并提示改用绝对路径。项目文件夹的绝对路径由 `<session_state>` 的 `projectFolderPath` 提供，不需要另一个命名空间。
+
+浏览器、桌面、手机的截图/PDF/`--save`/上传也走这两条。明确的例外只有五处：浏览器下载写到操作系统的 Downloads；**人的录屏**（浏览器工具栏 / 手机 pane 的 Record）写 app 自己的 `~/.craft-agent/records/`，agent 的 `record-start` 才写会话 `records/`；`img-tool` 这类 Bash CLI 的相对路径按 shell 的 cwd；reel 省略 `--out` 的 frames/exports 留在工作区 `reels/`（它们属于那份 cut）；`transform_data` 写到会话 `data/`。
+
+代码里只有一个目录，两个名字：content-paths 里叫 **`sessionDir`**，session 元数据和 `<session_state>` 里叫 **`sessionFolderPath`**（都是 `getSessionPath()` 得到的 `sessions/<id>/`）。界面和工具说明里写 "the conversation's own folder" 只是同一个目录的友好说法，不是另一个概念；不要新增 `conversationDir` 之类的别名。
+
+## 6. 现状：没有自动守卫
 
 没有术语 lint，也没有文案风格校验，**这份文档是约定唯一的载体**。可行的补法是一小段自定义检查（对渲染层与 i18n 的 `en.json` 过一遍禁词表），**未做**。
 

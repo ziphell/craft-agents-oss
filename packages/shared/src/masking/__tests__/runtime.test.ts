@@ -76,6 +76,23 @@ describe('masking runtime', () => {
     expect(report.replacements).toBe(1);
   });
 
+  it('detects in user messages and tool results, and only replaces known values elsewhere', async () => {
+    const runtime = await MaskingRuntime.open({ dir, settings: settings(), codec });
+    const result = await runtime.upgradeHistoryForMasking([
+      { role: 'user', content: '联系 13800138000', toolResult: undefined as string | undefined, toolInput: undefined as { command: string } | undefined },
+      { role: 'assistant', content: '号码 13800138000 已记录', toolResult: undefined as string | undefined, toolInput: undefined as { command: string } | undefined },
+      { role: 'tool', content: '', toolResult: '输出 13800138000', toolInput: { command: 'echo 13800138000' } },
+    ]);
+
+    expect(result.residual).toBe(0);
+    expect(result.detected).toBe(2); // one user message, one tool result
+    expect(result.messages[0]!.content).toContain('⟦PHN-');
+    expect(result.messages[1]!.content).toContain('⟦PHN-'); // known value, not re-detected
+    expect(result.messages[2]!.toolResult).toContain('⟦PHN-');
+    expect(result.messages[2]!.toolInput?.command).toContain('⟦PHN-');
+    expect(result.messages[0]!.content).not.toContain('13800138000');
+  });
+
   it('gates egress: only a masked request opens', async () => {
     const runtime = await MaskingRuntime.open({ dir, settings: settings(), codec });
     const masked = await runtime.mask({ content: '电话 13800138000' });
