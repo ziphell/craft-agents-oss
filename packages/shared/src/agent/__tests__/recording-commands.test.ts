@@ -16,8 +16,9 @@ import {
   frameFileName,
   getRecordingToolHelp,
 } from '../recording-commands'
-import { chooseUnderstandStrategy, understandRecording, understandRouteMenu } from '../understand-recording'
+import { chooseUnderstandStrategy, understandMedia, understandRouteMenu } from '../understand-media'
 import type { BrowserPaneFns } from '../browser-pane'
+import type { TraceDrillDownEvent } from '../trace-hook'
 import type { OmniModelRequest } from '../../media/workspace-model'
 
 const WORKSPACE = '/tmp/video-workspace'
@@ -51,12 +52,14 @@ async function run(command: string | string[], fns: BrowserPaneFns) {
 }
 
 describe('recording_tool commands', () => {
-  it('answers --help with both commands and their flags', async () => {
+  it('answers --help with every command and their flags', async () => {
     const help = getRecordingToolHelp()
     expect(help).toContain('recording_tool — a recording on this machine')
     expect(help).toContain('probe <path>')
     expect(help).toContain('frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]')
     expect(help).toContain('audio <path> --out <file> [--format wav|mp3] [--bitrate <kbps>]')
+    // Asking is another door now, and the decoder's help says so.
+    expect(help).toContain('understand_tool')
 
     const result = await run('--help', stubFns(async () => ({ durationMs: 0, truncated: false, frames: [] })))
     expect(result.output).toBe(help)
@@ -425,7 +428,7 @@ function writeTinyWav(path: string, seconds = 1): void {
   writeFileSync(path, Buffer.concat([header, data]))
 }
 
-describe('recording_tool understand', () => {
+describe('understand_tool', () => {
   const CAPABILITIES = { omni: true, vision: true, asr: true }
 
   it('sends the sound as MP3 and the clip’s frames in time order, and answers with facts', async () => {
@@ -433,7 +436,7 @@ describe('recording_tool understand', () => {
     try {
       const seen: OmniModelRequest[] = []
 
-      const result = await understandRecording({
+      const result = await understandMedia({
         path: '/tmp/demo.mp4',
         prompt: 'What happens here?',
         mode: 'frames-audio',
@@ -469,13 +472,49 @@ describe('recording_tool understand', () => {
     }
   })
 
+  it('files the inner model call as a drill-down with its prompt and answer', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
+    try {
+      const drillDowns: TraceDrillDownEvent[] = []
+
+      await understandMedia({
+        path: '/tmp/demo.mp4',
+        prompt: 'What happens here?',
+        mode: 'frames',
+        capabilities: CAPABILITIES,
+        fns: {
+          sampleVideo: (async (args: { probeOnly?: boolean }) =>
+            args.probeOnly
+              ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+              : { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(1) }) as BrowserPaneFns['sampleVideo'],
+          extractAudio: async () => {
+            throw new Error('picture-only route')
+          },
+        },
+        askText: async () => ({ ok: true, text: 'A cat.', model: 'vision-model' }),
+        onDrillDown: (event) => drillDowns.push(event),
+        traceParentId: 'q_understand',
+      })
+
+      expect(drillDowns).toHaveLength(1)
+      expect(drillDowns[0]!.origin).toBe('ask_model')
+      expect(drillDowns[0]!.parentRequestId).toBe('q_understand')
+      expect(drillDowns[0]!.model).toBe('vision-model')
+      expect(drillDowns[0]!.prompt).toContain('What happens here?')
+      expect(drillDowns[0]!.responseText).toBe('A cat.')
+      expect(drillDowns[0]!.ms).toBeGreaterThanOrEqual(0)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('under masking with a remote omni, sends masked frames only and no raw media', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
     try {
       const askedText: Array<{ instruction: string; images?: string[] }> = []
       let rawMediaAsked = false
 
-      const result = await understandRecording({
+      const result = await understandMedia({
         path: '/tmp/demo.mp4',
         prompt: 'What happens here?',
         capabilities: CAPABILITIES,
@@ -520,7 +559,7 @@ describe('recording_tool understand', () => {
     try {
       const askedText: Array<{ instruction: string; images?: string[] }> = []
 
-      const result = await understandRecording({
+      const result = await understandMedia({
         path: '/tmp/demo.mp4',
         prompt: 'What happens here?',
         capabilities: CAPABILITIES,
@@ -564,7 +603,7 @@ describe('recording_tool understand', () => {
     const seen: OmniModelRequest[] = []
 
     try {
-      const result = await understandRecording({
+      const result = await understandMedia({
         path: clip,
         prompt: 'What happens?',
         capabilities: CAPABILITIES,
@@ -597,7 +636,7 @@ describe('recording_tool understand', () => {
   it('honours --frames off by never choosing a route that sends the picture', async () => {
     const seen: OmniModelRequest[] = []
 
-    const result = await understandRecording({
+    const result = await understandMedia({
       path: '/tmp/demo.mp4',
       prompt: 'What is said?',
       frames: 0,
@@ -626,7 +665,7 @@ describe('recording_tool understand', () => {
   })
 
   it('refuses a picture route when --frames off drops the picture', async () => {
-    const result = await understandRecording({
+    const result = await understandMedia({
       path: '/tmp/clip.mp4',
       prompt: 'What happens?',
       frames: 0,
@@ -656,7 +695,7 @@ describe('recording_tool understand', () => {
     try {
       const seen: OmniModelRequest[] = []
 
-      const result = await understandRecording({
+      const result = await understandMedia({
         path: '/tmp/talk.mp3',
         prompt: 'How do they sound?',
         frames: 0,
@@ -687,7 +726,7 @@ describe('recording_tool understand', () => {
     const seenOmni: OmniModelRequest[] = []
     const seenText: Array<{ images?: string[]; instruction?: string }> = []
 
-    const result = await understandRecording({
+    const result = await understandMedia({
       path: '/tmp/silent.mp4',
       prompt: 'What is on screen?',
       mode: 'frames',
@@ -725,7 +764,7 @@ describe('recording_tool understand', () => {
   it('asks for a vision model instead of letting omni read the frames', async () => {
     let asked = false
 
-    const result = await understandRecording({
+    const result = await understandMedia({
       path: '/tmp/silent.mp4',
       prompt: 'What is on screen?',
       capabilities: { omni: true, vision: false, asr: false },
@@ -756,7 +795,7 @@ describe('recording_tool understand', () => {
   it('names the missing capability when an explicit route cannot run', async () => {
     let asked = false
 
-    const result = await understandRecording({
+    const result = await understandMedia({
       path: '/tmp/clip.mp4',
       prompt: 'What happens?',
       mode: 'video',
@@ -789,7 +828,7 @@ describe('recording_tool understand', () => {
   it('refuses to ask when no frame could be sampled', async () => {
     let asked = false
 
-    const result = await understandRecording({
+    const result = await understandMedia({
       path: '/tmp/blank.mp4',
       prompt: 'What is on screen?',
       mode: 'frames',
@@ -819,7 +858,7 @@ describe('recording_tool understand', () => {
 
   it('refuses a recording longer than one call can carry, before asking a model', async () => {
     let asked = false
-    const result = await understandRecording({
+    const result = await understandMedia({
       path: '/tmp/long.mp4',
       prompt: 'Summarise.',
       capabilities: CAPABILITIES,
@@ -899,7 +938,7 @@ describe('understanding route', () => {
 describe('understanding from a transcript', () => {
   it('answers from words when no omni model is configured', async () => {
     const asked: Array<{ instruction?: string }> = []
-    const result = await understandRecording({
+    const result = await understandMedia({
       path: '/tmp/talk.mp3',
       prompt: 'What was decided?',
       mode: 'transcript',

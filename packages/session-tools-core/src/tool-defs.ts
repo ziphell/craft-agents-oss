@@ -293,6 +293,16 @@ export const RecordingToolSchema = z.object({
   ]).describe('Recording command as a string (e.g., "probe demo.mp4" or "frames demo.mp4 --out frames/demo") or array. One command per call — batches are not supported here.'),
 });
 
+export const UnderstandToolSchema = z.object({
+  path: z.string().describe('The recording to read: a video or a screen capture. A relative path counts from the conversation folder.'),
+  prompt: z.string().describe('The question to answer about the recording.'),
+  mode: z.enum(['auto', 'video', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
+    .describe('Name the route; omit for auto — the highest-fidelity route the settings allow. A route the file or settings cannot serve is refused.'),
+  frames: z.union([z.number().int().min(0).max(12), z.literal('off')]).optional()
+    .describe('How many frames to read (default 4, max 12), or "off" to ignore the picture.'),
+  audio: z.boolean().optional().describe('false ignores the soundtrack.'),
+});
+
 export const ReelToolSchema = z.object({
   command: z.union([
     z.string(),
@@ -811,7 +821,7 @@ recorded whether or not you are looking at it.
 
 A recording is two files: the film, and \`<stem>.events.jsonl\` beside it — navigations, requests,
 clicks and fills, each stamped on the film's own clock. Read the sidecar first. For the film
-itself, understanding is one call (\`recording_tool understand <file> --prompt "<question>"\`); a
+itself, understanding is one call (\`understand_tool\` with the file and the question); a
 transcript is \`recording_tool audio <file> --out words.wav\` then \`asr_tool transcribe words.wav\`;
 pictures you already hold are \`recording_tool frames\` then \`call_llm\`. Recording first and working
 out what to ask afterwards is the normal order.
@@ -877,7 +887,7 @@ Read first: state prints settings, duration, and every clip/overlay id. apply wr
 
 wav and mp3 are read everywhere; other containers only where this machine's side can decode them. A video is not audio: \`recording_tool audio <file> --out words.wav\` first.`,
 
-  recording_tool: `Read a recording — what it is, the frames inside it, its sound, and one answer about it. One command per call.
+  recording_tool: `Read a recording — what it is, the frames inside it, and its sound. One command per call. To ask a model one question about it, use \`understand_tool\`.
 
 \`probe <path>\` — duration and picture size, header only (no frames).
 
@@ -885,11 +895,15 @@ wav and mp3 are read everywhere; other containers only where this machine's side
 
 \`audio <path> --out <file> [--format wav|mp3] [--bitrate <kbps>]\` — the recording's sound as 16 kHz mono WAV (the file \`asr_tool transcribe\` reads) or MP3 (32 kbps by default); the name decides, \`--format\` overrides. A clip or an audio-only file (m4a, ogg, flac) both work; a file with no audio track is refused by name.
 
-\`understand <path> --prompt "<question>" [--frames <n|off>] [--audio off] [--mode <route>]\` — one answer about the whole recording. The route is chosen from the person's settings (a short clip whole, frames + sound, one modality, or a transcript); \`--mode\` overrides it, and \`--audio off\` / \`--frames off\` drop a modality. Up to 30 minutes.
-
 The decoder is Chromium's — no ffmpeg. mp4 (H.264), webm and most mov read; HEVC needs a hardware decoder, ProRes not at all.
 
 For pictures you already hold, compose: \`frames\` then \`call_llm\` with the images and the moment each came from. Speech-to-text is \`asr_tool transcribe\`.`,
+
+  understand_tool: `Ask a model one question about a recording — a video or a screen capture. One call.
+
+\`path\` is the recording (a relative path counts from the conversation folder), \`prompt\` is the question. The route is chosen from the person's settings: a short clip sent whole to an Omni model, frames + its sound, one modality, or speech recognition feeding a text model. \`mode\` names one of \`video\`, \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`; omit it for auto. \`frames\` caps how many pictures are read (default 4, max 12) or \`"off"\` ignores the picture; \`audio: false\` ignores the soundtrack. A route the file or settings cannot serve is refused rather than silently replaced. Up to 30 minutes.
+
+The decoder is Chromium's — no ffmpeg. To inspect or keep frames yourself, use \`recording_tool frames\`; for words alone, \`recording_tool audio\` then \`asr_tool transcribe\`.`,
 
 
   html_tool: `Read and change an HTML file the way the editor sees it (one command per call).
@@ -1174,6 +1188,16 @@ export type SessionToolExecutionMode = 'registry' | 'backend';
 /** Safe/Explore mode behavior for a session tool. */
 export type SessionToolSafeMode = 'allow' | 'block';
 
+/**
+ * Where a session tool hands work to. `none` means it never leaves this process.
+ *
+ * Tools whose target depends on runtime settings (`asr_tool` cloud vs local) leave this at
+ * `none` and report their real egress at the hand-off, because this metadata cannot see the
+ * settings. One tool never mixes a local command table with a model call: `understand_tool`
+ * is its own door, so every entry here is a fixed surface.
+ */
+export type SessionToolEgressTarget = 'none' | 'llm' | 'mcp' | 'web';
+
 interface SessionToolDefBase {
   name: string;
   description: string;
@@ -1182,6 +1206,8 @@ interface SessionToolDefBase {
   safeMode: SessionToolSafeMode;
   /** Whether this tool only reads data (no side effects). Enables parallel execution in backends that support it. */
   readOnly?: boolean;
+  /** Where this tool hands work to; omitted means `none`. */
+  egress?: SessionToolEgressTarget;
 }
 
 /** Tool executed from the canonical registry (requires a concrete handler). */
@@ -1208,35 +1234,41 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'config_validate', description: TOOL_DESCRIPTIONS.config_validate, inputSchema: ConfigValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleConfigValidate },
   { name: 'skill_validate', description: TOOL_DESCRIPTIONS.skill_validate, inputSchema: SkillValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleSkillValidate },
   { name: 'mermaid_validate', description: TOOL_DESCRIPTIONS.mermaid_validate, inputSchema: MermaidValidateSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleMermaidValidate },
-  { name: 'source_test', description: TOOL_DESCRIPTIONS.source_test, inputSchema: SourceTestSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSourceTest },
-  { name: 'source_oauth_trigger', description: TOOL_DESCRIPTIONS.source_oauth_trigger, inputSchema: SourceOAuthTriggerSchema, executionMode: 'registry', safeMode: 'block', handler: handleSourceOAuthTrigger },
-  { name: 'source_google_oauth_trigger', description: TOOL_DESCRIPTIONS.source_google_oauth_trigger, inputSchema: SourceOAuthTriggerSchema, executionMode: 'registry', safeMode: 'block', handler: handleGoogleOAuthTrigger },
-  { name: 'source_slack_oauth_trigger', description: TOOL_DESCRIPTIONS.source_slack_oauth_trigger, inputSchema: SourceOAuthTriggerSchema, executionMode: 'registry', safeMode: 'block', handler: handleSlackOAuthTrigger },
-  { name: 'source_microsoft_oauth_trigger', description: TOOL_DESCRIPTIONS.source_microsoft_oauth_trigger, inputSchema: SourceOAuthTriggerSchema, executionMode: 'registry', safeMode: 'block', handler: handleMicrosoftOAuthTrigger },
+  { name: 'source_test', description: TOOL_DESCRIPTIONS.source_test, inputSchema: SourceTestSchema, executionMode: 'registry', safeMode: 'allow', egress: 'mcp', handler: handleSourceTest },
+  { name: 'source_oauth_trigger', description: TOOL_DESCRIPTIONS.source_oauth_trigger, inputSchema: SourceOAuthTriggerSchema, executionMode: 'registry', safeMode: 'block', egress: 'web', handler: handleSourceOAuthTrigger },
+  { name: 'source_google_oauth_trigger', description: TOOL_DESCRIPTIONS.source_google_oauth_trigger, inputSchema: SourceOAuthTriggerSchema, executionMode: 'registry', safeMode: 'block', egress: 'web', handler: handleGoogleOAuthTrigger },
+  { name: 'source_slack_oauth_trigger', description: TOOL_DESCRIPTIONS.source_slack_oauth_trigger, inputSchema: SourceOAuthTriggerSchema, executionMode: 'registry', safeMode: 'block', egress: 'web', handler: handleSlackOAuthTrigger },
+  { name: 'source_microsoft_oauth_trigger', description: TOOL_DESCRIPTIONS.source_microsoft_oauth_trigger, inputSchema: SourceOAuthTriggerSchema, executionMode: 'registry', safeMode: 'block', egress: 'web', handler: handleMicrosoftOAuthTrigger },
   { name: 'source_credential_prompt', description: TOOL_DESCRIPTIONS.source_credential_prompt, inputSchema: CredentialPromptSchema, executionMode: 'registry', safeMode: 'block', handler: handleCredentialPrompt },
   // MCP source resources & prompts (registry — grouped ctx.mcpSources callbacks backed by the session's MCP pool)
-  { name: 'source_list_resources', description: TOOL_DESCRIPTIONS.source_list_resources, inputSchema: SourceListResourcesSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleSourceListResources },
-  { name: 'source_read_resource', description: TOOL_DESCRIPTIONS.source_read_resource, inputSchema: SourceReadResourceSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleSourceReadResource },
-  { name: 'source_list_prompts', description: TOOL_DESCRIPTIONS.source_list_prompts, inputSchema: SourceListPromptsSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleSourceListPrompts },
-  { name: 'source_get_prompt', description: TOOL_DESCRIPTIONS.source_get_prompt, inputSchema: SourceGetPromptSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleSourceGetPrompt },
+  { name: 'source_list_resources', description: TOOL_DESCRIPTIONS.source_list_resources, inputSchema: SourceListResourcesSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, egress: 'mcp', handler: handleSourceListResources },
+  { name: 'source_read_resource', description: TOOL_DESCRIPTIONS.source_read_resource, inputSchema: SourceReadResourceSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, egress: 'mcp', handler: handleSourceReadResource },
+  { name: 'source_list_prompts', description: TOOL_DESCRIPTIONS.source_list_prompts, inputSchema: SourceListPromptsSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, egress: 'mcp', handler: handleSourceListPrompts },
+  { name: 'source_get_prompt', description: TOOL_DESCRIPTIONS.source_get_prompt, inputSchema: SourceGetPromptSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, egress: 'mcp', handler: handleSourceGetPrompt },
   { name: 'update_user_preferences', description: TOOL_DESCRIPTIONS.update_user_preferences, inputSchema: UpdatePreferencesSchema, executionMode: 'registry', safeMode: 'block', handler: handleUpdatePreferences },
   { name: 'transform_data', description: TOOL_DESCRIPTIONS.transform_data, inputSchema: TransformDataSchema, executionMode: 'registry', safeMode: 'allow', handler: handleTransformData },
   { name: 'script_sandbox', description: TOOL_DESCRIPTIONS.script_sandbox, inputSchema: ScriptSandboxSchema, executionMode: 'registry', safeMode: 'allow', handler: handleScriptSandbox },
   { name: 'render_template', description: TOOL_DESCRIPTIONS.render_template, inputSchema: RenderTemplateSchema, executionMode: 'registry', safeMode: 'allow', handler: handleRenderTemplate },
-  { name: 'send_developer_feedback', description: TOOL_DESCRIPTIONS.send_developer_feedback, inputSchema: SendDeveloperFeedbackSchema, executionMode: 'registry', safeMode: 'allow', handler: handleSendDeveloperFeedback },
-  { name: 'call_llm', description: TOOL_DESCRIPTIONS.call_llm, inputSchema: CallLlmSchema, executionMode: 'backend', safeMode: 'allow', readOnly: true, handler: null },
+  { name: 'send_developer_feedback', description: TOOL_DESCRIPTIONS.send_developer_feedback, inputSchema: SendDeveloperFeedbackSchema, executionMode: 'registry', safeMode: 'allow', egress: 'web', handler: handleSendDeveloperFeedback },
+  { name: 'call_llm', description: TOOL_DESCRIPTIONS.call_llm, inputSchema: CallLlmSchema, executionMode: 'backend', safeMode: 'allow', readOnly: true, egress: 'llm', handler: null },
   // Decision model (registry — uses ctx.decide from SessionManager; hidden unless the user enabled the decision layer)
-  { name: 'decide', description: TOOL_DESCRIPTIONS.decide, inputSchema: DecideSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, handler: handleDecide },
+  { name: 'decide', description: TOOL_DESCRIPTIONS.decide, inputSchema: DecideSchema, executionMode: 'registry', safeMode: 'allow', readOnly: true, egress: 'llm', handler: handleDecide },
   { name: 'spawn_session', description: TOOL_DESCRIPTIONS.spawn_session, inputSchema: SpawnSessionSchema, executionMode: 'backend', safeMode: 'block', handler: null },
   // Browser tool (backend-specific — requires BrowserPaneManager in Electron)
   // Single CLI-like tool that handles all browser actions via command string.
-  { name: 'browser_tool', description: TOOL_DESCRIPTIONS.browser_tool, inputSchema: BrowserToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
+  { name: 'browser_tool', description: TOOL_DESCRIPTIONS.browser_tool, inputSchema: BrowserToolSchema, executionMode: 'backend', safeMode: 'allow', egress: 'web', handler: null },
   // Device tool (backend-specific — reaches shell/files/browser on any connected device)
   { name: 'device_tool', description: TOOL_DESCRIPTIONS.device_tool, inputSchema: DeviceToolSchema, executionMode: 'backend', safeMode: 'block', handler: null },
-  // Transcription (backend — recordings into words, routed by the person's setting)
+  // Transcription (backend — recordings into words, routed by the person's setting).
+  // Cloud recognition is refused while masking is on; whether an unmasked run is an egress
+  // depends on the configured backend, so it is reported at that hand-off, not here.
   { name: 'asr_tool', description: TOOL_DESCRIPTIONS.asr_tool, inputSchema: AsrToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
-  // Video tool (backend — local decoding: probe / frames; needs the app's Chromium)
+  // Video tool (backend — local decoding: probe / frames / audio; needs the app's Chromium)
   { name: 'recording_tool', description: TOOL_DESCRIPTIONS.recording_tool, inputSchema: RecordingToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
+  // Video understanding (backend — one model question about a recording; its own door so the
+  // surface is fixed: a tool that sometimes decodes locally and sometimes asks a model has no
+  // single egress, and the trace (and masking policy) cannot say which it was from the name.)
+  { name: 'understand_tool', description: TOOL_DESCRIPTIONS.understand_tool, inputSchema: UnderstandToolSchema, executionMode: 'backend', safeMode: 'allow', readOnly: true, egress: 'llm', handler: null },
   // Desktop door (backend-specific — needs this machine's accessibility session)
   { name: 'computer_tool', description: TOOL_DESCRIPTIONS.computer_tool, inputSchema: ComputerToolSchema, executionMode: 'backend', safeMode: 'block', handler: null },
   // The phone door — this machine's own hardware, gated by Settings → Tools (default off).
@@ -1414,6 +1446,27 @@ export function getSessionSafeBlockedToolNames(options?: SessionToolNameOptions)
 
 /** Set of session tool names for quick membership checks. */
 export const SESSION_TOOL_NAMES = new Set(SESSION_TOOL_DEFS.map(d => d.name));
+
+/** Every spelling a backend may use for a session tool, mapped to its definition. */
+const SESSION_TOOL_BY_ALIAS = new Map<string, SessionToolDef>();
+for (const def of SESSION_TOOL_DEFS) {
+  SESSION_TOOL_BY_ALIAS.set(def.name, def);
+  SESSION_TOOL_BY_ALIAS.set(`session__${def.name}`, def);
+  SESSION_TOOL_BY_ALIAS.set(`mcp__session__${def.name}`, def);
+}
+
+/**
+ * The egress target a session tool reports, or `undefined` when `toolName` is not ours.
+ *
+ * The tool registry is the single source of truth: a backend may spell a tool bare,
+ * `session__X`, or `mcp__session__X`, and all resolve here. Callers must not classify by the
+ * mount prefix — it says where a tool is hosted, not whether it leaves the machine.
+ */
+export function sessionToolEgress(toolName: string): SessionToolEgressTarget | undefined {
+  const def = SESSION_TOOL_BY_ALIAS.get(toolName);
+  if (!def) return undefined;
+  return def.egress ?? 'none';
+}
 
 /** Session tool names that must be handled by backend-specific adapters (Pi/Claude). */
 export const SESSION_BACKEND_TOOL_NAMES = new Set(

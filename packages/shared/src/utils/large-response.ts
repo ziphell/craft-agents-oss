@@ -44,6 +44,15 @@ export const TOKEN_LIMIT = 12000;
 /** Max tokens to send for summarization (~400KB). Beyond this, save to file + preview only. */
 export const MAX_SUMMARIZATION_INPUT = 100000;
 
+/**
+ * Characters of a large result that are masked before summarization.
+ *
+ * Masking runs the local NER model, so the full ~400KB summarization window would take
+ * seconds to minutes. The summary is a preview anyway: under masking we summarize the
+ * head and point the model at the saved file for the rest.
+ */
+export const MASKED_SUMMARY_CHARS = 32_000;
+
 /** Canonical subfolder under session dir for full tool results */
 export const LONG_RESPONSES_DIR = 'long_responses';
 
@@ -564,6 +573,12 @@ export interface HandleLargeResponseOptions {
   summarize?: (prompt: string) => Promise<string | null>;
   /** Active model's context window — see {@link guardLargeResult}. */
   contextWindow?: number;
+  /**
+   * Masking for the text a model will read. When provided, the decision filter is skipped
+   * (it needs the whole result) and the summary input is bounded — see {@link MASKED_SUMMARY_CHARS}.
+   * The saved file keeps the full result; a later Read of it is masked on its own egress.
+   */
+  maskText?: (text: string) => Promise<string>;
 }
 
 export interface HandleLargeResponseResult {
@@ -601,6 +616,8 @@ export async function guardLargeResult(
      *  summarization threshold scales via {@link tokenLimitFor}. Omit at
      *  call sites without model knowledge to retain the fixed default. */
     contextWindow?: number;
+    /** Mask the text a summarizer/filter model will read; see {@link HandleLargeResponseOptions.maskText}. */
+    maskText?: (text: string) => Promise<string>;
   }
 ): Promise<string | null> {
   // 1. Binary detection — check before any text processing
@@ -653,6 +670,7 @@ export async function guardLargeResult(
     context: { toolName: opts.toolName, input: opts.input, intent: opts.intent },
     summarize: opts.summarize,
     contextWindow: opts.contextWindow,
+    maskText: opts.maskText,
   });
   return result?.message ?? null;
 }
@@ -669,7 +687,7 @@ export async function guardLargeResult(
 export async function handleLargeResponse(
   opts: HandleLargeResponseOptions
 ): Promise<HandleLargeResponseResult | null> {
-  const { text, sessionPath, context, summarize, contextWindow } = opts;
+  const { text, sessionPath, context, summarize, contextWindow, maskText } = opts;
   const estimatedTokens = estimateTokensDensityAware(text);
 
   if (estimatedTokens <= tokenLimitFor(contextWindow)) {
@@ -677,6 +695,19 @@ export async function handleLargeResponse(
   }
 
   debug('large-response', `${context.toolName}: ${text.length} bytes, ~${estimatedTokens} tokens`);
+
+  // 0. Mask what a model will read, once and bounded. The decision filter is skipped under
+  //    masking: it needs every part, and masking the full result would cost seconds. The saved
+  //    file is the model's path to the rest, and a later Read is masked on its own egress.
+  let safeText = text;
+  let maskedForModel = false;
+  if (maskText && summarize) {
+    const bounded = text.length > MASKED_SUMMARY_CHARS
+      ? `${text.slice(0, MASKED_SUMMARY_CHARS)}\n\n[... truncated for masking ...]`
+      : text;
+    safeText = await maskText(bounded);
+    maskedForModel = true;
+  }
 
   // 1. Save full response to disk
   const saveResult = saveLargeResponse(
@@ -688,7 +719,7 @@ export async function handleLargeResponse(
 
   if (!saveResult) {
     // File save failed — return preview without file references
-    const preview = text.substring(0, 2000);
+    const preview = safeText.substring(0, 2000);
     return {
       message: `[Response too large (~${estimatedTokens} tokens)]\n\nPreview:\n${preview}...`,
       filePath: '',
@@ -704,12 +735,12 @@ export async function handleLargeResponse(
   let excerpt: LargeResultExcerpt | null = null;
   let summary: string | undefined;
   if (summarize && estimatedTokens <= MAX_SUMMARIZATION_INPUT) {
-    if (context.intent) {
-      excerpt = await askLargeResultFilter({ text, context, budgetChars: tokenLimitFor(contextWindow) * 2, filePath: absolutePath, sessionId: basename(sessionPath) });
+    if (!maskedForModel && context.intent) {
+      excerpt = await askLargeResultFilter({ text: safeText, context, budgetChars: tokenLimitFor(contextWindow) * 2, filePath: absolutePath, sessionId: basename(sessionPath) });
     }
     if (!excerpt) {
       try {
-        const prompt = buildSummarizationPrompt(text, context);
+        const prompt = buildSummarizationPrompt(safeText, context);
         const result = await summarize(prompt);
         if (result) {
           summary = result;
@@ -727,7 +758,7 @@ export async function handleLargeResponse(
     absolutePath,
     summary,
     excerpt: excerpt && context.intent ? { ...excerpt, intent: context.intent } : undefined,
-    preview: summary || excerpt ? undefined : text.substring(0, 2000),
+    preview: summary || excerpt ? undefined : safeText.substring(0, 2000),
   });
 
   return { message, filePath: absolutePath, wasSummarized: !!summary };

@@ -101,7 +101,7 @@ export type {
 } from './server-builder.ts';
 
 // API Tools (types)
-export type { SummarizeCallback } from './api-tools.ts';
+export type { SummarizeCallback, MaskTextCallback } from './api-tools.ts';
 export {
   executeApiRequest,
   ApiResponseTooLargeError,

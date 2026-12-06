@@ -23,7 +23,7 @@ import { appendFile, mkdir, readFile, readdir, stat, unlink, writeFile } from 'n
 import { createHash, randomUUID } from 'node:crypto';
 // zstd is a hard requirement, not an optimization we degrade away from. Electron 39's Node and
 // the Bun server both sit above Node 22.15, where `node:zlib` gained zstd.
-import { constants, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
+import { constants, zstdCompress, zstdCompressSync, zstdDecompressSync } from 'node:zlib';
 import { dirname, join } from 'node:path';
 
 if (typeof zstdCompressSync !== 'function' || typeof zstdDecompressSync !== 'function') {
@@ -35,11 +35,24 @@ if (typeof zstdCompressSync !== 'function' || typeof zstdDecompressSync !== 'fun
 
 /**
  * Level 6 on real trace bodies matches or slightly beats gzip 6, while the write stays off the
- * request's critical path. The default level 3 was measurably larger than gzip on JSON payloads.
+ * request's critical path. Very large bodies (screenshots, long tool outputs) step down to level 1
+ * and run asynchronously: at that size compression time, not ratio, is what the person feels.
  */
 const ZSTD_LEVEL = 6;
-const compress = (buf: Buffer): Buffer =>
-  zstdCompressSync(buf, { params: { [constants.ZSTD_c_compressionLevel]: ZSTD_LEVEL } });
+const LARGE_BODY_BYTES = 4 * 1024 * 1024;
+const LARGE_BODY_LEVEL = 1;
+const compress = async (buf: Buffer): Promise<Buffer> => {
+  const level = buf.length >= LARGE_BODY_BYTES ? LARGE_BODY_LEVEL : ZSTD_LEVEL;
+  const params = { params: { [constants.ZSTD_c_compressionLevel]: level } };
+  // Bun exposes the sync form only on some versions; Node (Electron) has both. The async form
+  // keeps the main process responsive while a multi-megabyte body is compressed.
+  if (typeof zstdCompress === 'function') {
+    return await new Promise<Buffer>((resolve, reject) => {
+      zstdCompress(buf, params, (error, result) => (error ? reject(error) : resolve(result)));
+    });
+  }
+  return zstdCompressSync(buf, params);
+};
 
 export interface TraceStoreOptions {
   /** `sessions/<id>/llm` — the log lives and dies with the session. */
@@ -52,39 +65,84 @@ export interface TraceStoreOptions {
   now?: () => Date;
   /** Use this entry id instead of minting one, so a reply can pair before the write lands. */
   id?: string;
-  /**
-   * Whether the body came out of masking. `false` skips the residual scan: an unmasked request
-   * has nothing to count, and scanning the whole conversation is not free.
-   */
-  masked?: boolean;
 }
 
-export interface TraceMeta {
+/**
+ * Which model call this request is.
+ *
+ * `main` is the conversation's own turn; the others are drill-down calls made by a tool or a
+ * background job (`subagent` is a Claude Task run). `parentRequestId` / `parentToolUseId` point at
+ * the span or tool call they belong to.
+ */
+export type TraceOrigin = 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'subagent' | 'compaction';
+
+/**
+ * Identity fields a span may carry when it is not simply "this conversation, main agent".
+ *
+ * Reserved structure: subagent runs and cross-session links are not recorded yet, so nothing
+ * populates these today. They exist so the plumbing (request / tool / egress / compaction meta and
+ * the list RPC) does not have to change when it lands. `sessionId` is normally implied by the
+ * directory the trace lives in; it is kept for aggregation/export where that context is gone.
+ */
+export interface TraceSpanIdentity {
+  /** The subagent run that produced this entry. */
+  agentId?: string;
+  /** The subagent run that spawned it. */
+  parentAgentId?: string;
+  /** The conversation this entry belongs to. */
+  sessionId?: string;
+  /** The conversation that spawned this one (cross-session link). */
+  parentSessionId?: string;
+}
+
+/** Copy the identity fields that are actually set, leaving the rest out of the index line. */
+export function spanIdentity(source: TraceSpanIdentity): TraceSpanIdentity {
+  return {
+    ...(source.agentId ? { agentId: source.agentId } : {}),
+    ...(source.parentAgentId ? { parentAgentId: source.parentAgentId } : {}),
+    ...(source.sessionId ? { sessionId: source.sessionId } : {}),
+    ...(source.parentSessionId ? { parentSessionId: source.parentSessionId } : {}),
+  };
+}
+
+export interface TraceMeta extends TraceSpanIdentity {
   model?: string;
   url?: string;
   backend?: string;
+  /** `main` by default; a drill-down request names the tool/route that made it. */
+  origin?: TraceOrigin;
+  /** For a drill-down: the turn request it was made under. */
+  parentRequestId?: string;
+  /**
+   * For a drill-down opened inside a tool call: the model's `tool_use` id. The tool entry is
+   * written when the call ends, so the writer names the call rather than the entry id; the panel
+   * resolves it through the tool entry's `toolUseId`.
+   */
+  parentToolUseId?: string;
   /** Provider-reported cache hit; a drop to 0 means the prefix moved. */
   cacheRead?: number;
   /** The text this turn added, so the index alone can answer content searches. */
   addedText?: string;
   /** How many placeholders the model will read, by type. Request-side only. */
   placeholders?: Record<string, number>;
-  /** Structured values still visible in the outbound text. Expected 0. */
-  residual?: number;
-  /** Which kinds survived, for the ones that are not 0. */
-  residualTypes?: Record<string, number>;
   /** On a tool entry: the call it belongs to, and how it ended. */
   toolName?: string;
   toolUseId?: string;
   toolStatus?: 'ok' | 'error' | 'interrupted';
   toolMs?: number;
-  /** On an egress entry: which surface the tool call left through. */
-  egressTarget?: 'file' | 'mcp' | 'llm' | 'web';
+  /** On an egress entry: which surface the tool call was handed to. */
+  egressTarget?: 'file' | 'mcp' | 'llm' | 'web' | 'local';
+  /** On a compaction entry: what caused it, and the context size before/after. */
+  compactionTrigger?: 'manual' | 'auto';
+  tokensBefore?: number;
+  tokensAfter?: number;
+  /** On a `spawn_session` tool entry: the conversation it created (cross-session link). */
+  childSessionId?: string;
 }
 
 export interface TraceEntry extends TraceMeta {
-  /** `request` (default), `response`, a `tool` execution, or a tool's `egress`. */
-  kind?: 'request' | 'response' | 'tool' | 'egress';
+  /** `request` (default), `response`, a `tool` execution, a tool's `egress`, or a compaction boundary. */
+  kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction';
   /** On a response: the `id` of the request it answers. */
   for?: string;
   /** On a response: how the stream ended, and what it cost. */
@@ -115,6 +173,8 @@ export const DEFAULT_TRACE_RETENTION_DAYS = 0;
 export const DEFAULT_TRACE_MAX_TOTAL_BYTES = 500 * 1024 * 1024;
 
 const INDEX_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/;
+/** Inline image/document bytes are not searchable text; blank them before matching. */
+const DATA_URL = /data:[\w.+-]+\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g;
 const sha256 = (buf: Buffer): string => createHash('sha256').update(buf).digest('hex');
 const dayStamp = (at: Date): string => at.toISOString().slice(0, 10);
 const bodyPath = (dir: string, id: string): string => join(dir, 'bodies', `${id}.zst`);
@@ -132,7 +192,8 @@ interface CachedIndexFile {
 
 const MAX_CACHED_INDEX_FILES = 64;
 const MAX_CACHED_BODIES = 2;
-const MAX_CACHED_BODY_BYTES = 12 * 1024 * 1024;
+/** A media-heavy request body is what the prefix comparison needs; cache more than the usual. */
+const MAX_CACHED_BODY_BYTES = 32 * 1024 * 1024;
 
 const indexFileCache = new Map<string, CachedIndexFile>();
 const bodyCache = new Map<string, { id: string; body: Buffer }>();
@@ -177,7 +238,33 @@ async function readIndex(dir: string): Promise<TraceEntry[]> {
   for (const name of names.filter((n) => INDEX_FILE.test(n)).sort()) {
     out.push(...(await readIndexFile(join(dir, name))));
   }
-  return out.sort((a, b) => (a.day === b.day ? a.seq - b.seq : a.day < b.day ? -1 : 1));
+  // Files are read in day order and the single writer appends each day in seq order, so `out`
+  // is already ordered. Sorting on every append was O(n log n) for no gain.
+  return out;
+}
+
+/**
+ * Fold a just-appended entry into the day-file cache.
+ *
+ * Appending changes the file's mtime/size, so without this the next write would re-read and parse
+ * the whole day. One `stat` replaces that parse; the write queue makes the update race-free.
+ */
+async function rememberIndexEntry(dir: string, day: string, entry: TraceEntry): Promise<void> {
+  const path = join(dir, `${day}.jsonl`);
+  const cached = indexFileCache.get(path);
+  if (!cached) return;
+  const info = await stat(path).catch(() => undefined);
+  if (!info) return;
+  indexFileCache.delete(path);
+  indexFileCache.set(path, {
+    mtimeMs: info.mtimeMs,
+    size: info.size,
+    entries: [...cached.entries, entry],
+  });
+  if (indexFileCache.size > MAX_CACHED_INDEX_FILES) {
+    const oldest = indexFileCache.keys().next().value;
+    if (oldest) indexFileCache.delete(oldest);
+  }
 }
 
 /** The previous body is immutable once written; keep the last one per session, briefly. */
@@ -327,9 +414,11 @@ async function appendTraceNow(
 
   const entries = await readIndex(options.dir);
   const dayEntries = entries.filter((e) => e.day === day);
-  // A response, a tool execution or a tool egress is a different shape of body, so none can be
-  // a base: the delta chain is requests only.
-  const sameDay = dayEntries.filter((e) => e.kind !== 'response' && e.kind !== 'tool' && e.kind !== 'egress');
+  // A response, a tool execution, a tool egress or a compaction boundary is a different shape of
+  // body, so none can be a base: the delta chain is requests only.
+  const sameDay = dayEntries.filter(
+    (e) => e.kind !== 'response' && e.kind !== 'tool' && e.kind !== 'egress' && e.kind !== 'compaction',
+  );
   const last = sameDay[sameDay.length - 1];
 
   let sinceFull = 0;
@@ -342,7 +431,7 @@ async function appendTraceNow(
 
   const minBytes = options.compressMinBytes ?? DEFAULT_COMPRESS_MIN_BYTES;
   // Compress the whole body once; it is reused when this entry turns out to be a checkpoint.
-  const compressedFull = body.length >= minBytes ? compress(body) : body;
+  const compressedFull = body.length >= minBytes ? await compress(body) : body;
   const fullPayloadSize = compressedFull.length;
 
   // Only the previous entry of the same day can be a base: chains never cross a day.
@@ -359,7 +448,11 @@ async function appendTraceNow(
     fullPayloadSize,
   );
 
-  const payload = full ? compressedFull : fragment.length >= minBytes ? compress(fragment) : fragment;
+  const payload = full
+    ? compressedFull
+    : fragment.length >= minBytes
+      ? await compress(fragment)
+      : fragment;
 
   const entry: TraceEntry = {
     ...meta,
@@ -377,6 +470,7 @@ async function appendTraceNow(
   try {
     await writeFile(bodyPath(options.dir, entry.id), payload);
     await appendFile(join(options.dir, `${day}.jsonl`), `${JSON.stringify(entry)}\n`, 'utf8');
+    await rememberIndexEntry(options.dir, day, entry);
     rememberBody(options.dir, entry.id, body);
   } catch {
     return undefined;
@@ -393,17 +487,13 @@ export function appendTrace(
   return enqueueWrite(options.dir, () => appendTraceNow(body, meta, options));
 }
 
-export interface TraceResponseMeta {
+export interface TraceResponseMeta extends TraceSpanIdentity {
   /** `ok` means the stream ended with its own terminator; anything else is reported. */
   status?: 'ok' | 'error' | 'truncated';
   stopReason?: string;
   ms?: number;
-  /** How many times the provider was asked before this one landed. */
-  attempts?: number;
   usage?: { tokIn?: number; tokOut?: number; cacheRead?: number; cacheWrite?: number };
   toolCalls?: number;
-  /** Set when a tool call's JSON never parsed: the entry is still recorded. */
-  parseErrors?: number;
 }
 
 /**
@@ -427,11 +517,14 @@ async function appendResponseNow(
 
   const dayEntries = (await readIndex(options.dir)).filter((e) => e.day === day);
   const minBytes = options.compressMinBytes ?? DEFAULT_COMPRESS_MIN_BYTES;
-  const payload = body.length >= minBytes ? compress(body) : body;
+  const payload = body.length >= minBytes ? await compress(body) : body;
+  // Identity belongs to the entry, so a reader can filter/aggregate without walking `for`.
+  const { agentId, parentAgentId, sessionId, parentSessionId, ...response } = meta;
   const entry: TraceEntry = {
     kind: 'response',
     for: requestId,
-    response: meta,
+    response,
+    ...spanIdentity({ agentId, parentAgentId, sessionId, parentSessionId }),
     id: `a_${randomUUID().slice(0, 8)}`,
     ts: now.toISOString(),
     seq: (dayEntries[dayEntries.length - 1]?.seq ?? 0) + 1,
@@ -444,8 +537,8 @@ async function appendResponseNow(
 
   try {
     await writeFile(bodyPath(options.dir, entry.id), payload);
-    await appendFile(join(options.dir, `${day}.jsonl`), `${JSON.stringify(entry)}
-`, 'utf8');
+    await appendFile(join(options.dir, `${day}.jsonl`), `${JSON.stringify(entry)}\n`, 'utf8');
+    await rememberIndexEntry(options.dir, day, entry);
   } catch {
     return undefined;
   }
@@ -469,7 +562,7 @@ export function appendResponse(
  * next model request, which a stopped conversation never makes.
  */
 async function appendToolNow(
-  kind: 'tool' | 'egress',
+  kind: 'tool' | 'egress' | 'compaction',
   idPrefix: string,
   requestId: string | undefined,
   body: Buffer,
@@ -482,7 +575,7 @@ async function appendToolNow(
   await mkdir(join(options.dir, 'bodies'), { recursive: true }).catch(() => undefined);
   const dayEntries = (await readIndex(options.dir)).filter((e) => e.day === day);
   const minBytes = options.compressMinBytes ?? DEFAULT_COMPRESS_MIN_BYTES;
-  const payload = body.length >= minBytes ? compress(body) : body;
+  const payload = body.length >= minBytes ? await compress(body) : body;
   const entry: TraceEntry = {
     ...meta,
     kind,
@@ -500,6 +593,7 @@ async function appendToolNow(
   try {
     await writeFile(bodyPath(options.dir, entry.id), payload);
     await appendFile(join(options.dir, `${day}.jsonl`), `${JSON.stringify(entry)}\n`, 'utf8');
+    await rememberIndexEntry(options.dir, day, entry);
   } catch {
     return undefined;
   }
@@ -526,27 +620,99 @@ export function appendEgress(
   return enqueueWrite(options.dir, () => appendToolNow('egress', 'e', requestId, body, meta, options));
 }
 
+/**
+ * Queue one compaction boundary.
+ *
+ * The provider owns the compaction request and does not expose it, so this records what is
+ * truthful: when it happened, what triggered it, and how the context size moved. It is
+ * chain-free like a tool entry — it must never become the base of the next request.
+ */
+export function appendCompaction(
+  requestId: string | undefined,
+  body: Buffer,
+  meta: TraceMeta,
+  options: TraceStoreOptions,
+): Promise<TraceEntry | undefined> {
+  return enqueueWrite(options.dir, () => appendToolNow('compaction', 'c', requestId, body, meta, options));
+}
+
 export interface TraceReadResult {
   entry: TraceEntry;
   body: Buffer;
 }
 
+export interface TraceListOptions {
+  limit?: number;
+  /** Keep only entries of this kind (`request` when the entry carries none). */
+  kind?: TraceEntry['kind'];
+  /** Keep only entries belonging to this origin, resolved through the span's parent. */
+  origin?: TraceOrigin;
+}
+
+/** Frame-level totals over the whole index; the list page never changes them. */
+export interface TraceSummary {
+  requests: number;
+  models: string[];
+  lastTs?: string;
+  placeholders: Record<string, number>;
+  cacheRead?: number;
+}
+
 export interface TraceListResult {
   entries: TraceEntry[];
+  /** Entries matching the filter, before the page cap. */
   total: number;
+  summary: TraceSummary;
 }
 
 /**
- * The index alone — newest first, capped.
+ * The index alone — newest first, filtered and capped.
  *
  * A list is a set of rows, not bodies. Reading it through `readTrace` would decompress and
  * reconstruct every body in the session (megabytes once images are involved) just to fill a
  * preview, and the trace panel asks for the list on a timer. This stays O(index).
+ *
+ * Filtering is by `kind` and by the origin the span belongs to: a response/tool is filed under the
+ * request it answers, so its origin is the parent's. Compaction is its own origin — a manual
+ * compaction is a root span (LangSmith's root run), an automatic one is a child of the turn, but
+ * both are the same kind of operation to a reader. `summary` is computed before filtering and
+ * paging, so the panel's overview does not shrink when a page is loaded or a filter is chosen.
  */
-export async function listTrace(dir: string, limit = 200): Promise<TraceListResult> {
+export async function listTrace(dir: string, options: TraceListOptions = {}): Promise<TraceListResult> {
   const all = await readIndex(dir);
-  const cap = Math.max(1, Math.min(500, limit));
-  return { entries: all.slice(-cap).reverse(), total: all.length };
+  const newestFirst = all.slice().reverse();
+  const byId = new Map(all.map((entry) => [entry.id, entry]));
+  const kindOf = (entry: TraceEntry): NonNullable<TraceEntry['kind']> => entry.kind ?? 'request';
+  const originOf = (entry: TraceEntry): TraceOrigin => {
+    // A drill-down names its own origin; a response/tool has none and belongs to its parent.
+    if (entry.origin) return entry.origin;
+    if (kindOf(entry) === 'compaction') return 'compaction';
+    const parentId = entry.parentRequestId ?? entry.for;
+    const parent = parentId ? byId.get(parentId) : undefined;
+    if (!parent) return 'main';
+    return kindOf(parent) === 'compaction' ? 'compaction' : parent.origin ?? 'main';
+  };
+
+  const summary: TraceSummary = { requests: 0, models: [], placeholders: {} };
+  for (const entry of newestFirst) {
+    if (kindOf(entry) === 'request') summary.requests += 1;
+    if (entry.model && !summary.models.includes(entry.model)) summary.models.push(entry.model);
+    if (!summary.lastTs || entry.ts > summary.lastTs) summary.lastTs = entry.ts;
+    for (const [key, value] of Object.entries(entry.placeholders ?? {})) {
+      summary.placeholders[key] = (summary.placeholders[key] ?? 0) + value;
+    }
+    if (summary.cacheRead === undefined && entry.response?.usage?.cacheRead !== undefined) {
+      summary.cacheRead = entry.response.usage.cacheRead;
+    }
+  }
+
+  const filtered = newestFirst.filter(
+    (entry) =>
+      (!options.kind || kindOf(entry) === options.kind) &&
+      (!options.origin || originOf(entry) === options.origin),
+  );
+  const cap = Math.max(1, Math.min(2000, options.limit ?? 200));
+  return { entries: filtered.slice(0, cap), total: filtered.length, summary };
 }
 
 /** Every entry, oldest first, with its body rebuilt. `id` narrows it to one. */
@@ -628,7 +794,9 @@ export async function grepTrace(dir: string, pattern: string, options: { limit?:
       heldId = entry.id;
     }
 
-    const text = held.toString('utf8');
+    // Scanning megabytes of base64 cannot match a text query and makes search feel broken on
+    // media-heavy turns; replace it before the indexOf and snippet.
+    const text = held.toString('utf8').replace(DATA_URL, '[binary]');
     const at = text.indexOf(pattern);
     if (at < 0) continue;
     hits.push({

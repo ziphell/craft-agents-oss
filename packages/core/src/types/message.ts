@@ -289,6 +289,13 @@ export interface Message {
   annotations?: AnnotationV1[];
   isError?: boolean;
   isStreaming?: boolean;
+  /**
+   * Token usage the agent reported when this message's turn completed.
+   *
+   * Written once at turn end (never while streaming) so the response footer can
+   * show what the turn used without opening the request trace.
+   */
+  usage?: AgentEventUsage;
   // Pending: streaming text where we don't yet know if it's intermediate
   // Set to true when text_delta creates message, false when text_complete arrives
   // Also used for optimistic user messages before backend confirmation
@@ -437,6 +444,8 @@ export interface StoredMessage {
   /** Model reasoning block (rendered as its own step, never as a reply) */
   isThinking?: boolean;
   turnId?: string;
+  /** Token usage reported for the turn this message completed. */
+  usage?: AgentEventUsage;
   // Status type (retry progress is not persisted by the session manager)
   statusType?: 'compacting' | 'compaction_complete' | 'retrying';
   // Info level for info messages (persisted for reload)

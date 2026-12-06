@@ -61,6 +61,37 @@ describe('asr_tool', () => {
     expect(srt).toContain('hello world')
   })
 
+  it('files the recognition call under the span that asked for it', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const recording = join(dir, 'assets', 'a.wav')
+    writeFileSync(recording, 'not-really-wav')
+
+    const fetchImpl = (async () =>
+      new Response(
+        JSON.stringify({
+          result: { text: 'hello world', utterances: [{ start_time: 0, end_time: 1200, text: 'hello world' }] },
+          audio_info: { duration: 1200 },
+        }),
+        { status: 200, headers: { 'X-Api-Status-Code': '20000000' } },
+      )) as unknown as typeof fetch
+
+    const drills: Array<{ origin: string; parentRequestId?: string; prompt: string }> = []
+    await executeAsrToolCommand({
+      command: ['transcribe', recording],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', { provider: 'doubao' }),
+      cloudKey: 'k',
+      fetchImpl,
+      onDrillDown: (event) => drills.push(event),
+      traceParentId: 'q_parent',
+    })
+
+    expect(drills).toHaveLength(1)
+    expect(drills[0]!.origin).toBe('asr')
+    expect(drills[0]!.parentRequestId).toBe('q_parent')
+    expect(drills[0]!.prompt).toContain('transcribe')
+  })
+
   it('refuses cloud transcription under masking before any request', async () => {
     mkdirSync(join(dir, 'assets'), { recursive: true })
     const recording = join(dir, 'assets', 'a.wav')

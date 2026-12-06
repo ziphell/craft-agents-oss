@@ -11,7 +11,7 @@
  * obtained — the app passes whatever it already uses for credentials, and tests
  * pass a constant.
  */
-import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -20,11 +20,6 @@ import type { EntityType, MaskMap } from './types.ts';
 export interface MaskCodec {
   encode(plain: Uint8Array): Buffer;
   decode(sealed: Buffer): Uint8Array;
-}
-
-/** The payload on disk, as a hash: same bytes, same hash, nothing to write. */
-function signatureOf(payload: StoredFile): string {
-  return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }
 
 const KEY_LENGTH = 32;
@@ -87,9 +82,12 @@ export class MaskStore {
     private salt: Uint8Array,
     private entries: Map<string, { value: string; type: EntityType }>,
     private readonly options: { createIfMissing: boolean },
-    /** Signature of the payload already on disk; `undefined` until something is written. */
-    private written?: string,
+    /** Something changed since the last successful write. */
+    private dirty = false,
   ) {}
+
+  /** Bumped on every change so a write that overlaps a newer one cannot clear `dirty`. */
+  private version = 0;
 
   static async open(
     directory: string,
@@ -108,12 +106,9 @@ export class MaskStore {
       }
       const entries = new Map<string, { value: string; type: EntityType }>();
       for (const [id, value, type] of parsed.entries) entries.set(id, { value, type });
-      const store = new MaskStore(path, codec, Buffer.from(parsed.salt, 'base64'), entries, {
+      return new MaskStore(path, codec, Buffer.from(parsed.salt, 'base64'), entries, {
         createIfMissing,
       });
-      // What is on disk right now, so the first commit that adds nothing writes nothing.
-      store.written = signatureOf({ v: 1, salt: parsed.salt, entries: parsed.entries });
-      return store;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT' && createIfMissing) {
         return new MaskStore(path, codec, randomBytes(32), new Map(), { createIfMissing });
@@ -133,39 +128,57 @@ export class MaskStore {
     return { salt: this.salt, entries: this.entries };
   }
 
-  /** Adopt a map produced by `maskText` (which returns a new, immutable view). */
+  /**
+   * Adopt a map produced by `maskText`.
+   *
+   * Identity is the signal: `maskText` returns the same entries object when it added
+   * nothing, and a new one when it did. Copying on every commit made each masked string
+   * duplicate the whole session map; adopting is safe because the map is append-only and
+   * `maskText` never mutates an existing one.
+   */
   set(map: MaskMap): void {
-    this.salt = map.salt;
-    this.entries = new Map(map.entries);
+    let changed = false;
+    if (map.salt !== this.salt) {
+      this.salt = map.salt;
+      changed = true;
+    }
+    if (map.entries !== this.entries) {
+      this.entries = map.entries as Map<string, { value: string; type: EntityType }>;
+      changed = true;
+    }
+    if (changed) {
+      this.dirty = true;
+      this.version += 1;
+    }
   }
 
   /**
-   * Write the map, unless what would be written is what is already on disk.
+   * Write the map, unless it already matches the file.
    *
-   * Masking commits after every derivation — each text attachment, each tool result, each picture —
-   * because a placeholder must never leave before the entry that explains it is durable. Most of
-   * those commits add nothing new (the history is already all placeholders), and without this check
-   * each one would still serialise and re-seal the whole map: hundreds of kilobytes rewritten, a
-   * hundred times an hour, to arrive at the same file.
+   * Masking commits after every derivation — each text attachment, each tool result, each
+   * picture — because a placeholder must never leave before the entry that explains it is
+   * durable. Most of those commits add nothing new, so a dirty flag (instead of hashing the
+   * whole payload every time) is what keeps that promise affordable.
    */
   async save(): Promise<void> {
+    // The file, not the flag, is the authority: a map deleted underneath us has to come back.
+    if (!this.dirty && (await stat(this.path).catch(() => undefined))) return;
+
+    const version = this.version;
     const payload: StoredFile = {
       v: 1,
       salt: Buffer.from(this.salt).toString('base64'),
       entries: [...this.entries].map(([id, e]) => [id, e.value, e.type] as [string, string, EntityType]),
     };
     const plain = JSON.stringify(payload);
-    const signature = signatureOf(payload);
-
-    // The file, not the signature alone: a map deleted underneath us has to come back.
-    if (signature === this.written && (await stat(this.path).catch(() => undefined))) return;
-
     const sealed = this.codec.encode(Buffer.from(plain, 'utf8'));
 
     await mkdir(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp`;
     await writeFile(tmp, sealed, { mode: 0o600 });
     await rename(tmp, this.path);
-    this.written = signature;
+    // A commit that landed while we were writing bumped the version; keep `dirty` so it
+    // is written by the next save rather than silently dropped.
+    if (this.version === version) this.dirty = false;
   }
 }

@@ -113,6 +113,8 @@ export interface CompleteEvent {
   type: 'complete'
   sessionId: string
   tokenUsage?: Session['tokenUsage']
+  /** This turn's own usage, present only when it produced a new final response. */
+  usage?: Extract<SessionEvent, { type: 'complete' }>['usage']
   /** Explicit unread flag - set by main process based on viewing state */
   hasUnread?: boolean
   /**

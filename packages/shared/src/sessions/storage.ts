@@ -211,6 +211,8 @@ export async function createSession(
     taskRunId?: string;
     taskNodeId?: string;
     taskDraft?: boolean;
+    /** Inherited by a child/branch so it cannot be born with a looser masking policy. */
+    masking?: SessionConfig['masking'];
   }
 ): Promise<SessionConfig> {
   ensureSessionsDir(workspaceRootPath);
@@ -260,6 +262,7 @@ export async function createSession(
     taskRunId: options?.taskRunId,
     taskNodeId: options?.taskNodeId,
     taskDraft: options?.taskDraft,
+    masking: options?.masking,
   };
 
   // Save empty session

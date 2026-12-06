@@ -54,11 +54,24 @@ export function registerTraceHandlers(server: RpcServer, deps: HandlerDeps): voi
   /** The index, newest first: enough to see the shape of a conversation's requests. */
   server.handle(
     RPC_CHANNELS.trace.LIST,
-    async (_ctx, request: { sessionId: string; limit?: number }) => {
+    async (
+      _ctx,
+      request: {
+        sessionId: string
+        limit?: number
+        kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
+        origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'subagent' | 'compaction'
+      },
+    ) => {
       const dir = traceDir(deps, request.sessionId)
       if (!dir) return { ok: false, message: 'Session not found' }
-      // The index only: listing must not rebuild bodies (the panel asks on a timer).
-      const { entries: rows, total } = await listTrace(dir, request.limit ?? 200)
+      // The index only: listing must not rebuild bodies (the panel asks on a timer). `summary`
+      // covers the whole index, so the overview is not a property of this page or filter.
+      const { entries: rows, total, summary } = await listTrace(dir, {
+        ...(request.limit !== undefined ? { limit: request.limit } : {}),
+        ...(request.kind ? { kind: request.kind } : {}),
+        ...(request.origin ? { origin: request.origin } : {}),
+      })
       const entries = rows.map((entry) => ({
         id: entry.id,
         for: entry.for,
@@ -66,10 +79,18 @@ export function registerTraceHandlers(server: RpcServer, deps: HandlerDeps): voi
         ts: entry.ts,
         model: entry.model,
         backend: entry.backend,
+        origin: entry.origin,
+        parentRequestId: entry.parentRequestId,
+        parentToolUseId: entry.parentToolUseId,
+        // Reserved identity fields: not written yet (subagent / cross-session trace), forwarded so
+        // a reader does not have to change when they are.
+        agentId: entry.agentId,
+        parentAgentId: entry.parentAgentId,
+        sessionId: entry.sessionId,
+        parentSessionId: entry.parentSessionId,
         bytes: entry.bytes,
         addedText: entry.addedText,
         placeholders: entry.placeholders,
-        residual: entry.residual,
         status: entry.response?.status,
         stopReason: entry.response?.stopReason,
         ms: entry.response?.ms,
@@ -79,9 +100,13 @@ export function registerTraceHandlers(server: RpcServer, deps: HandlerDeps): voi
         toolStatus: entry.toolStatus,
         toolMs: entry.toolMs,
         egressTarget: entry.egressTarget,
+        childSessionId: entry.childSessionId,
+        compactionTrigger: entry.compactionTrigger,
+        tokensBefore: entry.tokensBefore,
+        tokensAfter: entry.tokensAfter,
         preview: elideBytes((entry.addedText ?? '').slice(0, 400)).replace(/\s+/g, ' '),
       }))
-      return { ok: true, entries, total }
+      return { ok: true, entries, total, summary }
     },
   )
 

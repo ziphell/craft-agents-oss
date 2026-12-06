@@ -27,7 +27,7 @@
  *   retried after a failed write.
  */
 import { placeholderPattern } from './types.ts';
-import type { MaskMap } from './types.ts';
+import type { MaskEntries, MaskMap } from './types.ts';
 
 /**
  * Is this string inline bytes rather than prose?
@@ -71,6 +71,47 @@ function placeholderRanges(text: string): Array<[number, number]> {
 const overlaps = (start: number, end: number, ranges: Array<[number, number]>): boolean =>
   ranges.some(([a, b]) => start < b && a < end);
 
+interface UsableEntries {
+  /** Values long enough to replace, longest first. */
+  usable: Array<{ id: string; value: string }>;
+  /** Values refused for being too short, reported once. */
+  skipped: string[];
+}
+
+/**
+ * Sorted/filtered entries, derived once per `entries` identity and `minLength`.
+ *
+ * The map is append-only and every new derivation replaces it with a new `Map`, so a new
+ * identity correctly invalidates this cache. Rebuilding the sort for every string leaf was
+ * the tier-2 hot path: a payload with hundreds of `toolInput` leaves sorted the whole
+ * session map hundreds of times per save.
+ */
+const usableCache = new WeakMap<MaskEntries, Map<number, UsableEntries>>();
+
+function usableEntries(map: MaskMap, minLength: number): UsableEntries {
+  let byLength = usableCache.get(map.entries);
+  if (!byLength) {
+    byLength = new Map();
+    usableCache.set(map.entries, byLength);
+  }
+  const hit = byLength.get(minLength);
+  if (hit) return hit;
+
+  const sorted = [...map.entries.entries()]
+    .map(([id, entry]) => ({ id, value: entry.value }))
+    .sort((a, b) => b.value.length - a.value.length);
+  const skipped: string[] = [];
+  const usable = sorted.filter((entry) => {
+    if (entry.value.length >= minLength) return true;
+    if (!skipped.includes(entry.value)) skipped.push(entry.value);
+    return false;
+  });
+
+  const built: UsableEntries = { usable, skipped };
+  byLength.set(minLength, built);
+  return built;
+}
+
 /**
  * Replace every known value in `text` with its placeholder.
  *
@@ -85,17 +126,8 @@ export function replaceKnownValues(text: string, map: MaskMap, options: ReplaceO
   // Never touch a payload: it is not prose, and a match inside it is a coincidence.
   if (looksLikePayload(text)) return { text, replacements: 0, ids: [], skipped: [] };
 
-  const entries = [...map.entries.entries()]
-    .map(([id, entry]) => ({ id, value: entry.value }))
-    .sort((a, b) => b.value.length - a.value.length);
-
-  const skipped: string[] = [];
-  const usable = entries.filter((entry) => {
-    if (entry.value.length >= minLength) return true;
-    if (!skipped.includes(entry.value)) skipped.push(entry.value);
-    return false;
-  });
-  if (usable.length === 0) return { text, replacements: 0, ids: [], skipped };
+  const { usable, skipped } = usableEntries(map, minLength);
+  if (usable.length === 0) return { text, replacements: 0, ids: [], skipped: [...skipped] };
 
   const reserved = placeholderRanges(text);
   type Hit = { start: number; end: number; id: string };
@@ -113,7 +145,7 @@ export function replaceKnownValues(text: string, map: MaskMap, options: ReplaceO
     }
   }
 
-  if (hits.length === 0) return { text, replacements: 0, ids: [], skipped };
+  if (hits.length === 0) return { text, replacements: 0, ids: [], skipped: [...skipped] };
 
   // Earlier start first; at the same start the longer hit wins (longest value first above
   // already put it there, this keeps it stable).
@@ -138,7 +170,7 @@ export function replaceKnownValues(text: string, map: MaskMap, options: ReplaceO
   }
   out += text.slice(at);
 
-  return { text: out, replacements: kept.length, ids, skipped };
+  return { text: out, replacements: kept.length, ids, skipped: [...skipped] };
 }
 
 /** Why a rewrite pass found nothing to do — the numbers a migration report needs. */

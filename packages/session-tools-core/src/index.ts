@@ -303,6 +303,7 @@ export {
   SESSION_SAFE_ALLOWED_TOOL_NAMES,
   SESSION_SAFE_BLOCKED_TOOL_NAMES,
   SESSION_TOOL_REGISTRY,
+  sessionToolEgress,
   // Filtered helper views
   getSessionToolDefs,
   getSessionToolNames,
@@ -318,6 +319,7 @@ export {
 export type {
   SessionToolExecutionMode,
   SessionToolSafeMode,
+  SessionToolEgressTarget,
   SessionToolDef,
   RegistrySessionToolDef,
   BackendSessionToolDef,

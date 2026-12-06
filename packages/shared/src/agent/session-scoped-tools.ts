@@ -43,6 +43,7 @@ import { createMarkdownTools } from './markdown-tools.ts';
 import { createHtmlTools } from './html-tools.ts';
 import { createAsrTools } from './asr-tools.ts';
 import { createRecordingTools } from './recording-tools.ts';
+import { createUnderstandTools } from './understand-tools.ts';
 import { createOfficeTools } from './office-tools.ts';
 import type { BrowserPaneFns } from './browser-pane.ts';
 import { FEATURE_FLAGS } from '../feature-flags.ts';
@@ -97,6 +98,7 @@ export const CLAUDE_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'html_tool',
   'asr_tool',
   'recording_tool',
+  'understand_tool',
   'docx_tool',
   'xlsx_tool',
   'pptx_tool',
@@ -341,6 +343,7 @@ export function getSessionScopedTools(
           const fn = getSessionScopedToolCallbacks(sessionId)?.maskTextFn;
           return fn ? fn(text) : text;
         },
+        allowedAttachmentRoots: [workspaceRootPath],
       }),
     );
 
@@ -465,6 +468,8 @@ export function getSessionScopedTools(
               return callbacks?.getSessionInfoFn?.() ?? null;
             },
             getMaskingEnabled: () => getSessionScopedToolCallbacks(sessionId)?.maskingEnabledFn?.() === true,
+            onEgress: (event) => getSessionScopedToolCallbacks(sessionId)?.traceEgress?.(event),
+            onDrillDown: (event) => getSessionScopedToolCallbacks(sessionId)?.traceDrillDown?.(event),
           })
         : []),
       // Decoding is Chromium's, so a host needs a browser to offer this door — but not a *pane*.
@@ -489,6 +494,33 @@ export function getSessionScopedTools(
                 ...(callbacks.maskTextFn ? { maskText: callbacks.maskTextFn } : {}),
               };
             },
+          })
+        : []),
+      // Asking a model about a recording is a different surface from decoding it, so it is its own
+      // door; the two are offered together because both need the same decoder.
+      ...(surface.recording
+        ? createUnderstandTools({
+            workspaceRootPath,
+            sessionId,
+            getSessionInfo: () => {
+              const callbacks = getSessionScopedToolCallbacks(sessionId);
+              return callbacks?.getSessionInfoFn?.() ?? null;
+            },
+            getBrowserPaneFns: () => getSessionScopedToolCallbacks(sessionId)?.browserPaneFns,
+            getRecordingFns: () => getSessionScopedToolCallbacks(sessionId)?.recordingFns,
+            getMasking: () => {
+              const callbacks = getSessionScopedToolCallbacks(sessionId);
+              if (callbacks?.maskingEnabledFn?.() !== true) return undefined;
+              return {
+                ...(callbacks.maskImageFn ? { maskImage: callbacks.maskImageFn } : {}),
+                ...(callbacks.maskTextFn ? { maskText: callbacks.maskTextFn } : {}),
+              };
+            },
+            onEgress: (event) => getSessionScopedToolCallbacks(sessionId)?.traceEgress?.(event),
+            onDrillDown: (event) => getSessionScopedToolCallbacks(sessionId)?.traceDrillDown?.(event),
+            onDrillDownStart: (event) =>
+              getSessionScopedToolCallbacks(sessionId)?.traceDrillDownStart?.(event) ?? Promise.resolve(undefined),
+            onDrillDownEnd: (event) => getSessionScopedToolCallbacks(sessionId)?.traceDrillDownEnd?.(event),
           })
         : []),
       ...createMarkdownTools({

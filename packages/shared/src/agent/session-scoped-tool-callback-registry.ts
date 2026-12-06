@@ -19,6 +19,12 @@ import type { RecordingFns } from '../recording/cli-fns.ts';
 import type { OfficeEditRequest } from '../office/open-documents.ts';
 import type { DeviceToolFns } from './device-tool.ts';
 import type { AuthRequest } from '@craft-agent/session-tools-core';
+import type {
+  TraceDrillDownEnd,
+  TraceDrillDownEvent,
+  TraceDrillDownStart,
+  TraceEgressEvent,
+} from './trace-hook.ts';
 import { debug } from '../utils/debug.ts';
 
 /**
@@ -71,6 +77,29 @@ export interface SessionScopedToolCallbacks {
    * identity then), so a tool that must not fall back to raw media asks this instead.
    */
   maskingEnabledFn?: () => boolean;
+
+  /**
+   * Report a hand-off whose surface only the handler can resolve (cloud ASR, omni route).
+   *
+   * Written at the moment the request leaves, because the tool name and its static metadata
+   * cannot see the person's settings. The agent binds this to `traceToolEgress`.
+   */
+  traceEgress?: (event: TraceEgressEvent) => void;
+
+  /**
+   * Report a model call a subcommand resolves internally (`understand_tool`), so the inner
+   * request/response becomes a drill-down in the trace.
+   */
+  traceDrillDown?: (event: TraceDrillDownEvent) => void;
+
+  /**
+   * Open a span around a multi-call operation (`understand_tool` → ASR → model), so the calls it
+   * makes can be nested under it instead of sitting flat under the turn. Answers the span id.
+   */
+  traceDrillDownStart?: (event: TraceDrillDownStart) => Promise<string | undefined>;
+
+  /** Close a span opened by `traceDrillDownStart`. */
+  traceDrillDownEnd?: (event: TraceDrillDownEnd) => void;
 
   /**
    * The phone attached to this machine, or `undefined` when there is none.

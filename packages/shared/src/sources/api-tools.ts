@@ -58,6 +58,8 @@ function isTokenGetter(
 
 /** Summarize callback type — typically agent.runMiniCompletion.bind(agent) */
 export type SummarizeCallback = (prompt: string) => Promise<string | null>;
+/** Mask one text before a summarizer/decision model reads it; identity when the switch is off. */
+export type MaskTextCallback = (text: string) => Promise<string>;
 
 
 /**
@@ -278,7 +280,8 @@ export function createApiTool(
   config: ApiConfig,
   credential: ApiCredentialSource,
   sessionPath?: string,
-  summarize?: SummarizeCallback
+  summarize?: SummarizeCallback,
+  maskText?: MaskTextCallback
 ) {
   const toolName = `api_${config.name}`;
   debug(`[api-tools] Creating flexible tool: ${toolName}`);
@@ -321,6 +324,7 @@ export function createApiTool(
             input: params,
             intent: _intent,
             summarize,
+            maskText,
           });
           if (guarded) {
             return { content: [{ type: 'text' as const, text: guarded }] };
@@ -359,11 +363,12 @@ export function createApiServer(
   config: ApiConfig,
   credential: ApiCredentialSource,
   sessionPath?: string,
-  summarize?: SummarizeCallback
+  summarize?: SummarizeCallback,
+  maskText?: MaskTextCallback
 ): ReturnType<typeof createSdkMcpServer> {
   debug(`[api-tools] Creating server for ${config.name}${sessionPath ? ` (session: ${sessionPath})` : ''}`);
 
-  const apiTool = createApiTool(config, credential, sessionPath, summarize);
+  const apiTool = createApiTool(config, credential, sessionPath, summarize, maskText);
 
   return createSdkMcpServer({
     name: `api_${config.name}`,

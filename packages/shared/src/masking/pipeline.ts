@@ -80,16 +80,18 @@ export async function maskForRequest(
 ): Promise<MaskPipelineResult> {
   const map: MaskMap = options.map ?? { salt: options.salt ?? new Uint8Array(32), entries: new Map() };
 
-  // The rejected terms belong to the list, not to a text; build it once to report it.
+  // Built once: the rejected terms belong to the list, not to a text, and rebuilding the
+  // detector (which re-normalises every term) for every string was pure duplication.
   const termList = options.terms ? termsDetector(options.terms) : undefined;
   const rejectedTerms = termList ? [...termList.rejected] : [];
 
   const layers =
     options.detectors ??
-    defaultLayers({
-      ...(options.terms ? { terms: options.terms } : {}),
-      ...(options.ner ? { ner: options.ner } : {}),
-    });
+    [
+      { name: 'regex', detector: regexDetector },
+      ...(termList ? [{ name: 'terms', detector: termList }] : []),
+      ...(options.ner ? [{ name: 'ner', detector: options.ner }] : []),
+    ];
 
   // Detection runs on prose intervals only: a picture's base64 contains runs that look
   // like an id card to the regex layer, and masking one corrupts the image.

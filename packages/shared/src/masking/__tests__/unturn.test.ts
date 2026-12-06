@@ -1,6 +1,6 @@
 import { expect, it } from 'bun:test';
 import sharp from 'sharp';
-import { unturnBox } from '../text-geometry.ts';
+import { turnBox, unturnBox } from '../text-geometry.ts';
 
 it('round-trips a box through each turn', async () => {
   // A 40×20 mark at (30, 10) on a 200×100 picture, turned with sharp, then found by looking for it.
@@ -23,6 +23,12 @@ it('round-trips a box through each turn', async () => {
       if (data[o] === 0) { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); }
     }
     const found = { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
+    // The forward mapping the masker uses must land on the same ink.
+    const forward = turnBox(mark, turn, W, H);
+    expect(Math.abs(forward.x - found.x)).toBeLessThanOrEqual(1);
+    expect(Math.abs(forward.y - found.y)).toBeLessThanOrEqual(1);
+    expect(Math.abs(forward.width - found.width)).toBeLessThanOrEqual(1);
+    expect(Math.abs(forward.height - found.height)).toBeLessThanOrEqual(1);
     const back = unturnBox(found, turn, info.width, info.height);
     expect(Math.abs(back.x - mark.x)).toBeLessThanOrEqual(1);
     expect(Math.abs(back.y - mark.y)).toBeLessThanOrEqual(1);

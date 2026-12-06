@@ -228,6 +228,9 @@ export class McpClientPool {
   /** Summarize callback for large response handling */
   private summarizeCallback?: (prompt: string) => Promise<string | null>;
 
+  /** Masking for the text a summarizer/decision model reads (identity when the switch is off). */
+  private maskTextCallback?: (text: string) => Promise<string>;
+
   /** Called after sync() connects/disconnects sources, so clients can be notified */
   onToolsChanged?: () => void;
 
@@ -243,6 +246,11 @@ export class McpClientPool {
    */
   setSummarizeCallback(fn: (prompt: string) => Promise<string | null>): void {
     this.summarizeCallback = fn;
+  }
+
+  /** Large results summarized/filtered by a model must read masked text. */
+  setMaskTextCallback(fn: (text: string) => Promise<string>): void {
+    this.maskTextCallback = fn;
   }
 
   private debug(msg: string): void {
@@ -842,6 +850,7 @@ export class McpClientPool {
       input,
       intent,
       summarize: this.summarizeCallback,
+      maskText: this.maskTextCallback,
     });
     return guarded ?? text;
   }

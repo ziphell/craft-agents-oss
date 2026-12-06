@@ -124,6 +124,22 @@ export function handleComplete(
     })
   }
 
+  // Attach this turn's usage to the reply it produced. `complete` only carries
+  // `usage` when the turn created a new final message, so the last final
+  // (non-intermediate) assistant message is the right one — tools and thinking
+  // steps never take it.
+  const turnUsage = event.usage
+  if (turnUsage) {
+    const targetIndex = updatedMessages.findLastIndex(
+      m => m.role === 'assistant' && !m.isIntermediate && !m.isThinking
+    )
+    if (targetIndex >= 0) {
+      updatedMessages = updatedMessages.map((m, index) => (
+        index === targetIndex ? { ...m, usage: turnUsage } : m
+      ))
+    }
+  }
+
   // Queued bubbles stay queued until the backend says otherwise: either a
   // 'processing' event when the message is replayed, or an 'accepted' event
   // when the user steers it into the running turn. Clearing here would mark

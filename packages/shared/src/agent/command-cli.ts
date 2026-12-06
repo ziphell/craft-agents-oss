@@ -435,9 +435,13 @@ export interface ToolCommandArgs {
   platform?: NodeJS.Platform
   /** Injected by a test so a model call does not reach the network. */
   fetchImpl?: typeof fetch
+  /** Report a model/network hand-off whose surface only the door can resolve. */
+  onEgress?: (event: import('./trace-hook.ts').TraceEgressEvent) => void
+  /** Report a call the door resolves internally (`asr_tool`), so it becomes a drill-down span. */
+  onDrillDown?: (event: import('./trace-hook.ts').TraceDrillDownEvent) => void
   /**
    * Egress masking for a door that hands content to another model. `recording_tool` uses it for
-   * decoded frames and for the transcript `understand` sends; absent means masking is off.
+   * the frames it decodes; absent means masking is off.
    */
   masking?: {
     maskImage?: (data: string, mimeType: string) => Promise<{ data: string; mimeType: string }>
@@ -525,6 +529,10 @@ export interface ToolCommandContext {
   workspaceRootPath?: string
   /** Injected by a test so a model call does not reach the network. */
   fetchImpl?: typeof fetch
+  /** Report a model/network hand-off whose surface only the door can resolve. */
+  onEgress?: ToolCommandArgs['onEgress']
+  /** Report a call a door resolves internally (`asr_tool`). */
+  onDrillDown?: ToolCommandArgs['onDrillDown']
   /** Egress masking for a door that hands content to another model (`recording_tool`). */
   masking?: ToolCommandArgs['masking']
   /** The workspace project this conversation is bound to, when the host knows it. */
@@ -652,6 +660,8 @@ export function createCommandRunner(
       sessionId: args.sessionId,
       workspaceRootPath: args.workspaceRootPath,
       ...(args.fetchImpl ? { fetchImpl: args.fetchImpl } : {}),
+      ...(args.onEgress ? { onEgress: args.onEgress } : {}),
+      ...(args.onDrillDown ? { onDrillDown: args.onDrillDown } : {}),
       ...(args.masking ? { masking: args.masking } : {}),
       ...(args.projectId ? { projectId: args.projectId } : {}),
       ...(args.sessionWorkingDirectory ? { sessionWorkingDirectory: args.sessionWorkingDirectory } : {}),

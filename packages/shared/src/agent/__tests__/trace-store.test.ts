@@ -73,9 +73,52 @@ describe('trace store', () => {
     const bodies = await readdir(join(dir, 'bodies'));
     await Promise.all(bodies.map((name) => unlink(join(dir, 'bodies', name))));
 
-    const list = await listTrace(dir, 2);
+    const list = await listTrace(dir, { limit: 2 });
     expect(list.total).toBe(3);
     expect(list.entries.map((entry) => entry.addedText)).toEqual(['turn 3', 'turn 2']);
+    // The overview is frame-level: the page size does not shrink it.
+    expect(list.summary.requests).toBe(3);
+    expect(list.summary.models).toEqual(['m']);
+  });
+
+  it('treats a subagent run and its answer as the subagent origin', async () => {
+    const turn = await appendTrace(bodyOf(1), { addedText: 'main turn' }, options());
+    const agent = await appendTrace(
+      bodyOf(2),
+      { origin: 'subagent', parentToolUseId: 'toolu_task', agentId: 'agent-1' },
+      options(),
+    );
+    await appendResponse(agent!.id, Buffer.from('{}'), { status: 'ok' }, options());
+
+    const runs = await listTrace(dir, { origin: 'subagent', limit: 10 });
+    expect(runs.total).toBe(2);
+    expect(runs.entries.map((entry) => entry.kind ?? 'request')).toEqual(['response', 'request']);
+    expect(runs.entries[1]!.agentId).toBe('agent-1');
+    expect(turn).toBeDefined();
+  });
+
+  it('filters by span kind and resolved origin, leaving the summary whole', async () => {
+    const turn = await appendTrace(bodyOf(1), { addedText: 'main turn' }, options());
+    await appendResponse(turn!.id, Buffer.from('{}'), { status: 'ok' }, options());
+    const drill = await appendTrace(
+      bodyOf(2),
+      { origin: 'call_llm', parentRequestId: turn!.id, addedText: 'inner' },
+      options(),
+    );
+    await appendResponse(drill!.id, Buffer.from('{}'), { status: 'ok' }, options());
+
+    const requests = await listTrace(dir, { kind: 'request', limit: 10 });
+    expect(requests.total).toBe(2);
+    expect(requests.summary.requests).toBe(2);
+
+    // A response has no origin of its own: it belongs to the request it answers.
+    const main = await listTrace(dir, { origin: 'main', limit: 10 });
+    expect(main.total).toBe(2);
+    expect(main.entries.map((entry) => entry.kind ?? 'request')).toEqual(['response', 'request']);
+
+    const inner = await listTrace(dir, { origin: 'call_llm', limit: 10 });
+    expect(inner.total).toBe(2);
+    expect(inner.entries.map((entry) => entry.kind ?? 'request')).toEqual(['response', 'request']);
   });
 
   it('stores the first body whole and the rest as prefix shares, rebuilding exactly', async () => {
@@ -236,8 +279,8 @@ describe('trace responses', () => {
 
   it('records every attempt of a retried turn, in order', async () => {
     const req = await appendTrace(bodyOf(1), {}, options());
-    await appendResponse(req!.id, Buffer.from('{"attempt":1}'), { status: 'truncated', attempts: 1 }, options());
-    await appendResponse(req!.id, Buffer.from('{"attempt":2}'), { status: 'ok', attempts: 2 }, options());
+    await appendResponse(req!.id, Buffer.from('{"attempt":1}'), { status: 'truncated' }, options());
+    await appendResponse(req!.id, Buffer.from('{"attempt":2}'), { status: 'ok' }, options());
 
     const answers = (await readTrace(dir)).filter((r) => r.entry.kind === 'response');
     expect(answers.map((a) => a.body.toString())).toEqual(['{"attempt":1}', '{"attempt":2}']);

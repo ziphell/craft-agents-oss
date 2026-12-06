@@ -54,8 +54,8 @@ import {
   type WorkspaceInfo,
 } from '@craft-agent/shared/config'
 import type { ActiveSessionInfo, ContextUsageSnapshot, PermissionRisk, SessionProcessingStatus } from '@craft-agent/core/types'
-import { resolveMaskingSettings, MaskingError, unmaskText, restoreValues, restoreTranscript, type MaskingSettings, type MaskingSettingsInput } from '@craft-agent/shared/masking'
-import { getSessionRuntime, getSessionMaskMap, readSessionMaskMap, maskingSettingsFingerprint } from '@craft-agent/shared/agent/masking-hook'
+import { resolveMaskingSettings, MaskingError, unmaskText, restoreValues, restoreTranscript, maskingCodec, MASK_MAP_FILENAME, type MaskingSettings, type MaskingSettingsInput, type MaskingRuntime } from '@craft-agent/shared/masking'
+import { getSessionRuntime, getSessionMaskMap, readSessionMaskMap, maskingSettingsFingerprint, maskingTextSettingsFingerprint, forgetMaskingRuntime } from '@craft-agent/shared/agent/masking-hook'
 import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
 import { loadProjectById, loadProjectConfig } from '@craft-agent/shared/projects'
 import { formatChildReport, type ChildReportEntry } from './child-report'
@@ -124,13 +124,13 @@ import { restoreFiles } from '@craft-agent/shared/utils/bundle-files'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { CraftMcpClient, McpClientPool, McpPoolServer } from '@craft-agent/shared/mcp'
 import { type Session, type SessionEvent, type SessionConversation, type NewConversationResult, type RewindResult, type FileAttachment, type SendMessageOptions, type UnreadSummary, type RemoteSessionTransferPayload, type ImportRemoteSessionTransferResult, RPC_CHANNELS, CodedError, generateMessageId } from '@craft-agent/shared/protocol'
-import { messageToStored, storedToMessage, type Message, type StoredAttachment, type ToolDisplayMeta, type TokenUsage } from '@craft-agent/core/types'
+import { messageToStored, storedToMessage, type Message, type StoredAttachment, type ToolDisplayMeta, type TokenUsage, type AgentEventUsage } from '@craft-agent/core/types'
 import { formatPathsToRelative, formatToolInputPaths, perf, encodeIconToDataUrlAsync, getEmojiIcon, resetSummarizationClient, resolveToolIcon, readFileAttachment, selectSpreadMessages, normalizePath, expandPath } from '@craft-agent/shared/utils'
 import { loadAllSkills, loadSkillBySlug, invalidateSkillsCache, type LoadedSkill } from '@craft-agent/shared/skills'
 import { invalidateContextFileCache } from '@craft-agent/shared/prompts/system'
 import { getToolIconsDir, getMiniModel, modelSupportsImages, resolveImageModel } from '@craft-agent/shared/config'
 import { getDefaultSummarizationModel } from '@craft-agent/shared/config/models'
-import type { SummarizeCallback } from '@craft-agent/shared/sources'
+import type { SummarizeCallback, MaskTextCallback } from '@craft-agent/shared/sources'
 import { type ThinkingLevel, DEFAULT_THINKING_LEVEL, normalizeThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
 import { evaluateAutoLabels, autoLabelMatchToEntry, type AutoLabelMatch } from '@craft-agent/shared/labels/auto'
 import { evaluateSemanticLabelsForMessage } from '../decisions/semantic-labels'
@@ -494,9 +494,10 @@ async function buildServersFromSources(
   sources: LoadedSource[],
   sessionPath?: string,
   tokenRefreshManager?: TokenRefreshManager,
-  summarize?: SummarizeCallback
+  summarize?: SummarizeCallback,
+  maskText?: MaskTextCallback
 ) {
-  return buildServersFromSourcesShared(sources, sessionPath, tokenRefreshManager, summarize, sessionLog)
+  return buildServersFromSourcesShared(sources, sessionPath, tokenRefreshManager, summarize, sessionLog, maskText)
 }
 
 /**
@@ -963,6 +964,14 @@ interface ManagedSession {
   lastFinalMessageId?: string
   // Turn baseline: last final assistant message ID at turn start (runtime-only, not persisted)
   turnStartFinalMessageId?: string
+  /**
+   * Usage the agent reported for the running turn (runtime-only).
+   *
+   * Accumulated into `tokenUsage` for the context/limit display, and also kept
+   * here so the turn's own final message can carry it — the session counter is
+   * cumulative and cannot answer "what did this turn cost".
+   */
+  lastTurnUsage?: AgentEventUsage
   // External session metadata updates seen while processing (applied after turn stop)
   pendingExternalMetadata?: SessionHeader
   // Guard: suppress external metadata revert after programmatic writes (setSessionStatus/setSessionLabels).
@@ -1434,6 +1443,16 @@ export function canSteerTextPayload(
     // Unknown future options conservatively use the full-payload path.
     return true
   })
+}
+
+/** The fields of a stored message that masking rewrites. */
+type MaskedMessageFields = {
+  content: string
+  toolResult?: string
+  toolIntent?: string
+  toolInput?: Record<string, unknown>
+  /** Names are prose; `storedPath`/`markdownPath` inside these stay literal. */
+  attachments?: StoredAttachment[]
 }
 
 export class SessionManager implements ISessionManager {
@@ -2036,7 +2055,7 @@ export class SessionManager implements ISessionManager {
             ...(finished.files.length > 1
               ? ['A rotation started a new file; play them in order.']
               : []),
-            `To understand one: recording_tool understand ${finished.files[0]!.file} --prompt "<question>" ` +
+            `To understand one: understand_tool { path: "${finished.files[0]!.file}", prompt: "<question>" } ` +
               '(no sound, so no transcript).',
           ]
 
@@ -2989,7 +3008,7 @@ export class SessionManager implements ISessionManager {
     )
     // Pass session path so large API responses can be saved to session folder
     const sessionPath = getSessionStoragePath(workspaceRootPath, managed.id)
-    const { mcpServers, apiServers } = await buildServersFromSources(enabledSources, sessionPath, managed.tokenRefreshManager, managed.agent?.getSummarizeCallback())
+    const { mcpServers, apiServers } = await buildServersFromSources(enabledSources, sessionPath, managed.tokenRefreshManager, managed.agent?.getSummarizeCallback(), (text) => this.maskLargeResultText(managed, text))
     const intendedSlugs = enabledSources.map(s => s.config.slug)
 
     await managed.agent.setSourceServers(mcpServers, apiServers, intendedSlugs)
@@ -3261,6 +3280,36 @@ export class SessionManager implements ISessionManager {
   }
 
   /**
+   * The session's masking runtime, or `undefined` when the switch is off.
+   *
+   * Throws when the switch is on and the map or model cannot be opened: a save that quietly
+   * wrote plaintext would defeat the switch.
+   */
+  private async maskingContextFor(
+    managed: ManagedSession,
+  ): Promise<{ settings: MaskingSettings; runtime?: MaskingRuntime }> {
+    const settings = this.maskingSettingsFor(managed)
+    if (!settings.enabled) return { settings }
+    const runtime = await getSessionRuntime(
+      getSessionStoragePath(managed.workspace.rootPath, managed.id),
+      settings,
+    )
+    return { settings, runtime }
+  }
+
+  /**
+   * Mask a bounded large-result text before a summarizer or decision model reads it.
+   *
+   * The caller (`handleLargeResponse`) bounds the text first; the switch being off is an
+   * identity pass, so every call site can pass this unconditionally.
+   */
+  private async maskLargeResultText(managed: ManagedSession, text: string): Promise<string> {
+    const { runtime } = await this.maskingContextFor(managed)
+    if (!runtime) return text
+    return String((await runtime.maskText(text)).masked)
+  }
+
+  /**
    * Mask the snapshot before it is written.
    *
    * The rule the transcript keeps: **memory and screen are plaintext, the file is not.** Masking
@@ -3268,49 +3317,152 @@ export class SessionManager implements ISessionManager {
    * arrives and still leaves nothing readable on disk. Only the prose fields are touched; paths
    * (`attachments[].storedPath`, `markdownPath`) are the app's own index and stay literal, or the
    * attachment would stop opening.
+   *
+   * Incremental: unchanged messages are reused from a per-session cache. A turn emits many saves
+   * (one per tool step), and re-detecting the whole transcript each time was the dominant cost of
+   * masking. The cache is guarded by the settings fingerprint, so any term/type/switch change
+   * invalidates it in one step.
    */
   private async maskStoredSession(managed: ManagedSession, stored: StoredSession): Promise<StoredSession> {
-    const settings = this.maskingSettingsFor(managed)
-    if (!settings.enabled) return stored
-
-    const runtime = await getSessionRuntime(
-      getSessionStoragePath(managed.workspace.rootPath, managed.id),
-      settings,
-    )
+    const { settings, runtime } = await this.maskingContextFor(managed)
     if (!runtime) return stored
 
-    const projection = stored.messages.map(m => ({
-      content: m.content,
-      toolResult: m.toolResult,
-      toolIntent: m.toolIntent,
-      toolInput: m.toolInput,
-    }))
-    const result = await runtime.mask(projection)
-    // Refusing to write is the whole point: a save that silently kept plaintext would be worse
-    // than a save that failed and was retried.
-    if (!result.ok) throw result.failure
+    // Text-only cache: `seal` / `pdfPageWidth` cannot change a text mask, so a picture setting
+    // must not force a full transcript re-run.
+    const signature = maskingTextSettingsFingerprint(settings)
+    let cache = this.maskedMessageCache.get(managed.id)
+    if (!cache || cache.signature !== signature) {
+      cache = { signature, entries: new Map() }
+      this.maskedMessageCache.set(managed.id, cache)
+    }
 
-    const masked = result.masked.payload
-    return { ...stored, messages: stored.messages.map((m, i) => ({ ...m, ...masked[i] })) }
+    type MaskedFields = MaskedMessageFields
+    // Length plus both ends: messages are immutable once stored, and this is O(1) per save
+    // instead of hashing the whole transcript on every tool step.
+    const edge = (value: string | undefined): string =>
+      value === undefined ? '-' : `${value.length}:${value.slice(0, 32)}:${value.slice(-32)}`
+    const fingerprintOf = (message: StoredMessage): string => {
+      const input = message.toolInput === undefined ? '-' : JSON.stringify(message.toolInput)
+      const names = message.attachments?.length
+        ? message.attachments.map((attachment) => attachment.name ?? '').join('\u0000')
+        : '-'
+      return [
+        message.id,
+        edge(message.content),
+        edge(message.toolResult),
+        edge(message.toolIntent),
+        edge(input),
+        edge(names),
+      ].join('|')
+    }
+
+    const fields: Array<MaskedFields | undefined> = new Array(stored.messages.length)
+    const pending: Array<{ index: number; fingerprint: string }> = []
+    stored.messages.forEach((message, index) => {
+      const fingerprint = fingerprintOf(message)
+      const hit = cache!.entries.get(message.id)
+      if (hit && hit.fingerprint === fingerprint) {
+        fields[index] = hit.fields
+      } else {
+        pending.push({ index, fingerprint })
+      }
+    })
+
+    if (pending.length > 0) {
+      const projection = pending.map(({ index }) => {
+        const message = stored.messages[index]!
+        return {
+          content: message.content,
+          toolResult: message.toolResult,
+          toolIntent: message.toolIntent,
+          toolInput: message.toolInput,
+        }
+      })
+      const result = await runtime.mask(projection)
+      // Refusing to write is the whole point: a save that silently kept plaintext would be worse
+      // than a save that failed and was retried.
+      if (!result.ok) throw result.failure
+
+      // Attachment names are prose the model reads, but their paths are the app's index and must
+      // stay literal — so they are masked here, field by field, not through the payload walk.
+      const nameSlots: Array<{ index: number; offset: number; name: string }> = []
+      for (const { index } of pending) {
+        stored.messages[index]!.attachments?.forEach((attachment, offset) => {
+          if (attachment.name) nameSlots.push({ index, offset, name: attachment.name })
+        })
+      }
+      const maskedNames = nameSlots.length > 0
+        ? await runtime.maskLines(nameSlots.map((slot) => slot.name))
+        : []
+      const maskedNameBySlot = new Map<string, string>()
+      nameSlots.forEach((slot, position) => {
+        const masked = maskedNames[position]
+        if (masked) maskedNameBySlot.set(`${slot.index}:${slot.offset}`, String(masked.masked))
+      })
+
+      const masked = result.masked.payload
+      pending.forEach(({ index, fingerprint }, offset) => {
+        const message = stored.messages[index]!
+        const attachments = message.attachments?.map((attachment, attachmentIndex) => {
+          const maskedName = maskedNameBySlot.get(`${index}:${attachmentIndex}`)
+          return maskedName ? { ...attachment, name: maskedName } : attachment
+        })
+        const next = {
+          ...(masked[offset] ?? { content: message.content }),
+          ...(attachments ? { attachments } : {}),
+        } as MaskedMessageFields
+        fields[index] = next
+        cache!.entries.set(message.id, { fingerprint, fields: next })
+      })
+    }
+
+    // The carried summary is a header field, not a message: mask it here too, or a summary
+    // created while masking was off would stay plaintext on disk after the switch is turned on.
+    const summary = stored.transferredSessionSummary
+      ? String((await runtime.maskText(stored.transferredSessionSummary)).masked)
+      : undefined
+
+    return {
+      ...stored,
+      ...(summary !== undefined ? { transferredSessionSummary: summary } : {}),
+      messages: stored.messages.map((m, i) => ({ ...m, ...(fields[i] ?? {}) })),
+    }
   }
 
   private enqueuePersist(managed: ManagedSession): void {
     try {
       const id = managed.id
-      // One chain per session: masking is async, and two saves must not land out of order — an
-      // older snapshot arriving last would resurrect text the newer one had masked.
-      const previous = this.persistChains.get(id) ?? Promise.resolve()
-      const next = previous
-        .catch(() => undefined)
-        .then(async () => {
-          const snapshot = this.buildStoredSession(managed)
-          try {
-            sessionPersistenceQueue.enqueue(await this.maskStoredSession(managed, snapshot))
-          } catch (error) {
-            sessionLog.error(`[masking] refusing to persist session ${id}:`, error)
-          }
+      let state = this.persistStates.get(id)
+      if (!state) {
+        let resolveIdle!: () => void
+        const idle = new Promise<void>((resolve) => {
+          resolveIdle = resolve
         })
-      this.persistChains.set(id, next)
+        state = { running: false, dirty: false, idle, resolveIdle }
+        this.persistStates.set(id, state)
+      }
+      // A save already queued will pick this message up on its next pass, so rapid events
+      // coalesce instead of each masking the whole transcript.
+      state.dirty = true
+      if (state.running) return
+      state.running = true
+      void (async () => {
+        try {
+          while (state!.dirty) {
+            state!.dirty = false
+            const snapshot = this.buildStoredSession(managed)
+            try {
+              sessionPersistenceQueue.enqueue(await this.maskStoredSession(managed, snapshot))
+            } catch (error) {
+              sessionLog.error(`[masking] refusing to persist session ${id}:`, error)
+            }
+          }
+        } finally {
+          state!.running = false
+          this.persistStates.delete(id)
+          state!.resolveIdle()
+        }
+      })()
     } catch (error) {
       sessionLog.error(`Failed to queue session ${managed.id} for persistence:`, error)
     }
@@ -3322,7 +3474,9 @@ export class SessionManager implements ISessionManager {
   async flushSession(sessionId: string): Promise<void> {
     // The masking step runs before the write is queued, so a flush that did not wait for it
     // would report "flushed" while the newest message was still unmasked in the chain.
-    await this.persistChains.get(sessionId)?.catch(() => undefined)
+    // A save requested while we wait joins the same state and is covered by `idle`.
+    const state = this.persistStates.get(sessionId)
+    if (state) await state.idle.catch(() => undefined)
     await sessionPersistenceQueue.flush(sessionId)
   }
 
@@ -4098,6 +4252,12 @@ export class SessionManager implements ISessionManager {
     }
 
     // Use storage layer to create and persist the session
+    // A branch keeps the source's masking overrides; a spawned child is handed its parent's by
+    // the caller. Without this a child/fork could be born with a looser policy than its parent.
+    const inheritedMasking = options?.masking
+      ?? (validatedBranch
+        ? (this.sessions.get(validatedBranch.sourceSessionId)?.masking ?? validatedBranch.sourceSession.masking)
+        : undefined)
     const storedSession = await createStoredSession(workspaceRootPath, {
       name: options?.name,
       permissionMode: defaultPermissionMode,
@@ -4123,6 +4283,7 @@ export class SessionManager implements ISessionManager {
       // The workspace-default fallback stays dynamic — freezing it into the header would
       // pin every ordinary session to the defaults as of its creation time.
       enabledSourceSlugs: options?.enabledSourceSlugs,
+      masking: inheritedMasking,
     })
 
     // Branch: copy messages from source session up to and including the branch point
@@ -4665,8 +4826,23 @@ export class SessionManager implements ISessionManager {
   return `This turn was not sent: masking failed (${errors} field(s)). Nothing left the machine. Check the log for the field that failed.`
 }
 
-  /** Serialises the async masking step ahead of each save, per session. */
-  private persistChains = new Map<string, Promise<void>>()
+  /** One masking pass per session; `dirty` coalesces rapid saves into that pass. */
+  private persistStates = new Map<
+    string,
+    { running: boolean; dirty: boolean; idle: Promise<void>; resolveIdle: () => void }
+  >()
+
+  /**
+   * Masked form of each stored message, keyed by message id.
+   *
+   * `signature` is the masking settings fingerprint: a term list, per-type switch or the
+   * switch itself changing drops every entry. The cache is per session and cleared when a
+   * conversation is reset or archived, because those message ids will not come back.
+   */
+  private maskedMessageCache = new Map<
+    string,
+    { signature: string; entries: Map<string, { fingerprint: string; fields: MaskedMessageFields }> }
+  >()
 
   private async upgradeTranscriptForMasking(
     managed: ManagedSession,
@@ -4676,6 +4852,8 @@ export class SessionManager implements ISessionManager {
     const runtime = await getSessionRuntime(dir, settings)
     if (!runtime) return
 
+    // The transcript is about to be rewritten; any cached masked form describes the old state.
+    this.maskedMessageCache.delete(managed.id)
     await this.ensureMessagesLoaded(managed)
     const { messages, detected, residual, report } = await runtime.upgradeHistoryForMasking(managed.messages)
 
@@ -4717,6 +4895,8 @@ export class SessionManager implements ISessionManager {
    */
   private async restoreTranscriptAfterMasking(managed: ManagedSession): Promise<void> {
     const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
+    // Memory goes back to plaintext, so a cached masked form must not be reused by the next save.
+    this.maskedMessageCache.delete(managed.id)
     const map = await getSessionMaskMap(dir)
     if (!map) {
       // Nothing was ever masked under a map we can read (or the map is gone): there is nothing to
@@ -4725,6 +4905,12 @@ export class SessionManager implements ISessionManager {
       managed.transcriptMasked = false
       this.persistSession(managed)
       return
+    }
+
+    // The carried summary lives in the header, so restoring only the messages would leave a
+    // masked one-shot summary behind after the person turned the switch off.
+    if (managed.transferredSessionSummary) {
+      managed.transferredSessionSummary = unmaskText(managed.transferredSessionSummary, map).text
     }
 
     await this.ensureMessagesLoaded(managed)
@@ -4779,6 +4965,11 @@ export class SessionManager implements ISessionManager {
       if (restored.toolResult) restored.toolResult = unmaskText(restored.toolResult, map).text
       if (restored.toolIntent) restored.toolIntent = unmaskText(restored.toolIntent, map).text
       if (restored.toolInput) restored.toolInput = restoreValues(restored.toolInput, map).value
+      if (restored.attachments?.length) {
+        restored.attachments = restored.attachments.map((attachment) =>
+          attachment.name ? { ...attachment, name: unmaskText(attachment.name, map).text } : attachment,
+        )
+      }
       return restored
     })
   }
@@ -5266,6 +5457,7 @@ export class SessionManager implements ISessionManager {
       // Wire up large response handling in the MCP pool (all backends)
       if (managed.mcpPool && managed.agent) {
         managed.mcpPool.setSummarizeCallback(managed.agent.getSummarizeCallback())
+        managed.mcpPool.setMaskTextCallback((text) => this.maskLargeResultText(managed, text))
       }
 
       // Wire up browser pane tools — merge BrowserPaneFns into session callbacks
@@ -5894,7 +6086,7 @@ export class SessionManager implements ISessionManager {
                       `[recording-finished] The recording you started of tab ${finished.tabId} has finished`,
                       `(${finished.seconds}s) and is saved at: ${finished.file}`,
                       `Sidecar beside it: ${sidecar} — what happened, with ms; read it first.`,
-                      `To understand it: recording_tool understand ${finished.file} --prompt "<question>"; a transcript: recording_tool audio ${finished.file} --out words.wav, then asr_tool transcribe words.wav`,
+                      `To understand it: understand_tool { path: "${finished.file}", prompt: "<question>" }; a transcript: recording_tool audio ${finished.file} --out words.wav, then asr_tool transcribe words.wav`,
                     ].join('\n'),
                     [],
                     [],
@@ -6572,6 +6764,9 @@ export class SessionManager implements ISessionManager {
           projectId: request.projectId ?? managed.projectId,
           // A subtask of a session working in a mode keeps working in it.
           mode: managed.mode,
+          // Masking is inherited, not re-resolved: a child born under a looser policy would
+          // read files and send them out while its parent is masked.
+          ...(managed.masking ? { masking: managed.masking } : {}),
           // …and in the same browser profile, like its working directory: a child that fell back
           // to the workspace default would land in another profile's window than its parent's.
           ...(managed.browserProfile ? { browserProfile: managed.browserProfile } : {}),
@@ -7004,7 +7199,7 @@ export class SessionManager implements ISessionManager {
         const allEnabledSources = getSourcesBySlugs(workspaceRootPath, managed.enabledSourceSlugs || [])
         // Pass session path so large API responses can be saved to session folder
         const sessionPath = getSessionStoragePath(workspaceRootPath, managed.id)
-        const { mcpServers, apiServers, errors } = await buildServersFromSources(allEnabledSources, sessionPath, managed.tokenRefreshManager, managed.agent?.getSummarizeCallback())
+        const { mcpServers, apiServers, errors } = await buildServersFromSources(allEnabledSources, sessionPath, managed.tokenRefreshManager, managed.agent?.getSummarizeCallback(), (text) => this.maskLargeResultText(managed, text))
 
         if (errors.length > 0) {
           sessionLog.warn(`Source build errors during auto-enable:`, errors)
@@ -7796,7 +7991,7 @@ export class SessionManager implements ISessionManager {
       const sources = getSourcesBySlugs(workspaceRootPath, sourceSlugs)
       // Pass session path so large API responses can be saved to session folder
       const sessionPath = getSessionStoragePath(workspaceRootPath, sessionId)
-      const { mcpServers, apiServers, errors } = await buildServersFromSources(sources, sessionPath, managed.tokenRefreshManager, managed.agent.getSummarizeCallback())
+      const { mcpServers, apiServers, errors } = await buildServersFromSources(sources, sessionPath, managed.tokenRefreshManager, managed.agent.getSummarizeCallback(), (text) => this.maskLargeResultText(managed, text))
       if (errors.length > 0) {
         sessionLog.warn(`Source build errors:`, errors)
       }
@@ -8473,6 +8668,13 @@ export class SessionManager implements ISessionManager {
     if (options?.withSummary) {
       try {
         carriedSummary = await this.summarizeSessionConversation(managed)
+        if (carriedSummary) {
+          // The summary is stored in the session header (which is not masked on the way to
+          // disk) and injected into the next turn. Run it through the same session map so a
+          // value the model echoed back cannot become a plaintext copy on disk.
+          const { runtime } = await this.maskingContextFor(managed)
+          if (runtime) carriedSummary = String((await runtime.maskText(carriedSummary)).masked)
+        }
       } catch (error) {
         sessionLog.warn(`[reset] Summary failed for ${sessionId}:`, error)
         carriedSummary = null
@@ -8979,6 +9181,20 @@ export class SessionManager implements ISessionManager {
   }
 
   /**
+   * Build, mask and write the current snapshot, throwing if masking refuses.
+   *
+   * Used where "written" is a promise the user is about to rely on — archiving a conversation
+   * renames `session.jsonl` rather than rewriting it, so a masked write has to land first.
+   */
+  private async persistSessionNow(managed: ManagedSession): Promise<void> {
+    if (!managed.messagesLoaded) this.hydrateMessagesForColdPersist(managed)
+    const snapshot = this.buildStoredSession(managed)
+    const masked = await this.maskStoredSession(managed, snapshot)
+    sessionPersistenceQueue.enqueue(masked)
+    await sessionPersistenceQueue.flush(managed.id)
+  }
+
+  /**
    * Let go of the live agent and land pending writes before a file swap.
    *
    * Returns the id the live stretch will be archived under. The queue's remembered
@@ -8986,6 +9202,11 @@ export class SessionManager implements ISessionManager {
    * follows the swap is not merged with the archived header's metadata.
    */
   private async swapPrecondition(managed: ManagedSession): Promise<string | undefined> {
+    // `/reset` and a conversation switch archive `session.jsonl` by renaming it. With masking
+    // on, the file has to already be the masked snapshot; a failed mask must abort the swap
+    // instead of leaving plaintext in `conversations/`.
+    const { runtime } = await this.maskingContextFor(managed)
+    if (runtime) await this.persistSessionNow(managed)
     await this.flushSession(managed.id)
     sessionPersistenceQueue.cancel(managed.id)
     await this.disposeManagedAgentRuntime(managed, 'conversation swap')
@@ -9005,6 +9226,10 @@ export class SessionManager implements ISessionManager {
     managed.messages = []
     managed.messagesLoaded = true
     managed.sdkSessionId = undefined
+    // This is a brand-new transcript: it has not been through the lazy upgrade, and inheriting
+    // `true` from the stretch that was just archived would make the marker describe another
+    // conversation. The next send upgrades the (empty) transcript cheaply.
+    managed.transcriptMasked = false
     managed.tokenUsage = { ...DEFAULT_TOKEN_USAGE }
     managed.conversationId = conversationId
     managed.conversationStartedAt = startedAt
@@ -9015,6 +9240,8 @@ export class SessionManager implements ISessionManager {
     managed.lastFinalMessageId = undefined
     managed.wasInterrupted = false
     managed.pendingCompactionNotice = false
+    // The archived conversation's message ids never come back; the masked forms are dead weight.
+    this.maskedMessageCache.delete(managed.id)
   }
 
   async deleteSession(sessionId: string): Promise<void> {
@@ -9060,6 +9287,8 @@ export class SessionManager implements ISessionManager {
       this.deltaFlushTimers.delete(sessionId)
     }
     this.pendingDeltas.delete(sessionId)
+    this.maskedMessageCache.delete(sessionId)
+    this.persistStates.delete(sessionId)
     clearBrowserProfilePromptState(sessionId)
     clearAndroidPhonePromptState(sessionId)
     clearBrowserHostState(sessionId)
@@ -9427,6 +9656,7 @@ export class SessionManager implements ISessionManager {
     managed.streamingTurnId = undefined
     managed.processingGeneration++
     managed.turnStartFinalMessageId = this.getLastFinalAssistantMessageId(managed.messages)
+    managed.lastTurnUsage = undefined
     // A new turn: an auto-retry of this one already carries the earlier turn's steers.
     managed.turnSteers = []
 
@@ -9556,7 +9786,7 @@ export class SessionManager implements ISessionManager {
     if (hasSources) {
       const sessionPath = getSessionStoragePath(workspaceRootPath, sessionId)
       // Single fresh build — tokens already refreshed above.
-      const { mcpServers, apiServers, errors } = await buildServersFromSources(sources, sessionPath, managed.tokenRefreshManager, agent.getSummarizeCallback())
+      const { mcpServers, apiServers, errors } = await buildServersFromSources(sources, sessionPath, managed.tokenRefreshManager, agent.getSummarizeCallback(), (text) => this.maskLargeResultText(managed, text))
       if (errors.length > 0) {
         sessionLog.warn(`Source build errors:`, errors)
       }
@@ -10474,11 +10704,23 @@ export class SessionManager implements ISessionManager {
       ? managed.messages.find(m => m.id === currentFinalMessageId)?.content
       : undefined
 
+    // This turn's own usage, scoped like `finalText`: a turn that produced no
+    // new final message has no response to carry it. Attached to the message so
+    // the footer can show it after a reload (the session counter is cumulative
+    // and cannot answer "what did this turn use").
+    const turnUsage = didReceiveNewFinalMessage ? managed.lastTurnUsage : undefined
+    managed.lastTurnUsage = undefined
+    if (turnUsage && currentFinalMessageId) {
+      const finalMessage = managed.messages.find(m => m.id === currentFinalMessageId)
+      if (finalMessage) finalMessage.usage = turnUsage
+    }
+
     this.sendEvent({
       type: 'complete',
       sessionId,
       tokenUsage: managed.tokenUsage,
       hasUnread: managed.hasUnread,  // Propagate unread state to renderer
+      ...(turnUsage ? { usage: turnUsage } : {}),
       // The turn's final text, only when this turn produced a new final message
       // (`didReceiveNewFinalMessage` already scopes it — a turn that ended on a
       // tool call must not re-send an earlier turn's reply). The renderer uses
@@ -11443,6 +11685,11 @@ export class SessionManager implements ISessionManager {
     } else {
       managed.masking = { ...(managed.masking ?? {}), enabled }
     }
+    // The runtime caches its settings at open time, and the masked-message cache is guarded by
+    // the settings fingerprint. Drop both so this change applies to the very next save/turn
+    // instead of at the next app restart.
+    forgetMaskingRuntime(getSessionStoragePath(managed.workspace.rootPath, managed.id))
+    this.maskedMessageCache.delete(managed.id)
     this.persistSession(managed)
     const effective = enabled === null
       ? `inherited (${this.maskingStateFor(managed).source})`
@@ -11513,7 +11760,14 @@ export class SessionManager implements ISessionManager {
         resolvedLanguage: i18n.resolvedLanguage ?? null,
         titleLanguage: titleLanguage ?? null,
       })
-      const title = await agent.generateTitle(userMessage, { language: titleLanguage })
+      // The title prompt is a model egress. Mask the source with the session map, then map the
+      // placeholders in the returned title back so the UI keeps showing real values.
+      const { runtime: titleRuntime } = await this.maskingContextFor(managed)
+      const titleSource = titleRuntime
+        ? String((await titleRuntime.maskText(userMessage)).masked)
+        : userMessage
+      const rawTitle = await agent.generateTitle(titleSource, { language: titleLanguage })
+      const title = rawTitle && titleRuntime ? unmaskText(rawTitle, titleRuntime.map).text : rawTitle
       if (title && managed.autoTitle !== undefined && managed.name !== managed.autoTitle) {
         // Renamed while the title was generating: the user's (or an external) name wins.
         sessionLog.info(`[generateTitle] Session ${managed.id} was renamed meanwhile, keeping "${managed.name}"`)
@@ -12470,6 +12724,8 @@ export class SessionManager implements ISessionManager {
           if (event.usage.contextWindow) {
             managed.tokenUsage.contextWindow = event.usage.contextWindow
           }
+          // Keep this turn's own figures for its final message (see ManagedSession).
+          managed.lastTurnUsage = event.usage
         }
         break
 
@@ -12925,6 +13181,18 @@ export class SessionManager implements ISessionManager {
 
     if (messages.length === 0) return null
 
+    // The mini model may live on a different connection from the session, and this is a model
+    // egress like any other: it must see the masked transcript, never the plaintext memory.
+    // A summary is background work, so a field that cannot be masked is redacted rather than
+    // failing the reset/transfer outright.
+    const { runtime: summaryRuntime } = await this.maskingContextFor(managed)
+    let summaryMessages = messages
+    if (summaryRuntime) {
+      const masked = await summaryRuntime.mask(messages, { onFailure: 'redact' })
+      if (!masked.ok) throw masked.failure
+      summaryMessages = masked.masked.payload
+    }
+
     const workspaceRootPath = managed.workspace.rootPath
     const wsConfig = loadWorkspaceConfig(workspaceRootPath)
     const defaultModel = wsConfig?.defaults?.model
@@ -12968,13 +13236,46 @@ export class SessionManager implements ISessionManager {
     })
 
     try {
-      return await generateConversationSummary(messages, agent.runMiniCompletion.bind(agent))
+      return await generateConversationSummary(summaryMessages, agent.runMiniCompletion.bind(agent))
     } finally {
       agent.destroy()
     }
   }
 
-  async exportRemoteSessionTransfer(sessionId: string, workspaceId: string): Promise<RemoteSessionTransferPayload | null> {
+  /**
+   * Would importing this session into `targetWorkspaceId` have to fall back to a summary?
+   *
+   * Mirrors the fork branch of `importSession`: a compatible provider on the target keeps the
+   * SDK session and resumes, so generating a summary would spend a model call (and an egress)
+   * on text nobody reads.
+   */
+  shouldGenerateTransferSummary(sessionId: string, targetWorkspaceId: string): boolean {
+    const managed = this.sessions.get(sessionId)
+    if (!managed) return false
+    if (!managed.sdkSessionId) return true
+    const sourceProviderType = managed.llmConnection
+      ? getLlmConnection(managed.llmConnection)?.providerType
+      : undefined
+    if (!sourceProviderType) return true
+    const target = getWorkspaceByNameOrId(targetWorkspaceId)
+    if (!target) return true
+    return !this.findCompatibleLlmConnection(target.rootPath, sourceProviderType)
+  }
+
+  /**
+   * Generate the summary attached to a transfer.
+   *
+   * `restoreSummary` decides who owns the placeholders:
+   * - bundle transfer (default, `false`): the bundle carries this session's `masking.map`, so
+   *   the masked summary is resolvable at the target and no plaintext has to cross;
+   * - summary-only import (`true`): no map travels, so the source restores the summary and the
+   *   target re-masks it with its own workspace config.
+   */
+  async exportRemoteSessionTransfer(
+    sessionId: string,
+    workspaceId: string,
+    options: { restoreSummary?: boolean } = {},
+  ): Promise<RemoteSessionTransferPayload | null> {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       sessionLog.warn(`[dispatch] Cannot export remote transfer: ${sessionId} not found`)
@@ -12994,11 +13295,18 @@ export class SessionManager implements ISessionManager {
     this.persistSession(managed)
     await sessionPersistenceQueue.flush(sessionId)
 
-    const summary = await this.summarizeSessionConversation(managed)
-    if (!summary) {
+    const rawSummary = await this.summarizeSessionConversation(managed)
+    if (!rawSummary) {
       sessionLog.warn(`[dispatch] Failed to generate remote transfer summary for ${sessionId}`)
       return null
     }
+
+    // Bundle transfers carry the map, so the target can resolve this session's placeholders;
+    // keep them and let no plaintext cross. Only the summary-only import, which has no map,
+    // asks for the restored form (the target then re-masks it with its own config).
+    const summary = options.restoreSummary
+      ? await this.restoreTransferSummary(managed, rawSummary)
+      : rawSummary
 
     return {
       sourceSessionId: managed.id,
@@ -13008,6 +13316,22 @@ export class SessionManager implements ISessionManager {
       permissionMode: managed.permissionMode,
       summary,
     }
+  }
+
+  /** Put real values back into a handoff summary; unknown placeholders are left and logged. */
+  private async restoreTransferSummary(managed: ManagedSession, summary: string): Promise<string> {
+    const map = await getSessionMaskMap(
+      getSessionStoragePath(managed.workspace.rootPath, managed.id),
+    )
+    if (!map) return summary
+    const restored = unmaskText(summary, map)
+    if (restored.unknown.length > 0) {
+      sessionLog.warn(
+        `[dispatch] ${restored.unknown.length} placeholder(s) in the transfer summary for ` +
+        `${managed.id} had no map entry and were left as-is`,
+      )
+    }
+    return restored.text
   }
 
   async importRemoteSessionTransfer(
@@ -13030,7 +13354,21 @@ export class SessionManager implements ISessionManager {
       throw new Error(`Transferred session ${session.id} was not created`)
     }
 
-    managed.transferredSessionSummary = payload.summary.trim()
+    // The imported session lives in this workspace, so **this** workspace's masking
+    // configuration decides what its model and disk see. The payload arrives with real values
+    // (or with placeholders this side cannot resolve); mask it with the new session's own map
+    // so the header, the first turn and tool-argument restoration all agree.
+    let summary = payload.summary.trim()
+    try {
+      const { runtime } = await this.maskingContextFor(managed)
+      if (runtime) summary = String((await runtime.maskText(summary)).masked)
+    } catch (error) {
+      // Fail closed: never keep a session whose summary this workspace's masking could not cover.
+      await this.deleteSession(session.id).catch(() => undefined)
+      throw error
+    }
+
+    managed.transferredSessionSummary = summary
     managed.transferredSessionSummaryApplied = false
     this.persistSession(managed)
     await sessionPersistenceQueue.flush(session.id)
@@ -13099,6 +13437,25 @@ export class SessionManager implements ISessionManager {
       throw new Error('Invalid session bundle')
     }
 
+    // A masked transcript is only usable if the bundle's map opens with this machine's key.
+    // Transfers stay inside one server, so that is normally true; if it is not, refusing the
+    // import beats accepting a session whose every placeholder would stay unreadable.
+    if (bundle.session.header.transcriptMasked) {
+      const mapFile = bundle.files.find((file) => file.relativePath === MASK_MAP_FILENAME)
+      if (!mapFile) {
+        throw new Error('Cannot import: the session is masked but its masking map is missing')
+      }
+      try {
+        maskingCodec().decode(Buffer.from(mapFile.contentBase64, 'base64'))
+      } catch (error) {
+        throw new Error(
+          `Cannot import: the session's masking map cannot be opened on this machine (${
+            error instanceof Error ? error.message : String(error)
+          })`,
+        )
+      }
+    }
+
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace) {
       throw new Error(`Workspace ${workspaceId} not found`)
@@ -13151,6 +13508,11 @@ export class SessionManager implements ISessionManager {
       transferredSessionSummary: header.transferredSessionSummary,
       transferredSessionSummaryKind: header.transferredSessionSummaryKind,
       transferredSessionSummaryApplied: header.transferredSessionSummaryApplied,
+      // Content state, not a setting: the imported transcript really is masked. Copying it is
+      // what lets a target whose switch is off restore it with the bundled map, and lets a
+      // target whose switch is on skip a pointless re-upgrade. `header.masking` (the source's
+      // session override) is deliberately NOT copied — the target workspace's config governs.
+      transcriptMasked: header.transcriptMasked,
       messages: bundle.session.messages,
       tokenUsage: header.tokenUsage ?? DEFAULT_TOKEN_USAGE,
     }

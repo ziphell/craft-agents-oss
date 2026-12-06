@@ -23,7 +23,7 @@ import {
 } from "@/components/ui/styled-dropdown"
 import { cn } from "@/lib/utils"
 import { Check, ChevronDown, Eye, EyeOff, Loader2 } from "lucide-react"
-import { pickTierDefaults, resolveTierModels, type PiModelInfo } from "./tier-models"
+import { pickTierDefaults, resolveTierModels, tierSlotCount, type PiModelInfo } from "./tier-models"
 import {
   resolveCustomEndpointPayload,
   resolvePiAuthProviderForSubmit,
@@ -344,7 +344,14 @@ export function ApiKeyInput({
 
       if (hydratedTierProviderRef.current !== provider) {
         const preselectedModelIds = initialValues?.models?.map(m => typeof m === 'string' ? m : m.id)
-        const tiers = resolveTierModels(result.models, provider === initialPreset ? preselectedModelIds : undefined)
+        const isInitialProvider = provider === initialPreset
+        const tiers = resolveTierModels(
+          result.models,
+          isInitialProvider ? preselectedModelIds : undefined,
+          // `fastModel` is stored separately from the positional list, so it
+          // still identifies the Fast tier after duplicate picks collapse.
+          isInitialProvider ? initialValues?.fastModel : undefined,
+        )
         setBestModel(tiers.best)
         setDefaultModel(tiers.default_)
         setCheapModel(tiers.cheap)
@@ -362,8 +369,10 @@ export function ApiKeyInput({
     loadPiModels(activePreset)
   }, [activePreset, loadPiModels])
 
-  // Whether to show 3 tier dropdowns instead of text input
+  // Whether to show tier dropdowns instead of a text input
   const hasPiModels = isPiApiKeyFlow && piModels.length > 0 && !isDefaultProviderPreset && activePreset !== 'custom' && !isBedrock
+  // 3 slots for 3+ models, 2 for a pair, 1 for a single-model catalog.
+  const tierSlots = tierSlotCount(piModels.length)
 
   /**
    * Seed the model rows from a preset's recommended list.
@@ -465,18 +474,28 @@ export function ApiKeyInput({
 
     // Pi API key flow with tier dropdowns — submit selected models
     if (hasPiModels) {
-      if (!bestModel || !defaultModel || !cheapModel) {
+      // Only as many tiers as the provider actually has models: Best/Balanced/
+      // Fast for 3+, primary + fast for 2, a single model for 1. Forcing three
+      // slots onto a two-model catalog (DeepSeek) just repeats ids, which
+      // storage collapses on save.
+      const usesFast = tierSlots >= 2
+      const usesBalanced = tierSlots >= 3
+      if (!bestModel || (usesBalanced && !defaultModel) || (usesFast && !cheapModel)) {
         setModelError('Please select a model for each tier.')
         return
       }
-      const models: string[] = [bestModel, defaultModel, cheapModel]
+      const models: string[] = usesBalanced
+        ? [bestModel, defaultModel, cheapModel]
+        : usesFast
+          ? [bestModel, cheapModel]
+          : [bestModel]
       onSubmit({
         apiKey: apiKey.trim(),
         baseUrl: baseUrl.trim() || undefined,
         connectionDefaultModel: bestModel,
-        // The tiers are Best / Balanced / Fast, so the Fast pick is this
-        // connection's small/fast model (titles, summaries).
-        connectionFastModel: cheapModel,
+        // With two or more models the Fast pick is this connection's
+        // small/fast model (titles, summaries); with one model it is the same.
+        connectionFastModel: usesFast ? cheapModel : bestModel,
         models,
         piAuthProvider: effectivePiAuthProvider,
         modelSelectionMode: 'userDefined3Tier',
@@ -602,11 +621,22 @@ export function ApiKeyInput({
     })
   }
 
-  const tierConfigs = [
-    { label: 'Best', desc: 'most capable', value: bestModel, onChange: setBestModel },
-    { label: 'Balanced', desc: 'good for everyday use', value: defaultModel, onChange: setDefaultModel },
-    { label: 'Fast', desc: 'summarization & utility', value: cheapModel, onChange: setCheapModel },
-  ]
+  // One dropdown per role the provider can actually fill. Catalogs with fewer
+  // than three models drop the meaningless Balanced slot (DeepSeek has two).
+  const tierConfigs = tierSlots >= 3
+    ? [
+        { label: 'Best', desc: 'most capable', value: bestModel, onChange: setBestModel },
+        { label: 'Balanced', desc: 'good for everyday use', value: defaultModel, onChange: setDefaultModel },
+        { label: 'Fast', desc: 'summarization & utility', value: cheapModel, onChange: setCheapModel },
+      ]
+    : tierSlots === 2
+      ? [
+          { label: 'Best', desc: 'primary model', value: bestModel, onChange: setBestModel },
+          { label: 'Fast', desc: 'summarization & utility', value: cheapModel, onChange: setCheapModel },
+        ]
+      : [
+          { label: 'Model', desc: 'used for every call', value: bestModel, onChange: setBestModel },
+        ]
   const activeTierConfig = openTier ? tierConfigs.find(t => t.label === openTier) : null
 
   return (

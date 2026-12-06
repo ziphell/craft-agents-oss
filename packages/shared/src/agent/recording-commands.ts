@@ -1,10 +1,9 @@
 /**
- * `recording_tool` — recording work: what a file is, the frames inside it, and one answer about it.
+ * `recording_tool` — recording work: what a file is, the frames inside it, and its sound.
  *
  * `probe` / `frames` / `audio` are local primitives: one file in, one answer out, decoded by the
- * browser the app already ships. `understand` is the one verb that asks a model: it composes those
- * primitives (sound as MP3, a few frames) into a single question. Keeping the primitives separate
- * is what lets the same frames be looked at, kept, or sent somewhere else.
+ * browser the app already ships. Asking a model one question about the recording is a different
+ * surface, and therefore a different door: `understand_tool`.
  */
 
 import { isAbsolute, join } from 'node:path'
@@ -21,11 +20,10 @@ import {
   resolveLocalPath,
 } from './command-cli.ts';
 import { resolveContentFolders, resolveFilePath } from './content-paths.ts'
-import type { BrowserPaneFns } from './browser-pane.ts'
 import { frameFileName } from '../recording/sampler-script.ts'
 import { encodeWavFileToMp3, type Mp3Bitrate } from '../media/mp3.ts'
 import { understandCapabilities } from '../media/workspace-model.ts'
-import { understandRecording, DEFAULT_UNDERSTAND_FRAMES, MAX_UNDERSTAND_FRAMES, understandRouteMenu, type UnderstandMode } from './understand-recording.ts'
+import { understandRouteMenu } from './understand-media.ts'
 
 export { frameFileName }
 
@@ -124,22 +122,13 @@ export function getRecordingToolHelp(): string {
     '  audio <path> --out <file> [--format wav|mp3] [--bitrate <kbps>]',
     '        the sound as 16 kHz mono WAV (default) or MP3 (32 kbps unless --bitrate); the WAV is',
     '        what asr_tool reads. The name decides unless --format is given.',
-    '  understand <path> --prompt "<question>" [--frames <n|off>] [--audio off] [--mode <mode>]',
-    '        one answer about the recording. The route is chosen from the person\'s settings:',
-    '        video (a short clip sent whole), frames-audio, audio, frames, transcript, or',
-    '        transcript-frames. --mode names one of those; auto (the default) takes the',
-    '        highest-fidelity route the file and settings allow — name a mode for a cheaper or',
-    '        narrower one. --audio off ignores the soundtrack; --frames off drops the picture, so',
-    '        no route that reads it is chosen. A mode these knobs make impossible is refused',
-    '        rather than silently replaced. Sound and video go to the person\'s Omni',
-    '        model; pictures alone go to a vision-capable model, and speech recognition can stand',
-    '        in for the soundtrack. Up to 30 minutes. Without an Omni model, a recording with',
-    '        sound is read from a transcript or its frames; a route that leaves sound or picture',
-    '        behind says so in the reply.',
     '',
-    'For one answer about the whole recording use `understand` — a single call that uses the sound',
-    'and as many frames as its route allows. To ask about pictures you already hold, compose:',
-    '`frames` then `call_llm` with the images and their moments. Speech-to-text is `asr_tool`.',
+    'One answer about the whole recording is a different door: understand_tool { path, prompt }.',
+    'It picks the route the person\'s models allow (a short clip sent whole, frames + sound, one',
+    'modality, or a transcript) and up to 30 minutes.',
+    '',
+    'For pictures you already hold, compose: `frames` then `call_llm` with the images and their',
+    'moments. Speech-to-text is `asr_tool`.',
     '',
     '<path> is the recording; a relative path counts from the conversation’s own folder. An',
     'absolute path is taken as it is. The decoding is',
@@ -192,7 +181,7 @@ function unknownCommandText(cmd: string): string {
 }
 
 /** What this door answers. Anything else is refused with the sentence above, not thrown. */
-const RECORDING_VERBS = new Set(['probe', 'frames', 'audio', 'understand'])
+const RECORDING_VERBS = new Set(['probe', 'frames', 'audio'])
 
 /**
  * Run one recording command.
@@ -217,6 +206,39 @@ export async function executeRecordingToolCommand(args: ToolCommandArgs): Promis
   return runOneCommand(args)
 }
 
+/** Where a recording path is counted from. */
+export interface RecordingPathContext {
+  sessionId?: string
+  workspaceRootPath?: string
+  projectId?: string
+  sessionWorkingDirectory?: string
+}
+
+/**
+ * Resolve a recording path.
+ *
+ * A relative path counts from the conversation's own folder, like the other doors that touch its
+ * files. An absolute path is taken as it is: this is a local decoder, and a recording elsewhere on
+ * the machine is still a recording.
+ */
+export function resolveRecordingPath(raw: string, context: RecordingPathContext): string {
+  if (isAbsolute(raw)) return raw
+  const roots = resolveContentFolders({
+    sessionId: context.sessionId,
+    workspaceRootPath: context.workspaceRootPath,
+    projectId: context.projectId,
+    workingDirectory: context.sessionWorkingDirectory,
+    // A host running this outside a conversation names the folder it uses instead.
+    hostFolder: context.sessionWorkingDirectory ?? context.workspaceRootPath,
+  })
+  if (roots.ok) {
+    const resolved = resolveFilePath(raw, roots.roots)
+    if (!resolved.ok) throw new Error(resolved.error)
+    return resolved.path
+  }
+  return resolveLocalPath(raw, context.workspaceRootPath)
+}
+
 /**
  * Frames out of a recording.
  *
@@ -226,7 +248,7 @@ export async function executeRecordingToolCommand(args: ToolCommandArgs): Promis
  * whether they are also files.
  */
 export async function runRecordingCommand(ctx: ToolCommandContext): Promise<BrowserCommandResult | null> {
-  const { fns, parts, cmd, workspaceRootPath } = ctx
+  const { fns, parts, cmd } = ctx
 
   if (!fns) {
     throw new Error(
@@ -235,26 +257,7 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     )
   }
 
-  // Relative paths count from the conversation's own folder, like the other doors that touch its
-  // files. An absolute path is taken as it is: this is a local decoder, and a
-  // recording elsewhere on the machine is still a recording.
-  const roots = resolveContentFolders({
-    sessionId: ctx.sessionId,
-    workspaceRootPath,
-    projectId: ctx.projectId,
-    workingDirectory: ctx.sessionWorkingDirectory,
-    // A host running this outside a conversation names the folder it uses instead.
-    hostFolder: ctx.sessionWorkingDirectory ?? workspaceRootPath,
-  })
-  const resolveRecordingPath = (raw: string): string => {
-    if (isAbsolute(raw)) return raw
-    if (roots.ok) {
-      const resolved = resolveFilePath(raw, roots.roots)
-      if (!resolved.ok) throw new Error(resolved.error)
-      return resolved.path
-    }
-    return resolveLocalPath(raw, workspaceRootPath)
-  }
+  const resolveInput = (raw: string): string => resolveRecordingPath(raw, ctx)
 
   if (cmd === 'probe') {
     const path = parts[1]
@@ -263,7 +266,7 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     }
 
     const result = await fns.sampleVideo({
-      path: resolveRecordingPath(path),
+      path: resolveInput(path),
       probeOnly: true,
       mode: 'timeline',
       everyMs: DEFAULT_EVERY_MS,
@@ -299,7 +302,7 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
       throw new Error('audio needs --out <file> — where the sound should land.')
     }
 
-    const out = resolveRecordingPath(namedOut)
+    const out = resolveInput(namedOut)
     // The name is the default, `--format` overrides it — the same rule `asr_tool --out` uses.
     const format = stringOption(parts, '--format') ?? (out.toLowerCase().endsWith('.mp3') ? 'mp3' : 'wav')
     if (format !== 'wav' && format !== 'mp3') {
@@ -307,7 +310,7 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     }
 
     if (format === 'wav') {
-      const result = await fns.extractAudio({ path: resolveRecordingPath(path), out })
+      const result = await fns.extractAudio({ path: resolveInput(path), out })
       const kb = Math.round(result.byteLength / 1024)
       return {
         output: `${out} — ${durationText(result.durationMs)} of sound, ${Math.round(
@@ -325,7 +328,7 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     // Chromium still decodes; MP3 is only a smaller container for what it produced.
     const wav = join(tmpdir(), `craft-audio-${process.pid}-${Date.now()}.wav`)
     try {
-      const result = await fns.extractAudio({ path: resolveRecordingPath(path), out: wav })
+      const result = await fns.extractAudio({ path: resolveInput(path), out: wav })
       const { bytes } = await encodeWavFileToMp3(wav, bitrate as Mp3Bitrate)
       writeFileSync(out, bytes)
       return {
@@ -359,8 +362,8 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     const toMs = optionalDurationOption(parts, '--to')
 
     const result = await fns.sampleVideo({
-      path: resolveRecordingPath(path),
-      out: namedOut ? resolveRecordingPath(namedOut) : undefined,
+      path: resolveInput(path),
+      out: namedOut ? resolveInput(namedOut) : undefined,
       mode: parts.includes('--changes') ? 'changes' : 'timeline',
       everyMs: durationOption(parts, '--every', DEFAULT_EVERY_MS),
       maxFrames: numberOption(parts, '--max', DEFAULT_MAX_FRAMES, 1, 1000),
@@ -437,55 +440,6 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     }
 
     return { output: lines.join('\n'), appendReleaseHint: false, images }
-  }
-
-  if (cmd === 'understand') {
-    const path = parts[1]
-    if (!path || path.startsWith('--')) {
-      throw new Error('Which recording? "understand <path> --prompt \\"<question>\\"" — the file to read.')
-    }
-    const prompt = stringOption(parts, '--prompt')
-    if (!prompt) {
-      throw new Error('understand needs --prompt "<question>" — what to answer about the recording.')
-    }
-
-    // `--frames off` is a real choice (listen only); absent means "four when it has a picture".
-    const framesRaw = stringOption(parts, '--frames')
-    const frames =
-      framesRaw === 'off'
-        ? 0
-        : framesRaw
-          ? numberOption(parts, '--frames', DEFAULT_UNDERSTAND_FRAMES, 0, MAX_UNDERSTAND_FRAMES)
-          : undefined
-
-    const modes: readonly UnderstandMode[] = [
-      'auto',
-      'video',
-      'frames-audio',
-      'audio',
-      'frames',
-      'transcript',
-      'transcript-frames',
-    ]
-    const modeRaw = stringOption(parts, '--mode')
-    if (modeRaw && !(modes as readonly string[]).includes(modeRaw)) {
-      throw new Error(`--mode takes one of ${modes.join(' / ')}.`)
-    }
-
-    return understandRecording({
-      path: resolveRecordingPath(path),
-      prompt,
-      ...(frames !== undefined ? { frames } : {}),
-      ...(modeRaw ? { mode: modeRaw as UnderstandMode } : {}),
-      ...(stringOption(parts, '--audio') === 'off' ? { audio: false } : {}),
-      ...(ctx.masking ? { masking: ctx.masking } : {}),
-      sessionId: ctx.sessionId,
-      ...(ctx.workspaceRootPath ? { workspaceRootPath: ctx.workspaceRootPath } : {}),
-      ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
-      ...(ctx.sessionWorkingDirectory ? { sessionWorkingDirectory: ctx.sessionWorkingDirectory } : {}),
-      fns,
-      ...(ctx.fetchImpl ? { fetchImpl: ctx.fetchImpl } : {}),
-    })
   }
 
   return null

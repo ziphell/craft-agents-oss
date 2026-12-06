@@ -61,7 +61,7 @@ Images require a resolvable vision model on the session's connection; otherwise 
 `call_llm` reads text and pictures only — audio and video files are not attachments it can load.
 
 - Words spoken in an audio file: `asr_tool transcribe`.
-- One answer about a whole recording (video or screen capture): `recording_tool understand`.
+- One answer about a whole recording (video or screen capture): `understand_tool`.
 - Only the pictures inside a recording: `recording_tool frames`, then pass those images here.
 
 ## Output Formats

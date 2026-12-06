@@ -102,10 +102,13 @@ export default [
   },
 
   // Temporary exceptions for unresolved shadow migrations.
+  // block-markers draws a highlight ring on arbitrary DOM nodes picked at
+  // runtime, so the value cannot be a static utility class.
   {
     files: [
       'src/components/ui/BrowserControls.tsx',
       'src/components/markdown/ImageCardStack.tsx',
+      'src/components/annotations/block-markers.ts',
       'src/components/ui/__tests__/styled-dropdown.test.ts',
     ],
     rules: {

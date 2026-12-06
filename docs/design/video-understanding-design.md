@@ -349,6 +349,8 @@ D3 不设上限，代价是"一个会话开 5 个 tab 全录"就是 5 条编码�
 
 ### 6.1 命令面
 
+> **现状（2026-12）**：实现没有沿用下面的命令面。解码留在 `recording_tool`（`probe` / `frames` / `audio`），提问拆成了独立的 `understand_tool`（`path` + `prompt` + `mode` / `frames` / `audio` 字段）。这样一道门只有一个 surface：`understand_tool` 固定 `llm`，`recording_tool` 永远本地，trace 不再需要按命令字符串猜目标。下面的命令面保留为设计过程记录。
+
 **目标命令面**（尚未实现）：参数名沿用这道门原有的习惯（`--every` / `--changes` / `--max`）。
 
 ```

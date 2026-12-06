@@ -2,12 +2,104 @@ import { describe, it, expect } from 'bun:test'
 import {
   collectContextFiles,
   filePathsOf,
+  groupTraceSpans,
   latestCacheRead,
+  maskedTraceBody,
   summarizeTrace,
   sumPlaceholders,
   type TraceEntryLike,
   type TraceTurnLike,
 } from '../session-trace-model'
+
+describe('groupTraceSpans', () => {
+  const entry = (id: string, kind: TraceEntryLike['kind'], extra: Partial<TraceEntryLike> = {}): TraceEntryLike => ({
+    id,
+    kind,
+    ts: '2026-12-06T00:00:00.000Z',
+    bytes: 1,
+    ...extra,
+  })
+
+  it('nests a turn’s answer, tools and egress under it, oldest first', () => {
+    const spans = groupTraceSpans([
+      entry('t1', 'tool', { for: 'q1' }),
+      entry('a1', 'response', { for: 'q1' }),
+      entry('q1', 'request'),
+    ])
+
+    expect(spans.map((span) => [span.entry.id, span.depth])).toEqual([
+      ['q1', 0],
+      ['a1', 1],
+      ['t1', 1],
+    ])
+  })
+
+  it('nests a drill-down request under its turn, and its answer under the drill-down', () => {
+    const spans = groupTraceSpans([
+      entry('a2', 'response', { for: 'q2' }),
+      entry('q2', 'request', { parentRequestId: 'q1', origin: 'call_llm' }),
+      entry('q1', 'request'),
+    ])
+
+    expect(spans.map((span) => [span.entry.id, span.depth])).toEqual([
+      ['q1', 0],
+      ['q2', 1],
+      ['a2', 2],
+    ])
+  })
+
+  it('nests a span opened inside a tool call under that tool entry', () => {
+    const spans = groupTraceSpans([
+      entry('a3', 'response', { for: 'q3' }),
+      entry('q3', 'request', { parentRequestId: 'q2', origin: 'asr' }),
+      entry('q2', 'request', { parentRequestId: 'q1', parentToolUseId: 'toolu_1', origin: 'understand' }),
+      entry('t1', 'tool', { for: 'q1', toolUseId: 'toolu_1' }),
+      entry('q1', 'request'),
+    ])
+
+    expect(spans.map((span) => [span.entry.id, span.depth])).toEqual([
+      ['q1', 0],
+      ['t1', 1],
+      ['q2', 2],
+      ['q3', 3],
+      ['a3', 4],
+    ])
+  })
+
+  it('nests a subagent run under its Task tool, with its own answers and tools', () => {
+    const spans = groupTraceSpans([
+      entry('t-sub', 'tool', { for: 'q-agent', toolUseId: 'toolu_sub', agentId: 'agent-1' }),
+      entry('a-agent', 'response', { for: 'q-agent' }),
+      entry('q-agent', 'request', { origin: 'subagent', parentToolUseId: 'toolu_task', agentId: 'agent-1' }),
+      entry('t-task', 'tool', { for: 'q-main', toolUseId: 'toolu_task' }),
+      entry('q-main', 'request'),
+    ])
+
+    expect(spans.map((span) => [span.entry.id, span.depth])).toEqual([
+      ['q-main', 0],
+      ['t-task', 1],
+      ['q-agent', 2],
+      ['a-agent', 3],
+      ['t-sub', 3],
+    ])
+  })
+
+  it('keeps an entry whose parent is outside the page at the top', () => {
+    const spans = groupTraceSpans([entry('a9', 'response', { for: 'q-missing' })])
+
+    expect(spans.map((span) => [span.entry.id, span.depth])).toEqual([['a9', 0]])
+  })
+
+  it('does not drop or repeat entries when a parent chain is malformed', () => {
+    const spans = groupTraceSpans([
+      entry('q1', 'request', { parentRequestId: 'q2' }),
+      entry('q2', 'request', { parentRequestId: 'q1' }),
+    ])
+
+    expect(spans).toHaveLength(2)
+    expect(new Set(spans.map((span) => span.entry.id))).toEqual(new Set(['q1', 'q2']))
+  })
+})
 
 describe('filePathsOf', () => {
   it('reads the Claude file_path shape', () => {
@@ -112,6 +204,37 @@ describe('sumPlaceholders', () => {
       ['A', 1],
       ['C', 1],
     ])
+  })
+})
+
+describe('maskedTraceBody', () => {
+  it('swaps both masked fields into the ordinary keys', () => {
+    const body = JSON.stringify({
+      input: { file_path: '/work/周敏.pdf' },
+      maskedInput: { file_path: '/work/⟦PER-7QX2M⟧.pdf' },
+      result: '周敏，13800138000',
+      modelResult: '⟦PER-7QX2M⟧，⟦PHN-8ZK3Q⟧',
+    })
+    expect(JSON.parse(maskedTraceBody(body)!)).toEqual({
+      input: { file_path: '/work/⟦PER-7QX2M⟧.pdf' },
+      result: '⟦PER-7QX2M⟧，⟦PHN-8ZK3Q⟧',
+    })
+  })
+
+  it('handles an egress body that only has a masked input', () => {
+    const body = JSON.stringify({ target: 'file', tool: 'Read', input: { path: '/a/周敏' }, maskedInput: { path: '/a/⟦PER-7QX2M⟧' } })
+    expect(JSON.parse(maskedTraceBody(body)!)).toEqual({
+      target: 'file',
+      tool: 'Read',
+      input: { path: '/a/⟦PER-7QX2M⟧' },
+    })
+  })
+
+  it('returns undefined when there is nothing masked to show', () => {
+    expect(maskedTraceBody(undefined)).toBeUndefined()
+    expect(maskedTraceBody('not json')).toBeUndefined()
+    expect(maskedTraceBody(JSON.stringify({ input: { path: '/a' }, result: 'ok' }))).toBeUndefined()
+    expect(maskedTraceBody(JSON.stringify(['maskedInput']))).toBeUndefined()
   })
 })
 

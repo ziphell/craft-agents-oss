@@ -38,7 +38,6 @@ export function useSourceDraft(src: string, onSaved?: (document: string) => void
     setDraft(writer.document)
     // `reloadToken` is part of the identity of "the file as last read": the same text may be read
     // again after a conflict, and a surface holding an identical string need not be told.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [writer.document, writer.reloadToken])
 
   const change = React.useCallback(

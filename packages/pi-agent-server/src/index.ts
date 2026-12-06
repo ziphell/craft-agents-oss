@@ -144,6 +144,13 @@ interface InitMessage {
   branchFromSdkSessionId?: string;
   branchFromSessionPath?: string;
   branchFromSdkTurnId?: string;
+  /**
+   * The Pi session id the host believes this Craft conversation is attached to.
+   * Absent means the conversation has no Pi session yet (a fresh session, or the
+   * first turn after `/reset`), so a new one must be created instead of resuming
+   * whatever happens to be newest in `.pi-sessions`.
+   */
+  resumeSessionId?: string;
   customEndpoint?: CustomEndpointConfig;
   customModels?: CustomEndpointModelConfig[];
   piAuth?: { provider: string; credential: PiCredential };
@@ -221,7 +228,14 @@ interface OutboundPreToolUseReq {
 }
 interface OutboundToolExecReq { type: 'tool_execute_request'; requestId: string; toolName: string; toolCallId?: string; args: Record<string, unknown> }
 interface OutboundSessionToolCompleted { type: 'session_tool_completed'; toolName: string; args: Record<string, unknown>; isError: boolean }
-interface OutboundMiniResult { type: 'mini_completion_result'; id: string; text: string | null }
+interface OutboundMiniResult {
+  type: 'mini_completion_result';
+  id: string;
+  text: string | null;
+  /** Token counts, when the underlying query reports them — the same envelope `llm_query` uses. */
+  inputTokens?: number;
+  outputTokens?: number;
+}
 interface OutboundLlmQueryResult {
   type: 'llm_query_result';
   id: string;
@@ -268,6 +282,8 @@ interface OutboundError { type: 'error'; message: string; code?: string; id?: st
 interface OutboundMaskToolResultReq {
   type: 'mask_tool_result_request';
   requestId: string;
+  /** Correlates the masked copy with the original call, so the host can trace both. */
+  toolCallId?: string;
   content: (PiTextContent | ImageContent)[];
 }
 
@@ -294,6 +310,15 @@ type OutboundMessage =
 // ============================================================
 
 let piSession: AgentSession | null = null;
+/**
+ * The Pi session file this subprocess is currently attached to.
+ *
+ * Seeded from `init.resumeSessionId` and updated when a session is created, so a
+ * recreation in the same process (tool changes) resumes the same file. It is
+ * deliberately NOT updated to "most recent file": `/reset` leaves the archived
+ * conversation's file on disk, and guessing by recency would resume it.
+ */
+let activePiSessionId: string | null = null;
 // Forces Craft's system prompt onto piSession (see system-prompt-override.ts);
 // recreated together with the session.
 let piSessionPromptOverride: SystemPromptOverride | null = null;
@@ -350,7 +375,10 @@ let maskRequestCounter = 0;
  * second copy of the map. A timeout or a refusal answers `ok: false`; the caller then
  * returns a withheld-result message instead of the plaintext.
  */
-function requestToolResultMask(content: (PiTextContent | ImageContent)[]): Promise<MaskToolResultResponse> {
+function requestToolResultMask(
+  content: (PiTextContent | ImageContent)[],
+  toolCallId?: string,
+): Promise<MaskToolResultResponse> {
   const requestId = `mask_${process.pid}_${++maskRequestCounter}`;
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
@@ -363,7 +391,7 @@ function requestToolResultMask(content: (PiTextContent | ImageContent)[]): Promi
         resolve(response);
       },
     });
-    send({ type: 'mask_tool_result_request', requestId, content });
+    send({ type: 'mask_tool_result_request', requestId, ...(toolCallId ? { toolCallId } : {}), content });
   });
 }
 const pendingToolExecutions = new Map<string, { resolve: (result: { content: string; isError: boolean }) => void }>();
@@ -884,9 +912,13 @@ async function createSession(): Promise<AgentSession> {
     sessionOptions.agentDir = agentDir;
 
     // Session resume: use a per-Craft-session directory so the Pi SDK can
-    // persist and resume its own session across subprocess restarts.
-    // continueRecent() loads the existing session if one exists, otherwise
-    // creates a new one — so this handles both first-run and resume.
+    // persist its own session across subprocess restarts.
+    //
+    // Resume the *named* session, never "the newest file": `/reset` archives a
+    // Craft conversation but leaves its `.pi-sessions` file in place, so recency
+    // would silently put the archived transcript back in context. A conversation
+    // with no recorded Pi session (first turn ever, or the first turn after
+    // `/reset`) gets a brand-new file.
     const sessionDir = join(initConfig.sessionPath, '.pi-sessions');
     mkdirSync(sessionDir, { recursive: true });
 
@@ -915,8 +947,21 @@ async function createSession(): Promise<AgentSession> {
       }
 
       sessionOptions.sessionManager = forkedSessionManager;
+    } else if (activePiSessionId) {
+      const resumedFile = PiSessionManager.findById(cwd, activePiSessionId, sessionDir);
+      if (resumedFile) {
+        debugLog(`Resuming Pi session ${activePiSessionId} from ${resumedFile}`);
+        sessionOptions.sessionManager = PiSessionManager.open(resumedFile, sessionDir, cwd);
+      } else {
+        // The host recorded a session that is no longer on disk (deleted, or a
+        // pre-upgrade layout). Keep the old recency fallback so a recoverable
+        // conversation is not silently emptied.
+        debugLog(`Pi session ${activePiSessionId} not found in ${sessionDir}; continuing most recent`);
+        sessionOptions.sessionManager = PiSessionManager.continueRecent(cwd, sessionDir);
+      }
     } else {
-      sessionOptions.sessionManager = PiSessionManager.continueRecent(cwd, sessionDir);
+      debugLog('Starting a new Pi session (no recorded session id for this conversation)');
+      sessionOptions.sessionManager = PiSessionManager.create(cwd, sessionDir);
     }
 
   }
@@ -972,6 +1017,9 @@ async function createSession(): Promise<AgentSession> {
   const { session } = await createAgentSession(sessionOptions);
   piSession = session;
   piSessionPromptOverride = systemPromptOverride;
+  // Pin the file this process is attached to. A later recreation in the same
+  // process (tool changes) must reopen this one, not the newest file on disk.
+  activePiSessionId = session.sessionId;
 
   // Keep the flag when a registration arrived during the build: this session's
   // tool list is already stale, and the next prompt must rebuild it.
@@ -1037,12 +1085,29 @@ function makeErrorResult(message: string): AgentToolResult<any> {
 }
 
 /** Mask a tool result through main; a refusal is withheld rather than sent as plaintext. */
-async function maskToolResult(result: AgentToolResult<any>): Promise<AgentToolResult<any>> {
-  const masked = await requestToolResultMask(result.content);
+async function maskToolResult(result: AgentToolResult<any>, toolCallId?: string): Promise<AgentToolResult<any>> {
+  const masked = await requestToolResultMask(result.content, toolCallId);
   if (!masked.ok || !masked.content) {
     return makeErrorResult(`Tool result withheld: ${masked.error ?? 'masking failed'}`);
   }
   return { ...result, content: masked.content };
+}
+
+/** One string through the same main-process masking a tool result gets (for large-result summaries). */
+async function maskTextViaMain(text: string): Promise<string> {
+  const masked = await requestToolResultMask([{ type: 'text', text }]);
+  if (!masked.ok || !masked.content) throw new Error(masked.error ?? 'masking failed');
+  const block = masked.content.find((entry) => entry.type === 'text');
+  return block && block.type === 'text' ? block.text : '';
+}
+
+/** One image through the same main-process masking a tool result gets (for call_llm attachments). */
+async function maskImageViaMain(data: string, mimeType: string): Promise<{ data: string; mimeType: string }> {
+  const masked = await requestToolResultMask([{ type: 'image', data, mimeType } as ImageContent]);
+  if (!masked.ok || !masked.content) throw new Error(masked.error ?? 'masking failed');
+  const block = masked.content.find((entry) => entry.type === 'image') as ImageContent | undefined;
+  if (!block) throw new Error('masking returned no image');
+  return { data: block.data, mimeType: block.mimeType };
 }
 
 function wrapSingleTool(tool: ToolDefinition<any, any>): ToolDefinition<any, any> {
@@ -1108,6 +1173,8 @@ function wrapSingleTool(tool: ToolDefinition<any, any>): ToolDefinition<any, any
           },
           summarize: runMiniCompletion,
           contextWindow: modelContextWindow,
+          // Mask what the summarizer/decision model reads; the final result is masked below too.
+          ...(currentMaskingEnabled ? { maskText: maskTextViaMain } : {}),
         });
 
         if (largeResult) {
@@ -1115,7 +1182,7 @@ function wrapSingleTool(tool: ToolDefinition<any, any>): ToolDefinition<any, any
             content: [{ type: 'text', text: largeResult.message }],
             details: result.details,
           };
-          return currentMaskingEnabled ? maskToolResult(replacement) : replacement;
+          return currentMaskingEnabled ? maskToolResult(replacement, toolCallId) : replacement;
         }
       } catch (error) {
         debugLog(
@@ -1124,7 +1191,7 @@ function wrapSingleTool(tool: ToolDefinition<any, any>): ToolDefinition<any, any
       }
     }
 
-    return currentMaskingEnabled ? maskToolResult(result) : result;
+    return currentMaskingEnabled ? maskToolResult(result, toolCallId) : result;
   };
 
   return {
@@ -1401,6 +1468,9 @@ async function preExecuteCallLlm(input: Record<string, unknown>): Promise<LLMQue
     backendName: 'Pi',
     sessionPath,
     getImageModel: () => initConfig?.imageModel,
+    ...(initConfig ? { allowedAttachmentRoots: [initConfig.workspaceRootPath] } : {}),
+    // The subprocess has no map: masking goes through the host, same as tool results.
+    ...(currentMaskingEnabled ? { maskText: maskTextViaMain, maskImage: maskImageViaMain } : {}),
   });
   return runEphemeralLlmQuery(nextLocalEphemeralQueryId('callback'), request);
 }
@@ -1619,6 +1689,9 @@ async function handleInit(msg: Extract<InboundMessage, { type: 'init' }>): Promi
   piModelRegistry = null;
 
   initConfig = msg;
+  // The host is authoritative about which Pi conversation this Craft stretch is
+  // attached to; an absent id means "create a new one", not "resume the newest".
+  activePiSessionId = msg.resumeSessionId ?? null;
 
   // Azure OpenAI requires a tenant-specific endpoint URL.
   // The Pi SDK (via Vercel AI SDK) reads AZURE_OPENAI_BASE_URL from env.
@@ -1644,7 +1717,7 @@ async function handlePrompt(msg: Extract<InboundMessage, { type: 'prompt' }>): P
   try {
     // If proxy tools changed since last session creation, dispose and recreate.
     // This avoids calling _buildRuntime() for dynamic tool updates — instead
-    // we create a fresh session via continueRecent() with all tools known upfront.
+    // we recreate the session from the same Pi file with all tools known upfront.
     if (toolsChanged && piSession) {
       debugLog('Recreating session due to tool changes');
       if (unsubscribeEvents) {
@@ -1800,7 +1873,13 @@ async function handleMiniCompletion(msg: Extract<InboundMessage, { type: 'mini_c
   // runMiniCompletion is kept for the summarize callback where null is acceptable.
   try {
     const result = await runEphemeralLlmQuery(msg.id, { prompt: msg.prompt });
-    send({ type: 'mini_completion_result', id: msg.id, text: result.text || null });
+    send({
+      type: 'mini_completion_result',
+      id: msg.id,
+      text: result.text || null,
+      ...(result.inputTokens !== undefined ? { inputTokens: result.inputTokens } : {}),
+      ...(result.outputTokens !== undefined ? { outputTokens: result.outputTokens } : {}),
+    });
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error);
     debugLog(`[handleMiniCompletion] Error: ${errorMsg}`);

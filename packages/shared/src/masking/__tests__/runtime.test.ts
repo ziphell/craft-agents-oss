@@ -49,6 +49,26 @@ describe('masking runtime', () => {
     expect(bad.ok).toBe(true); // same map, still fine
   });
 
+  it('skips tool descriptions entirely — static text is not rewritten', async () => {
+    const runtime = await MaskingRuntime.open({ dir, settings: settings(), codec });
+
+    // Seed the map with one phone number.
+    const seed = await runtime.mask({ content: '电话 13800138000' });
+    expect(seed.ok).toBe(true);
+
+    const result = await runtime.mask({
+      description: 'call 13800138000 about /data/report.pdf, or 13900139000',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const description = (result.masked.payload as { description: string }).description;
+    // No known-value replacement either: the authored text survives verbatim.
+    expect(description).toContain('13800138000');
+    expect(description).toContain('13900139000');
+    expect(description).toContain('/data/report.pdf');
+    expect(result.report.skippedFields).toBeGreaterThan(0);
+  });
+
   it('persists the map: a second runtime in the same directory reuses the same ids', async () => {
     const first = await MaskingRuntime.open({ dir, settings: settings(), codec });
     const one = await first.mask({ content: '电话 13800138000' });

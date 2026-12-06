@@ -24,8 +24,10 @@ const BUDGETS: Record<string, number> = {
   xmind_tool: 900,
   // `asr_tool` reads a recording into words, routed by the person's setting.
   asr_tool: 500,
-  // `recording_tool` is the local decoder: probe and frames, no account and no model.
+  // `recording_tool` is the local decoder: probe, frames and audio; no account and no model.
   recording_tool: 450,
+  // `understand_tool` is the one model question about a recording, and its own door.
+  understand_tool: 300,
   // `reel_tool` is a timeline door. The op list and document shape live in `reel_tool help`,
   // read once and only by sessions that cut; the brief stays an index.
   reel_tool: 300,

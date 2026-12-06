@@ -4,7 +4,7 @@ import {
   resolvePiAuthProviderForSubmit,
   resolvePresetStateForBaseUrlChange,
 } from '../submit-helpers'
-import { pickTierDefaults, resolveTierModels } from '../tier-models'
+import { pickTierDefaults, resolveTierModels, tierSlotCount } from '../tier-models'
 
 const MODELS = [
   { id: 'pi/zai-best', name: 'Best', costInput: 10, costOutput: 20, contextWindow: 200000, reasoning: true },
@@ -44,6 +44,42 @@ describe('ApiKeyInput tier hydration helpers', () => {
       default_: defaults.default_,
       cheap: defaults.cheap,
     })
+  })
+
+  // DeepSeek only has two models, so its three tiers always save with duplicate
+  // ids and storage collapses them. A collapsed list must not be re-guessed: the
+  // user picked Flash, not the "balanced default" V4 Pro.
+  const DEEPSEEK = [
+    { id: 'pi/deepseek-v4-pro', name: 'DeepSeek V4 Pro', costInput: 1.32, costOutput: 3.96, contextWindow: 1000000, reasoning: true },
+    { id: 'pi/deepseek-flash', name: 'DeepSeek V4.1 Flash', costInput: 0.3, costOutput: 1.2, contextWindow: 1000000, reasoning: true },
+  ]
+
+  it('repeats the sole saved model across missing tiers instead of guessing', () => {
+    const resolved = resolveTierModels(DEEPSEEK, ['pi/deepseek-flash'], 'pi/deepseek-flash')
+
+    expect(resolved).toEqual({
+      best: 'pi/deepseek-flash',
+      default_: 'pi/deepseek-flash',
+      cheap: 'pi/deepseek-flash',
+    })
+  })
+
+  it('keeps the Fast tier from fastModel after a collapsed save', () => {
+    const resolved = resolveTierModels(DEEPSEEK, ['pi/deepseek-v4-pro'], 'pi/deepseek-flash')
+
+    expect(resolved).toEqual({
+      best: 'pi/deepseek-v4-pro',
+      default_: 'pi/deepseek-v4-pro',
+      cheap: 'pi/deepseek-flash',
+    })
+  })
+
+  it('tierSlotCount drops the Balanced slot when the catalog has fewer than 3 models', () => {
+    expect(tierSlotCount(0)).toBe(1)
+    expect(tierSlotCount(1)).toBe(1)
+    expect(tierSlotCount(2)).toBe(2)
+    expect(tierSlotCount(3)).toBe(3)
+    expect(tierSlotCount(30)).toBe(3)
   })
 })
 

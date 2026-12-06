@@ -59,7 +59,7 @@ export function ScrollToBottomButton({
       className={cn(
         'flex items-center justify-center rounded-full',
         'border border-border/60 bg-background/85 text-foreground/60 backdrop-blur-sm',
-        'shadow-sm transition-colors',
+        'shadow-minimal transition-colors',
         'hover:border-border hover:bg-background hover:text-foreground',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         isRail ? 'size-6' : 'size-9',

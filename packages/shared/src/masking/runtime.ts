@@ -100,16 +100,26 @@ export class MaskingRuntime {
     return results;
   }
 
-  /** A whole request body, field by field, in two tiers. */
-  async mask<T>(payload: T): Promise<MaskPayloadResult<T>> {
+  /**
+   * A whole request body, field by field, in two tiers.
+   *
+   * `onFailure: 'redact'` is for background work (a summary, a title): the field becomes
+   * `⟦MASK-REFUSED⟧` and the turn continues instead of being refused. Egress that a person
+   * is waiting for keeps the default `refuse`.
+   */
+  async mask<T>(
+    payload: T,
+    options: { onFailure?: 'refuse' | 'redact' } = {},
+  ): Promise<MaskPayloadResult<T>> {
     const result = await maskPayload(payload, {
       ...this.layers(),
       map: this.store.map,
-      // A tool description is prose that leaves the machine every turn, and after an MCP
-      // source is attached it is provider-supplied text that can carry anything. It always
-      // gets the full stack; the tool's name and schema are never touched, so the call works
-      // even when the prose becomes placeholders.
-      descriptions: 'prose',
+      // Tool descriptions are static text — ours, or a provider's documentation — and carry no
+      // user content. They are skipped outright: detection would rewrite example paths, and
+      // known-value replacement could mangle a description over a coincidental word. `name`
+      // and schema are never touched either, which keeps the tool callable.
+      descriptions: 'skip',
+      ...(options.onFailure ? { onFailure: options.onFailure } : {}),
     });
     if (result.ok) await this.commit(result.masked.map);
     return result;

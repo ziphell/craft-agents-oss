@@ -1,7 +1,7 @@
 # 工具注入时机（Tool Surface）
 
 > 状态：**已实现**。本文是这套判定的设计记录与实施依据。
-> 范围：一次会话向 agent 广告哪些门（`browser_tool` / `computer_tool` / `android_tool` / `recording_tool` / `device_tool` / `media_tool` / `asr_tool`），以及这些定义在什么时候允许变化。不含具体命令语义（见各工具的资源文档）。
+> 范围：一次会话向 agent 广告哪些门（`browser_tool` / `computer_tool` / `android_tool` / `recording_tool` / `understand_tool` / `device_tool` / `media_tool` / `asr_tool`），以及这些定义在什么时候允许变化。不含具体命令语义（见各工具的资源文档）。
 > 关键前提：**工具定义属于模型请求的固定前缀**。Claude 的 prompt cache 与 Pi 的每轮工具列表都以它为输入，定义改一次，整段前缀的缓存就作废。所以这里的核心问题不是"怎么判断"，而是"什么时候允许改"。
 
 ---
@@ -42,7 +42,7 @@
 | `browser_tool` | `getBrowserHostState(sessionId) !== false` | `getBrowserToolEnabled()` | 两者都真 |
 | `computer_tool` | `getComputerHostState(sessionId) !== false` | `getComputerUseEnabled()` | 两者都真 |
 | `android_tool` | `getAndroidHostState(sessionId) !== false` | `getAndroidUseEnabled()` | 两者都真 |
-| `recording_tool` | `getRecordingHostState(sessionId) ?? 浏览器宿主` | 无开关 | 只看宿主 |
+| `recording_tool` / `understand_tool` | `getRecordingHostState(sessionId) ?? 浏览器宿主` | 无开关 | 只看宿主（解码器同一份） |
 
 开关门同样带粘性，但方向是单向的（`switchDoorOffered`）：
 
@@ -129,7 +129,7 @@ latch 的实现是 `tool-surface.ts` 里的三个 `Set<string>`（按 sessionId�
 | `browser_tool` | 有（BPM） | 无（第一道关） |
 | `computer_tool` | 有 provider，看开关 | 无 provider，第一道关 |
 | `android_tool` | 有 provider，看开关 | 无 provider，第一道关 |
-| `recording_tool` | BPM 或 render host | 仅 `CRAFT_RENDER_CLI` 存在时 |
+| `recording_tool` / `understand_tool` | BPM 或 render host | 仅 `CRAFT_RENDER_CLI` 存在时 |
 | `device_tool` | 配对过才有 | 配对过才有；可远程驱动已配对桌面的 shell/files/browser/computer |
 | `media_tool` / `asr_tool` | 本地配置决定 | 本地配置决定 |
 

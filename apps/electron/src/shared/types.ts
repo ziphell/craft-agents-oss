@@ -912,34 +912,64 @@ export interface ElectronAPI {
     message?: string
   }>
   /** The index of a session's trace, newest first, for the panel's list. */
-  traceList(request: { sessionId: string; limit?: number }): Promise<{
+  traceList(request: {
+    sessionId: string
+    limit?: number
+    kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
+    origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'subagent' | 'compaction'
+  }): Promise<{
     ok: boolean
     entries?: Array<{
       id: string
       for?: string
-      kind: 'request' | 'response' | 'tool' | 'egress'
+      kind: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
       ts: string
       model?: string
       backend?: string
+      origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'subagent' | 'compaction'
+      parentRequestId?: string
+      /** On a drill-down opened inside a tool call: the model's `tool_use` id. */
+      parentToolUseId?: string
+      /** Reserved: the subagent run that produced this entry (not written yet). */
+      agentId?: string
+      /** Reserved: the subagent run that spawned it (not written yet). */
+      parentAgentId?: string
+      /** Reserved: the conversation this entry belongs to (not written yet). */
+      sessionId?: string
+      /** Reserved: the conversation that spawned this one (not written yet). */
+      parentSessionId?: string
       bytes: number
       addedText?: string
       placeholders?: Record<string, number>
-      residual?: number
       status?: string
       stopReason?: string
       ms?: number
       usage?: { tokIn?: number; tokOut?: number; cacheRead?: number; cacheWrite?: number }
-      egressTarget?: 'file' | 'mcp' | 'llm' | 'web'
+      egressTarget?: 'file' | 'mcp' | 'llm' | 'web' | 'local'
+      /** On a spawn_session tool entry: the conversation it created. */
+      childSessionId?: string
+      compactionTrigger?: 'manual' | 'auto'
+      tokensBefore?: number
+      tokensAfter?: number
       preview: string
     }>
+    /** Entries matching the filter, before the page cap. */
     total?: number
+    /** Frame-level totals over the whole index; independent of page and filter. */
+    summary?: {
+      requests: number
+      models: string[]
+      lastTs?: string
+      placeholders: Record<string, number>
+      cacheRead?: number
+    }
     message?: string
   }>
   /** One entry's body; image bytes are kept so the panel can draw the picture. */
   traceEntry(request: { sessionId: string; id: string }): Promise<{
     ok: boolean
     id?: string
-    kind?: 'request' | 'response' | 'tool' | 'egress'
+    kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
     ts?: string
     text?: string
     message?: string

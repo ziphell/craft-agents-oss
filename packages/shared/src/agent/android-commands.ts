@@ -82,7 +82,7 @@ Recording: \`record-start --ttl <dur>\` writes the picture this session is drivi
 its own after <dur>, or with \`record-stop\`; \`--wait\` holds the call until then and answers with
 the files. A rotation closes the current file and starts the next one — say so when you report
 it, because the recording is then more than one file. Read a finished file with
-\`recording_tool understand <file> --prompt "<question>"\`; it has no sound, so a transcript is
+\`understand_tool { path: "<file>", prompt: "<question>" }\`; it has no sound, so a transcript is
 not available.`
 
 function fail(message: string): never {
@@ -150,7 +150,7 @@ function renderRecording(finished: AndroidFinishedRecording): string {
           'The picture changed size (the phone rotated), so it is more than one file — play them in order.',
         ]
       : []),
-    `To understand one: recording_tool understand ${finished.files[0]!.file} --prompt "<question>" ` +
+    `To understand one: understand_tool { path: "${finished.files[0]!.file}", prompt: "<question>" } ` +
       '(these have no sound, so a transcript is not available).',
   ].join('\n')
 }

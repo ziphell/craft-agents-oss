@@ -275,6 +275,7 @@ export interface ISessionManager {
   exportRemoteSessionTransfer(
     sessionId: string,
     workspaceId: string,
+    options?: { restoreSummary?: boolean },
   ): Promise<import('@craft-agent/shared/protocol').RemoteSessionTransferPayload | null>
 
   /**

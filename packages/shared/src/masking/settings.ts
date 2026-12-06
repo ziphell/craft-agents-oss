@@ -29,6 +29,14 @@ export interface MaskingSettings {
   terms: readonly string[];
   /** Which detected entity types are replaced. Every key is present after resolution. */
   types: Readonly<Record<MaskableEntityType, boolean>>;
+  /**
+   * Cover the whole seal on a picture, not just the PII spans detected inside it.
+   *
+   * A seal is a layout object whose text is often curved and unreadable; detecting its text
+   * would leave the rest of the stamp visible. `true` is the safe default. Turning it off
+   * keeps only the PII spans, at the cost of leaving unrecognized seal text in the picture.
+   */
+  seal: boolean;
   /** Rasterised page width in pixels, read only for pages that have no text layer. */
   pdfPageWidth: number;
 }
@@ -45,6 +53,8 @@ export type MaskingSettingsInput = {
   terms?: TermOverrides | readonly string[];
   /** Per-type switches. Missing means enabled; a project overrides one type at a time. */
   types?: TypeOverrides;
+  /** Whole-seal coverage. Missing inherits; `false` leaves only PII spans. */
+  seal?: boolean;
   pdfPageWidth?: number;
 };
 
@@ -83,6 +93,7 @@ export const DEFAULT_MASKING_SETTINGS: MaskingSettings = {
   enabled: false,
   terms: [],
   types: ALL_TYPES_ENABLED,
+  seal: true,
   pdfPageWidth: PDF_PAGE_WIDTH.default,
 };
 
@@ -195,6 +206,10 @@ export function normalizeMaskingSettings(input: unknown): NormalizedSettings {
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') {
     issues.push({ field: 'enabled', reason: 'wrong-type' });
   }
+  const seal = typeof raw.seal === 'boolean' ? raw.seal : DEFAULT_MASKING_SETTINGS.seal;
+  if (raw.seal !== undefined && typeof raw.seal !== 'boolean') {
+    issues.push({ field: 'seal', reason: 'wrong-type' });
+  }
   // Clamped rather than refused: a stored 3000 is a typo, not a reason to stop masking.
   const wanted =
     typeof raw.pdfPageWidth === 'number' && Number.isFinite(raw.pdfPageWidth)
@@ -220,6 +235,7 @@ export function normalizeMaskingSettings(input: unknown): NormalizedSettings {
       enabled,
       terms,
       types: resolvedTypes(raw.types, issues),
+      seal,
       pdfPageWidth,
     },
     issues,
@@ -253,6 +269,11 @@ export function normalizeMaskingOverride(input: unknown): { settings: MaskingSet
   if (raw.types !== undefined) {
     const types = normalizeTypeOverrides(raw.types, issues);
     if (Object.keys(types).length > 0) settings.types = types;
+  }
+
+  if (raw.seal !== undefined) {
+    if (typeof raw.seal === 'boolean') settings.seal = raw.seal;
+    else issues.push({ field: 'seal', reason: 'wrong-type' });
   }
 
   if (raw.pdfPageWidth !== undefined) {
@@ -303,7 +324,7 @@ export function resolveMaskingSettings(layers: SettingsLayers): NormalizedSettin
   for (const layer of ORDER) {
     const input = layers[layer];
     if (!input) continue;
-    for (const field of ['enabled', 'pdfPageWidth'] as const) {
+    for (const field of ['enabled', 'seal', 'pdfPageWidth'] as const) {
       if (input[field] === undefined) continue;
       if (resolved[field] !== undefined) continue; // an earlier layer already decided
       resolved[field] = input[field];

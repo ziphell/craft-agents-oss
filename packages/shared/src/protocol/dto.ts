@@ -13,6 +13,7 @@ import type {
   ToolDisplayMeta,
   AnnotationV1,
   ContextUsageSnapshot,
+  AgentEventUsage,
   PermissionRequest as BasePermissionRequest,
 } from "@craft-agent/core/types";
 import type { PermissionMode } from "../agent/mode-types";
@@ -317,6 +318,13 @@ export interface CreateSessionOptions {
   mode?: SessionMode;
   /** Mark the new session as a subtask of this parent session (undefined = top-level task). */
   parentSessionId?: string;
+  /**
+   * Masking overrides inherited from a parent or a branch.
+   *
+   * A child must never be born looser than the session that created it: passing the parent's
+   * session-level overrides here is what makes "masking on" survive `spawn_session` and fork.
+   */
+  masking?: import('../masking/settings.ts').MaskingSettingsInput;
   /**
    * What this conversation *is*, when it is not an ordinary one.
    *
@@ -643,6 +651,11 @@ export type SessionEvent =
       type: "complete";
       sessionId: string;
       tokenUsage?: Session["tokenUsage"];
+      /**
+       * This turn's own usage, when it produced a new final assistant message.
+       * Session `tokenUsage` above is cumulative; this is what the turn cost.
+       */
+      usage?: AgentEventUsage;
       hasUnread?: boolean;
       backgroundTasksAlive?: boolean;
       /**

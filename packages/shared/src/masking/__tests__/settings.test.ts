@@ -71,6 +71,23 @@ describe('masking settings', () => {
     expect(settings).toEqual({ types: { PHN: false } });
   });
 
+  it('defaults the seal switch on and rejects a non-boolean', () => {
+    expect(normalizeMaskingSettings({}).settings.seal).toBe(true);
+    const bad = normalizeMaskingSettings({ seal: 'yes' as never });
+    expect(bad.settings.seal).toBe(true);
+    expect(bad.issues).toEqual([{ field: 'seal', reason: 'wrong-type' }]);
+  });
+
+  it('captures and resolves the seal switch per layer', () => {
+    expect(normalizeMaskingOverride({ seal: false }).settings).toEqual({ seal: false });
+    const { settings, from } = resolveMaskingSettings({
+      session: { seal: false },
+      workspace: { seal: true },
+    });
+    expect(settings.seal).toBe(false);
+    expect(from).toMatchObject({ seal: 'session' });
+  });
+
   it('resolves type switches per type and fills missing ones as enabled', () => {
     const { settings, from } = resolveMaskingSettings({
       project: { types: { PHN: false } },

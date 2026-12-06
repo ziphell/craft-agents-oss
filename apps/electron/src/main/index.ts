@@ -1686,10 +1686,14 @@ app.whenReady().then(async () => {
         if (!bundle) throw new Error(`Failed to export session ${sessionId}`)
 
         try {
-          const transferPayload = await sessionManager.exportRemoteSessionTransfer(sessionId, sourceWorkspaceId)
-          if (transferPayload?.summary && bundle.session?.header) {
-            ;(bundle.session.header as any).transferredSessionSummary = transferPayload.summary
-            ;(bundle.session.header as any).transferredSessionSummaryApplied = false
+          // Resume-first: when the target can keep the SDK session, the summary is never read,
+          // so do not spend a model call (and an egress) generating it.
+          if (sessionManager.shouldGenerateTransferSummary(sessionId, targetWorkspace.id)) {
+            const transferPayload = await sessionManager.exportRemoteSessionTransfer(sessionId, sourceWorkspaceId)
+            if (transferPayload?.summary && bundle.session?.header) {
+              ;(bundle.session.header as any).transferredSessionSummary = transferPayload.summary
+              ;(bundle.session.header as any).transferredSessionSummaryApplied = false
+            }
           }
         } catch (err) {
           console.warn('[Transfer] Summary generation failed:', err)

@@ -7,12 +7,86 @@
 
 export interface TraceEntryLike {
   id: string
-  kind: 'request' | 'response' | 'tool' | 'egress'
+  kind: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
   ts: string
   model?: string
   bytes: number
   placeholders?: Record<string, number>
   usage?: { cacheRead?: number }
+  /** On a response/tool/egress: the request it answers. */
+  for?: string
+  /** On a drill-down request: the turn it was made under. */
+  parentRequestId?: string
+  /** On a drill-down request opened inside a tool call: the model's `tool_use` id. */
+  parentToolUseId?: string
+  /** On a tool entry: the model's `tool_use` id, which a drill-down can name as its parent. */
+  toolUseId?: string
+  /** Identity fields: `agentId` / `parentAgentId` are written for subagent entries. */
+  agentId?: string
+  parentAgentId?: string
+  sessionId?: string
+  parentSessionId?: string
+  origin?: string
+}
+
+/** One row of the trace list, placed in its span. */
+export interface TraceSpan<T extends TraceEntryLike = TraceEntryLike> {
+  entry: T
+  /** 0 for a turn; 1 for its responses/tools or a drill-down; 2 for a drill-down's answer. */
+  depth: number
+}
+
+/**
+ * Arrange the newest-first index into spans.
+ *
+ * A response, tool or egress sits under the request it answers (`for`); a drill-down request sits
+ * under the turn it was made for (`parentRequestId`) or under the tool call that opened it
+ * (`parentToolUseId`, resolved through that tool entry's `toolUseId`). A parent outside the page
+ * (a list limit, or pruning) leaves the entry at the top rather than making it disappear. Children
+ * are ordered oldest-first inside a span, so request → answer → tool reads in time order.
+ */
+export function groupTraceSpans<T extends TraceEntryLike>(entries: readonly T[]): Array<TraceSpan<T>> {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]))
+  const children = new Map<string, T[]>()
+  const roots: T[] = []
+  // A tool entry is named by the model's `tool_use` id; a span opened inside it can only name
+  // that call, because the entry itself is written when the call ends.
+  const toolSpanByUseId = new Map<string, string>()
+  for (const entry of entries) {
+    if (entry.kind === 'tool' && entry.toolUseId && !toolSpanByUseId.has(entry.toolUseId)) {
+      toolSpanByUseId.set(entry.toolUseId, entry.id)
+    }
+  }
+
+  for (const entry of entries) {
+    const toolParentId = entry.parentToolUseId ? toolSpanByUseId.get(entry.parentToolUseId) : undefined
+    // The tool call is the closest scope; the turn stays as a fallback for a page that does not
+    // include the tool entry.
+    const parentId = toolParentId ?? entry.parentRequestId ?? entry.for
+    if (parentId && parentId !== entry.id && byId.has(parentId)) {
+      const list = children.get(parentId) ?? []
+      list.push(entry)
+      children.set(parentId, list)
+    } else {
+      roots.push(entry)
+    }
+  }
+
+  const spans: Array<TraceSpan<T>> = []
+  const seen = new Set<string>()
+  const visit = (entry: T, depth: number): void => {
+    if (seen.has(entry.id)) return
+    seen.add(entry.id)
+    spans.push({ entry, depth })
+    // The index is newest-first; a span reads top-down, so its children go oldest-first.
+    for (const child of [...(children.get(entry.id) ?? [])].reverse()) {
+      visit(child, depth + 1)
+    }
+  }
+  for (const root of roots) visit(root, 0)
+  // A malformed chain (two entries naming each other) has no root; keep every entry visible.
+  for (const entry of entries) visit(entry, 0)
+  return spans
 }
 
 export interface TraceActivityLike {
@@ -84,6 +158,37 @@ export function collectContextFiles(turns: readonly TraceTurnLike[], limit = 20)
     }
   }
   return Array.from(seen.values()).reverse().slice(0, limit)
+}
+
+/**
+ * A tool body as the model saw it.
+ *
+ * A tool entry keeps both sides: `input`/`result` are what the tool actually received and
+ * returned, `maskedInput`/`modelResult` are the same call as the model read it. This swaps the
+ * masked copy into the ordinary key and drops the duplicate, so the panel can toggle between
+ * the two without inventing a second layout. `undefined` when the body has no masked copy.
+ */
+export function maskedTraceBody(text: string | undefined): string | undefined {
+  if (!text) return undefined
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    return undefined
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+
+  const body = value as Record<string, unknown>
+  const maskedInput = body.maskedInput
+  const modelResult = body.modelResult
+  if (maskedInput === undefined && modelResult === undefined) return undefined
+
+  const masked: Record<string, unknown> = { ...body }
+  delete masked.maskedInput
+  delete masked.modelResult
+  if (maskedInput !== undefined) masked.input = maskedInput
+  if (modelResult !== undefined) masked.result = modelResult
+  return JSON.stringify(masked)
 }
 
 /** One line's worth of what the trace contains. */

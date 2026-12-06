@@ -1,5 +1,5 @@
 /**
- * `recording_tool understand` — one answer about a recording, however this person is set up.
+ * `understand_tool` — one answer about a recording, however this person is set up.
  *
  * The agent states an intent and two knobs; the route is resolved here from what is configured:
  * a short clip may go to an omni model whole, a longer one as frames plus compressed sound, and
@@ -13,6 +13,9 @@ import { tmpdir } from 'node:os'
 import { readFileSync, statSync, unlinkSync } from 'node:fs'
 import type { BrowserCommandResult } from './command-cli.ts'
 import type { BrowserPaneFns } from './browser-pane.ts'
+import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
+import { transcribeRecording } from './asr-engine.ts'
+import { resolveContentFolders } from './content-paths.ts'
 import { encodeWavFileToMp3 } from '../media/mp3.ts'
 import { asrRunsLocally } from '../media/asr.ts'
 import {
@@ -141,7 +144,7 @@ export function chooseUnderstandStrategy(
   return ROUTE_ORDER.find(fits) ?? null
 }
 
-export interface UnderstandRecordingOptions {
+export interface UnderstandMediaOptions {
   path: string
   prompt: string
   /** `undefined` means four frames when there is a picture. */
@@ -161,6 +164,15 @@ export interface UnderstandRecordingOptions {
   ask?: typeof askOmniModel
   askText?: typeof askWorkspaceModel
   transcribe?: (path: string) => Promise<string>
+  /** Report the model (or cloud ASR) hand-off at the moment it happens. */
+  onEgress?: (event: TraceEgressEvent) => void
+  /**
+   * Report the inner model request and its answer, so `understand` shows up as a drill-down
+   * span under the turn that called it — the same way `call_llm` and the mini calls do.
+   */
+  onDrillDown?: (event: TraceDrillDownEvent) => void
+  /** The span this tool call opened; its calls nest under it rather than flat under the turn. */
+  traceParentId?: string
   /**
    * Egress masking. When present, frames are white-listed before they are sent and a transcript
    * is masked before it leaves; raw audio/video is only used when the omni model is on this
@@ -282,21 +294,29 @@ function maskingRouteHint(
 }
 
 /** A transcript through whatever recognition the person configured. */
-async function transcribeWithSettings(options: UnderstandRecordingOptions): Promise<string> {
+async function transcribeWithSettings(options: UnderstandMediaOptions): Promise<string> {
   if (options.transcribe) return options.transcribe(options.path)
-  const { executeAsrToolCommand } = await import('./asr-commands.ts')
-  const result = await executeAsrToolCommand({
-    command: ['transcribe', options.path],
-    sessionId: options.sessionId ?? '',
-    ...(options.masking ? { maskingEnabled: true } : {}),
-    ...(options.workspaceRootPath ? { workspaceRootPath: options.workspaceRootPath } : {}),
-    ...(options.projectId ? { projectId: options.projectId } : {}),
-    ...(options.sessionWorkingDirectory ? { sessionWorkingDirectory: options.sessionWorkingDirectory } : {}),
-    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+  // The local engine runs from the conversation's own folder; the recording path is already
+  // absolute by the time this asks.
+  const roots = resolveContentFolders({
+    sessionId: options.sessionId,
+    workspaceRootPath: options.workspaceRootPath,
+    projectId: options.projectId,
+    workingDirectory: options.sessionWorkingDirectory,
+    hostFolder: options.sessionWorkingDirectory ?? options.workspaceRootPath,
   })
-  const output = result.output.trim()
-  if (output.startsWith('Error:')) throw new Error(output.replace(/^Error:\s*/, ''))
-  return output
+  const outcome = await transcribeRecording({
+    path: options.path,
+    ...(options.masking ? { maskingEnabled: true } : {}),
+    ...(options.onEgress ? { onEgress: options.onEgress } : {}),
+    ...(options.onDrillDown ? { onDrillDown: options.onDrillDown } : {}),
+    ...(options.traceParentId ? { traceParentId: options.traceParentId } : {}),
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(roots.ok ? { cwd: roots.roots.sessionDir } : {}),
+    toolName: 'understand_tool',
+  })
+  if (!outcome.ok) throw new Error(outcome.message)
+  return outcome.result.text
 }
 
 /**
@@ -306,7 +326,7 @@ async function transcribeWithSettings(options: UnderstandRecordingOptions): Prom
  * most one request per route. A `video` request the provider refuses for its shape falls back to
  * frames + sound once, and says so in the reply.
  */
-export async function understandRecording(options: UnderstandRecordingOptions): Promise<BrowserCommandResult> {
+export async function understandMedia(options: UnderstandMediaOptions): Promise<BrowserCommandResult> {
   const probe = await options.fns.sampleVideo({
     path: options.path,
     probeOnly: true,
@@ -489,13 +509,67 @@ export async function understandRecording(options: UnderstandRecordingOptions): 
   const ask = options.ask ?? askOmniModel
   const askText = options.askText ?? askWorkspaceModel
 
+  /** Report one model hand-off; a fallback route reports its own. */
+  const reportEgress = (route: UnderstandMode) =>
+    options.onEgress?.({
+      toolName: 'understand_tool',
+      target: 'llm',
+      input: {
+        command: 'understand',
+        path: options.path,
+        route,
+        frames: frames.length,
+        audio: audio !== null,
+      },
+    })
+
+  /**
+   * Run one inner model call, timing it and filing a drill-down.
+   *
+   * From the main turn this is "one tool", but `understand` makes a model request of its own;
+   * without this it would be the one outbound request of the turn with no span under it.
+   */
+  const askTraced = async <T extends { ok: boolean; text?: string; model?: string; message?: string }>(
+    request: { instruction: string },
+    call: () => Promise<T>,
+  ): Promise<T> => {
+    const startedAt = Date.now()
+    try {
+      const answer = await call()
+      options.onDrillDown?.({
+        origin: 'ask_model',
+        ...(answer.model ? { model: answer.model } : {}),
+        prompt: request.instruction,
+        ...(options.traceParentId ? { parentRequestId: options.traceParentId } : {}),
+        ...(answer.ok
+          ? answer.text !== undefined
+            ? { responseText: answer.text }
+            : {}
+          : { error: answer.message ?? '模型没有给出答案。' }),
+        ms: Date.now() - startedAt,
+      })
+      return answer
+    } catch (error) {
+      options.onDrillDown?.({
+        origin: 'ask_model',
+        prompt: request.instruction,
+        ...(options.traceParentId ? { parentRequestId: options.traceParentId } : {}),
+        error: error instanceof Error ? error.message : String(error),
+        ms: Date.now() - startedAt,
+      })
+      throw error
+    }
+  }
+
   if (strategy === 'video') {
+    reportEgress('video')
     const format = options.path.split('.').pop()?.toLowerCase() || 'mp4'
-    const answer = await ask({
+    const request = {
       instruction: instruction(),
       video: { data: new Uint8Array(readFileSync(options.path)), format },
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    })
+    }
+    const answer = await askTraced(request, () => ask(request))
     if (answer.ok) return done(answer.text!, answer.model, 'video')
     // A provider that will not take a video in the body is worth one fallback, not a retry loop.
     if (!/HTTP 4\d\d/.test(answer.message ?? '')) return failed(answer.message)
@@ -515,23 +589,27 @@ export async function understandRecording(options: UnderstandRecordingOptions): 
     }
     // Pictures without sound are a vision job. The omni role is for listening, so it never reads
     // frames here: a person who wants it to read pictures names it as `visionModel` too.
-    const answer = await askText({
+    reportEgress('frames')
+    const request = {
       instruction: instruction(),
       images,
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    })
+    }
+    const answer = await askTraced(request, () => askText(request))
     return answer.ok ? done(answer.text!, answer.model, strategy) : failed(answer.message)
   }
 
   if (strategy === 'frames-audio' || strategy === 'audio') {
     if (strategy !== 'audio') await loadFrames()
     const images = frames.map((frame) => frame.dataUrl)
-    const answer = await ask({
+    reportEgress(strategy)
+    const request = {
       instruction: instruction(),
       ...(images.length ? { images } : {}),
       ...(audio ? { audio: { data: audio.bytes, format: 'mp3' as const } } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    })
+    }
+    const answer = await askTraced(request, () => ask(request))
     return answer.ok ? done(answer.text!, answer.model, strategy) : failed(answer.message)
   }
 
@@ -546,10 +624,12 @@ export async function understandRecording(options: UnderstandRecordingOptions): 
     return failed(error instanceof Error ? error.message : String(error))
   }
   if (strategy === 'transcript-frames') await loadFrames()
-  const answer = await askText({
+  reportEgress(strategy)
+  const request = {
     instruction: instruction(`Transcript:\n${transcript}`),
     ...(frames.length ? { images: frames.map((frame) => frame.dataUrl) } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-  })
+  }
+  const answer = await askTraced(request, () => askText(request))
   return answer.ok ? done(answer.text!, answer.model, strategy) : failed(answer.message)
 }

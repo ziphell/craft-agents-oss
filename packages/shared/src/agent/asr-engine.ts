@@ -1,0 +1,255 @@
+/**
+ * The transcription engine behind two doors.
+ *
+ * `asr_tool` and `understand_tool` both need "this audio file, as words". What differs is only
+ * how they ask and what they do with the answer: the tool parses a command and formats a reply,
+ * understand feeds the words into a model question. So the route decision (local engine vs cloud
+ * provider), the provider/key wiring, chunking and the masking refusal live here — once — and
+ * each door keeps its own surface.
+ *
+ * The engine never formats a reply and never writes a transcript file: it returns the same
+ * `AsrResult` the adapters already use, and the door decides what the caller sees.
+ */
+
+import { readFileSync } from 'node:fs'
+import {
+  asrCloudChannel,
+  asrCloudProvider,
+  MediaFailure,
+  mimeOfFile,
+  readAsrCloudSecret,
+  readAsrConfig,
+  transcribeDeepseekOverApi,
+  transcribeDoubaoOverApi,
+  transcribeInChunks,
+  transcribeOpenAiOverApi,
+  type AsrConfig,
+  type AsrResult,
+} from '../media/index.ts'
+import { runBundledCliTool } from '../media/local-cli.ts'
+import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
+
+/** Containers each cloud wire reads; the local engine reads more. */
+function audioFormatOf(path: string): string | null {
+  const extension = path.split('.').pop()?.toLowerCase() ?? ''
+  if (extension === 'wav') return 'wav'
+  if (extension === 'mp3') return 'mp3'
+  if (extension === 'ogg' || extension === 'opus') return 'ogg'
+  return null
+}
+
+export interface TranscribeRequest {
+  path: string
+  /** Injected by a test, so a run does not depend on the machine's `asr.json`. */
+  config?: AsrConfig
+  /** Injected by a test: the key for the chosen provider. `null` means "there is none". */
+  cloudKey?: string | null
+  language?: string
+  /** Cloud recognition is refused while masking is on; local recognition still runs. */
+  maskingEnabled?: boolean
+  fetchImpl?: typeof fetch
+  /** Working directory for the local engine — the conversation's own folder. */
+  cwd?: string
+  /** Which door asked (`asr_tool` / `understand_tool`); used for the trace entries. */
+  toolName?: string
+  /** Report the cloud hand-off at the moment it happens. */
+  onEgress?: (event: TraceEgressEvent) => void
+  /** Report the recognition call itself — local or cloud — as a trace drill-down. */
+  onDrillDown?: (event: TraceDrillDownEvent) => void
+  /** The span that asked for this transcription, when it is part of a larger operation. */
+  traceParentId?: string
+  /** The tool call this transcription belongs to, when the tool itself is the parent. */
+  traceParentToolUseId?: string
+}
+
+export interface TranscribeFacts {
+  channel: string
+  model?: string
+}
+
+export type TranscribeOutcome =
+  | { ok: true; result: AsrResult; facts: TranscribeFacts }
+  | { ok: false; message: string }
+
+const fail = (message: string): TranscribeOutcome => ({ ok: false, message })
+
+/** One transcript through whichever route the person configured. */
+export async function transcribeRecording(request: TranscribeRequest): Promise<TranscribeOutcome> {
+  const config = request.config ?? readAsrConfig().config
+  const toolName = request.toolName ?? 'asr_tool'
+  // The flag wins; a cloud wire falls back to the language saved in Settings. The local engine
+  // keeps its own default, so a cloud setting never changes how local recognition reads a file.
+  const cloudLanguage = request.language ?? (config.mode === 'cloud' ? config.cloud.language : undefined)
+  const parent = {
+    ...(request.traceParentId ? { parentRequestId: request.traceParentId } : {}),
+    ...(request.traceParentToolUseId ? { parentToolUseId: request.traceParentToolUseId } : {}),
+  }
+  const prompt = (channel: string): string => `transcribe ${request.path} (${channel})`
+  const drillDown = (fields: {
+    channel: string
+    model?: string
+    responseText?: string
+    error?: string
+    startedAt: number
+  }): void => {
+    request.onDrillDown?.({
+      origin: 'asr',
+      toolName,
+      ...(fields.model ? { model: fields.model } : {}),
+      prompt: prompt(fields.channel),
+      ...parent,
+      ...(fields.responseText !== undefined ? { responseText: fields.responseText } : {}),
+      ...(fields.error !== undefined ? { error: fields.error } : {}),
+      ms: Date.now() - fields.startedAt,
+    })
+  }
+
+  if (request.maskingEnabled && config.mode === 'cloud') {
+    return fail('掩码已开启：音频不会发给云端语音识别。改用本地识别，或在设置里关闭掩码。')
+  }
+
+  if (config.mode === 'local') {
+    const startedAt = Date.now()
+    const run = await runBundledCliTool(
+      'asr-tool',
+      [
+        'transcribe',
+        request.path,
+        // Structured, so the door can answer text / SRT / JSON from one result shape.
+        '--format',
+        'json',
+        ...(request.language ? ['--language', request.language] : []),
+      ],
+      { ...(request.cwd ? { cwd: request.cwd } : {}) },
+    )
+    if (!run.ok) {
+      const message = run.message ?? run.stderr.trim() ?? 'Speech recognition failed.'
+      drillDown({ channel: 'local', error: message, startedAt })
+      return fail(message)
+    }
+    let parsed: { text?: unknown; utterances?: unknown; durationMs?: unknown; model?: unknown }
+    try {
+      parsed = JSON.parse(run.stdout) as typeof parsed
+    } catch {
+      const message = '本地识别返回了无法解析的结果。'
+      drillDown({ channel: 'local', error: message, startedAt })
+      return fail(message)
+    }
+    const text = typeof parsed.text === 'string' ? parsed.text : ''
+    const utterances = Array.isArray(parsed.utterances)
+      ? (parsed.utterances as AsrResult['utterances'])
+      : []
+    const model = typeof parsed.model === 'string' ? parsed.model : undefined
+    const result: AsrResult = {
+      text,
+      utterances,
+      ...(typeof parsed.durationMs === 'number' ? { durationMs: parsed.durationMs } : {}),
+      via: 'local',
+      silent: text.trim().length === 0,
+    }
+    drillDown({ channel: 'local', ...(model ? { model } : {}), responseText: text, startedAt })
+    return { ok: true, result, facts: { channel: 'local', ...(model ? { model } : {}) } }
+  }
+
+  const provider = asrCloudProvider(config.cloud.provider)
+  if (!provider) {
+    return fail('语音识别被设成云端，却没有配置服务商。请在设置 › 语音 › 语音识别里保存一次，或改成本地。')
+  }
+  const key = request.cloudKey !== undefined ? request.cloudKey : await readAsrCloudSecret(provider.id)
+  const ready = asrCloudChannel(config, key ?? undefined)
+  if (!ready) {
+    return fail(`「${provider.name}」的识别接入方式不可用：改成本地，或重新保存一次设置。`)
+  }
+  const apiKey = ready.apiKey?.trim() ?? ''
+  // A server on this machine usually has no key; the hosted wire always needs one.
+  if (!apiKey && ready.id !== 'openai') {
+    return fail(`云端识别还没有密钥：在设置 › 语音 › 语音识别里为「${provider.name}」填一次。`)
+  }
+
+  // The audio is about to leave for the cloud provider; report it at the hand-off.
+  request.onEgress?.({
+    toolName,
+    target: 'web',
+    input: { command: 'transcribe', provider: provider.name, model: ready.model, file: request.path },
+  })
+
+  const startedAt = Date.now()
+  try {
+    // An OpenAI-compatible server takes the file in the request and owns its model list.
+    if (ready.id === 'openai') {
+      const result = await transcribeOpenAiOverApi({
+        baseUrl: ready.baseUrl,
+        apiKey,
+        model: ready.model,
+        ...(ready.auth ? { auth: ready.auth } : {}),
+        ...(ready.submitPath ? { submitPath: ready.submitPath } : {}),
+        ...(cloudLanguage && cloudLanguage !== 'auto' ? { language: cloudLanguage } : {}),
+        fileName: request.path.split(/[\\/]/).pop() ?? 'recording',        bytes: new Uint8Array(readFileSync(request.path)),
+        mimeType: mimeOfFile(request.path),
+        ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
+      })
+      drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })
+      return { ok: true, result, facts: { channel: provider.name, model: ready.model } }
+    }
+
+    // A wire with a request ceiling and no clock: cut the recording, send the pieces, and rebuild
+    // the timeline from where the cuts fell. 110 seconds sits just inside the provider's 120.
+    if (ready.id === 'deepseek') {
+      const result = await transcribeInChunks({
+        audioPath: request.path,
+        maxChunkSeconds: 110,
+        maxChunkBytes: 8 * 1024 * 1024,
+        // What DeepSeek documents it takes: 16-bit PCM WAV at any of these, mono or stereo.
+        acceptsSampleRates: [16000, 8000, 22050, 24000, 32000, 44100, 48000],
+        recognize: async (chunk) => {
+          const piece = await transcribeDeepseekOverApi({
+            baseUrl: ready.baseUrl,
+            apiKey,
+            bytes: chunk.bytes,
+            ...(ready.submitPath ? { submitPath: ready.submitPath } : {}),
+            ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
+          })
+          return piece.text
+        },
+      })
+      const combined: AsrResult = {
+        text: result.text,
+        utterances: result.utterances,
+        ...(result.durationMs !== undefined ? { durationMs: result.durationMs } : {}),
+        via: 'deepseek-asr',
+        silent: result.text.length === 0,
+      }
+      drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })
+      return { ok: true, result: combined, facts: { channel: provider.name, model: ready.model } }
+    }
+
+    // The flash endpoint reads the container from the bytes, but only these three are offered.
+    if (!audioFormatOf(request.path)) {
+      return fail(
+        `云端识别只接受 wav / mp3 / ogg，${request.path} 不是其中之一。先用 \`recording_tool audio\`` +
+          ' 转成 wav，或把语音识别改成本地。',
+      )
+    }
+    const result = await transcribeDoubaoOverApi({
+      baseUrl: ready.baseUrl,
+      apiKey,
+      // The resource id is this API's model, and `auc_turbo` is what the flash endpoint accepts.
+      model: ready.model,
+      ...(ready.auth ? { auth: ready.auth } : {}),
+      ...(ready.submitPath ? { submitPath: ready.submitPath } : {}),
+      bytes: new Uint8Array(readFileSync(request.path)),
+      // `auto` is the absence of a hint; the adapter names Chinese apart and passes the rest as-is.
+      ...(request.language && request.language !== 'auto' ? { language: request.language } : {}),
+      ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
+    })
+    drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })
+    return { ok: true, result, facts: { channel: provider.name, model: ready.model } }
+  } catch (error) {
+    const message =
+      error instanceof MediaFailure
+        ? error.message
+        : `云端识别失败：${error instanceof Error ? error.message : String(error)}`
+    drillDown({ channel: provider.name, model: ready.model, error: message, startedAt })
+    return fail(message)
+  }
+}

@@ -201,6 +201,7 @@ export const AssistantTurnItem = React.memo(function AssistantTurnItem({
       intent={turn.intent}
       isStreaming={turn.isStreaming}
       isComplete={turn.isComplete}
+      usage={turn.usage}
       isExpanded={isExpanded}
       onExpandedChange={handleExpandedChange}
       expandedActivityGroups={expandedActivityGroups}

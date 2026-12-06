@@ -29,6 +29,23 @@ describe('restoreTranscript', () => {
     expect(unresolved).toBe(1);
   });
 
+  it('restores attachment names but leaves their paths literal', () => {
+    const { messages, restored } = restoreTranscript(
+      [
+        {
+          content: 'see attachment',
+          attachments: [{ name: '⟦PER-RT273⟧-合同.pdf', storedPath: '/a/⟦PER-RT273⟧-合同.pdf' }],
+        },
+      ] as any,
+      map,
+    );
+    expect(messages[0]!.attachments?.[0]?.name).toBe('张伟-合同.pdf');
+    expect((messages[0]!.attachments?.[0] as { storedPath?: string }).storedPath).toBe(
+      '/a/⟦PER-RT273⟧-合同.pdf',
+    );
+    expect(restored).toBe(1);
+  });
+
   it('does not invent anything for a placeholder the map never saw', () => {
     const { messages, restored, unresolved } = restoreTranscript([{ content: '⟦ORG-ZZZZZ⟧' }], map);
     expect(messages[0]!.content).toBe('⟦ORG-ZZZZZ⟧');

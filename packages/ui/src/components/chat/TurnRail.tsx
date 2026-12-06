@@ -238,7 +238,7 @@ export function TurnRail({ items, activeKey, onSelect, trailing, className }: Tu
 
       {hoveredItem && (
         <div
-          className="pointer-events-none absolute right-full z-30 mr-2 w-[240px] rounded-[8px] border border-border bg-popover p-2 shadow-md"
+          className="pointer-events-none absolute right-full z-30 mr-2 w-[240px] rounded-[8px] border border-border bg-popover p-2 shadow-middle"
           style={{ top: Math.max(0, Math.min(hovered?.top ?? 0, maxPreviewTop)) }}
         >
           <p className="line-clamp-4 text-[12px] leading-snug text-foreground/80">

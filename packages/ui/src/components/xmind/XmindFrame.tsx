@@ -165,7 +165,6 @@ export const XmindFrame = React.forwardRef<XmindFrameHandle, XmindFrameProps>(
     React.useEffect(() => {
       if (ready) void load(activeSheet)
       // A sheet pick calls `load` itself; this effect is the first read after the frame boots.
-      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [ready, load])
 
     React.useEffect(() => {

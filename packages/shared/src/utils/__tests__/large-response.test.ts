@@ -18,6 +18,7 @@ import {
   handleLargeResponse,
   estimateTokens,
   estimateTokensDensityAware,
+  setLargeResultFilter,
 } from '../large-response.ts';
 
 // ============================================================
@@ -171,6 +172,37 @@ describe('handleLargeResponse contextWindow handling', () => {
     expect(existsSync(result!.filePath)).toBe(true);
     const written = readFileSync(result!.filePath, 'utf-8');
     expect(written).toBe(eightKTokenText);
+  });
+
+  test('masks what the summarizer reads, and skips the decision filter', async () => {
+    let filterAsked = false;
+    setLargeResultFilter(async () => {
+      filterAsked = true;
+      return null;
+    });
+    const prompts: string[] = [];
+    try {
+      const result = await handleLargeResponse({
+        text: `张伟 ${eightKTokenText}`,
+        sessionPath,
+        context: { toolName: 'test_tool', intent: 'find the contract' },
+        summarize: async (prompt) => {
+          prompts.push(prompt);
+          return 'mocked summary';
+        },
+        contextWindow: 64_000,
+        maskText: async (text) => text.replace('张伟', '⟦PER-MASKED⟧'),
+      });
+      expect(result?.wasSummarized).toBe(true);
+      expect(filterAsked).toBe(false);
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).not.toContain('张伟');
+      expect(prompts[0]).toContain('⟦PER-MASKED⟧');
+      // The saved file keeps the full result; a later Read is masked on its own egress.
+      expect(readFileSync(result!.filePath, 'utf-8')).toContain('张伟');
+    } finally {
+      setLargeResultFilter(null);
+    }
   });
 
   test('contextWindow undefined matches pre-change behavior at 8k input', async () => {

@@ -141,3 +141,63 @@ describe('handleComplete — assistant text fail-safe', () => {
     })
   })
 })
+
+describe('handleComplete — per-turn usage', () => {
+  const usage = {
+    inputTokens: 419_000,
+    outputTokens: 1_200,
+    cacheReadTokens: 400_000,
+    costUsd: 0.42,
+  }
+
+  it('stamps usage on the final response, never on a tool/thinking step', () => {
+    const commentary: Message = {
+      id: 'm1',
+      role: 'assistant',
+      content: 'Checking the files…',
+      timestamp: 1,
+      isIntermediate: true,
+      turnId: 't1',
+    }
+    const response: Message = {
+      id: 'm2',
+      role: 'assistant',
+      content: 'Done.',
+      timestamp: 2,
+      turnId: 't1',
+    }
+
+    const { state } = handleComplete(makeState([commentary, response]), {
+      ...completeEvent(),
+      usage,
+    })
+
+    expect(state.session.messages[1]?.usage).toEqual(usage)
+    expect(state.session.messages[0]?.usage).toBeUndefined()
+  })
+
+  it('does nothing when the event carries no usage', () => {
+    // A turn that ended on a tool call has no new final response; the previous
+    // turn's figure must not be replaced by this turn's absence of one.
+    const earlier: Message = {
+      id: 'm1',
+      role: 'assistant',
+      content: 'Earlier reply',
+      timestamp: 1,
+      usage: { inputTokens: 10, outputTokens: 2 },
+    }
+    const toolStep: Message = {
+      id: 'm2',
+      role: 'assistant',
+      content: 'Checking…',
+      timestamp: 2,
+      isIntermediate: true,
+      turnId: 't2',
+    }
+
+    const { state } = handleComplete(makeState([earlier, toolStep]), completeEvent())
+
+    expect(state.session.messages[0]?.usage).toEqual({ inputTokens: 10, outputTokens: 2 })
+    expect(state.session.messages[1]?.usage).toBeUndefined()
+  })
+})

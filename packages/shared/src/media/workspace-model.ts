@@ -438,7 +438,7 @@ export function omniPayloadProblem(payload: {
   if (payload.videoBytes && payload.videoBytes > OMNI_MAX_VIDEO_BYTES) {
     return (
       `视频 ${megabytes(payload.videoBytes)}，超过单次请求的 ${megabytes(OMNI_MAX_VIDEO_BYTES)} 上限：` +
-      '剪短后再试，或用 `recording_tool understand` 抽帧理解。'
+      '剪短后再试，或用 `understand_tool` 抽帧理解。'
     )
   }
   if (payload.audioBytes && payload.audioBytes > OMNI_MAX_AUDIO_BYTES) {

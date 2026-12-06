@@ -21,6 +21,7 @@ import {
   type LoadedSource,
   type SourceWithCredential,
   type SummarizeCallback,
+  type MaskTextCallback,
 } from '@craft-agent/shared/sources'
 import { perf } from '@craft-agent/shared/utils'
 
@@ -31,7 +32,8 @@ export async function buildServersFromSources(
   sessionPath?: string,
   tokenRefreshManager?: TokenRefreshManager,
   summarize?: SummarizeCallback,
-  log: Logger = defaultLog
+  log: Logger = defaultLog,
+  maskText?: MaskTextCallback
 ) {
   const span = perf.span('sources.buildServers', { count: sources.length })
   const credManager = getSourceCredentialManager()
@@ -101,6 +103,7 @@ export async function buildServersFromSources(
     sessionPath,
     summarize,
     getCredentialForSource,
+    maskText,
   )
   span.mark('servers.built')
   span.setMetadata('mcpCount', Object.keys(result.mcpServers).length)

@@ -25,7 +25,7 @@
 
 | 能力 | 机制（事实） | 替代掉的手工动作 |
 |---|---|---|
-| **看（浏览器 / 媒体理解）** | 浏览器：工作区里**每个 profile 一个**窗口，同一 profile 下的人与所有会话共用。媒体理解：`call_llm`（图片）、`recording_tool understand`、`asr_tool transcribe`、`img-tool text` | 「agent 跑一趟，再口述给我听」「把图/录音发给别人问」——现在都是**同一个现场** |
+| **看（浏览器 / 媒体理解）** | 浏览器：工作区里**每个 profile 一个**窗口，同一 profile 下的人与所有会话共用。媒体理解：`call_llm`（图片）、`understand_tool`（录像）、`asr_tool transcribe`、`img-tool text` | 「agent 跑一趟，再口述给我听」「把图/录音发给别人问」——现在都是**同一个现场** |
 | **工作流** | 一个会话一个 `mode`（`goal` / `spec` / `plan`，一次一层）；目标与需求是 `goal.md` / `*.spec.md`，家是**该项目的文件夹**；方案是 `*.plan.md`，家是**写它的会话**的 `plans/`；项目报告现读盘，方案按项目跨会话汇总 | 「需求写在聊天里，或散在几个文档里」 |
 | **创作（图 / 文档 / 媒体）** | 三类产物都是文件：**图**——`.drawio` 由 agent 用 `Write` / `Edit` 写，`drawio_tool` 画出并导出（`--editable` 把文档装进 svg，对方在 draw.io 里改完递回）；**文档**——GenOffice 的 docx / xlsx / pptx / pdf 宿主，人和 agent 编辑**同一份**文件，带作品库与版本；**媒体**——`media_tool` 生成的图片 / 音频 / 视频，区分可编辑的**工程文件**与不可变的**导出物** | 「截图 → 发给我 → 重画」「导出文档 → 换工具改 → 再传回来」「下载素材 → 用剪辑软件拼」 |
 | **tweaks** | 一个 tweak = 一个文件夹（`tweak.json` 声明 `matches` 与 `enabled`，加 `tweak.css` / `tweak.js`）。**装一次，之后每次页面加载都生效**——在普通浏览器里，这个 app 在不在附近都一样；同一批文件还能构建成一个浏览器扩展 | 「对着不属于我的后台，每次都手工改一遍」 |

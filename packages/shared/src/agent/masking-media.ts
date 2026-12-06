@@ -4,11 +4,10 @@
  * The text path has one egress point; media needs two more decisions that must happen
  * before the payload is built:
  *
- * - **A picture is a white-list inside the page's regions.** OCR reads the lines, the
- *   layout model says where the page's regions are, and every layout box is covered except
- *   the holes for confident lines that turned out clean (PII regions are drawn on top).
- *   A `seal` box never gets a hole; with no boxes at all the page falls back to a
- *   whole-page white-list. PII inside the kept lines is then masked as text.
+ * - **A picture keeps what no detector marked.** OCR reads the lines and only the PII spans
+ *   inside them are covered; the layout model contributes one region — a whole seal — when
+ *   the `seal` switch is on. With that switch off layout is not called at all, so the page
+ *   leaves with nothing covered beyond the detected spans.
  * - **A PDF is never the original file.** Each page leaves masked — as text when it has a
  *   text layer, as a masked picture when it does not — and a page that cannot be read or
  *   drawn is a refusal, not a silent pass.
@@ -21,11 +20,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
-import { compositeOverlay, maskImage, renderOverlay, type ImageBox, type ImageMaskRegion, type ImageMaskStyle } from '../masking/image.ts';
+import { compositeOverlay, renderOverlay, type ImageMaskRegion } from '../masking/image.ts';
 import { loadSharp } from '../masking/sharp-runtime.ts';
 import { overlayKey, readOverlay, writeOverlay } from '../masking/overlay-store.ts';
-import { planImageWhitelist } from '../masking/image-policy.ts';
-import { spanBox, subtractBoxes } from '../masking/text-geometry.ts';
+import { sealBoxes } from '../masking/image-policy.ts';
+import { spanBox, turnBox } from '../masking/text-geometry.ts';
 import { MaskingError } from '../masking/payload.ts';
 import type { MaskingRuntime } from '../masking/runtime.ts';
 import type { MaskableEntityType } from '../masking/types.ts';
@@ -67,7 +66,7 @@ function identityOf(map: object): number {
 
 function imageCacheKey(
   data: Buffer,
-  settings: { terms?: readonly string[]; types?: Partial<Record<MaskableEntityType, boolean>> },
+  settings: { terms?: readonly string[]; types?: Partial<Record<MaskableEntityType, boolean>>; seal?: boolean },
   map: object,
   salt: Uint8Array,
 ): string {
@@ -75,7 +74,7 @@ function imageCacheKey(
   const types = Object.entries(settings.types ?? {}).sort(([a], [b]) => a.localeCompare(b));
   return [
     digest(data),
-    digest(JSON.stringify([settings.terms ?? [], types])),
+    digest(JSON.stringify([settings.terms ?? [], types, settings.seal ?? true])),
     Buffer.from(salt).toString('base64url'),
     String(identityOf(map)),
   ].join('|');
@@ -168,10 +167,15 @@ const extensionFor = (mimeType: string): string => {
 };
 
 /**
- * White-list one picture.
+ * Mask one picture.
+ *
+ * Standard mode: text is masked by its PII spans, and the layout model contributes the seal
+ * region when the person left the seal switch on. Everything else — margins, rules, page
+ * shape — is sent as it is. That means the picture path and the text path share one rule:
+ * content is kept unless a detector marked it.
  *
  * Every failure is a refusal: the caller must not fall back to the original bytes when the
- * OCR or the layout model could not answer.
+ * OCR or the seal-layout model could not answer.
  */
 export async function maskImageForEgress(
   runtime: MaskingRuntime,
@@ -211,8 +215,14 @@ export async function maskImageForEgress(
       return answer;
     }
 
+    const wantsSeal = runtime.settings.seal !== false;
     const masked = await withTempFile(data, extensionFor(mimeType), async (file) => {
-      const [ocr, layout] = await Promise.all([deps.ocr(file), deps.layout(file)]);
+      // Layout is only needed for the seal now. With the switch off it is not called at all,
+      // which is also the cheaper path.
+      const [ocr, layout] = await Promise.all([
+        deps.ocr(file),
+        wantsSeal ? deps.layout(file) : Promise.resolve(undefined),
+      ]);
 
       // Masking happens in the frame the text was read in, and the result is turned back.
       //
@@ -221,13 +231,12 @@ export async function maskImageForEgress(
       // slice of the wrong axis and most of the ink survives. Masking in the turned frame and
       // sending that would hand back a picture the person does not recognise as theirs. So: turn,
       // mask, turn back — the geometry gets an upright line, and the reader gets their own page.
-      const turn = Number(ocr.pageOrientation?.applied ?? 0);
+      const turn = Number(ocr.pageOrientation?.applied ?? 0) as 0 | 90 | 180 | 270;
       const exifTurned = (meta.orientation ?? 1) !== 1;
       const frame = turn === 0 && !exifTurned
         ? data
         : await sharp(data).rotate().rotate(turn).toBuffer();
-      const plan = planImageWhitelist(ocr.lines, layout.boxes);
-      const outcomes = await runtime.maskLines(plan.keepTexts);
+      const outcomes = await runtime.maskLines(ocr.lines.map((line) => line.text));
 
       // Decoded once, for the geometry: a span's box is only tight when the dark columns
       // decide its edges, and the picture is already in memory here.
@@ -237,16 +246,19 @@ export async function maskImageForEgress(
         : undefined;
 
       const regions: ImageMaskRegion[] = [];
-      for (let index = 0; index < plan.keep.length; index += 1) {
+      for (let index = 0; index < ocr.lines.length; index += 1) {
         const outcome = outcomes[index];
-        const line = plan.keep[index]!;
-        const text = plan.keepTexts[index]!;
+        const line = ocr.lines[index]!;
+        const text = line.text;
         if (!outcome || outcome.spans.length === 0) continue;
 
-        // A residual means the line is not safe to keep readable: block it whole instead of
-        // writing one placeholder and leaving the rest of the line's ink intact.
+        // OCR reports boxes in the stored frame; geometry is computed on the upright copy.
+        const lineBox = turnBox(line.box, turn, ocr.width, ocr.height);
+
+        // A residual means the line is not safe to read: block it whole instead of writing one
+        // placeholder and leaving the rest of the line's ink intact.
         if (outcome.residual.length > 0) {
-          regions.push({ box: line, type: outcome.spans[0]!.type, value: text, style: 'fill' });
+          regions.push({ box: lineBox, type: outcome.spans[0]!.type, value: text, style: 'fill' });
           continue;
         }
 
@@ -256,26 +268,21 @@ export async function maskImageForEgress(
           regions.push({
             // Character range → box by advance width, then tightened to the glyphs by the ink
             // columns inside it.
-            box: spanBox(line, text, span, ink),
+            box: spanBox(lineBox, text, span, ink),
             type: span.type,
             value: text.slice(span.start, span.end),
             style: 'placeholder',
-            glyphWidth: line.height * 0.5,
+            glyphWidth: lineBox.height * 0.5,
           });
         }
       }
 
-      // Two ways to cover a page, and which one is right depends on what the layout model could
-      // see. With boxes, cover the boxes: margins, rules and the shape of the page stay legible,
-      // and unread text is inside one of those boxes by construction. Without them there is no
-      // claim to make about where unread ink is, so the page becomes a white-list instead — the
-      // safe answer, at the cost of a black page.
-      const blocks = layout.boxes
-        .map((entry) => entry.box)
-        .filter((box) => box.width >= 4 && box.height >= 4);
-      const covered = blocks.length > 0 ? true : false;
-      const fillBoxes = covered ? coverBoxes(blocks, plan, regions, outcomes) : undefined;
-      const keep = covered ? undefined : plan.keep;
+      // Standard mode: only what a detector marked is covered. The seal is the one layout
+      // region still painted, and only when the person left the switch on. A page with no PII
+      // and no seal leaves as the original picture.
+      const fillBoxes = wantsSeal && layout
+        ? sealBoxes(layout.boxes).map((box) => turnBox(box, turn, layout.width, layout.height))
+        : [];
 
       const layer = await renderOverlay(frame, regions, {
         style: 'placeholder',
@@ -283,8 +290,7 @@ export async function maskImageForEgress(
         salt: runtime.map.salt,
         fill: BLOCK_FILL,
         blockFill: BLOCK_FILL,
-        ...(fillBoxes ? { fillBoxes } : {}),
-        ...(keep ? { keep } : {}),
+        ...(fillBoxes.length > 0 ? { fillBoxes } : {}),
       });
 
       // The layer is drawn in the frame the text was read in; it belongs on the picture as it is
@@ -305,30 +311,6 @@ export async function maskImageForEgress(
   } catch (error) {
     throw asFailure(error, 'picture could not be masked');
   }
-}
-
-/**
- * What to paint, given the boxes the layout model found.
- *
- * Every box it reported is covered, minus the two kinds of area that must stay readable: a kept
- * line that turned out clean, and a PII region (which is drawn on top in its own style). A line
- * that was read but not kept — low confidence, seal-adjacent, or one whose residual scan failed —
- * has no hole punched for it, so it goes under the block with everything else.
- */
-function coverBoxes(
-  blocks: readonly ImageBox[],
-  plan: { keep: readonly ImageBox[] },
-  regions: readonly ImageMaskRegion[],
-  outcomes: readonly { spans: readonly unknown[]; residual: readonly unknown[] }[],
-): ImageBox[] {
-  const safe: ImageBox[] = [];
-  plan.keep.forEach((line, index) => {
-    const outcome = outcomes[index];
-    if (!outcome || outcome.spans.length > 0 || outcome.residual.length > 0) return;
-    safe.push(line);
-  });
-  const holes = [...safe, ...regions.map((region) => region.box)];
-  return blocks.flatMap((block) => subtractBoxes(block, holes));
 }
 
 /** Draw one PDF page, then bring it to the configured width. */
@@ -365,8 +347,8 @@ async function maskPdfFile(
   }
 
   // The page decides how it leaves, not a setting: a page with prose is masked as text
-  // (cheap and auditable), a scan or picture-only page is masked as a picture (the layout
-  // survives and everything outside the kept lines is covered).
+  // (cheap and auditable), a scan or picture-only page is masked as a picture (PII spans,
+  // plus the seal when the person left that switch on).
   const pages: MaskedPdfPage[] = [];
   for (let page = 1; page <= pageCount; page += 1) {
     const stats = await pdfDeps.pageStats(file, page);

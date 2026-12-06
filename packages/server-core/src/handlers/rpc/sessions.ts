@@ -732,7 +732,11 @@ export function registerSessionsHandlers(server: RpcServer, deps: HandlerDeps): 
     const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
     if (!workspaceId) throw new Error('No workspace context')
 
-    const payload = await sessionManager.exportRemoteSessionTransfer(sessionId, workspaceId)
+    // This channel is the summary-only handoff: no bundle (and therefore no map) travels, so
+    // the source restores its placeholders and the target re-masks with its own config.
+    const payload = await sessionManager.exportRemoteSessionTransfer(sessionId, workspaceId, {
+      restoreSummary: true,
+    })
     if (!payload) throw new Error(`Failed to export remote transfer for session ${sessionId}`)
     return payload
   })

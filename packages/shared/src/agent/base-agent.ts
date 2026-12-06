@@ -1171,6 +1171,8 @@ ${formattedMessages}
       getImageModel: () => this.config.imageModel,
       maskImage: (data, mimeType) => this.maskOutboundImage(data, mimeType),
       maskText: (text) => this.maskOutboundFileText(text),
+      // The model may name an absolute path it saw somewhere; keep reads inside the workspace.
+      allowedAttachmentRoots: [this.config.workspace.rootPath],
     });
     return this.queryLlm(request);
   }

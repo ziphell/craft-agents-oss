@@ -25,6 +25,14 @@ export const THINKING_TO_PI: Record<ThinkingLevel, PiThinkingLevel> = {
 };
 
 /**
+ * The Pi SDK's own tools, by the lowercase names the model sees.
+ *
+ * Web search/fetch are created conditionally in the subprocess, so they are not listed here.
+ * Session and MCP tools come from the app's registrations and carry full definitions.
+ */
+export const PI_BUILTIN_TOOL_NAMES = ['bash', 'read', 'write', 'edit', 'grep', 'find', 'ls'] as const;
+
+/**
  * Map Pi SDK lowercase tool names to PascalCase names used by our permission system.
  * Pi's built-in tools use lowercase names (e.g., 'read', 'bash') but
  * ALWAYS_ALLOWED_TOOLS and shouldAllowToolInMode expect PascalCase (e.g., 'Read', 'Bash').

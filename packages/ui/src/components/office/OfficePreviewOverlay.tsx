@@ -319,7 +319,7 @@ export function OfficePreviewOverlay({ isOpen, onClose, filePath, app, title, th
           {/* The window is on its way out and a write is in flight: the one moment a busiest state
               is the honest thing to draw, because the alternative is closing over the save. */}
           {savedCopy && (
-            <div className="absolute bottom-3 left-3 z-20 w-[280px] overflow-hidden rounded-[8px] border bg-background shadow-lg">
+            <div className="absolute bottom-3 left-3 z-20 w-[280px] overflow-hidden rounded-[8px] border bg-background shadow-strong">
               <div className="flex items-center justify-between gap-2 border-b bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground">
                 <span className="truncate">{t('preview.copySaved')}</span>
                 <button

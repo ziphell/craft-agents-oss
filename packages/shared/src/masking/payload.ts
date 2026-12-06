@@ -1,18 +1,21 @@
 /**
- * Masking a whole request payload by field, in two tiers.
+ * Masking a whole request payload by field, in two tiers plus a skip list.
  *
  * The rule comes from where a field's text is born:
  *
  * - **Tier 1 — prose the user wrote or a file contained.** The system prompt, message text,
- *   tool results, a tool's description. Full detector stack: regex, the user's terms,
- *   and the model if one was given.
- * - **Tier 2 — everything else that is a string and is not bytes or protocol.** Names,
- *   paths, ids, the values inside a tool call's `input`. Detection here would be reckless (a
- *   command's argument is not prose), but *known value* replacement is not: it only makes
- *   the text agree with decisions already made. This is also the net for a field a future
- *   provider adds — an unknown key's default is "replace what we know", not "skip".
- * - **Skipped — protocol and bytes**: `role`/`type`/`tool_use_id`, and `data`/`file_data`/
- *   `b64_json` and friends (see `neutralize.ts` for why the byte keys are a fixed list).
+ *   and tool results. Full detector stack: regex, the user's terms, and the model if one
+ *   was given.
+ * - **Tier 2 — everything else that is a string and is not bytes, protocol, or static.**
+ *   Names, paths, ids, the values inside a tool call's `input`. Detection here would be
+ *   reckless (a command's argument is not prose), but *known value* replacement is not: it
+ *   only makes the text agree with decisions already made. This is also the net for a field
+ *   a future provider adds — an unknown key's default is "replace what we know", not "skip".
+ * - **Skipped — protocol, bytes, and static tool text**: `role`/`type`/`tool_use_id`, and
+ *   `data`/`file_data`/`b64_json` and friends (see `neutralize.ts` for why the byte keys are
+ *   a fixed list), plus `description` (when `descriptions: 'skip'`) and `toolDisplayName`.
+ *   A tool's description is fixed prose — ours or a provider's documentation — that no user
+ *   file flows into, so it is neither detected nor rewritten.
  *
  * **A switch that is on must never fail quietly.** Every degradation below is a way
  * masking could appear to work while the plaintext leaves anyway, so each one is a
@@ -46,7 +49,8 @@ export const PROSE_KEYS: ReadonlySet<string> = new Set([
   'tool_result',
   'toolResult',
   'toolIntent',
-  'toolDisplayName',
+  // Static tool text: the runtime passes `descriptions: 'skip'` so it is left untouched.
+  // The key stays here so a caller that really wants detection can opt in explicitly.
   'description',
   'preview',
   'summary',
@@ -89,11 +93,12 @@ export interface PayloadMaskOptions extends Omit<MaskPipelineOptions, 'map' | 's
   /** How an unknown key is treated: `known` (default, tier 2) or `full` (detection). */
   unknownKeys?: 'known' | 'full';
   /**
-   * Which tier a tool `description` gets. `prose` (default) runs the detectors; `known` only
+   * What happens to a tool `description`. `prose` (default) runs the detectors; `known` only
    * replaces values already in the map, which keeps a description readable when the term list
-   * holds a common word.
+   * holds a common word; `skip` leaves it exactly as authored. `toolDisplayName` is always
+   * skipped — it is derived from the tool's static name.
    */
-  descriptions?: 'prose' | 'known';
+  descriptions?: 'prose' | 'known' | 'skip';
   /**
    * What to do when a field could not be masked.
    *
@@ -114,7 +119,7 @@ export interface PayloadMaskReport extends NeutralizeReport {
   prose: number;
   /** Strings that were only known-value replaced. */
   known: number;
-  /** Strings skipped because they are bytes or protocol. */
+  /** Strings skipped because they are bytes, protocol, or static tool text. */
   skippedFields: number;
   /** Spans the detectors produced in the prose tier. */
   spans: Span[];
@@ -217,6 +222,14 @@ export async function maskPayload<T>(
   const walk = async (node: unknown, key: string, path: string): Promise<unknown> => {
     if (isString(node)) {
       if (PROTOCOL_SKIP_KEYS.has(key) || BYTE_KEYS.has(key)) {
+        report.skippedFields += 1;
+        return node;
+      }
+
+      // Static tool text is skipped entirely — no detection, no known-value replacement. A
+      // description is fixed prose (ours or a provider's docs) that no user file flows into;
+      // rewriting a word the term list happens to share only makes the tool harder to use.
+      if (key === 'toolDisplayName' || (key === 'description' && descriptions === 'skip')) {
         report.skippedFields += 1;
         return node;
       }

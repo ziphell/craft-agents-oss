@@ -23,13 +23,14 @@ rmSync('dist/resources', { recursive: true, force: true });
 
 // Copy all resources (icons, themes, docs, permissions, tool-icons, etc.)
 //
-// `bin`, `scripts`, `pi-agent-server` and `cli-tools` are intentionally skipped: the runtime
-// reads those from resources/ directly (CRAFT_RESOURCES_BASE / resolveServerPath's primary
-// path), never from dist/resources/. They still reach the package via the explicit
-// `files: resources/...` entries in electron-builder.yml, so copying them here would only
-// duplicate the payload because `dist/**/*` already ships dist/resources. For `cli-tools` that
-// duplicate was the whole ~80 MB bundle (onnxruntime-node, sharp, the OCR models) packed twice.
-const NOT_IN_DIST_RESOURCES = new Set(['bin', 'scripts', 'pi-agent-server', 'cli-tools']);
+// `bin`, `scripts`, `pi-agent-server`, `cli-tools` and `pii-models` are intentionally skipped:
+// the runtime reads those from resources/ directly (CRAFT_RESOURCES_BASE / resolveServerPath's
+// primary path, and `model-dir.ts` for the PII model), never from dist/resources/. They still
+// reach the package via the explicit `files: resources/...` entries in electron-builder.yml, so
+// copying them here would only duplicate the payload because `dist/**/*` already ships
+// dist/resources. For `cli-tools` that duplicate was the whole ~80 MB bundle (onnxruntime-node,
+// sharp, the OCR models) packed twice; for `pii-models` it was the 12.3 MB detector.
+const NOT_IN_DIST_RESOURCES = new Set(['bin', 'scripts', 'pi-agent-server', 'cli-tools', 'pii-models']);
 // `office-native` holds one workbook sidecar per platform — the Linux ELF for hubs and the `.exe`
 // for Windows. A desktop package must carry only the one it runs; the other is 12–13 MB of nothing
 // to do (the server's own assembly picks by target, in `build-server.ts`).
@@ -44,7 +45,7 @@ cpSync('resources', 'dist/resources', {
   },
 });
 
-console.log('✓ Copied resources/ → dist/resources/ (excluding bin, scripts, pi-agent-server, cli-tools)');
+console.log('✓ Copied resources/ → dist/resources/ (excluding bin, scripts, pi-agent-server, cli-tools, pii-models)');
 
 // Copy PowerShell parser script (for Windows command validation in Explore mode)
 // Source: packages/shared/src/agent/powershell-parser.ps1

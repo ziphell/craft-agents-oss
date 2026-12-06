@@ -13,6 +13,10 @@
  *   `resources/cli-tools/dist`, which electron-builder ships through its own
  *   `files: resources/cli-tools/**` entry. Copying it into `dist/resources` as well packed the
  *   same ~80 MB tree twice, and the runtime only reads `resources/cli-tools/dist`.
+ * - **`pii-models` is not copied here.** electron-builder ships it through
+ *   `files: resources/pii-models/**`, which is where `model-dir.ts` looks in a package
+ *   (`<app>/resources/pii-models/electra-kd`). Copying it into `dist/resources` as well packed
+ *   the 12.3 MB model twice.
  * - **`bin/<platform>-<arch>/` is packed.** It holds `uv`, the Python **script runtime** — for
  *   scripts the person writes (`transform_data`, `script_sandbox`, an automation), never for the
  *   agent's tools. That is why only `scripts/` is excluded: the tools are Bun, Python is a
@@ -29,7 +33,7 @@ const srcDir = join(ELECTRON_DIR, 'resources')
 const destDir = join(ELECTRON_DIR, 'dist/resources')
 
 /** Entries under `resources/` that are shipped by their own electron-builder rule, not this copy. */
-const NOT_PACKED = new Set(['scripts', 'bin', 'cli-tools'])
+const NOT_PACKED = new Set(['scripts', 'bin', 'cli-tools', 'pii-models'])
 
 if (!existsSync(srcDir)) {
   console.log('⚠️ No resources directory found')

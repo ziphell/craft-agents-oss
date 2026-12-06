@@ -199,6 +199,7 @@ export function SessionViewer({
                     intent={turn.intent}
                     isStreaming={turn.isStreaming}
                     isComplete={turn.isComplete}
+                    usage={turn.usage}
                     isExpanded={expandedTurns.has(assistantUiKey)}
                     onExpandedChange={(expanded) => handleExpandedChange(assistantUiKey, expanded)}
                     onOpenFile={platformActions.onOpenFile}

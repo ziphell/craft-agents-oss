@@ -31,6 +31,7 @@ export interface OverlayKeyInput {
   settings: {
     terms?: readonly string[];
     types?: Partial<Record<MaskableEntityType, boolean>>;
+    seal?: boolean;
   };
   salt: Uint8Array;
 }
@@ -43,6 +44,7 @@ export function overlayKey(input: OverlayKeyInput): string {
   const settings = JSON.stringify([
     input.settings.terms ?? [],
     types,
+    input.settings.seal ?? true,
   ]);
   return [digest(input.picture), digest(settings), digest(Buffer.from(input.salt))].join('-');
 }

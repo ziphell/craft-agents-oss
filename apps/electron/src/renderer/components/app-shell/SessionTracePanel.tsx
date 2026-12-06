@@ -19,8 +19,6 @@ import { ArrowLeft, Check, ChevronDown, ChevronRight, Circle, CircleDot, FileTex
 import { toast } from 'sonner'
 import { groupMessagesByTurn, type TodoItem } from '@craft-agent/ui'
 import { parseTraceBody, TraceEntryView } from './trace-entry-view'
-import { regexDetector } from '@craft-agent/shared/masking/detect'
-import type { Span } from '@craft-agent/shared/masking/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { useAppShellContext } from '@/context/AppShellContext'
@@ -28,7 +26,9 @@ import { sessionAtomFamily } from '@/atoms/sessions'
 import * as storage from '@/lib/local-storage'
 import {
   collectContextFiles,
+  groupTraceSpans,
   latestCacheRead,
+  maskedTraceBody,
   summarizeTrace,
   sumPlaceholders,
 } from './session-trace-model'
@@ -36,14 +36,22 @@ import {
 interface Entry {
   id: string
   for?: string
-  kind: 'request' | 'response' | 'tool' | 'egress'
+  kind: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
   ts: string
   model?: string
   backend?: string
+  origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'subagent' | 'compaction'
+  parentRequestId?: string
+  /** On a drill-down opened inside a tool call: the model's `tool_use` id. */
+  parentToolUseId?: string
+  /** Reserved identity fields; subagent / cross-session trace is not recorded yet. */
+  agentId?: string
+  parentAgentId?: string
+  sessionId?: string
+  parentSessionId?: string
   bytes: number
   addedText?: string
   placeholders?: Record<string, number>
-  residual?: number
   status?: string
   stopReason?: string
   ms?: number
@@ -53,7 +61,13 @@ interface Entry {
   toolStatus?: 'ok' | 'error' | 'interrupted'
   toolMs?: number
   /** On an egress entry: which surface the tool call left through. */
-  egressTarget?: 'file' | 'mcp' | 'llm' | 'web'
+  egressTarget?: 'file' | 'mcp' | 'llm' | 'web' | 'local'
+  /** On a spawn_session tool entry: the conversation it created. */
+  childSessionId?: string
+  /** On a compaction entry: what caused it and the context size around it. */
+  compactionTrigger?: 'manual' | 'auto'
+  tokensBefore?: number
+  tokensAfter?: number
   preview: string
 }
 
@@ -62,12 +76,28 @@ const KIND_STYLES: Record<Entry['kind'], string> = {
   response: 'bg-emerald-500/15 text-emerald-600',
   tool: 'bg-amber-500/15 text-amber-600',
   egress: 'bg-violet-500/15 text-violet-600',
+  compaction: 'bg-sky-500/15 text-sky-600',
 }
+
+const KINDS: Array<Entry['kind']> = ['request', 'response', 'tool', 'egress', 'compaction']
+const ORIGINS: Array<NonNullable<Entry['origin']>> = [
+  'main', 'call_llm', 'mini', 'understand', 'ask_model', 'asr', 'subagent', 'compaction',
+]
+/** One page of rows; "load more" grows this, as a log table's page size does. */
+const PAGE_SIZE = 200
+const MAX_ROWS = 2000
 
 const clock = (iso: string): string =>
   new Date(iso).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
-const kb = (bytes: number): string => (bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`)
+/** Input/output tokens in one compact pair; absent when the backend reported no usage. */
+const tokensOf = (usage: Entry['usage']): string | undefined => {
+  if (!usage) return undefined
+  const parts: string[] = []
+  if (usage.tokIn !== undefined) parts.push(`↑${usage.tokIn}`)
+  if (usage.tokOut !== undefined) parts.push(`↓${usage.tokOut}`)
+  return parts.length > 0 ? parts.join(' ') : undefined
+}
 
 /** A size a person can weigh at a glance. */
 const formatBytes = (bytes: number): string => {
@@ -80,6 +110,15 @@ interface TraceUsage {
   entries: number
   days: number
   bytes: number
+}
+
+/** Frame-level totals from the index; they do not change with the page or the filter. */
+interface TraceSummary {
+  requests: number
+  models: string[]
+  lastTs?: string
+  placeholders: Record<string, number>
+  cacheRead?: number
 }
 
 /** A JSON body is far easier to read indented; anything else is left as it came. */
@@ -97,7 +136,6 @@ function prettyJson(text: string | undefined): string {
 interface HighlightSpan {
   start: number
   end: number
-  tone: 'residual' | 'match'
 }
 
 function findMatches(text: string, query: string, limit = 300): HighlightSpan[] {
@@ -107,23 +145,10 @@ function findMatches(text: string, query: string, limit = 300): HighlightSpan[] 
   const spans: HighlightSpan[] = []
   let index = haystack.indexOf(needle)
   while (index !== -1 && spans.length < limit) {
-    spans.push({ start: index, end: index + needle.length, tone: 'match' })
+    spans.push({ start: index, end: index + needle.length })
     index = haystack.indexOf(needle, index + needle.length)
   }
   return spans
-}
-
-/** Residual candidates win over a search hit on the same characters. */
-function buildHighlights(residual: Span[], matches: HighlightSpan[]): HighlightSpan[] {
-  const residualSpans: HighlightSpan[] = residual.map((span) => ({
-    start: span.start,
-    end: span.end,
-    tone: 'residual',
-  }))
-  const filtered = matches.filter(
-    (match) => !residualSpans.some((span) => match.start < span.end && span.start < match.end),
-  )
-  return [...residualSpans, ...filtered].sort((a, b) => a.start - b.start)
 }
 
 function renderHighlights(text: string, highlights: HighlightSpan[]): React.ReactNode[] {
@@ -135,10 +160,7 @@ function renderHighlights(text: string, highlights: HighlightSpan[]): React.Reac
     nodes.push(
       <mark
         key={`${highlight.start}-${index}`}
-        className={cn(
-          'rounded px-0.5 text-inherit',
-          highlight.tone === 'residual' ? 'bg-amber-500/30' : 'bg-yellow-300/35',
-        )}
+        className="rounded bg-yellow-300/35 px-0.5 text-inherit"
       >
         {text.slice(highlight.start, highlight.end)}
       </mark>,
@@ -199,6 +221,11 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
   const session = useThrottledSession(sessionId)
   const { onOpenFile, workspaces } = useAppShellContext()
   const [entries, setEntries] = React.useState<Entry[] | undefined>(undefined)
+  const [total, setTotal] = React.useState<number | undefined>(undefined)
+  const [traceSummary, setTraceSummary] = React.useState<TraceSummary | undefined>(undefined)
+  const [kindFilter, setKindFilter] = React.useState<'all' | Entry['kind']>('all')
+  const [originFilter, setOriginFilter] = React.useState<'all' | NonNullable<Entry['origin']>>('all')
+  const [limit, setLimit] = React.useState(PAGE_SIZE)
   const [problem, setProblem] = React.useState<string | undefined>(undefined)
   const [traceUsage, setTraceUsage] = React.useState<TraceUsage | undefined>(undefined)
   const [clearing, setClearing] = React.useState(false)
@@ -207,6 +234,9 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
   const [detailText, setDetailText] = React.useState<string | undefined>(undefined)
   const [detailQuery, setDetailQuery] = React.useState('')
   const [bodyMode, setBodyMode] = React.useState<'preview' | 'raw'>('preview')
+  // A tool entry carries both sides; the model-facing copy is the default because it is what
+  // masking actually produced at the time. Plaintext is the opt-in comparison.
+  const [bodyVariant, setBodyVariant] = React.useState<'actual' | 'masked'>('masked')
   const [loadingEntry, setLoadingEntry] = React.useState(false)
   const [query, setQuery] = React.useState('')
   const [hits, setHits] = React.useState<Array<{ id: string; ts: string; model?: string; snippet: string }> | undefined>(undefined)
@@ -231,8 +261,18 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
     })
   }, [])
 
-  // Overview: derived from the trace rows themselves — no extra request.
-  const overview = React.useMemo(() => summarizeTrace(entries ?? []), [entries])
+  // Overview: frame-level totals from the index, independent of the page and the filter.
+  const overview = React.useMemo(
+    () => traceSummary ?? summarizeTrace(entries ?? []),
+    [traceSummary, entries],
+  )
+
+  // Grouping is derived from the page; recompute it only when the rows change, not on every
+  // poll tick or unrelated state update.
+  const groupedEntries = React.useMemo(
+    () => (entries ? groupTraceSpans(entries) : []),
+    [entries],
+  )
 
   // Context occupancy: the session's own snapshot, with the window as a fallback.
   const usage = session?.tokenUsage
@@ -265,13 +305,18 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
   // What the conversation worked on: unique files touched by its tools, most recent first.
   const contextFiles = React.useMemo(() => collectContextFiles(turns), [turns])
 
-  // Masking placeholders the model saw, summed across the trace.
-  const placeholderTotals = React.useMemo(() => sumPlaceholders(entries ?? []), [entries])
+  // Masking placeholders the model saw, summed across the whole trace.
+  const placeholderTotals = React.useMemo(
+    () => traceSummary
+      ? Object.entries(traceSummary.placeholders).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      : sumPlaceholders(entries ?? []),
+    [traceSummary, entries],
+  )
 
   const placeholderCount = placeholderTotals.reduce((sum, [, value]) => sum + value, 0)
 
   // The newest response's cache figure; the index is newest first.
-  const cacheRead = React.useMemo(() => latestCacheRead(entries ?? []), [entries])
+  const cacheRead = traceSummary?.cacheRead ?? latestCacheRead(entries ?? [])
 
   const hasContext = contextFiles.length > 0 || placeholderTotals.length > 0 || cacheRead !== undefined
 
@@ -282,12 +327,19 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
 
   const refresh = React.useCallback(async () => {
     try {
-      const result = await window.electronAPI.traceList({ sessionId, limit: 200 })
+      const result = await window.electronAPI.traceList({
+        sessionId,
+        limit,
+        ...(kindFilter !== 'all' ? { kind: kindFilter } : {}),
+        ...(originFilter !== 'all' ? { origin: originFilter } : {}),
+      })
       if (!result.ok) {
         setProblem(result.message ?? t('chat.trace.readTraceFailed'))
         return
       }
       setProblem(undefined)
+      setTotal(result.total)
+      setTraceSummary(result.summary)
       setEntries((current) => {
         const next = result.entries ?? []
         // Polling returns the same index most of the time; keep the old array so React bails out.
@@ -304,7 +356,7 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
     } catch (error) {
       setProblem((error as Error).message)
     }
-  }, [sessionId, t])
+  }, [sessionId, t, limit, kindFilter, originFilter])
 
   /** The trace's footprint on disk: the one number that makes it worth clearing. */
   const refreshTraceUsage = React.useCallback(async () => {
@@ -371,29 +423,7 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
     return () => window.clearInterval(timer)
   }, [processing, refresh, refreshTraceUsage])
 
-  // `residual` only means something when masking is on: it counts what the mask failed to hide.
-  // With masking off the request is sent as typed, so there is nothing to audit here.
-  const [maskingEnabled, setMaskingEnabled] = React.useState(false)
-  React.useEffect(() => {
-    const workspaceId = session?.workspaceId
-    if (!workspaceId) {
-      setMaskingEnabled(false)
-      return
-    }
-    let alive = true
-    void window.electronAPI.getWorkspaceSettings(workspaceId)
-      .then((value) => {
-        if (alive) setMaskingEnabled(value?.masking?.enabled === true)
-      })
-      .catch(() => {
-        if (alive) setMaskingEnabled(false)
-      })
-    return () => {
-      alive = false
-    }
-  }, [session?.workspaceId])
-
-  // A different conversation is a different trace: go back to its list.
+  // A different conversation is a different trace: go back to its list, unfiltered.
   React.useEffect(() => {
     setView('list')
     setDetailId(null)
@@ -402,7 +432,13 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
     setHits(undefined)
     setDetailQuery('')
     setBodyMode('preview')
+    setBodyVariant('masked')
     setTraceUsage(undefined)
+    setTraceSummary(undefined)
+    setTotal(undefined)
+    setKindFilter('all')
+    setOriginFilter('all')
+    setLimit(PAGE_SIZE)
     savedScrollRef.current = 0
   }, [sessionId])
 
@@ -447,6 +483,7 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
     setDetailText(undefined)
     setDetailQuery('')
     setBodyMode('preview')
+    setBodyVariant('masked')
     setLoadingEntry(true)
     try {
       const result = await window.electronAPI.traceEntry({ sessionId, id: entry.id })
@@ -462,6 +499,8 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
     setDetailId(null)
     setDetailText(undefined)
     setDetailQuery('')
+    setBodyMode('preview')
+    setBodyVariant('masked')
     setLoadingEntry(false)
   }, [])
 
@@ -484,23 +523,21 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
 
   const current = detailId ? entries?.find((entry) => entry.id === detailId) : undefined
 
-  // The body is JSON; indent it, then find what the residual scan was talking about.
-  const formattedText = React.useMemo(() => prettyJson(detailText), [detailText])
+  // A tool entry keeps both sides of the mask boundary. The masked copy is the default — it is
+  // what the turn actually produced — and plaintext is only reachable when a masked copy exists
+  // to switch away from.
+  const maskedBodyText = React.useMemo(() => maskedTraceBody(detailText), [detailText])
+  const hasMaskedBody = maskedBodyText !== undefined
+  const shownText = bodyVariant === 'masked' && maskedBodyText !== undefined ? maskedBodyText : detailText
+
+  // The body is JSON; indent it for reading.
+  const formattedText = React.useMemo(() => prettyJson(shownText), [shownText])
   // A JSON body is shown as a tree by default: blocks read as blocks, and an image block is the
   // picture rather than its base64. Bodies that do not parse stay in the raw view.
-  const parsedBody = React.useMemo(() => parseTraceBody(detailText), [detailText])
+  const parsedBody = React.useMemo(() => parseTraceBody(shownText), [shownText])
   const canPreview = parsedBody !== undefined
   const showPreview = canPreview && bodyMode === 'preview'
   const canHighlight = formattedText.length <= MAX_HIGHLIGHT_CHARS
-  const residualSpans = React.useMemo<Span[]>(
-    () => (maskingEnabled && canHighlight && formattedText ? regexDetector.detect(formattedText) : []),
-    [maskingEnabled, canHighlight, formattedText],
-  )
-  const residualTypes = React.useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const span of residualSpans) counts.set(span.type, (counts.get(span.type) ?? 0) + 1)
-    return Array.from(counts.entries())
-  }, [residualSpans])
   // Typing stays responsive: the heavy scan runs on the deferred value.
   const deferredQuery = React.useDeferredValue(detailQuery)
   const searchMatches = React.useMemo(
@@ -508,13 +545,9 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
     [canHighlight, formattedText, deferredQuery],
   )
   const matchCount = searchMatches.length
-  const detailHighlights = React.useMemo(
-    () => buildHighlights(residualSpans, searchMatches),
-    [residualSpans, searchMatches],
-  )
   const highlightedBody = React.useMemo(
-    () => renderHighlights(formattedText, detailHighlights),
-    [formattedText, detailHighlights],
+    () => renderHighlights(formattedText, searchMatches),
+    [formattedText, searchMatches],
   )
 
   if (view === 'detail') {
@@ -578,6 +611,36 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
               {t('chat.trace.matchCount', { count: matchCount })}
             </span>
           )}
+          {hasMaskedBody && (
+            <div className="flex shrink-0 items-center rounded border border-border/60 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setBodyVariant('masked')}
+                title={t('chat.trace.maskedHint')}
+                className={cn(
+                  'rounded px-1.5 py-0.5',
+                  bodyVariant === 'masked'
+                    ? 'bg-muted text-foreground'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {t('chat.trace.masked')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setBodyVariant('actual')}
+                title={t('chat.trace.actualHint')}
+                className={cn(
+                  'rounded px-1.5 py-0.5',
+                  bodyVariant === 'actual'
+                    ? 'bg-muted text-foreground'
+                    : 'text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {t('chat.trace.actual')}
+              </button>
+            </div>
+          )}
           {canPreview && (
             <div className="flex shrink-0 items-center rounded border border-border/60 p-0.5 text-[11px]">
               <button
@@ -620,22 +683,18 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
                   <span className="font-mono">{clock(current.ts)}</span>
                   {current.toolUseId && <span className="font-mono">{current.toolUseId}</span>}
                   {current.egressTarget && <span>egress:{current.egressTarget}</span>}
+                  {current.compactionTrigger && <span>compaction:{current.compactionTrigger}</span>}
+                  {current.tokensBefore !== undefined && <span>tokens:{current.tokensBefore}</span>}
+                  {current.tokensAfter !== undefined && <span>tokens→{current.tokensAfter}</span>}
+                  {current.origin && <span>origin:{current.origin}</span>}
+                  {current.parentRequestId && <span className="font-mono">parent:{current.parentRequestId}</span>}
                   {current.status && <span>status:{current.status}</span>}
                   {current.toolStatus && <span>status:{current.toolStatus}</span>}
                   {current.stopReason && <span>stop:{current.stopReason}</span>}
                   {current.ms !== undefined && <span>{current.ms}ms</span>}
                   {current.toolMs !== undefined && <span>{current.toolMs}ms</span>}
-                  <span>{kb(current.bytes)}</span>
-                </div>
-              )}
-              {maskingEnabled && current?.residual !== undefined && current.residual > 0 && (
-                <div className="mb-3 rounded border border-destructive/30 bg-destructive/10 px-3 py-2 text-[12px] leading-relaxed text-destructive">
-                  {residualSpans.length > 0
-                    ? t('chat.trace.residualFound', {
-                        count: residualSpans.length,
-                        types: residualTypes.map(([type, count]) => `${type}×${count}`).join(' '),
-                      })
-                    : t('chat.trace.residualWarning', { count: current.residual })}
+                  {tokensOf(current.usage) && <span>tokens:{tokensOf(current.usage)}</span>}
+                  {current.usage?.cacheRead !== undefined && <span>cache:{current.usage.cacheRead}</span>}
                 </div>
               )}
               {!canHighlight && !showPreview && (
@@ -872,6 +931,37 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
               )}
             </div>
 
+            <div className="flex shrink-0 items-center gap-1.5 px-3 pb-2">
+              <select
+                value={kindFilter}
+                onChange={(event) => {
+                  setKindFilter(event.target.value as 'all' | Entry['kind'])
+                  setLimit(PAGE_SIZE)
+                }}
+                aria-label={t('chat.trace.filterKind')}
+                className="h-7 min-w-0 flex-1 rounded border border-border/60 bg-background px-1.5 text-xs outline-none focus:border-foreground/30"
+              >
+                <option value="all">{t('chat.trace.allKinds')}</option>
+                {KINDS.map((kind) => (
+                  <option key={kind} value={kind}>{kind}</option>
+                ))}
+              </select>
+              <select
+                value={originFilter}
+                onChange={(event) => {
+                  setOriginFilter(event.target.value as 'all' | NonNullable<Entry['origin']>)
+                  setLimit(PAGE_SIZE)
+                }}
+                aria-label={t('chat.trace.filterOrigin')}
+                className="h-7 min-w-0 flex-1 rounded border border-border/60 bg-background px-1.5 text-xs outline-none focus:border-foreground/30"
+              >
+                <option value="all">{t('chat.trace.allOrigins')}</option>
+                {ORIGINS.map((origin) => (
+                  <option key={origin} value={origin}>{origin}</option>
+                ))}
+              </select>
+            </div>
+
             <div ref={listScrollRef} className="min-h-0 flex-1 overflow-y-auto">
               {problem && <p className="px-3 py-2 text-[13px] text-destructive">{problem}</p>}
               {entries === undefined && !problem && (
@@ -895,12 +985,13 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
                   <div className="mt-1 line-clamp-3 leading-relaxed text-foreground/80">{hit.snippet}</div>
                 </button>
               ))}
-              {!hits && entries?.map((entry) => (
+              {!hits && entries && groupedEntries.map(({ entry, depth }) => (
                 <button
                   key={entry.id}
                   type="button"
                   onClick={() => void open(entry)}
-                  className="block w-full border-b border-border/40 px-3 py-2 text-left text-[13px] transition-colors hover:bg-muted/60"
+                  style={depth > 0 ? { paddingLeft: `${12 + depth * 16}px` } : undefined}
+                  className="block w-full border-b border-border/40 px-3 py-2 text-left text-[13px] transition-colors hover:bg-muted/60 [contain-intrinsic-size:64px] [content-visibility:auto]"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-[11.5px] text-muted-foreground">{clock(entry.ts)}</span>
@@ -914,26 +1005,45 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
                     </span>
                   </div>
                   <div className="mt-1 truncate text-foreground/80">
+                    {depth > 0 && <span className="mr-1 text-muted-foreground">↳</span>}
                     {entry.kind === 'tool'
-                      ? `${entry.toolName ?? 'tool'}${entry.toolStatus ? ` · ${entry.toolStatus}` : ''}`
+                      ? `${entry.toolName ?? 'tool'}${entry.toolStatus ? ` (${entry.toolStatus})` : ''}`
                       : entry.kind === 'egress'
-                        ? `${entry.egressTarget ?? 'tool'} · ${entry.toolName ?? 'tool'}`
-                        : entry.addedText?.trim() || entry.preview || entry.model || entry.id}
+                        ? `${entry.toolName ?? 'tool'} → ${entry.egressTarget ?? 'local'}`
+                        : entry.kind === 'compaction'
+                          ? `${entry.compactionTrigger ?? 'auto'} compaction${
+                              entry.tokensBefore !== undefined || entry.tokensAfter !== undefined
+                                ? ` (${entry.tokensBefore ?? '?'} → ${entry.tokensAfter ?? '?'} tokens)`
+                                : ''
+                            }`
+                          : entry.addedText?.trim() || entry.preview || entry.model || entry.id}
                   </div>
                   <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
                     {entry.placeholders && (
                       <span>{Object.entries(entry.placeholders).map(([key, value]) => `${key}:${value}`).join(' ')}</span>
                     )}
-                    {maskingEnabled && entry.residual !== undefined && (
-                      <span className={entry.residual > 0 ? 'text-destructive' : ''}>residual:{entry.residual}</span>
-                    )}
+                    {tokensOf(entry.usage) && <span>{tokensOf(entry.usage)}</span>}
                     {entry.usage?.cacheRead !== undefined && <span>cache:{entry.usage.cacheRead}</span>}
                     {entry.ms !== undefined && <span>{entry.ms}ms</span>}
                     {entry.toolMs !== undefined && <span>{entry.toolMs}ms</span>}
-                    <span>{kb(entry.bytes)}</span>
                   </div>
                 </button>
               ))}
+              {!hits && entries && total !== undefined && total > 0 && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 text-[11px] text-muted-foreground">
+                  <span>{t('chat.trace.showingCount', { shown: entries.length, total })}</span>
+                  {entries.length < total && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-7 px-2 text-[11px]"
+                      onClick={() => setLimit((current) => Math.min(current + PAGE_SIZE, MAX_ROWS))}
+                    >
+                      {t('chat.trace.loadMore')}
+                    </Button>
+                  )}
+                </div>
+              )}
             </div>
           </>
         )}

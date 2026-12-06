@@ -64,16 +64,19 @@ describe('masking a page that is stored on its side', () => {
     expect(masked.info.width).toBe(60);
     expect(masked.info.height).toBe(240);
 
-    // Every row of the number's column is replaced: the digits run the height of the page.
+    // The number's whole column is rewritten: digits erased, placeholder written upright.
+    // Counting the box rather than one x avoids depending on where a glyph stroke lands.
     let changed = 0;
-    for (let y = 8; y < 232; y += 1) {
-      const o = (y * masked.info.width + 45) * 3;
-      if (
-        original.data[o] !== masked.data[o] ||
-        original.data[o + 1] !== masked.data[o + 1] ||
-        original.data[o + 2] !== masked.data[o + 2]
-      ) {
-        changed += 1;
+    for (let x = 34; x < 56; x += 1) {
+      for (let y = 10; y < 240; y += 1) {
+        const o = (y * masked.info.width + x) * 3;
+        if (
+          original.data[o] !== masked.data[o] ||
+          original.data[o + 1] !== masked.data[o + 1] ||
+          original.data[o + 2] !== masked.data[o + 2]
+        ) {
+          changed += 1;
+        }
       }
     }
     expect(changed).toBeGreaterThan(200);

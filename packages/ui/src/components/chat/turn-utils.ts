@@ -5,7 +5,7 @@
  * Converts the flat Message[] array into grouped turns for email-like display.
  */
 
-import type { Message, StoredMessage, MessageRole } from '@craft-agent/core'
+import type { Message, StoredMessage, MessageRole, AgentEventUsage } from '@craft-agent/core'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { storedToMessage } from '@craft-agent/core'
 
@@ -51,6 +51,8 @@ export interface AssistantTurn {
   timestamp: number
   /** Extracted from TodoWrite tool - latest todo state in this turn */
   todos?: TodoItem[]
+  /** Token usage the agent reported when this turn completed. */
+  usage?: AgentEventUsage
 }
 
 /** Represents a user message */
@@ -761,6 +763,9 @@ function buildTurns(messages: Message[], options: GroupTurnsOptions = {}): TurnG
       }
       currentTurn.isStreaming = !!message.isStreaming
       currentTurn.isComplete = !message.isStreaming
+      // The turn's own usage is stamped on its final response message after
+      // completion, so the footer can show it without the session totals.
+      if (message.usage) currentTurn.usage = message.usage
 
       // Flush when turn is complete (non-streaming = final response received)
       if (!message.isStreaming) {

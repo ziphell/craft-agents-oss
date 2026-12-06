@@ -4,7 +4,7 @@
  * Both are total: they never throw on odd input, they never silently drop a
  * span, and they report what they could not handle instead of guessing.
  */
-import { allocateId } from './ids.ts';
+import { allocateId, rememberId } from './ids.ts';
 import {
   placeholder,
   placeholderPattern,
@@ -49,7 +49,10 @@ const overlaps = (a: [number, number], b: [number, number]): boolean =>
  */
 export function maskText(text: string, map: MaskMap, spans: readonly Span[]): MaskResult {
   const existing = placeholderRanges(text);
-  const entries = new Map<string, MaskEntry>(map.entries);
+  // Copy-on-write: already-masked text (the common case when a transcript is re-saved)
+  // adds nothing, so it must not duplicate the session map on every string. The map is
+  // append-only, which is what lets `allocateId` memoise its reverse index per identity.
+  let entries: Map<string, MaskEntry> | undefined;
   const added: string[] = [];
 
   const usable = spans
@@ -73,9 +76,12 @@ export function maskText(text: string, map: MaskMap, spans: readonly Span[]): Ma
   let at = 0;
   for (const span of kept) {
     const value = text.slice(span.start, span.end);
-    const { id, reused } = allocateId(entries, map.salt, span.type, value);
+    const { id, reused } = allocateId(entries ?? map.entries, map.salt, span.type, value);
     if (!reused) {
-      entries.set(id, { value, type: span.type });
+      if (!entries) entries = new Map(map.entries);
+      const entry = { value, type: span.type } as const;
+      entries.set(id, entry);
+      rememberId(entries, id, entry);
       added.push(id);
     }
     out += text.slice(at, span.start) + placeholder(span.type, id);
@@ -83,7 +89,7 @@ export function maskText(text: string, map: MaskMap, spans: readonly Span[]): Ma
   }
   out += text.slice(at);
 
-  return { text: out, map: { salt: map.salt, entries }, added };
+  return { text: out, map: { salt: map.salt, entries: entries ?? map.entries }, added };
 }
 
 /**

@@ -2,7 +2,7 @@ import * as React from 'react'
 import { useMemo, useEffect, useRef, useCallback, useState } from 'react'
 import i18n from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { ToolDisplayMeta, AnnotationV1 } from '@craft-agent/core'
+import type { ToolDisplayMeta, AnnotationV1, AgentEventUsage } from '@craft-agent/core'
 import { normalizePath, pathStartsWith, stripPathPrefix } from '@craft-agent/core/utils'
 import { isParentTaskTool } from '@craft-agent/shared/utils/toolNames'
 import { motion, AnimatePresence } from 'motion/react'
@@ -26,6 +26,7 @@ import {
   GitBranch,
   MessageSquareQuote,
   RotateCcw,
+  Info,
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { Markdown } from '../markdown'
@@ -307,6 +308,8 @@ export interface TurnCardProps {
   isStreaming: boolean
   /** Whether this turn is fully complete */
   isComplete: boolean
+  /** Token usage the agent reported when this turn completed. */
+  usage?: AgentEventUsage
   /** Start in expanded state */
   defaultExpanded?: boolean
   /** Controlled expansion state (overrides internal state) */
@@ -1426,6 +1429,8 @@ export interface ResponseCardProps {
   text: string
   /** Whether the content is still streaming */
   isStreaming: boolean
+  /** Token usage the agent reported when this turn completed. */
+  usage?: AgentEventUsage
   /** When streaming started - used for buffering timeout calculation */
   streamStartTime?: number
   /** Callback to open file in editor */
@@ -1529,7 +1534,9 @@ function clearAnnotationMarks(root: HTMLElement): void {
   annotatedInlineCodeNodes.forEach((codeNode) => {
     codeNode.removeAttribute('data-ca-annotation-inline-code')
     codeNode.style.backgroundColor = ''
-    codeNode.style.boxShadow = ''
+    // `none` rather than '' — the same computed result, and the lint rule allows
+    // it (empty-string assignments to boxShadow are rejected).
+    codeNode.style.boxShadow = 'none'
   })
 
   const marks = root.querySelectorAll('span[data-ca-annotation-id]')
@@ -1677,6 +1684,50 @@ function applyTextHighlightRange(
   }
 }
 
+/** A turn's cost in dollars, with enough decimals to show sub-cent amounts. */
+function formatUsageCost(usd: number): string {
+  if (usd >= 1) return `$${usd.toFixed(2)}`
+  if (usd >= 0.01) return `$${usd.toFixed(3)}`
+  return `$${usd.toFixed(4)}`
+}
+
+/** What this turn used, behind an icon: numbers matter when asked for, not while reading. */
+function UsageInfoButton({ usage }: { usage: AgentEventUsage }) {
+  const { t } = useTranslation()
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button
+          type="button"
+          aria-label={t('turnCard.usage')}
+          className={cn(
+            "p-1 rounded-[4px] transition-colors select-none",
+            "text-muted-foreground hover:text-foreground hover:bg-foreground/5",
+            "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          )}
+        >
+          <Info className={SIZE_CONFIG.iconSize} />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="max-w-[320px]">
+        <div className="flex flex-col gap-0.5 text-xs tabular-nums">
+          <span>{t('turnCard.usageInput')}: {formatTokens(usage.inputTokens)}</span>
+          <span>{t('turnCard.usageOutput')}: {formatTokens(usage.outputTokens)}</span>
+          {usage.cacheReadTokens !== undefined && (
+            <span>{t('turnCard.usageCacheRead')}: {formatTokens(usage.cacheReadTokens)}</span>
+          )}
+          {usage.cacheCreationTokens !== undefined && (
+            <span>{t('turnCard.usageCacheWrite')}: {formatTokens(usage.cacheCreationTokens)}</span>
+          )}
+          {usage.costUsd !== undefined && usage.costUsd > 0 && (
+            <span>{t('turnCard.usageCost')}: {formatUsageCost(usage.costUsd)}</span>
+          )}
+        </div>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 /**
  * ResponseCard - Unified card component for AI responses and plans
  *
@@ -1696,6 +1747,7 @@ function applyTextHighlightRange(
 export function ResponseCard({
   text,
   isStreaming,
+  usage,
   streamStartTime,
   onOpenFile,
   onOpenUrl,
@@ -2588,6 +2640,7 @@ export function ResponseCard({
 
               {/* Right side */}
               <div className="flex items-center gap-3">
+                {usage && !isStreaming && <UsageInfoButton usage={usage} />}
                 {/* Accept Plan dropdown (plan variant only, last response) */}
                 {isPlan && showAcceptPlan && onAccept && onAcceptWithCompact && (
                   <div
@@ -2642,23 +2695,32 @@ export function ResponseCard({
             </div>
           )}
 
-          {/* Compact footer — Accept Plan only (mobile / auto-compact / popover).
-              Uses a bottom-sheet drawer to match the CompactPermissionModeSelector
-              / CompactModelSelector pattern. Guarded by isLastResponse so older
-              plans don't render an empty strip with a hidden-but-focusable button. */}
-          {compactMode && isPlan && showAcceptPlan && isLastResponse && onAccept && onAcceptWithCompact && (
+          {/* Compact footer — usage, plus Accept Plan for a last plan (mobile /
+              auto-compact / popover). The desktop action row is hidden here, so
+              this strip is where the turn's own figures live. Guarded by
+              isLastResponse so older plans don't render an empty strip with a
+              hidden-but-focusable button. */}
+          {compactMode && (
+            (usage && !isStreaming)
+            || (isPlan && showAcceptPlan && isLastResponse && onAccept && onAcceptWithCompact)
+          ) && (
             <div
               className={cn(
-                "pl-3 pr-2 py-1.5 border-t border-border/30 flex items-center justify-end bg-muted/20",
+                "pl-3 pr-2 py-1.5 border-t border-border/30 flex items-center justify-between gap-2 bg-muted/20",
                 SIZE_CONFIG.fontSize
               )}
             >
-              <CompactAcceptPlanDrawer
-                onAccept={onAccept}
-                onAcceptWithCompact={onAcceptWithCompact}
-                acceptLabel={hasActiveFollowUpAnnotations ? t('plan.acceptAndSendFollowups') : t('plan.acceptPlan')}
-                acceptOptionLabel={hasActiveFollowUpAnnotations ? t('plan.acceptAndSendFollowups') : t('plan.accept')}
-              />
+              <div className="flex items-center gap-3">
+                {usage && !isStreaming && <UsageInfoButton usage={usage} />}
+              </div>
+              {isPlan && showAcceptPlan && isLastResponse && onAccept && onAcceptWithCompact && (
+                <CompactAcceptPlanDrawer
+                  onAccept={onAccept}
+                  onAcceptWithCompact={onAcceptWithCompact}
+                  acceptLabel={hasActiveFollowUpAnnotations ? t('plan.acceptAndSendFollowups') : t('plan.acceptPlan')}
+                  acceptOptionLabel={hasActiveFollowUpAnnotations ? t('plan.acceptAndSendFollowups') : t('plan.accept')}
+                />
+              )}
             </div>
           )}
         </div>
@@ -2830,6 +2892,7 @@ export const TurnCard = React.memo(function TurnCard({
   intent,
   isStreaming,
   isComplete,
+  usage,
   defaultExpanded = false,
   isExpanded: externalIsExpanded,
   onExpandedChange,
@@ -3205,6 +3268,7 @@ export const TurnCard = React.memo(function TurnCard({
           <ResponseCard
             text={planActivity.content || ''}
             isStreaming={false}
+            usage={usage}
             sessionId={sessionId}
             onOpenFile={onOpenFile}
             onOpenUrl={onOpenUrl}
@@ -3245,6 +3309,7 @@ export const TurnCard = React.memo(function TurnCard({
               <ResponseCard
                 text={response.text}
                 isStreaming={response.isStreaming}
+                usage={usage}
                 streamStartTime={response.streamStartTime}
                 sessionId={sessionId}
                 onOpenFile={onOpenFile}
@@ -3279,6 +3344,7 @@ export const TurnCard = React.memo(function TurnCard({
           <ResponseCard
             text={response.text}
             isStreaming={response.isStreaming}
+            usage={usage}
             streamStartTime={response.streamStartTime}
             sessionId={sessionId}
             onOpenFile={onOpenFile}

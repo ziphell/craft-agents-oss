@@ -35,7 +35,7 @@ import { estimateTokensDensityAware, guardLargeResult, tokenLimitFor } from '../
 import { PendingSteers } from './backend/claude/pending-steers.ts';
 import type { RedirectMetadata, PendingSteer } from './backend/types.ts';
 import { SourceActivationDrainController } from './source-activation-drain.ts';
-import { getToolSurfaceSignature, getToolSurfaceState } from './tool-surface.ts';
+import { filterSessionToolDefsForSurface, getToolSurfaceSignature, getToolSurfaceState } from './tool-surface.ts';
 import { resolveKeepBackgroundTasksAlive, createPushableInputStream, type PushableInputStream } from './backend/claude/persistent-input.ts';
 import { classifyClaudeTaskNotification } from './backend/claude/task-notification.ts';
 import {
@@ -65,7 +65,19 @@ import { getSessionRuntime } from './masking-hook.ts';
 import { pictureBytes } from './attachment-bytes.ts';
 import { maskImageForEgress, maskPdfForEgress } from './masking-media.ts';
 import { MASK_REFUSED } from '../masking/payload.ts';
-import { traceReply, traceRequest, traceTool, traceToolEgress } from './trace-hook.ts';
+import {
+  traceCompaction,
+  traceReply,
+  traceRequest,
+  traceTool,
+  traceToolEgress,
+  type TraceDrillDownEnd,
+  type TraceDrillDownEvent,
+  type TraceDrillDownStart,
+} from './trace-hook.ts';
+import { spanIdentity } from './trace-store.ts';
+import type { TraceToolCallSnapshot, TraceToolSnapshot } from './model-input-trace.ts';
+import { getSessionToolProxyDefs } from './backend/pi/session-tool-defs.ts';
 import type { MaskingRuntime } from '../masking/runtime.ts';
 import { getSessionDataPath, getSessionPlansPath, getSessionPath } from '../sessions/storage.ts';
 import { getLastApiError } from '../interceptor-common.ts';
@@ -142,6 +154,7 @@ export type { AgentEvent };
 
 // Stateless tool matching — pure functions for SDK message → AgentEvent conversion
 import { ToolIndex, parseWorkflowIdFromTranscriptPath } from './tool-matching.ts';
+import { isParentTaskTool } from '../utils/toolNames.ts';
 
 // Claude event adapter — extracts SDK message → AgentEvent conversion into testable class
 import { ClaudeEventAdapter, buildWindowsSkillsDirError as buildWindowsSkillsDirErrorFn } from './backend/claude/event-adapter.ts';
@@ -516,6 +529,10 @@ function createSourceProxyServers(pool: McpClientPool): Record<string, ReturnTyp
 // buildWindowsSkillsDirError is now in backend/claude/event-adapter.ts (exported)
 const buildWindowsSkillsDirError = buildWindowsSkillsDirErrorFn;
 
+/** The model writes `mcp__session__understand_tool`; the trace records the bare tool name. */
+const bareSessionToolName = (toolName: string): string =>
+  toolName.startsWith('mcp__session__') ? toolName.slice('mcp__session__'.length) : toolName;
+
 export class ClaudeAgent extends BaseAgent {
   protected backendName = 'Claude';
   // Note: ClaudeAgentConfig is compatible with BackendConfig, so we use the inherited this.config
@@ -555,10 +572,44 @@ export class ClaudeAgent extends BaseAgent {
    */
   /** Request id of this turn's trace, when tracing is on. */
   private currentTraceRequestId: string | undefined;
+  /** When the request was sent, so a failed turn's reply can carry its duration. */
+  private traceTurnStartedAt: number | undefined;
   /** Tools that started in this turn and have not reported a result yet. */
   private traceTools = new Map<string, { toolName: string; startedAt: number; input?: unknown }>();
   /** Tool calls whose egress has already been recorded, so a re-emitted start is not a second send. */
   private traceEgressSent = new Set<string>();
+  /**
+   * Allowed tool calls that no drill-down has claimed yet, per bare tool name.
+   *
+   * PreToolUse knows the model's `tool_use` id; the SDK's in-process MCP handler does not receive
+   * that block. A span opened inside a tool (`understand_tool` → ASR → answer) therefore claims
+   * the oldest pending call of the same name — pushed when the call is allowed, released when its
+   * result lands, and cleared with the turn.
+   */
+  private tracePendingToolUses = new Map<string, string[]>();
+  /**
+   * Task / Agent calls that were allowed but have not reported a `SubagentStart` yet, in order.
+   * The start hook names the agent but not the tool call, so the two are paired by arrival order.
+   */
+  private pendingTaskToolUses: Array<{ toolUseId: string; parentAgentId?: string }> = [];
+  /** Subagent runs that started, keyed by the SDK's `agent_id`. */
+  private subagentSpans = new Map<string, { requestId: string; startedAt: number; parentAgentId?: string }>();
+  /** Task tool call → the subagent it started, so forwarded frames can find their run. */
+  private subagentAgentByTaskToolUse = new Map<string, string>();
+  /** Tool call → the subagent that made it, so tool / egress entries carry the run. */
+  private traceAgentIdByToolUse = new Map<string, string>();
+  /**
+   * Arguments per tool call, as written by the model and as handed to the tool.
+   *
+   * PreToolUse is the only place both forms exist: the model's placeholders and the restored
+   * values the implementation runs with. Kept until the result arrives so the `tool` entry can
+   * carry the same pair as the egress entry.
+   */
+  private traceToolInputs = new Map<string, { actual: unknown; masked?: unknown }>();
+  /** Raw tool results, before masking; PostToolUse is the only place the plaintext still exists. */
+  private traceToolResults = new Map<string, unknown>();
+  /** This turn's finished calls, embedded into the next user turn's request record. */
+  private tracePreviousToolCalls: TraceToolCallSnapshot[] = [];
   private maskingRuntimeForSession: MaskingRuntime | null | undefined;
   private async sessionMasking(): Promise<MaskingRuntime | undefined> {
     if (this.maskingRuntimeForSession !== undefined) return this.maskingRuntimeForSession ?? undefined;
@@ -600,45 +651,115 @@ export class ClaudeAgent extends BaseAgent {
   }
 
   /**
+   * The tool surface this request is built with, as the model reads it.
+   *
+   * Session tools and MCP source tools are app-injected, so they carry their full description
+   * and input schema. The SDK preset is a name list only: its schemas live in the SDK.
+   */
+  private traceToolsForRequest(): TraceToolSnapshot[] {
+    const tools: TraceToolSnapshot[] = [];
+    const sessionId = this.config.session?.id ?? this.sessionId ?? '';
+    if (sessionId) {
+      const surface = getToolSurfaceState(sessionId);
+      // The same filter the session tool list is built with: a door the surface does not offer is
+      // not part of "what the model was given", even though the canonical registry lists it.
+      for (const def of filterSessionToolDefsForSurface(
+        getSessionToolProxyDefs(
+          Boolean(this.config.session?.projectId),
+          surface.devices,
+          { resources: surface.sourceResources, prompts: surface.sourcePrompts },
+        ),
+        surface,
+      )) {
+        tools.push({
+          name: def.name,
+          source: 'session',
+          description: def.description,
+          inputSchema: def.inputSchema,
+        });
+      }
+    }
+    for (const def of this.config.mcpPool?.getProxyToolDefs() ?? []) {
+      tools.push({
+        name: def.name,
+        source: 'mcp',
+        description: def.description,
+        inputSchema: def.inputSchema,
+      });
+    }
+    const mini = this.getMiniAgentConfig();
+    for (const name of mini.enabled ? mini.tools : BUILT_IN_TOOLS) {
+      tools.push({ name, source: 'builtin' });
+    }
+    return tools;
+  }
+
+  /**
    * Record this turn's request, when tracing is on.
    *
    * The payload is the **masked** one — the object handed to the SDK — so a trace answers
    * "what did the model read", not "what did the person type". `addedText` carries the raw
    * person text only as an index for `rg`; the body never contains it.
+   *
+   * The tool surface and the previous turn's tool calls are part of what the model reads, so
+   * both ride along. The latter is consumed here: this is the first place in a new user turn.
    */
   private async traceOutbound(payload: unknown, addedText: string): Promise<void> {
     const sessionId = this.config.session?.id;
     if (!sessionId) return;
-    // `sessionMasking()` is cached for the agent's lifetime; the masking call above already
-    // resolved it, so this only tells the trace whether its residual scan has anything to audit.
-    const masked = Boolean(await this.sessionMasking());
+    const previousToolCalls = this.tracePreviousToolCalls.splice(0, this.tracePreviousToolCalls.length);
     this.currentTraceRequestId = await traceRequest(
       {
         sessionDir: getSessionPath(this.workspaceRootPath, sessionId),
         backend: 'claude',
-        masked,
+        ...this.traceIdentity(),
         ...(this.config.model ? { model: this.config.model } : {}),
         ...(this.config.connectionSlug ? { connection: this.config.connectionSlug } : {}),
       },
       {
         messages: [{ role: 'user', content: typeof payload === 'string' ? payload : JSON.stringify(payload) }],
+        tools: this.traceToolsForRequest(),
+        ...(previousToolCalls.length > 0 ? { previousToolCalls } : {}),
         addedText,
       },
     );
+    this.traceTurnStartedAt = Date.now();
   }
 
-  /** Record one completed assistant message against this turn's request. */
-  private async traceInbound(message: { message?: unknown }): Promise<void> {
+  /** Record one completed assistant message against this turn's request (or its subagent). */
+  private async traceInbound(message: {
+    message?: unknown;
+    error?: unknown;
+    parent_tool_use_id?: string | null;
+  }): Promise<void> {
     const sessionId = this.config.session?.id;
-    if (!sessionId || !this.currentTraceRequestId) return;
-    const msg = message.message as { stop_reason?: string; usage?: Record<string, number> } | undefined;
+    if (!sessionId) return;
+    const msg = message.message as {
+      stop_reason?: string;
+      usage?: Record<string, number>;
+      content?: Array<{ type?: string }>;
+    } | undefined;
+    // The SDK marks a failed assistant message on the envelope; a `max_tokens` stop is a cut
+    // stream, not an answer that ran out of things to say.
+    const status = message.error != null
+      ? 'error'
+      : msg?.stop_reason === 'max_tokens'
+        ? 'truncated'
+        : 'ok';
+    const toolCalls = Array.isArray(msg?.content)
+      ? msg.content.filter((block) => block?.type === 'tool_use').length
+      : undefined;
+    const target = this.traceReplyTarget(message.parent_tool_use_id);
+    if (!target) return;
     await traceReply(
-      { sessionDir: getSessionPath(this.workspaceRootPath, sessionId), backend: 'claude' },
+      { sessionDir: getSessionPath(this.workspaceRootPath, sessionId), backend: 'claude', ...this.traceIdentity() },
       {
-        requestId: this.currentTraceRequestId,
+        requestId: target.requestId,
         message: message.message,
-        status: 'ok',
+        status,
         ...(msg?.stop_reason ? { stopReason: msg.stop_reason } : {}),
+        ...(target.ms !== undefined ? { ms: target.ms } : {}),
+        ...(toolCalls !== undefined ? { toolCalls } : {}),
         ...(msg?.usage
           ? {
               usage: {
@@ -649,6 +770,51 @@ export class ClaudeAgent extends BaseAgent {
               },
             }
           : {}),
+      },
+    );
+  }
+
+  /**
+   * Where an assistant frame belongs.
+   *
+   * A forwarded subagent frame names the Task call in `parent_tool_use_id`, not the agent; the run
+   * is found through that call. A subagent frame whose run is unknown is dropped rather than filed
+   * as the main turn's answer. Main frames use the turn request and its start time.
+   */
+  private traceReplyTarget(
+    parentToolUseId: string | null | undefined,
+  ): { requestId: string; ms?: number } | undefined {
+    if (parentToolUseId) {
+      const agentId = this.subagentAgentByTaskToolUse.get(parentToolUseId);
+      const span = agentId ? this.subagentSpans.get(agentId) : undefined;
+      if (!span) return undefined;
+      return { requestId: span.requestId, ms: Date.now() - span.startedAt };
+    }
+    if (!this.currentTraceRequestId) return undefined;
+    return {
+      requestId: this.currentTraceRequestId,
+      ...(this.traceTurnStartedAt !== undefined ? { ms: Date.now() - this.traceTurnStartedAt } : {}),
+    };
+  }
+
+  /**
+   * Record a turn that ended without an answer.
+   *
+   * A request with no response is ambiguous — it could still be running. Writing the failure (or
+   * the interruption) closes the span, and `ms` says how long it was open for.
+   */
+  private traceTurnFailure(status: 'error' | 'truncated', detail: string, stopReason?: string): void {
+    const requestId = this.currentTraceRequestId;
+    if (!requestId) return;
+    const ms = this.traceTurnStartedAt !== undefined ? Date.now() - this.traceTurnStartedAt : undefined;
+    void traceReply(
+      { sessionDir: this.traceSessionDir(), backend: 'claude', ...this.traceIdentity() },
+      {
+        requestId,
+        message: { role: status === 'error' ? 'error' : 'assistant', content: detail },
+        status,
+        ...(stopReason ? { stopReason } : {}),
+        ...(ms !== undefined ? { ms } : {}),
       },
     );
   }
@@ -1098,6 +1264,22 @@ export class ClaudeAgent extends BaseAgent {
       maskImageFn: (data, mimeType) => this.maskOutboundImage(data, mimeType),
       maskTextFn: (text) => this.maskOutboundFileText(text),
       maskingEnabledFn: () => this.config.session?.masking?.enabled === true,
+      traceEgress: (event) => {
+        void traceToolEgress(
+          { sessionDir: this.traceSessionDir(), backend: 'claude', ...this.traceIdentity() },
+          {
+            ...(this.currentTraceRequestId ? { requestId: this.currentTraceRequestId } : {}),
+            toolName: event.toolName,
+            ...(event.input !== undefined ? { input: event.input } : {}),
+            target: event.target,
+          },
+        );
+      },
+      traceDrillDown: (event) => {
+        void this.traceDrillDownEvent(event);
+      },
+      traceDrillDownStart: (event) => this.traceDrillDownStart(event),
+      traceDrillDownEnd: (event) => this.traceDrillDownEnd(event),
       spawnSessionFn: (input) => this.preExecuteSpawnSession(input),
     });
 
@@ -1445,6 +1627,9 @@ export class ClaudeAgent extends BaseAgent {
         // branches (e.g., worktree ↔ main repo) fail with "No conversation found".
         cwd: resolvedCwd,
         includePartialMessages: true,
+        // Subagent frames carry `parent_tool_use_id`; forwarding their text is what lets the trace
+        // give each Task a span with its own responses instead of only tool heartbeats.
+        forwardSubagentText: true,
         // Tools configuration:
         // - Mini agents: minimal set for quick config edits (reduces token count ~70%)
         // - Regular agents: full Claude Code toolset
@@ -1497,6 +1682,47 @@ export class ClaudeAgent extends BaseAgent {
               /** Execution-only arguments — placeholders restored, never written to the transcript. */
               const executionInput = restored ? toolInput : undefined;
 
+              // The trace keeps both forms of the call: the placeholders the model wrote and the
+              // restored arguments the tool is about to run with. The egress entry is written by
+              // `commitTraceEgress` only once every blocking check has passed: a denied call is
+              // never handed to the tool, so it leaves no egress record — the request still shows
+              // what the model asked for.
+              const traceToolUseId = input.tool_use_id;
+              const agentId = (input as { agent_id?: string }).agent_id;
+              const commitTraceEgress = (): void => {
+                if (!traceToolUseId || this.traceEgressSent.has(traceToolUseId)) return;
+                this.traceEgressSent.add(traceToolUseId);
+                const agentSpan = agentId ? this.subagentSpans.get(agentId) : undefined;
+                if (agentId) this.traceAgentIdByToolUse.set(traceToolUseId, agentId);
+                // The start hook tells us the agent, not which Task call spawned it: pair them in
+                // the order the calls were allowed.
+                if (isParentTaskTool(input.tool_name)) {
+                  this.pendingTaskToolUses.push({
+                    toolUseId: traceToolUseId,
+                    ...(agentId ? { parentAgentId: agentId } : {}),
+                  });
+                }
+                this.rememberPendingToolUse(input.tool_name, traceToolUseId);
+                void traceToolEgress(
+                  { sessionDir: this.traceSessionDir(), backend: 'claude', ...this.traceIdentity() },
+                  {
+                    requestId: agentSpan?.requestId ?? this.currentTraceRequestId,
+                    toolName: input.tool_name,
+                    toolUseId: traceToolUseId,
+                    input: toolInput,
+                    ...(restored ? { maskedInput: input.tool_input } : {}),
+                    ...(agentId ? { agentId } : {}),
+                    ...(agentSpan?.parentAgentId ? { parentAgentId: agentSpan.parentAgentId } : {}),
+                  },
+                );
+              };
+              if (traceToolUseId) {
+                this.traceToolInputs.set(traceToolUseId, {
+                  actual: toolInput,
+                  ...(restored ? { masked: input.tool_input } : {}),
+                });
+              }
+
               // Track Read tool calls for prerequisite checking
               if (input.tool_name === 'Read') {
                 this.prerequisiteManager.trackReadTool(toolInput);
@@ -1522,6 +1748,7 @@ export class ClaudeAgent extends BaseAgent {
                           const resizedPath = await this.config.onImageResize(filePath, IMAGE_LIMITS.MAX_RAW_SIZE);
                           if (resizedPath) {
                             this.onDebug?.(`Image resized, redirecting Read to: ${resizedPath}`);
+                            commitTraceEgress();
                             return {
                               continue: true,
                               hookSpecificOutput: {
@@ -1597,6 +1824,7 @@ export class ClaudeAgent extends BaseAgent {
                 case 'allow':
                   // Allow still needs the restored arguments when masking is on: `allow`
                   // alone would hand the tool the placeholders.
+                  commitTraceEgress();
                   return executionInput
                     ? {
                         continue: true,
@@ -1608,6 +1836,7 @@ export class ClaudeAgent extends BaseAgent {
                     : { continue: true };
 
                 case 'modify':
+                  commitTraceEgress();
                   return {
                     continue: true,
                     hookSpecificOutput: {
@@ -1676,6 +1905,7 @@ export class ClaudeAgent extends BaseAgent {
                 case 'spawn_session_intercept':
                   // Claude's session tools run in-process via SDK — just allow, with the
                   // restored arguments so the tool sees real paths and values.
+                  commitTraceEgress();
                   return executionInput
                     ? {
                         continue: true,
@@ -1738,6 +1968,7 @@ export class ClaudeAgent extends BaseAgent {
 
                   // User approved — return with modified input if transforms were applied,
                   // otherwise with the restored arguments.
+                  commitTraceEgress();
                   if (checkResult.modifiedInput) {
                     return {
                       continue: true,
@@ -1768,19 +1999,63 @@ export class ClaudeAgent extends BaseAgent {
           }],
 
           // ═══════════════════════════════════════════════════════════════════════════
-          // SUBAGENT HOOKS: Logging only - parent tracking uses SDK's parent_tool_use_id
+          // SUBAGENT HOOKS: each Task run is a span under the Task tool entry
           // ═══════════════════════════════════════════════════════════════════════════
           SubagentStart: [{
             hooks: [async (input, _hookToolUseID) => {
               const typedInput = input as { agent_id?: string; agent_type?: string };
+              if (typedInput.agent_id) {
+                // The start hook names the agent, not the Task call that spawned it. Pair them in
+                // the order the calls were allowed; the forwarded frames name the Task call.
+                const spawnedFrom = this.pendingTaskToolUses.shift();
+                const parentSpan = spawnedFrom?.parentAgentId
+                  ? this.subagentSpans.get(spawnedFrom.parentAgentId)
+                  : undefined;
+                const requestId = await this.traceDrillDownStart({
+                  origin: 'subagent',
+                  prompt: `subagent ${typedInput.agent_type ?? 'agent'} (${typedInput.agent_id})`,
+                  agentId: typedInput.agent_id,
+                  ...(spawnedFrom?.parentAgentId ? { parentAgentId: spawnedFrom.parentAgentId } : {}),
+                  ...(parentSpan ? { parentRequestId: parentSpan.requestId } : {}),
+                  ...(spawnedFrom ? { parentToolUseId: spawnedFrom.toolUseId } : {}),
+                });
+                if (requestId) {
+                  this.subagentSpans.set(typedInput.agent_id, {
+                    requestId,
+                    startedAt: Date.now(),
+                    ...(spawnedFrom?.parentAgentId ? { parentAgentId: spawnedFrom.parentAgentId } : {}),
+                  });
+                  if (spawnedFrom) {
+                    this.subagentAgentByTaskToolUse.set(spawnedFrom.toolUseId, typedInput.agent_id);
+                  }
+                }
+              }
               debug(`[ClaudeAgent] SubagentStart: agent_id=${typedInput.agent_id}, type=${typedInput.agent_type}`);
               return { continue: true };
             }],
           }],
           SubagentStop: [{
             hooks: [async (input, _toolUseID) => {
-              const typedInput = input as { agent_id?: string; agent_transcript_path?: string };
+              const typedInput = input as {
+                agent_id?: string;
+                agent_type?: string;
+                agent_transcript_path?: string;
+                last_assistant_message?: string;
+              };
               debug(`[ClaudeAgent] SubagentStop: agent_id=${typedInput.agent_id}, transcript=${typedInput.agent_transcript_path ?? 'none'}`);
+              // Close the run's span with the answer the SDK already hands us, so the Trace dock
+              // shows what the subagent concluded without reading its transcript.
+              const span = typedInput.agent_id ? this.subagentSpans.get(typedInput.agent_id) : undefined;
+              if (span) {
+                this.traceDrillDownEnd({
+                  requestId: span.requestId,
+                  ...(typedInput.last_assistant_message
+                    ? { responseText: typedInput.last_assistant_message }
+                    : {}),
+                  ms: Date.now() - span.startedAt,
+                });
+                this.subagentSpans.delete(typedInput.agent_id!);
+              }
               // If this sub-agent belongs to a running Workflow (its transcript
               // lives under .../workflows/wf_XXX/), attribute its completion to the
               // owning workflow chip so the user sees live fan-out progress. The
@@ -1907,11 +2182,22 @@ This is a branched conversation. All prior messages in this conversation are par
       // persistent iterator alive and resumes the uncompacted history afterwards.
       let turnMessageSource: AsyncIterable<SDKMessage>;
       let persistentTurn: { aborted: boolean } | null = null;
+      // `/compact` may carry user instructions after the command. The command word is not
+      // touched by masking, but the instructions are user-typed prose and must not bypass the
+      // switch just because they ride on a slash command.
+      const slashPrompt = isSlashCommand ? await this.maskOutboundText(trimmedMessage) : trimmedMessage;
+      // A manual /compact is an operation of its own, not this session's turn: the SDK's private
+      // compaction request is never traced, so nothing arriving while it runs may be filed under
+      // the previous turn's request. The compaction boundary is the span (see compact_boundary).
+      if (isSlashCommand) {
+        this.currentTraceRequestId = undefined;
+        this.traceTurnStartedAt = undefined;
+      }
       if (this.keepBackgroundTasksAlive && isSlashCommand) {
         debug(`[chat] Detected SDK slash command on persistent input: ${trimmedMessage}`);
         const sdkMessage: SDKUserMessage = {
           type: 'user',
-          message: { role: 'user', content: trimmedMessage },
+          message: { role: 'user', content: slashPrompt },
           parent_tool_use_id: null,
         };
         turnMessageSource = await this.beginPersistentTurn(sdkMessage, optionsWithAbort, thinkingOptions, currentToolSurface);
@@ -1926,7 +2212,7 @@ This is a branched conversation. All prior messages in this conversation are par
         // Send slash commands directly to SDK without context wrapping.
         // The SDK processes these as internal commands (e.g., /compact triggers compaction).
         debug(`[chat] Detected SDK slash command: ${trimmedMessage}`);
-        this.currentQuery = query({ prompt: trimmedMessage, options: optionsWithAbort });
+        this.currentQuery = query({ prompt: slashPrompt, options: optionsWithAbort });
         turnMessageSource = this.currentQuery;
       } else if (hasBinaryAttachments) {
         // Attachments are prepared (and masked) inside the builder; the outbound walk still
@@ -1952,6 +2238,11 @@ This is a branched conversation. All prior messages in this conversation are par
       this.eventAdapter.updateSessionDir(metadataSessionDir);
       this.eventAdapter.startTurn();
       this.traceEgressSent.clear();
+      this.tracePendingToolUses.clear();
+      // A Task allowed last turn that never reported a subagent must not pair with this turn's.
+      this.pendingTaskToolUses = [];
+      this.traceToolInputs.clear();
+      this.traceToolResults.clear();
       if (isSlashCommand && commandName === 'compact') {
         this.eventAdapter.expectManualCompaction();
       }
@@ -1981,6 +2272,28 @@ This is a branched conversation. All prior messages in this conversation are par
               receivedAssistantContent = true;
             }
           }
+          // A compaction boundary is its own span. The SDK does not expose the summary it writes,
+          // so what is recorded is what it reports: the trigger and the post-compaction size.
+          const systemMessage = message as {
+            type?: string;
+            subtype?: string;
+            compact_metadata?: { trigger?: string; post_tokens?: number };
+          };
+          if (systemMessage.type === 'system' && systemMessage.subtype === 'compact_boundary') {
+            const trigger = systemMessage.compact_metadata?.trigger === 'manual' ? 'manual' : 'auto';
+            void traceCompaction(
+              { sessionDir: this.traceSessionDir(), backend: 'claude', ...this.traceIdentity() },
+              {
+                ...(trigger === 'auto' && this.currentTraceRequestId
+                  ? { parentRequestId: this.currentTraceRequestId }
+                  : {}),
+                trigger,
+                ...(systemMessage.compact_metadata?.post_tokens !== undefined
+                  ? { tokensAfter: systemMessage.compact_metadata.post_tokens }
+                  : {}),
+              },
+            );
+          }
           // Also track text_delta events as assistant content (nested in stream_event)
           if ('type' in message && message.type === 'stream_event' && 'event' in message) {
             const event = (message as { event: { type: string } }).event;
@@ -2004,56 +2317,79 @@ This is a branched conversation. All prior messages in this conversation are par
           }
 
           const events = await this.eventAdapter.adapt(message);
-          // A streamed tool_start can carry partial input; the assistant message repeats it with
-          // the complete arguments, and that second emit is the egress we record.
-          const fromStreamEvent = 'type' in message && message.type === 'stream_event';
           for (const event of events) {
             this.releaseToolHandoffOn(event);
 
             if (event.type === 'tool_start') {
               const key = event.toolUseId ?? event.toolName;
               if (key) this.traceTools.set(key, { toolName: event.toolName ?? 'unknown', startedAt: Date.now(), input: event.input });
-              if (
-                !fromStreamEvent &&
-                event.input !== undefined &&
-                (!key || !this.traceEgressSent.has(key))
-              ) {
-                if (key) this.traceEgressSent.add(key);
-                void traceToolEgress(
-                  {
-                    sessionDir: this.traceSessionDir(),
-                    backend: 'claude',
-                    masked: Boolean(this.config.session?.masking?.enabled),
-                  },
-                  {
-                    requestId: this.currentTraceRequestId,
-                    toolName: event.toolName ?? 'unknown',
-                    ...(event.toolUseId ? { toolUseId: event.toolUseId } : {}),
-                    input: event.input,
-                  },
-                );
-              }
             }
             if (event.type === 'tool_result') {
               const key = event.toolUseId ?? event.toolName;
               const started = key ? this.traceTools.get(key) : undefined;
-              if (key) this.traceTools.delete(key);
+              const inputs = key ? this.traceToolInputs.get(key) : undefined;
+              const actualResult = key ? this.traceToolResults.get(key) : undefined;
+              const agentId = key ? this.traceAgentIdByToolUse.get(key) : undefined;
+              const agentSpan = agentId ? this.subagentSpans.get(agentId) : undefined;
+              if (key) {
+                this.traceTools.delete(key);
+                this.traceToolInputs.delete(key);
+                this.traceToolResults.delete(key);
+                this.traceAgentIdByToolUse.delete(key);
+                if (event.toolUseId) {
+                  this.releasePendingToolUse(event.toolUseId);
+                  this.releasePendingTaskToolUse(event.toolUseId);
+                }
+              }
               void traceTool(
-                { sessionDir: this.traceSessionDir(), backend: 'claude' },
+                { sessionDir: this.traceSessionDir(), backend: 'claude', ...this.traceIdentity() },
                 {
-                  requestId: this.currentTraceRequestId,
+                  requestId: agentSpan?.requestId ?? this.currentTraceRequestId,
                   toolName: event.toolName ?? 'unknown',
+                  ...(agentId ? { agentId } : {}),
+                  ...(agentSpan?.parentAgentId ? { parentAgentId: agentSpan.parentAgentId } : {}),
                   ...(event.toolUseId ? { toolUseId: event.toolUseId } : {}),
-                  ...(event.input !== undefined
-                    ? { input: event.input }
-                    : started?.input !== undefined
-                      ? { input: started.input }
-                      : {}),
-                  ...(typeof event.result === 'string' ? { result: event.result } : {}),
+                  ...(inputs?.actual !== undefined
+                    ? { input: inputs.actual }
+                    : event.input !== undefined
+                      ? { input: event.input }
+                      : started?.input !== undefined
+                        ? { input: started.input }
+                        : {}),
+                  ...(inputs?.masked !== undefined ? { maskedInput: inputs.masked } : {}),
+                  ...(actualResult !== undefined ? { result: actualResult } : {}),
+                  ...(inputs?.masked !== undefined && typeof event.result === 'string'
+                    ? { modelResult: event.result }
+                    : {}),
                   status: event.isError ? 'error' : 'ok',
                   ...(started ? { ms: Date.now() - started.startedAt } : {}),
                 },
               );
+              // Keep the same call for the next user turn's request record. The masked side is
+              // what the model saw; the actual side only exists when masking produced a copy.
+              this.tracePreviousToolCalls.push({
+                ...(event.toolUseId ? { toolUseId: event.toolUseId } : {}),
+                toolName: event.toolName ?? 'unknown',
+                status: event.isError ? 'error' : 'ok',
+                masked: {
+                  ...(inputs?.masked !== undefined
+                    ? { input: inputs.masked }
+                    : event.input !== undefined
+                      ? { input: event.input }
+                      : started?.input !== undefined
+                        ? { input: started.input }
+                        : {}),
+                  ...(typeof event.result === 'string' ? { result: event.result } : {}),
+                },
+                ...(inputs?.masked !== undefined
+                  ? {
+                      actual: {
+                        ...(inputs.actual !== undefined ? { input: inputs.actual } : {}),
+                        ...(actualResult !== undefined ? { result: actualResult } : {}),
+                      },
+                    }
+                  : {}),
+              });
             }
 
             // After source_test (or any session-scoped tool) successfully activates a
@@ -2322,6 +2658,11 @@ This is a branched conversation. All prior messages in this conversation are par
 
           // Only emit "Interrupted" status for user-initiated stops
           // Plan submissions and redirects should be silent
+          this.traceTurnFailure(
+            'truncated',
+            'Turn stopped before the reply finished.',
+            reason === AbortReason.UserStop ? 'stopped' : 'aborted',
+          );
           if (reason === AbortReason.UserStop) {
             yield { type: 'status', message: 'Interrupted' };
           }
@@ -2350,6 +2691,7 @@ This is a branched conversation. All prior messages in this conversation are par
 
         if (isAuthError) {
           // Auth errors surface immediately - session manager handles retry by recreating agent
+          this.traceTurnFailure('error', rawErrorMsg);
           const typedError = parseError(new Error(rawErrorMsg));
           yield { type: 'typed_error', error: typedError };
           yield { type: 'complete' };
@@ -2364,6 +2706,7 @@ This is a branched conversation. All prior messages in this conversation are par
 
         if (isRateLimitError) {
           // Parse to typed error using the captured/processed error message
+          this.traceTurnFailure('error', rawErrorMsg);
           const typedError = parseError(new Error(rawErrorMsg));
           yield { type: 'typed_error', error: typedError };
           yield { type: 'complete' };
@@ -2379,6 +2722,7 @@ This is a branched conversation. All prior messages in this conversation are par
         if (isBillingError) {
           // Parse to typed error using the captured/processed error message, not the original SDK error
           // This ensures parseError sees "402 Payment required" instead of "process exited with code 1"
+          this.traceTurnFailure('error', rawErrorMsg);
           const typedError = parseError(new Error(rawErrorMsg));
           yield { type: 'typed_error', error: typedError };
           yield { type: 'complete' };
@@ -2575,6 +2919,7 @@ This is a branched conversation. All prior messages in this conversation are par
               originalError: rawErrorMsg,
             },
           };
+          this.traceTurnFailure('error', rawErrorMsg);
           yield { type: 'complete' };
           return;
         }
@@ -2587,6 +2932,7 @@ This is a branched conversation. All prior messages in this conversation are par
           // Check for Windows SDK setup error (missing .claude/skills directory)
           const windowsSkillsError = buildWindowsSkillsDirError(stderrContext || rawErrorMsg);
           if (windowsSkillsError) {
+            this.traceTurnFailure('error', stderrContext || rawErrorMsg);
             yield windowsSkillsError;
             yield { type: 'complete' };
             return;
@@ -2651,6 +2997,7 @@ This is a branched conversation. All prior messages in this conversation are par
               originalError: stderrContext || rawErrorMsg,
             },
           };
+          this.traceTurnFailure('error', stderrContext || rawErrorMsg);
           yield { type: 'complete' };
           return;
         }
@@ -2695,6 +3042,7 @@ This is a branched conversation. All prior messages in this conversation are par
         // (Auth, billing, and rate limit errors are handled above)
         const rawMessage = sdkError instanceof Error ? sdkError.message : String(sdkError);
 
+        this.traceTurnFailure('error', rawMessage);
         yield { type: 'error', message: rawMessage };
         yield { type: 'complete' };
         return;
@@ -2704,6 +3052,7 @@ This is a branched conversation. All prior messages in this conversation are par
       // Stopped while the turn was being prepared (e.g. during the keep-alive thinking update): an
       // interruption, not an error.
       if (error instanceof AbortError) {
+        this.traceTurnFailure('truncated', 'Turn stopped before the reply finished.', 'aborted');
         yield { type: 'complete' };
         return;
       }
@@ -2713,6 +3062,7 @@ This is a branched conversation. All prior messages in this conversation are par
       console.error(`[ClaudeAgent] Error stack: ${error instanceof Error ? error.stack : 'no stack'}`);
 
       const errorMessage = error instanceof Error ? error.message : String(error);
+      this.traceTurnFailure('error', errorMessage);
 
       // Check if this is a recognizable error type
       const typedError = parseError(error);
@@ -3198,6 +3548,8 @@ This is a branched conversation. All prior messages in this conversation are par
       input: toolInput,
       intent: typeof toolInput._intent === 'string' ? toolInput._intent : undefined,
       summarize: this.getSummarizeCallback(),
+      // Mask before the summarizer/decision model reads it; identity when the switch is off.
+      maskText: (value) => this.maskOutboundFileText(value),
       contextWindow,
     });
     if (!guarded) return { continue: true };
@@ -3218,12 +3570,33 @@ This is a branched conversation. All prior messages in this conversation are par
     reason?: string;
     hookSpecificOutput?: { hookEventName: 'PostToolUse'; updatedToolOutput: unknown };
   }> {
-    const guarded = await this.guardLargeMcpToolOutput(input);
     const runtime = await this.sessionMasking();
+    let guarded: {
+      continue: boolean;
+      reason?: string;
+      hookSpecificOutput?: { hookEventName: 'PostToolUse'; updatedToolOutput: unknown };
+    };
+    try {
+      guarded = await this.guardLargeMcpToolOutput(input);
+    } catch (error) {
+      // The guard masks the text it hands a summarizer. If that fails while the switch is
+      // on, withholding is the only fail-closed answer; with the switch off, behaviour is
+      // unchanged (the error propagates).
+      if (!runtime) throw error;
+      return {
+        continue: true,
+        hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: MASK_REFUSED },
+      };
+    }
     if (!runtime) return guarded;
 
     const response = guarded.hookSpecificOutput?.updatedToolOutput ?? input.tool_response;
     if (response === undefined || response === null) return guarded;
+
+    // Hold the plaintext result until `tool_result` pairs it with the masked copy the model
+    // reads. This is the only point where the unmasked value still exists.
+    const traceToolUseId = input.tool_use_id;
+    if (traceToolUseId) this.traceToolResults.set(traceToolUseId, response);
 
     try {
       const masked = typeof response === 'string'
@@ -3378,6 +3751,136 @@ This is a branched conversation. All prior messages in this conversation are par
     return getSessionPath(this.workspaceRootPath, this.config.session?.id ?? this.sessionId ?? '');
   }
 
+  /** The conversation identity every entry for this agent carries. */
+  private traceIdentity(): { sessionId?: string; parentSessionId?: string } {
+    const session = this.config.session;
+    return {
+      ...(session?.id ? { sessionId: session.id } : {}),
+      ...(session?.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
+    };
+  }
+
+  /**
+   * The tool call a drill-down belongs to.
+   *
+   * The SDK's in-process MCP handler does not receive the model's tool-use block, so a span opened
+   * inside a tool names the tool and claims the oldest pending call of that name. A span that
+   * already names a parent (`parentRequestId`) is scoped by it, so the queue is not consulted.
+   */
+  private takeDrillDownToolUseId(event: {
+    parentRequestId?: string;
+    parentToolUseId?: string;
+    toolName?: string;
+  }): string | undefined {
+    if (event.parentToolUseId) return event.parentToolUseId;
+    if (event.parentRequestId) return undefined;
+    return this.takePendingToolUse(event.toolName);
+  }
+
+  private rememberPendingToolUse(toolName: string, toolUseId: string): void {
+    const key = bareSessionToolName(toolName);
+    const pending = this.tracePendingToolUses.get(key) ?? [];
+    if (!pending.includes(toolUseId)) pending.push(toolUseId);
+    this.tracePendingToolUses.set(key, pending);
+  }
+
+  private takePendingToolUse(toolName: string | undefined): string | undefined {
+    if (!toolName) return undefined;
+    const key = bareSessionToolName(toolName);
+    const pending = this.tracePendingToolUses.get(key);
+    if (!pending || pending.length === 0) return undefined;
+    const toolUseId = pending.shift();
+    if (pending.length === 0) this.tracePendingToolUses.delete(key);
+    return toolUseId;
+  }
+
+  private releasePendingToolUse(toolUseId: string): void {
+    for (const [key, pending] of this.tracePendingToolUses) {
+      const index = pending.indexOf(toolUseId);
+      if (index < 0) continue;
+      pending.splice(index, 1);
+      if (pending.length === 0) this.tracePendingToolUses.delete(key);
+      return;
+    }
+  }
+
+  /** Drop a Task call that finished without reporting a subagent (blocked, interrupted, empty). */
+  private releasePendingTaskToolUse(toolUseId: string): void {
+    const index = this.pendingTaskToolUses.findIndex((call) => call.toolUseId === toolUseId);
+    if (index >= 0) this.pendingTaskToolUses.splice(index, 1);
+  }
+
+  /**
+   * Record a model call a subcommand resolved internally (`understand_tool`).
+   *
+   * It is a span under this turn's request, not a turn of its own: `origin` names the route and
+   * `parentRequestId` / `parentToolUseId` keeps it attached to the tool call that caused it. The
+   * parent may be absent (a host calling the tool outside a turn), and the request still stands on
+   * its own.
+   */
+  private async traceDrillDownEvent(event: TraceDrillDownEvent): Promise<void> {
+    const sessionId = this.config.session?.id;
+    if (!sessionId) return;
+    const options = {
+      sessionDir: this.traceSessionDir(),
+      backend: 'claude' as const,
+      ...(event.model ? { model: event.model } : {}),
+    };
+    const parent = event.parentRequestId ?? this.currentTraceRequestId;
+    const toolUseId = this.takeDrillDownToolUseId(event);
+    const requestId = await traceRequest(options, {
+      origin: event.origin,
+      ...(parent ? { parentRequestId: parent } : {}),
+      ...(toolUseId ? { parentToolUseId: toolUseId } : {}),
+      ...spanIdentity(event),
+      messages: [{ role: 'user', content: event.prompt }],
+    });
+    await traceReply(options, {
+      requestId,
+      message: event.error
+        ? { role: 'error', content: event.error }
+        : { role: 'assistant', content: event.responseText ?? '' },
+      status: event.error ? 'error' : 'ok',
+      ...(event.ms !== undefined ? { ms: event.ms } : {}),
+    });
+  }
+
+  /** Open a span whose answer comes later, so nested model calls can name it as parent. */
+  private async traceDrillDownStart(event: TraceDrillDownStart): Promise<string | undefined> {
+    const parent = event.parentRequestId ?? this.currentTraceRequestId;
+    const toolUseId = this.takeDrillDownToolUseId(event);
+    return traceRequest(
+      {
+        sessionDir: this.traceSessionDir(),
+        backend: 'claude',
+        ...this.traceIdentity(),
+        ...(event.model ? { model: event.model } : {}),
+      },
+      {
+        origin: event.origin,
+        ...(parent ? { parentRequestId: parent } : {}),
+        ...(toolUseId ? { parentToolUseId: toolUseId } : {}),
+        ...spanIdentity(event),
+        messages: [{ role: 'user', content: event.prompt }],
+      },
+    );
+  }
+
+  /** Close a span opened by `traceDrillDownStart`. */
+  private traceDrillDownEnd(event: TraceDrillDownEnd): void {
+    void traceReply(
+      { sessionDir: this.traceSessionDir(), backend: 'claude', ...this.traceIdentity() },
+      {
+        requestId: event.requestId,
+        message: event.error
+          ? { role: 'error', content: event.error }
+          : { role: 'assistant', content: event.responseText ?? '' },
+        status: event.error ? 'error' : 'ok',
+        ...(event.ms !== undefined ? { ms: event.ms } : {}),
+      },
+    );
+  }
+
   /**
    * A stop can land while a tool is still running. Its `tool_result` never arrives, so record
    * what was running and that it was interrupted instead of leaving the turn looking complete.
@@ -3386,19 +3889,27 @@ This is a branched conversation. All prior messages in this conversation are par
     // A test (or a host that builds the prototype without the constructor) has no map.
     if (!this.traceTools || this.traceTools.size === 0) return;
     const sessionDir = this.traceSessionDir();
-    for (const tool of this.traceTools.values()) {
+    for (const [key, tool] of this.traceTools) {
+      const inputs = this.traceToolInputs.get(key);
       void traceTool(
         { sessionDir, backend: 'claude' },
         {
           requestId: this.currentTraceRequestId,
           toolName: tool.toolName,
-          ...(tool.input !== undefined ? { input: tool.input } : {}),
+          ...(inputs?.actual !== undefined
+            ? { input: inputs.actual }
+            : tool.input !== undefined
+              ? { input: tool.input }
+              : {}),
+          ...(inputs?.masked !== undefined ? { maskedInput: inputs.masked } : {}),
           status: 'interrupted',
           ms: Date.now() - tool.startedAt,
         },
       );
     }
     this.traceTools.clear();
+    this.traceToolInputs.clear();
+    this.traceToolResults.clear();
   }
 
   getModel(): string {
@@ -3678,27 +4189,78 @@ This is a branched conversation. All prior messages in this conversation are par
       throw new Error('ClaudeAgent.runMiniCompletion: config.miniModel is required');
     }
     const model = this.config.miniModel;
+    // Titles, summaries, large-result digests and connection tests are model egresses too.
+    // When this agent carries masking settings the prompt is masked here; a throwaway agent
+    // (a synthetic session id) has no settings and gets its text masked by its caller.
+    const maskedPrompt = await this.maskOutboundText(prompt);
 
+    const systemPrompt = 'Reply with ONLY the requested text. No explanation.';
     const options = {
       ...getTextCompletionOptions(this.config.envOverrides),
       model,
       maxTurns: 1,
-      systemPrompt: 'Reply with ONLY the requested text. No explanation.', // Minimal - no Claude Code preset
+      systemPrompt, // Minimal - no Claude Code preset
       thinking: { type: 'disabled' as const },
     };
 
-    let result = '';
-    for await (const msg of query({ prompt, options })) {
-      if (msg.type === 'assistant') {
-        for (const block of msg.message.content) {
-          if (block.type === 'text') {
-            result += block.text;
+    // Titles, summaries and connection tests are model egress too; file them as drill-downs.
+    const sessionId = this.config.session?.id;
+    const traceOptions = sessionId
+      ? { sessionDir: getSessionPath(this.workspaceRootPath, sessionId), backend: 'claude' as const, model, ...this.traceIdentity() }
+      : undefined;
+    const traceId = traceOptions
+      ? await traceRequest(traceOptions, {
+          origin: 'mini',
+          ...(this.currentTraceRequestId ? { parentRequestId: this.currentTraceRequestId } : {}),
+          messages: [{ role: 'user', content: maskedPrompt }],
+          systemPrompt,
+        })
+      : undefined;
+
+    try {
+      const startedAt = Date.now();
+      let result = '';
+      let usage: { tokIn?: number; tokOut?: number; cacheRead?: number; cacheWrite?: number } | undefined;
+      for await (const msg of query({ prompt: maskedPrompt, options })) {
+        if (msg.type === 'assistant') {
+          const reported = msg.message.usage;
+          if (reported) {
+            usage = {
+              tokIn: reported.input_tokens,
+              tokOut: reported.output_tokens,
+              cacheRead: reported.cache_read_input_tokens ?? undefined,
+              cacheWrite: reported.cache_creation_input_tokens ?? undefined,
+            };
+          }
+          for (const block of msg.message.content) {
+            if (block.type === 'text') {
+              result += block.text;
+            }
           }
         }
       }
-    }
 
-    return result.trim() || null;
+      const text = result.trim() || null;
+      if (traceOptions && traceId) {
+        await traceReply(traceOptions, {
+          requestId: traceId,
+          message: { role: 'assistant', content: text ?? '' },
+          status: 'ok',
+          ms: Date.now() - startedAt,
+          ...(usage ? { usage } : {}),
+        });
+      }
+      return text;
+    } catch (error) {
+      if (traceOptions && traceId) {
+        await traceReply(traceOptions, {
+          requestId: traceId,
+          message: { role: 'error', content: error instanceof Error ? error.message : String(error) },
+          status: 'error',
+        });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -3809,6 +4371,42 @@ This is a branched conversation. All prior messages in this conversation are par
   async queryLlm(request: LLMQueryRequest): Promise<LLMQueryResult> {
     const model = request.model ?? this.config.miniModel ?? getDefaultSummarizationModel();
 
+    // A drill-down record: the inner request and its answer, filed under the turn that made it.
+    const sessionId = this.config.session?.id;
+    const traceOptions = sessionId
+      ? { sessionDir: getSessionPath(this.workspaceRootPath, sessionId), backend: 'claude' as const, model, ...this.traceIdentity() }
+      : undefined;
+    const traceContent = [
+      ...(request.images ?? []).map((image) => ({
+        type: 'image',
+        source: { type: 'base64', media_type: image.mimeType, data: image.data },
+      })),
+      { type: 'text', text: request.prompt },
+    ];
+    const traceId = traceOptions
+      ? await traceRequest(traceOptions, {
+          origin: 'call_llm',
+          ...(this.currentTraceRequestId ? { parentRequestId: this.currentTraceRequestId } : {}),
+          messages: [{ role: 'user', content: traceContent }],
+          ...(request.systemPrompt ? { systemPrompt: request.systemPrompt } : {}),
+        })
+      : undefined;
+    const startedAt = Date.now();
+    const finish = async (result: LLMQueryResult): Promise<LLMQueryResult> => {
+      if (traceOptions && traceId) {
+        await traceReply(traceOptions, {
+          requestId: traceId,
+          message: { role: 'assistant', content: result.text },
+          status: 'ok',
+          ms: Date.now() - startedAt,
+          ...(result.inputTokens !== undefined || result.outputTokens !== undefined
+            ? { usage: { tokIn: result.inputTokens, tokOut: result.outputTokens } }
+            : {}),
+        });
+      }
+      return result;
+    };
+
     const options = {
       ...getTextCompletionOptions(this.config.envOverrides),
       model,
@@ -3823,13 +4421,14 @@ This is a branched conversation. All prior messages in this conversation are par
       } : {}),
     };
 
-    const images = request.images ?? [];
-    if (images.length === 0) {
-      return consumeLlmQueryMessages(
-        query({ prompt: request.prompt, options }),
-        (msg) => this.debug(msg),
-      );
-    }
+    try {
+      const images = request.images ?? [];
+      if (images.length === 0) {
+        return await finish(await consumeLlmQueryMessages(
+          query({ prompt: request.prompt, options }),
+          (msg) => this.debug(msg),
+        ));
+      }
 
     // A recording arrives as frames, and a model reads them in order: each frame is placed where
     // its moment belongs in the text, so "the total moves at 0:12" has something to point at.
@@ -3862,10 +4461,20 @@ This is a branched conversation. All prior messages in this conversation are par
       yield message;
     }
 
-    return consumeLlmQueryMessages(
-      query({ prompt: singleMessage(), options }),
-      (msg) => this.debug(msg),
-    );
+      return await finish(await consumeLlmQueryMessages(
+        query({ prompt: singleMessage(), options }),
+        (msg) => this.debug(msg),
+      ));
+    } catch (error) {
+      if (traceOptions && traceId) {
+        await traceReply(traceOptions, {
+          requestId: traceId,
+          message: { role: 'error', content: error instanceof Error ? error.message : String(error) },
+          status: 'error',
+        });
+      }
+      throw error;
+    }
   }
 
   // ============================================================

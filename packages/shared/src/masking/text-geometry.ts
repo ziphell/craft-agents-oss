@@ -180,6 +180,34 @@ function subtractOne(box: SpanBox, hole: SpanBox): SpanBox[] {
 }
 
 /**
+ * A box from the stored frame into the turned frame the reader used.
+ *
+ * The inverse of {@link unturnBox}: OCR reports boxes home, but masking computes geometry on
+ * the upright copy. `turn` is the clockwise turn applied to the stored picture; `storedWidth`
+ * and `storedHeight` are the dimensions OCR reported.
+ */
+export function turnBox(
+  box: SpanBox,
+  turn: 0 | 90 | 180 | 270,
+  storedWidth: number,
+  storedHeight: number,
+): SpanBox {
+  if (turn === 0) return box;
+  if (turn === 90) {
+    return { x: storedHeight - box.y - box.height, y: box.x, width: box.height, height: box.width };
+  }
+  if (turn === 270) {
+    return { x: box.y, y: storedWidth - box.x - box.width, width: box.height, height: box.width };
+  }
+  return {
+    x: storedWidth - box.x - box.width,
+    y: storedHeight - box.y - box.height,
+    width: box.width,
+    height: box.height,
+  };
+}
+
+/**
  * A box from the turned frame back into the frame the picture is stored in.
  *
  * Turning is for reading, never for sending: the picture that goes out is the one the person has,

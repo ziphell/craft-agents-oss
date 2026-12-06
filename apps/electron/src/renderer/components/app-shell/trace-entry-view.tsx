@@ -2,8 +2,8 @@
  * A structured read of one trace body.
  *
  * A trace body is JSON: the model input for a request, the assistant message for a response, or
- * `{ input, result }` for a tool execution. Rendered as a tree, two things become readable that
- * raw text hides:
+ * `{ input, maskedInput, result, modelResult }` for a tool execution. Rendered as a tree, two
+ * things become readable that raw text hides:
  *
  * - an image block becomes the picture itself — the base64 is the payload, not the content a
  *   person reads, and a wall of characters tells nobody whether the screenshot was right;

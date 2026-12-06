@@ -14,11 +14,11 @@ const card = async (): Promise<Buffer> => sharp(Buffer.from(`<svg xmlns="http://
   <text x="10" y="40" font-family="Segoe UI" font-size="22" fill="#111111">13800138000</text>
 </svg>`)).png().toBuffer();
 
-function runtime(dir: string, terms: string[] = []): MaskingRuntime {
+function runtime(dir: string, terms: string[] = [], seal = true): MaskingRuntime {
   const map = { salt: new Uint8Array([1, 2, 3]), entries: new Map() };
   return {
     sessionDir: dir,
-    settings: { ...DEFAULT_MASKING_SETTINGS, enabled: true, terms },
+    settings: { ...DEFAULT_MASKING_SETTINGS, enabled: true, terms, seal },
     map,
     maskLines: async (texts: readonly string[]) =>
       texts.map((text) => ({
@@ -75,6 +75,20 @@ describe('a kept mask layer', () => {
       const other = { calls: 0 };
       await maskImageForEgress(runtime(dir, ['星云科技']), png, 'image/png', deps(other));
       // The word list is part of the layer key, so the first layer must not be reused.
+      expect(other.calls).toBe(1);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a different layer when the seal switch changes', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'overlay-'));
+    try {
+      const png = await card();
+      await maskImageForEgress(runtime(dir), png, 'image/png', deps({ calls: 0 }));
+      const other = { calls: 0 };
+      await maskImageForEgress(runtime(dir, [], false), png, 'image/png', deps(other));
+      // The seal switch is part of the layer key, so the seal-on layer must not be reused.
       expect(other.calls).toBe(1);
     } finally {
       await rm(dir, { recursive: true, force: true });

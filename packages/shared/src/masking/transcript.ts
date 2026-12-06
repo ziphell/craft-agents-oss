@@ -20,6 +20,8 @@ export interface MaskableFields {
   toolResult?: string;
   toolIntent?: string;
   toolInput?: Record<string, unknown>;
+  /** Attachment display names are prose; their paths are the app's index and stay literal. */
+  attachments?: Array<{ name?: string }>;
 }
 
 const PLACEHOLDER = /⟦[A-Z]{2,4}(?:-[A-Z0-9]+)?⟧/g;
@@ -30,7 +32,8 @@ export function countPlaceholders(fields: MaskableFields): number {
     count(fields.content) +
     count(fields.toolResult) +
     count(fields.toolIntent) +
-    (fields.toolInput ? count(JSON.stringify(fields.toolInput)) : 0)
+    (fields.toolInput ? count(JSON.stringify(fields.toolInput)) : 0) +
+    (fields.attachments ? fields.attachments.reduce((sum, a) => sum + count(a.name), 0) : 0)
   );
 }
 
@@ -51,6 +54,11 @@ export function restoreTranscript<T extends MaskableFields>(messages: readonly T
     if (next.toolResult) next.toolResult = unmaskText(next.toolResult, map).text;
     if (next.toolIntent) next.toolIntent = unmaskText(next.toolIntent, map).text;
     if (next.toolInput) next.toolInput = restoreValues(next.toolInput, map).value;
+    if (next.attachments) {
+      next.attachments = next.attachments.map((attachment) =>
+        attachment.name ? { ...attachment, name: unmaskText(attachment.name, map).text } : attachment,
+      );
+    }
 
     const left = countPlaceholders(next);
     unresolved += left;

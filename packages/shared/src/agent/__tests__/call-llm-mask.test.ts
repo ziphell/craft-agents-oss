@@ -8,7 +8,7 @@ import { buildCallLlmRequest } from '../llm-tool.ts';
 describe('call_llm and what leaves for the second model', () => {
   it('masks the file it read, and leaves the prompt alone', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'call-llm-'));
-    const file = join(dir, 'form.txt');
+    const file = join(dir, '张伟-form.txt');
     await writeFile(file, '姓名 张伟，电话 13800138000', 'utf8');
     try {
       const masked: string[] = [];
@@ -27,8 +27,8 @@ describe('call_llm and what leaves for the second model', () => {
           },
         },
       );
-      // The file was masked...
-      expect(masked).toHaveLength(1);
+      // The file content and its filename both went through masking...
+      expect(masked).toHaveLength(2);
       expect(request.prompt).toContain('⟦PER-RT273⟧');
       expect(request.prompt).not.toContain('张伟');
       expect(request.prompt).not.toContain('13800138000');

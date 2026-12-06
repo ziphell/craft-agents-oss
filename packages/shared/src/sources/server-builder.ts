@@ -14,7 +14,7 @@
 import type { LoadedSource, ApiConfig } from './types.ts';
 import { isMultiHeaderCredential, type ApiCredential } from './credential-manager.ts';
 import { isSourceUsable } from './storage.ts';
-import { createApiServer, type SummarizeCallback } from './api-tools.ts';
+import { createApiServer, type SummarizeCallback, type MaskTextCallback } from './api-tools.ts';
 import { createEmailServer } from './email/tools.ts';
 import { resolveEndpoints } from './email/presets.ts';
 import type { EmailAccountConfig } from './email/types.ts';
@@ -170,7 +170,8 @@ export class SourceServerBuilder {
     getToken?: () => Promise<string>,
     sessionPath?: string,
     summarize?: SummarizeCallback,
-    getCredential?: () => Promise<ApiCredential | null>
+    getCredential?: () => Promise<ApiCredential | null>,
+    maskText?: MaskTextCallback
   ): Promise<ReturnType<typeof createSdkMcpServer> | null> {
     if (source.config.type !== 'api') return null;
     if (!source.config.api) {
@@ -193,7 +194,7 @@ export class SourceServerBuilder {
       const config = this.buildApiConfig(source);
       // Pass the token getter function - it will be called before each request
       // to get a fresh token (with auto-refresh if expired)
-      return createApiServer(config, getToken, sessionPath, summarize);
+      return createApiServer(config, getToken, sessionPath, summarize, maskText);
     }
 
     // Slack APIs - use token getter with auto-refresh
@@ -207,7 +208,7 @@ export class SourceServerBuilder {
       const config = this.buildApiConfig(source);
       // Pass the token getter function - it will be called before each request
       // to get a fresh token (with auto-refresh if expired)
-      return createApiServer(config, getToken, sessionPath, summarize);
+      return createApiServer(config, getToken, sessionPath, summarize, maskText);
     }
 
     // Generic OAuth APIs — use token getter with auto-refresh
@@ -219,21 +220,21 @@ export class SourceServerBuilder {
       }
       debug(`[SourceServerBuilder] Building generic OAuth API server for ${source.config.slug}`);
       const config = this.buildApiConfig(source);
-      return createApiServer(config, getToken, sessionPath, summarize);
+      return createApiServer(config, getToken, sessionPath, summarize, maskText);
     }
 
     // Public APIs (no auth) can be used immediately
     if (authType === 'none') {
       debug(`[SourceServerBuilder] Building public API server for ${source.config.slug}`);
       const config = this.buildApiConfig(source);
-      return createApiServer(config, '', sessionPath, summarize);
+      return createApiServer(config, '', sessionPath, summarize, maskText);
     }
 
     // Renew-endpoint sources use a token getter for auto-refresh instead of a static credential
     if (getToken && apiConfig.renewEndpoint) {
       debug(`[SourceServerBuilder] Building API server for ${source.config.slug} (auth: ${authType}, renew-endpoint)`);
       const config = this.buildApiConfig(source);
-      return createApiServer(config, getToken, sessionPath, summarize);
+      return createApiServer(config, getToken, sessionPath, summarize, maskText);
     }
 
     // API key/bearer/header/query/basic auth.
@@ -249,7 +250,7 @@ export class SourceServerBuilder {
     if (getCredential) {
       debug(`[SourceServerBuilder] Building API server for ${source.config.slug} (auth: ${authType}, per-request credential)`);
       const config = this.buildApiConfig(source);
-      return createApiServer(config, getCredential, sessionPath, summarize);
+      return createApiServer(config, getCredential, sessionPath, summarize, maskText);
     }
 
     // Fallback: no getter provided — preserve legacy static-credential behavior
@@ -261,7 +262,7 @@ export class SourceServerBuilder {
 
     debug(`[SourceServerBuilder] Building API server for ${source.config.slug} (auth: ${authType}, static credential)`);
     const config = this.buildApiConfig(source);
-    return createApiServer(config, credential, sessionPath, summarize);
+    return createApiServer(config, credential, sessionPath, summarize, maskText);
   }
 
   /**
@@ -366,7 +367,8 @@ export class SourceServerBuilder {
     getTokenForSource?: (source: LoadedSource) => (() => Promise<string>) | undefined,
     sessionPath?: string,
     summarize?: SummarizeCallback,
-    getCredentialForSource?: (source: LoadedSource) => (() => Promise<ApiCredential | null>) | undefined
+    getCredentialForSource?: (source: LoadedSource) => (() => Promise<ApiCredential | null>) | undefined,
+    maskText?: MaskTextCallback
   ): Promise<BuiltServers> {
     const mcpServers: Record<string, McpServerConfig> = {};
     const apiServers: Record<string, ReturnType<typeof createSdkMcpServer>> = {};
@@ -406,7 +408,8 @@ export class SourceServerBuilder {
             getToken,
             sessionPath,
             summarize,
-            getCredential
+            getCredential,
+            maskText
           );
           if (server) {
             apiServers[source.config.slug] = server;

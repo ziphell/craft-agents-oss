@@ -54,27 +54,67 @@ describe('model input trace', () => {
     expect(read!.body.length).toBeGreaterThan(200_000);
   });
 
-  it('counts placeholders by type and reports no residual on a masked request', async () => {
+  it('counts placeholders by type', async () => {
     const entry = await traceModelInput(masked, options());
     expect(entry!.placeholders).toEqual({ PER: 1, PHN: 1, EML: 1 });
-    expect(entry!.residual).toBe(0);
   });
 
-  it('proves a leak: a structured value still in the outbound text', async () => {
+  it('stores the body as given and derives nothing from its content', async () => {
     const entry = await traceModelInput(leaked, options());
-    expect(entry!.residual).toBe(2);
-    expect(entry!.residualTypes).toEqual({ PHN: 1, IDN: 1 });
-  });
+    expect(entry!.placeholders).toBeUndefined();
 
-  it('skips the residual scan when the body was not masked', async () => {
-    const entry = await traceModelInput({ ...leaked, backend: 'pi' }, { ...options(), masked: false });
-    expect(entry).toBeDefined();
-    expect(entry!.residual).toBeUndefined();
-    expect(entry!.residualTypes).toBeUndefined();
-
-    // The body is still stored byte for byte; only the audit number is absent.
+    // Even a structured value is just bytes here: the trace records, it does not re-audit.
     const [read] = await readTrace(dir);
     expect(read!.body.toString('utf8')).toContain('13800138000');
+  });
+
+  it('records the tool surface and the previous turn with both mask sides', async () => {
+    const input: ModelInput = {
+      ...masked,
+      tools: [
+        {
+          name: 'mcp__session__SubmitPlan',
+          source: 'session',
+          description: 'Submit a plan',
+          inputSchema: { type: 'object', properties: { plan: { type: 'string' } } },
+        },
+        { name: 'Bash', source: 'builtin' },
+      ],
+      previousToolCalls: [
+        {
+          toolUseId: 't_1',
+          toolName: 'Read',
+          status: 'ok',
+          masked: { input: { file_path: '/tmp/⟦PER-7QX2M⟧.pdf' }, result: '⟦PER-7QX2M⟧' },
+          actual: { input: { file_path: '/tmp/周敏.pdf' }, result: '周敏' },
+        },
+      ],
+    };
+
+    const body = canonicalModelInput(input).toString('utf8');
+    // Stable tools sit before the messages so prefix sharing keeps them in the shared prefix;
+    // the previous turn changes each time, so it sits last.
+    expect(body.indexOf('"tools"')).toBeLessThan(body.indexOf('"messages"'));
+    expect(body.indexOf('"messages"')).toBeLessThan(body.indexOf('"previousToolCalls"'));
+    // The masked copy is the default reading; the plaintext snapshot rides beside it.
+    expect(body).toContain('"masked":{');
+    expect(body).toContain('"actual":{');
+    expect(body).toContain('/tmp/周敏.pdf');
+    expect(body).toContain('/tmp/⟦PER-7QX2M⟧.pdf');
+  });
+
+  it('files a drill-down under its parent without polluting the model body', async () => {
+    const entry = await traceModelInput(
+      { ...masked, origin: 'call_llm', parentRequestId: 'q_parent' },
+      options(),
+    );
+    expect(entry!.origin).toBe('call_llm');
+    expect(entry!.parentRequestId).toBe('q_parent');
+
+    const [read] = await readTrace(dir);
+    // The body is the inner model input; the linkage lives only in the index row.
+    expect(read!.body.toString('utf8')).not.toContain('parentRequestId');
+    expect(read!.body.toString('utf8')).not.toContain('call_llm');
   });
 
   it('shares the prefix across turns and still rebuilds each model input exactly', async () => {
@@ -99,7 +139,7 @@ describe('model input trace', () => {
 
   it('inspects without writing anything', async () => {
     const report = inspectModelInput(leaked);
-    expect(report.residual).toBe(2);
+    expect(report.placeholders).toEqual({});
     expect(report.chars).toBeGreaterThan(0);
     expect(await readdir(dir)).toHaveLength(0);
   });

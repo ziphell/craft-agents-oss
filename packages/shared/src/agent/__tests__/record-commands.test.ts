@@ -51,7 +51,7 @@ describe('record-start', () => {
     // And it says where the facts are, then how to see the pictures or hear the speech.
     expect(result.output).toContain('/tmp/records/20261001-120000.events.jsonl')
     expect(result.output).toContain('read it first')
-    expect(result.output).toContain('recording_tool understand')
+    expect(result.output).toContain('understand_tool')
     expect(result.output).toContain('recording_tool audio')
     expect(result.output).toContain('asr_tool transcribe')
   })

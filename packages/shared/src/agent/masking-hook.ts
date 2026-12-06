@@ -39,6 +39,8 @@ export interface MaskedPrompt {
 }
 
 const runtimes = new Map<string, Promise<MaskingRuntime>>();
+/** Fingerprint of the settings each cached runtime was opened with. */
+const runtimeSignatures = new Map<string, string>();
 
 /**
  * The model layer, created once per process and only when masking is on.
@@ -61,17 +63,30 @@ const displayStores = new Map<string, Promise<MaskStore>>();
 
 /** Same session directory → same runtime (and therefore the same map) for the process. */
 async function runtimeFor(sessionDir: string, settings: ReturnType<typeof resolveMaskingSettings>['settings'], ner?: Detector): Promise<MaskingRuntime> {
+  const signature = maskingSettingsFingerprint(settings);
   const existing = runtimes.get(sessionDir);
-  if (existing) return existing;
+  if (existing) {
+    try {
+      const runtime = await existing;
+      if (runtimeSignatures.get(sessionDir) === signature) return runtime;
+    } catch {
+      // A cached open that failed is replaced below rather than staying poisoned.
+    }
+    // The switch, the term list or a per-type toggle changed under a live runtime. Keeping
+    // it would mask the next turn with the old settings until the app restarted.
+    forgetMaskingRuntime(sessionDir);
+  }
   // The detector is additive: a caller that passed one keeps it (tests), otherwise the shared
   // on-device model is created on first use.
   const detector = ner ?? (await defaultModelLayer());
   const opening = MaskingRuntime.open({ dir: sessionDir, settings, codec: maskingCodec(), ner: detector });
   runtimes.set(sessionDir, opening);
+  runtimeSignatures.set(sessionDir, signature);
   try {
     return await opening;
   } catch (error) {
     runtimes.delete(sessionDir);
+    runtimeSignatures.delete(sessionDir);
     throw error;
   }
 }
@@ -95,6 +110,7 @@ export async function getSessionRuntime(
 /** Drop a session's cached runtime — after a map change, or when a test is done with it. */
 export function forgetMaskingRuntime(sessionDir: string): void {
   runtimes.delete(sessionDir);
+  runtimeSignatures.delete(sessionDir);
   displayStores.delete(sessionDir);
 }
 
@@ -177,6 +193,21 @@ export async function maskPrompt(request: MaskPromptRequest): Promise<MaskedProm
 
 /** A short, non-reversible fingerprint of the settings — for restart signatures and audits. */
 export function maskingSettingsFingerprint(settings?: MaskingSettingsInput | MaskingSettings): string {
+  return fingerprintFor(settings, true)
+}
+
+/**
+ * The same fingerprint for the **text** history cache.
+ *
+ * `seal` and `pdfPageWidth` only change how a picture is rasterised or covered; they cannot
+ * change a text mask. Including them would make a seal toggle re-run detection over the whole
+ * stored transcript for no reason.
+ */
+export function maskingTextSettingsFingerprint(settings?: MaskingSettingsInput | MaskingSettings): string {
+  return fingerprintFor(settings, false)
+}
+
+function fingerprintFor(settings: MaskingSettingsInput | MaskingSettings | undefined, imageSettings: boolean): string {
   if (!settings) return 'off';
   // A stored layer may hold per-term overrides; the fingerprint only cares about the enabled
   // terms, and sorts them so two orders of the same list produce the same signature.
@@ -187,7 +218,12 @@ export function maskingSettingsFingerprint(settings?: MaskingSettingsInput | Mas
         .map(([value]) => value);
   const types = Object.entries(settings.types ?? {}).sort(([a], [b]) => a.localeCompare(b));
   return createHash('sha256')
-    .update(JSON.stringify({ enabled: settings.enabled ?? false, terms: [...terms].sort(), types, pdfPageWidth: settings.pdfPageWidth ?? 1240 }))
+    .update(JSON.stringify({
+      enabled: settings.enabled ?? false,
+      terms: [...terms].sort(),
+      types,
+      ...(imageSettings ? { seal: settings.seal ?? true, pdfPageWidth: settings.pdfPageWidth ?? 1240 } : {}),
+    }))
     .digest('hex')
     .slice(0, 16);
 }

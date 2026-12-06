@@ -55,6 +55,40 @@ export interface Allocation {
 }
 
 /**
+ * `value/type → id`, derived once per `entries` identity.
+ *
+ * The map is append-only and every derivation replaces it with a new `Map`, so a
+ * `WeakMap` keyed by the entries object is a safe memo: a new map builds one index, and
+ * the old index is collected with the old map. Without it, every detected span scanned
+ * the whole session map linearly — a session with a few hundred entities made every save
+ * quadratic in the transcript length.
+ */
+const reverseIndexes = new WeakMap<MaskEntries, Map<string, string>>();
+
+const reverseKey = (type: EntityType, value: string): string => `${type}\u0000${value}`;
+
+function reverseIndex(entries: MaskEntries): Map<string, string> {
+  let index = reverseIndexes.get(entries);
+  if (!index) {
+    index = new Map();
+    for (const [id, entry] of entries) {
+      const key = reverseKey(entry.type, entry.value);
+      // First entry wins, matching the linear scan this replaces.
+      if (!index.has(key)) index.set(key, id);
+    }
+    reverseIndexes.set(entries, index);
+  }
+  return index;
+}
+
+/** Keep the index in step when `maskText` inserts a freshly allocated id. */
+export function rememberId(entries: MaskEntries, id: string, entry: { type: EntityType; value: string }): void {
+  const index = reverseIndex(entries);
+  const key = reverseKey(entry.type, entry.value);
+  if (!index.has(key)) index.set(key, id);
+}
+
+/**
  * The id for this entity, reusing the one already assigned to it.
  *
  * On a collision — a different entity already holding this id — the id grows one
@@ -67,10 +101,9 @@ export function allocateId(
   type: EntityType,
   value: string,
 ): Allocation {
-  for (const [id, entry] of entries) {
-    if (entry.value === value && entry.type === type) {
-      return { id, reused: true, extended: id.length - DEFAULT_ID_LENGTH };
-    }
+  const existingId = reverseIndex(entries).get(reverseKey(type, value));
+  if (existingId !== undefined) {
+    return { id: existingId, reused: true, extended: existingId.length - DEFAULT_ID_LENGTH };
   }
 
   for (let length = DEFAULT_ID_LENGTH; length <= MAX_ID_LENGTH; length += 1) {

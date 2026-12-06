@@ -23,7 +23,7 @@ type ToolResult = {
   isError?: boolean;
 };
 import { readFile, mkdtemp, rm } from 'fs/promises';
-import { existsSync, statSync } from 'fs';
+import { existsSync, realpathSync, statSync } from 'fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { getDefaultSummarizationModel } from '../config/models.ts';
@@ -221,6 +221,12 @@ export interface BuildCallLlmOptions {
    * session's masking switch is on; absent means send the picture as it is.
    */
   maskImage?: MaskImageFn;
+  /**
+   * Roots an absolute attachment path is allowed to come from (the workspace, normally).
+   * With this set, an absolute path outside the session directory and these roots is
+   * refused — the model can otherwise name any file on the machine.
+   */
+  allowedAttachmentRoots?: readonly string[];
 }
 
 /** One outbound image, already masked when the session asked for it. */
@@ -253,7 +259,7 @@ export async function buildCallLlmRequest(
 
   if (attachments?.length) {
     for (let i = 0; i < attachments.length; i++) {
-      const result = await processAttachment(attachments[i]!, i, options.sessionPath);
+      const result = await processAttachment(attachments[i]!, i, options.sessionPath, options.allowedAttachmentRoots);
       if (result.type === 'error') {
         throw new Error(result.message);
       }
@@ -272,7 +278,9 @@ export async function buildCallLlmRequest(
       if (result.type === 'text') {
         // Read from disk: values the model has never seen, so they go through masking.
         const fileText = options.maskText ? await options.maskText(result.content) : result.content;
-        textParts.push(`<file path="${result.filename}">\n${fileText}\n</file>`);
+        // The filename is text too — it can carry a person's name. The full path is not sent.
+        const displayName = options.maskText ? await options.maskText(result.filename) : result.filename;
+        textParts.push(`<file path="${displayName}">\n${fileText}\n</file>`);
       }
     }
   }
@@ -430,10 +438,28 @@ async function normalizeImageForModel(
   }
 }
 
+/** Real path when it exists, otherwise the absolute path; Windows comparisons fold case. */
+function canonicalPath(target: string): string {
+  let resolved: string
+  try {
+    resolved = realpathSync(target)
+  } catch {
+    resolved = path.resolve(target)
+  }
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+/** True when `child` is `root` itself or lives under it (symlinks resolved). */
+function isWithinRoot(child: string, root: string): boolean {
+  const rel = path.relative(canonicalPath(root), canonicalPath(child))
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
+}
+
 export async function processAttachment(
   input: string | AttachmentInput,
   index: number,
   basePath?: string,
+  allowedRoots?: readonly string[],
 ): Promise<AttachmentResult> {
   // Normalize input to AttachmentInput format
   const attachment: AttachmentInput = typeof input === 'string'
@@ -479,6 +505,18 @@ export async function processAttachment(
 
   if (stats.isDirectory()) {
     return { type: 'error', message: `Attachment ${index + 1}: "${safeFilename}" is a directory, not a file. Use Glob to find files in directories.` };
+  }
+
+  // Absolute paths are model-chosen. Keep them inside the conversation and the workspace
+  // (symlinks resolved) so `call_llm` cannot read arbitrary files on the machine.
+  if (allowedRoots && path.isAbsolute(filePath)) {
+    const roots = [basePath, ...allowedRoots].filter((root): root is string => Boolean(root));
+    if (!roots.some((root) => isWithinRoot(filePath, root))) {
+      return {
+        type: 'error',
+        message: `Attachment ${index + 1}: Path is outside this conversation and workspace: "${safeFilename}". Pass a path inside the workspace or the conversation folder.`,
+      };
+    }
   }
 
   const ext = filePath.split('.').pop()?.toLowerCase() || '';
@@ -689,6 +727,11 @@ export interface LLMToolOptions {
    * and they leave for a second model (often at another vendor).
    */
   maskText?: (text: string) => Promise<string>;
+  /**
+   * Roots an absolute attachment path is allowed to come from (the workspace, normally).
+   * With this set, an absolute path outside the session directory and these roots is refused.
+   */
+  allowedAttachmentRoots?: readonly string[];
 }
 
 export function createLLMTool(options: LLMToolOptions) {
@@ -778,7 +821,7 @@ For large files (>2000 lines), use {path, startLine, endLine} to select a portio
       if (args.attachments?.length) {
         for (let i = 0; i < args.attachments.length; i++) {
           const attachment = args.attachments[i]!;
-          const result = await processAttachment(attachment, i, options.sessionPath);
+          const result = await processAttachment(attachment, i, options.sessionPath, options.allowedAttachmentRoots);
 
           if (result.type === 'error') {
             return errorResponse(result.message);

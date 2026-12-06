@@ -91,7 +91,7 @@ conversation's `records/`, named by when it started, and a `<file>.events.jsonl`
 with what was tapped, dragged, pressed and how much text was typed — on the file's own clock.
 
 - **No sound.** The stream is video only, so `recording_tool audio` (a transcript) does not apply;
-  `recording_tool understand <file> --prompt "<question>"` does.
+  `understand_tool { path, prompt }` does.
 - **A rotation starts a new file.** An mp4 track cannot change size, and scrcpy restarts its
   encoder when the phone rotates; the recording closes one file and opens the next rather than
   writing a file no player agrees on. The report lists every file, in order.

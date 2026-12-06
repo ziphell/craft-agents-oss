@@ -10,6 +10,8 @@ import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import { TOOL_DESCRIPTIONS } from '@craft-agent/session-tools-core';
 import { executeAsrToolCommand } from './asr-commands.ts';
+import { toolUseIdFromSdkExtra } from './trace-hook.ts';
+import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts';
 
 type ContentBlock = { type: 'text'; text: string };
 
@@ -19,6 +21,10 @@ export interface AsrToolOptions {
   getSessionInfo?: () => { projectId?: string; workingDirectory?: string } | null;
   /** Whether this session's masking switch is on — cloud recognition is refused when it is. */
   getMaskingEnabled?: () => boolean;
+  /** Report a cloud hand-off at the moment it happens. */
+  onEgress?: (event: TraceEgressEvent) => void;
+  /** Report the recognition call (local or cloud) as a trace drill-down. */
+  onDrillDown?: (event: TraceDrillDownEvent) => void;
   /** What this machine / account pair can do, as the brief the model reads. */
   description?: string;
 }
@@ -33,14 +39,19 @@ export function createAsrTools(options: AsrToolOptions) {
           'Speech command as a string (e.g., "transcribe words.wav") or array. One command per call.',
         ),
       },
-      async (args) => {
+      async (args, extra) => {
         try {
+          // The recognition span belongs under this tool call, not beside it.
+          const toolUseId = toolUseIdFromSdkExtra(extra);
           const result = await executeAsrToolCommand({
             command: args.command,
             ...(options.workspaceRootPath ? { workspaceRootPath: options.workspaceRootPath } : {}),
             ...(options.sessionId ? { sessionId: options.sessionId } : {}),
             ...(options.getSessionInfo ? { getSessionInfo: options.getSessionInfo } : {}),
             ...(options.getMaskingEnabled?.() === true ? { maskingEnabled: true } : {}),
+            ...(options.onEgress ? { onEgress: options.onEgress } : {}),
+            ...(options.onDrillDown ? { onDrillDown: options.onDrillDown } : {}),
+            ...(toolUseId ? { traceParentToolUseId: toolUseId } : {}),
           });
           const content: ContentBlock[] = [{ type: 'text' as const, text: result.output }];
           return { content };

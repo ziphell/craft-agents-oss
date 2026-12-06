@@ -257,30 +257,30 @@ recorded tool_use.input = {"command":"echo ⟦P1⟧"}  ← 转录存的是占位
 ### 于是图片的处理是一条链
 
 ```
-ocr（行 + 框 + 置信度）+ layout（版面框，含 seal）
+ocr（行 + 框 + 置信度）
    ↓
-保留集 = 置信行，且不与印章重叠
+runtime.maskLines：所有行跑检测，只取 PII span
    ↓
-layout 每个框都盖；只给干净行挖洞，PII 区写占位符
+layout（仅 seal 开时）：seal 盒整块盖
    ↓
-layout 给不出框时 → 整页白名单（黑页）
+renderOverlay：PII span 子框 + 印章盒；其余原样
 ```
 
-**layout 的主要用途不是找章**：它的每个框都是整页的遮罩骨架，未识别的墨迹只要落在框里就按构造被盖住；`seal` 只是额外的一条"章上的字一律不留"规则。
+**layout 现在只为印章服务**：不再做整页遮罩骨架。标准模式的判据与文字路径一致——内容默认保留，检测到什么才盖什么。
 
-**印章和"什么是签名/logo"由同一套白名单解决**：没有专门的签名检测器，读不出字就不进保留集，于是被盖。
+**印章由 layout 的 `seal` 盒处理；签名不做专项处理**：不检测、不分割，产品层不提及；OCR 读得出按普通文字走 PII 检测，读不出则保留。
 
-粒度是**整行**：OCR 只给行框（识别服务的解码方法全私有，拿不到字符级时间步），所以 span 只能落到整行；某行掩完仍有残余时，这一行退回实心块而不是写占位符。
+粒度是 **span 子框**：OCR 给行框，`spanBox` 再按字符区间和墨迹收紧；某行掩完仍有残余时，这一行退回实心块而不是写占位符。
 
-实现：`packages/shared/src/agent/masking-media.ts`（编排）、`masking/image-policy.ts`（保留集）、`masking/image.ts`（画）。
+实现：`packages/shared/src/agent/masking-media.ts`（编排）、`masking/image-policy.ts`（seal 盒）、`masking/image.ts`（画）。
 
 ### 还缺的
 
 | 目标 | 方案 | 状态 |
 |---|---|---|
-| 印章 | `PP-DocLayout-S` 的 `seal` 类 | ✅ 4.9 MB，已接成 `img-tool layout` + 白名单 |
+| 印章 | `PP-DocLayout-S` 的 `seal` 类 | ✅ 4.9 MB，已接成 `img-tool layout` + 印章盒（`seal` 设置，默认开） |
 | 人脸（照片） | SCRFD-10G，16.1 MB，Apache-2.0 | ❌ 已移除：只处理文字，不做人脸检测 |
-| **签名** | 版面模型**没有** signature 类别 | ⚠️ 只能靠白名单：手写识别不出 → 盖 |
+| **签名** | 已决定不做专项处理，产品层不提；OCR 读得出按普通文字，读不出保留 | ✅ 已定（PicoDet 自训因缺少中文数据放弃） |
 | PDF 附件改路 | 不再发 `document` 字节；`text` 抽文本，`image` 逐页打码 | ✅ 已接（`masking-media.ts`） |
 | PDF 本地抽文本 / 渲染 | `pdf-raster.ts` 逐页给 `pageText` 与页图像 | ✅ 已有 |
 

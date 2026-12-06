@@ -2430,7 +2430,7 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
           `Recorded tab ${tabId} for ${finished.seconds}s — ${formatBytes(finished.bytes)}, at ${finished.file}`,
           `It ended because: ${finished.reason}.`,
           `Sidecar beside it: ${sidecarPathFor(finished.file)} — what happened, with ms; read it first.`,
-          `To understand it: recording_tool understand ${finished.file} --prompt "<question>"; a transcript: recording_tool audio ${finished.file} --out words.wav, then asr_tool transcribe words.wav`,
+          `To understand it: understand_tool { path: "${finished.file}", prompt: "<question>" }; a transcript: recording_tool audio ${finished.file} --out words.wav, then asr_tool transcribe words.wav`,
         ].join('\n'),
         appendReleaseHint: false,
       };
@@ -2442,7 +2442,7 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
         `It stops on its own after ${Math.round(ttlMs / 1000)}s, or earlier with "record-stop --tab ${tabId}".`,
         `You do not have to wait for it: keep working, and it is reported when it ends.`,
         `Sidecar beside it: ${sidecarPathFor(result.recording.file)} — what happened, with ms; read it first.`,
-        `To understand it: recording_tool understand ${result.recording.file} --prompt "<question>"; a transcript: recording_tool audio ${result.recording.file} --out words.wav, then asr_tool transcribe words.wav`,
+        `To understand it: understand_tool { path: "${result.recording.file}", prompt: "<question>" }; a transcript: recording_tool audio ${result.recording.file} --out words.wav, then asr_tool transcribe words.wav`,
       ].join('\n'),
       appendReleaseHint: false,
     };
@@ -2466,7 +2466,7 @@ export async function runBrowserCommand(ctx: ToolCommandContext): Promise<Browse
       output: [
         `Stopped recording tab ${tabId} — ${finished.seconds}s, ${formatBytes(finished.bytes)}, at ${finished.file}`,
         `Sidecar beside it: ${sidecarPathFor(finished.file)} — what happened, with ms; read it first.`,
-        `To understand it: recording_tool understand ${finished.file} --prompt "<question>"; a transcript: recording_tool audio ${finished.file} --out words.wav, then asr_tool transcribe words.wav`,
+        `To understand it: understand_tool { path: "${finished.file}", prompt: "<question>" }; a transcript: recording_tool audio ${finished.file} --out words.wav, then asr_tool transcribe words.wav`,
       ].join('\n'),
       appendReleaseHint: false,
     };

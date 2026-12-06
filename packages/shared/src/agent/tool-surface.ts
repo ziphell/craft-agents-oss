@@ -208,3 +208,34 @@ export function toolSurfaceSignature(state: ToolSurfaceState): string {
 export function getToolSurfaceSignature(sessionId: string): string {
   return toolSurfaceSignature(getToolSurfaceState(sessionId))
 }
+
+/** Which of the five switch/host-gated doors a tool list was built with. */
+export type SurfaceDoors = Pick<ToolSurfaceState, 'browser' | 'computer' | 'android' | 'recording' | 'asr'>;
+
+/**
+ * Drop the doors this surface was not offered.
+ *
+ * Both backends build their proxy defs from the canonical registry, which lists every door; this is
+ * the one filter that makes a list match the surface. Claude applies it to the actual tool list
+ * *and* to the trace snapshot, so the snapshot answers "what was injected" rather than "what could
+ * have been"; Pi applies it before every prompt registration.
+ */
+export function filterSessionToolDefsForSurface<T extends { name: string }>(defs: T[], surface: SurfaceDoors): T[] {
+  return defs.filter((def) => {
+    switch (def.name) {
+      case 'mcp__session__browser_tool':
+        return surface.browser
+      case 'mcp__session__computer_tool':
+        return surface.computer
+      case 'mcp__session__android_tool':
+        return surface.android
+      case 'mcp__session__recording_tool':
+      case 'mcp__session__understand_tool':
+        return surface.recording
+      case 'mcp__session__asr_tool':
+        return surface.asr
+      default:
+        return true
+    }
+  })
+}

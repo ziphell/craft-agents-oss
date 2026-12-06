@@ -253,4 +253,16 @@ describe('tool descriptions are a switch', () => {
     // the tool name is never touched either way
     expect(result.masked.payload.tools[0]!.name).toBe('search');
   });
+
+  it('leaves a description untouched when skipped — static text is not rewritten', async () => {
+    const map = mapWith([['BBBBB', '星云科技', 'TRM']]);
+    const result = await maskPayload(payload, { map, terms: ['星云科技'], descriptions: 'skip' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // Not detected and not known-value replaced: the description is exactly what was authored.
+    expect(result.masked.payload.tools[0]!.description).toBe('查询 星云科技 的客户 ⟦PER-AAAAA⟧');
+    expect(result.report.prose).toBe(0);
+    expect(result.report.skippedFields).toBeGreaterThan(0);
+    expect(result.masked.payload.tools[0]!.name).toBe('search');
+  });
 });

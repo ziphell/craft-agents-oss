@@ -97,6 +97,27 @@ describe('buildCallLlmRequest()', () => {
     expect(result.prompt).toContain('Summarize');
   });
 
+  it('refuses an absolute attachment outside the session and allowed roots', async () => {
+    await expect(
+      buildCallLlmRequest(
+        { prompt: 'Summarize', attachments: [join(TMP_DIR, 'test.ts')] },
+        {
+          backendName: 'Test',
+          sessionPath: join(TMP_DIR, 'session'),
+          allowedAttachmentRoots: [join(TMP_DIR, 'workspace')],
+        },
+      ),
+    ).rejects.toThrow(/outside this conversation and workspace/);
+  });
+
+  it('accepts an absolute attachment inside an allowed root', async () => {
+    const result = await buildCallLlmRequest(
+      { prompt: 'Summarize', attachments: [join(TMP_DIR, 'test.ts')] },
+      { backendName: 'Test', sessionPath: join(TMP_DIR, 'session'), allowedAttachmentRoots: [TMP_DIR] },
+    );
+    expect(result.prompt).toContain('const x = 1;');
+  });
+
   it('rejects image attachments', async () => {
     await expect(
       buildCallLlmRequest(

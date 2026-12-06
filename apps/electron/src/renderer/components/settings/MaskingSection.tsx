@@ -111,6 +111,7 @@ export function MaskingFields({ settings, saving, scope, inherited, onUseWorkspa
 
   /** The value the person actually gets: this layer if set, otherwise the one above. */
   const enabled = layer.enabled !== undefined ? layer.enabled : parent.enabled === true
+  const seal = (layer.seal ?? parent.seal) ?? true
   const pdfPageWidth = (layer.pdfPageWidth ?? parent.pdfPageWidth) ?? 1240
 
   // Terms resolve per entry: start with the layer above, then let this layer override
@@ -344,6 +345,20 @@ export function MaskingFields({ settings, saving, scope, inherited, onUseWorkspa
                 </div>
               </>
             )}
+          </SettingsCardContent>
+
+          <SettingsCardContent className="flex items-center justify-between gap-4">
+            <div className="min-w-0">
+              <Label className={settingsUI.label}>{t('settings.ai.masking.seal')}</Label>
+              <p className={cn(settingsUI.description, settingsUI.labelDescriptionGap)}>
+                {t('settings.ai.masking.sealDesc')}
+              </p>
+            </div>
+            <Switch
+              checked={seal}
+              onCheckedChange={(checked) => void save({ seal: checked })}
+              disabled={saving}
+            />
           </SettingsCardContent>
 
           <SettingsCardContent className="space-y-3">

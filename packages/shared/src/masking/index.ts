@@ -120,9 +120,7 @@ export {
 } from './image.ts';
 
 export {
-  KEEP_MIN_CONFIDENCE,
-  planImageWhitelist,
-  type ImageWhitelistPlan,
+  sealBoxes,
   type LayoutBox,
   type OcrLine,
 } from './image-policy.ts';

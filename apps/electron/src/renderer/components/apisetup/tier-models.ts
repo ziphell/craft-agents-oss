@@ -19,15 +19,49 @@ export function pickTierDefaults(models: PiModelInfo[]): { best: string; default
   return { best, default_, cheap }
 }
 
-export function resolveTierModels(models: PiModelInfo[], savedModels?: string[]): { best: string; default_: string; cheap: string } {
+/**
+ * How many tier dropdowns a catalog can fill.
+ *
+ * Best/Balanced/Fast only make sense with three or more models. Two models get
+ * primary + fast; one model gets a single slot. Forcing the middle "Balanced"
+ * slot onto a two-model catalog (DeepSeek) repeats ids for no benefit.
+ */
+export function tierSlotCount(modelCount: number): 1 | 2 | 3 {
+  if (modelCount >= 3) return 3
+  if (modelCount === 2) return 2
+  return 1
+}
+
+/**
+ * Resolve the three tier selections shown when editing a connection.
+ *
+ * The saved list is positional — `[best, balanced, fast]` — but duplicate picks
+ * collapse on save (storage keeps one entry per model id). A provider with only
+ * two models (e.g. DeepSeek: V4 Pro + V4.1 Flash) therefore always saves a
+ * shorter list, and refilling a missing slot from {@link pickTierDefaults} would
+ * surface a model the user never picked (DeepSeek's balanced default is V4 Pro).
+ * Fill the gaps from what the user did save instead, plus `explicitFastModel`
+ * which is stored on its own and survives the collapse.
+ */
+export function resolveTierModels(
+  models: PiModelInfo[],
+  savedModels?: string[],
+  explicitFastModel?: string,
+): { best: string; default_: string; cheap: string } {
   const defaults = pickTierDefaults(models)
   const saved = (savedModels ?? []).filter(Boolean)
-  if (saved.length === 0) return defaults
+  if (saved.length === 0 && !explicitFastModel) return defaults
 
   const valid = new Set(models.map(m => m.id))
-  const best = saved[0] && valid.has(saved[0]) ? saved[0] : defaults.best
-  const default_ = saved[1] && valid.has(saved[1]) ? saved[1] : defaults.default_
-  const cheap = saved[2] && valid.has(saved[2]) ? saved[2] : defaults.cheap
+  const pick = (id?: string): string | undefined => (id && valid.has(id) ? id : undefined)
+
+  const best = pick(saved[0]) ?? defaults.best
+  // A single saved entry means every tier was that model (the rest collapsed).
+  const default_ = pick(saved[1]) ?? (saved.length === 1 ? best : undefined) ?? defaults.default_
+  const cheap = pick(explicitFastModel)
+    ?? pick(saved[2])
+    ?? pick(saved[saved.length - 1])
+    ?? defaults.cheap
 
   return { best, default_, cheap }
 }

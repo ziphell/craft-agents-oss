@@ -1,8 +1,10 @@
-# 请求 trace：设计
+# 可观测性 trace：设计
 
-> 状态：已实现并接入两个后端　最后更新：2026-12-04　代码：[`trace-store.ts`](../../packages/shared/src/agent/trace-store.ts)、[`model-input-trace.ts`](../../packages/shared/src/agent/model-input-trace.ts)、[`trace-hook.ts`](../../packages/shared/src/agent/trace-hook.ts)
+> 状态：已实现并接入两个后端　最后更新：2026-12-06　代码：[`trace-store.ts`](../../packages/shared/src/agent/trace-store.ts)、[`model-input-trace.ts`](../../packages/shared/src/agent/model-input-trace.ts)、[`trace-hook.ts`](../../packages/shared/src/agent/trace-hook.ts)
 
-回答一个问题：**这一轮，模型看到了什么、又说了什么。** 不是"网线上流过了什么"。
+回答一个可观测性问题：**这一轮，模型看到了什么、中途做了什么、又说了什么。**
+
+最终载体仍是模型出站，但中间过程同样要留痕：工具调用、`call_llm` / `understand` 的内层模型调用、压缩、摘要，以及掩码/PII 事件。
 
 ---
 
@@ -25,14 +27,32 @@
 
 好处是不依赖任何传输实现：没有网络也能测；两个后端同一形状，两份 trace 可以对比；provider 的 `cache_control`、beta 头、重试信封都不进样本。
 
+工具调用与工具结果不在"模型 payload"里，但同样跨越掩码边界两次：模型写/读的是占位符，工具执行用的是还原后的真值。所以工具条目存两份（§4.1）；**模型请求仍然只存掩码后的一份**，不因为工具条目而改变。
+
 ### 1.2 trace 不是审计账本
 
-早期设计里还有一份独立的"合规审计"日志（`masking/audit.ts`：只存计数、字节数与 sha256，行内链式哈希，可以交给外部审查者）。它被移除了——**它记的东西 trace 的索引行已经有了**（`placeholders`、`residual`、body 的 sha256 与字节数），而多维护一条并行的写入路径只带来两个真相。
+早期设计里还有一份独立的"合规审计"日志（`masking/audit.ts`：只存计数、字节数与 sha256，行内链式哈希，可以交给外部审查者）。它被移除了——**它记的东西 trace 的索引行已经有了**（`placeholders`、body 的 sha256 与字节数），而多维护一条并行的写入路径只带来两个真相。
 
 代价要说清：
 
 - trace 的 body **含内容**，脱敏关着时就是明文，因此**只能留在本机、随会话删除**，不能外发；
+- 工具条目的 body 同时含真值与掩码值，敏感度更高，同样是本机文件；
 - 需要"可外发给审查者"的证明时，正确做法是从 trace 索引里聚合（它本来就只有计数与哈希），而不是再写一份日志。
+
+### 1.3 可观测性模型
+
+trace 是一棵用 id 连起来的 span 树，不是单条“请求”：
+
+- `request` / `response`：一次模型出站及其回答；`origin` 标明 `main` / `call_llm` / `mini` / `understand` / `ask_model` / `asr` / `subagent` / `compaction`，`parentRequestId` 指向发起它的那一轮。失败、被停止或截断的轮次也写一条 `status` 为 `error` / `truncated` 的 response，不让索引停在“只有请求”。
+- `tool`：一次工具执行，同时保留实际值与模型可见值。
+- `egress`：交接给某个 surface 的那一刻（权限/阻止检查通过之后才写；被拒绝的调用没有交出去，不写）；所有工具都写，留在本机的落为 `local`。
+- `compaction`：一次上下文压缩的边界。压缩请求属于 provider，两边都拿不到完整的内部请求；能如实记录的是触发方式（manual/auto）与前后 token，Pi 还暴露摘要正文，Claude SDK 不暴露。`origin` 固定为 `compaction`：自动压缩挂在当轮请求下，手动压缩是一次独立操作，作为自己的根 span 存在（LangSmith 的 root run）。
+- `mini` / `ask_model` / `asr`：摘要、标题、understand 的最终问答、语音识别这些会话内的模型调用，以 `origin` 的下钻出现；`asr` 覆盖本地与云端两条路径。一次工具调用若会发起多个模型调用（`understand_tool` → ASR → 回答），先由 `traceDrillDownStart` 开一个包装 span（`origin=understand`），内层调用带 `parentRequestId` 挂在它下面，收尾用 `traceDrillDownEnd`；包装 span 自己带 `parentToolUseId`（即该调用的 `tool_use` id），面板通过工具条目的 `toolUseId` 把它挂到 `tool` 下面。`asr_tool` 的单次识别同理，直接以 `parentToolUseId` 挂在它的工具条目下。
+- `subagent`：Claude 的 Task / Agent 子代理运行。`SubagentStart` 开一个 `origin=subagent` 的 span，以 Task 工具条目的 `toolUseId` 为父（`parentToolUseId`）；开启 `forwardSubagentText` 后，带 `parent_tool_use_id` 的子代理回答写入该 span，子代理内部的工具调用与外发条目也带 `agentId` 并挂在它下面。子代理的 provider 请求本身不暴露，span 的 request 是合成占位（agent 类型 + id），回答取 `last_assistant_message`。
+- 跨会话：`spawn_session` 的子会话是独立 session，自带一份 trace；父 trace 的 `spawn_session` 工具条目带 `childSessionId`，子会话说所有条目带 `sessionId` / `parentSessionId`，两边独立但可互跳。
+- PII/掩码：`placeholders`、工具两侧字段、`MaskingError` / withheld 结果；这些是“中间过程”的证据，而不是事后重扫。
+
+索引行保持小而可 grep；完整 body 仍在 `bodies/`。
 
 ---
 
@@ -46,10 +66,29 @@ sessions/<id>/llm/
   bodies/
     q_50cbad60.zst          # 请求体（zstd；可能是整份，也可能是"基座 + 追加"的片段）
     a_bf84eefd.zst          # 回答体
-    t_1c9e77aa.zst          # 工具执行体：{ input, result }
+    t_1c9e77aa.zst          # 工具执行体：{ input, maskedInput?, result, modelResult? }
+    e_9a3c1b2d.zst          # 工具外发体：{ target, tool, input, maskedInput? }
+    c_7f2a90de.zst          # 压缩边界体：{ trigger, tokensBefore?, tokensAfter?, summary?, detail? }
 ```
 
 body 一律 **zstd** 压缩；低于压缩阈值的片段原样存，读取时用 zstd 的 magic 区分。
+
+请求 body（解压后）的字段顺序是刻意固定的：
+
+```json
+{"backend":"pi","model":"deepseek-flash","connection":"…",
+ "tools":[{"name":"mcp__session__SubmitPlan","source":"session","description":"…","inputSchema":{"type":"object"}},
+          {"name":"Bash","source":"builtin"}],
+ "systemPrompt":"…",
+ "messages":[…],
+ "previousToolCalls":[{"toolUseId":"t_1c9e77aa","toolName":"Read","status":"ok",
+   "masked":{"input":{"file_path":"/tmp/⟦PER-7QX2M⟧.pdf"},"result":"⟦PER-7QX2M⟧"},
+   "actual":{"input":{"file_path":"/tmp/周敏.pdf"},"result":"周敏"}}]}
+```
+
+- `tools` 是这一轮注入的工具定义：session / MCP 工具带完整 `description` + `inputSchema`，后端内置工具只有 `name`。
+- `previousToolCalls` 是**上一轮**的工具调用与结果。`masked` 是模型看到的版本（默认阅读），`actual` 是本机的明文快照；掩码关闭时两侧相同，只写 `masked`。
+- 顺序是刻意的：`tools` / `systemPrompt` 稳定，放前面；`messages` / `previousToolCalls` 每轮变化，放后面。前缀共享因此能把工具定义留在共享前缀里。
 
 请求行：
 
@@ -63,7 +102,7 @@ body 一律 **zstd** 压缩；低于压缩阈值的片段原样存，读取时�
 
 ```json
 {"kind":"response","for":"q_50cbad60",
- "response":{"status":"ok","stopReason":"tool_use","ms":1840,"attempts":1,
+ "response":{"status":"ok","stopReason":"tool_use","ms":1840,
              "usage":{"tokIn":912,"tokOut":48,"cacheRead":776},"toolCalls":1},
  "id":"a_bf84eefd","seq":2,"bytes":113,"sha256":"494d92…","full":true,"storedBytes":113}
 ```
@@ -77,6 +116,10 @@ body 一律 **zstd** 压缩；低于压缩阈值的片段原样存，读取时�
 | `response.status` | `ok` / `error` / `truncated`。没有它，半截回答会被当成完整回答 |
 | `response.usage.cacheRead` | 服务端缓存命中；掉到 0 说明前缀变了 —— 正好是"该落 checkpoint"的信号 |
 | `toolName` / `toolUseId` / `toolStatus` / `toolMs` | 工具条目：哪个调用、怎么结束（`ok` / `error` / `interrupted`）、耗时 |
+| `egressTarget` | 外发条目：交给哪个 surface（`file` / `mcp` / `llm` / `web`） |
+| `agentId` / `parentAgentId` | 子代理条目的运行 id 与父运行 id（Claude Task 已写入） |
+| `sessionId` / `parentSessionId` | 每条条目所属会话与派生它的父会话；子代理/子会话的 trace 都带，便于跨 trace 聚合 |
+| `childSessionId` | `spawn_session` 工具条目上，指向它创建的子会话 trace |
 
 正文里图片是**原样 base64**（不省略）：要审"图里有没有漏掉身份证"，只能看图本身。
 
@@ -112,6 +155,8 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 
 **每条链都属于 UTC 日，且每天的第一条一定是整份。** 这一条是剪枝安全的前提（见 §5）。
 
+写入侧的两条性能约定：索引缓存按天增量更新，写完一条只 stat 一次，不重解析当天文件；body 超过 4 MB 时压缩降到 level 1 并走异步 zstd，避免截图类 payload 卡住主进程。
+
 ---
 
 ## 4. 回答
@@ -122,25 +167,44 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 |---|---|
 | assistant 的 content blocks（文本、`tool_use` 的 input JSON） | `text_delta` / `input_json_delta` 等增量 |
 | `stopReason`、`usage`、耗时 | 原始 SSE 行（要的话另开 `events.jsonl`，默认关） |
-| `attempts`：同一请求的第几次尝试 | 每次尝试都单独算一轮 |
 
 三条约定：
 
 1. **回答不参与前缀链**。否则下一次请求的基座会变成一条回答，按天剪枝时断链。
 2. **每次尝试都留一条**，同一 `for` 多条，按 `seq` 有序；读的人取最后一条，也能看到前一条为什么废了。
-3. **失败也是记录**：`truncated`（没走到终结符）、`parseErrors`（tool input JSON 拼不完整）、`max_tokens`。
+3. **失败也是记录**：`truncated`（没走到终结符）、`max_tokens`（被截断）、中止。
 
 ### 4.1 工具执行
 
 工具不是模型回答，但一次对话如果停在工具执行中，它就永远不会进入下一次请求。所以工具单独写一条：
 
 - `kind: 'tool'`，`for` 指向发起它的请求，`id` 以 `t_` 开头。
-- body 是 `{ input, result }`（zstd）：`input` 是调用参数，`result` 是工具输出。
+- body 是 `{ input, maskedInput?, result, modelResult? }`（zstd），一条记录同时回答两个问题：
+  - `input` / `result`：工具实现**实际**收到的参数与返回。掩码开启时，参数里的占位符已经还原成真值，所以这是"执行了什么、成功没有"；
+  - `maskedInput` / `modelResult`：模型**写出的参数**与模型**读到的结果**，用来审"敏感值有没有漏出去"；
+  - 两侧共用同一个 `toolUseId`，一一对应；掩码关闭时不写 `maskedInput` / `modelResult`。
 - meta：`toolName`、`toolUseId`、`toolStatus`（`ok` / `error` / `interrupted`）、`toolMs`。
 - **不参与前缀链**：工具体没有稳定前缀，也不该成为下一次请求的基座。
-- 正常结束在 `tool_result` 写；停止时对仍在途的工具写 `interrupted`，并带上 `input`。
+- 正常结束在 `tool_result` 写；停止时对仍在途的工具写 `interrupted`，同样带上参数对。
 
-它记录的是"工具被要求做什么、返回了什么"，**不记录工具的网络外发**（见 §9）。
+另有一条 `kind: 'egress'`（`id` 以 `e_` 开头）：工具**真正被交出去**的那一刻的参数，body 是 `{ target, tool, input, maskedInput? }`，`target` 按 surface 分成 `file` / `mcp` / `llm` / `web` / `local`。它在工具返回之前就落盘，所以即使调用被中断，也留有"交出去了什么"。写在权限/使用前检查通过之后：被拒绝或被阻止的调用从未交给工具实现，因此不写 egress（模型的 request 里仍有这次 `tool_use`）。
+
+**所有 tool call 都会写一条**：工具结果会进入下一轮模型请求，所以每次调用本身就是"模型将要读到什么"的证据，不能因为工具名不在名单里就跳过。session 工具由注册表元数据给出真实 surface（`call_llm` / `decide` / `understand_tool` → `llm`，`source_test` / `source_*_resource` / `source_*_prompt` → `mcp`，OAuth 触发与 `send_developer_feedback` → `web`），留在本机的（会话工具的本地命令、其它内置工具）统一落为 `local`。依赖运行时设置的（云 ASR、omni 路线）再由 handler 在真正发请求前用 `traceEgress` 补一条带实际 target 的记录。
+
+两条记录都只到"交给工具实现/外部 surface 的参数"为止，**不记录工具的网络外发本身**（HTTP 请求体、邮件正文、浏览器流量，见 §9）。
+
+面板默认显示掩码版本，切换只是换一份**已存字段**，不会重新掩码：`maskedInput` / `modelResult` 是工具执行当时、用当轮的 map 与设置写下的快照。之后改词表、改类型或重开掩码开关，都不会改动旧记录——这正是 trace 能回答"当时模型看到了什么"的前提。
+
+### 4.2 上一轮工具调用内嵌进请求
+
+工具结果在下一轮会作为历史的一部分再次进入模型。为了不依赖 `tool` 条目跳转，下一次 `request` 的 body 直接内嵌 `previousToolCalls`：
+
+- 每个条目带 `toolUseId` / `toolName` / `status`；
+- `masked` 是模型看到的参数与结果（占位符原样），**默认阅读**；
+- `actual` 是本机明文快照（还原后的参数、工具原始返回），只用于判断执行是否成功；掩码关闭时两侧相同，因此不写 `actual`；
+- 它和 §4.1 的 `tool` 条目是同一份内容，重复的字节交给 zstd 与前缀共享吸收。
+
+一轮之内的工具调用仍挂在同一个 request id 下；这里的"上一轮"指上一次用户输入，不是同一次模型调用。
 
 ---
 
@@ -176,11 +240,11 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 | 要找什么 | 用什么 | 代价 |
 |---|---|---|
 | 哪一轮提到某句话 | `rg` 索引行（`addedText`） | 免费，几 KB/行 |
-| 最近的 N 条（面板列表） | `listTrace(dir, { limit })` | **只读索引，不碰 body** |
+| 最近的 N 条（面板列表） | `listTrace(dir, { limit, kind, origin })` | **只读索引，不碰 body**；kind/origin 在服务端过滤，`summary` 按整个索引计算 |
 | 全文（含工具输出、system prompt、图片之外的一切） | `grepTrace(dir, pattern)` | 流式重建，20 轮 13–17 ms |
 | 一轮的原文 | `readTrace(dir, { id })` | 一条链一次解压 |
 
-列表不再重建 body：只有打开详情或全文搜索才解压。
+列表不再重建 body：只有打开详情或全文搜索才解压。全文搜索会先去掉 `data:` URL——图片字节不是可搜索文本，扫它们只会让媒体多的会话卡住。
 
 代价要讲清楚：**外部 `rg` 看不到 body**。这不是缺陷，是前缀共享的必然结果；使用者要接受"全文搜索走我们的工具"。
 
@@ -193,7 +257,7 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 | body 被改/损坏 | 重建出错误内容 | 逐条 sha256，不匹配就不返回 |
 | 链的基座被删（手删文件、错误剪枝） | 该轮永久读不出 | 只允许整天删；`readTrace` 明确跳过而不是猜 |
 | 流中断 | 半截回答被当成完整回答 | `response.status: 'truncated'` |
-| 重试 | 同一轮两条回答 | `attempts` + `for`，读时取最后 |
+| 重试 | 同一轮两条回答 | 同一 `for` 多条，按 `seq` 取最后 |
 | 磁盘满 | 日志写不进；**更糟的是会话保存也可能失败** | 写失败吞掉；500 MB 兜底 |
 | 并发写 | 行交错、剪枝丢行 | 单写者（子进程回传，主进程落盘）+ 按目录写队列 |
 | 时钟回拨 | 排序错乱 | 排序用 `(day, seq)`，不用 `ts` |
@@ -202,12 +266,14 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 
 ## 9. 明确不做
 
+- **不合并跨会话 trace**。`spawn_session` 创建的是独立会话、独立 trace；两边用 id 互链：父 trace 的工具条目带 `childSessionId`，子会话说所有条目带 `sessionId` / `parentSessionId`。合并成一份会把两个会话的生命周期绑死，违背按会话清理的模型。
 - **不抓网络**。不做 HTTP 中间件、不解析 SSE、不代理；要做的就是上面 §1.1 的那两个组装点。
-- **不抓工具外发**。trace 记录模型输入/输出、工具调用与结果；工具实际的 HTTP / 邮件 / 浏览器外发没有任何独立的 egress 拦截——这也是 `recording_tool` 的帧至今未掩的原因之一。
+- **不抓工具外发的具体内容**。`egress` 条目记录的是交给工具/外部 surface 的参数；HTTP 请求体、邮件正文、浏览器流量本身没有独立拦截——这也是 `recording_tool` 的帧至今未掩的原因之一。
 - **不做合规审计**。没有单独的审计账本（已移除，见 §1.2）；要外发的证明从索引行聚合，body 不外发。
 - **不做加密**。trace 与 `session.jsonl` 同级敏感，都靠"本机 + 随会话删除"；给它单独加密只会制造一个"以为安全了"的错觉。要加密的话，应该连会话一起做。
 - **不做跨会话聚合**。按天、按会话聚合索引行（`rg`/jq 即可）是使用方式，不是本模块的职责。
-- **不做脱敏后再存**。trace 存的就是模型看到的那份（已掩码）；再掩一次会让"模型到底看到什么"变得不可知。
+- **不并入决策层调用**。`decide`、task verdicts、semantic labels、guarded mode 在宿主侧直接调模型，已有自己的 `decisions.jsonl`（sha256 + 字节数，不含正文）；把两份账合并只会制造第二个真相。会话 trace 的边界是 agent 进程发起的模型调用。
+- **模型请求不做"脱敏后再存"**。请求体存的就是模型看到的那份（已掩码）；再掩一次会让"模型到底看到什么"变得不可知。工具条目是明确的例外：它同时存真值与掩码值，因为要同时回答"执行成功"与"掩码生效"。
 
 ---
 
@@ -215,12 +281,17 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 
 | 位置 | 动作 |
 |---|---|
-| `claude-agent.ts` `traceOutbound` | 发送前 `traceRequest`（立即返回 id）；`sessionMasking()` 是否启用作为 `masked` |
+| `claude-agent.ts` `traceOutbound` | 发送前 `traceRequest`（立即返回 id）；同时快照 `tools`（session/MCP 完整定义 + 内置名）并消费上一轮的 `previousToolCalls` |
 | `claude-agent.ts` assistant 消息 | `traceReply` 写回答 |
-| `claude-agent.ts` `tool_start` / `tool_result` | 跟踪在途工具；结果到达写 `traceTool`；`forceAbort` 写 `interrupted` |
-| `pi-agent.ts` `send({type:'prompt'})` 前 | `traceRequest`（立即返回 id）；`maskedPrompt !== undefined` 作为 `masked` |
+| `claude-agent.ts` PreToolUse（还原点） | 记 `traceToolEgress`（`input` 真值 + `maskedInput` 占位符），并缓存参数对 |
+| `claude-agent.ts` PostToolUse（`maskToolOutput`） | 掩码前缓存原始返回，供 `tool_result` 与模型可见结果配对 |
+| `claude-agent.ts` `tool_start` / `tool_result` | 跟踪在途工具；结果到达写 `traceTool`（四个字段）；`forceAbort` 写 `interrupted` |
+| `pi-agent.ts` `send({type:'prompt'})` 前 | `traceRequest`（立即返回 id）；用 `register_tools` 同一份 defs 快照 `tools`，并消费上一轮的 `previousToolCalls` |
 | `pi-agent.ts` `message_end` | `traceReply` 写回答 |
-| `pi-agent.ts` `tool_start` / `tool_result` | 同上；`abort` / `forceAbort` 写 `interrupted` |
+| `pi-agent.ts` `pre_tool_use_request`（还原点） | 记 `traceToolEgress` 并缓存参数对；代理工具二次调用时保留第一次的占位符版本 |
+| `pi-agent.ts` `mask_tool_result_request` | 子进程带上 `toolCallId`；主进程在掩码前缓存原始返回 |
+| `pi-agent.ts` `tool_result` | 写 `traceTool`：`input` / `maskedInput` / `result` / `modelResult`；`abort` / `forceAbort` 写 `interrupted` |
+| 两个后端 | 主轮失败/停止/截断：`traceTurnFailure` 写 `error` / `truncated` 的 response 并带 `ms`；压缩：`traceCompaction` 写 `kind: 'compaction'` 边界；多调用工具：`traceDrillDownStart` / `traceDrillDownEnd` 包一层，内层下钻带 `parentRequestId` |
 
 请求 id 先生成、写入延后；回答会等对应请求写完再落盘，保证 `request → response → tool` 的顺序。
 
@@ -231,21 +302,36 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 | 项 | 状态 |
 |---|---|
 | 存储（前缀共享 / checkpoint / 重建 / 剪枝 / 占用） | ✅ `trace-store.ts` |
-| 模型输入（payload + `placeholders` + `residual`） | ✅ `model-input-trace.ts` |
-| 回答记录 | ✅ `appendResponse` |
+| 模型输入（payload + `placeholders`） | ✅ `model-input-trace.ts` |
+| 请求注入的工具 | ✅ `tools`：session / MCP 完整定义，内置工具记名称；Claude 的快照与注入共用同一份 surface 过滤 |
+| 上一轮工具调用/结果 | ✅ `previousToolCalls`：`masked` 默认 + `actual` 明文快照 |
+| 回答记录 | ✅ `appendResponse`；主轮失败/停止/截断也写 `error` / `truncated`，并带 `ms` / `toolCalls` |
+| 下钻请求 | ✅ `origin` + `parentRequestId` / `parentToolUseId`；`call_llm` / `mini` / `understand` / `ask_model` / `asr` 已接；多调用工具用 `traceDrillDownStart` / `traceDrillDownEnd` 包一层，内层调用嵌套在其下，包装 span 通过 `parentToolUseId` 挂到自己的 `tool` 条目 |
+| 摘要 / mini | ✅ `origin=mini`（标题、摘要、大结果、连接测试） |
+| 子代理（Claude Task） | ✅ `SubagentStart` / `Stop` 开收 `origin=subagent` span；`forwardSubagentText` 把子代理回答写进该 span，工具/外发条目带 `agentId` 并挂在它下面；provider 内部请求不可见，request 为合成占位 |
+| 跨会话链接 | ✅ 每条条目带 `sessionId` / `parentSessionId`；`spawn_session` 工具条目从结果里读取 `childSessionId`，两份 trace 独立但可互跳 |
+| 压缩 | ✅ `kind: 'compaction'`、`origin=compaction`：trigger + 前后 token；自动压缩挂当轮，手动压缩是独立根 span；Pi 另有摘要正文，Claude SDK 只有边界 |
+| 会话内模型调用边界 | ✅ agent 进程内的 `call_llm` / mini / understand / ASR；决策层（`decide`、task verdicts、semantic labels、guarded mode）留在自己的 `decisions.jsonl`，不并入会话 trace |
+| PII / 掩码过程 | ✅ `placeholders` + 工具两侧字段 + refused/withheld；不做事后重扫 |
 | 工具执行 | ✅ `kind: 'tool'`，`tool_result` / `interrupted` |
+| 工具请求/结果双份 | ✅ `input` / `maskedInput` / `result` / `modelResult`，同一 `toolUseId` 对应 |
+| 工具外发条目 | ✅ `kind: 'egress'`，权限/阻止检查通过、真正交接时落盘；**被放行的 tool call 都写**，出站目标按注册表 `SESSION_TOOL_DEFS.egress`，留在本机的统一落为 `local` |
+| 动态外发（云 ASR / omni） | ✅ handler 在真正发请求前 `traceEgress` 上报，带运行时解析出的 target |
 | 接入两个后端 | ✅ Claude + Pi |
 | 请求写入不在关键路径 | ✅ id 提前、`setImmediate` 落盘、按目录串行 |
-| 列表只读索引 | ✅ `listTrace`，不重建 body |
+| 列表只读索引 | ✅ `listTrace`，不重建 body；kind/origin 过滤 + `limit` 分页，`summary` 覆盖整个索引 |
 | RPC `trace:usage` / `trace:prune` | ✅ `handlers/rpc/trace.ts`，按天整段删 |
 | 面板内占用与清理 | ✅ `SessionTracePanel` 概览（当前会话占用 + 清空） |
+| 面板明文 / 掩码切换 | ✅ 工具/egress 详情：**默认掩码**（忠实反映当时开关状态），存在掩码副本时可切到明文；掩码视图把 `maskedInput` / `modelResult` 换到 `input` / `result` |
 | 面板入口 | ✅ 会话头部 `Activity` → trace dock（跟随焦点面板） |
-| RPC `trace:list` / `trace:entry` | ✅ 索引倒序 + 正文（图片字节 elide 成 `⟪png · 1.2 MB elided⟫`） |
+| 面板 span 树 | ✅ `groupTraceSpans`：回答/工具/外发按 `for` 归到请求，下钻按 `parentRequestId` 缩进；工具内开出的下钻优先按 `parentToolUseId` → 工具条目的 `toolUseId` 挂到 `tool` 下面（条目不在当前页时退回 `parentRequestId`）；父条目不在当前页时留在顶层 |
+| RPC `trace:list` / `trace:entry` | ✅ 索引倒序、kind/origin 过滤与分页、`summary` 概览；正文（图片字节 elide 成 `⟪png · 1.2 MB elided⟫`） |
 | 会话内搜索 | ✅ 面板顶部输入框 → `trace:search`（`grepTrace`，200ms 防抖） |
 | body 压缩 | ✅ zstd（`bodies/<id>.zst`）；低于阈值原样存 |
-| `residual` | ✅ 仅在 `masked` 为真时扫描；未掩码不写这个字段 |
 
-`residual` 是"审打码效果"的可审计指标：出站文本里还能被正则认出的结构化值数量，掩码正确时必须是 0。它只覆盖正则类（手机/身份证/邮箱/卡/密钥），人名与机构要么靠人看，要么另挂 `createOnnxDetector`（13 MB 常驻）。掩码关闭时不做扫描、不写字段，避免把"未掩码"误读成"0 泄漏"。
+trace 不再记录这一项。残留检查属于掩码层：trace 是记录，既不能阻止发送，用不同作用域（整串、不过 prose 区间）重扫还会和真正做决定的层给出不同答案；拒绝发送的决定应在 `payload.ts` 的 `MaskingError` 那一侧。
+
+工具结果同样不需要这一项：掩码时一旦残留就拒绝返回，模型只会读到 withheld 标记。
 
 ---
 
@@ -263,4 +349,4 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 2. **`addedText` 的边界**：工具输出算不算"本轮新增"。算，`rg` 更好用，索引行会大一些（工具输出可能几十 KB）。
 3. **是否需要 `events.jsonl`**（原始事件，仅在某轮失败时落盘），用来复盘"流是怎么坏的"。
 4. **trace 与 checkpoints 的关系**：压缩（compaction）之后前缀整体换掉，是否要在 trace 里标一条 `compaction` 分界，方便人读。
-5. **工具外发**：trace 只到工具调用/结果；真正的 egress（HTTP / 邮件 / 浏览器）没有独立拦截。
+5. **工具外发的具体内容**：已有 `egress` 记录"交给工具的参数"，但 HTTP 请求体 / 邮件正文 / 浏览器流量仍未拦截；要不要为它们再开一条独立的 egress 记录，尚未定。

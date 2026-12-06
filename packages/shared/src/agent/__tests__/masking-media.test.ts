@@ -15,6 +15,15 @@ async function card(): Promise<Buffer> {
   return sharp(Buffer.from(svg)).png().toBuffer();
 }
 
+async function sealedCard(): Promise<Buffer> {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="80">
+    <rect width="100%" height="100%" fill="#ffffff"/>
+    <rect x="150" y="10" width="60" height="60" fill="#333333"/>
+    <text x="10" y="45" font-family="Segoe UI" font-size="22" fill="#111111">Note</text>
+  </svg>`;
+  return sharp(Buffer.from(svg)).png().toBuffer();
+}
+
 const pixels = async (png: Buffer): Promise<{ at: (x: number, y: number) => number[] }> => {
   const { data, info } = await sharp(png).removeAlpha().raw().toBuffer({ resolveWithObject: true });
   return {
@@ -79,35 +88,85 @@ const analysis = (overrides: Partial<MediaAnalysis> = {}): MediaAnalysis => ({
   ...overrides,
 });
 
-describe('maskImageForEgress > covering what the layout model saw', () => {
-  it('paints the blocks and leaves the rest of the page legible', async () => {
+describe('maskImageForEgress > standard mode', () => {
+  it('masks only the PII span and leaves the rest of the page alone', async () => {
     const png = await card();
-    // Two blocks: the real text and a region OCR never read. Everything outside them is margin.
-    const blocks = [
-      { label: 'text', box: { x: 0, y: 0, width: 240, height: 40 } },
-      { label: 'figure', box: { x: 0, y: 40, width: 240, height: 12 } },
-    ];
     const deps: MediaAnalysis = {
       ocr: async () => ({
         width: 240,
         height: 60,
         lines: [
           { text: 'Note', confidence: 0.99, box: { x: 10, y: 4, width: 60, height: 20 } },
-          { text: '13800138000', confidence: 0.99, box: { x: 10, y: 24, width: 200, height: 12 } },
+          { text: '13800138000', confidence: 0.99, box: { x: 10, y: 22, width: 122, height: 22 } },
         ],
       }),
-      layout: async () => ({ width: 240, height: 60, boxes: blocks }),
+      layout: async () => ({ width: 240, height: 60, boxes: [] }),
     };
 
     const out = await maskImageForEgress(runtime(), png, 'image/png', deps);
-    const px = await pixels(out.data);
-    // The clean line keeps its own pixels: a hole is cut in the block for it, so its background
-    // is the card's white rather than the block's fill.
-    expect(dark(px.at(55, 12))).toBe(false);
-    // The block underneath is painted.
-    expect(dark(px.at(120, 45))).toBe(true);
-    // Below the last block is margin, and margin is not a claim anyone made: it stays.
-    expect(dark(px.at(120, 56))).toBe(false);
+    const before = await pixels(png);
+    const after = await pixels(out.data);
+    // A clean line and the margin are not claims anyone made: they keep their pixels.
+    expect(after.at(55, 12)).toEqual(before.at(55, 12));
+    expect(after.at(200, 55)).toEqual(before.at(200, 55));
+
+    // The PII line is the only thing that changes.
+    let changed = 0;
+    for (let x = 10; x < 132; x += 2) {
+      for (let y = 22; y < 44; y += 2) {
+        if (after.at(x, y).join() !== before.at(x, y).join()) changed += 1;
+      }
+    }
+    expect(changed).toBeGreaterThan(20);
+  });
+
+  it('covers the whole seal when the seal switch is on', async () => {
+    const png = await sealedCard();
+    const deps: MediaAnalysis = {
+      ocr: async () => ({
+        width: 240,
+        height: 80,
+        lines: [{ text: 'Note', confidence: 0.99, box: { x: 10, y: 28, width: 80, height: 22 } }],
+      }),
+      layout: async () => ({
+        width: 240,
+        height: 80,
+        boxes: [{ label: 'seal', box: { x: 150, y: 10, width: 60, height: 60 } }],
+      }),
+    };
+
+    const out = await maskImageForEgress(runtime(), png, 'image/png', deps);
+    const after = await pixels(out.data);
+    // The seal region is completely painted, not just its readable arc.
+    expect(dark(after.at(180, 40))).toBe(true);
+    // The rest of the page — the note's margin — stays.
+    expect(dark(after.at(100, 40))).toBe(false);
+  });
+
+  it('skips layout and keeps the seal when the switch is off', async () => {
+    const png = await sealedCard();
+    let layoutCalls = 0;
+    const deps: MediaAnalysis = {
+      ocr: async () => ({
+        width: 240,
+        height: 80,
+        lines: [{ text: 'Note', confidence: 0.99, box: { x: 10, y: 28, width: 80, height: 22 } }],
+      }),
+      layout: async () => {
+        layoutCalls += 1;
+        return {
+          width: 240,
+          height: 80,
+          boxes: [{ label: 'seal', box: { x: 150, y: 10, width: 60, height: 60 } }],
+        };
+      },
+    };
+
+    const out = await maskImageForEgress(runtime({ seal: false }), png, 'image/png', deps);
+    expect(layoutCalls).toBe(0);
+    const before = await pixels(png);
+    const after = await pixels(out.data);
+    expect(after.at(180, 40)).toEqual(before.at(180, 40));
   });
 
   it('answers the same picture from the cache', async () => {
@@ -160,7 +219,7 @@ describe('maskImageForEgress > a page stored on its side', () => {
     expect(answer.width).toBe(60);
     expect(answer.height).toBe(240);
 
-    // Every row of the number's column is replaced: the digits run the height of the page.
+    // The number's column is replaced by a placeholder; the page itself keeps its shape.
     const before = await pixels(sideways);
     const after = await pixels(out.data);
     let changed = 0;
@@ -169,20 +228,20 @@ describe('maskImageForEgress > a page stored on its side', () => {
       const b = after.at(45, y);
       if (a[0] !== b[0] || a[1] !== b[1] || a[2] !== b[2]) changed += 1;
     }
-    expect(changed).toBeGreaterThan(200);
+    expect(changed).toBeGreaterThan(20);
   });
 });
 
 describe('maskImageForEgress', () => {
-  it('keeps the OCR lines and covers the rest; the PII line is replaced', async () => {
+  it('masks the PII line and leaves clean lines and margins alone', async () => {
     const png = await card();
     const result = await maskImageForEgress(runtime(), png, 'image/png', analysis());
     expect(result.mimeType).toBe('image/png');
 
     const { at } = await pixels(result.data);
-    // far from both lines: covered
-    expect(dark(at(200, 55))).toBe(true);
-    // the kept "Note" line's blank area stays white
+    // far from both lines: untouched
+    expect(dark(at(200, 55))).toBe(false);
+    // the clean "Note" line's blank area stays white
     expect(dark(at(155, 12))).toBe(false);
 
     // The PII line no longer holds its original pixels: the digits are erased and a

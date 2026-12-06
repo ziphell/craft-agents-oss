@@ -102,7 +102,7 @@ import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mod
 import { dirtyDocuments } from '../office/open-documents.ts';
 import { getRtkPath } from './core/rtk-detector.ts';
 import { getRtkEnabled, getRtkExcludeCommands, getBrowserToolEnabled, getComputerUseEnabled, getAndroidUseEnabled } from '../config/storage.ts';
-import { getToolSurfaceState } from './tool-surface.ts';
+import { filterSessionToolDefsForSurface, getToolSurfaceState } from './tool-surface.ts';
 
 /** How long a document that would not save is left alone before it is asked again. */
 const FLUSH_RETRY_MS = 30_000;
@@ -118,6 +118,8 @@ import { executeAndroidToolCommand } from './android-commands.ts';
 import { executeBrowserToolCommand } from './browser-commands.ts';
 import type { BrowserCommandImage } from './command-cli.ts';
 import { executeRecordingToolCommand } from './recording-commands.ts';
+import { executeUnderstandTool } from './understand-tool.ts';
+import type { UnderstandMode } from './understand-media.ts';
 import { executeDrawioToolCommand } from './drawio-commands.ts';
 import { executeXmindToolCommand } from './xmind-commands.ts';
 import { executeOfficeToolCommand } from './office-commands.ts';
@@ -128,7 +130,19 @@ import { executeDeviceToolCommand, type DeviceToolName } from './device-tools.ts
 import { saveBinaryResponse } from '../utils/binary-detection.ts';
 import { maskPrompt, getSessionRuntime } from './masking-hook.ts';
 import { maskImageForEgress } from './masking-media.ts';
-import { traceReply, traceRequest, traceTool, traceToolEgress } from './trace-hook.ts';
+import {
+  traceCompaction,
+  traceReply,
+  traceRequest,
+  traceTool,
+  traceToolEgress,
+  type TraceDrillDownEnd,
+  type TraceDrillDownEvent,
+  type TraceDrillDownStart,
+} from './trace-hook.ts';
+import { spanIdentity } from './trace-store.ts';
+import type { TraceToolCallSnapshot, TraceToolSnapshot } from './model-input-trace.ts';
+import { PI_BUILTIN_TOOL_NAMES } from './backend/pi/constants.ts';
 
 // ============================================================
 // PiAgent Implementation
@@ -146,6 +160,7 @@ export const PI_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'html_tool',
   'asr_tool',
   'recording_tool',
+  'understand_tool',
   'docx_tool',
   'xlsx_tool',
   'pptx_tool',
@@ -274,6 +289,13 @@ interface PendingEphemeralRequest<T> {
   timeout: ReturnType<typeof setTimeout>;
 }
 
+/** A mini completion: the text, plus the token counts when the subprocess reports them. */
+interface MiniCompletionResult {
+  text: string | null;
+  inputTokens?: number;
+  outputTokens?: number;
+}
+
 /**
  * Same surface, in the same order.
  *
@@ -326,10 +348,23 @@ export class PiAgent extends BaseAgent {
   private _isProcessing: boolean = false;
   /** Request id of this turn's trace, when tracing is on. */
   private currentTraceRequestId: string | undefined
+  /** When the request was sent, so a failed turn's reply can carry its duration. */
+  private traceTurnStartedAt: number | undefined
   /** Tools that started in this turn and have not reported a result yet. */
   private traceTools = new Map<string, { toolName: string; startedAt: number; input?: unknown }>()
   /** Tool calls whose egress has already been recorded, so a re-emitted start is not a second send. */
   private traceEgressSent = new Set<string>()
+  /**
+   * Arguments per tool call, as written by the model and as handed to the tool.
+   *
+   * PreToolUse is the only place both forms exist; the pair is kept until the result arrives
+   * so the `tool` entry carries the same request the egress entry does.
+   */
+  private traceToolInputs = new Map<string, { actual: unknown; masked?: unknown }>()
+  /** Raw tool results, before masking; the mask round-trip is the only place they still exist. */
+  private traceToolResults = new Map<string, unknown>()
+  /** This turn's finished calls, embedded into the next user turn's request record. */
+  private tracePreviousToolCalls: TraceToolCallSnapshot[] = []
   private abortReason?: AbortReason;
   /** Aborted when the current turn stops; tool checks started in the turn watch it. */
   private turnAbort = new AbortController();
@@ -480,7 +515,7 @@ export class PiAgent extends BaseAgent {
 
   // Pending utility requests own their timeout handles so every terminal path
   // (result, error, timeout, exit, teardown) can release the timer immediately.
-  private pendingMiniCompletions = new Map<string, PendingEphemeralRequest<string | null>>();
+  private pendingMiniCompletions = new Map<string, PendingEphemeralRequest<MiniCompletionResult>>();
 
   // Separate from pendingMiniCompletions because the payload shape differs:
   // queryLlm returns a full LLMQueryResult, not just text.
@@ -885,6 +920,10 @@ export class PiAgent extends BaseAgent {
       branchFromSdkSessionId: this.config.session?.branchFromSdkSessionId,
       branchFromSessionPath: this.config.session?.branchFromSessionPath,
       branchFromSdkTurnId: this.config.session?.branchFromSdkTurnId,
+      // Which Pi session this conversation is attached to. Null after `/reset`
+      // (the SDK id is deliberately cleared), which tells the subprocess to start
+      // a new file instead of resuming the archived one by recency.
+      resumeSessionId: this.piSessionId ?? undefined,
     });
 
     // Wait for this spawn to report ready
@@ -927,44 +966,18 @@ export class PiAgent extends BaseAgent {
     const surface = getToolSurfaceState(this._sessionId);
     // The latched doors are on once something has existed; later pairing/account/speech changes
     // leave them on, so the definition stays put for the life of the conversation.
-    let defs = getSessionToolProxyDefs(
-      Boolean(this.config.session?.projectId),
-      surface.devices,
-      // The two source families, latched like the rest: a source publishing its first resource
-      // opens the door on the next prompt, and only compaction closes it again.
-      { resources: surface.sourceResources, prompts: surface.sourcePrompts },
+    // One shared filter decides the five gated doors, so the list this prompt registers and the
+    // list the trace snapshots are the same list.
+    const defs = filterSessionToolDefsForSurface(
+      getSessionToolProxyDefs(
+        Boolean(this.config.session?.projectId),
+        surface.devices,
+        // The two source families, latched like the rest: a source publishing its first resource
+        // opens the door on the next prompt, and only compaction closes it again.
+        { resources: surface.sourceResources, prompts: surface.sourcePrompts },
+      ),
+      surface,
     );
-
-    // Mirror Claude's gate: hide `browser_tool` when the person has disabled the built-in browser,
-    // and on a host with no browser of its own, where the tool could only refuse and `device_tool`
-    // is the browser door.
-    if (!surface.browser) {
-      defs = defs.filter(d => d.name !== 'mcp__session__browser_tool');
-    }
-
-    // Desktop control and the phone are opt-in, each with its own switch — one can be on while the
-    // other is off.
-    if (!surface.computer) {
-      defs = defs.filter(d => d.name !== 'mcp__session__computer_tool');
-    }
-    if (!surface.android) {
-      defs = defs.filter(d => d.name !== 'mcp__session__android_tool');
-    }
-
-    // Decoding a recording needs Chromium — a hidden window, or a hub's render host. The *browser
-    // switch* does not apply: decoding a file is not driving a page, and a person who turned the
-    // browser door off still has recordings to read.
-    if (!surface.recording) {
-      defs = defs.filter(d => d.name !== 'mcp__session__recording_tool');
-    }
-
-    // Speech follows its latch, not the live count: a machine that never set it up pays for no
-    // brief, and one that has keeps the door through later changes.
-    if (!surface.asr) {
-      defs = defs.filter(d => d.name !== 'mcp__session__asr_tool');
-    }
-
-    // Patch call_llm description with provider-specific model hint.
     if (this.config.miniModel) {
       const callLlmDef = defs.find(d => d.name === 'mcp__session__call_llm');
       if (callLlmDef) {
@@ -1358,6 +1371,7 @@ export class PiAgent extends BaseAgent {
         // Subprocess has a tool result and the session has masking on; the map lives here.
         void this.handleMaskToolResultRequest(msg as {
           requestId: string;
+          toolCallId?: string;
           content: Array<Record<string, unknown>>;
         });
         break;
@@ -1649,6 +1663,30 @@ export class PiAgent extends BaseAgent {
       this.debug(`Dropping "${eventType}" from the interrupted run (abort not settled)`);
       return;
     }
+    // A compaction boundary is its own span. The SDK reports the summary and the token counts,
+    // and the history it summarized was already masked in the subprocess, so the text is stored
+    // as it was produced.
+    if (eventType === 'compaction_end' && event.aborted !== true) {
+      const trigger = event.reason === 'manual' ? 'manual' : 'auto';
+      const result = event.result as {
+        tokensBefore?: number;
+        estimatedTokensAfter?: number;
+        summary?: string;
+      } | undefined;
+      void traceCompaction(
+        { sessionDir: this.traceSessionDir(), backend: 'pi', ...this.traceIdentity() },
+        {
+          ...(trigger === 'auto' && this.currentTraceRequestId
+            ? { parentRequestId: this.currentTraceRequestId }
+            : {}),
+          trigger,
+          ...(result?.tokensBefore !== undefined ? { tokensBefore: result.tokensBefore } : {}),
+          ...(result?.estimatedTokensAfter !== undefined ? { tokensAfter: result.estimatedTokensAfter } : {}),
+          ...(result?.summary ? { summary: result.summary } : {}),
+        },
+      );
+    }
+
     // Manual /compact uses an RPC-owned generator rather than the event queue.
     // Its SDK end arrives before compact_result; only the correlated response
     // may report success (including after a timeout/stop discarded the request).
@@ -1663,15 +1701,30 @@ export class PiAgent extends BaseAgent {
         usage?: { input: number; output: number; cacheRead: number; cacheWrite: number }
       } | undefined;
       if (msg?.role === 'assistant') {
+        // `error` is a failed attempt; `aborted` / `length` are cut streams, not answers that
+        // simply ran out of things to say.
+        const status =
+          msg.stopReason === 'error'
+            ? 'error'
+            : msg.stopReason === 'aborted' || msg.stopReason === 'length'
+              ? 'truncated'
+              : 'ok';
+        // Time since the request was sent. A tool-calling assistant message closes one round,
+        // not the turn, so this is the elapsed time to *this* reply; the last reply of the turn
+        // reports the turn's total.
+        const ms =
+          this.traceTurnStartedAt !== undefined ? Date.now() - this.traceTurnStartedAt : undefined;
         void traceReply(
           {
             sessionDir: join(this.config.workspace.rootPath, 'sessions', this.config.session?.id || this._sessionId),
             backend: 'pi',
+            ...this.traceIdentity(),
           },
           {
             requestId: this.currentTraceRequestId,
             message: event.message,
-            status: msg.stopReason === 'error' ? 'error' : 'ok',
+            status,
+            ...(ms !== undefined ? { ms } : {}),
             ...(msg.stopReason ? { stopReason: msg.stopReason } : {}),
             ...(msg.usage
               ? { usage: { tokIn: msg.usage.input, tokOut: msg.usage.output, cacheRead: msg.usage.cacheRead, cacheWrite: msg.usage.cacheWrite } }
@@ -1723,47 +1776,64 @@ export class PiAgent extends BaseAgent {
       if (agentEvent.type === 'tool_start') {
         const key = agentEvent.toolUseId ?? agentEvent.toolName;
         if (key) this.traceTools.set(key, { toolName: agentEvent.toolName ?? 'unknown', startedAt: Date.now(), input: agentEvent.input });
-        // Pi's tool_execution_start carries the complete arguments, so this is the hand-off.
-        if (
-          agentEvent.input !== undefined &&
-          (!key || !this.traceEgressSent.has(key))
-        ) {
-          if (key) this.traceEgressSent.add(key);
-          void traceToolEgress(
-            {
-              sessionDir: this.traceSessionDir(),
-              backend: 'pi',
-              masked: Boolean(this.config.session?.masking?.enabled),
-            },
-            {
-              requestId: this.currentTraceRequestId,
-              toolName: agentEvent.toolName ?? 'unknown',
-              ...(agentEvent.toolUseId ? { toolUseId: agentEvent.toolUseId } : {}),
-              input: agentEvent.input,
-            },
-          );
-        }
       }
       if (agentEvent.type === 'tool_result') {
         const key = agentEvent.toolUseId ?? agentEvent.toolName;
         const started = key ? this.traceTools.get(key) : undefined;
-        if (key) this.traceTools.delete(key);
+        const inputs = key ? this.traceToolInputs.get(key) : undefined;
+        const actualResult = key ? this.traceToolResults.get(key) : undefined;
+        if (key) {
+          this.traceTools.delete(key);
+          this.traceToolInputs.delete(key);
+          this.traceToolResults.delete(key);
+        }
         void traceTool(
-          { sessionDir: this.traceSessionDir(), backend: 'pi' },
+          { sessionDir: this.traceSessionDir(), backend: 'pi', ...this.traceIdentity() },
           {
             requestId: this.currentTraceRequestId,
             toolName: agentEvent.toolName ?? 'unknown',
             ...(agentEvent.toolUseId ? { toolUseId: agentEvent.toolUseId } : {}),
-            ...(agentEvent.input !== undefined
-              ? { input: agentEvent.input }
-              : started?.input !== undefined
-                ? { input: started.input }
-                : {}),
-            ...(typeof agentEvent.result === 'string' ? { result: agentEvent.result } : {}),
+            ...(inputs?.actual !== undefined
+              ? { input: inputs.actual }
+              : agentEvent.input !== undefined
+                ? { input: agentEvent.input }
+                : started?.input !== undefined
+                  ? { input: started.input }
+                  : {}),
+            ...(inputs?.masked !== undefined ? { maskedInput: inputs.masked } : {}),
+            ...(actualResult !== undefined ? { result: actualResult } : {}),
+            ...(inputs?.masked !== undefined && typeof agentEvent.result === 'string'
+              ? { modelResult: agentEvent.result }
+              : {}),
             status: agentEvent.isError ? 'error' : 'ok',
             ...(started ? { ms: Date.now() - started.startedAt } : {}),
           },
         );
+        // Keep the same call for the next user turn's request record. The masked side is what
+        // the model saw; the actual side only exists when masking produced a copy.
+        this.tracePreviousToolCalls.push({
+          ...(agentEvent.toolUseId ? { toolUseId: agentEvent.toolUseId } : {}),
+          toolName: agentEvent.toolName ?? 'unknown',
+          status: agentEvent.isError ? 'error' : 'ok',
+          masked: {
+            ...(inputs?.masked !== undefined
+              ? { input: inputs.masked }
+              : agentEvent.input !== undefined
+                ? { input: agentEvent.input }
+                : started?.input !== undefined
+                  ? { input: started.input }
+                  : {}),
+            ...(typeof agentEvent.result === 'string' ? { result: agentEvent.result } : {}),
+          },
+          ...(inputs?.masked !== undefined
+            ? {
+                actual: {
+                  ...(inputs.actual !== undefined ? { input: inputs.actual } : {}),
+                  ...(actualResult !== undefined ? { result: actualResult } : {}),
+                },
+              }
+            : {}),
+        });
       }
       // Track Read tool calls for prerequisite checking
       if (agentEvent.type === 'tool_start' && agentEvent.toolName === 'Read') {
@@ -1806,6 +1876,131 @@ export class PiAgent extends BaseAgent {
     return join(this.config.workspace.rootPath, 'sessions', this.config.session?.id || this._sessionId);
   }
 
+  /** The conversation identity every entry for this agent carries. */
+  private traceIdentity(): { sessionId?: string; parentSessionId?: string } {
+    const session = this.config.session;
+    return {
+      ...(session?.id ? { sessionId: session.id } : {}),
+      ...(session?.parentSessionId ? { parentSessionId: session.parentSessionId } : {}),
+    };
+  }
+
+  /**
+   * Record a model call a subcommand resolved internally (`understand_tool`).
+   *
+   * It is a span under this turn's request, not a turn of its own: `origin` names the route and
+   * `parentRequestId` keeps it attached to the tool call that caused it.
+   */
+  private async traceDrillDownEvent(event: TraceDrillDownEvent): Promise<void> {
+    const options = {
+      sessionDir: this.traceSessionDir(),
+      backend: 'pi' as const,
+      ...this.traceIdentity(),
+      ...(event.model ? { model: event.model } : {}),
+    };
+    const parent = event.parentRequestId ?? this.currentTraceRequestId;
+    const requestId = await traceRequest(options, {
+      origin: event.origin,
+      ...(parent ? { parentRequestId: parent } : {}),
+      ...(event.parentToolUseId ? { parentToolUseId: event.parentToolUseId } : {}),
+      ...spanIdentity(event),
+      messages: [{ role: 'user', content: event.prompt }],
+    });
+    await traceReply(options, {
+      requestId,
+      message: event.error
+        ? { role: 'error', content: event.error }
+        : { role: 'assistant', content: event.responseText ?? '' },
+      status: event.error ? 'error' : 'ok',
+      ...(event.ms !== undefined ? { ms: event.ms } : {}),
+    });
+  }
+
+  /** Open a span whose answer comes later, so nested model calls can name it as parent. */
+  private async traceDrillDownStart(event: TraceDrillDownStart): Promise<string | undefined> {
+    const parent = event.parentRequestId ?? this.currentTraceRequestId;
+    return traceRequest(
+      {
+        sessionDir: this.traceSessionDir(),
+        backend: 'pi',
+        ...this.traceIdentity(),
+        ...(event.model ? { model: event.model } : {}),
+      },
+      {
+        origin: event.origin,
+        ...(parent ? { parentRequestId: parent } : {}),
+        ...(event.parentToolUseId ? { parentToolUseId: event.parentToolUseId } : {}),
+        ...spanIdentity(event),
+        messages: [{ role: 'user', content: event.prompt }],
+      },
+    );
+  }
+
+  /** Close a span opened by `traceDrillDownStart`. */
+  private traceDrillDownEnd(event: TraceDrillDownEnd): void {
+    void traceReply(
+      { sessionDir: this.traceSessionDir(), backend: 'pi', ...this.traceIdentity() },
+      {
+        requestId: event.requestId,
+        message: event.error
+          ? { role: 'error', content: event.error }
+          : { role: 'assistant', content: event.responseText ?? '' },
+        status: event.error ? 'error' : 'ok',
+        ...(event.ms !== undefined ? { ms: event.ms } : {}),
+      },
+    );
+  }
+
+  /**
+   * Record a turn that ended without an answer.
+   *
+   * A request with no response is ambiguous — it could still be running. Writing the failure (or
+   * the interruption) closes the span, and `ms` says how long it was open for.
+   */
+  private traceTurnFailure(status: 'error' | 'truncated', detail: string, stopReason?: string): void {
+    const requestId = this.currentTraceRequestId;
+    if (!requestId) return;
+    const ms = this.traceTurnStartedAt !== undefined ? Date.now() - this.traceTurnStartedAt : undefined;
+    void traceReply(
+      { sessionDir: this.traceSessionDir(), backend: 'pi', ...this.traceIdentity() },
+      {
+        requestId,
+        message: { role: status === 'error' ? 'error' : 'assistant', content: detail },
+        status,
+        ...(stopReason ? { stopReason } : {}),
+        ...(ms !== undefined ? { ms } : {}),
+      },
+    );
+  }
+
+  /**
+   * The tool surface this request is built with, as the model reads it.
+   *
+   * Session tools and MCP source tools are app-injected, so they carry their full description
+   * and input schema. Pi's own built-ins are names only: their schemas live in the subprocess.
+   */
+  private traceToolsForRequest(): TraceToolSnapshot[] {
+    const tools: TraceToolSnapshot[] = [];
+    for (const def of this.buildSessionToolDefs()) {
+      tools.push({
+        name: def.name,
+        source: 'session',
+        description: def.description,
+        inputSchema: def.inputSchema,
+      });
+    }
+    for (const def of this.mcpPool?.getProxyToolDefs() ?? []) {
+      tools.push({
+        name: def.name,
+        source: 'mcp',
+        description: def.description,
+        inputSchema: def.inputSchema,
+      });
+    }
+    for (const name of PI_BUILTIN_TOOL_NAMES) tools.push({ name, source: 'builtin' });
+    return tools;
+  }
+
   /**
    * A stop can land while a tool is still running. Its `tool_result` never arrives, so record
    * what was running and that it was interrupted instead of leaving the turn looking complete.
@@ -1813,19 +2008,27 @@ export class PiAgent extends BaseAgent {
   private flushInterruptedTraceTools(): void {
     if (this.traceTools.size === 0) return;
     const sessionDir = this.traceSessionDir();
-    for (const tool of this.traceTools.values()) {
+    for (const [key, tool] of this.traceTools) {
+      const inputs = this.traceToolInputs.get(key);
       void traceTool(
         { sessionDir, backend: 'pi' },
         {
           requestId: this.currentTraceRequestId,
           toolName: tool.toolName,
-          ...(tool.input !== undefined ? { input: tool.input } : {}),
+          ...(inputs?.actual !== undefined
+            ? { input: inputs.actual }
+            : tool.input !== undefined
+              ? { input: tool.input }
+              : {}),
+          ...(inputs?.masked !== undefined ? { maskedInput: inputs.masked } : {}),
           status: 'interrupted',
           ms: Date.now() - tool.startedAt,
         },
       );
     }
     this.traceTools.clear();
+    this.traceToolInputs.clear();
+    this.traceToolResults.clear();
   }
 
   /**
@@ -1838,6 +2041,7 @@ export class PiAgent extends BaseAgent {
    */
   private async handleMaskToolResultRequest(req: {
     requestId: string;
+    toolCallId?: string;
     content: Array<Record<string, unknown>>;
   }): Promise<void> {
     try {
@@ -1854,6 +2058,10 @@ export class PiAgent extends BaseAgent {
         this.send({ type: 'mask_tool_result_response', requestId: req.requestId, ok: true, content: req.content });
         return;
       }
+
+      // Keep the raw result for the trace before masking: this is the only copy of what the
+      // tool actually returned, and the model only ever sees the masked replacement below.
+      if (req.toolCallId) this.traceToolResults.set(req.toolCallId, req.content);
 
       const content: Array<Record<string, unknown>> = [];
       for (const block of req.content) {
@@ -1977,6 +2185,34 @@ export class PiAgent extends BaseAgent {
       return;
     }
 
+    // Trace both forms of the call at the hand-off. The egress entry is written by
+    // `commitTraceEgress` only once the call is allowed to run: a blocked call is never handed to
+    // the tool, so it leaves no egress record — the request still shows what the model asked for.
+    const commitTraceEgress = (): void => {
+      if (!toolCallId || this.traceEgressSent.has(toolCallId)) return;
+      this.traceEgressSent.add(toolCallId);
+      void traceToolEgress(
+        { sessionDir: this.traceSessionDir(), backend: 'pi', ...this.traceIdentity() },
+        {
+          requestId: this.currentTraceRequestId,
+          toolName,
+          toolUseId: toolCallId,
+          input: executionInput,
+          ...(maskingActive ? { maskedInput: input } : {}),
+        },
+      );
+    };
+    if (toolCallId) {
+      // A proxy tool's wrapper asks twice — once around the proxy, once around the real tool.
+      // The first pass is the one that still has the model's placeholders, so keep it.
+      if (!this.traceToolInputs.has(toolCallId)) {
+        this.traceToolInputs.set(toolCallId, {
+          actual: executionInput,
+          ...(maskingActive ? { masked: input } : {}),
+        });
+      }
+    }
+
     const rootPath = this.config.workspace.rootPath ?? this.workingDirectory;
     const workspaceSlug = extractWorkspaceSlug(rootPath, this.config.workspace.id);
     const sessionId = this.config.session?.id || this._sessionId;
@@ -2072,6 +2308,7 @@ export class PiAgent extends BaseAgent {
 
     switch (checkResult.type) {
       case 'allow':
+        commitTraceEgress();
         this.send(
           maskingActive
             ? { type: 'pre_tool_use_response', requestId, action: 'modify', input: executionInput }
@@ -2080,6 +2317,7 @@ export class PiAgent extends BaseAgent {
         return;
 
       case 'modify':
+        commitTraceEgress();
         this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.input });
         return;
 
@@ -2148,6 +2386,7 @@ export class PiAgent extends BaseAgent {
           onDebug: (msg) => this.debug(`PreToolUse(sessionId=${sessionId}): ${msg}`),
         });
 
+        if (postResult.type !== 'block') commitTraceEgress();
         if (postResult.type === 'modify') {
           this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: postResult.input });
         } else if (postResult.type === 'block') {
@@ -2164,6 +2403,7 @@ export class PiAgent extends BaseAgent {
       case 'spawn_session_intercept':
         // These tools are proxy tools handled via tool_execute_request — allow, with the
         // restored arguments when masking is on.
+        commitTraceEgress();
         this.send(
           maskingActive
             ? { type: 'pre_tool_use_response', requestId, action: 'modify', input: executionInput }
@@ -2220,6 +2460,7 @@ export class PiAgent extends BaseAgent {
           return;
         }
 
+        commitTraceEgress();
         if (checkResult.modifiedInput) {
           this.send({ type: 'pre_tool_use_response', requestId, action: 'modify', input: checkResult.modifiedInput });
         } else if (maskingActive) {
@@ -2307,7 +2548,7 @@ export class PiAgent extends BaseAgent {
     try {
       // The approved args no longer carry `_intent`; the pre-tool-use bridge kept it by call id.
       const intent = request.toolCallId ? this.preToolMetadataByCallId.get(request.toolCallId)?.intent : undefined;
-      const result = await this.routeToolCall(request.toolName, request.args, intent);
+      const result = await this.routeToolCall(request.toolName, request.args, intent, request.toolCallId);
       this.send({
         type: 'tool_execute_response',
         requestId: request.requestId,
@@ -2339,6 +2580,7 @@ export class PiAgent extends BaseAgent {
     toolName: string,
     args: Record<string, unknown>,
     intent?: string,
+    toolCallId?: string,
   ): Promise<{ content: string; isError: boolean }> {
     // Session-scoped tools — strip mcp__session__ prefix added by the Pi SDK
     // registration (tools are registered as mcp__session__SubmitPlan, etc.)
@@ -2347,7 +2589,7 @@ export class PiAgent extends BaseAgent {
       : toolName;
 
     if (SESSION_TOOL_NAMES.has(strippedName)) {
-      return this.executeSessionTool(strippedName, args);
+      return this.executeSessionTool(strippedName, args, toolCallId);
     }
 
     // MCP source tools — route through centralized pool
@@ -2399,6 +2641,7 @@ export class PiAgent extends BaseAgent {
   private async executeSessionTool(
     toolName: string,
     args: Record<string, unknown>,
+    toolCallId?: string,
   ): Promise<{ content: string; isError: boolean }> {
     try {
       // call_llm uses the shared pre-execution pipeline from BaseAgent
@@ -2482,6 +2725,68 @@ export class PiAgent extends BaseAgent {
         return { content: 'The built-in browser tool is turned off in Settings → Tools → Browser.', isError: true }
       }
 
+      // Asking a model about a recording is its own door — structured arguments, not a command
+      // line, and a fixed `llm` surface. The decoder is the same one `recording_tool` uses.
+      if (toolName === 'understand_tool') {
+        const callbacks = getSessionScopedToolCallbacks(this._sessionId);
+        const decoder = callbacks?.browserPaneFns ?? callbacks?.recordingFns;
+        if (!decoder) {
+          return {
+            content:
+              'Asking about a recording needs a decoder: frames are decoded by Chromium — ' +
+              'the desktop app’s hidden window, or a hub’s render host. This host has neither.',
+            isError: true,
+          };
+        }
+        const masking =
+          callbacks?.maskingEnabledFn?.() === true
+            ? {
+                ...(callbacks.maskImageFn ? { maskImage: callbacks.maskImageFn } : {}),
+                ...(callbacks.maskTextFn ? { maskText: callbacks.maskTextFn } : {}),
+              }
+            : undefined;
+        // One span for the whole operation: the route may make more than one model call
+        // (speech recognition, then the answer), and both belong under this tool.
+        const startedAt = Date.now();
+        const spanId = await callbacks?.traceDrillDownStart?.({
+          origin: 'understand',
+          prompt: `understand ${args.path}: ${args.prompt}`,
+          ...(toolCallId ? { parentToolUseId: toolCallId } : {}),
+        });
+        try {
+          const result = await executeUnderstandTool({
+            path: String(args.path ?? ''),
+            prompt: String(args.prompt ?? ''),
+            ...(args.frames !== undefined ? { frames: args.frames as number | 'off' } : {}),
+            ...(typeof args.audio === 'boolean' ? { audio: args.audio } : {}),
+            ...(typeof args.mode === 'string' ? { mode: args.mode as UnderstandMode } : {}),
+            fns: decoder,
+            sessionId: this._sessionId,
+            workspaceRootPath: this.config.workspace.rootPath,
+            ...(this.config.session?.projectId ? { projectId: this.config.session.projectId } : {}),
+            sessionWorkingDirectory: this.resolvedCwd(),
+            ...(masking ? { masking } : {}),
+            onEgress: (event) => callbacks?.traceEgress?.(event),
+            onDrillDown: (event) => callbacks?.traceDrillDown?.(event),
+            ...(spanId ? { traceParentId: spanId } : {}),
+          });
+          if (spanId) {
+            callbacks?.traceDrillDownEnd?.({
+              requestId: spanId,
+              responseText: result.output,
+              ms: Date.now() - startedAt,
+            });
+          }
+          return { content: result.output, isError: false };
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (spanId) {
+            callbacks?.traceDrillDownEnd?.({ requestId: spanId, error: msg, ms: Date.now() - startedAt });
+          }
+          return { content: msg, isError: true };
+        }
+      }
+
       // The pane tools — one command table per door, reached by name: `browser_tool` for the
       // window itself, `recording_tool` for a recording's frames.
       const paneExecute = PANE_TOOL_EXECUTORS[toolName];
@@ -2545,6 +2850,15 @@ export class PiAgent extends BaseAgent {
             // Explore is read-only, and a door that writes a file directly is told so, rather
             // than relying on a boundary it does not go through.
             readOnly: this.permissionManager.getPermissionMode() === 'safe',
+            // Runtime-routed hand-offs (cloud ASR, omni route) report their own target.
+            onEgress: (event) => callbacks?.traceEgress?.(event),
+            // Recognition resolves its provider at call time; file it as a drill-down. The tool
+            // call is the parent when the event has no closer span of its own.
+            onDrillDown: (event) =>
+              callbacks?.traceDrillDown?.({
+                ...event,
+                ...(toolCallId && !event.parentRequestId ? { parentToolUseId: toolCallId } : {}),
+              }),
           });
 
           return { content: this.withCommandImages(result.output, result), isError: false };
@@ -2748,7 +3062,11 @@ export class PiAgent extends BaseAgent {
   private handleMiniCompletionResult(msg: Record<string, unknown>): void {
     const id = msg.id as string;
     const text = msg.text as string | null;
-    this.takePendingEphemeral(this.pendingMiniCompletions, id)?.resolve(text);
+    this.takePendingEphemeral(this.pendingMiniCompletions, id)?.resolve({
+      text,
+      ...(typeof msg.inputTokens === 'number' ? { inputTokens: msg.inputTokens } : {}),
+      ...(typeof msg.outputTokens === 'number' ? { outputTokens: msg.outputTokens } : {}),
+    });
   }
 
   /**
@@ -3135,6 +3453,22 @@ export class PiAgent extends BaseAgent {
         maskImageFn: (data, mimeType) => this.maskOutboundImage(data, mimeType),
         maskTextFn: (text) => this.maskOutboundFileText(text),
         maskingEnabledFn: () => this.config.session?.masking?.enabled === true,
+        traceEgress: (event) => {
+          void traceToolEgress(
+            { sessionDir: this.traceSessionDir(), backend: 'pi', ...this.traceIdentity() },
+            {
+              ...(this.currentTraceRequestId ? { requestId: this.currentTraceRequestId } : {}),
+              toolName: event.toolName,
+              ...(event.input !== undefined ? { input: event.input } : {}),
+              target: event.target,
+            },
+          );
+        },
+        traceDrillDown: (event) => {
+          void this.traceDrillDownEvent(event);
+        },
+        traceDrillDownStart: (event) => this.traceDrillDownStart(event),
+        traceDrillDownEnd: (event) => this.traceDrillDownEnd(event),
       });
     }
 
@@ -3171,7 +3505,12 @@ export class PiAgent extends BaseAgent {
       if (compactMatch) {
         if (compactEpoch !== this.compactionEpoch) throw new Error('Compaction aborted');
         const customInstructions = compactMatch[1]?.trim() || undefined;
-        const compactResult = await this.requestCompact(customInstructions);
+        // Instructions riding on `/compact` are user-typed prose; mask them like any other
+        // outbound text. The compaction itself runs on the subprocess's already-masked history.
+        const outboundInstructions = customInstructions
+          ? await this.maskOutboundFileText(customInstructions)
+          : undefined;
+        const compactResult = await this.requestCompact(outboundInstructions);
         if (compactEpoch !== this.compactionEpoch) throw new Error('Compaction aborted');
         this.resetPrerequisiteState();
         yield* this.adapter.adaptContextUsage(compactResult, true, compactResult.estimatedTokensAfter);
@@ -3343,16 +3682,26 @@ export class PiAgent extends BaseAgent {
       // answered by looking rather than by trusting. Off unless CRAFT_TRACE_REQUESTS=1.
       const traceSessionDir = join(this.config.workspace.rootPath, 'sessions', this.config.session?.id || this._sessionId);
       this.traceEgressSent.clear();
+      this.traceToolInputs.clear();
+      this.traceToolResults.clear();
+      const previousToolCalls = this.tracePreviousToolCalls.splice(0, this.tracePreviousToolCalls.length);
       this.currentTraceRequestId = await traceRequest(
         {
           sessionDir: traceSessionDir,
           backend: 'pi',
-          masked: maskedPrompt !== undefined,
+          ...this.traceIdentity(),
           ...(this._model ? { model: this._model } : {}),
           ...(this.config.connectionSlug ? { connection: this.config.connectionSlug } : {}),
         },
-        { messages: [{ role: 'user', content: outboundMessage }], systemPrompt: outboundSystemPrompt, addedText: message },
+        {
+          messages: [{ role: 'user', content: outboundMessage }],
+          systemPrompt: outboundSystemPrompt,
+          tools: this.traceToolsForRequest(),
+          ...(previousToolCalls.length > 0 ? { previousToolCalls } : {}),
+          addedText: message,
+        },
       );
+      this.traceTurnStartedAt = Date.now();
 
 
       if (options?.thinkingOverride && options.thinkingOverride !== this._thinkingLevel) {
@@ -3423,11 +3772,17 @@ export class PiAgent extends BaseAgent {
         if (this.abortReason === AbortReason.AuthRequest) {
           return;
         }
+        // A plan/auth hand-off is control moving to the UI, not a failed answer; a /compact
+        // failure has no request of its own to close.
+        if (!compactMatch) {
+          this.traceTurnFailure('truncated', 'Turn stopped before the reply finished.', 'aborted');
+        }
         return;
       }
 
       const errorObj = error instanceof Error ? error : new Error(String(error));
       const typedError = this.parsePiError(errorObj);
+      if (!compactMatch) this.traceTurnFailure('error', errorObj.message);
 
       if (typedError.code !== 'unknown_error') {
         yield { type: 'typed_error', error: typedError };
@@ -3844,27 +4199,72 @@ export class PiAgent extends BaseAgent {
    * Sends a mini_completion request and waits for the result.
    */
   async runMiniCompletion(prompt: string): Promise<string | null> {
-    // If subprocess isn't running, spawn it
-    await this.ensureSubprocess();
+    // The prompt is a model egress (title, summary, large-result digest). Mask it when this
+    // agent carries masking settings; a throwaway agent gets its text masked by its caller.
+    const maskedPrompt = await this.maskOutboundFileText(prompt)
 
-    const id = `mini-${++this.rpcIdCounter}`;
-    const resultPromise = new Promise<string | null>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        const pending = this.takePendingEphemeral(this.pendingMiniCompletions, id);
-        if (!pending) return;
+    // Titles, summaries and connection tests are model egress too; file them as drill-downs.
+    const traceOptions = this.config.session?.id
+      ? {
+          sessionDir: this.traceSessionDir(),
+          backend: 'pi' as const,
+          ...this.traceIdentity(),
+          ...(this.config.miniModel ? { model: this.config.miniModel } : {}),
+        }
+      : undefined;
+    const traceId = traceOptions
+      ? await traceRequest(traceOptions, {
+          origin: 'mini',
+          ...(this.currentTraceRequestId ? { parentRequestId: this.currentTraceRequestId } : {}),
+          messages: [{ role: 'user', content: maskedPrompt }],
+        })
+      : undefined;
 
-        this.debug(`[runMiniCompletion] Timed out after ${LLM_QUERY_TIMEOUT_MS / 1000}s`);
-        this.send({ type: 'cancel_ephemeral_query', id });
-        pending.resolve(null);
-      }, LLM_QUERY_TIMEOUT_MS);
-      this.pendingMiniCompletions.set(id, { resolve, reject, timeout });
-    });
+    const startedAt = Date.now();
+    try {
+      // If subprocess isn't running, spawn it
+      await this.ensureSubprocess();
 
-    this.send({ type: 'mini_completion', id, prompt });
+      const id = `mini-${++this.rpcIdCounter}`;
+      const resultPromise = new Promise<MiniCompletionResult>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          const pending = this.takePendingEphemeral(this.pendingMiniCompletions, id);
+          if (!pending) return;
 
-    const text = await resultPromise;
-    this.debug(`[runMiniCompletion] Result: ${text ? `"${text.slice(0, 200)}"` : 'null'}`);
-    return text;
+          this.debug(`[runMiniCompletion] Timed out after ${LLM_QUERY_TIMEOUT_MS / 1000}s`);
+          this.send({ type: 'cancel_ephemeral_query', id });
+          pending.resolve({ text: null });
+        }, LLM_QUERY_TIMEOUT_MS);
+        this.pendingMiniCompletions.set(id, { resolve, reject, timeout });
+      });
+
+      this.send({ type: 'mini_completion', id, prompt: maskedPrompt });
+
+      const result = await resultPromise;
+      const text = result.text;
+      this.debug(`[runMiniCompletion] Result: ${text ? `"${text.slice(0, 200)}"` : 'null'}`);
+      if (traceOptions && traceId) {
+        await traceReply(traceOptions, {
+          requestId: traceId,
+          message: { role: 'assistant', content: text ?? '' },
+          status: 'ok',
+          ms: Date.now() - startedAt,
+          ...(result.inputTokens !== undefined || result.outputTokens !== undefined
+            ? { usage: { tokIn: result.inputTokens, tokOut: result.outputTokens } }
+            : {}),
+        });
+      }
+      return text;
+    } catch (error) {
+      if (traceOptions && traceId) {
+        await traceReply(traceOptions, {
+          requestId: traceId,
+          message: { role: 'error', content: error instanceof Error ? error.message : String(error) },
+          status: 'error',
+        });
+      }
+      throw error;
+    }
   }
 
   /**
@@ -3880,22 +4280,63 @@ export class PiAgent extends BaseAgent {
   async queryLlm(request: LLMQueryRequest): Promise<LLMQueryResult> {
     this.debug('[PiAgent.queryLlm] Starting');
 
-    await this.ensureSubprocess();
-
-    const id = `llm-${++this.rpcIdCounter}`;
-    const resultPromise = new Promise<LLMQueryResult>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        const pending = this.takePendingEphemeral(this.pendingLlmQueries, id);
-        if (!pending) return;
-
-        this.send({ type: 'cancel_ephemeral_query', id });
-        pending.reject(new Error(`queryLlm timed out after ${LLM_QUERY_TIMEOUT_MS / 1000}s`));
-      }, LLM_QUERY_TIMEOUT_MS);
-      this.pendingLlmQueries.set(id, { resolve, reject, timeout });
+    // A drill-down record: the inner request and its answer, filed under the turn that made it.
+    const traceOptions = {
+      sessionDir: this.traceSessionDir(),
+      backend: 'pi' as const,
+      ...this.traceIdentity(),
+      ...(request.model ? { model: request.model } : {}),
+    };
+    const traceContent = [
+      ...(request.images ?? []).map((image) => ({
+        type: 'image',
+        source: { type: 'base64', media_type: image.mimeType, data: image.data },
+      })),
+      { type: 'text', text: request.prompt },
+    ];
+    const traceId = await traceRequest(traceOptions, {
+      origin: 'call_llm',
+      ...(this.currentTraceRequestId ? { parentRequestId: this.currentTraceRequestId } : {}),
+      messages: [{ role: 'user', content: traceContent }],
+      ...(request.systemPrompt ? { systemPrompt: request.systemPrompt } : {}),
     });
 
-    this.send({ type: 'llm_query', id, request });
-    return resultPromise;
+    const startedAt = Date.now();
+    try {
+      await this.ensureSubprocess();
+
+      const id = `llm-${++this.rpcIdCounter}`;
+      const resultPromise = new Promise<LLMQueryResult>((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          const pending = this.takePendingEphemeral(this.pendingLlmQueries, id);
+          if (!pending) return;
+
+          this.send({ type: 'cancel_ephemeral_query', id });
+          pending.reject(new Error(`queryLlm timed out after ${LLM_QUERY_TIMEOUT_MS / 1000}s`));
+        }, LLM_QUERY_TIMEOUT_MS);
+        this.pendingLlmQueries.set(id, { resolve, reject, timeout });
+      });
+
+      this.send({ type: 'llm_query', id, request });
+      const result = await resultPromise;
+      await traceReply(traceOptions, {
+        requestId: traceId,
+        message: { role: 'assistant', content: result.text },
+        status: 'ok',
+        ms: Date.now() - startedAt,
+        ...(result.inputTokens !== undefined || result.outputTokens !== undefined
+          ? { usage: { tokIn: result.inputTokens, tokOut: result.outputTokens } }
+          : {}),
+      });
+      return result;
+    } catch (error) {
+      await traceReply(traceOptions, {
+        requestId: traceId,
+        message: { role: 'error', content: error instanceof Error ? error.message : String(error) },
+        status: 'error',
+      });
+      throw error;
+    }
   }
 
   // ============================================================

@@ -5,7 +5,7 @@ export function clearBlockAnnotationMarkers(root: HTMLElement): void {
   const blocks = root.querySelectorAll<HTMLElement>('[data-ca-block-annotated="true"]')
   blocks.forEach((block) => {
     block.removeAttribute('data-ca-block-annotated')
-    block.style.boxShadow = ''
+    block.style.boxShadow = 'none'
     block.style.backgroundColor = ''
   })
 }
