@@ -26,10 +26,11 @@ export function ModelChip({ model, connection, short = false, className }: Model
   // Prefer the serving connection; fall back to the registry for rows without a
   // connection (synthetic spec nodes, legacy tasks). Unknown providers get a
   // neutral glyph — never assume Anthropic, which painted every unknown model
-  // with the Claude logo.
+  // with the Claude logo. The model id itself is passed as a hint so custom
+  // endpoints still resolve to their vendor's logo.
   const iconUrl =
-    (connection && getProviderIcon(connection.providerType, connection.baseUrl, connection.piAuthProvider)) ??
-    getProviderIcon(getModelProvider(model) ?? '')
+    (connection && getProviderIcon(connection.providerType, connection.baseUrl, connection.piAuthProvider, { models: [model] })) ??
+    getProviderIcon(getModelProvider(model) ?? '', null, null, { models: [model] })
   const label = short ? getModelShortName(model) : getModelDisplayName(model)
 
   return (

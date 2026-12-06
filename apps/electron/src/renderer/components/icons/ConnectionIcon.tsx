@@ -19,7 +19,9 @@ import type { LlmConnectionWithStatus } from '../../../shared/types'
 
 interface ConnectionIconProps {
   /** The connection to display an icon for */
-  connection: Pick<LlmConnectionWithStatus, 'name' | 'providerType' | 'baseUrl' | 'piAuthProvider'> & { type?: string; defaultModel?: string }
+  connection: Pick<LlmConnectionWithStatus, 'name' | 'providerType' | 'baseUrl' | 'piAuthProvider' | 'models' | 'defaultModel'> & { type?: string }
+  /** Model the icon represents (e.g. the picker's selected model); improves the heuristics for custom endpoints. */
+  model?: string | null
   /** Size in pixels (default: 16) */
   size?: number
   /** Additional CSS classes */
@@ -28,11 +30,17 @@ interface ConnectionIconProps {
   showTooltip?: boolean
 }
 
-export function ConnectionIcon({ connection, size = 16, className = '', showTooltip = false }: ConnectionIconProps) {
+export function ConnectionIcon({ connection, model, size = 16, className = '', showTooltip = false }: ConnectionIconProps) {
   const providerIcon = getProviderIcon(
     connection.providerType || connection.type || '',
     connection.baseUrl,
-    connection.piAuthProvider
+    connection.piAuthProvider,
+    {
+      model,
+      name: connection.name,
+      defaultModel: connection.defaultModel,
+      models: connection.models,
+    },
   )
 
   const iconElement = providerIcon ? (

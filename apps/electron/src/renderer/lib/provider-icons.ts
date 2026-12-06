@@ -76,26 +76,164 @@ export function getProviderDisplayName(providerType: string, baseUrl?: string | 
   return providerDisplayNames[providerType] || providerType
 }
 
+/** Google Favicon V2 URL for a provider domain (the same trick used for MCP logos). */
+function faviconUrl(domain: string): string {
+  return `https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&size=128&url=https://${domain}`
+}
+
 /**
- * Detect provider from base URL
+ * Brand fingerprints for logo heuristics.
+ *
+ * A custom endpoint stores a base URL, arbitrary model ids and a protocol hint —
+ * never the vendor. These fingerprints let us infer the vendor from the endpoint
+ * host, the model id and the connection name, in that order. A bundled SVG is
+ * used where one ships with the app; everything else falls back to that vendor's
+ * favicon.
+ *
+ * Order matters (first match wins), so specific brands come before broad ones —
+ * Azure before OpenAI, for example.
  */
-function detectProviderFromUrl(baseUrl: string): ProviderIconKey | null {
-  const url = baseUrl.toLowerCase()
+const BRAND_HINTS: ReadonlyArray<{
+  icon?: ProviderIconKey
+  domain?: string
+  pattern: RegExp
+}> = [
+  // Brands with a bundled SVG
+  { icon: 'anthropic', pattern: /anthropic|claude/ },
+  { icon: 'azure', pattern: /azure/ },
+  { icon: 'copilot', pattern: /copilot/ },
+  { icon: 'openai', pattern: /\bopenai\b|gpt[-_.]|\bgpt\b|chatgpt|\bo[1345]\b|codex|dall-?e|whisper/ },
+  { icon: 'google', pattern: /\bgoogle\b|generativelanguage|gemini|gemma|vertex/ },
+  { icon: 'openrouter', pattern: /openrouter/ },
+  { icon: 'vercel', pattern: /\bvercel\b|v0\.dev/ },
+  { icon: 'aws', pattern: /bedrock|amazonaws|\baws\b/ },
+  { icon: 'huggingface', pattern: /huggingface|hf\.co/ },
+  { icon: 'ollama', pattern: /ollama/ },
+  { icon: 'mistral', pattern: /mistral|mixtral|codestral|devstral|magistral/ },
+  { icon: 'kimi', pattern: /moonshot|\bkimi\b|kimi[-_.]/ },
+  { icon: 'minimax', pattern: /minimax|abab/ },
 
-  if (url.includes('openrouter.ai')) return 'openrouter'
-  if (url.includes('ollama')) return 'ollama'
-  if (url.includes('api.anthropic.com')) return 'anthropic'
-  if (url.includes('api.openai.com')) return 'openai'
-  if (url.includes('v0.dev') || url.includes('vercel')) return 'vercel'
-  if (url.includes('generativelanguage.googleapis.com') || url.includes('ai.google')) return 'google'
-  if (url.includes('kimi.com')) return 'kimi'
-  if (url.includes('moonshot.ai') || url.includes('moonshot.cn')) return 'kimi'
-  if (url.includes('minimax.io') || url.includes('minimaxi.com')) return 'minimax'
-  if (url.includes('mistral.ai')) return 'mistral'
-  if (url.includes('bedrock')) return 'aws'
-  if (url.includes('huggingface.co')) return 'huggingface'
+  // Brands without a bundled SVG → vendor favicon
+  { domain: 'deepseek.com', pattern: /deepseek/ },
+  { domain: 'x.ai', pattern: /\bxai\b|x\.ai|\bgrok\b/ },
+  { domain: 'groq.com', pattern: /\bgroq\b/ },
+  { domain: 'cerebras.ai', pattern: /cerebras/ },
+  { domain: 'z.ai', pattern: /\bzai\b|z\.ai|\bglm\b|chatglm|zhipu|bigmodel/ },
+  { domain: 'qwen.ai', pattern: /qwen|qwq|tongyi|dashscope|aliyun/ },
+  { domain: 'doubao.com', pattern: /doubao|volcengine|ark\.cn/ },
+  { domain: 'hunyuan.tencent.com', pattern: /hunyuan/ },
+  { domain: 'ernie.baidu.com', pattern: /ernie|wenxin/ },
+  { domain: 'siliconflow.cn', pattern: /siliconflow/ },
+  { domain: 'together.ai', pattern: /together\.ai|together[-_]/ },
+  { domain: 'fireworks.ai', pattern: /fireworks/ },
+  { domain: 'perplexity.ai', pattern: /perplexity|\bsonar\b/ },
+  { domain: 'cohere.com', pattern: /cohere|command-r/ },
+  { domain: 'nvidia.com', pattern: /nvidia|nemotron/ },
+  { domain: 'stepfun.com', pattern: /stepfun|step[-_]\d/ },
+  { domain: '01.ai', pattern: /\byi\b|yi[-_]/ },
+  { domain: 'baichuan-ai.com', pattern: /baichuan/ },
+  { domain: 'xfyun.cn', pattern: /spark|xinghuo|xfyun/ },
+  { domain: 'manifest.build', pattern: /manifest/ },
+]
 
+/** Extra signals a connection can offer when its provider type says nothing. */
+export interface ProviderIconHints {
+  /**
+   * The single model the icon represents (the picker's currently selected
+   * model). Ranked above the endpoint host so a custom endpoint serving several
+   * vendors shows the logo of the model actually chosen.
+   */
+  model?: string | null
+  /** Connection default model, ranked after the endpoint host. */
+  defaultModel?: string | null
+  /** All models served by the connection. */
+  models?: readonly (string | { id: string })[]
+  /** Connection display name (e.g. "DeepSeek 中转"). */
+  name?: string | null
+}
+
+function matchBrand(text: string): { icon?: ProviderIconKey; domain?: string } | null {
+  const value = text.toLowerCase()
+  for (const hint of BRAND_HINTS) {
+    if (hint.pattern.test(value)) return hint
+  }
   return null
+}
+
+function brandToIcon(brand: { icon?: ProviderIconKey; domain?: string }): string | null {
+  if (brand.icon) return providerIcons[brand.icon]
+  if (brand.domain) return faviconUrl(brand.domain)
+  return null
+}
+
+function safeHostname(baseUrl: string | null | undefined): string | null {
+  if (!baseUrl) return null
+  try {
+    const url = baseUrl.includes('://') ? baseUrl : `https://${baseUrl}`
+    return new URL(url).hostname || null
+  } catch {
+    return null
+  }
+}
+
+/** Local endpoints have no vendor to look up; never send them to the favicon service. */
+function isLocalHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase()
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    /^[\d.]+$/.test(host) ||
+    host.startsWith('[')
+  )
+}
+
+function listedModelIds(hints?: ProviderIconHints): string[] {
+  if (!hints) return []
+  const ids: string[] = []
+  if (hints.defaultModel) ids.push(hints.defaultModel)
+  for (const entry of hints.models ?? []) {
+    ids.push(typeof entry === 'string' ? entry : entry.id)
+  }
+  return ids
+}
+
+/**
+ * Infer a brand for an endpoint that has no usable provider type.
+ *
+ * Model first (the selected model's vendor is what the user expects to see),
+ * then the endpoint host, then the connection's other models, then its name,
+ * and finally the endpoint's own favicon — so an unknown custom provider still
+ * shows *a* real logo instead of the generic brain.
+ */
+function inferBrandIcon(
+  baseUrl: string | null | undefined,
+  hints?: ProviderIconHints,
+): string | null {
+  if (hints?.model) {
+    const brand = matchBrand(hints.model)
+    if (brand) return brandToIcon(brand)
+  }
+
+  const host = safeHostname(baseUrl)
+  const remoteHost = host && !isLocalHostname(host) ? host : null
+
+  if (remoteHost) {
+    const brand = matchBrand(remoteHost)
+    if (brand) return brandToIcon(brand)
+  }
+
+  for (const id of listedModelIds(hints)) {
+    const brand = matchBrand(id)
+    if (brand) return brandToIcon(brand)
+  }
+
+  if (hints?.name) {
+    const brand = matchBrand(hints.name)
+    if (brand) return brandToIcon(brand)
+  }
+
+  return remoteHost ? faviconUrl(remoteHost) : null
 }
 
 /**
@@ -153,62 +291,59 @@ const PI_AUTH_PROVIDER_DOMAINS: Record<string, string> = {
 
 /**
  * Get provider icon URL for a given provider type and optional base URL.
- * Base URL detection takes precedence for compatible providers (openai_compat, pi_compat).
- * For Pi connections, resolves to the upstream provider's icon via piAuthProvider.
+ *
+ * For Pi connections, resolves to the upstream provider's icon via
+ * `piAuthProvider`. Custom endpoints (`pi_compat` / legacy `openai_compat`)
+ * carry no vendor — their `piAuthProvider` is only a protocol hint — so the
+ * brand is inferred from the endpoint host, model ids and connection name
+ * instead (see {@link ProviderIconHints}).
  *
  * @param providerType - The LLM provider type
  * @param baseUrl - Optional custom base URL for detection
  * @param piAuthProvider - Optional Pi SDK auth provider (e.g. 'openai-codex', 'github-copilot')
+ * @param hints - Optional model/name hints for custom endpoints
  * @returns Icon URL string or null if no matching icon
  */
 export function getProviderIcon(
   providerType: LlmProviderType | string,
   baseUrl?: string | null,
-  piAuthProvider?: string | null
+  piAuthProvider?: string | null,
+  hints?: ProviderIconHints,
 ): string | null {
-  // For compatible providers, try to detect from URL first
-  if (baseUrl && (providerType === 'openai_compat' || providerType === 'pi_compat')) {
-    const detectedProvider = detectProviderFromUrl(baseUrl)
-    if (detectedProvider) {
-      return providerIcons[detectedProvider]
-    }
-    // Manifest has no bundled SVG — fall back to Google Favicon V2 (same trick used for groq/xai elsewhere).
-    if (baseUrl.toLowerCase().includes('manifest.build')) {
-      return 'https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&size=128&url=https://app.manifest.build'
-    }
-  }
-
-  // Map provider type to icon
+  // Map explicit provider types to their fixed brand
   switch (providerType) {
     case 'anthropic':
       return providerIcons.anthropic
     case 'openai':
-    case 'openai_compat':
       return providerIcons.openai
     case 'copilot':
       return providerIcons.copilot
-    case 'pi':
-    case 'pi_compat': {
-      // Resolve to actual upstream provider icon
-      if (piAuthProvider) {
-        const iconKey = piAuthProviderToIcon(piAuthProvider)
-        if (iconKey) return providerIcons[iconKey]
-        // Favicon fallback for providers without static SVGs
-        const domain = PI_AUTH_PROVIDER_DOMAINS[piAuthProvider]
-        if (domain) {
-          return `https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&size=128&url=https://${domain}`
-        }
-      }
-      return null  // Unknown/custom Pi provider — caller shows brain icon
-    }
-    default:
-      // Try URL detection as fallback
-      if (baseUrl) {
-        const detectedProvider = detectProviderFromUrl(baseUrl)
-        if (detectedProvider) {
-          return providerIcons[detectedProvider]
-        }
-      }
-      return null
   }
+
+  if (providerType === 'pi') {
+    // Resolve to actual upstream provider icon
+    if (piAuthProvider) {
+      const iconKey = piAuthProviderToIcon(piAuthProvider)
+      if (iconKey) return providerIcons[iconKey]
+      // Favicon fallback for providers without static SVGs
+      const domain = PI_AUTH_PROVIDER_DOMAINS[piAuthProvider]
+      if (domain) return faviconUrl(domain)
+    }
+    return inferBrandIcon(baseUrl, hints)
+  }
+
+  if (providerType === 'pi_compat' || providerType === 'openai_compat') {
+    // Custom endpoints have no vendor field: `piAuthProvider` there is only a
+    // protocol hint ('openai'/'anthropic'). Inferring from URL/model/name must
+    // come first, otherwise every third-party endpoint wears the OpenAI logo.
+    const inferred = inferBrandIcon(baseUrl, hints)
+    if (inferred) return inferred
+    return providerType === 'openai_compat' ? providerIcons.openai : null
+  }
+
+  // A caller may pass a brand key directly (kanban provider groups do), then
+  // fall back to whatever the base URL / hints reveal.
+  const brand = matchBrand(providerType)
+  if (brand) return brandToIcon(brand)
+  return inferBrandIcon(baseUrl, hints)
 }
