@@ -294,12 +294,27 @@ export const RecordingToolSchema = z.object({
 });
 
 export const UnderstandToolSchema = z.object({
-  path: z.string().describe('The recording to read: a video or a screen capture. A relative path counts from the conversation folder.'),
-  prompt: z.string().describe('The question to answer about the recording.'),
-  mode: z.enum(['auto', 'video', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
+  help: z.boolean().optional()
+    .describe('true returns this tool’s guide — routes, samplers, costs — instead of asking a model; no path or prompt needed.'),
+  path: z.string().optional().describe('The recording to read: a video, a screen capture, or an audio file. A relative path counts from the conversation folder. Required unless help is true.'),
+  prompt: z.string().optional().describe('The question to answer about the recording. Required unless help is true.'),
+  mode: z.enum(['auto', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
     .describe('Name the route; omit for auto — the highest-fidelity route the settings allow. A route the file or settings cannot serve is refused.'),
+  sampling: z.enum(['auto', 'changes', 'timeline']).optional()
+    .describe(
+      'How frames are picked. auto (default): uniform on clips under a minute, movement-based above it. ' +
+        'changes: movement only — screen recordings, slide changes, sparse events (may skip a slow drift). ' +
+        'timeline: uniform — pacing matters (sport, dance, animation) or the scene changes too slowly. ' +
+        'The opening and closing frames are always included.',
+    ),
+  fps: z.number().min(0.1).max(10).optional()
+    .describe('With sampling=timeline: one frame every 1/fps seconds. Capped by `frames`.'),
+  from: z.number().min(0).optional()
+    .describe('Start of the window to ask about, in seconds from the start. Omit for the beginning.'),
+  to: z.number().min(0).optional()
+    .describe('End of the window, in seconds. Omit for the end.'),
   frames: z.union([z.number().int().min(0).max(12), z.literal('off')]).optional()
-    .describe('How many frames to read (default 4, max 12), or "off" to ignore the picture.'),
+    .describe('How many frames to read: default 4, growing to 12 as the recording gets longer (max 12); "off" ignores the picture.'),
   audio: z.boolean().optional().describe('false ignores the soundtrack.'),
 });
 
@@ -899,11 +914,11 @@ The decoder is Chromium's — no ffmpeg. mp4 (H.264), webm and most mov read; HE
 
 For pictures you already hold, compose: \`frames\` then \`call_llm\` with the images and the moment each came from. Speech-to-text is \`asr_tool transcribe\`.`,
 
-  understand_tool: `Ask a model one question about a recording — a video or a screen capture. One call.
+  understand_tool: `Ask a model one question about a recording — a video, a screen capture, or an audio file. One call, one recording.
 
-\`path\` is the recording (a relative path counts from the conversation folder), \`prompt\` is the question. The route is chosen from the person's settings: a short clip sent whole to an Omni model, frames + its sound, one modality, or speech recognition feeding a text model. \`mode\` names one of \`video\`, \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`; omit it for auto. \`frames\` caps how many pictures are read (default 4, max 12) or \`"off"\` ignores the picture; \`audio: false\` ignores the soundtrack. A route the file or settings cannot serve is refused rather than silently replaced. Up to 30 minutes.
+\`path\` is the recording (relative paths count from the conversation folder), \`prompt\` the question. Nothing is uploaded whole and nothing is extracted first: the call samples frames and compresses the soundtrack itself, then picks a route for the workspace's full-modal model — it hears sound, reads frames, or both; speech recognition can feed it words. Without it the call is refused. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit it for auto. \`sampling\` picks the moments: auto (default) is uniform under a minute and movement-based above; \`changes\` keeps only movement; \`timeline\` is uniform, with \`fps\` 0.1–10. The first and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 with length, max 12 — or \`"off"\`; \`audio: false\` ignores the soundtrack. A route the file or settings cannot serve is refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
 
-The decoder is Chromium's — no ffmpeg. To inspect or keep frames yourself, use \`recording_tool frames\`; for words alone, \`recording_tool audio\` then \`asr_tool transcribe\`.`,
+The answer comes back as text plus a short facts line — what it heard and how many frames it looked at. Decoding is Chromium's, so no ffmpeg. Call with \`help: true\` for the guide — routes, samplers and what each costs. Frames as files are \`recording_tool frames\`; words alone are \`recording_tool audio\` + \`asr_tool transcribe\`.`,
 
 
   html_tool: `Read and change an HTML file the way the editor sees it (one command per call).

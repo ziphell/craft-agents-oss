@@ -8,7 +8,7 @@
  */
 
 import { describe, it, expect } from 'bun:test'
-import { getOmniModel, getVisionModel, resolveImageModel, type LlmConnection } from '../llm-connections.ts'
+import { getVisionModel, resolveImageModel, type LlmConnection } from '../llm-connections.ts'
 
 function conn(overrides: Partial<LlmConnection>): LlmConnection {
   return {
@@ -116,40 +116,5 @@ describe('resolveImageModel', () => {
       defaultModel: 'b',
     })
     expect(resolveImageModel(c, 'a')).toBeUndefined()
-  })
-})
-
-describe('getOmniModel', () => {
-  it('returns the pick on an OpenAI-compatible endpoint', () => {
-    const c = conn({
-      models: ['qwen-omni'],
-      omniModel: 'qwen-omni',
-      customEndpoint: { api: 'openai-completions' },
-    })
-    expect(getOmniModel(c)).toBe('qwen-omni')
-  })
-
-  it('returns undefined when unset', () => {
-    expect(getOmniModel(conn({ models: ['qwen-omni'] }))).toBeUndefined()
-  })
-
-  it('treats a pick on an Anthropic-protocol custom endpoint as no pick', () => {
-    const c = conn({ omniModel: 'qwen-omni', customEndpoint: { api: 'anthropic-messages' } })
-    expect(getOmniModel(c)).toBeUndefined()
-  })
-
-  it('treats a pick on a built-in Anthropic connection as no pick', () => {
-    const c = conn({ providerType: 'anthropic', omniModel: 'qwen-omni' })
-    expect(getOmniModel(c)).toBeUndefined()
-  })
-
-  it('returns undefined when the pick is no longer listed', () => {
-    const c = conn({ models: ['other'], omniModel: 'qwen-omni' })
-    expect(getOmniModel(c)).toBeUndefined()
-  })
-
-  it('accepts any pick when the connection lists no models', () => {
-    const c = conn({ models: [], omniModel: 'qwen-omni' })
-    expect(getOmniModel(c)).toBe('qwen-omni')
   })
 })

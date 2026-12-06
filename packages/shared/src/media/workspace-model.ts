@@ -12,8 +12,11 @@
 
 import { getCredentialManager } from '../credentials/index.ts'
 import { loadStoredConfig } from '../config/index.ts'
-import { getOmniModel, canServeOmni, resolveImageModel, type LlmConnection } from '../config/llm-connections.ts'
+import { speaksOpenAiWire, resolveImageModel, type LlmConnection } from '../config/llm-connections.ts'
 import { asrConfigProblem, readAsrConfig } from './asr.ts'
+import { readOmniConfig } from './omni.ts'
+import { DEFAULT_OMNI_LIMITS, omniProvider, omniWire, type OmniLimits } from './omni-config.ts'
+import { readOmniSecret } from './secrets.ts'
 
 export interface WorkspaceModelAnswer {
   ok: boolean
@@ -32,8 +35,6 @@ export interface ConnectionShape {
   defaultModel?: string
   fastModel?: string
   visionModel?: string
-  /** The model that listens (audio) and reads short video for `call_llm`. */
-  omniModel?: string
   piAuthProvider?: string
   models?: Array<{ id: string; supportsImages?: boolean }>
   customEndpoint?: { api?: string }
@@ -63,22 +64,6 @@ export function pickDefaultConnection(connections: ConnectionShape[], preferred?
   return connections[0] ?? null
 }
 
-/**
- * The connection that can listen: one with a usable `omniModel`.
- *
- * "Usable" is the shared rule (`getOmniModel`): a pick on a connection whose wire cannot carry
- * audio is no pick, so two connections with the first misconfigured still finds the second.
- * No capability guess beyond that: sending a recording to a model that cannot hear it spends money
- * to learn nothing. No pick means a sentence asking for one, not a fallback to the text model.
- */
-export function pickOmniConnection(connections: ConnectionShape[], preferred?: string): ConnectionShape | null {
-  if (preferred) {
-    const named = connections.find((connection) => connection.slug === preferred)
-    if (named) return named
-  }
-  return connections.find((connection) => getOmniModel(connection)) ?? null
-}
-
 /** A stored connection, as the capability helpers see it. */
 const asConnection = (connection: ConnectionShape): LlmConnection => connection as unknown as LlmConnection
 
@@ -103,7 +88,7 @@ function baseOf(connection: ConnectionShape): string {
 
 function wireShape(connection: ConnectionShape): 'anthropic' | 'openai' {
   // One rule for both questions: only an OpenAI-compatible wire can carry media in the body.
-  return canServeOmni(connection) ? 'openai' : 'anthropic'
+  return speaksOpenAiWire(connection) ? 'openai' : 'anthropic'
 }
 
 export async function askWorkspaceModel(request: {
@@ -273,42 +258,59 @@ export async function askWorkspaceModel(request: {
   }
 }
 
-/** What the person's settings can currently do for `understand`. */
+/**
+ * What the person's settings can currently do for `understand`.
+ *
+ * Every route belongs to the one full-modal model configured in the workspace; nothing here looks
+ * at chat connections, so a call cannot silently borrow another connection's vision model.
+ */
 export interface UnderstandCapabilities {
-  /** A model that listens (and may take short video). */
+  /** The full-modal model is configured; every `understand` route needs this. */
   omni: boolean
-  /** A model that reads pictures, for the frames/transcript routes. */
-  vision: boolean
+  /** That model accepts the soundtrack. */
+  audio: boolean
+  /** That model accepts pictures/frames. */
+  images: boolean
   /** Speech-to-text is configured (local model installed, or a cloud provider chosen). */
   asr: boolean
 }
 
-/** The capability decision, once the connections and the recognition setting are known. */
-export function evaluateUnderstandCapabilities(
-  connections: ConnectionShape[],
-  asr: boolean,
-): UnderstandCapabilities {
-  const omni = pickOmniConnection(connections) !== null
-
-  // The same chain the picture calls use: explicit vision model, then the small model, then the
-  // main/default model. A main model that can see counts with no separate vision role.
-  const visionConnection = pickVisionConnection(connections) ?? connections[0] ?? null
-  const vision = Boolean(visionConnection && resolveImageModel(asConnection(visionConnection)))
-  return { omni, vision, asr }
+/** The capability decision, once the media settings are known. */
+export function evaluateUnderstandCapabilities(readiness: {
+  omni: boolean
+  audio: boolean
+  images: boolean
+  asr: boolean
+}): UnderstandCapabilities {
+  // Without a model there is nothing to route to, so a modality cannot outlive it.
+  return {
+    omni: readiness.omni,
+    audio: readiness.omni && readiness.audio,
+    images: readiness.omni && readiness.images,
+    asr: readiness.asr,
+  }
 }
 
 /** Read once per `understand`, so a strategy is chosen from what is actually configured. */
 export function understandCapabilities(): UnderstandCapabilities {
-  const stored = loadStoredConfig()
-  const connections = (stored?.llmConnections ?? []) as ConnectionShape[]
-
   let asr = false
   try {
     asr = asrConfigProblem(readAsrConfig().config) === undefined
   } catch {
     asr = false
   }
-  return evaluateUnderstandCapabilities(connections, asr)
+  let wire: ReturnType<typeof omniWire> = null
+  try {
+    wire = omniWire(readOmniConfig().config)
+  } catch {
+    wire = null
+  }
+  return evaluateUnderstandCapabilities({
+    omni: Boolean(wire?.model),
+    audio: wire?.inputs.audio ?? false,
+    images: wire?.inputs.images ?? false,
+    asr,
+  })
 }
 
 /**
@@ -330,15 +332,49 @@ export function isLocalBaseUrl(baseUrl?: string): boolean {
 
 /** Which media roles resolve to a model on this machine, for the masking policy. */
 export interface UnderstandLocality {
-  /** The omni connection is local, so raw audio/video do not leave the machine. */
+  /** The omni endpoint is local, so raw audio/video do not leave the machine. */
   omniLocal: boolean
 }
 
 export function understandLocality(): UnderstandLocality {
-  const stored = loadStoredConfig()
-  const connections = (stored?.llmConnections ?? []) as ConnectionShape[]
-  const omni = pickOmniConnection(connections)
-  return { omniLocal: omni ? isLocalBaseUrl(omni.baseUrl) : false }
+  let wire: ReturnType<typeof omniWire> = null
+  try {
+    wire = omniWire(readOmniConfig().config)
+  } catch {
+    wire = null
+  }
+  return { omniLocal: wire ? isLocalBaseUrl(wire.baseUrl) : false }
+}
+
+/**
+ * What the configured omni model can take of one recording, for `understand`.
+ *
+ * Two hours at 32 kbps would be 28.8 MB, larger than any provider takes, so the caller picks a
+ * bitrate that fits `bytes` — and refuses a length past `maxMs` rather than compressing it into
+ * something too degraded to answer from.
+ */
+export interface OmniAudioBudget {
+  bytes: number
+  maxMs: number
+  /** The provider's display name, for the sentence that explains a length refusal. */
+  providerName?: string
+}
+
+export function omniAudioBudget(): OmniAudioBudget {
+  try {
+    const wire = omniWire(readOmniConfig().config)
+    if (wire) {
+      const provider = omniProvider(wire.provider)
+      return {
+        bytes: wire.limits.audioBytes,
+        maxMs: wire.limits.maxAudioMs,
+        ...(provider ? { providerName: provider.name } : {}),
+      }
+    }
+  } catch {
+    // An unreadable settings file is the same as none: the conservative budget applies.
+  }
+  return { bytes: DEFAULT_OMNI_LIMITS.audioBytes, maxMs: DEFAULT_OMNI_LIMITS.maxAudioMs }
 }
 
 /** A resolved endpoint, for callers that already found the connection (a host, or a test). */
@@ -352,17 +388,25 @@ export interface OmniEndpoint {
 export interface OmniModelRequest {
   /** What to answer about the recording. */
   instruction: string
-  /** Frames, in time order, as data URLs or public URLs. */
-  images?: string[]
+  /**
+   * Frames, in time order.
+   *
+   * A frame with `atMs` is sent the way the providers' own video examples are written: a small
+   * text part naming the moment immediately before the picture, so the model reads "2.4 second"
+   * and that image as one thing instead of matching a distance list against a row of pictures.
+   */
+  images?: Array<string | { url: string; atMs?: number }>
   /** The recording's sound, compressed. */
   audio?: { data: Uint8Array; format: 'mp3' | 'wav' | 'm4a' | 'aac' }
-  /** A short clip sent as-is, so the model hears and sees it in sync. */
-  video?: { data: Uint8Array; format: string }
-  /** Explicit model id; otherwise the connection's `omniModel`. */
+  /** Explicit model id; otherwise the omni settings' pick. */
   model?: string
-  connectionSlug?: string
   /** Already resolved — skips config and the credential store. */
   endpoint?: OmniEndpoint
+  /**
+   * Whether `input_audio.data` is a `data:` URI. Resolved from the provider when omitted: Ark's
+   * Chat API takes the bare base64 string, DashScope's compatible mode a full data URI.
+   */
+  audioDataUri?: boolean
   fetchImpl?: typeof fetch
   timeoutMs?: number
   maxTokens?: number
@@ -372,7 +416,6 @@ export interface OmniModelAnswer {
   ok: boolean
   text?: string
   model?: string
-  connection?: string
   message?: string
 }
 
@@ -384,27 +427,16 @@ const AUDIO_MIME: Record<NonNullable<OmniModelRequest['audio']>['format'], strin
 }
 
 /**
- * How much media one omni request may carry.
+ * The strictest provider's ceilings, as plain numbers.
  *
- * These are our own ceilings, and the strictest provider sets them: Qwen-Omni (DashScope)
- * rejects a base64 media string at 10 MB, while Ark's base64 route allows 50 MB of video with a
- * 64 MB request body and 25 MB of audio. One budget for every omni connection therefore has to
- * fit the strictest one. Base64 grows a file by 4/3, so 7.5 MB of file is a 10 MB string.
- *
- * The point is to fail before a large upload, not to describe any single provider.
+ * `omniPayloadProblem` takes a provider's own budget, so these are only the floor: the numbers an
+ * unknown wire is held to. They also bound our product caps — `understand`'s 30-minute soundtrack
+ * — so the tool behaves the same whoever is configured.
  */
-export const OMNI_MAX_MEDIA_BASE64_BYTES = 10 * 1024 * 1024
-export const OMNI_MAX_VIDEO_BYTES = (OMNI_MAX_MEDIA_BASE64_BYTES * 3) / 4
-export const OMNI_MAX_AUDIO_BYTES = OMNI_MAX_VIDEO_BYTES
-/** Ark's request-body ceiling; the per-media limits above bind first on every other provider. */
-export const OMNI_MAX_BODY_BYTES = 64 * 1024 * 1024
-
-/**
- * One media file per request. Our rule, not a provider one: a video already carries its own
- * soundtrack, and capping at one media keeps the request valid on every omni provider we target.
- */
-export const OMNI_SINGLE_MEDIA_MESSAGE =
-  '一次只能带一个媒体文件：视频已经带音轨，去掉单独的音频引用。'
+export const OMNI_MAX_MEDIA_BASE64_BYTES = DEFAULT_OMNI_LIMITS.mediaBase64Bytes
+export const OMNI_MAX_AUDIO_BYTES = DEFAULT_OMNI_LIMITS.audioBytes
+/** The request-body ceiling; the per-media limits above bind first on every provider we target. */
+export const OMNI_MAX_BODY_BYTES = DEFAULT_OMNI_LIMITS.bodyBytes
 
 function megabytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
@@ -418,50 +450,42 @@ function base64Bytes(bytes: number): number {
 /**
  * Whether this request cannot be sent as described, and the sentence to say instead.
  *
- * Two kinds of rule, both checked before any config, credential or network work:
- * - shape: one media file per request — our own rule (a video already carries its soundtrack),
- *   which also keeps the request valid on every omni provider we target;
- * - size: the strictest provider's base64 limits (see the ceilings above). A request that would be
- *   rejected, or cost a long upload, should never reach the provider.
+ * The size ceilings are the configured provider's budget, checked before any credential or
+ * network work: a request that would be rejected, or cost a long upload, should never reach the
+ * provider.
  */
-export function omniPayloadProblem(payload: {
-  videoBytes?: number
-  audioBytes?: number
-  /** Length of the image data URLs / public URLs, in characters. */
-  imageChars?: number
-  /** Longest single image, in characters — providers cap each base64 string, not only the total. */
-  largestImageChars?: number
-  /** Length of the instruction, in characters. */
-  instructionChars?: number
-}): string | undefined {
-  if (payload.videoBytes && payload.audioBytes) return OMNI_SINGLE_MEDIA_MESSAGE
-  if (payload.videoBytes && payload.videoBytes > OMNI_MAX_VIDEO_BYTES) {
+export function omniPayloadProblem(
+  payload: {
+    audioBytes?: number
+    /** Length of the image data URLs / public URLs, in characters. */
+    imageChars?: number
+    /** Longest single image, in characters — providers cap each base64 string, not only the total. */
+    largestImageChars?: number
+    /** Length of the instruction, in characters. */
+    instructionChars?: number
+  },
+  limits: OmniLimits = DEFAULT_OMNI_LIMITS,
+): string | undefined {
+  if (payload.audioBytes && payload.audioBytes > limits.audioBytes) {
     return (
-      `视频 ${megabytes(payload.videoBytes)}，超过单次请求的 ${megabytes(OMNI_MAX_VIDEO_BYTES)} 上限：` +
-      '剪短后再试，或用 `understand_tool` 抽帧理解。'
-    )
-  }
-  if (payload.audioBytes && payload.audioBytes > OMNI_MAX_AUDIO_BYTES) {
-    return (
-      `音频 ${megabytes(payload.audioBytes)}，超过单次请求的 ${megabytes(OMNI_MAX_AUDIO_BYTES)}：` +
+      `音频 ${megabytes(payload.audioBytes)}，超过单次请求的 ${megabytes(limits.audioBytes)}：` +
       '压成 MP3 或剪短后再试。'
     )
   }
-  if (payload.largestImageChars && payload.largestImageChars > OMNI_MAX_MEDIA_BASE64_BYTES) {
+  if (payload.largestImageChars && payload.largestImageChars > limits.mediaBase64Bytes) {
     return (
       `单张图片的编码后大小约 ${megabytes(payload.largestImageChars)}，` +
-      `超过单次请求的 ${megabytes(OMNI_MAX_MEDIA_BASE64_BYTES)}：换一张更小的图片。`
+      `超过单次请求的 ${megabytes(limits.mediaBase64Bytes)}：换一张更小的图片。`
     )
   }
   const body =
-    base64Bytes(payload.videoBytes ?? 0) +
     base64Bytes(payload.audioBytes ?? 0) +
     (payload.imageChars ?? 0) +
     (payload.instructionChars ?? 0)
-  if (body > OMNI_MAX_BODY_BYTES) {
+  if (body > limits.bodyBytes) {
     return (
-      `这次请求的媒体合计约 ${megabytes(body)}，超过单次请求的 ${megabytes(OMNI_MAX_BODY_BYTES)} 上限：` +
-      '去掉一些引用，或把视频剪短。'
+      `这次请求的媒体合计约 ${megabytes(body)}，超过单次请求的 ${megabytes(limits.bodyBytes)} 上限：` +
+      '去掉一些引用再试。'
     )
   }
   return undefined
@@ -489,85 +513,78 @@ function chatText(payload: Record<string, unknown> | null): string {
  * Code and the pi adapters do not carry audio, so a listening question has its own wire.
  */
 export async function askOmniModel(request: OmniModelRequest): Promise<OmniModelAnswer> {
-  const imageChars = (request.images ?? []).map((url) => url.length)
-  const problem = omniPayloadProblem({
-    videoBytes: request.video?.data.byteLength,
-    audioBytes: request.audio?.data.byteLength,
-    imageChars: imageChars.reduce((sum, chars) => sum + chars, 0),
-    largestImageChars: imageChars.length ? Math.max(...imageChars) : undefined,
-    instructionChars: request.instruction.length,
-  })
-  if (problem) return { ok: false, message: problem }
-
   let endpoint = request.endpoint
-  let connectionSlug: string | undefined
+  // The size budget belongs to the provider: Ark takes a much larger body than DashScope's
+  // compatible mode. It is resolved with the wire below and the check runs after that, so a
+  // request the configured provider would accept is never refused by another one's ceiling.
+  let limits: OmniLimits = DEFAULT_OMNI_LIMITS
+  let audioDataUri = request.audioDataUri ?? false
 
   if (!endpoint) {
-    const stored = loadStoredConfig()
-    const connections = (stored?.llmConnections ?? []) as ConnectionShape[]
-    const connection = pickOmniConnection(connections, request.connectionSlug)
-    if (!connection) {
+    // The workspace's omni settings: one provider, its model, and the key saved under its id.
+    const wire = omniWire(readOmniConfig().config)
+    if (!wire) {
       return {
         ok: false,
         message:
-          '这个工作区还没有配置能理解音频/视频的模型：在 设置 → 模型 → 连接 → Omni model 里选一个（例如 Qwen-Omni），再试。',
+          '这个工作区还没有配置能理解音频/视频的模型：在 设置 → 模型 → 全模态理解 里选一个服务商（例如火山引擎或阿里云百炼），再试。',
       }
     }
-    connectionSlug = connection.slug
-    if (!canServeOmni(connection)) {
-      return {
-        ok: false,
-        connection: connection.slug,
-        message: `连接「${connection.name ?? connection.slug}」是 Anthropic 协议，不支持音频输入：换一个 OpenAI 兼容连接。`,
-      }
-    }
-    const model = request.model?.trim() || getOmniModel(connection) || ''
+    limits = wire.limits
+    audioDataUri = request.audioDataUri ?? wire.audioDataUri
+    const model = request.model?.trim() || wire.model
     if (!model) {
       return {
         ok: false,
-        connection: connection.slug,
-        message: `连接「${connection.name ?? connection.slug}」没有配置 Omni model：在设置里选一个，或用一个显式的模型名。`,
+        message: '全模态理解还没有填模型名：在 设置 → 模型 → 全模态理解 里补上，或用一个显式的模型名。',
       }
     }
-    const apiKey = await getCredentialManager().getLlmApiKey(connection.slug)
-    if (!apiKey) {
+    // A local OpenAI-compatible server usually has no key; the cloud presets require one.
+    const apiKey = (await readOmniSecret(wire.provider)) ?? ''
+    if (!apiKey && wire.provider !== 'openai') {
       return {
         ok: false,
-        connection: connection.slug,
-        message: `连接「${connection.name ?? connection.slug}」没有密钥：在设置里补上，然后重试。`,
+        message: `全模态理解（${wire.provider}）还没有密钥：在 设置 → 模型 → 全模态理解 里补上，然后重试。`,
       }
     }
-    const base = baseOf(connection)
-    if (!base) {
-      return {
-        ok: false,
-        connection: connection.slug,
-        message: `连接「${connection.name ?? connection.slug}」没有地址。`,
-      }
-    }
-    endpoint = { baseUrl: `${base}/chat/completions`, apiKey, model }
+    endpoint = { baseUrl: `${wire.baseUrl.replace(/\/+$/, '')}/chat/completions`, apiKey, model }
   }
+
+  const imageUrls = (request.images ?? []).map((image) => (typeof image === 'string' ? image : image.url))
+  const imageChars = imageUrls.map((url) => url.length)
+  const problem = omniPayloadProblem(
+    {
+      audioBytes: request.audio?.data.byteLength,
+      imageChars: imageChars.reduce((sum, chars) => sum + chars, 0),
+      largestImageChars: imageChars.length ? Math.max(...imageChars) : undefined,
+      instructionChars: request.instruction.length,
+    },
+    limits,
+  )
+  if (problem) return { ok: false, message: problem }
 
   const url = /\/chat\/completions$/.test(endpoint.baseUrl)
     ? endpoint.baseUrl
     : `${endpoint.baseUrl.replace(/\/+$/, '')}/chat/completions`
   const content: unknown[] = [{ type: 'text', text: request.instruction }]
   for (const image of request.images ?? []) {
-    content.push({ type: 'image_url', image_url: { url: image } })
+    // The moment goes immediately before its picture, the way the providers' own video examples
+    // are written — a local pair reads more reliably than a timeline list far above the images.
+    if (typeof image !== 'string' && image.atMs !== undefined) {
+      content.push({ type: 'text', text: `${(image.atMs / 1000).toFixed(1)} second` })
+    }
+    content.push({ type: 'image_url', image_url: { url: typeof image === 'string' ? image : image.url } })
   }
   if (request.audio) {
-    const data = Buffer.from(request.audio.data).toString('base64')
+    const base64 = Buffer.from(request.audio.data).toString('base64')
     content.push({
       type: 'input_audio',
       input_audio: {
-        data: `data:${AUDIO_MIME[request.audio.format]};base64,${data}`,
+        // Ark's Chat API wants the bare string; DashScope wants a data URI. The provider decides.
+        data: audioDataUri ? `data:${AUDIO_MIME[request.audio.format]};base64,${base64}` : base64,
         format: request.audio.format,
       },
     })
-  }
-  if (request.video) {
-    const data = Buffer.from(request.video.data).toString('base64')
-    content.push({ type: 'video_url', video_url: { url: `data:video/${request.video.format};base64,${data}` } })
   }
 
   const fetchImpl = request.fetchImpl ?? fetch
@@ -578,7 +595,11 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
   try {
     const response = await fetchImpl(url, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${endpoint.apiKey}`, 'Content-Type': 'application/json' },
+      // A local OpenAI-compatible server may have no key at all; an empty one is not sent.
+      headers: {
+        ...(endpoint.apiKey ? { Authorization: `Bearer ${endpoint.apiKey}` } : {}),
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({
         model: endpoint.model,
         messages: [{ role: 'user', content }],
@@ -592,7 +613,6 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
       return {
         ok: false,
         model: endpoint.model,
-        ...(connectionSlug ? { connection: connectionSlug } : {}),
         message:
           response.status === 401 || response.status === 403
             ? `模型「${endpoint.model}」的密钥被拒绝`
@@ -606,7 +626,6 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
       return {
         ok: false,
         model: endpoint.model,
-        ...(connectionSlug ? { connection: connectionSlug } : {}),
         message: `模型「${endpoint.model}」没有给出内容`,
       }
     }
@@ -614,13 +633,11 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
       ok: true,
       text,
       model: endpoint.model,
-      ...(connectionSlug ? { connection: connectionSlug } : {}),
     }
   } catch (error) {
     return {
       ok: false,
       model: endpoint.model,
-      ...(connectionSlug ? { connection: connectionSlug } : {}),
       message: controller.signal.aborted
         ? `模型「${endpoint.model}」在 ${Math.round(timeoutMs / 1000)} 秒内没有回答`
         : `连不上模型「${endpoint.model}」：${error instanceof Error ? error.message : String(error)}`,

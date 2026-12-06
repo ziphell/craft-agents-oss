@@ -117,9 +117,29 @@ export async function encodeMp3(options: {
 export async function encodeWavFileToMp3(
   path: string,
   bitrate: Mp3Bitrate = 32,
+  range?: { fromMs: number; toMs?: number },
 ): Promise<{ bytes: Uint8Array; durationMs: number }> {
   const pcm = readWavPcm(readFileSync(path))
-  const bytes = await encodeMp3({ channels: pcm.channels, sampleRate: pcm.sampleRate, bitrate })
-  const durationMs = Math.round(((pcm.channels[0]?.length ?? 0) / pcm.sampleRate) * 1000)
+  const sliced = range ? sliceWavPcm(pcm, range.fromMs, range.toMs) : pcm
+  const bytes = await encodeMp3({ channels: sliced.channels, sampleRate: sliced.sampleRate, bitrate })
+  const durationMs = Math.round(((sliced.channels[0]?.length ?? 0) / sliced.sampleRate) * 1000)
   return { bytes, durationMs }
+}
+
+/**
+ * The PCM of one window of a recording, in samples — `toMs` omitted means to the end.
+ *
+ * A window is cut here rather than with a decoder flag because the extractor always writes the
+ * whole soundtrack: slicing the samples it already produced costs nothing and needs no tool.
+ */
+export function sliceWavPcm(pcm: WavPcm, fromMs: number, toMs?: number): WavPcm {
+  const start = Math.max(0, Math.round((fromMs / 1000) * pcm.sampleRate))
+  const end =
+    toMs === undefined
+      ? undefined
+      : Math.max(start, Math.round((toMs / 1000) * pcm.sampleRate))
+  return {
+    sampleRate: pcm.sampleRate,
+    channels: pcm.channels.map((channel) => channel.subarray(start, end)),
+  }
 }

@@ -213,7 +213,8 @@
     "./masking/detect": "./src/masking/detect.ts",
     "./masking/types": "./src/masking/types.ts",
     "./masking/text-geometry": "./src/masking/text-geometry.ts",
-    "./agent/masking-hook": "./src/agent/masking-hook.ts"
+    "./agent/masking-hook": "./src/agent/masking-hook.ts",
+    "./media/omni-config": "./src/media/omni-config.ts"
   },
   "dependencies": {
     "@anush008/tokenizers": "^0.6.0",

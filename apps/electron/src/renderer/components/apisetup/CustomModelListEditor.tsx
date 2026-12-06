@@ -62,18 +62,6 @@ export interface CustomModelListEditorProps {
   visionModel?: string
   /** Called with the picked vision model, or `null` for "no pick". */
   onVisionModelChange: (id: string | null) => void
-  /**
-   * The omni/audio-capable model selection to show: the connection's `omniModel`.
-   * `''` = no pick (audio attachments are refused).
-   */
-  omniModel?: string
-  /** Called with the picked omni model, or `null` for "no pick". */
-  onOmniModelChange: (id: string | null) => void
-  /**
-   * The endpoint speaks Anthropic's protocol, which cannot carry audio in the body — an omni pick
-   * is treated as no pick (`canServeOmni`), so say so instead of storing a choice that is ignored.
-   */
-  omniCannotServe?: boolean
   disabled?: boolean
   /** Validation message shown under the list (e.g. "at least one model"). */
   error?: string | null
@@ -117,9 +105,6 @@ export function CustomModelListEditor({
   onFastModelChange,
   visionModel,
   onVisionModelChange,
-  omniModel,
-  onOmniModelChange,
-  omniCannotServe,
   disabled,
   error,
   idPrefix = 'custom-model',
@@ -154,9 +139,6 @@ export function CustomModelListEditor({
   const visionOptions = [...new Set(knownIds)]
   if (storedVision && !visionOptions.includes(storedVision)) visionOptions.push(storedVision)
 
-  const storedOmni = omniModel?.trim()
-  const omniOptions = [...new Set(knownIds)]
-  if (storedOmni && !omniOptions.includes(storedOmni)) omniOptions.push(storedOmni)
   // A pick the row itself flags as "no images" is a contradiction worth saying
   // out loud — the resolver treats it as "no pick".
   const visionCannotSee =
@@ -187,7 +169,6 @@ export function CustomModelListEditor({
     if (previousId === pickedDefaultId) onDefaultModelChange(nextId)
     if (previousId === storedFast) onFastModelChange(nextId)
     if (previousId === storedVision) onVisionModelChange(nextId)
-    if (previousId === storedOmni) onOmniModelChange(nextId)
   }
 
   const addRow = () => {
@@ -391,24 +372,6 @@ export function CustomModelListEditor({
       {visionCannotSee && (
         <p className="text-xs text-destructive">
           The selected vision model is marked as not accepting images — it will be ignored.
-        </p>
-      )}
-
-      <ModelPicker
-        id={`${idPrefix}-omni`}
-        label="Omni model"
-        value={storedOmni ?? ''}
-        options={omniOptions}
-        emptyOption="None"
-        optionNote={option => (knownIds.includes(option) ? undefined : 'not in the list')}
-        hint="Listens to recordings and reads short videos for call_llm — pick an audio-capable model (e.g. Qwen-Omni). Needs an OpenAI-compatible endpoint."
-        disabled={disabled}
-        onChange={next => onOmniModelChange(next || null)}
-      />
-      {omniCannotServe && storedOmni && (
-        <p className="text-xs text-destructive">
-          This endpoint speaks the Anthropic protocol, which cannot carry audio — the omni pick will
-          be ignored. Use an OpenAI-compatible endpoint.
         </p>
       )}
 

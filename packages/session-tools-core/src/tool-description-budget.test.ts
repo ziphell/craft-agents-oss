@@ -74,6 +74,21 @@ describe('tool description budgets', () => {
   })
 })
 
+describe('understand guide', () => {
+  const guide = () => readFileSync(join(GUIDES_DIR, 'understand-tools.md'), 'utf8')
+
+  it('is the file the help mode prints', () => {
+    expect(TOOL_DESCRIPTIONS.understand_tool).toContain('help: true')
+    expect(guide()).toContain('understand_tool')
+  })
+
+  it('documents every route and sampler the schema names', () => {
+    for (const name of ['frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames', 'sampling', 'fps']) {
+      expect(guide()).toContain(name)
+    }
+  })
+})
+
 /**
  * The guides are the other half of the budget: a brief may stay short only because the guide it names
  * holds the detail. The bundled folder is the source of truth — `~/.craft-agent/docs` is synced from

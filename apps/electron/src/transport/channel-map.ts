@@ -104,7 +104,6 @@ export const CHANNEL_MAP = {
   setTrafficLightsVisible: invoke(RPC_CHANNELS.window.SET_TRAFFIC_LIGHTS),
 
   // File operations
-  llmComplete: invoke(RPC_CHANNELS.llm.COMPLETE),
   asrConfig: invoke(RPC_CHANNELS.asr.CONFIG),
   asrConfigSave: invoke(RPC_CHANNELS.asr.CONFIG_SAVE),
   asrModels: invoke(RPC_CHANNELS.asr.MODELS),
@@ -112,6 +111,8 @@ export const CHANNEL_MAP = {
   asrDownloadStatus: invoke(RPC_CHANNELS.asr.DOWNLOAD_STATUS),
   asrDownloadCancel: invoke(RPC_CHANNELS.asr.DOWNLOAD_CANCEL),
   asrTranscribe: invoke(RPC_CHANNELS.asr.TRANSCRIBE),
+  omniConfig: invoke(RPC_CHANNELS.omni.CONFIG),
+  omniConfigSave: invoke(RPC_CHANNELS.omni.CONFIG_SAVE),
   imgOcr: invoke(RPC_CHANNELS.img.OCR),
   traceUsage: invoke(RPC_CHANNELS.trace.USAGE),
   tracePrune: invoke(RPC_CHANNELS.trace.PRUNE),

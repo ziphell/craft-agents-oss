@@ -144,8 +144,6 @@ export function apiSetupMethodToConnectionSetup(
     connectionFastModel?: string | null
     /** Explicit vision model; absent = not picked, null = cleared. */
     connectionVisionModel?: string | null
-    /** Explicit omni/audio-capable model; absent = not picked, null = cleared. */
-    connectionOmniModel?: string | null
     /** Model ids, or ids with per-model parameters for custom endpoints. */
     models?: ConnectionModelEntry[]
     piAuthProvider?: string
@@ -170,7 +168,6 @@ export function apiSetupMethodToConnectionSetup(
         defaultModel: options.connectionDefaultModel,
         fastModel: options.connectionFastModel,
         visionModel: options.connectionVisionModel,
-        omniModel: options.connectionOmniModel,
         models: options.models,
         customEndpoint: options.customEndpoint,
       }
@@ -194,7 +191,6 @@ export function apiSetupMethodToConnectionSetup(
         defaultModel: options.connectionDefaultModel,
         fastModel: options.connectionFastModel,
         visionModel: options.connectionVisionModel,
-        omniModel: options.connectionOmniModel,
         models: options.models,
         piAuthProvider: options.piAuthProvider,
         modelSelectionMode: options.modelSelectionMode,
@@ -264,8 +260,6 @@ export function useOnboarding({
       connectionFastModel?: string | null
       /** Explicit vision model; absent = not picked, null = cleared. */
       connectionVisionModel?: string | null
-      /** Explicit omni/audio-capable model; absent = not picked, null = cleared. */
-      connectionOmniModel?: string | null
       /** Model ids, or ids with per-model parameters for custom endpoints. */
       models?: ConnectionModelEntry[]
       piAuthProvider?: string
@@ -295,7 +289,6 @@ export function useOnboarding({
         connectionDefaultModel: options?.connectionDefaultModel,
         connectionFastModel: options?.connectionFastModel,
         connectionVisionModel: options?.connectionVisionModel,
-        connectionOmniModel: options?.connectionOmniModel,
         models: options?.models,
         piAuthProvider: options?.piAuthProvider,
         modelSelectionMode: options?.modelSelectionMode,
@@ -422,7 +415,6 @@ export function useOnboarding({
           connectionDefaultModel: data.connectionDefaultModel,
           connectionFastModel: data.connectionFastModel,
           connectionVisionModel: data.connectionVisionModel,
-          connectionOmniModel: data.connectionOmniModel,
           models: data.models,
           piAuthProvider: data.piAuthProvider,
           modelSelectionMode: data.modelSelectionMode,
@@ -445,7 +437,6 @@ export function useOnboarding({
           connectionDefaultModel: data.connectionDefaultModel,
           connectionFastModel: data.connectionFastModel,
           connectionVisionModel: data.connectionVisionModel,
-          connectionOmniModel: data.connectionOmniModel,
           models: data.models,
           piAuthProvider: data.piAuthProvider,
           modelSelectionMode: data.modelSelectionMode,
@@ -515,7 +506,6 @@ export function useOnboarding({
         connectionDefaultModel: data.connectionDefaultModel,
         connectionFastModel: data.connectionFastModel,
         connectionVisionModel: data.connectionVisionModel,
-        connectionOmniModel: data.connectionOmniModel,
         models: data.models,
         piAuthProvider: data.piAuthProvider,
         modelSelectionMode: data.modelSelectionMode,

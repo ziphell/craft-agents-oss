@@ -8,6 +8,7 @@ import { registerBrowserProfileHandlers } from './browser-profiles'
 import { registerDecisionsHandlers } from './decisions'
 import { registerFilesHandlers } from './files'
 import { registerAsrHandlers } from './asr'
+import { registerOmniHandlers } from './omni'
 import { registerImgHandlers } from './img'
 import { registerTraceHandlers } from './trace'
 import { registerLabelsHandlers } from './labels'
@@ -52,6 +53,7 @@ export function registerCoreRpcHandlers(
   registerDecisionsHandlers(server, deps)
   registerFilesHandlers(server, deps)
   registerAsrHandlers(server, deps)
+  registerOmniHandlers(server, deps)
   registerImgHandlers(server, deps)
   registerTraceHandlers(server, deps)
   registerLabelsHandlers(server, deps)

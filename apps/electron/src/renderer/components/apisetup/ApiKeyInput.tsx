@@ -62,11 +62,6 @@ export interface ApiKeySubmitData {
    * understanding). Absent = leave as is, `null` = no pick, an id = the pick.
    */
   connectionVisionModel?: string | null
-  /**
-   * Omni/audio-capable model for this connection (listens to recordings for
-   * call_llm). Same tri-state as the vision model.
-   */
-  connectionOmniModel?: string | null
   /** Model ids, or ids with per-model parameters for custom endpoints. */
   models?: ConnectionModelEntry[]
   piAuthProvider?: string
@@ -107,8 +102,6 @@ export interface ApiKeyInputProps {
     fastModel?: string
     /** Vision model; unset = not picked (the chain follows the small/current model). */
     visionModel?: string
-    /** Omni/audio-capable model; unset = not picked (audio attachments are refused). */
-    omniModel?: string
     activePreset?: string
     /** Model ids, or ids with per-model parameters for custom endpoints. */
     models?: ConnectionModelEntry[]
@@ -247,8 +240,6 @@ export function ApiKeyInput({
   // Vision model pick. Same tri-state as the fast model: `undefined` untouched,
   // `null` cleared, a string the pick.
   const [connectionVisionModel, setConnectionVisionModel] = useState<string | null | undefined>(initialValues?.visionModel)
-  // Omni model pick, same tri-state as the vision model.
-  const [connectionOmniModel, setConnectionOmniModel] = useState<string | null | undefined>(initialValues?.omniModel)
   const [customApi, setCustomApi] = useState<CustomEndpointApi>(initialValues?.customApi ?? 'openai-completions')
   // Custom endpoint connections edit models as rows (id + parameters), so the
   // stored entries are kept as-is instead of being flattened to a comma list.
@@ -609,7 +600,6 @@ export function ApiKeyInput({
       // `null` = cleared, i.e. follow the default model.
       connectionFastModel: isCustomEndpointForm ? connectionFastModel : undefined,
       connectionVisionModel: isCustomEndpointForm ? connectionVisionModel : undefined,
-      connectionOmniModel: isCustomEndpointForm ? connectionOmniModel : undefined,
       models: modelsPayload,
       piAuthProvider: resolvedPiAuthProvider,
       modelSelectionMode: isPiApiKeyFlow
@@ -1043,9 +1033,6 @@ export function ApiKeyInput({
             onFastModelChange={setConnectionFastModel}
             visionModel={connectionVisionModel ?? ''}
             onVisionModelChange={setConnectionVisionModel}
-            omniModel={connectionOmniModel ?? ''}
-            onOmniModelChange={setConnectionOmniModel}
-            omniCannotServe={customApi === 'anthropic-messages'}
             disabled={isDisabled}
             error={modelError}
           />

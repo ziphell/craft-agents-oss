@@ -88,6 +88,23 @@ describe('masking settings', () => {
     expect(from).toMatchObject({ seal: 'session' });
   });
 
+  it('defaults audio filtering on and rejects a non-boolean', () => {
+    expect(normalizeMaskingSettings({}).settings.audioFiltering).toBe(true);
+    const bad = normalizeMaskingSettings({ audioFiltering: 'no' as never });
+    expect(bad.settings.audioFiltering).toBe(true);
+    expect(bad.issues).toEqual([{ field: 'audioFiltering', reason: 'wrong-type' }]);
+  });
+
+  it('captures and resolves audio filtering per layer', () => {
+    expect(normalizeMaskingOverride({ audioFiltering: false }).settings).toEqual({ audioFiltering: false });
+    const { settings, from } = resolveMaskingSettings({
+      session: { audioFiltering: false },
+      workspace: { audioFiltering: true },
+    });
+    expect(settings.audioFiltering).toBe(false);
+    expect(from).toMatchObject({ audioFiltering: 'session' });
+  });
+
   it('resolves type switches per type and fills missing ones as enabled', () => {
     const { settings, from } = resolveMaskingSettings({
       project: { types: { PHN: false } },

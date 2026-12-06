@@ -48,6 +48,7 @@ import {
   SettingsInput,
 } from '@/components/settings'
 import { AsrSection } from '@/components/settings/AsrSection'
+import { OmniSection } from '@/components/settings/OmniSection'
 import { MaskingSection } from '@/components/settings/MaskingSection'
 import { useOnboarding } from '@/hooks/useOnboarding'
 import { RtkUpdateDialog, type RtkStatusInfo } from '@/components/RtkUpdateDialog'
@@ -880,7 +881,6 @@ export default function AiSettingsPage() {
         : modelStr,
       fastModel: connection.fastModel,
       visionModel: connection.visionModel,
-      omniModel: connection.omniModel,
       activePreset: isCustomEndpointConnection ? 'custom' : (connection.piAuthProvider || undefined),
       // Pass the stored entries themselves (not just ids): the custom endpoint
       // editor edits per-model parameters, and unknown keys must survive a save.
@@ -1858,6 +1858,9 @@ export default function AiSettingsPage() {
 
               {/* Speech to text — after the decision model, where the page's other doors end. */}
               <AsrSection />
+
+              {/* The model that listens and watches for `understand_tool` — one workspace pick, beside recognition. */}
+              <OmniSection />
 
 
               {/* API Setup Fullscreen Overlay */}

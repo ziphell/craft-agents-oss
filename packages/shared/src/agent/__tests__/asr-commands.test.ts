@@ -112,8 +112,36 @@ describe('asr_tool', () => {
       maskingEnabled: true,
     })
 
-    expect(result.output).toContain('掩码已开启')
+    expect(result.output).toContain('拦截音频已开启')
     expect(calls).toBe(0)
+  })
+
+  it('allows cloud transcription under masking when audio filtering is off', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const recording = join(dir, 'assets', 'a2.wav')
+    writeFileSync(recording, 'not-really-wav')
+
+    let calls = 0
+    const fetchImpl = (async () => {
+      calls += 1
+      return new Response(JSON.stringify({ result: { text: 'hello' }, audio_info: { duration: 1000 } }), {
+        status: 200,
+        headers: { 'X-Api-Status-Code': '20000000' },
+      })
+    }) as unknown as typeof fetch
+
+    const result = await executeAsrToolCommand({
+      command: ['transcribe', recording],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', { provider: 'doubao' }),
+      cloudKey: 'k',
+      fetchImpl,
+      maskingEnabled: true,
+      audioFiltering: false,
+    })
+
+    expect(calls).toBe(1)
+    expect(result.output).toContain('hello')
   })
 
   it('refuses an output name it cannot write, before spending a request', async () => {

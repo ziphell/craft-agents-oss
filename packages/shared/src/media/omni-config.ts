@@ -1,0 +1,231 @@
+/**
+ * Where recordings are understood: one omni model, chosen for the whole workspace.
+ *
+ * Understanding is not a chat connection's job — the model that listens (and reads short video)
+ * answers `understand_tool` and nothing else, so it keeps its own small file
+ * (`~/.craft-agent/omni.json`) and its own key, the same way recognition keeps `asr.json`.
+ *
+ * Omni models are few, and every one we target speaks the same wire — OpenAI-style
+ * `chat/completions` with `input_audio` / `video_url` — so the providers are written down here as
+ * presets rather than discovered. The OpenAI-compatible entry is the escape hatch: a relay, or a
+ * local server (vLLM and the like), whose address the person may set and whose key is usually
+ * empty.
+ *
+ * This module is deliberately pure: the settings page imports it, and nothing here touches the
+ * disk. Reading and writing live in `omni.ts`.
+ */
+
+/**
+ * How much one request may carry, per provider.
+ *
+ * These are the provider's own ceilings, not our preference: Ark takes a far larger audio body
+ * than DashScope's compatible mode, whose 10 MB base64 string binds first. Sizes are raw file
+ * bytes except `mediaBase64Bytes`, which is the encoded string a provider actually rejects —
+ * base64 grows a file by 4/3, so a 7.5 MB file becomes a 10 MB string.
+ */
+/**
+ * What the model accepts besides text.
+ *
+ * Understanding no longer borrows a vision connection: the model configured here answers every
+ * route, so whether it hears, sees, or both is part of its definition. The presets are full omni
+ * models; an OpenAI-compatible server may be a multimodal model without an audio path, and the
+ * person declares that instead of the request discovering it with a 400.
+ */
+export interface OmniInputs {
+  /** The model accepts `input_audio`. */
+  audio: boolean
+  /** The model accepts `image_url` frames. */
+  images: boolean
+}
+
+export interface OmniLimits {
+  /** Longest single media string, base64-encoded (also what per-image checks use). */
+  mediaBase64Bytes: number
+  /** Raw audio file. */
+  audioBytes: number
+  /**
+   * How much audio one request may carry, in milliseconds.
+   *
+   * A provider cap, or a stricter product one: DashScope accepts three hours but only 10 MB of
+   * base64, so past half an hour the soundtrack would have to drop to 8 kbps to fit. Thirty
+   * minutes keeps it at 32 kbps, which is the quality this tool is for.
+   */
+  maxAudioMs: number
+  /** Whole JSON request body. */
+  bodyBytes: number
+}
+
+const MB = 1024 * 1024
+const MINUTE = 60_000
+
+/**
+ * What an unknown wire gets: the strictest provider we target (DashScope's compatible mode).
+ *
+ * Being conservative there refuses a request Ark would have taken, which is the safe direction —
+ * the other one spends an upload to learn the provider said no.
+ */
+export const DEFAULT_OMNI_LIMITS: OmniLimits = {
+  mediaBase64Bytes: 10 * MB,
+  audioBytes: (10 * MB * 3) / 4,
+  maxAudioMs: 30 * MINUTE,
+  bodyBytes: 64 * MB,
+}
+
+/** The omni providers this app calls, wire and all. */
+export const OMNI_PROVIDERS = [
+  {
+    id: 'volcengine',
+    name: '火山引擎（Doubao Seed）',
+    docs: 'https://www.volcengine.com/docs/82379/1520757',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    models: ['doubao-seed-2-1-lite-260915', 'doubao-seed-2-0-lite-260428', 'doubao-seed-2-0-mini-260428'],
+    // Ark's base64 route: 25 MB of audio, 120 minutes, a 64 MB request body.
+    limits: {
+      mediaBase64Bytes: 50 * MB,
+      audioBytes: 25 * MB,
+      maxAudioMs: 120 * MINUTE,
+      bodyBytes: 64 * MB,
+    },
+    // Chat API takes the bare base64 string in `input_audio.data`; only its Responses API takes a
+    // `data:` URI (in `audio_url`).
+    audioDataUri: false,
+    inputs: { audio: true, images: true },
+  },
+  {
+    id: 'bailian',
+    name: '阿里云百炼（Qwen Omni）',
+    docs: 'https://docs.bailian.console.aliyun.com/zh/model-studio/qwen-api-via-openai-chat-completions',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    // `qwen3.8-omni-flash` is the one that fits this tool: 3 hours of audio, multiple media in
+    // one request. Qwen3-Omni-Flash is deliberately absent — 20 minutes of audio and "text plus a
+    // single medium", so it cannot take frames and a soundtrack together.
+    models: ['qwen3.8-omni-flash'],
+    // Compatible mode rejects a base64 media string at 10 MB; the file ceilings follow from that.
+    limits: DEFAULT_OMNI_LIMITS,
+    // Compatible mode wants `input_audio.data` as a full `data:audio/...;base64,...` URI.
+    audioDataUri: true,
+    inputs: { audio: true, images: true },
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI 兼容',
+    docs: '',
+    // A server on this machine that speaks OpenAI's chat completions with audio/video parts (vLLM
+    // and the like); the person may point this at a relay instead.
+    baseUrl: 'http://127.0.0.1:8000/v1',
+    // No catalogue: the server names its own model.
+    models: [] as string[],
+    // Nothing is known about a server we have never seen, so the strictest budget applies.
+    limits: DEFAULT_OMNI_LIMITS,
+    // The OpenAI shape: bare base64 in `input_audio.data`, the format named beside it.
+    audioDataUri: false,
+    // A server we have never seen: assume it is what the section says it is until the person
+    // declares otherwise.
+    inputs: { audio: true, images: true },
+  },
+] as const
+
+export type OmniProvider = (typeof OMNI_PROVIDERS)[number]['id']
+
+export interface OmniConfig {
+  version: 1
+  /**
+   * Absent means "not configured": `understand_tool` then answers from frames and transcripts
+   * instead of failing. There is no fallback provider — a name this app does not know is dropped.
+   */
+  provider?: OmniProvider
+  /**
+   * The address of the OpenAI-compatible server; empty means its default on this machine. The
+   * preset providers ignore it: a fixed wire must not become another vendor's wire because a URL
+   * was left behind.
+   */
+  baseUrl?: string
+  /**
+   * The model id. On a preset provider this is one of its catalogue (empty means the first entry);
+   * on the OpenAI-compatible wire it is whatever the server answers to, and is required.
+   */
+  model?: string
+  /**
+   * OpenAI-compatible only: whether the server's model accepts `input_audio`. Absent means yes;
+   * a preset provider's own definition wins.
+   */
+  inputAudio?: boolean
+  /**
+   * OpenAI-compatible only: whether the server's model accepts pictures (`image_url`). Absent
+   * means yes; a preset provider's own definition wins.
+   */
+  inputImages?: boolean
+}
+
+/** What a person who has configured nothing gets: no omni model, and that is a valid choice. */
+export const DEFAULT_OMNI_CONFIG: OmniConfig = { version: 1 }
+
+const text = (value: unknown): string | undefined => {
+  const trimmed = typeof value === 'string' ? value.trim() : ''
+  return trimmed || undefined
+}
+
+/** A provider by id, or null for a name this app does not know how to call. */
+export function omniProvider(value: string | undefined) {
+  const wanted = value?.trim()
+  return OMNI_PROVIDERS.find((provider) => provider.id === wanted) ?? null
+}
+
+/**
+ * The wire these settings resolve to: the base URL, model and size budget a request will use.
+ *
+ * Null means not configured — the caller falls back to the vision/transcript routes rather than
+ * guessing a provider. A preset's own base URL always wins; the OpenAI-compatible wire takes the
+ * person's address, or its local default.
+ */
+export function omniWire(
+  config: OmniConfig,
+): {
+  provider: OmniProvider
+  baseUrl: string
+  model: string
+  limits: OmniLimits
+  /** Whether `input_audio.data` carries a `data:` URI or the bare base64 string. */
+  audioDataUri: boolean
+  /** What this model accepts besides text. */
+  inputs: OmniInputs
+} | null {
+  const provider = omniProvider(config.provider)
+  if (!provider) return null
+  const openai = provider.id === 'openai'
+  const baseUrl = (openai && config.baseUrl?.trim()) || provider.baseUrl
+  const model = config.model?.trim() || provider.models[0] || ''
+  // A preset is what it is; the escape hatch is the one place a person declares capability.
+  const inputs: OmniInputs = openai
+    ? { audio: config.inputAudio !== false, images: config.inputImages !== false }
+    : provider.inputs
+  return {
+    provider: provider.id,
+    baseUrl,
+    model,
+    limits: provider.limits,
+    audioDataUri: provider.audioDataUri,
+    inputs,
+  }
+}
+
+/** A file on disk read as the settings this app understands; unknown keys are dropped. */
+export function normalizeOmniConfig(value: unknown): OmniConfig {
+  const source = (value ?? {}) as Record<string, unknown>
+  const provider = omniProvider(text(source.provider))
+  const baseUrl = text(source.baseUrl)
+  const model = text(source.model)
+  const inputAudio = typeof source.inputAudio === 'boolean' ? source.inputAudio : undefined
+  const inputImages = typeof source.inputImages === 'boolean' ? source.inputImages : undefined
+  return {
+    version: 1,
+    ...(provider ? { provider: provider.id } : {}),
+    // Kept across providers so switching away and back does not lose them; only the
+    // OpenAI-compatible wire reads the address and the two capability flags, and a preset reads
+    // its own catalogue entry and definition.
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(model ? { model } : {}),
+    ...(inputAudio !== undefined ? { inputAudio } : {}),
+    ...(inputImages !== undefined ? { inputImages } : {}),
+  }
+}

@@ -153,6 +153,11 @@ export interface AsrCommandArgs {
    * masked session must not send the recording to it; local recognition still runs.
    */
   maskingEnabled?: boolean
+  /**
+   * Whether raw audio is kept off cloud routes. Missing means on; `false` lets a masked session
+   * explicitly send the recording to cloud recognition (the transcript is still masked).
+   */
+  audioFiltering?: boolean
   /** Report the cloud hand-off at the moment it happens; local recognition never calls it. */
   onEgress?: (event: TraceEgressEvent) => void
   /** Report the recognition call — local or cloud — as a trace drill-down. */
@@ -207,6 +212,7 @@ export async function executeAsrToolCommand(args: AsrCommandArgs): Promise<Brows
       ...(args.cloudKey !== undefined ? { cloudKey: args.cloudKey } : {}),
       ...(language ? { language } : {}),
       ...(args.maskingEnabled ? { maskingEnabled: true } : {}),
+      ...(args.audioFiltering === false ? { audioFiltering: false } : {}),
       ...(args.fetchImpl ? { fetchImpl: args.fetchImpl } : {}),
       cwd: roots.sessionDir,
       toolName: 'asr_tool',

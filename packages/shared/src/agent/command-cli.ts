@@ -447,6 +447,13 @@ export interface ToolCommandArgs {
     maskImage?: (data: string, mimeType: string) => Promise<{ data: string; mimeType: string }>
     maskText?: (text: string) => Promise<string>
   }
+  /** Whether this session's masking is on — `asr_tool` refuses cloud recognition while it is. */
+  maskingEnabled?: boolean
+  /**
+   * Whether raw audio is kept off cloud routes. Missing means on; `false` is the person's explicit
+   * choice to let a recording leave for cloud ASR while masking is still on for text and frames.
+   */
+  audioFiltering?: boolean
   /** Where a relative `--file` path is counted from (the workspace root). */
   workspaceRootPath?: string
   /**

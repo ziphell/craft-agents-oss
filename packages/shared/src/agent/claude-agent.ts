@@ -1264,6 +1264,7 @@ export class ClaudeAgent extends BaseAgent {
       maskImageFn: (data, mimeType) => this.maskOutboundImage(data, mimeType),
       maskTextFn: (text) => this.maskOutboundFileText(text),
       maskingEnabledFn: () => this.config.session?.masking?.enabled === true,
+      audioFilteringFn: () => this.config.session?.masking?.audioFiltering !== false,
       traceEgress: (event) => {
         void traceToolEgress(
           { sessionDir: this.traceSessionDir(), backend: 'claude', ...this.traceIdentity() },

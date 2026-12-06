@@ -21,6 +21,8 @@ export interface AsrToolOptions {
   getSessionInfo?: () => { projectId?: string; workingDirectory?: string } | null;
   /** Whether this session's masking switch is on — cloud recognition is refused when it is. */
   getMaskingEnabled?: () => boolean;
+  /** Whether raw audio is kept off cloud routes. Missing means on. */
+  getAudioFiltering?: () => boolean;
   /** Report a cloud hand-off at the moment it happens. */
   onEgress?: (event: TraceEgressEvent) => void;
   /** Report the recognition call (local or cloud) as a trace drill-down. */
@@ -49,6 +51,7 @@ export function createAsrTools(options: AsrToolOptions) {
             ...(options.sessionId ? { sessionId: options.sessionId } : {}),
             ...(options.getSessionInfo ? { getSessionInfo: options.getSessionInfo } : {}),
             ...(options.getMaskingEnabled?.() === true ? { maskingEnabled: true } : {}),
+            ...(options.getAudioFiltering?.() === false ? { audioFiltering: false } : {}),
             ...(options.onEgress ? { onEgress: options.onEgress } : {}),
             ...(options.onDrillDown ? { onDrillDown: options.onDrillDown } : {}),
             ...(toolUseId ? { traceParentToolUseId: toolUseId } : {}),

@@ -27,6 +27,18 @@ export const RPC_CHANNELS = {
   },
 
   /**
+   * The workspace's omni model — the one that listens to recordings and reads short video for
+   * `understand_tool`. One provider with its own file and key, beside recognition's `asr.json`;
+   * these channels are what the settings page reads.
+   */
+  omni: {
+    /** The settings, where they are read from, and what cannot be read. */
+    CONFIG: "omni:config",
+    /** Write the settings back, and the provider key when one was typed. */
+    CONFIG_SAVE: "omni:config:save",
+  },
+
+  /**
    * Reading and changing a picture on this machine.
    *
    * Pixel arithmetic (crop, rotate, flip, resize) runs in the renderer, which already decodes every
@@ -303,14 +315,6 @@ export const RPC_CHANNELS = {
     HAS_CLAUDE_OAUTH_STATE: "onboarding:hasClaudeOAuthState",
     CLEAR_CLAUDE_OAUTH_STATE: "onboarding:clearClaudeOAuthState",
     DEFER_SETUP: "onboarding:deferSetup",
-  },
-  /**
-   * One prompt in, one answer out.
-   *
-   * Not streamed: the caller writes the whole answer as a single file.
-   */
-  llm: {
-    COMPLETE: "llm:complete",
   },
   llmConnections: {
     LIST: "LLM_Connection:list",

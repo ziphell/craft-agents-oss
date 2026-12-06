@@ -819,23 +819,6 @@ export interface ElectronAPI {
     callback: (summary: UnreadSummary) => void,
   ): () => void;
 
-  /** One prompt, answered as text by a named connection and model (both are required). Files are read here, never sent over the wire. */
-  llmComplete(request: {
-    prompt: string;
-    /** Files to read; images/audio/video are sent as media, text files become context. */
-    paths?: string[];
-    connectionSlug?: string;
-    model?: string;
-    systemPrompt?: string;
-    maxTokens?: number;
-  }): Promise<{
-    ok: boolean;
-    text?: string;
-    model?: string;
-    connection?: string;
-    via?: string;
-    message?: string;
-  }>;
   /** Speech to text: settings, models, and one recording read back as words. */
   asrConfig(): Promise<{
     config: import("@craft-agent/shared/media").AsrConfig;
@@ -886,6 +869,26 @@ export interface ElectronAPI {
   }>;
   asrDownloadCancel(): Promise<{
     status: import("@craft-agent/shared/media").ModelDownloadStatus;
+  }>;
+  /** The workspace's omni model: settings, and the key status of the chosen provider. */
+  omniConfig(): Promise<{
+    config: import("@craft-agent/shared/media").OmniConfig;
+    path: string;
+    problem?: string;
+    /** Whether the chosen provider already has a key in the credential store. */
+    hasKey: boolean;
+  }>;
+  omniConfigSave(request: {
+    config: import("@craft-agent/shared/media").OmniConfig;
+    /** A key typed in the form; omitted or empty keeps the stored one. */
+    apiKey?: string;
+    /** Forget the stored key for the chosen provider. */
+    clearKey?: boolean;
+  }): Promise<{
+    ok: boolean;
+    config?: import("@craft-agent/shared/media").OmniConfig;
+    hasKey?: boolean;
+    message?: string;
   }>;
   /** One recording's words — `asr_tool transcribe` behind a card's button, so local or cloud is the person's setting. */
   asrTranscribe(request: {

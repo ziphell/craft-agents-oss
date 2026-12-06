@@ -96,7 +96,6 @@ const LlmConnectionSchema = z.object({
   defaultModel: z.string().optional(),
   fastModel: z.string().optional(),
   visionModel: z.string().optional(),
-  omniModel: z.string().optional(),
   modelSelectionMode: z.enum(['automaticallySyncedFromProvider', 'userDefined3Tier']).optional(),
   customEndpoint: CustomEndpointSchema.optional(),
   createdAt: z.number(),

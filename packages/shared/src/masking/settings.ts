@@ -37,6 +37,14 @@ export interface MaskingSettings {
    * keeps only the PII spans, at the cost of leaving unrecognized seal text in the picture.
    */
   seal: boolean;
+  /**
+   * Keep raw audio off cloud routes while masking is on.
+   *
+   * Audio cannot be masked: cloud speech recognition and a remote omni model receive the original
+   * sound, including anything said in it. On by default; turning it off is the explicit choice that
+   * lets those routes run while text and pictures stay masked.
+   */
+  audioFiltering: boolean;
   /** Rasterised page width in pixels, read only for pages that have no text layer. */
   pdfPageWidth: number;
 }
@@ -55,6 +63,8 @@ export type MaskingSettingsInput = {
   types?: TypeOverrides;
   /** Whole-seal coverage. Missing inherits; `false` leaves only PII spans. */
   seal?: boolean;
+  /** Raw audio may leave for cloud ASR / a remote omni model. Missing inherits; default on. */
+  audioFiltering?: boolean;
   pdfPageWidth?: number;
 };
 
@@ -94,6 +104,7 @@ export const DEFAULT_MASKING_SETTINGS: MaskingSettings = {
   terms: [],
   types: ALL_TYPES_ENABLED,
   seal: true,
+  audioFiltering: true,
   pdfPageWidth: PDF_PAGE_WIDTH.default,
 };
 
@@ -210,6 +221,13 @@ export function normalizeMaskingSettings(input: unknown): NormalizedSettings {
   if (raw.seal !== undefined && typeof raw.seal !== 'boolean') {
     issues.push({ field: 'seal', reason: 'wrong-type' });
   }
+  const audioFiltering =
+    typeof raw.audioFiltering === 'boolean'
+      ? raw.audioFiltering
+      : DEFAULT_MASKING_SETTINGS.audioFiltering;
+  if (raw.audioFiltering !== undefined && typeof raw.audioFiltering !== 'boolean') {
+    issues.push({ field: 'audioFiltering', reason: 'wrong-type' });
+  }
   // Clamped rather than refused: a stored 3000 is a typo, not a reason to stop masking.
   const wanted =
     typeof raw.pdfPageWidth === 'number' && Number.isFinite(raw.pdfPageWidth)
@@ -236,6 +254,7 @@ export function normalizeMaskingSettings(input: unknown): NormalizedSettings {
       terms,
       types: resolvedTypes(raw.types, issues),
       seal,
+      audioFiltering,
       pdfPageWidth,
     },
     issues,
@@ -274,6 +293,11 @@ export function normalizeMaskingOverride(input: unknown): { settings: MaskingSet
   if (raw.seal !== undefined) {
     if (typeof raw.seal === 'boolean') settings.seal = raw.seal;
     else issues.push({ field: 'seal', reason: 'wrong-type' });
+  }
+
+  if (raw.audioFiltering !== undefined) {
+    if (typeof raw.audioFiltering === 'boolean') settings.audioFiltering = raw.audioFiltering;
+    else issues.push({ field: 'audioFiltering', reason: 'wrong-type' });
   }
 
   if (raw.pdfPageWidth !== undefined) {
@@ -324,7 +348,7 @@ export function resolveMaskingSettings(layers: SettingsLayers): NormalizedSettin
   for (const layer of ORDER) {
     const input = layers[layer];
     if (!input) continue;
-    for (const field of ['enabled', 'seal', 'pdfPageWidth'] as const) {
+    for (const field of ['enabled', 'seal', 'audioFiltering', 'pdfPageWidth'] as const) {
       if (input[field] === undefined) continue;
       if (resolved[field] !== undefined) continue; // an earlier layer already decided
       resolved[field] = input[field];

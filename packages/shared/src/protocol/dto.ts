@@ -1135,8 +1135,6 @@ export interface LlmConnectionSetup {
   fastModel?: string | null;
   /** Explicit vision model for `call_llm`. Absent = not picked, `null` = cleared. */
   visionModel?: string | null;
-  /** Explicit omni/audio-capable model for `call_llm`. Absent = not picked, `null` = cleared. */
-  omniModel?: string | null;
   /** Model ids, or ids with per-model parameters for custom endpoints. */
   models?: ConnectionModelEntry[] | null;
   piAuthProvider?: string;

@@ -112,6 +112,7 @@ export function MaskingFields({ settings, saving, scope, inherited, onUseWorkspa
   /** The value the person actually gets: this layer if set, otherwise the one above. */
   const enabled = layer.enabled !== undefined ? layer.enabled : parent.enabled === true
   const seal = (layer.seal ?? parent.seal) ?? true
+  const audioFiltering = (layer.audioFiltering ?? parent.audioFiltering) ?? true
   const pdfPageWidth = (layer.pdfPageWidth ?? parent.pdfPageWidth) ?? 1240
 
   // Terms resolve per entry: start with the layer above, then let this layer override
@@ -358,6 +359,26 @@ export function MaskingFields({ settings, saving, scope, inherited, onUseWorkspa
               checked={seal}
               onCheckedChange={(checked) => void save({ seal: checked })}
               disabled={saving}
+            />
+          </SettingsCardContent>
+
+          <SettingsCardContent className="flex items-start justify-between gap-4">
+            <div className="min-w-0">
+              <Label className={settingsUI.label}>{t('settings.ai.masking.audioFiltering')}</Label>
+              <p className={cn(settingsUI.description, settingsUI.labelDescriptionGap)}>
+                {t('settings.ai.masking.audioFilteringDesc')}
+              </p>
+              {!audioFiltering && (
+                <p className={cn(settingsUI.descriptionSmall, 'mt-1 text-amber-600')}>
+                  {t('settings.ai.masking.audioFilteringOffImpact')}
+                </p>
+              )}
+            </div>
+            <Switch
+              checked={audioFiltering}
+              onCheckedChange={(checked) => void save({ audioFiltering: checked })}
+              disabled={saving}
+              className="shrink-0"
             />
           </SettingsCardContent>
 

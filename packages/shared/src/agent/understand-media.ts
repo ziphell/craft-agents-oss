@@ -1,96 +1,117 @@
 /**
  * `understand_tool` — one answer about a recording, however this person is set up.
  *
- * The agent states an intent and two knobs; the route is resolved here from what is configured:
- * a short clip may go to an omni model whole, a longer one as frames plus compressed sound, and
- * without an omni model the same question can be answered from a transcript and/or frames. The
- * primitives (`probe` / `frames` / `audio`) stay local; this file is the one place that composes
- * them and spends money.
+ * The agent states an intent and two knobs; the route is resolved here from what is configured.
+ * Every route answers with the one full-modal model in the workspace — it hears the soundtrack,
+ * reads our frames, or both, and speech recognition can feed it words when audio cannot leave.
+ * No route borrows a chat connection's vision model, and with nothing configured the call is
+ * refused. The primitives (`probe` / `frames` / `audio`) stay local; this file is the one place
+ * that composes them and spends money.
+ *
+ * Frames are sampled by movement (`changes`), not on a fixed interval: an omni model's value is
+ * its native ear, so the picture side is ours to spend well — dense where something happened,
+ * sparse where nothing did.
  */
 
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { readFileSync, statSync, unlinkSync } from 'node:fs'
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import type { BrowserCommandResult } from './command-cli.ts'
 import type { BrowserPaneFns } from './browser-pane.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
 import { transcribeRecording } from './asr-engine.ts'
 import { resolveContentFolders } from './content-paths.ts'
-import { encodeWavFileToMp3 } from '../media/mp3.ts'
+import { encodeMp3, encodeWavFileToMp3, readWavPcm, sliceWavPcm, type Mp3Bitrate, type WavPcm } from '../media/mp3.ts'
+import { pcm16Wav } from '../media/local-sherpa.ts'
 import { asrRunsLocally } from '../media/asr.ts'
 import {
   askOmniModel,
-  askWorkspaceModel,
-  OMNI_MAX_AUDIO_BYTES,
-  OMNI_MAX_VIDEO_BYTES,
+  omniAudioBudget,
   understandCapabilities,
   understandLocality,
+  type OmniAudioBudget,
   type UnderstandCapabilities,
 } from '../media/workspace-model.ts'
 
 export type UnderstandMode =
   | 'auto'
-  | 'video'
   | 'frames-audio'
   | 'audio'
   | 'frames'
   | 'transcript'
   | 'transcript-frames'
 
+/**
+ * How frames are picked out of a recording.
+ *
+ * `auto` is uniform on a clip under a minute — predictable coverage, and there is nothing to
+ * optimise — and movement-based above it. `changes` keeps only movement — right for screen
+ * recordings and sparse events, and it may skip a drift too slow to cross the threshold.
+ * `timeline` samples uniformly, right when pacing matters (sport, dance, animation) or when a
+ * slowly changing scene would be under-sampled. Either way the first and last frames are kept.
+ */
+export type UnderstandSampling = 'auto' | 'changes' | 'timeline'
+
 export interface UnderstandFacts {
   hasPicture: boolean
   hasAudio: boolean
   durationMs: number
-  bytes: number
 }
-
-/** A short clip is worth sending whole; longer ones go as frames + compressed sound. */
-const VIDEO_MAX_MS = 150_000
-/** The same ceiling the omni wire enforces (a Qwen base64 string stops at 10 MB). */
-const VIDEO_MAX_BYTES = OMNI_MAX_VIDEO_BYTES
 
 const DEFAULT_FRAMES = 4
 const MAX_FRAMES = 12
 export const DEFAULT_UNDERSTAND_FRAMES = DEFAULT_FRAMES
 export const MAX_UNDERSTAND_FRAMES = MAX_FRAMES
-const UNDERSTAND_MAX_MS = 30 * 60_000
-/** Same ceiling as the wire: 32 kbps MP3 at 30 minutes is ≈ 7.2 MB, just under it. */
-const UNDERSTAND_MAX_AUDIO_BYTES = OMNI_MAX_AUDIO_BYTES
+
+/**
+ * Frames when the caller names none: one per 15 seconds, never fewer than four nor more than the
+ * ceiling. A four-frame answer about a 20-minute meeting sees almost nothing, so the default grows
+ * with the recording instead of staying fixed.
+ */
+function defaultFramesFor(durationMs: number): number {
+  return Math.min(MAX_FRAMES, Math.max(DEFAULT_FRAMES, Math.ceil(durationMs / 1000 / 15)))
+}
+const UNDERSTAND_MAX_MS = 120 * 60_000
+/**
+ * The speech bitrates worth spending, best first. A long recording takes the highest one that
+ * still fits the configured provider's audio budget — two hours at 32 kbps is 28.8 MB, which no
+ * omni provider accepts, while 8 kbps is ≈7.2 MB and fits the strictest of them.
+ */
+const SPEECH_BITRATES: Mp3Bitrate[] = [32, 24, 16, 8]
+
+/** The best bitrate whose whole recording fits `budgetBytes`, with a little room for headers. */
+function mp3BitrateFor(durationMs: number, budgetBytes: number): Mp3Bitrate {
+  const seconds = Math.max(1, durationMs / 1000)
+  const fits = (kbps: Mp3Bitrate): boolean => (kbps * 1000) / 8 * seconds <= budgetBytes * 0.95
+  return SPEECH_BITRATES.find(fits) ?? 8
+}
 
 /**
  * What a route needs, from the file and from the settings — one table every reader shares:
  * route selection, the `probe` menu, and the explanation of an unavailable mode.
  */
 interface RouteRequirements {
-  omni?: boolean
-  vision?: boolean
+  /** The configured full-modal model accepts audio. */
+  audioInput?: boolean
+  /** The configured full-modal model accepts pictures. */
+  imageInput?: boolean
   asr?: boolean
   picture?: boolean
-  audio?: boolean
-  maxDurationMs?: number
-  maxBytes?: number
+  /** The file must carry a soundtrack to read (or transcribe). */
+  sound?: boolean
 }
 
 const ROUTE_REQUIREMENTS: Record<Exclude<UnderstandMode, 'auto'>, RouteRequirements> = {
-  video: {
-    omni: true,
-    picture: true,
-    audio: true,
-    maxDurationMs: VIDEO_MAX_MS,
-    maxBytes: VIDEO_MAX_BYTES,
-  },
-  'frames-audio': { omni: true, picture: true, audio: true },
-  audio: { omni: true, audio: true },
-  // A picture question belongs to the vision chain; omni means "reads sound and video".
-  frames: { vision: true, picture: true },
-  'transcript-frames': { asr: true, vision: true, picture: true, audio: true },
-  // The words alone need no picture and no sound: any text model can answer this one.
-  transcript: { asr: true, audio: true },
+  'frames-audio': { audioInput: true, imageInput: true, picture: true, sound: true },
+  audio: { audioInput: true, sound: true },
+  frames: { imageInput: true, picture: true },
+  'transcript-frames': { asr: true, imageInput: true, picture: true, sound: true },
+  // Words alone: recognition reads the sound, and the model answers from its text side.
+  transcript: { asr: true, sound: true },
 }
 
 /** Least lossy first. */
 const ROUTE_ORDER: Exclude<UnderstandMode, 'auto'>[] = [
-  'video',
   'frames-audio',
   'audio',
   'transcript-frames',
@@ -100,7 +121,6 @@ const ROUTE_ORDER: Exclude<UnderstandMode, 'auto'>[] = [
 
 /** The menu's order: grouped by the role a route needs, so `probe` reads like the settings. */
 const MENU_ORDER: Exclude<UnderstandMode, 'auto'>[] = [
-  'video',
   'frames-audio',
   'audio',
   'frames',
@@ -115,22 +135,22 @@ function routeFits(
   capabilities: UnderstandCapabilities,
 ): boolean {
   const need = ROUTE_REQUIREMENTS[mode]
-  if (need.omni && !capabilities.omni) return false
-  if (need.vision && !capabilities.vision) return false
+  // Every route answers with the one full-modal model; there is no connection fallback.
+  if (!capabilities.omni) return false
+  if (need.audioInput && !capabilities.audio) return false
+  if (need.imageInput && !capabilities.images) return false
   if (need.asr && !capabilities.asr) return false
   if (need.picture && !facts.hasPicture) return false
-  if (need.audio && !facts.hasAudio) return false
-  if (need.maxDurationMs !== undefined && facts.durationMs > need.maxDurationMs) return false
-  if (need.maxBytes !== undefined && facts.bytes > need.maxBytes) return false
+  if (need.sound && !facts.hasAudio) return false
   return true
 }
 
 /**
  * Which route `understand` takes.
  *
- * `auto` prefers the least lossy route the settings allow: a short video whole, then sound with
- * frames, then one modality, then the transcript routes. An explicit mode is refused rather than
- * silently replaced, because it was asked for by name.
+ * `auto` prefers the least lossy route the settings allow: sound with frames, then one modality,
+ * then the transcript routes. An explicit mode is refused rather than silently replaced, because
+ * it was asked for by name.
  */
 export function chooseUnderstandStrategy(
   requested: UnderstandMode,
@@ -147,10 +167,18 @@ export function chooseUnderstandStrategy(
 export interface UnderstandMediaOptions {
   path: string
   prompt: string
-  /** `undefined` means four frames when there is a picture. */
+  /** `undefined` means four frames, growing to twelve with length, when there is a picture. */
   frames?: number
   /** `auto` by default; an explicit route is refused when its requirements are unmet. */
   mode?: UnderstandMode
+  /** How frames are picked. `auto` (the default) samples movement, falling back to an even spread. */
+  sampling?: UnderstandSampling
+  /** With `timeline`: one frame every 1/fps seconds. Capped by `frames`. */
+  fps?: number
+  /** Start of the window to ask about, in seconds. Omitted means from the beginning. */
+  from?: number
+  /** End of the window, in seconds. Omitted means to the end. */
+  to?: number
   /** `false` ignores the soundtrack (picture-only understanding). */
   audio?: boolean
   sessionId?: string
@@ -161,8 +189,9 @@ export interface UnderstandMediaOptions {
   fetchImpl?: typeof fetch
   /** Injected by a test; production reads the person's settings. */
   capabilities?: UnderstandCapabilities
+  /** Injected by a test; production reads the configured omni provider's budget. */
+  audioBudget?: OmniAudioBudget
   ask?: typeof askOmniModel
-  askText?: typeof askWorkspaceModel
   transcribe?: (path: string) => Promise<string>
   /** Report the model (or cloud ASR) hand-off at the moment it happens. */
   onEgress?: (event: TraceEgressEvent) => void
@@ -175,7 +204,7 @@ export interface UnderstandMediaOptions {
   traceParentId?: string
   /**
    * Egress masking. When present, frames are white-listed before they are sent and a transcript
-   * is masked before it leaves; raw audio/video is only used when the omni model is on this
+   * is masked before it leaves; the soundtrack is only sent when the omni model is on this
    * machine. `omniLocal`/`asrLocal` are test seams for the live settings.
    */
   masking?: {
@@ -184,6 +213,12 @@ export interface UnderstandMediaOptions {
     omniLocal?: boolean
     asrLocal?: boolean
   }
+  /**
+   * Whether raw audio is kept off cloud routes. Missing means on (the privacy-preserving default);
+   * `false` is the person's explicit choice to let the soundtrack leave for a remote omni model or
+   * cloud ASR, while text and frames stay masked.
+   */
+  audioFiltering?: boolean
 }
 
 interface Frame {
@@ -212,21 +247,24 @@ function megabytes(bytes: number): string {
  * configuration change.
  */
 export function understandRouteMenu(capabilities: UnderstandCapabilities): string[] {
+  if (!capabilities.omni) return []
   const groups = new Map<string, string[]>()
   for (const mode of MENU_ORDER) {
     const need = ROUTE_REQUIREMENTS[mode]
     if (
-      (need.omni && !capabilities.omni) ||
-      (need.vision && !capabilities.vision) ||
+      (need.audioInput && !capabilities.audio) ||
+      (need.imageInput && !capabilities.images) ||
       (need.asr && !capabilities.asr)
     ) {
       continue
     }
-    const roles = [
-      need.omni ? 'Omni' : '',
-      need.asr ? 'ASR' : '',
-      need.vision ? 'Vision' : '',
+    const reads = [
+      need.audioInput ? 'audio' : '',
+      need.imageInput ? 'frames' : '',
     ]
+      .filter(Boolean)
+      .join('+')
+    const roles = [reads ? `Omni: ${reads}` : 'Omni', need.asr ? 'ASR' : '']
       .filter(Boolean)
       .join(' + ')
     groups.set(roles, [...(groups.get(roles) ?? []), mode])
@@ -247,17 +285,12 @@ function missingHint(
   if (requested !== 'auto') {
     const need = ROUTE_REQUIREMENTS[requested]
     const missing: string[] = []
-    if (need.omni && !capabilities.omni) missing.push('缺少能听声音的 Omni model')
-    if (need.vision && !capabilities.vision) missing.push('缺少能读画面的 Vision model')
+    if (!capabilities.omni) missing.push('没有配置全模态模型')
+    if (need.audioInput && !capabilities.audio) missing.push('全模态模型没有开启音频输入')
+    if (need.imageInput && !capabilities.images) missing.push('全模态模型没有开启图片输入')
     if (need.asr && !capabilities.asr) missing.push('缺少语音转写')
     if (need.picture && !hasPicture) missing.push(pictureOff ? '画面按 --frames off 未使用' : '文件没有画面')
-    if (need.audio && !hasAudio) missing.push(audioOff ? '声音按 --audio off 未使用' : '文件没有声音')
-    if (need.maxDurationMs !== undefined && facts.durationMs > need.maxDurationMs) {
-      missing.push(`录像超过 ${need.maxDurationMs / 1000}s`)
-    }
-    if (need.maxBytes !== undefined && facts.bytes > need.maxBytes) {
-      missing.push(`文件超过 ${megabytes(need.maxBytes)}`)
-    }
+    if (need.sound && !hasAudio) missing.push(audioOff ? '声音按 --audio off 未使用' : '文件没有声音')
     return missing.length
       ? `模式「${requested}」不可用：${missing.join('；')}。`
       : `模式「${requested}」在当前文件下不可用。`
@@ -266,10 +299,36 @@ function missingHint(
   if (!hasPicture && !hasAudio) {
     return audioOff ? '文件没有可读的画面，声音按 --audio off 未使用。' : '这个文件没有可读的画面或声音。'
   }
+  if (!capabilities.omni) {
+    return '没有配置全模态模型：在 设置 → 模型 → 全模态理解 里选一个服务商。'
+  }
   const parts: string[] = []
-  if (hasPicture && !capabilities.vision) parts.push('缺少能读画面的 Vision model')
-  if (hasAudio && !capabilities.omni && !capabilities.asr) parts.push('缺少能听声音的 Omni model 或语音转写')
+  if (hasPicture && !capabilities.images) parts.push('全模态模型没有开启图片输入')
+  if (hasAudio && !capabilities.audio && !capabilities.asr) {
+    parts.push('全模态模型没有开启音频输入，也没有语音转写')
+  }
   return parts.length ? `当前设置不可用：${parts.join('；')}。` : '当前设置里没有可用于这个文件的模型。'
+}
+
+/**
+ * Why a recording is too long for the omni model that is configured.
+ *
+ * Not the same as `missingHint`: nothing is missing, and the provider's own ceiling is what binds
+ * (DashScope keeps 32 kbps only up to half an hour). The transcript route is the way through.
+ */
+function omniLengthHint(
+  requested: UnderstandMode,
+  durationMs: number,
+  budget: OmniAudioBudget,
+): string {
+  const provider = budget.providerName ?? '所选 Omni 服务商'
+  const cap = `${Math.round(budget.maxMs / 60_000)} 分钟`
+  const asked = requested === 'frames-audio' || requested === 'audio'
+  return (
+    `${asked ? `模式「${requested}」不可用` : '当前设置不可用'}：` +
+    `这段录像 ${durationText(durationMs)}，超过${provider}的 ${cap}音频上限。` +
+    '改用 `--mode transcript`（需已配置语音转写），或剪短后再问。'
+  )
 }
 
 /**
@@ -280,17 +339,17 @@ function maskingRouteHint(
   requested: UnderstandMode,
   options: { allowRawMedia: boolean; asrLocal: boolean; hasPicture: boolean; hasAudio: boolean },
 ): string {
-  if (requested === 'video' || requested === 'frames-audio' || requested === 'audio') {
-    return '掩码已开启：原始音频/视频只在本机 omni 模型时发送。改用 frames，或把 omni 指向本机端点。'
+  if (requested === 'frames-audio' || requested === 'audio') {
+    return '拦截音频已开启：原始音频只在本机全模态模型时发送。改用 frames，或在隐私设置里关闭「拦截音频」。'
   }
   if (requested === 'transcript' || requested === 'transcript-frames') {
-    return '掩码已开启且语音识别走云端：音频不会发给云端 ASR。改用本地 ASR，或只用 frames。'
+    return '拦截音频已开启：语音识别不允许发给云端。改用本机 ASR，或在隐私设置里关闭「拦截音频」。'
   }
   if (!options.hasPicture && !options.hasAudio) return '文件没有可读的画面或声音。'
   if (!options.allowRawMedia && !options.hasPicture && !options.asrLocal) {
-    return '掩码已开启：没有画面可发，音频也不能发给云端模型。'
+    return '拦截音频已开启：没有画面可发，音频也不能发给云端模型。'
   }
-  return '掩码已开启：至少需要能读画面的 Vision model（frames），或本地 ASR（transcript）。'
+  return '拦截音频已开启：至少需要全模态模型的画面输入（frames），或本机 ASR（transcript）。'
 }
 
 /** A transcript through whatever recognition the person configured. */
@@ -308,6 +367,7 @@ async function transcribeWithSettings(options: UnderstandMediaOptions): Promise<
   const outcome = await transcribeRecording({
     path: options.path,
     ...(options.masking ? { maskingEnabled: true } : {}),
+    ...(options.masking && options.audioFiltering === false ? { audioFiltering: false } : {}),
     ...(options.onEgress ? { onEgress: options.onEgress } : {}),
     ...(options.onDrillDown ? { onDrillDown: options.onDrillDown } : {}),
     ...(options.traceParentId ? { traceParentId: options.traceParentId } : {}),
@@ -323,10 +383,20 @@ async function transcribeWithSettings(options: UnderstandMediaOptions): Promise<
  * One answer about a recording.
  *
  * Facts first (probe, then the compressed soundtrack), then a route from the settings, then at
- * most one request per route. A `video` request the provider refuses for its shape falls back to
- * frames + sound once, and says so in the reply.
+ * most one request per route.
  */
 export async function understandMedia(options: UnderstandMediaOptions): Promise<BrowserCommandResult> {
+  // The tool has exactly one model. Refusing before decoding keeps the answer honest and avoids
+  // spending a probe (or a soundtrack extraction) for a call that cannot be answered.
+  const capabilities = options.capabilities ?? understandCapabilities()
+  if (!capabilities.omni) {
+    return {
+      output:
+        'Error: 这个工作区还没有配置全模态模型：在 设置 → 模型 → 全模态理解 里选一个服务商，再试。',
+      appendReleaseHint: true,
+    }
+  }
+
   const probe = await options.fns.sampleVideo({
     path: options.path,
     probeOnly: true,
@@ -335,25 +405,59 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
     maxFrames: 1,
   })
 
-  if (probe.durationMs > UNDERSTAND_MAX_MS) {
+  // The window the question is about: the whole recording unless the caller named one. Every
+  // length-dependent decision below (frame default, bitrate, provider cap) is made on it.
+  const fromMs = options.from !== undefined ? Math.max(0, Math.round(options.from * 1000)) : 0
+  const toMs = Math.min(
+    probe.durationMs,
+    options.to !== undefined ? Math.round(options.to * 1000) : probe.durationMs,
+  )
+  const windowMs = toMs - fromMs
+  const windowed = fromMs > 0 || toMs < probe.durationMs
+  if (windowMs <= 0) {
     return {
       output:
-        `Error: 这段录像 ${durationText(probe.durationMs)}，超过 understand 的 30 分钟上限：` +
+        `Error: 这个时间窗口是空的（${durationText(fromMs)}–${durationText(toMs)}）：` +
+        `录音长 ${durationText(probe.durationMs)}，换一段再问。`,
+      appendReleaseHint: true,
+    }
+  }
+
+  if (windowMs > UNDERSTAND_MAX_MS) {
+    return {
+      output:
+        `Error: ${windowed ? '这段窗口' : '这段录像'} ${durationText(windowMs)}，超过 understand 的 120 分钟上限：` +
         '先剪一段，或用 `recording_tool audio` + 分段提问。',
       appendReleaseHint: true,
     }
   }
 
   const hasPicture = Boolean(probe.viewport)
-  const frameCount = hasPicture ? Math.min(MAX_FRAMES, Math.max(0, options.frames ?? DEFAULT_FRAMES)) : 0
+  const frameCount = hasPicture
+    ? Math.min(MAX_FRAMES, Math.max(0, options.frames ?? defaultFramesFor(windowMs)))
+    : 0
 
   // The soundtrack is compressed before the route is chosen: whether it exists decides the route.
+  const audioBudget = options.audioBudget ?? omniAudioBudget()
+  const audioBitrate = mp3BitrateFor(windowMs, audioBudget.bytes)
   const wav = join(tmpdir(), `craft-understand-${process.pid}-${Date.now()}.wav`)
   let audio: { bytes: Uint8Array; durationMs: number } | null = null
+  let windowPcm: WavPcm | null = null
   if (options.audio !== false) {
     try {
       await options.fns.extractAudio({ path: options.path, out: wav })
-      audio = await encodeWavFileToMp3(wav, 32)
+      if (windowed) {
+        windowPcm = sliceWavPcm(readWavPcm(readFileSync(wav)), fromMs, toMs)
+        const bytes = await encodeMp3({
+          channels: windowPcm.channels,
+          sampleRate: windowPcm.sampleRate,
+          bitrate: audioBitrate,
+        })
+        const seconds = (windowPcm.channels[0]?.length ?? 0) / windowPcm.sampleRate
+        audio = { bytes, durationMs: Math.round(seconds * 1000) }
+      } else {
+        audio = await encodeWavFileToMp3(wav, audioBitrate)
+      }
     } catch {
       audio = null
     } finally {
@@ -365,59 +469,65 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
     }
   }
 
-  if (audio && audio.bytes.length > UNDERSTAND_MAX_AUDIO_BYTES) {
+  if (audio && audio.bytes.length > audioBudget.bytes) {
     return {
       output:
-        `Error: 音轨压成 MP3 后仍有 ${megabytes(audio.bytes.length)}，超过单次请求的 ` +
-        `${megabytes(UNDERSTAND_MAX_AUDIO_BYTES)}：先剪短，或分段提问。`,
+        `Error: 音轨压成 ${audioBitrate}kbps 的 MP3 后仍有 ${megabytes(audio.bytes.length)}，超过单次请求的 ` +
+        `${megabytes(audioBudget.bytes)}：先剪短，或分段提问。`,
       appendReleaseHint: true,
     }
   }
 
-  let bytes = 0
-  try {
-    bytes = statSync(options.path).size
-  } catch {
-    bytes = 0
-  }
-
-  const capabilities = options.capabilities ?? understandCapabilities()
   const requested = options.mode ?? 'auto'
-  // `--frames off` means "ignore the picture": a route that reads it (a whole video includes it)
-  // is not eligible, rather than merely being handed zero sampled frames.
+  // `--frames off` means "ignore the picture": a route that reads it is not eligible, rather
+  // than merely being handed zero sampled frames.
   const pictureOff = options.frames === 0
   const facts: UnderstandFacts = {
     hasPicture: hasPicture && !pictureOff,
     hasAudio: audio !== null,
-    durationMs: probe.durationMs,
-    bytes,
+    durationMs: windowMs,
   }
 
   // Under masking only content we can white-list leaves: frames are masked, a transcript is
-  // masked, and raw audio/video is used only when the omni model is on this machine.
+  // masked, and raw audio is used only when the omni model is on this machine — unless the person
+  // turned audio filtering off, which explicitly allows raw audio and cloud ASR.
   const masking = options.masking
   const maskingOn = Boolean(masking)
+  const audioFiltering = maskingOn && options.audioFiltering !== false
   const omniLocal = maskingOn ? (masking?.omniLocal ?? understandLocality().omniLocal) : true
   const asrLocal = maskingOn ? (masking?.asrLocal ?? asrRunsLocally()) : true
-  const allowRawMedia = !maskingOn || omniLocal
+  const allowRawMedia = !maskingOn || !audioFiltering || omniLocal
+  const allowTranscript = !maskingOn || !audioFiltering || asrLocal
   const allowedByMasking = (mode: Exclude<UnderstandMode, 'auto'>): boolean => {
     if (!maskingOn) return true
     if (mode === 'frames') return true
-    if (mode === 'video' || mode === 'frames-audio' || mode === 'audio') return allowRawMedia
-    if (mode === 'transcript' || mode === 'transcript-frames') return asrLocal
+    if (mode === 'frames-audio' || mode === 'audio') return allowRawMedia
+    if (mode === 'transcript' || mode === 'transcript-frames') return allowTranscript
     return false
   }
 
-  let strategy = chooseUnderstandStrategy(requested, facts, capabilities, allowedByMasking)
+  // A recording past the omni provider's own audio ceiling cannot go to it; the transcript and
+  // frames routes still can, so this narrows the choice rather than refusing outright.
+  const withinOmniBudget = windowMs <= audioBudget.maxMs
+  const allowed = (mode: Exclude<UnderstandMode, 'auto'>): boolean => {
+    const omniRoute = mode === 'frames-audio' || mode === 'audio'
+    if (omniRoute && !withinOmniBudget) return false
+    return allowedByMasking(mode)
+  }
+
+  let strategy = chooseUnderstandStrategy(requested, facts, capabilities, allowed)
   if (!strategy) {
-    const hint = maskingOn
-      ? maskingRouteHint(requested, {
-          allowRawMedia,
-          asrLocal,
-          hasPicture: facts.hasPicture,
-          hasAudio: facts.hasAudio,
-        })
-      : missingHint(requested, capabilities, facts, options.audio === false, pictureOff)
+    const hint =
+      !withinOmniBudget && capabilities.omni
+        ? omniLengthHint(requested, windowMs, audioBudget)
+        : maskingOn && audioFiltering
+          ? maskingRouteHint(requested, {
+              allowRawMedia,
+              asrLocal,
+              hasPicture: facts.hasPicture,
+              hasAudio: facts.hasAudio,
+            })
+          : missingHint(requested, capabilities, facts, options.audio === false, pictureOff)
     return {
       output: `Error: ${hint}`,
       appendReleaseHint: true,
@@ -426,15 +536,73 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
 
   let frames: Frame[] = []
   let framesDropped = 0
+  /** An even spread over the whole span; at `fps` and capped at the frame ceiling when asked. */
+  const sampleTimeline = () => {
+    const fps = options.fps === undefined ? undefined : Math.min(10, Math.max(0.1, options.fps))
+    return options.fns.sampleVideo({
+      path: options.path,
+      mode: 'timeline',
+      everyMs: fps
+        ? Math.max(100, Math.round(1000 / fps))
+        : Math.max(1_000, Math.round(windowMs / frameCount)),
+      maxFrames: frameCount,
+      fromMs,
+      toMs,
+    })
+  }
   const loadFrames = async (): Promise<Frame[]> => {
     if (!frames.length && frameCount > 0) {
-      const sampled = await options.fns.sampleVideo({
-        path: options.path,
-        mode: 'timeline',
-        everyMs: Math.max(1_000, Math.round(probe.durationMs / frameCount)),
-        maxFrames: frameCount,
-      })
-      const raw = sampled.frames.slice(0, frameCount)
+      // The person chose the sampler: `timeline` is uniform, `changes` is movement only (no
+      // fallback — an explicit choice is never silently replaced). `auto` is uniform on a clip
+      // under a minute, where predictable coverage costs nothing, and movement above it, where
+      // a long recording has too many static stretches to spend a frame on.
+      const shortClip = windowMs < 60_000
+      const chosen = options.sampling ?? (shortClip ? 'timeline' : 'auto')
+      let sampled
+      if (chosen === 'timeline') {
+        sampled = await sampleTimeline()
+      } else {
+        const moved = await options.fns.sampleVideo({
+          path: options.path,
+          mode: 'changes',
+          everyMs: 1_000,
+          maxFrames: frameCount,
+          fromMs,
+          toMs,
+        })
+        sampled =
+          chosen === 'changes' || moved.frames.length >= Math.min(3, frameCount)
+            ? moved
+            : await sampleTimeline()
+      }
+
+      // The opening and closing shots are the ones most often asked about, and a stride rarely
+      // lands exactly on the end: take them first, then fill with what sampling found.
+      let raw = sampled.frames
+      if (frameCount >= 2) {
+        try {
+          const ends = await options.fns.sampleVideo({
+            path: options.path,
+            mode: 'timeline',
+            everyMs: 1_000,
+            maxFrames: 2,
+            fromMs,
+            toMs,
+            first: true,
+            last: true,
+          })
+          const close = (a: number, b: number): boolean => Math.abs(a - b) < 500
+          const merged = [...ends.frames]
+          for (const frame of raw) {
+            if (!merged.some((kept) => close(kept.offsetMs, frame.offsetMs))) merged.push(frame)
+          }
+          merged.sort((a, b) => a.offsetMs - b.offsetMs)
+          raw = merged
+        } catch {
+          // The two ends are a nicety; a sampler that cannot reach them is not a failed answer.
+        }
+      }
+      raw = raw.slice(0, frameCount)
       const encoded = await Promise.all(
         raw.map(async (frame): Promise<Frame | null> => {
           const base64 = Buffer.from(frame.bytes).toString('base64')
@@ -461,34 +629,64 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
 
   /** Whether this route really carries the soundtrack — frames-only and transcript routes do not. */
   const sendsAudio = (): boolean =>
-    (strategy === 'video' || strategy === 'frames-audio' || strategy === 'audio') && audio !== null
+    (strategy === 'frames-audio' || strategy === 'audio') && audio !== null
 
-  const instruction = (extra?: string): string =>
+  /**
+   * The instruction handed to the model.
+   *
+   * `timeline` writes every frame's moment into the prose — right for a message that cannot label
+   * a picture. The omni wire turns it off: there each moment is a text part right before its
+   * picture.
+   */
+  const instruction = (opts: { extra?: string; timeline?: boolean } = {}): string =>
     [
       options.prompt,
       '',
       `The recording is ${durationText(probe.durationMs)} long.`,
-      ...(frames.length
+      ...(windowed
+        ? [`This question covers ${durationText(fromMs)}–${durationText(toMs)} of it.`]
+        : []),
+      // One clock for everything: a windowed call still names moments on the recording's own
+      // timeline, so "at 2:14" means the same thing to the caller and the model.
+      ...(windowed && frames.length
+        ? [
+            sendsAudio()
+              ? "Frame times are on the recording's clock, not the attached file's."
+              : "Frame times are on the recording's clock.",
+          ]
+        : []),
+      ...(opts.timeline !== false && frames.length
         ? [`Frames, in time order: ${frames.map((frame) => `${(frame.offsetMs / 1000).toFixed(1)}s`).join(', ')}.`]
         : []),
-      ...(sendsAudio() ? ['Its whole soundtrack is attached as one audio file.'] : []),
-      ...(maskingOn ? ['Frames were masked, and no raw audio or video was sent to a remote model.'] : []),
-      ...(extra ? ['', extra] : []),
+      // The audio file itself starts at 0, so say where that 0 sits on the recording: otherwise a
+      // frame labelled "36s" and a fifteen-second soundtrack read as two different clocks.
+      ...(sendsAudio()
+        ? [
+            windowed
+              ? `The attached soundtrack is only that window: in the recording it begins at ${durationText(fromMs)}.`
+              : 'Its whole soundtrack is attached as one audio file.',
+          ]
+        : []),
+      ...(maskingOn
+        ? [
+            sendsAudio()
+              ? 'Frames were masked. The soundtrack was sent raw because audio blocking is off.'
+              : 'Frames were masked, and no raw audio was sent to a remote model.',
+          ]
+        : []),
+      ...(opts.extra ? ['', opts.extra] : []),
     ].join('\n')
-
-  // Set when the provider refuses a whole-video body: the answer comes from frames + sound, and
-  // the reply has to say so instead of presenting it as a `video` read.
-  let fallbackNote = ''
 
   const done = (text: string, model: string | undefined, via: UnderstandMode): BrowserCommandResult => {
     const facts = [
-      ...(via !== 'video' && audio && sendsAudio() ? [`heard ${durationText(audio.durationMs)}`] : []),
+      ...(audio && sendsAudio() ? [`heard ${durationText(audio.durationMs)}`] : []),
       ...(frames.length ? [`looked at ${frames.length} frame${frames.length === 1 ? '' : 's'}`] : []),
       // A route that leaves a modality behind says so, so a partial answer is not taken for one
       // about the whole recording.
       ...(audio !== null && via === 'frames' ? ['sound not used'] : []),
       ...(hasPicture && (via === 'audio' || via === 'transcript') ? ['picture not used'] : []),
-      ...(maskingOn ? ['masked'] : []),
+      ...(maskingOn && !sendsAudio() ? ['masked'] : []),
+      ...(maskingOn && sendsAudio() ? ['audio blocking off'] : []),
       ...(framesDropped > 0
         ? [`${framesDropped} frame${framesDropped === 1 ? '' : 's'} not shown (masking failed)`]
         : []),
@@ -496,7 +694,7 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
       ...(model ? [`model ${model}`] : []),
     ]
     return {
-      output: `${fallbackNote ? `${fallbackNote}\n\n` : ''}${text}\n\n— ${facts.join(', ')}.`,
+      output: `${text}\n\n— ${facts.join(', ')}.`,
       appendReleaseHint: false,
     }
   }
@@ -507,7 +705,6 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
   })
 
   const ask = options.ask ?? askOmniModel
-  const askText = options.askText ?? askWorkspaceModel
 
   /** Report one model hand-off; a fallback route reports its own. */
   const reportEgress = (route: UnderstandMode) =>
@@ -561,50 +758,33 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
     }
   }
 
-  if (strategy === 'video') {
-    reportEgress('video')
-    const format = options.path.split('.').pop()?.toLowerCase() || 'mp4'
-    const request = {
-      instruction: instruction(),
-      video: { data: new Uint8Array(readFileSync(options.path)), format },
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    }
-    const answer = await askTraced(request, () => ask(request))
-    if (answer.ok) return done(answer.text!, answer.model, 'video')
-    // A provider that will not take a video in the body is worth one fallback, not a retry loop.
-    if (!/HTTP 4\d\d/.test(answer.message ?? '')) return failed(answer.message)
-    fallbackNote = '(The provider refused the video; this answer came from frames + its soundtrack.)'
-    strategy = 'frames-audio'
-    await loadFrames()
-  }
-
   if (strategy === 'frames') {
     await loadFrames()
-    const images = frames.map((frame) => frame.dataUrl)
-    if (!images.length) {
+    if (!frames.length) {
       return {
         output: 'Error: 没能从这段录像里取到画面，没法提问。',
         appendReleaseHint: true,
       }
     }
-    // Pictures without sound are a vision job. The omni role is for listening, so it never reads
-    // frames here: a person who wants it to read pictures names it as `visionModel` too.
+    // The configured full-modal model reads the frames itself; there is no vision-connection hop.
+    // Each moment travels beside its picture, so the prose keeps none.
     reportEgress('frames')
     const request = {
-      instruction: instruction(),
-      images,
+      instruction: instruction({ timeline: false }),
+      images: frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs })),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     }
-    const answer = await askTraced(request, () => askText(request))
+    const answer = await askTraced(request, () => ask(request))
     return answer.ok ? done(answer.text!, answer.model, strategy) : failed(answer.message)
   }
 
   if (strategy === 'frames-audio' || strategy === 'audio') {
     if (strategy !== 'audio') await loadFrames()
-    const images = frames.map((frame) => frame.dataUrl)
+    // The omni wire carries each frame's moment next to the picture, so the prose keeps none.
+    const images = frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs }))
     reportEgress(strategy)
     const request = {
-      instruction: instruction(),
+      instruction: instruction({ timeline: false }),
       ...(images.length ? { images } : {}),
       ...(audio ? { audio: { data: audio.bytes, format: 'mp3' as const } } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
@@ -614,22 +794,47 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
   }
 
   let transcript: string
+  let windowWav: string | null = null
   try {
-    transcript = await transcribeWithSettings(options)
+    // Recognition needs the window as a file of its own: the extractor writes the whole soundtrack.
+    let input = options.path
+    if (windowed && windowPcm) {
+      windowWav = join(tmpdir(), `craft-understand-window-${process.pid}-${Date.now()}.wav`)
+      writeFileSync(windowWav, pcm16Wav(windowPcm.channels[0]!, windowPcm.sampleRate))
+      input = windowWav
+    }
+    transcript = await transcribeWithSettings({ ...options, path: input })
     if (maskingOn) {
       if (!masking?.maskText) throw new Error('掩码已开启，但没有可用的文本掩码器')
       transcript = await masking.maskText(transcript)
     }
   } catch (error) {
     return failed(error instanceof Error ? error.message : String(error))
+  } finally {
+    if (windowWav) {
+      try {
+        unlinkSync(windowWav)
+      } catch {
+        // A leftover temp file is not a failed answer.
+      }
+    }
   }
   if (strategy === 'transcript-frames') await loadFrames()
   reportEgress(strategy)
   const request = {
-    instruction: instruction(`Transcript:\n${transcript}`),
-    ...(frames.length ? { images: frames.map((frame) => frame.dataUrl) } : {}),
+    instruction: instruction({
+      // Each frame's moment travels beside its picture on the omni wire.
+      timeline: false,
+      extra: windowed
+        ? `Transcript for ${durationText(fromMs)}–${durationText(toMs)} only:\n${transcript}`
+        : `Transcript:\n${transcript}`,
+    }),
+    ...(frames.length
+      ? { images: frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs })) }
+      : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   }
-  const answer = await askTraced(request, () => askText(request))
+  // Recognition produces the words; the same full-modal model answers from them.
+  const answer = await askTraced(request, () => ask(request))
   return answer.ok ? done(answer.text!, answer.model, strategy) : failed(answer.message)
 }

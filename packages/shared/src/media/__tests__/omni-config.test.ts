@@ -1,0 +1,118 @@
+import { describe, expect, test } from 'bun:test'
+import { DEFAULT_OMNI_LIMITS, normalizeOmniConfig, omniProvider, omniWire } from '../omni-config.ts'
+import { omniConfigProblem, omniReady } from '../omni.ts'
+
+describe('the omni provider presets', () => {
+  test('a known id resolves, an unknown one does not', () => {
+    expect(omniProvider('volcengine')?.id).toBe('volcengine')
+    expect(omniProvider('bailian')?.id).toBe('bailian')
+    expect(omniProvider('openai')?.id).toBe('openai')
+    expect(omniProvider('dashscope')).toBeNull()
+    expect(omniProvider(undefined)).toBeNull()
+  })
+
+  test('each provider keeps its own upload budget', () => {
+    // Ark takes far more audio than DashScope's compatible mode, whose 10 MB string binds first.
+    expect(omniWire({ version: 1, provider: 'volcengine' })?.limits.audioBytes).toBe(25 * 1024 * 1024)
+    expect(omniWire({ version: 1, provider: 'bailian' })?.limits).toEqual(DEFAULT_OMNI_LIMITS)
+    // An unknown wire is held to the strictest budget.
+    expect(omniWire({ version: 1, provider: 'openai', model: 'm' })?.limits).toEqual(DEFAULT_OMNI_LIMITS)
+  })
+
+  test('each provider keeps its own audio length', () => {
+    // Ark takes two hours; DashScope is held to half an hour so the soundtrack stays at 32 kbps.
+    expect(omniWire({ version: 1, provider: 'volcengine' })?.limits.maxAudioMs).toBe(120 * 60_000)
+    expect(omniWire({ version: 1, provider: 'bailian' })?.limits.maxAudioMs).toBe(30 * 60_000)
+  })
+
+  test('the audio data form follows the provider', () => {
+    // Ark's Chat API takes the bare base64 string; DashScope wants a data URI.
+    expect(omniWire({ version: 1, provider: 'volcengine' })?.audioDataUri).toBe(false)
+    expect(omniWire({ version: 1, provider: 'bailian' })?.audioDataUri).toBe(true)
+    expect(omniWire({ version: 1, provider: 'openai', model: 'm' })?.audioDataUri).toBe(false)
+  })
+
+  test('the presets accept both sound and frames', () => {
+    expect(omniWire({ version: 1, provider: 'volcengine' })?.inputs).toEqual({ audio: true, images: true })
+    expect(omniWire({ version: 1, provider: 'bailian' })?.inputs).toEqual({ audio: true, images: true })
+  })
+
+  test('the OpenAI-compatible wire declares what the server takes, defaulting to both', () => {
+    expect(omniWire({ version: 1, provider: 'openai', model: 'm' })?.inputs).toEqual({
+      audio: true,
+      images: true,
+    })
+    expect(
+      omniWire({ version: 1, provider: 'openai', model: 'm', inputAudio: false })?.inputs,
+    ).toEqual({ audio: false, images: true })
+    expect(
+      omniWire({
+        version: 1,
+        provider: 'openai',
+        model: 'm',
+        inputAudio: false,
+        inputImages: false,
+      })?.inputs,
+    ).toEqual({ audio: false, images: false })
+  })
+})
+
+describe('what the settings resolve to', () => {
+  test('unconfigured means no wire, and that is not a problem', () => {
+    expect(omniWire({ version: 1 })).toBeNull()
+    expect(omniConfigProblem({ version: 1 })).toBeUndefined()
+    expect(omniReady({ version: 1 })).toBe(false)
+  })
+
+  test('a preset fills its own base URL and first catalogue model', () => {
+    const wire = omniWire({ version: 1, provider: 'bailian' })
+    expect(wire?.baseUrl).toBe('https://dashscope.aliyuncs.com/compatible-mode/v1')
+    expect(wire?.model).toBe('qwen3.8-omni-flash')
+    expect(omniReady({ version: 1, provider: 'bailian' })).toBe(true)
+  })
+
+  test('a picked model wins over the catalogue default', () => {
+    const wire = omniWire({ version: 1, provider: 'volcengine', model: 'doubao-seed-2-0-mini-260428' })
+    expect(wire?.model).toBe('doubao-seed-2-0-mini-260428')
+  })
+
+  test('a preset ignores a left-behind base URL', () => {
+    const wire = omniWire({ version: 1, provider: 'volcengine', baseUrl: 'http://127.0.0.1:8000/v1' })
+    expect(wire?.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3')
+  })
+
+  test('the OpenAI-compatible wire takes the person’s address, or its local default', () => {
+    expect(omniWire({ version: 1, provider: 'openai', model: 'omni', baseUrl: ' http://10.0.0.2:8000/v1 ' })?.baseUrl)
+      .toBe('http://10.0.0.2:8000/v1')
+    expect(omniWire({ version: 1, provider: 'openai', model: 'omni' })?.baseUrl).toBe('http://127.0.0.1:8000/v1')
+  })
+
+  test('the OpenAI-compatible wire without a model is half-written: named, not silent', () => {
+    const config = { version: 1 as const, provider: 'openai' as const }
+    expect(omniWire(config)?.model).toBe('')
+    expect(omniConfigProblem(config)).toContain('模型名')
+    expect(omniReady(config)).toBe(false)
+  })
+})
+
+describe('a file on disk read as settings', () => {
+  test('unknown keys and an unknown provider are dropped', () => {
+    expect(normalizeOmniConfig({ provider: 'dashscope', model: 'x', what: 1 })).toEqual({
+      version: 1,
+      model: 'x',
+    })
+  })
+
+  test('empty strings settle on absent', () => {
+    expect(normalizeOmniConfig({ provider: ' bailian ', baseUrl: '  ', model: '' })).toEqual({
+      version: 1,
+      provider: 'bailian',
+    })
+  })
+
+  test('capability flags survive only as booleans', () => {
+    expect(
+      normalizeOmniConfig({ provider: 'openai', model: 'm', inputAudio: false, inputImages: 'no' }),
+    ).toEqual({ version: 1, provider: 'openai', model: 'm', inputAudio: false })
+  })
+})

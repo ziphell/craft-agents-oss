@@ -17,6 +17,7 @@ import {
   getRecordingToolHelp,
 } from '../recording-commands'
 import { chooseUnderstandStrategy, understandMedia, understandRouteMenu } from '../understand-media'
+import { executeUnderstandTool } from '../understand-tool'
 import type { BrowserPaneFns } from '../browser-pane'
 import type { TraceDrillDownEvent } from '../trace-hook'
 import type { OmniModelRequest } from '../../media/workspace-model'
@@ -429,7 +430,7 @@ function writeTinyWav(path: string, seconds = 1): void {
 }
 
 describe('understand_tool', () => {
-  const CAPABILITIES = { omni: true, vision: true, asr: true }
+  const CAPABILITIES = { omni: true, audio: true, images: true, asr: true }
 
   it('sends the sound as MP3 and the clip’s frames in time order, and answers with facts', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
@@ -461,8 +462,11 @@ describe('understand_tool', () => {
       expect(seen[0]!.audio?.format).toBe('mp3')
       expect(seen[0]!.audio!.data.length).toBeGreaterThan(1_000)
       expect(seen[0]!.images).toHaveLength(2)
+      // Each frame carries its moment to the wire; the prose no longer lists them.
+      expect(seen[0]!.images![0]).toMatchObject({ atMs: 0 })
+      expect(seen[0]!.images![1]).toMatchObject({ atMs: 2_000 })
       expect(seen[0]!.instruction).toContain('What happens here?')
-      expect(seen[0]!.instruction).toContain('Frames, in time order')
+      expect(seen[0]!.instruction).not.toContain('Frames, in time order')
       expect(result.output).toContain('A cat crosses the room.')
       expect(result.output).toContain('heard 1s')
       expect(result.output).toContain('looked at 2 frames')
@@ -470,6 +474,172 @@ describe('understand_tool', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('refuses before decoding when no full-modal model is configured', async () => {
+    let decoded = false
+    const result = await understandMedia({
+      path: '/tmp/demo.mp4',
+      prompt: 'What happens?',
+      capabilities: { omni: false, audio: false, images: false, asr: true },
+      fns: {
+        sampleVideo: (async () => {
+          decoded = true
+          return { durationMs: 60_000, truncated: false, frames: [] }
+        }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async ({ out }) => {
+          decoded = true
+          return { path: out, durationMs: 0, sampleRate: 16_000, byteLength: 0 }
+        },
+      },
+      ask: async () => {
+        decoded = true
+        return { ok: true, text: 'never' }
+      },
+    })
+
+    expect(decoded).toBe(false)
+    expect(result.output).toContain('还没有配置全模态模型')
+  })
+
+  it('asks about one window: frames are sampled inside it and the soundtrack is sliced to it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
+    try {
+      const seen: OmniModelRequest[] = []
+      const samplers: Array<{ probeOnly?: boolean; fromMs?: number; toMs?: number }> = []
+
+      const result = await understandMedia({
+        path: '/tmp/demo.mp4',
+        prompt: 'What happens in this stretch?',
+        from: 30,
+        to: 45,
+        mode: 'frames-audio',
+        capabilities: CAPABILITIES,
+        audioBudget: { bytes: 10 * 1024 * 1024, maxMs: 120 * 60_000 },
+        fns: {
+          sampleVideo: (async (args: { probeOnly?: boolean; fromMs?: number; toMs?: number }) => {
+            samplers.push(args)
+            return args.probeOnly
+              ? { durationMs: 120_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+              : { durationMs: 120_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }
+          }) as BrowserPaneFns['sampleVideo'],
+          extractAudio: async ({ out }) => {
+            writeTinyWav(out, 120)
+            return { path: out, durationMs: 120_000, sampleRate: 16_000, byteLength: 44 + 120 * 16_000 * 2 }
+          },
+        },
+        ask: async (request) => {
+          seen.push(request)
+          return { ok: true, text: 'A cat crosses.', model: 'qwen-omni' }
+        },
+      })
+
+      // Every sampler call is confined to the window, the two end frames included.
+      for (const call of samplers.filter((call) => !call.probeOnly)) {
+        expect(call.fromMs).toBe(30_000)
+        expect(call.toMs).toBe(45_000)
+      }
+      expect(samplers.filter((call) => !call.probeOnly).length).toBeGreaterThanOrEqual(2)
+      expect(seen[0]!.instruction).toContain('This question covers 30s–45s of it.')
+      expect(seen[0]!.instruction).toContain("Frame times are on the recording's clock")
+      // The attached audio file starts at 0, so its place on the recording's clock is stated.
+      expect(seen[0]!.instruction).toContain('in the recording it begins at 30s')
+      // The attached soundtrack is the 15-second window, not the whole recording.
+      expect(result.output).toContain('heard 15s')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('recognises speech from the window alone, not the whole recording', async () => {
+    let heardBytes = 0
+    let askedInstruction = ''
+
+    const result = await understandMedia({
+      path: '/tmp/demo.mp4',
+      prompt: 'What was said?',
+      from: 50,
+      to: 60,
+      // An explicit transcript route: with a full-modal model the automatic choice would listen.
+      mode: 'transcript',
+      capabilities: CAPABILITIES,
+      audioBudget: { bytes: 10 * 1024 * 1024, maxMs: 120 * 60_000 },
+      fns: {
+        sampleVideo: (async (args: { probeOnly?: boolean }) =>
+          args.probeOnly
+            ? { durationMs: 120_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : { durationMs: 120_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async ({ out }) => {
+          writeTinyWav(out, 120)
+          return { path: out, durationMs: 120_000, sampleRate: 16_000, byteLength: 44 + 120 * 16_000 * 2 }
+        },
+      },
+      transcribe: async (path) => {
+        // The recogniser is handed a file of the window: 10 seconds of 16 kHz mono PCM.
+        heardBytes = readFileSync(path).length
+        return 'We ship on Friday.'
+      },
+      ask: (async (request: { instruction: string }) => {
+        askedInstruction = request.instruction
+        return { ok: true, text: 'Shipping on Friday.', model: 'omni-1' }
+      }) as unknown as typeof import('../../media/workspace-model').askOmniModel,
+    })
+
+    expect(heardBytes).toBe(44 + 10 * 16_000 * 2)
+    // The words are labelled as belonging to the window, not the whole recording.
+    expect(askedInstruction).toContain('Transcript for 50s–1m only')
+    expect(result.output).toContain('via transcript')
+  })
+
+  it('refuses an empty window without asking a model', async () => {
+    let asked = false
+    const result = await understandMedia({
+      path: '/tmp/demo.mp4',
+      prompt: 'What happens?',
+      from: 90,
+      to: 10,
+      capabilities: CAPABILITIES,
+      fns: stubFns((async (args: { probeOnly?: boolean }) =>
+        args.probeOnly
+          ? { durationMs: 120_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+          : { durationMs: 120_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo']),
+      ask: async () => {
+        asked = true
+        return { ok: true, text: 'never' }
+      },
+    })
+
+    expect(asked).toBe(false)
+    expect(result.output).toContain('这个时间窗口是空的')
+  })
+
+  it('judges the provider ceiling on the window, not the whole recording', async () => {
+    const seen: OmniModelRequest[] = []
+    const result = await understandMedia({
+      path: '/tmp/long.mp4',
+      prompt: 'What is shown in the first minute?',
+      to: 60,
+      capabilities: CAPABILITIES,
+      audioBudget: { bytes: 7.5 * 1024 * 1024, maxMs: 30 * 60_000, providerName: '阿里云百炼（Qwen Omni）' },
+      fns: {
+        sampleVideo: (async (args: { probeOnly?: boolean }) =>
+          args.probeOnly
+            ? { durationMs: 90 * 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : { durationMs: 90 * 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async ({ out }) => {
+          writeTinyWav(out, 1)
+          return { path: out, durationMs: 1_000, sampleRate: 16_000, byteLength: 32_044 }
+        },
+      },
+      ask: async (request) => {
+        seen.push(request)
+        return { ok: true, text: 'A dashboard.', model: 'qwen-omni' }
+      },
+    })
+
+    // 90 minutes would exceed DashScope's 30-minute ceiling; a one-minute window does not.
+    expect(seen).toHaveLength(1)
+    expect(result.output).toContain('via frames-audio')
   })
 
   it('files the inner model call as a drill-down with its prompt and answer', async () => {
@@ -491,7 +661,7 @@ describe('understand_tool', () => {
             throw new Error('picture-only route')
           },
         },
-        askText: async () => ({ ok: true, text: 'A cat.', model: 'vision-model' }),
+        ask: async () => ({ ok: true, text: 'A cat.', model: 'omni-1' }),
         onDrillDown: (event) => drillDowns.push(event),
         traceParentId: 'q_understand',
       })
@@ -499,7 +669,7 @@ describe('understand_tool', () => {
       expect(drillDowns).toHaveLength(1)
       expect(drillDowns[0]!.origin).toBe('ask_model')
       expect(drillDowns[0]!.parentRequestId).toBe('q_understand')
-      expect(drillDowns[0]!.model).toBe('vision-model')
+      expect(drillDowns[0]!.model).toBe('omni-1')
       expect(drillDowns[0]!.prompt).toContain('What happens here?')
       expect(drillDowns[0]!.responseText).toBe('A cat.')
       expect(drillDowns[0]!.ms).toBeGreaterThanOrEqual(0)
@@ -511,8 +681,7 @@ describe('understand_tool', () => {
   it('under masking with a remote omni, sends masked frames only and no raw media', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
     try {
-      const askedText: Array<{ instruction: string; images?: string[] }> = []
-      let rawMediaAsked = false
+      const asked: OmniModelRequest[] = []
 
       const result = await understandMedia({
         path: '/tmp/demo.mp4',
@@ -534,19 +703,17 @@ describe('understand_tool', () => {
             return { path: out, durationMs: 1_000, sampleRate: 16_000, byteLength: 32_044 }
           },
         },
-        ask: async () => {
-          rawMediaAsked = true
-          return { ok: false, message: 'raw media must not be sent' }
-        },
-        askText: async (request) => {
-          askedText.push({ instruction: request.instruction, ...(request.images ? { images: request.images } : {}) })
-          return { ok: true, text: 'A cat crosses the room.', model: 'vision' }
+        ask: async (request) => {
+          asked.push(request)
+          return { ok: true, text: 'A cat crosses the room.', model: 'omni-1' }
         },
       })
 
-      expect(rawMediaAsked).toBe(false)
-      expect(askedText).toHaveLength(1)
-      expect(askedText[0]!.images![0]).toContain('MASKED:')
+      expect(asked).toHaveLength(1)
+      // Masking keeps raw audio off the remote model, so the frames route answers.
+      expect(asked[0]!.audio).toBeUndefined()
+      const first = asked[0]!.images![0]!
+      expect(typeof first === 'string' ? first : first.url).toContain('MASKED:')
       expect(result.output).toContain('masked')
       expect(result.output).not.toContain('heard 1s')
     } finally {
@@ -557,7 +724,7 @@ describe('understand_tool', () => {
   it('under masking with local ASR, masks the transcript and the frames', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
     try {
-      const askedText: Array<{ instruction: string; images?: string[] }> = []
+      const asked: OmniModelRequest[] = []
 
       const result = await understandMedia({
         path: '/tmp/demo.mp4',
@@ -580,57 +747,200 @@ describe('understand_tool', () => {
             return { path: out, durationMs: 1_000, sampleRate: 16_000, byteLength: 32_044 }
           },
         },
-        ask: async () => ({ ok: false, message: 'raw media must not be sent' }),
-        askText: async (request) => {
-          askedText.push({ instruction: request.instruction, ...(request.images ? { images: request.images } : {}) })
-          return { ok: true, text: 'ok', model: 'vision' }
+        ask: async (request) => {
+          asked.push(request)
+          return { ok: true, text: 'ok', model: 'omni-1' }
         },
       })
 
-      expect(askedText).toHaveLength(1)
-      expect(askedText[0]!.instruction).toContain('MASKED:secret words')
-      expect(askedText[0]!.images![0]).toContain('MASKED:')
+      expect(asked).toHaveLength(1)
+      expect(asked[0]!.instruction).toContain('MASKED:secret words')
+      const first = asked[0]!.images![0]!
+      expect(typeof first === 'string' ? first : first.url).toContain('MASKED:')
       expect(result.output).toContain('masked')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
   })
 
-  it('says when a refused video fell back to frames and sound', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
-    const clip = join(dir, 'demo.mp4')
-    writeFileSync(clip, Buffer.from([0, 0, 0, 0]))
-    const seen: OmniModelRequest[] = []
+  it('samples by movement first, and spreads evenly when too little moved', async () => {
+    const modes: string[] = []
 
-    try {
-      const result = await understandMedia({
-        path: clip,
-        prompt: 'What happens?',
-        capabilities: CAPABILITIES,
-        fns: {
-          sampleVideo: (async (args: { probeOnly?: boolean }) =>
-            args.probeOnly
-              ? { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
-              : { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
-          extractAudio: async ({ out }) => {
-            writeTinyWav(out, 0.5)
-            return { path: out, durationMs: 500, sampleRate: 16_000, byteLength: 16_044 }
-          },
+    const result = await understandMedia({
+      path: '/tmp/slide.mp4',
+      prompt: 'What is shown?',
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: { probeOnly?: boolean; mode?: string }) =>
+          args.probeOnly
+            ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : (modes.push(args.mode ?? ''),
+              {
+                durationMs: 60_000,
+                viewport: { width: 1280, height: 720 },
+                truncated: false,
+                frames: frames(args.mode === 'changes' ? 1 : 4),
+              })) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
         },
-        ask: async (request) => {
-          seen.push(request)
-          return seen.length === 1
-            ? { ok: false, message: 'HTTP 400: the video body was rejected' }
-            : { ok: true, text: 'A cat crosses the room.', model: 'qwen-omni' }
-        },
-      })
+      },
+      ask: async () => ({ ok: true, text: 'A slide.', model: 'omni-1' }),
+    })
 
-      expect(seen).toHaveLength(2)
-      expect(result.output).toContain('provider refused the video')
-      expect(result.output).toContain('via frames-audio')
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
+    expect(modes).toEqual(['changes', 'timeline', 'timeline'])
+    expect(result.output).toContain('via frames')
+    expect(result.output).toContain('looked at 4 frames')
+  })
+
+  it('samples uniformly at the asked fps when the caller picks timeline', async () => {
+    const calls: Array<{ mode?: string; everyMs?: number }> = []
+
+    await understandMedia({
+      path: '/tmp/sport.mp4',
+      prompt: 'What happened?',
+      sampling: 'timeline',
+      fps: 2,
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: { probeOnly?: boolean; mode?: string; everyMs?: number }) =>
+          args.probeOnly
+            ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : (calls.push({ mode: args.mode, everyMs: args.everyMs }),
+              {
+                durationMs: 60_000,
+                viewport: { width: 1280, height: 720 },
+                truncated: false,
+                frames: frames(4),
+              })) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
+        },
+      },
+      ask: async () => ({ ok: true, text: 'A race.', model: 'omni-1' }),
+    })
+
+    // 2 fps is one frame every 500 ms; no movement pass is made. The second call is the
+    // first/last guarantee.
+    expect(calls[0]).toEqual({ mode: 'timeline', everyMs: 500 })
+    expect(calls[1]).toEqual({ mode: 'timeline', everyMs: 1_000 })
+  })
+
+  it('takes an explicit changes sampler at its word, without an even-spread fallback', async () => {
+    const calls: Array<{ mode?: string; maxFrames?: number; first?: boolean; last?: boolean }> = []
+
+    await understandMedia({
+      path: '/tmp/screen.mp4',
+      prompt: 'What changed?',
+      sampling: 'changes',
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: {
+          probeOnly?: boolean
+          mode?: string
+          maxFrames?: number
+          first?: boolean
+          last?: boolean
+        }) =>
+          args.probeOnly
+            ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : (calls.push({ mode: args.mode, maxFrames: args.maxFrames, first: args.first, last: args.last }),
+              {
+                durationMs: 60_000,
+                viewport: { width: 1280, height: 720 },
+                truncated: false,
+                frames: frames(args.first ? 2 : 1),
+              })) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
+        },
+      },
+      ask: async () => ({ ok: true, text: 'One change.', model: 'omni-1' }),
+    })
+
+    // One movement pass, and one first/last call — never a uniform fallback for the body.
+    expect(calls[0]?.mode).toBe('changes')
+    expect(calls[0]?.maxFrames).toBe(4)
+    expect(calls.filter((call) => call.mode === 'timeline')).toEqual([
+      { mode: 'timeline', maxFrames: 2, first: true, last: true },
+    ])
+  })
+
+  it('prints its guide for help: true, with no decoder and no file', async () => {
+    const result = await executeUnderstandTool({
+      help: true,
+      guideText: '# understand_tool\n\nsampling: auto | changes | timeline',
+      fns: {} as Pick<BrowserPaneFns, 'sampleVideo' | 'extractAudio'>,
+    })
+
+    expect(result.output).toContain('sampling: auto | changes | timeline')
+    expect(result.appendReleaseHint).toBe(false)
+  })
+
+  it('names what is missing when neither a file nor the question is given', async () => {
+    const result = await executeUnderstandTool({
+      fns: {} as Pick<BrowserPaneFns, 'sampleVideo' | 'extractAudio'>,
+    })
+
+    expect(result.output).toContain('help: true')
+  })
+
+  it('samples a short clip uniformly by default', async () => {
+    const calls: Array<{ mode?: string; maxFrames?: number }> = []
+
+    await understandMedia({
+      path: '/tmp/short.mp4',
+      prompt: 'What is shown?',
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: { probeOnly?: boolean; mode?: string; maxFrames?: number }) =>
+          args.probeOnly
+            ? { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : (calls.push({ mode: args.mode, maxFrames: args.maxFrames }),
+              {
+                durationMs: 30_000,
+                viewport: { width: 1280, height: 720 },
+                truncated: false,
+                frames: frames(4),
+              })) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
+        },
+      },
+      ask: async () => ({ ok: true, text: 'A slide.', model: 'omni-1' }),
+    })
+
+    // Under a minute the default is a uniform pass, not a movement pass.
+    expect(calls[0]).toMatchObject({ mode: 'timeline', maxFrames: 4 })
+  })
+
+  it('asks for more frames as the recording gets longer', async () => {
+    const ceilings: number[] = []
+
+    await understandMedia({
+      path: '/tmp/meeting.mp4',
+      prompt: 'What was decided?',
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: { probeOnly?: boolean; maxFrames?: number }) =>
+          args.probeOnly
+            ? { durationMs: 5 * 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : (ceilings.push(args.maxFrames ?? 0),
+              {
+                durationMs: 5 * 60_000,
+                viewport: { width: 1280, height: 720 },
+                truncated: false,
+                frames: frames(4),
+              })) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
+        },
+      },
+      ask: async () => ({ ok: true, text: 'A decision.', model: 'omni-1' }),
+    })
+
+    // Five minutes asks for the ceiling (one frame per 15 s would be 20, capped at 12).
+    expect(ceilings[0]).toBe(12)
   })
 
   it('honours --frames off by never choosing a route that sends the picture', async () => {
@@ -658,7 +968,6 @@ describe('understand_tool', () => {
     })
 
     expect(seen).toHaveLength(1)
-    expect(seen[0]!.video).toBeUndefined()
     expect(seen[0]!.images).toBeUndefined()
     expect(result.output).toContain('via audio')
     expect(result.output).toContain('picture not used')
@@ -669,7 +978,7 @@ describe('understand_tool', () => {
       path: '/tmp/clip.mp4',
       prompt: 'What happens?',
       frames: 0,
-      mode: 'video',
+      mode: 'frames-audio',
       capabilities: CAPABILITIES,
       fns: {
         sampleVideo: (async (args: { probeOnly?: boolean }) =>
@@ -686,7 +995,7 @@ describe('understand_tool', () => {
       },
     })
 
-    expect(result.output).toContain('模式「video」不可用')
+    expect(result.output).toContain('模式「frames-audio」不可用')
     expect(result.output).toContain('画面按 --frames off 未使用')
   })
 
@@ -722,9 +1031,8 @@ describe('understand_tool', () => {
     }
   })
 
-  it('sends a picture-only run to the vision model, without the soundtrack', async () => {
-    const seenOmni: OmniModelRequest[] = []
-    const seenText: Array<{ images?: string[]; instruction?: string }> = []
+  it('sends a picture-only run to the full-modal model, without the soundtrack', async () => {
+    const seen: OmniModelRequest[] = []
 
     const result = await understandMedia({
       path: '/tmp/silent.mp4',
@@ -742,54 +1050,48 @@ describe('understand_tool', () => {
         },
       },
       ask: async (request) => {
-        seenOmni.push(request)
-        return { ok: true, text: 'never', model: 'qwen-omni' }
+        seen.push(request)
+        return { ok: true, text: 'A whiteboard.', model: 'omni-1' }
       },
-      askText: (async (request: { images?: string[]; instruction?: string }) => {
-        seenText.push(request)
-        return { ok: true, text: 'A whiteboard.', model: 'qwen-vl' }
-      }) as unknown as typeof import('../../media/workspace-model').askWorkspaceModel,
     })
 
-    expect(seenOmni).toHaveLength(0)
-    expect(seenText).toHaveLength(1)
-    expect(seenText[0]!.images).toHaveLength(3)
-    expect(seenText[0]!.instruction).not.toContain('soundtrack')
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.images).toHaveLength(3)
+    expect(seen[0]!.audio).toBeUndefined()
+    expect(seen[0]!.instruction).not.toContain('soundtrack')
     expect(result.output).toContain('A whiteboard.')
     expect(result.output).not.toContain('heard')
     expect(result.output).toContain('sound not used')
     expect(result.output).toContain('via frames')
   })
 
-  it('asks for a vision model instead of letting omni read the frames', async () => {
-    let asked = false
+  it('uses an image-only model for frames and never sends it sound', async () => {
+    const seen: OmniModelRequest[] = []
 
     const result = await understandMedia({
       path: '/tmp/silent.mp4',
       prompt: 'What is on screen?',
-      capabilities: { omni: true, vision: false, asr: false },
+      capabilities: { omni: true, audio: false, images: true, asr: false },
       fns: {
         sampleVideo: (async (args: { probeOnly?: boolean }) =>
           args.probeOnly
             ? { durationMs: 8_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
             : { durationMs: 8_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
-        extractAudio: async () => {
-          throw new Error('no soundtrack')
+        extractAudio: async ({ out }) => {
+          writeTinyWav(out, 0.5)
+          return { path: out, durationMs: 500, sampleRate: 16_000, byteLength: 16_044 }
         },
       },
-      ask: async () => {
-        asked = true
-        return { ok: true, text: 'never' }
+      ask: async (request) => {
+        seen.push(request)
+        return { ok: true, text: 'A whiteboard.', model: 'omni-1' }
       },
-      askText: (async () => {
-        asked = true
-        return { ok: true, text: 'never' }
-      }) as unknown as typeof import('../../media/workspace-model').askWorkspaceModel,
     })
 
-    expect(asked).toBe(false)
-    expect(result.output).toContain('Vision model')
-    expect(result.output).not.toContain('Omni model（听声音）或')
+    // The automatic route skips the sound it cannot send and reads the frames.
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.audio).toBeUndefined()
+    expect(result.output).toContain('via frames')
   })
 
   it('names the missing capability when an explicit route cannot run', async () => {
@@ -798,8 +1100,8 @@ describe('understand_tool', () => {
     const result = await understandMedia({
       path: '/tmp/clip.mp4',
       prompt: 'What happens?',
-      mode: 'video',
-      capabilities: { omni: false, vision: true, asr: true },
+      mode: 'frames-audio',
+      capabilities: { omni: true, audio: false, images: true, asr: true },
       fns: {
         sampleVideo: (async (args: { probeOnly?: boolean }) =>
           args.probeOnly
@@ -814,15 +1116,11 @@ describe('understand_tool', () => {
         asked = true
         return { ok: true, text: 'never' }
       },
-      askText: (async () => {
-        asked = true
-        return { ok: true, text: 'never' }
-      }) as unknown as typeof import('../../media/workspace-model').askWorkspaceModel,
     })
 
     expect(asked).toBe(false)
-    expect(result.output).toContain('模式「video」不可用')
-    expect(result.output).toContain('缺少能听声音的 Omni model')
+    expect(result.output).toContain('模式「frames-audio」不可用')
+    expect(result.output).toContain('全模态模型没有开启音频输入')
   })
 
   it('refuses to ask when no frame could be sampled', async () => {
@@ -846,10 +1144,6 @@ describe('understand_tool', () => {
         asked = true
         return { ok: true, text: 'never' }
       },
-      askText: (async () => {
-        asked = true
-        return { ok: true, text: 'never' }
-      }) as unknown as typeof import('../../media/workspace-model').askWorkspaceModel,
     })
 
     expect(asked).toBe(false)
@@ -864,7 +1158,7 @@ describe('understand_tool', () => {
       capabilities: CAPABILITIES,
       fns: {
         sampleVideo: (async () => ({
-          durationMs: 31 * 60_000,
+          durationMs: 121 * 60_000,
           viewport: { width: 640, height: 360 },
           truncated: false,
           frames: [],
@@ -878,71 +1172,136 @@ describe('understand_tool', () => {
     })
 
     expect(asked).toBe(false)
-    expect(result.output).toContain('30 分钟上限')
+    expect(result.output).toContain('120 分钟上限')
+  })
+
+  it('falls to the transcript when the recording is past the omni provider’s audio ceiling', async () => {
+    const asked: Array<{ instruction?: string }> = []
+
+    const result = await understandMedia({
+      path: '/tmp/long.mp4',
+      prompt: 'What was decided?',
+      capabilities: CAPABILITIES,
+      audioBudget: { bytes: 7.5 * 1024 * 1024, maxMs: 30 * 60_000, providerName: '阿里云百炼（Qwen Omni）' },
+      fns: {
+        sampleVideo: (async (args: { probeOnly?: boolean }) =>
+          args.probeOnly
+            ? { durationMs: 45 * 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : { durationMs: 45 * 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async ({ out }) => {
+          writeTinyWav(out, 0.2)
+          return { path: out, durationMs: 200, sampleRate: 16_000, byteLength: 6_444 }
+        },
+      },
+      transcribe: async () => 'We ship on Friday.',
+      ask: async (request) => {
+        asked.push(request)
+        return { ok: true, text: 'Ship on Friday.', model: 'omni-1' }
+      },
+    })
+
+    expect(asked[0]!.instruction).toContain('We ship on Friday.')
+    expect(result.output).toContain('via transcript-frames')
+  })
+
+  it('names the provider’s audio ceiling when no other route is set up', async () => {
+    const result = await understandMedia({
+      path: '/tmp/talk.mp3',
+      prompt: 'What was decided?',
+      capabilities: { omni: true, audio: true, images: true, asr: false },
+      audioBudget: { bytes: 7.5 * 1024 * 1024, maxMs: 30 * 60_000, providerName: '阿里云百炼（Qwen Omni）' },
+      fns: {
+        // Sound only: no picture route can quietly take over past the audio ceiling.
+        sampleVideo: (async (args: { probeOnly?: boolean }) =>
+          args.probeOnly
+            ? { durationMs: 45 * 60_000, truncated: false, frames: [] }
+            : { durationMs: 45 * 60_000, truncated: false, frames: [] }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async ({ out }) => {
+          writeTinyWav(out, 0.2)
+          return { path: out, durationMs: 200, sampleRate: 16_000, byteLength: 6_444 }
+        },
+      },
+      ask: async () => {
+        throw new Error('should not ask')
+      },
+    })
+
+    expect(result.output).toContain('30 分钟音频上限')
+    expect(result.output).toContain('阿里云百炼')
   })
 })
 
 describe('understanding route', () => {
-  const all = { omni: true, vision: true, asr: true }
-  const facts = (overrides: Partial<{ hasPicture: boolean; hasAudio: boolean; durationMs: number; bytes: number }> = {}) => ({
+  const all = { omni: true, audio: true, images: true, asr: true }
+  const facts = (overrides: Partial<{ hasPicture: boolean; hasAudio: boolean; durationMs: number }> = {}) => ({
     hasPicture: true,
     hasAudio: true,
     durationMs: 60_000,
-    bytes: 1_000_000,
     ...overrides,
   })
 
-  it('sends a short clip whole when an omni model is configured', () => {
-    expect(chooseUnderstandStrategy('auto', facts(), all)).toBe('video')
+  it('listens with frames alongside when the model takes both', () => {
+    expect(chooseUnderstandStrategy('auto', facts(), all)).toBe('frames-audio')
   })
 
-  it('goes as frames + sound once the clip is too long for one video request', () => {
-    expect(chooseUnderstandStrategy('auto', facts({ durationMs: 151_000 }), all)).toBe('frames-audio')
-    expect(chooseUnderstandStrategy('auto', facts({ bytes: 9 * 1024 * 1024 }), all)).toBe('frames-audio')
-  })
-
-  it('falls to the transcript routes when no omni model is configured', () => {
-    const noOmni = { omni: false, vision: true, asr: true }
-    expect(chooseUnderstandStrategy('auto', facts(), noOmni)).toBe('transcript-frames')
-    expect(chooseUnderstandStrategy('auto', facts({ hasPicture: false }), noOmni)).toBe('transcript')
+  it('never falls back to another connection when no model is configured', () => {
+    const noOmni = { omni: false, audio: false, images: false, asr: true }
+    expect(chooseUnderstandStrategy('auto', facts(), noOmni)).toBeNull()
+    expect(chooseUnderstandStrategy('transcript', facts(), noOmni)).toBeNull()
   })
 
   it('refuses an explicit route its requirements cannot carry', () => {
-    expect(chooseUnderstandStrategy('video', facts(), { omni: false, vision: true, asr: true })).toBeNull()
-    expect(chooseUnderstandStrategy('transcript', facts(), { omni: true, vision: true, asr: false })).toBeNull()
+    expect(chooseUnderstandStrategy('frames-audio', facts(), { ...all, audio: false })).toBeNull()
+    expect(chooseUnderstandStrategy('transcript', facts(), { ...all, asr: false })).toBeNull()
   })
 
-  it('does not let omni stand in for vision when the clip is silent', () => {
-    const omniOnly = { omni: true, vision: false, asr: false }
-    const silent = facts({ hasAudio: false })
-    expect(chooseUnderstandStrategy('auto', silent, omniOnly)).toBeNull()
-    expect(chooseUnderstandStrategy('frames', silent, omniOnly)).toBeNull()
+  it('reads frames with a model that cannot hear, and listens with one that cannot see', () => {
+    const imagesOnly = { omni: true, audio: false, images: true, asr: false }
+    const audioOnly = { omni: true, audio: true, images: false, asr: false }
+    expect(chooseUnderstandStrategy('auto', facts(), imagesOnly)).toBe('frames')
+    expect(chooseUnderstandStrategy('auto', facts(), audioOnly)).toBe('audio')
+  })
+
+  it('falls to a transcript when the model takes neither sound nor frames', () => {
+    const textOnly = { omni: true, audio: false, images: false, asr: true }
+    expect(chooseUnderstandStrategy('auto', facts(), textOnly)).toBe('transcript')
+    expect(understandRouteMenu(textOnly)).toEqual(['transcript (Omni + ASR)'])
   })
 
   it('says nothing can be done when no model is configured', () => {
-    expect(chooseUnderstandStrategy('auto', facts(), { omni: false, vision: false, asr: false })).toBeNull()
+    expect(
+      chooseUnderstandStrategy('auto', facts(), {
+        omni: false,
+        audio: false,
+        images: false,
+        asr: false,
+      }),
+    ).toBeNull()
   })
 
   it('lists the understand routes the settings can serve', () => {
-    expect(understandRouteMenu({ omni: true, vision: true, asr: true })).toEqual([
-      'video/frames-audio/audio (Omni)',
-      'frames (Vision)',
-      'transcript (ASR)',
-      'transcript-frames (ASR + Vision)',
+    expect(understandRouteMenu(all)).toEqual([
+      'frames-audio (Omni: audio+frames)',
+      'audio (Omni: audio)',
+      'frames (Omni: frames)',
+      'transcript (Omni + ASR)',
+      'transcript-frames (Omni: frames + ASR)',
     ])
-    expect(understandRouteMenu({ omni: false, vision: true, asr: false })).toEqual(['frames (Vision)'])
-    expect(understandRouteMenu({ omni: false, vision: false, asr: false })).toEqual([])
+    expect(understandRouteMenu({ omni: true, audio: false, images: true, asr: false })).toEqual([
+      'frames (Omni: frames)',
+    ])
+    expect(understandRouteMenu({ omni: false, audio: false, images: false, asr: true })).toEqual([])
   })
 })
 
 describe('understanding from a transcript', () => {
-  it('answers from words when no omni model is configured', async () => {
+  it('answers from words with the configured model', async () => {
     const asked: Array<{ instruction?: string }> = []
     const result = await understandMedia({
       path: '/tmp/talk.mp3',
       prompt: 'What was decided?',
       mode: 'transcript',
-      capabilities: { omni: false, vision: true, asr: true },
+      capabilities: { omni: true, audio: true, images: true, asr: true },
       fns: {
         sampleVideo: (async () => ({ durationMs: 10_000, truncated: false, frames: [] })) as BrowserPaneFns['sampleVideo'],
         extractAudio: async ({ out }) => {
@@ -951,10 +1310,10 @@ describe('understanding from a transcript', () => {
         },
       },
       transcribe: async () => 'We decided to ship on Friday.',
-      askText: (async (request: { instruction?: string }) => {
+      ask: async (request) => {
         asked.push(request)
-        return { ok: true, text: 'Ship on Friday.', model: 'text-1' }
-      }) as unknown as typeof import('../../media/workspace-model').askWorkspaceModel,
+        return { ok: true, text: 'Ship on Friday.', model: 'omni-1' }
+      },
     })
 
     expect(asked[0]!.instruction).toContain('We decided to ship on Friday.')

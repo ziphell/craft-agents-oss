@@ -401,16 +401,6 @@ export interface LlmConnection {
   visionModel?: string;
 
   /**
-   * Explicitly chosen **omni / audio-capable** model — the one `call_llm` reaches
-   * for when it is handed a recording (and, later, a short video). Separate from
-   * `visionModel` because the two capabilities rarely live on the same model.
-   *
-   * Absent means "not picked": audio attachments are refused with a sentence
-   * naming this role rather than guessing a model that may not accept audio.
-   */
-  omniModel?: string;
-
-  /**
    * Ownership mode for the model list.
    * - automaticallySyncedFromProvider: provider defaults are kept in sync.
    * - userDefined3Tier: preserve user-selected Best/Balanced/Fast list.
@@ -879,18 +869,14 @@ export function getVisionModel(
 }
 
 /**
- * Whether a connection's wire can carry an omni call.
+ * Whether a connection speaks an OpenAI-compatible wire.
  *
- * Omni audio/video is sent as an OpenAI-style `chat/completions` body
- * (`input_audio` / `video_url`), so only an OpenAI-compatible endpoint can
- * serve it. Anthropic-protocol connections — built-in or a custom endpoint
- * that speaks `anthropic-messages` — cannot, whatever model is picked.
- *
- * Kept here beside the other role resolvers so the settings UI, the picker and
- * the request itself agree; the omni role means "listens", and a connection
- * that cannot listen treats the pick as no pick rather than failing later.
+ * Media in the request body (images for the picture route) is sent as an OpenAI-style
+ * `chat/completions` body, so only an OpenAI-compatible endpoint can carry it.
+ * Anthropic-protocol connections — built-in or a custom endpoint that speaks `anthropic-messages` —
+ * cannot, whatever model is picked.
  */
-export function canServeOmni(connection: {
+export function speaksOpenAiWire(connection: {
   providerType?: string;
   customEndpoint?: { api?: string };
   piAuthProvider?: string;
@@ -899,33 +885,6 @@ export function canServeOmni(connection: {
   if (connection.piAuthProvider === 'anthropic') return false;
   if (connection.providerType === 'anthropic') return false;
   return true;
-}
-
-/**
- * Explicitly picked omni model, if it is usable.
- *
- * Two checks, the same shape as {@link getVisionModel}: the connection's wire must be able to
- * carry audio, and the pick must still be one of its listed models. The second catches a pick left
- * behind after the model list changed, or a configuration written outside Settings. There is no
- * per-model "accepts audio" flag to consult, so only membership is checked — the wire is the real
- * capability constraint.
- */
-export function getOmniModel(
-  connection: {
-    omniModel?: string;
-    models?: Array<string | { id: string }>;
-    providerType?: string;
-    customEndpoint?: { api?: string };
-    piAuthProvider?: string;
-  },
-): string | undefined {
-  const pick = connection.omniModel?.trim();
-  if (!pick) return undefined;
-  if (!canServeOmni(connection)) return undefined;
-  const namesAKnownModel =
-    !connection.models?.length || connection.models.some(m => (typeof m === 'string' ? m : m.id).trim() === pick);
-  if (!namesAKnownModel) return undefined;
-  return pick;
 }
 
 /**
@@ -946,10 +905,9 @@ export function getOmniModel(
  *      connection's `defaultModel`). This is what makes "the main model can
  *      see, the small one cannot" work with no extra configuration.
  *
- * The omni role is deliberately **not** a candidate: it means "reads sound and
- * video", and a picture question belongs to the vision chain. A person who
- * wants an omni model to read pictures names it as `visionModel` — one id may
- * legitimately hold both roles.
+ * The omni settings (`omni.json`) are deliberately **not** a candidate: that model means "reads
+ * sound and video", and a picture question belongs to the vision chain. A person who wants an omni
+ * model to read pictures names it as `visionModel` — one id may legitimately hold both roles.
  *
  * `undefined` means no candidate can see — the caller (`call_llm`) then rejects a picture it cannot
  * read rather than handing it to a model that will answer about nothing.

@@ -119,7 +119,7 @@ import { executeBrowserToolCommand } from './browser-commands.ts';
 import type { BrowserCommandImage } from './command-cli.ts';
 import { executeRecordingToolCommand } from './recording-commands.ts';
 import { executeUnderstandTool } from './understand-tool.ts';
-import type { UnderstandMode } from './understand-media.ts';
+import type { UnderstandMode, UnderstandSampling } from './understand-media.ts';
 import { executeDrawioToolCommand } from './drawio-commands.ts';
 import { executeXmindToolCommand } from './xmind-commands.ts';
 import { executeOfficeToolCommand } from './office-commands.ts';
@@ -2728,6 +2728,11 @@ export class PiAgent extends BaseAgent {
       // Asking a model about a recording is its own door — structured arguments, not a command
       // line, and a fixed `llm` surface. The decoder is the same one `recording_tool` uses.
       if (toolName === 'understand_tool') {
+        // `help` is the door's own manual and needs neither a decoder nor a file.
+        if (args.help === true) {
+          const result = await executeUnderstandTool({ help: true })
+          return { content: result.output, isError: false }
+        }
         const callbacks = getSessionScopedToolCallbacks(this._sessionId);
         const decoder = callbacks?.browserPaneFns ?? callbacks?.recordingFns;
         if (!decoder) {
@@ -2750,7 +2755,7 @@ export class PiAgent extends BaseAgent {
         const startedAt = Date.now();
         const spanId = await callbacks?.traceDrillDownStart?.({
           origin: 'understand',
-          prompt: `understand ${args.path}: ${args.prompt}`,
+          prompt: `understand ${args.path ?? ''}: ${args.prompt ?? ''}`,
           ...(toolCallId ? { parentToolUseId: toolCallId } : {}),
         });
         try {
@@ -2760,6 +2765,12 @@ export class PiAgent extends BaseAgent {
             ...(args.frames !== undefined ? { frames: args.frames as number | 'off' } : {}),
             ...(typeof args.audio === 'boolean' ? { audio: args.audio } : {}),
             ...(typeof args.mode === 'string' ? { mode: args.mode as UnderstandMode } : {}),
+            ...(typeof args.sampling === 'string'
+              ? { sampling: args.sampling as UnderstandSampling }
+              : {}),
+            ...(typeof args.fps === 'number' ? { fps: args.fps } : {}),
+            ...(typeof args.from === 'number' ? { from: args.from } : {}),
+            ...(typeof args.to === 'number' ? { to: args.to } : {}),
             fns: decoder,
             sessionId: this._sessionId,
             workspaceRootPath: this.config.workspace.rootPath,
@@ -2850,6 +2861,10 @@ export class PiAgent extends BaseAgent {
             // Explore is read-only, and a door that writes a file directly is told so, rather
             // than relying on a boundary it does not go through.
             readOnly: this.permissionManager.getPermissionMode() === 'safe',
+            // Cloud ASR is another egress: the door refuses it while audio filtering is on, and
+            // `audioFiltering: false` is the person's explicit choice to let the recording leave.
+            maskingEnabled: callbacks?.maskingEnabledFn?.() === true,
+            audioFiltering: callbacks?.audioFilteringFn?.() !== false,
             // Runtime-routed hand-offs (cloud ASR, omni route) report their own target.
             onEgress: (event) => callbacks?.traceEgress?.(event),
             // Recognition resolves its provider at call time; file it as a drill-down. The tool
@@ -3453,6 +3468,7 @@ export class PiAgent extends BaseAgent {
         maskImageFn: (data, mimeType) => this.maskOutboundImage(data, mimeType),
         maskTextFn: (text) => this.maskOutboundFileText(text),
         maskingEnabledFn: () => this.config.session?.masking?.enabled === true,
+        audioFilteringFn: () => this.config.session?.masking?.audioFiltering !== false,
         traceEgress: (event) => {
           void traceToolEgress(
             { sessionDir: this.traceSessionDir(), backend: 'pi', ...this.traceIdentity() },

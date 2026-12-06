@@ -124,8 +124,8 @@ export function getRecordingToolHelp(): string {
     '        what asr_tool reads. The name decides unless --format is given.',
     '',
     'One answer about the whole recording is a different door: understand_tool { path, prompt }.',
-    'It picks the route the person\'s models allow (a short clip sent whole, frames + sound, one',
-    'modality, or a transcript) and up to 30 minutes.',
+    'It picks the route the configured full-modal model allows (hearing the sound with',
+    'movement-sampled frames, one modality, or a transcript) and up to 2 hours.',
     '',
     'For pictures you already hold, compose: `frames` then `call_llm` with the images and their',
     'moments. Speech-to-text is `asr_tool`.',
@@ -284,7 +284,7 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
         `${path} — ${durationText(result.durationMs)} (${result.durationMs} ms), ${size}.`,
         routes.length
           ? `Understand (settings): ${routes.join(', ')}.`
-          : 'Understand (settings): none — no Omni, Vision or ASR model is configured.',
+          : 'Understand (settings): none — no full-modal model or ASR model is configured.',
       ].join('\n'),
       appendReleaseHint: false,
     }

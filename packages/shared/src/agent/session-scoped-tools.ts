@@ -468,6 +468,7 @@ export function getSessionScopedTools(
               return callbacks?.getSessionInfoFn?.() ?? null;
             },
             getMaskingEnabled: () => getSessionScopedToolCallbacks(sessionId)?.maskingEnabledFn?.() === true,
+            getAudioFiltering: () => getSessionScopedToolCallbacks(sessionId)?.audioFilteringFn?.() !== false,
             onEgress: (event) => getSessionScopedToolCallbacks(sessionId)?.traceEgress?.(event),
             onDrillDown: (event) => getSessionScopedToolCallbacks(sessionId)?.traceDrillDown?.(event),
           })
@@ -518,6 +519,7 @@ export function getSessionScopedTools(
             },
             onEgress: (event) => getSessionScopedToolCallbacks(sessionId)?.traceEgress?.(event),
             onDrillDown: (event) => getSessionScopedToolCallbacks(sessionId)?.traceDrillDown?.(event),
+            getAudioFiltering: () => getSessionScopedToolCallbacks(sessionId)?.audioFilteringFn?.() !== false,
             onDrillDownStart: (event) =>
               getSessionScopedToolCallbacks(sessionId)?.traceDrillDownStart?.(event) ?? Promise.resolve(undefined),
             onDrillDownEnd: (event) => getSessionScopedToolCallbacks(sessionId)?.traceDrillDownEnd?.(event),

@@ -47,6 +47,11 @@ export interface TranscribeRequest {
   language?: string
   /** Cloud recognition is refused while masking is on; local recognition still runs. */
   maskingEnabled?: boolean
+  /**
+   * Whether raw audio is kept off cloud routes. Missing means on; `false` is the person's explicit
+   * choice to allow cloud recognition even though masking is on.
+   */
+  audioFiltering?: boolean
   fetchImpl?: typeof fetch
   /** Working directory for the local engine — the conversation's own folder. */
   cwd?: string
@@ -104,8 +109,8 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
     })
   }
 
-  if (request.maskingEnabled && config.mode === 'cloud') {
-    return fail('掩码已开启：音频不会发给云端语音识别。改用本地识别，或在设置里关闭掩码。')
+  if (request.maskingEnabled && request.audioFiltering !== false && config.mode === 'cloud') {
+    return fail('拦截音频已开启：音频不会发给云端语音识别。改用本机识别，或在隐私设置里关闭「拦截音频」。')
   }
 
   if (config.mode === 'local') {

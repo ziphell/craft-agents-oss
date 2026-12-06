@@ -13,19 +13,34 @@ import { executeUnderstandTool } from './understand-tool.ts';
 import { toolUseIdFromSdkExtra } from './trace-hook.ts';
 import type { BrowserPaneFns } from './browser-pane.ts';
 import type { RecordingFns } from '../recording/cli-fns.ts';
-import type { UnderstandMode } from './understand-media.ts';
+import type { UnderstandMode, UnderstandSampling } from './understand-media.ts';
 
 /**
  * The SDK's schema is built here, with this package's zod: the registry's copy is zod v3 (it also
- * feeds the JSON Schema), and the SDK takes zod v4. The two describe the same five fields.
+ * feeds the JSON Schema), and the SDK takes zod v4. The two describe the same fields.
  */
 const UnderstandToolShape = {
-  path: z.string().describe('The recording to read: a video or a screen capture. A relative path counts from the conversation folder.'),
-  prompt: z.string().describe('The question to answer about the recording.'),
-  mode: z.enum(['auto', 'video', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
+  help: z.boolean().optional()
+    .describe('true returns this tool’s guide — routes, samplers, costs — instead of asking a model; no path or prompt needed.'),
+  path: z.string().optional().describe('The recording to read: a video, a screen capture, or an audio file. A relative path counts from the conversation folder. Required unless help is true.'),
+  prompt: z.string().optional().describe('The question to answer about the recording. Required unless help is true.'),
+  mode: z.enum(['auto', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
     .describe('Name the route; omit for auto — the highest-fidelity route the settings allow.'),
+  sampling: z.enum(['auto', 'changes', 'timeline']).optional()
+    .describe(
+      'How frames are picked. auto (default): uniform on clips under a minute, movement-based above it. ' +
+        'changes: movement only — screen recordings, slide changes, sparse events (may skip a slow drift). ' +
+        'timeline: uniform — pacing matters (sport, dance, animation) or the scene changes too slowly. ' +
+        'The opening and closing frames are always included.',
+    ),
+  fps: z.number().min(0.1).max(10).optional()
+    .describe('With sampling=timeline: one frame every 1/fps seconds. Capped by `frames`.'),
+  from: z.number().min(0).optional()
+    .describe('Start of the window to ask about, in seconds from the start. Omit for the beginning.'),
+  to: z.number().min(0).optional()
+    .describe('End of the window, in seconds. Omit for the end.'),
   frames: z.union([z.number().int().min(0).max(12), z.literal('off')]).optional()
-    .describe('How many frames to read (default 4, max 12), or "off" to ignore the picture.'),
+    .describe('How many frames to read: default 4, growing to 12 as the recording gets longer (max 12); "off" ignores the picture.'),
   audio: z.boolean().optional().describe('false ignores the soundtrack.'),
 };
 
@@ -61,6 +76,8 @@ export interface UnderstandToolOptions {
   } | undefined;
   /** Injected by a test so the model call does not reach the network. */
   fetchImpl?: typeof fetch;
+  /** Whether this session's masking switch is on — raw media is kept local when it is. */
+  getAudioFiltering?: () => boolean;
   /** Report the model hand-off at the moment it happens. */
   onEgress?: (event: import('./trace-hook.ts').TraceEgressEvent) => void;
   /** Report the inner model call, so it becomes a drill-down in the trace. */
@@ -80,6 +97,11 @@ export function createUnderstandTools(options: UnderstandToolOptions) {
       UnderstandToolShape,
       async (args, extra) => {
         try {
+          // `help` is the door's own manual and needs neither a decoder nor a file.
+          if (args.help === true) {
+            const result = await executeUnderstandTool({ help: true })
+            return { content: [{ type: 'text' as const, text: result.output }], isError: false };
+          }
           // A decoder is still needed: the route may read frames or take the sound out first.
           const decoder = options.getBrowserPaneFns?.() ?? options.getRecordingFns?.();
           if (!decoder) {
@@ -98,23 +120,28 @@ export function createUnderstandTools(options: UnderstandToolOptions) {
           const toolUseId = toolUseIdFromSdkExtra(extra);
           const spanId = await options.onDrillDownStart?.({
             origin: 'understand',
-            prompt: `understand ${args.path}: ${args.prompt}`,
+            prompt: `understand ${args.path ?? ''}: ${args.prompt ?? ''}`,
             toolName: 'understand_tool',
             ...(toolUseId ? { parentToolUseId: toolUseId } : {}),
           });
           try {
             const result = await executeUnderstandTool({
-              path: args.path,
-              prompt: args.prompt,
+              ...(args.path !== undefined ? { path: args.path } : {}),
+              ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
               ...(args.frames !== undefined ? { frames: args.frames } : {}),
               ...(args.audio !== undefined ? { audio: args.audio } : {}),
               ...(args.mode ? { mode: args.mode as UnderstandMode } : {}),
+              ...(args.sampling ? { sampling: args.sampling as UnderstandSampling } : {}),
+              ...(args.fps !== undefined ? { fps: args.fps } : {}),
+              ...(args.from !== undefined ? { from: args.from } : {}),
+              ...(args.to !== undefined ? { to: args.to } : {}),
               fns: decoder as Pick<BrowserPaneFns, 'sampleVideo' | 'extractAudio'>,
               sessionId: options.sessionId ?? '',
               ...(options.workspaceRootPath ? { workspaceRootPath: options.workspaceRootPath } : {}),
               ...(session?.projectId ? { projectId: session.projectId } : {}),
               ...(session?.workingDirectory ? { sessionWorkingDirectory: session.workingDirectory } : {}),
               ...(masking ? { masking } : {}),
+              ...(options.getAudioFiltering?.() === false ? { audioFiltering: false } : {}),
               ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
               ...(options.onEgress ? { onEgress: options.onEgress } : {}),
               ...(options.onDrillDown ? { onDrillDown: options.onDrillDown } : {}),

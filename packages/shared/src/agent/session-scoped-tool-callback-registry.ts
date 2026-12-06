@@ -79,6 +79,14 @@ export interface SessionScopedToolCallbacks {
   maskingEnabledFn?: () => boolean;
 
   /**
+   * Whether raw audio is kept off cloud routes while masking is on.
+   *
+   * Missing means on (the privacy-preserving default); `false` is the person's explicit choice to
+   * let a recording or a soundtrack leave for cloud ASR / a remote omni model.
+   */
+  audioFilteringFn?: () => boolean;
+
+  /**
    * Report a hand-off whose surface only the handler can resolve (cloud ASR, omni route).
    *
    * Written at the moment the request leaves, because the tool name and its static metadata

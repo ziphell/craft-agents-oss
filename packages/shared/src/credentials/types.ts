@@ -42,7 +42,9 @@ export type CredentialType =
   // Page-fetching service API key (e.g. DeepSeek fetch), keyed by service id via `name`
   | 'fetch_api_key'
   // Speech recognition cloud provider API key, keyed by provider id via `name`
-  | 'asr_api_key';
+  | 'asr_api_key'
+  // Omni (audio/video understanding) provider API key, keyed by provider id via `name`
+  | 'omni_api_key';
 
 /** Valid credential types for validation */
 const VALID_CREDENTIAL_TYPES: readonly CredentialType[] = [
@@ -62,6 +64,7 @@ const VALID_CREDENTIAL_TYPES: readonly CredentialType[] = [
   'search_api_key',
   'fetch_api_key',
   'asr_api_key',
+  'omni_api_key',
 ] as const;
 
 /** Check if a string is a valid CredentialType */
@@ -182,6 +185,11 @@ function isAsrCredential(type: CredentialType): boolean {
   return type === 'asr_api_key';
 }
 
+/** Check if type is an omni provider credential (provider id via `name`) */
+function isOmniCredential(type: CredentialType): boolean {
+  return type === 'omni_api_key';
+}
+
 /** LLM connection credential types */
 const LLM_CREDENTIAL_TYPES = [
   'llm_api_key',
@@ -259,6 +267,13 @@ export function credentialIdToAccount(id: CredentialId): string {
   // Speech recognition provider format:
   // asr_api_key::{provider}
   if (isAsrCredential(id.type) && id.name) {
+    parts.push(id.name);
+    return parts.join(CREDENTIAL_DELIMITER);
+  }
+
+  // Omni provider format:
+  // omni_api_key::{provider}
+  if (isOmniCredential(id.type) && id.name) {
     parts.push(id.name);
     return parts.join(CREDENTIAL_DELIMITER);
   }
@@ -352,6 +367,12 @@ export function accountToCredentialId(account: string): CredentialId | null {
   // Speech recognition provider format:
   // asr_api_key::{provider}
   if (isAsrCredential(type) && parts.length === 2 && parts[1] && parts[1] !== 'global') {
+    return { type, name: parts[1] };
+  }
+
+  // Omni provider format:
+  // omni_api_key::{provider}
+  if (isOmniCredential(type) && parts.length === 2 && parts[1] && parts[1] !== 'global') {
     return { type, name: parts[1] };
   }
 
