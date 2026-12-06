@@ -128,6 +128,8 @@ export default function MessagingSettingsPage() {
             </SettingsCard>
             <SettingsCard>
               <PlatformRow platform="wechat" workspaceId={activeWorkspace.id} />
+            </SettingsCard>
+            <SettingsCard>
               <PlatformRow platform="wecom" workspaceId={activeWorkspace.id} />
             </SettingsCard>
           </SettingsSection>
