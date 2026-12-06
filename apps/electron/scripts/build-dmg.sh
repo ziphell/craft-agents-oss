@@ -195,6 +195,20 @@ for dep in interceptor-common.ts feature-flags.ts interceptor-request-utils.ts; 
   fi
 done
 
+# Stage the assets the package reads from resources/ that a fresh clone lacks: the OCR and
+# layout models, the VAD, the CLI tool bundles (which carry sharp and onnxruntime beside them),
+# the Python runtime and adb. The target arch matters: this script builds one arch per run, and
+# cli-tools must prune the native modules to it — an arm64 sharp inside an x64 DMG fails at run
+# time with "Could not load the sharp module using the darwin-x64 runtime".
+echo "Staging assets (models, cli-tools, uv, adb)..."
+cd "$ROOT_DIR"
+bun run fetch:ocr-models
+bun run fetch:sherpa-vad
+bun run scripts/stage-sharp-binaries.ts darwin "$ARCH"
+bun run scripts/fetch-uv.ts darwin "$ARCH"
+bun run scripts/fetch-adb.ts darwin
+bun run scripts/build-cli-tools.ts --platform=darwin --arch="$ARCH"
+
 # 6. Build Electron app
 echo "Building Electron app..."
 cd "$ROOT_DIR"

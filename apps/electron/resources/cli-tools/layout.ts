@@ -2,8 +2,10 @@
  * `img-tool layout` — where the page's regions are, read on this machine.
  *
  * PP-DocLayout-S through onnxruntime: it answers the boxes, not the words. The masking
- * path uses one class in particular, `seal`, to keep an official stamp out of the pixels
- * that survive; the rest of the labels are reported so a caller can decide for itself.
+ * path uses every box as the cover skeleton — each region is blocked, with holes only for
+ * lines that were read and found clean — so unread ink is still covered by construction.
+ * `seal` is the one class with an extra rule: no line inside it is ever kept. The rest of
+ * the labels are reported so a caller can decide for itself.
  *
  * The model is fetched, not committed (`bun run fetch:ocr-models`) and staged beside the
  * OCR pair as `models/layout`.

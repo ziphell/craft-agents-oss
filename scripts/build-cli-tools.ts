@@ -34,6 +34,10 @@ const OUT = join(SOURCE, 'dist')
 const CHECK = process.argv.includes('--check')
 
 const argValue = (flag: string): string | undefined => {
+  // Both `--platform darwin` and `--platform=darwin` are used across the release scripts; the
+  // equals form is the one the usage block shows, and missing it silently built for the host.
+  const inline = process.argv.find((argument) => argument.startsWith(`${flag}=`))
+  if (inline) return inline.slice(flag.length + 1)
   const index = process.argv.indexOf(flag)
   return index === -1 ? undefined : process.argv[index + 1]
 }
@@ -62,8 +66,8 @@ const TOOLS: ReadonlyArray<{ name: string; entry: string; external?: readonly st
 /**
  * The packages that cannot be bundled, copied beside the bundles.
  *
- * `sharp` resolves its platform build through `@img`, so all three travel together. Everything else
- * the tools need is inside the `.mjs` files, which is what lets a packaged app run them without
+ * `sharp` needs `@img/colour` plus the **target** platform's native package. Everything else the
+ * tools need is inside the `.mjs` files, which is what lets a packaged app run them without
  * shipping `node_modules`.
  */
 const BESIDE: ReadonlyArray<{ name: string; packages: (modules: string) => string[] }> = [
@@ -78,9 +82,11 @@ const BESIDE: ReadonlyArray<{ name: string; packages: (modules: string) => strin
     packages: (modules) => [
       join(modules, 'sharp'),
       join(modules, '@img', 'colour'),
-      ...readdirSync(join(modules, '@img'), { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && entry.name.startsWith('sharp-'))
-        .map((entry) => join(modules, '@img', entry.name)),
+      // Only the target's native package. A mac host that stages both arches for a two-arch
+      // release would otherwise ship the other one too: tens of MB that cannot load there.
+      ...[`sharp-${PLATFORM}-${ARCH}`, `sharp-libvips-${PLATFORM}-${ARCH}`]
+        .map((name) => join(modules, '@img', name))
+        .filter((path) => existsSync(path)),
     ],
   },
 ]
@@ -238,9 +244,17 @@ if (CHECK) {
   })
   for (const group of BESIDE) {
     const dir = join(OUT, 'node_modules', group.name === 'sharp' ? 'sharp' : group.name)
+    // A sharp directory alone is not a working install: without the target's @img package the
+    // native half cannot load, which is what a wrong-arch stage looks like from here.
+    const native = join(OUT, 'node_modules', '@img', `sharp-${PLATFORM}-${ARCH}`)
+    const complete = group.name === 'sharp' ? existsSync(dir) && existsSync(native) : existsSync(dir)
     rows.push({
       label: group.name,
-      detail: existsSync(dir) ? mb(sizeOf(dir)) : 'missing',
+      detail: complete
+        ? group.name === 'sharp'
+          ? `${mb(sizeOf(dir))} (${PLATFORM}/${ARCH})`
+          : mb(sizeOf(dir))
+        : 'missing',
       required: true,
     })
   }

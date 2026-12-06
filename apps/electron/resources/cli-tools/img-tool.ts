@@ -305,8 +305,9 @@ async function main(): Promise<void> {
     }
 
     case 'layout': {
-      // Read-only like `text`: the answer is where the page's regions are. `seal` is the
-      // class the masking path cares about; the rest are reported for whoever asks.
+      // Read-only like `text`: the answer is where the page's regions are. The masking path
+      // uses every box as its cover skeleton (`seal` additionally drops lines inside it); the
+      // rest of the labels are reported for whoever asks.
       const answer = await readLayout(path).catch((error: unknown) =>
         fail(error instanceof Error ? error.message : String(error)),
       )

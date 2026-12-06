@@ -1,6 +1,6 @@
 # Windows 安装包构建指南（Craft Agents）
 
-> 结论：**正式出包直接用 `build-win.ps1`**（一键完成所有 staging）；`electron:dist:win` 快捷指令只做"构建 + 打包"。自 2026-09-29 起，`electron:build:main` 会把刚构建的 pi-agent-server 与 interceptor 源码**自动 stage** 到 electron-builder 读取的位置（见第 1 节表格），所以它不会再打进旧的 pi 子进程；但 `vendor/bun` 与 SDK native binary 仍**只有 `build-win.ps1` 会准备**，缺了会产出起不了 Pi agent 的包。
+> 结论：**正式出包直接用 `build-win.ps1`**（一键完成所有 staging）；`electron:dist:win` 快捷指令会构建、stage 模型与 cli-tools（含目标架构 sharp）并打包，但 `vendor/bun` 与 SDK native binary 仍**只有 `build-win.ps1` 会准备**，缺了会产出起不了 Pi agent 的包。自 2026-09-29 起，`electron:build:main` 会把刚构建的 pi-agent-server 与 interceptor 源码**自动 stage** 到 electron-builder 读取的位置（见第 1 节表格），所以它不会再打进旧的 pi 子进程。
 
 ## 1. 目录要求（重点）
 
@@ -14,7 +14,7 @@ electron-builder 的 `files` / `extraResources` 相对路径**都以配置文件
 | `vendor/bun/bun.exe` | bun 运行时（extraResources，Pi 子进程依赖） | 只有 `build-win.ps1`（固定下载 bun-v1.3.14 baseline） |
 | `packages/shared/src/unified-network-interceptor.ts` 等 4 个 ts | interceptor（`files` 段） | `electron:build:main` 自动 stage（同 build-win.ps1） |
 | `resources/bin/win32-x64/{uv.exe,adb.exe}` | Python 脚本运行时（transform_data / script_sandbox）与 Android 面板 | `build-win.ps1` 调 `fetch-uv` / `fetch-adb`；`electron:dist:win` 自带 |
-| `resources/cli-tools/dist/**` | img-tool / asr-tool / ical-tool / silk-tool（OCR、语音、图片归一化） | `build-win.ps1` 调 `build-cli-tools`（含 OCR 模型与 silk-wasm） |
+| `resources/cli-tools/dist/**` | img-tool / asr-tool / ical-tool / silk-tool（OCR、语音、图片归一化） | `build-win.ps1` / `electron:dist:win` 调 `build-cli-tools`（含 OCR 模型与目标架构 sharp） |
 | `packages/messaging-whatsapp-worker/dist/worker.cjs` | WhatsApp 渠道的 worker 子进程 | `build-win.ps1` 调 `build:wa-worker` |
 
 以上凡是标了 `build-win.ps1` 的，都是 **gitignore 的构建产物** —— 新克隆的仓库里一个都没有，而且缺了都是**静默**的：缺 uv 只是脚本工具报错，缺 worker 只是 WhatsApp 不通，缺 cli-tools 只是 OCR/语音失效。`electron:validate-strict` 会把 uv / adb / 三个工具判为 **required**（其他若干块在 `--strict` 下也算必需），所以漏了会在打包前失败，而不是发出一个坏包。

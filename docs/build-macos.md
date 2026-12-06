@@ -118,12 +118,18 @@ node -e 'const m=require("module");const r=m.createRequire(process.argv[1]);cons
 
 `apps/electron/scripts/build-dmg.sh` 是**正式出包**路径，额外做了：清目录、`bun install`、下载并校验固定版本 bun（`vendor/bun`，当前 1.3.14，不要低于 1.3.13）、stage SDK、签名 / 公证 / 上传 S3，并且**每次只出一个架构**（`build-dmg.sh arm64` / `build-dmg.sh x64`），跨架构缺失时自己 `npm pack`。
 
+两条路径现在都会在打包前补齐目标架构的 native 模块：
+
+- `scripts/stage-sharp-binaries.ts darwin <arch...>`：用 `npm pack` 拉取缺失的 `@img/sharp-darwin-<arch>` 与 `@img/sharp-libvips-darwin-<arch>`。bun 只安装 host 架构的 optional dep，所以 arm64 机器上直接打 x64 包会带上 arm64 的 sharp，运行期报 `Could not load the sharp module using the darwin-x64 runtime`。
+- 按目标架构重建 `cli-tools`：`bun run scripts/build-cli-tools.ts --platform=darwin --arch=<arch>`。`cli-tools` 里带着 `sharp` 与 `onnxruntime-node`，现在只复制**目标架构**的 `@img/sharp-*`，两个架构的 DMG 各自可加载。
+- `build-dmg.sh` 还会补齐 OCR/VAD 模型、uv、adb —— 这些是 gitignored 产物，缺了会让 `validate-assets --strict` 失败。
+
 二者差异：
 
 | | `bun electron:dist:mac` | `build-dmg.sh` |
 | --- | --- | --- |
 | 架构 | arm64 + x64 各一份 | 单架构（显式传参） |
-| SDK/bun staging | 仅 stage SDK binary（新增脚本） | stage SDK + 下载 bun |
+| SDK/bun staging | stage SDK binary + 目标 arch 的 sharp `@img`；按 arch 重建 cli-tools | 同左，另加下载 bun、模型 / uv / adb |
 | 签名 / 公证 / 上传 | 无 | 有（`--upload`） |
 | 适用 | 本地快速出包 / 验证 | 正式发布 |
 
@@ -132,4 +138,5 @@ node -e 'const m=require("module");const r=m.createRequire(process.argv[1]);cons
 - **`Cannot find module '@anthropic-ai/claude-agent-sdk'`**：core SDK 没进包。检查 `extraResources` 是否指向仓库根 `node_modules`，且打包前跑过 `bun install`。
 - **`Claude Code native binary not found`**：per-arch native 包没进包。先跑 `bun run scripts/stage-claude-sdk-binaries.ts darwin <arch>`，确认根 `node_modules/@anthropic-ai/claude-agent-sdk-darwin-<arch>/claude` 存在（~210 MB）再打包。
 - **只有 arm64 能跑、x64 不行**：即上面第二个坑，按第 2、3 节处理。
-- **`electron:dist:win` / `:linux` / `:dist:dev:*`**：目前未接入该 staging 脚本（仍是 host 架构 / 需手动 stage）。若需要，可在对应脚本前加 `bun run scripts/stage-claude-sdk-binaries.ts win32 x64`（或 `linux x64`）。
+- **`Could not load the sharp module using the darwin-x64 runtime`**：目标架构的 `@img/sharp-darwin-x64` 没进包。先跑 `bun run scripts/stage-sharp-binaries.ts darwin <arch>`，再按该 arch 重建 `cli-tools`（`bun run scripts/build-cli-tools.ts --platform=darwin --arch=<arch>`），最后重新打包。
+- **`electron:dist:win` / `:linux`**：现在会 stage 目标架构的 sharp 并重建 cli-tools；但没有接入 `stage-claude-sdk-binaries`，SDK native binary 仍是 host 架构（跨架构需手动 stage）。`:dist:dev:*` 变体不跑这些 staging。

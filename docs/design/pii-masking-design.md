@@ -632,7 +632,7 @@ device_tool read {path: "⟦PER-7QX2M⟧.docx"}   远端执行：不还原就永
 
 ### P3 附件与图片（已完成）
 
-PDF 逐页改路（有文本层走文本、无文本层走页图）、图片打码（layout seal + OCR 白名单，固定写占位符）、`pdfPageWidth` 设置项、`img-tool layout` 与模型打包。
+PDF 逐页改路（有文本层走文本、无文本层走页图）、图片打码（layout 版面框作遮罩骨架 + OCR 白名单，固定写占位符；`seal` 框内不保留任何行）、`pdfPageWidth` 设置项、`img-tool layout` 与模型打包。
 
 验收：电子版 PDF 与扫描件各一份，前者走文本、后者走页图。
 

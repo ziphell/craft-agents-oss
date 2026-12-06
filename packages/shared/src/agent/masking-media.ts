@@ -4,9 +4,11 @@
  * The text path has one egress point; media needs two more decisions that must happen
  * before the payload is built:
  *
- * - **A picture is a white-list.** OCR lines are read, layout says where the seals are,
- *   and only confident lines that do not overlap a seal keep their pixels. Everything
- *   else becomes a block. PII inside the kept lines is then masked as text.
+ * - **A picture is a white-list inside the page's regions.** OCR reads the lines, the
+ *   layout model says where the page's regions are, and every layout box is covered except
+ *   the holes for confident lines that turned out clean (PII regions are drawn on top).
+ *   A `seal` box never gets a hole; with no boxes at all the page falls back to a
+ *   whole-page white-list. PII inside the kept lines is then masked as text.
  * - **A PDF is never the original file.** Each page leaves masked — as text when it has a
  *   text layer, as a masked picture when it does not — and a page that cannot be read or
  *   drawn is a refusal, not a silent pass.
@@ -19,9 +21,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
-import sharp from 'sharp';
-
 import { compositeOverlay, maskImage, renderOverlay, type ImageBox, type ImageMaskRegion, type ImageMaskStyle } from '../masking/image.ts';
+import { loadSharp } from '../masking/sharp-runtime.ts';
 import { overlayKey, readOverlay, writeOverlay } from '../masking/overlay-store.ts';
 import { planImageWhitelist } from '../masking/image-policy.ts';
 import { spanBox, subtractBoxes } from '../masking/text-geometry.ts';
@@ -179,6 +180,7 @@ export async function maskImageForEgress(
   deps: MediaAnalysis = cliMediaAnalysis(),
 ): Promise<MaskedImage> {
   try {
+    const sharp = await loadSharp();
     const meta = await sharp(data).metadata();
     const width = meta.width ?? 0;
     const height = meta.height ?? 0;
@@ -342,6 +344,7 @@ async function renderPage(file: string, page: number, width: number): Promise<Bu
     const name = names[0];
     if (!name) refuse(`page ${page} was not written as a picture`);
     const buffer = await readFile(join(dir, name));
+    const sharp = await loadSharp();
     return await sharp(buffer).resize({ width, withoutEnlargement: false }).png().toBuffer();
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);

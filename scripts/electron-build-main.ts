@@ -346,11 +346,11 @@ async function main(): Promise<void> {
       // loads the .node at runtime rather than esbuild bundling it; the packaged
       // app ships it via the win extraResources entry in electron-builder.yml.
       "--external:koffi",
-      // sharp is the hub's image processor (`platform-headless`), reached from `bootstrapServer` by a
-      // **dynamic** import — the desktop never takes that path, and the package has no sharp (the
-      // installer excludes node_modules; `resources/cli-tools` carries its own copy for img-tool).
-      // Without this, esbuild inlines the module into the single-file CJS bundle anyway: 129 KB of
-      // JS whose native half cannot load here.
+      // sharp draws masking overlays and is the hub's image processor (`platform-headless`), both
+      // reached by **dynamic** imports. The package has no `app/node_modules`; the installer
+      // excludes it and `resources/cli-tools` carries the copy that `masking/sharp-runtime.ts`
+      // resolves at run time. Without this, esbuild inlines the module into the single-file CJS
+      // bundle anyway: 129 KB of JS whose native half cannot load there.
       "--external:sharp",
       // The on-device PII model layer's native half. `onnx-detector.ts` imports them lazily and
       // only the main process constructs a detector; their `.node` binaries cannot be bundled,

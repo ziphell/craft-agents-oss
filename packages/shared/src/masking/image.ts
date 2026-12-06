@@ -15,8 +15,7 @@
  * what kind it was, where a block only announces a shape. That is why the default is
  * `fill` and the style is an explicit choice rather than a guess.
  */
-import sharp from 'sharp';
-
+import { loadSharp } from './sharp-runtime.ts';
 import { deriveId } from './ids.ts';
 import { placeholder } from './types.ts';
 import type { EntityType } from './types.ts';
@@ -115,6 +114,7 @@ const escapeXml = (s: string): string =>
  * `⟦`, and a 20% error is a whole character of overlap.
  */
 async function measureText(text: string, fontSize: number): Promise<number> {
+  const sharp = await loadSharp();
   const probe = `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="${Math.ceil(fontSize * 3)}"><text x="4" y="${Math.ceil(fontSize * 1.5)}" font-family='${FONT_STACK}' font-size="${fontSize}" fill="#000">${escapeXml(text)}</text></svg>`;
   const { info } = await sharp(Buffer.from(probe))
     .trim({ threshold: 3 })
@@ -209,6 +209,7 @@ export async function maskImage(
   regions: readonly ImageMaskRegion[],
   options: ImageMaskOptions = {},
 ): Promise<ImageMaskResult> {
+  const sharp = await loadSharp();
   const prepared = await prepare(source, regions, options);
   const base = await baseLayer(source, prepared, options);
   const merged = await sharp(base)
@@ -253,11 +254,14 @@ async function baseLayer(
   options: ImageMaskOptions,
 ): Promise<Buffer> {
   void prepared;
-  return options.orient === false ? source : sharp(source).rotate().png().toBuffer();
+  if (options.orient === false) return source;
+  const sharp = await loadSharp();
+  return sharp(source).rotate().png().toBuffer();
 }
 
 /** `maskImage` with the caller's own base: the picture has already been turned and re-encoded. */
 export async function compositeOverlay(base: Buffer, overlay: Buffer): Promise<Buffer> {
+  const sharp = await loadSharp();
   return sharp(base).composite([{ input: overlay }]).ensureAlpha().png().toBuffer();
 }
 
@@ -276,6 +280,7 @@ async function prepare(
   regions: readonly ImageMaskRegion[],
   options: ImageMaskOptions = {},
 ): Promise<Prepared> {
+  const sharp = await loadSharp();
   const style = options.style ?? 'fill';
   const label = options.label ?? 'short';
   const fill = options.fill ?? DEFAULT_FILL;

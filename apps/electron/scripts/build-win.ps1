@@ -251,70 +251,18 @@ foreach ($dep in @("interceptor-common.ts", "feature-flags.ts", "interceptor-req
     }
 }
 
-# Build the bundled interceptor the Pi subprocess --requires at runtime. Packaged,
-# resolveInterceptorBundlePath looks for <app>/dist/interceptor.cjs; this script
-# builds the app itself (not via electron:build:main), so it must build this too —
-# otherwise the packaged app has no interceptor and silently loses tool metadata.
-Write-Host "  Building interceptor bundle..."
-Push-Location $RootDir
-try {
-    bun run scripts/build/pi-subprocess.ts interceptor apps/electron/dist/interceptor.cjs
-    if ($LASTEXITCODE -ne 0) { throw "Interceptor bundle build failed" }
-} finally {
-    Pop-Location
-}
-
-# 6. Build subprocess servers (Pi agent server)
-Write-Host "  Building subprocess servers..."
-Push-Location $RootDir
-try {
-    # Builds pi-agent-server to packages/pi-agent-server/dist/index.js
-    bun run server:build:subprocess
-    if ($LASTEXITCODE -ne 0) { throw "Subprocess server build failed" }
-} finally {
-    Pop-Location
-}
-
-# Build Electron app
+# Build the app's Node-side bundles. `electron:build:main` is the shared script every
+# `electron:build` / `electron:dist:*` runs: it owns the esbuild argument list (externals for
+# the native modules, the node-fetch/abort-controller aliases, OAuth/Sentry defines from .env)
+# and builds/stages the interceptor, the Pi subprocess and the WhatsApp worker.
+# Repeating those flags here is how this script fell behind before — the main build was missing
+# `sharp`, `onnxruntime-node` and `@anush008/tokenizers`, so packaging failed.
 Write-Host "Building Electron app..."
 
-# Build main process with OAuth credentials
 Write-Host "  Building main process..."
-$MainArgs = @(
-    "apps/electron/src/main/index.ts",
-    "--bundle",
-    "--platform=node",
-    "--format=cjs",
-    "--outfile=apps/electron/dist/main.cjs",
-    "--external:electron",
-    # SDK 0.3.x is pure ESM and calls createRequire(import.meta.url) at module init.
-    # esbuild's CJS bundling leaves import.meta.url undefined for inlined ESM, crashing
-    # the app on load (ERR_INVALID_ARG_VALUE). Externalize it so Node loads it natively
-    # as ESM — the SDK core is staged into the app's node_modules above (step 4).
-    # Must stay in sync with package.json build:main and scripts/electron-dev.ts.
-    "--external:@anthropic-ai/claude-agent-sdk",
-    # koffi is a native FFI (Windows-only); keep it external so Node loads the .node at runtime.
-    "--external:koffi"
-)
-# Add OAuth defines if env vars are set
-if ($env:GOOGLE_OAUTH_CLIENT_ID) {
-    $MainArgs += "--define:process.env.GOOGLE_OAUTH_CLIENT_ID=`"'$env:GOOGLE_OAUTH_CLIENT_ID'`""
-}
-if ($env:GOOGLE_OAUTH_CLIENT_SECRET) {
-    $MainArgs += "--define:process.env.GOOGLE_OAUTH_CLIENT_SECRET=`"'$env:GOOGLE_OAUTH_CLIENT_SECRET'`""
-}
-if ($env:SLACK_OAUTH_CLIENT_ID) {
-    $MainArgs += "--define:process.env.SLACK_OAUTH_CLIENT_ID=`"'$env:SLACK_OAUTH_CLIENT_ID'`""
-}
-if ($env:SLACK_OAUTH_CLIENT_SECRET) {
-    $MainArgs += "--define:process.env.SLACK_OAUTH_CLIENT_SECRET=`"'$env:SLACK_OAUTH_CLIENT_SECRET'`""
-}
-if ($env:MICROSOFT_OAUTH_CLIENT_ID) {
-    $MainArgs += "--define:process.env.MICROSOFT_OAUTH_CLIENT_ID=`"'$env:MICROSOFT_OAUTH_CLIENT_ID'`""
-}
 Push-Location $RootDir
 try {
-    & bunx esbuild @MainArgs
+    bun run electron:build:main
     if ($LASTEXITCODE -ne 0) { throw "Main process build failed" }
 } finally {
     Pop-Location

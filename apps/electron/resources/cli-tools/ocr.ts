@@ -105,7 +105,10 @@ export async function readText(
   options: { maxSide?: number; precise?: boolean } = {},
 ): Promise<OcrAnswer> {
   const dir = modelsDir()
+  // `textline.onnx` is only read by the masking path (`--precise`). A plain read must not
+  // require it — or fail when it is missing — just because it ships beside the others.
   for (const name of MODEL_FILES) {
+    if (name === 'textline.onnx' && options.precise !== true) continue
     if (!existsSync(join(dir, name))) missingModels(dir)
   }
 
@@ -116,12 +119,13 @@ export async function readText(
   const toArrayBuffer = (buffer: Buffer): ArrayBuffer =>
     buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer
 
-  const [detModel, recModel, dictionary, textlineModel, docOriModel] = await Promise.all([
+  const [detModel, recModel, dictionary, docOriModel, textlineModel] = await Promise.all([
     readFile(join(dir, 'det.onnx')),
     readFile(join(dir, 'rec.onnx')),
     readFile(join(dir, 'dict.txt'), 'utf-8'),
-    readFile(join(dir, 'textline.onnx')),
     readFile(join(dir, 'doc_ori.onnx')),
+    // Not read, and no session created, unless the caller asked for per-line correction.
+    options.precise === true ? readFile(join(dir, 'textline.onnx')) : Promise.resolve(undefined),
   ])
 
   // A phone photo lying on its side is not "hard to read", it is a page turned 90°: detection finds
@@ -162,11 +166,11 @@ export async function readText(
     // It is worth that price in one place: a page whose lines disagree with each other (an inserted
     // sheet fed upside down). There, a line read as plausible garbage keeps its ink out of the
     // masking decision, and the PII in it goes out in the picture. `precise` is how the masking
-    // path asks for that protection; nobody else pays for it.
-    textlineOrientation: {
-      modelBuffer: toArrayBuffer(textlineModel),
-      enabled: options.precise === true,
-    },
+    // path asks for that protection; nobody else pays for it — without the flag the model is not
+    // read at all (see above), so a plain read creates no session for it either.
+    ...(textlineModel
+      ? { textlineOrientation: { modelBuffer: toArrayBuffer(textlineModel), enabled: true } }
+      : {}),
   })
 
   const info = page.angle === 0 ? upright : await turnPicture(upright, page.angle)
