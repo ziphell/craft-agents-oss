@@ -87,7 +87,7 @@ import { useAppShellContext } from "@/context/AppShellContext"
 import { navigate, routes } from "@/lib/navigate"
 import { CHAT_LAYOUT } from "@/config/layout"
 import { agentAttribution, splitQueued, withoutAgentEnvelope } from "@/lib/agent-message"
-import { chooseFollowBehavior, isRelocation } from "./ChatDisplay.follow"
+import { chooseFollowBehavior, isRelocation, resumeFollowOnScroll } from "./ChatDisplay.follow"
 import { AssistantTurnItem } from "./AssistantTurnItem"
 import type { ChatOverlayState } from "./chat-overlay-state"
 import { resolveBranchNewPanelOption } from "./branching"
@@ -123,6 +123,30 @@ function getTurnKey(turn: Turn): string {
   if (turn.type === 'system') return `system-${turn.message.id}`
   if (turn.type === 'auth-request') return `auth-${turn.message.id}`
   return `turn-${turn.turnId}-${turn.timestamp}`
+}
+
+/**
+ * The response body inside a turn card, both while streaming and once complete.
+ * Tools and activity details live outside it — the follow only cares about the
+ * answer text, which is the part that grows while streaming.
+ */
+const TURN_RESPONSE_SELECTOR = '[data-search-root="response"]'
+
+/**
+ * True while the element's bottom edge is inside the viewport's visible box.
+ *
+ * The tail, not the whole body: a response taller than the screen is read by
+ * scrolling, and only its growing end means the reader is watching the live
+ * text rather than re-reading the middle of the answer.
+ */
+function isElementTailInViewport(
+  viewport: HTMLElement,
+  element: HTMLElement | undefined
+): boolean {
+  if (!element) return false
+  const viewportRect = viewport.getBoundingClientRect()
+  const tail = element.getBoundingClientRect().bottom
+  return tail >= viewportRect.top && tail <= viewportRect.bottom
 }
 
 /**
@@ -623,6 +647,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const [visibleTurnCount, setVisibleTurnCount] = React.useState(TURNS_PER_PAGE)
   // Sticky-bottom: When true, auto-scroll on content changes. Toggled by user scroll behavior.
   const isStickToBottomRef = React.useRef(true)
+  // Previous scrollTop, so the scroll handler can tell a downward scroll (reader
+  // returning to the live end) from an upward one (reader reading history).
+  const lastScrollTopRef = React.useRef(0)
+  // Key of the bottom-most mounted turn. Written during render, read by the
+  // scroll handler to know whether the live end is on screen.
+  const newestTurnKeyRef = React.useRef<string | null>(null)
   // Same fact, as state, for the return-to-bottom button: the ref alone cannot
   // re-render anything when the reader scrolls away.
   const [isAtBottom, setIsAtBottom] = React.useState(true)
@@ -1426,11 +1456,28 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const viewport = scrollViewportRef.current
     if (!viewport) return
     const { scrollTop, scrollHeight, clientHeight } = viewport
-    // One judgement drives both behaviours: while the reader is at the bottom
-    // new content follows them; the moment they leave it, following stops and
-    // the way back down appears.
+    const previousScrollTop = lastScrollTopRef.current
+    lastScrollTopRef.current = scrollTop
+
+    // While the reader is at the bottom new content follows them; the moment
+    // they leave it, following stops and the way back down appears.
     const atBottom = isScrolledToBottom({ scrollTop, scrollHeight, clientHeight })
-    isStickToBottomRef.current = atBottom
+
+    // Re-arming the follow is about intent, not only position. Scrolling down
+    // with the streaming answer's tail on screen means the reader is heading
+    // back to the live end; waiting for the exact pixel bottom does not work
+    // while the transcript is still growing, because every token pushes the end
+    // further away. Only the response body counts — a turn's tool area can fill
+    // the screen while the answer itself is still below the fold. Scrolling up
+    // never re-arms it, so reading older turns is safe.
+    const newestTurnKey = newestTurnKeyRef.current
+    const newestTurn = newestTurnKey ? turnRefs.current.get(newestTurnKey) : undefined
+    const newestOutput = newestTurn?.querySelector<HTMLElement>(TURN_RESPONSE_SELECTOR) ?? undefined
+    isStickToBottomRef.current = resumeFollowOnScroll({
+      atBottom,
+      scrollingDown: scrollTop > previousScrollTop,
+      outputTailInView: isElementTailInViewport(viewport, newestOutput),
+    })
     setIsAtBottom((previous) => (previous === atBottom ? previous : atBottom))
 
     // Load more when scrolling near the top (within 100px). Two kinds of "more
@@ -2149,6 +2196,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // Reverse pagination: only render last N turns for fast initial render
   const startIndex = Math.max(0, allTurns.length - visibleTurnCount)
   const turns = allTurns.slice(startIndex)
+  // Keep the scroll handler's "is the live end on screen" check pointed at the
+  // bottom-most turn as turns mount, page in, and stream.
+  const newestTurn = turns[turns.length - 1]
+  newestTurnKeyRef.current = newestTurn ? getTurnKey(newestTurn) : null
   // "More above" is two facts now: turns held but not shown, and messages never
   // carried at all (`messagesTruncated`). The hint counts whichever applies.
   const unloadedMessageCount = session?.messagesTruncated

@@ -70,3 +70,38 @@ export function chooseFollowBehavior({
   if (isRelocation(distance, viewportHeight)) return 'instant'
   return 'smooth'
 }
+
+export interface FollowResumeContext {
+  /** The reader is within the at-bottom threshold. */
+  atBottom: boolean
+  /** This scroll event moved the viewport down. */
+  scrollingDown: boolean
+  /**
+   * The bottom edge of the newest turn's response text is on screen. That edge
+   * is where the text is growing while it streams.
+   */
+  outputTailInView: boolean
+}
+
+/**
+ * Should new content keep pulling the view after this scroll event?
+ *
+ * Being at the bottom always counts — that is also how following starts. So
+ * does scrolling down while the newest turn's response text is visible at its
+ * end: that is the reader heading back to the live end.
+ *
+ * The second half exists because "the exact bottom" is not reachable while the
+ * transcript is growing — every token pushes the end further away, and the
+ * processing indicator below the answer already keeps the reader more than the
+ * at-bottom threshold away. It keys off the response text's tail rather than
+ * the whole turn: a turn's tool/activity area can fill the screen while the
+ * answer itself is still below the fold, and following from there would pull a
+ * reader away from what they are reading. Scrolling *up* never re-arms it.
+ */
+export function resumeFollowOnScroll({
+  atBottom,
+  scrollingDown,
+  outputTailInView,
+}: FollowResumeContext): boolean {
+  return atBottom || (scrollingDown && outputTailInView)
+}
