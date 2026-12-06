@@ -518,6 +518,7 @@ Configuration is stored at `~/.craft-agent/`:
 ~/.craft-agent/
 ├── config.json              # Main config (workspaces, LLM connections)
 ├── credentials.enc          # Encrypted credentials (AES-256-GCM)
+├── credentials.key          # Random key for credentials.enc (0600)
 ├── preferences.json         # User preferences
 ├── theme.json               # App-level theme
 └── workspaces/

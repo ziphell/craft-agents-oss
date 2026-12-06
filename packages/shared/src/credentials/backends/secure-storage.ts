@@ -4,13 +4,13 @@
  * Stores credentials in an encrypted file at ~/.craft-agent/credentials.enc
  * Uses AES-256-GCM for authenticated encryption.
  *
- * Encryption key is derived from OS-native hardware UUID using PBKDF2:
- * - macOS: IOPlatformUUID (tied to logic board, never changes)
- * - Windows: MachineGuid from registry (set at OS install)
- * - Linux: /var/lib/dbus/machine-id (set at OS install)
+ * Encryption key lives in `credentials.key` beside the store (32 random bytes, 0600): the file
+ * travels with the user's data and every process reads the same bytes, which the machine-derived
+ * key did not (Electron and Bun could disagree after a failed lookup).
  *
- * This is more stable than the previous hostname-based derivation, which could
- * change with network/DHCP. Legacy credentials are auto-migrated on first load.
+ * Older stores are migrated on first load: v2 (hardware UUID: MachineGuid / IOPlatformUUID /
+ * machine-id) and v1 (hostname + user + home) are tried after the local key, and a successful
+ * decrypt is re-encrypted with the local key. An unreadable file is renamed, never deleted.
  *
  * File format:
  *   [Header - 64 bytes]
@@ -32,7 +32,7 @@ import {
   createHash,
 } from 'crypto';
 import { execSync } from 'child_process';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync, copyFileSync, chmodSync } from 'fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync, renameSync, copyFileSync, chmodSync } from 'fs';
 import { hostname, userInfo, homedir } from 'os';
 import { join, dirname } from 'path';
 
@@ -43,6 +43,7 @@ import { CONFIG_DIR, DEFAULT_CONFIG_DIR_NAME } from '../../config/paths.ts';
 
 // File location
 const CREDENTIALS_FILE = join(CONFIG_DIR, 'credentials.enc');
+const KEY_FILE = join(CONFIG_DIR, 'credentials.key');
 
 // One-time migration: v0.13.5 always stored credentials in ~/.craft-agent even
 // when CRAFT_CONFIG_DIR was set. Copy on first start so credentials survive.
@@ -121,6 +122,33 @@ function getStableMachineId(): string {
  */
 export function getMachineIdentity(): string {
   return getStableMachineId();
+}
+
+/**
+ * The key material for the store: a random file beside it.
+ *
+ * Binding the key to the machine made a copied file useless, but it also made a reinstall, a new
+ * laptop or one failed MachineGuid lookup destroy keys that cannot be recovered — and the Electron
+ * and Bun processes could derive different keys on the same machine. A local file is the trade the
+ * masking map already made: 0600 keeps other accounts out, the key travels with the user's data,
+ * and copying `credentials.enc` alone still yields nothing.
+ *
+ * The machine id remains only as a last resort for a read-only home, where there is nowhere to
+ * write a key file.
+ */
+function localKeyMaterial(): string {
+  try {
+    if (existsSync(KEY_FILE)) {
+      const existing = readFileSync(KEY_FILE, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const fresh = randomBytes(32).toString('base64url');
+    mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+    writeFileSync(KEY_FILE, `${fresh}\n`, { mode: 0o600 });
+    return fresh;
+  } catch {
+    return getStableMachineId();
+  }
 }
 
 /** Internal credential store structure */
@@ -237,14 +265,13 @@ export class SecureStorageBackend implements CredentialBackend {
 
     // Validate minimum size
     if (fileData.length < HEADER_SIZE + IV_SIZE + AUTH_TAG_SIZE) {
-      // File is corrupted, delete and return null
-      this.handleCorruptedFile();
+      this.handleUnreadableFile();
       return null;
     }
 
     // Validate magic bytes
     if (!fileData.subarray(0, MAGIC_SIZE).equals(MAGIC_BYTES)) {
-      this.handleCorruptedFile();
+      this.handleUnreadableFile();
       return null;
     }
 
@@ -256,29 +283,25 @@ export class SecureStorageBackend implements CredentialBackend {
     // Extract encrypted data
     const encryptedData = fileData.subarray(HEADER_SIZE);
 
-    // Try new stable key first (v2 - hardware UUID based)
-    const newKey = this.getEncryptionKey(salt);
-    let store = this.tryDecrypt(encryptedData, newKey);
-
+    // v3: the local key file — what every new write uses.
+    let store = this.tryDecrypt(encryptedData, this.getEncryptionKey(salt));
     if (store) {
       this.cachedStore = store;
       return store;
     }
 
-    // Try legacy key for migration (v1 - included hostname)
-    // This handles credentials encrypted with old key derivation
-    const legacyKey = this.getLegacyEncryptionKey(salt);
-    store = this.tryDecrypt(encryptedData, legacyKey);
-
-    if (store) {
-      // Migration: re-save with new stable key so future loads use hardware UUID
-      this.cachedStore = store;
-      this.saveStoreSync(store);
-      return store;
+    // v2/v1: older stores. Decrypting one converts it, because `saveStoreSync` writes with v3.
+    for (const legacyKey of [this.getMachineEncryptionKey(salt), this.getLegacyEncryptionKey(salt)]) {
+      store = this.tryDecrypt(encryptedData, legacyKey);
+      if (store) {
+        this.cachedStore = store;
+        this.saveStoreSync(store);
+        return store;
+      }
     }
 
-    // Both keys failed - file is truly corrupted
-    this.handleCorruptedFile();
+    // Nothing decrypted it. Keep the bytes: a transient lookup failure must not destroy keys.
+    this.handleUnreadableFile();
     return null;
   }
 
@@ -338,30 +361,53 @@ export class SecureStorageBackend implements CredentialBackend {
     // Combine all parts
     const fileData = Buffer.concat([header, iv, authTag, ciphertext]);
 
-    // Write with restrictive permissions (owner read/write only)
-    writeFileSync(CREDENTIALS_FILE, fileData, { mode: 0o600 });
+    // Atomic write: a crash or a second process mid-write must not leave a half file that the
+    // next start would classify as unreadable.
+    const tmp = `${CREDENTIALS_FILE}.${process.pid}.tmp`;
+    try {
+      writeFileSync(tmp, fileData, { mode: 0o600 });
+      renameSync(tmp, CREDENTIALS_FILE);
+    } finally {
+      try {
+        if (existsSync(tmp)) unlinkSync(tmp);
+      } catch {
+        // Best effort: the rename already succeeded or the cleanup can wait.
+      }
+    }
     this.cachedStore = store;
   }
 
   private getEncryptionKey(salt: Buffer): Buffer {
     if (this.encryptionKey) return this.encryptionKey;
 
-    // New stable machine ID using hardware UUID (v2)
-    // This is far more stable than hostname which can change with network/DHCP
-    const stableMachineId = createHash('sha256')
-      .update(getStableMachineId())
-      .update('craft-agent-v2') // Bumped version for new key derivation
+    // v3: a local key file, so the same store opens in the Electron main process and the Bun
+    // subprocess and survives a machine-id change. PBKDF2 still stretches the file's 32 bytes.
+    const material = createHash('sha256')
+      .update(localKeyMaterial())
+      .update('craft-agent-local-v3')
       .digest();
 
-    // Derive key using PBKDF2
-    this.encryptionKey = pbkdf2Sync(stableMachineId, salt, PBKDF2_ITERATIONS, KEY_SIZE, 'sha256');
+    this.encryptionKey = pbkdf2Sync(material, salt, PBKDF2_ITERATIONS, KEY_SIZE, 'sha256');
 
     return this.encryptionKey;
   }
 
   /**
+   * v2 (hardware UUID). Read-only migration path: a successful decrypt is re-saved with v3.
+   * Not cached — caching it would make the conversion write v2 again.
+   */
+  private getMachineEncryptionKey(salt: Buffer): Buffer {
+    const machineId = createHash('sha256')
+      .update(getStableMachineId())
+      .update('craft-agent-v2')
+      .digest();
+
+    return pbkdf2Sync(machineId, salt, PBKDF2_ITERATIONS, KEY_SIZE, 'sha256');
+  }
+
+  /**
    * Legacy key derivation for migration from v1 (included hostname).
-   * Used to decrypt credentials from older versions before re-encrypting with stable key.
+   * Used to decrypt credentials from older versions before re-encrypting with the local key.
    */
   private getLegacyEncryptionKey(salt: Buffer): Buffer {
     const legacyMachineId = createHash('sha256')
@@ -374,14 +420,17 @@ export class SecureStorageBackend implements CredentialBackend {
     return pbkdf2Sync(legacyMachineId, salt, PBKDF2_ITERATIONS, KEY_SIZE, 'sha256');
   }
 
-  private handleCorruptedFile(): void {
-    // Delete corrupted file - user will need to re-enter credentials
+  private handleUnreadableFile(): void {
+    // Never delete. A failed machine-id lookup, a half-written file from an older build and a
+    // store from another machine all read as "unreadable" here; keeping the bytes lets the user
+    // inspect or retry it, while the next save starts a fresh store.
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     try {
       if (existsSync(CREDENTIALS_FILE)) {
-        unlinkSync(CREDENTIALS_FILE);
+        renameSync(CREDENTIALS_FILE, `${CREDENTIALS_FILE}.corrupted-${stamp}`);
       }
     } catch {
-      // Ignore deletion errors
+      // Leaving it in place only means the next start reports it again.
     }
     this.cachedStore = null;
     this.encryptionKey = null;
