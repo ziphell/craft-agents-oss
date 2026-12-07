@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { chooseFollowBehavior, resumeFollowOnScroll } from '../ChatDisplay.follow'
+import { chooseFollowBehavior } from '../ChatDisplay.follow'
 
 const VIEWPORT = 800
 const NOW = 1_000_000
@@ -48,34 +48,5 @@ describe('chooseFollowBehavior', () => {
     expect(
       chooseFollowBehavior({ distance: 40, viewportHeight: 0, now: NOW, quietUntil: 0 }),
     ).toBe('instant')
-  })
-})
-
-describe('resumeFollowOnScroll', () => {
-  const atBottom = { atBottom: true, scrollingDown: false, outputTailInView: false }
-  const scrollingDown = { atBottom: false, scrollingDown: true, outputTailInView: true }
-
-  it('keeps following while the reader is at the bottom', () => {
-    expect(resumeFollowOnScroll(atBottom)).toBe(true)
-    expect(resumeFollowOnScroll({ ...atBottom, scrollingDown: true })).toBe(true)
-  })
-
-  it('resumes when scrolling down with the output tail in view', () => {
-    expect(resumeFollowOnScroll(scrollingDown)).toBe(true)
-  })
-
-  it('does not resume while the output tail is below the fold', () => {
-    // A turn's tool area can fill the screen while the answer is still further
-    // down; following from there would drag a reader away from what they read.
-    expect(resumeFollowOnScroll({ ...scrollingDown, outputTailInView: false })).toBe(false)
-  })
-
-  it('does not resume while scrolling up', () => {
-    expect(resumeFollowOnScroll({ ...scrollingDown, scrollingDown: false })).toBe(false)
-    expect(resumeFollowOnScroll({ atBottom: false, scrollingDown: false, outputTailInView: true })).toBe(false)
-  })
-
-  it('does not resurrect following without an output tail on screen', () => {
-    expect(resumeFollowOnScroll({ atBottom: false, scrollingDown: true, outputTailInView: false })).toBe(false)
   })
 })

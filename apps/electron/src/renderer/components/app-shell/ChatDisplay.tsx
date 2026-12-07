@@ -59,6 +59,7 @@ import {
   buildTurnRailItemsFromQuestions,
   ScrollToBottomButton,
   isScrolledToBottom,
+  AT_BOTTOM_THRESHOLD,
   UserMessageBubble,
   groupMessagesByTurn,
   groupMessagesByTurnCached,
@@ -87,7 +88,7 @@ import { useAppShellContext } from "@/context/AppShellContext"
 import { navigate, routes } from "@/lib/navigate"
 import { CHAT_LAYOUT } from "@/config/layout"
 import { agentAttribution, splitQueued, withoutAgentEnvelope } from "@/lib/agent-message"
-import { chooseFollowBehavior, isRelocation, resumeFollowOnScroll } from "./ChatDisplay.follow"
+import { chooseFollowBehavior, isRelocation } from "./ChatDisplay.follow"
 import { AssistantTurnItem } from "./AssistantTurnItem"
 import type { ChatOverlayState } from "./chat-overlay-state"
 import { resolveBranchNewPanelOption } from "./branching"
@@ -126,28 +127,16 @@ function getTurnKey(turn: Turn): string {
 }
 
 /**
- * The response body inside a turn card, both while streaming and once complete.
- * Tools and activity details live outside it — the follow only cares about the
- * answer text, which is the part that grows while streaming.
- */
-const TURN_RESPONSE_SELECTOR = '[data-search-root="response"]'
-
-/**
- * True while the element's bottom edge is inside the viewport's visible box.
+ * How close to the end counts as "back at the live end" while the reader is
+ * scrolling *down*, in pixels.
  *
- * The tail, not the whole body: a response taller than the screen is read by
- * scrolling, and only its growing end means the reader is watching the live
- * text rather than re-reading the middle of the answer.
+ * Larger than the at-bottom threshold because fixed chrome sits below the last
+ * line: the response footer (~40px), the composer container's bottom padding
+ * (32px) and, while processing, the indicator (~24px) — about 96px before the
+ * exact pixel bottom. Slightly more than that, and no more: a larger number
+ * would re-arm while the newest line is still comfortably below the fold.
  */
-function isElementTailInViewport(
-  viewport: HTMLElement,
-  element: HTMLElement | undefined
-): boolean {
-  if (!element) return false
-  const viewportRect = viewport.getBoundingClientRect()
-  const tail = element.getBoundingClientRect().bottom
-  return tail >= viewportRect.top && tail <= viewportRect.bottom
-}
+const FOLLOW_RESUME_THRESHOLD = 120
 
 /**
  * Gap above a located turn. A turn can be taller than the viewport, so jumping
@@ -647,12 +636,23 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const [visibleTurnCount, setVisibleTurnCount] = React.useState(TURNS_PER_PAGE)
   // Sticky-bottom: When true, auto-scroll on content changes. Toggled by user scroll behavior.
   const isStickToBottomRef = React.useRef(true)
+  // When a scroll gesture last announced itself (wheel / touch / pointer).
+  //
+  // A scroll event counts as the reader's only if an input event happened just
+  // before it, or a previous scroll event did — which keeps one gesture alive
+  // without timers. Sending, following, paging and the mount pin scroll this
+  // viewport too, but announce nothing, so they can never be mistaken for the
+  // reader leaving the bottom.
+  const lastUserScrollInputAtRef = React.useRef(0)
   // Previous scrollTop, so the scroll handler can tell a downward scroll (reader
   // returning to the live end) from an upward one (reader reading history).
   const lastScrollTopRef = React.useRef(0)
-  // Key of the bottom-most mounted turn. Written during render, read by the
-  // scroll handler to know whether the live end is on screen.
-  const newestTurnKeyRef = React.useRef<string | null>(null)
+  // Explicit actions (send, jump to latest, session switch, navigation) take
+  // control of the scroll position. Clearing the gesture stamp first means the
+  // scroll they cause can never be attributed to a wheel/touch that just ended.
+  const takeScrollControl = React.useCallback(() => {
+    lastUserScrollInputAtRef.current = 0
+  }, [])
   // Same fact, as state, for the return-to-bottom button: the ref alone cannot
   // re-render anything when the reader scrolls away.
   const [isAtBottom, setIsAtBottom] = React.useState(true)
@@ -968,6 +968,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   useEffect(() => {
     if (!shouldScrollToMatchRef.current) return
 
+    // Search navigation is a deliberate leave from the end; following resumes
+    // only when the reader comes back down or sends.
+    takeScrollControl()
+    isStickToBottomRef.current = false
+
     const match = validMatches[currentMatchIndex]
     if (!match) return
 
@@ -1009,6 +1014,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     session?.messages,
     visibleTurnCount,
     onRevealMessage,
+    takeScrollControl,
   ])
 
   // Auto-scroll to match ONLY when there's exactly one match
@@ -1391,9 +1397,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // The reader asking to be taken back to the newest message: that is a request
   // to follow the conversation again, not just a one-off jump.
   const handleJumpToLatest = React.useCallback(() => {
+    takeScrollControl()
     isStickToBottomRef.current = true
     scrollToBottom('smooth')
-  }, [scrollToBottom])
+  }, [scrollToBottom, takeScrollControl])
 
   /**
    * Ask for the page of messages before the oldest one this client holds.
@@ -1463,21 +1470,25 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     // they leave it, following stops and the way back down appears.
     const atBottom = isScrolledToBottom({ scrollTop, scrollHeight, clientHeight })
 
-    // Re-arming the follow is about intent, not only position. Scrolling down
-    // with the streaming answer's tail on screen means the reader is heading
-    // back to the live end; waiting for the exact pixel bottom does not work
-    // while the transcript is still growing, because every token pushes the end
-    // further away. Only the response body counts — a turn's tool area can fill
-    // the screen while the answer itself is still below the fold. Scrolling up
-    // never re-arms it, so reading older turns is safe.
-    const newestTurnKey = newestTurnKeyRef.current
-    const newestTurn = newestTurnKey ? turnRefs.current.get(newestTurnKey) : undefined
-    const newestOutput = newestTurn?.querySelector<HTMLElement>(TURN_RESPONSE_SELECTOR) ?? undefined
-    isStickToBottomRef.current = resumeFollowOnScroll({
-      atBottom,
-      scrollingDown: scrollTop > previousScrollTop,
-      outputTailInView: isElementTailInViewport(viewport, newestOutput),
-    })
+    // Only a person's scroll may change whether new content pulls the view
+    // down. A gesture announces itself through wheel/touch/pointer input; each
+    // scroll event keeps it alive. Programmatic scrolls (send, follow, paging,
+    // mount pin) announce nothing, so they are ignored here.
+    const now = Date.now()
+    const isUserScroll = now - lastUserScrollInputAtRef.current < 200
+    if (isUserScroll) {
+      lastUserScrollInputAtRef.current = now
+      // Re-arming while scrolling down is forgiving (see FOLLOW_RESUME_THRESHOLD);
+      // scrolling up always uses the strict threshold, so reading history
+      // unlatches following immediately.
+      const threshold = scrollTop > previousScrollTop
+        ? FOLLOW_RESUME_THRESHOLD
+        : AT_BOTTOM_THRESHOLD
+      isStickToBottomRef.current = isScrolledToBottom(
+        { scrollTop, scrollHeight, clientHeight },
+        threshold
+      )
+    }
     setIsAtBottom((previous) => (previous === atBottom ? previous : atBottom))
 
     // Load more when scrolling near the top (within 100px). Two kinds of "more
@@ -1507,12 +1518,38 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     }
   }, [loadOlderPage])
 
-  // Set up scroll event listener
+  // Input events stamp "the reader is scrolling right now"; scroll events read
+  // that stamp (see handleScroll). Programmatic scrolls stamp nothing, which is
+  // the whole point: they can never be read as intent.
   React.useEffect(() => {
     const viewport = scrollViewportRef.current
     if (!viewport) return
+    // Input can land on the scrollbar, which is a sibling of the viewport, so
+    // the listener sits on the whole scroll area. `scroll` does not bubble and
+    // stays on the viewport itself.
+    const surface = viewport.closest<HTMLElement>('[data-slot="scroll-area"]') ?? viewport
+    const markUserScroll = () => {
+      lastUserScrollInputAtRef.current = Date.now()
+    }
+    const markPointerDrag = (event: PointerEvent) => {
+      // Hover alone is not scrolling; only a held button is a drag.
+      if (event.buttons !== 0) markUserScroll()
+    }
+
     viewport.addEventListener('scroll', handleScroll)
-    return () => viewport.removeEventListener('scroll', handleScroll)
+    surface.addEventListener('wheel', markUserScroll, { passive: true })
+    surface.addEventListener('touchstart', markUserScroll, { passive: true })
+    surface.addEventListener('touchmove', markUserScroll, { passive: true })
+    surface.addEventListener('pointerdown', markUserScroll)
+    surface.addEventListener('pointermove', markPointerDrag, { passive: true })
+    return () => {
+      viewport.removeEventListener('scroll', handleScroll)
+      surface.removeEventListener('wheel', markUserScroll)
+      surface.removeEventListener('touchstart', markUserScroll)
+      surface.removeEventListener('touchmove', markUserScroll)
+      surface.removeEventListener('pointerdown', markUserScroll)
+      surface.removeEventListener('pointermove', markPointerDrag)
+    }
   }, [handleScroll])
 
   // Auto-scroll using ResizeObserver for streaming content
@@ -1526,6 +1563,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
 
     // On session switch: reset UI state (scroll handled by PinToBottomOnMount)
     if (isSessionSwitch) {
+      takeScrollControl()
       isStickToBottomRef.current = true
       setIsAtBottom(true)
       setVisibleTurnCount(TURNS_PER_PAGE)
@@ -1578,7 +1616,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       resizeObserver.disconnect()
       if (debounceTimer) clearTimeout(debounceTimer)
     }
-  }, [session?.id, scrollToBottom, followToBottom])
+  }, [session?.id, scrollToBottom, followToBottom, takeScrollControl])
 
   // Commit-time auto-scroll for new user messages.
   // This complements submit-time scrolling and covers cases where attachments delay
@@ -1607,12 +1645,13 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     if (lastMessageRole !== 'user') return
 
     // Sending a message should always re-stick to bottom.
+    takeScrollControl()
     isStickToBottomRef.current = true
 
     requestAnimationFrame(() => {
       scrollToBottom(isFocusedPanelRef.current ? 'smooth' : 'instant')
     })
-  }, [session?.id, messageCount, lastMessageId, lastMessageRole, scrollToBottom])
+  }, [session?.id, messageCount, lastMessageId, lastMessageRole, scrollToBottom, takeScrollControl])
 
   // Handle message submission from InputContainer
   // Backend handles interruption and queueing if currently processing
@@ -1627,6 +1666,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const normalizedMessage = normalizeFollowUpsMarkdown(messageWithFollowUps)
 
     // Force stick-to-bottom when user sends a message
+    takeScrollControl()
     isStickToBottomRef.current = true
     onSendMessage(normalizedMessage, attachments, skillSlugs, replyTo ?? undefined)
     setReplyTo(null)
@@ -1772,6 +1812,9 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
    * genuinely no longer exists.
    */
   const jumpToMessage = React.useCallback(async (messageId: string) => {
+    // Jumping to a quote leaves the end on purpose.
+    takeScrollControl()
+    isStickToBottomRef.current = false
     const find = () => document.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
     const scrollTo = (): boolean => {
       const element = find()
@@ -1798,7 +1841,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
       requestAnimationFrame(attempt)
     }
     requestAnimationFrame(attempt)
-  }, [onRevealMessage])
+  }, [onRevealMessage, takeScrollControl])
 
   // ---------------------------------------------------------------------------
   // Handlers a turn card receives
@@ -2196,10 +2239,6 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // Reverse pagination: only render last N turns for fast initial render
   const startIndex = Math.max(0, allTurns.length - visibleTurnCount)
   const turns = allTurns.slice(startIndex)
-  // Keep the scroll handler's "is the live end on screen" check pointed at the
-  // bottom-most turn as turns mount, page in, and stream.
-  const newestTurn = turns[turns.length - 1]
-  newestTurnKeyRef.current = newestTurn ? getTurnKey(newestTurn) : null
   // "More above" is two facts now: turns held but not shown, and messages never
   // carried at all (`messagesTruncated`). The hint counts whichever applies.
   const unloadedMessageCount = session?.messagesTruncated
@@ -2229,6 +2268,12 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   const scrollToTurnByIndex = useCallback((targetTurnIndex: number, align: 'center' | 'start' = 'center') => {
     const targetTurn = allTurns[targetTurnIndex]
     if (!targetTurn) return
+
+    // Navigation is a deliberate leave from the end (rail tick, search hit,
+    // follow-up chip): stop pulling the view with new content until the reader
+    // comes back or sends.
+    takeScrollControl()
+    isStickToBottomRef.current = false
 
     const turnKey = getTurnKey(targetTurn)
     const ensureVisibleCount = allTurns.length - targetTurnIndex
@@ -2270,7 +2315,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
         void scrollToTurn()
       })
     }
-  }, [allTurns, visibleTurnCount])
+  }, [allTurns, visibleTurnCount, takeScrollControl])
 
   const scrollToFollowUpTurn = useCallback((item: {
     messageId: string
