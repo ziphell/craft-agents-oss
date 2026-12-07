@@ -45,10 +45,11 @@ describe('the omni provider presets', () => {
   })
 
   test('the audio data form follows the provider', () => {
-    // Ark's Chat API takes the bare base64 string; DashScope wants a data URI.
+    // Ark's Chat API takes the bare base64 string; DashScope's compatible mode and every
+    // OpenAI-compatible relay take a Base64 Data URL.
     expect(omniWire({ version: 1, provider: 'volcengine' })?.audioDataUri).toBe(false)
     expect(omniWire({ version: 1, provider: 'bailian' })?.audioDataUri).toBe(true)
-    expect(omniWire({ version: 1, provider: 'openai', model: 'm' })?.audioDataUri).toBe(false)
+    expect(omniWire({ version: 1, provider: 'openai', model: 'm' })?.audioDataUri).toBe(true)
   })
 
   test('the presets accept both sound and frames', () => {

@@ -117,8 +117,9 @@ export const OMNI_PROVIDERS = [
     models: [] as string[],
     // Nothing is known about a server we have never seen, so the strictest budget applies.
     limits: DEFAULT_OMNI_LIMITS,
-    // The OpenAI shape: bare base64 in `input_audio.data`, the format named beside it.
-    audioDataUri: false,
+    // Audio always travels as a Base64 Data URL: DashScope-compatible relays (a qwen-omni
+    // gateway) parse the bare base64 string as a URL and reject it.
+    audioDataUri: true,
     // A server we have never seen: assume it is what the section says it is until the person
     // declares otherwise.
     inputs: { audio: true, images: true },
