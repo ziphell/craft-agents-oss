@@ -2,11 +2,11 @@
  * `understand_tool` — one answer about a recording, however this person is set up.
  *
  * The agent states an intent and two knobs; the route is resolved here from what is configured.
- * Every route answers with the one full-modal model in the workspace — it hears the soundtrack,
- * reads our frames, or both, and speech recognition can feed it words when audio cannot leave.
- * No route borrows a chat connection's vision model, and with nothing configured the call is
- * refused. The primitives (`probe` / `frames` / `audio`) stay local; this file is the one place
- * that composes them and spends money.
+ * Every route answers with one model: by default the conversation's own connection (the
+ * `call_llm` model — frames when it can see, no native audio); a provider configured for
+ * multimodal understanding replaces it and may also hear the soundtrack. Speech recognition can
+ * feed words either way. The primitives (`probe` / `frames` / `audio`) stay local; this file is
+ * the one place that composes them and spends money.
  *
  * Frames are sampled by movement (`changes`), not on a fixed interval: an omni model's value is
  * its native ear, so the picture side is ours to spend well — dense where something happened,
@@ -30,6 +30,7 @@ import {
   understandCapabilities,
   understandLocality,
   type OmniAudioBudget,
+  type OmniModelAnswer,
   type UnderstandCapabilities,
 } from '../media/workspace-model.ts'
 
@@ -91,9 +92,9 @@ function mp3BitrateFor(durationMs: number, budgetBytes: number): Mp3Bitrate {
  * route selection, the `probe` menu, and the explanation of an unavailable mode.
  */
 interface RouteRequirements {
-  /** The configured full-modal model accepts audio. */
+  /** The configured multimodal model accepts audio. */
   audioInput?: boolean
-  /** The configured full-modal model accepts pictures. */
+  /** The configured multimodal model accepts pictures. */
   imageInput?: boolean
   asr?: boolean
   picture?: boolean
@@ -135,7 +136,7 @@ function routeFits(
   capabilities: UnderstandCapabilities,
 ): boolean {
   const need = ROUTE_REQUIREMENTS[mode]
-  // Every route answers with the one full-modal model; there is no connection fallback.
+  // Every route answers with the one multimodal model; there is no connection fallback.
   if (!capabilities.omni) return false
   if (need.audioInput && !capabilities.audio) return false
   if (need.imageInput && !capabilities.images) return false
@@ -181,6 +182,12 @@ export interface UnderstandMediaOptions {
   to?: number
   /** `false` ignores the soundtrack (picture-only understanding). */
   audio?: boolean
+  /**
+   * Whether the model wire labels each frame with its moment (the omni wire does). When `false`
+   * — the connected `call_llm` model — the moments are written into the prose instead, because not
+   * every backend labels pictures itself.
+   */
+  labelsInWire?: boolean
   sessionId?: string
   workspaceRootPath?: string
   projectId?: string
@@ -192,6 +199,11 @@ export interface UnderstandMediaOptions {
   /** Injected by a test; production reads the configured omni provider's budget. */
   audioBudget?: OmniAudioBudget
   ask?: typeof askOmniModel
+  /**
+   * `false` when the model call is already filed under this tool's span by the connected
+   * backend — the connected `call_llm` path traces itself.
+   */
+  modelCallTraced?: boolean
   transcribe?: (path: string) => Promise<string>
   /** Report the model (or cloud ASR) hand-off at the moment it happens. */
   onEgress?: (event: TraceEgressEvent) => void
@@ -225,6 +237,25 @@ interface Frame {
   offsetMs: number
   dataUrl: string
 }
+
+/** Still pictures understood as one image, not as a recording to sample. */
+const IMAGE_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+}
+
+export function imageMimeOf(path: string): string | null {
+  const extension = path.split('.').pop()?.toLowerCase() ?? ''
+  return IMAGE_MIME[extension] ?? null
+}
+
+/** One call may carry this many pictures; more is a batch the caller should split. */
+export const MAX_UNDERSTAND_IMAGES = 20
 
 function durationText(ms: number): string {
   const seconds = ms / 1000
@@ -264,7 +295,8 @@ export function understandRouteMenu(capabilities: UnderstandCapabilities): strin
     ]
       .filter(Boolean)
       .join('+')
-    const roles = [reads ? `Omni: ${reads}` : 'Omni', need.asr ? 'ASR' : '']
+    const label = capabilities.connected ? 'Connected' : 'Omni'
+    const roles = [reads ? `${label}: ${reads}` : label, need.asr ? 'ASR' : '']
       .filter(Boolean)
       .join(' + ')
     groups.set(roles, [...(groups.get(roles) ?? []), mode])
@@ -285,9 +317,19 @@ function missingHint(
   if (requested !== 'auto') {
     const need = ROUTE_REQUIREMENTS[requested]
     const missing: string[] = []
-    if (!capabilities.omni) missing.push('没有配置全模态模型')
-    if (need.audioInput && !capabilities.audio) missing.push('全模态模型没有开启音频输入')
-    if (need.imageInput && !capabilities.images) missing.push('全模态模型没有开启图片输入')
+    if (!capabilities.omni) {
+      missing.push(capabilities.connected ? '这个会话没有可用的模型连接' : '没有配置多模态模型')
+    }
+    if (need.audioInput && !capabilities.audio) {
+      missing.push(
+        capabilities.connected
+          ? '已连接模型不支持原生音频（配置一个支持音频的多模态服务商，或改用 transcript）'
+          : '多模态模型没有开启音频输入',
+      )
+    }
+    if (need.imageInput && !capabilities.images) {
+      missing.push(capabilities.connected ? '已连接模型不能读画面' : '多模态模型没有开启图片输入')
+    }
     if (need.asr && !capabilities.asr) missing.push('缺少语音转写')
     if (need.picture && !hasPicture) missing.push(pictureOff ? '画面按 --frames off 未使用' : '文件没有画面')
     if (need.sound && !hasAudio) missing.push(audioOff ? '声音按 --audio off 未使用' : '文件没有声音')
@@ -300,12 +342,20 @@ function missingHint(
     return audioOff ? '文件没有可读的画面，声音按 --audio off 未使用。' : '这个文件没有可读的画面或声音。'
   }
   if (!capabilities.omni) {
-    return '没有配置全模态模型：在 设置 → 模型 → 全模态理解 里选一个服务商。'
+    return capabilities.connected
+      ? '这个会话还没有可用的模型连接：连上模型后再试。'
+      : '没有配置多模态模型：在 设置 → 模型 → 多模态理解 里选一个服务商。'
   }
   const parts: string[] = []
-  if (hasPicture && !capabilities.images) parts.push('全模态模型没有开启图片输入')
+  if (hasPicture && !capabilities.images) {
+    parts.push(capabilities.connected ? '已连接模型不能读画面' : '多模态模型没有开启图片输入')
+  }
   if (hasAudio && !capabilities.audio && !capabilities.asr) {
-    parts.push('全模态模型没有开启音频输入，也没有语音转写')
+    parts.push(
+      capabilities.connected
+        ? '已连接模型不支持原生音频，也没有语音转写'
+        : '多模态模型没有开启音频输入，也没有语音转写',
+    )
   }
   return parts.length ? `当前设置不可用：${parts.join('；')}。` : '当前设置里没有可用于这个文件的模型。'
 }
@@ -326,7 +376,7 @@ function omniLengthHint(
   const asked = requested === 'frames-audio' || requested === 'audio'
   return (
     `${asked ? `模式「${requested}」不可用` : '当前设置不可用'}：` +
-    `这段录像 ${durationText(durationMs)}，超过${provider}的 ${cap}音频上限。` +
+    `这段视频 ${durationText(durationMs)}，超过${provider}的 ${cap}音频上限。` +
     '改用 `--mode transcript`（需已配置语音转写），或剪短后再问。'
   )
 }
@@ -340,7 +390,7 @@ function maskingRouteHint(
   options: { allowRawMedia: boolean; asrLocal: boolean; hasPicture: boolean; hasAudio: boolean },
 ): string {
   if (requested === 'frames-audio' || requested === 'audio') {
-    return '拦截音频已开启：原始音频只在本机全模态模型时发送。改用 frames，或在隐私设置里关闭「拦截音频」。'
+    return '拦截音频已开启：原始音频只在本机多模态模型时发送。改用 frames，或在隐私设置里关闭「拦截音频」。'
   }
   if (requested === 'transcript' || requested === 'transcript-frames') {
     return '拦截音频已开启：语音识别不允许发给云端。改用本机 ASR，或在隐私设置里关闭「拦截音频」。'
@@ -349,7 +399,7 @@ function maskingRouteHint(
   if (!options.allowRawMedia && !options.hasPicture && !options.asrLocal) {
     return '拦截音频已开启：没有画面可发，音频也不能发给云端模型。'
   }
-  return '拦截音频已开启：至少需要全模态模型的画面输入（frames），或本机 ASR（transcript）。'
+  return '拦截音频已开启：至少需要多模态模型的画面输入（frames），或本机 ASR（transcript）。'
 }
 
 /** A transcript through whatever recognition the person configured. */
@@ -385,17 +435,135 @@ async function transcribeWithSettings(options: UnderstandMediaOptions): Promise<
  * Facts first (probe, then the compressed soundtrack), then a route from the settings, then at
  * most one request per route.
  */
+/**
+ * One still picture, asked about directly.
+ *
+ * There is nothing to sample, slice or transcribe: the picture goes to the model as one image.
+ * Only the `frames` route applies, so a mode that reads sound is refused rather than ignored.
+ */
+export async function understandImages(
+  options: UnderstandMediaOptions,
+  paths: string[],
+  capabilities: UnderstandCapabilities,
+): Promise<BrowserCommandResult> {
+  const fail = (message: string): BrowserCommandResult => ({
+    output: `Error: ${message}`,
+    appendReleaseHint: true,
+  })
+
+  if (!paths.length) return fail('需要至少一张图片。')
+  if (paths.length > MAX_UNDERSTAND_IMAGES) {
+    return fail(`一次最多 ${MAX_UNDERSTAND_IMAGES} 张图片；分成几次提问。`)
+  }
+  if (paths.some((path) => !imageMimeOf(path))) {
+    return fail('多个输入只支持图片；视频或音频一次只能一个。')
+  }
+  if (options.mode && options.mode !== 'auto' && options.mode !== 'frames') {
+    return fail(`图片只能走 frames（收到的是 ${options.mode}）；去掉 mode，或用默认值。`)
+  }
+  if (options.frames === 0) {
+    return fail('画面按 --frames off 被关掉了；图片需要画面输入。')
+  }
+  if (!capabilities.images) {
+    return fail(
+      capabilities.connected
+        ? '已连接模型不能读画面：给这个连接配一个 Vision 模型，或改用支持图片输入的服务商。'
+        : '多模态模型没有开启图片输入：在 设置 → 模型 → 多模态理解 里打开「接受图片输入」。',
+    )
+  }
+
+  const dataUrls: string[] = []
+  for (const path of paths) {
+    let data: string
+    try {
+      data = readFileSync(path).toString('base64')
+    } catch (error) {
+      return fail(`读不了这张图片：${error instanceof Error ? error.message : String(error)}`)
+    }
+    let mimeType = imageMimeOf(path) ?? 'image/jpeg'
+    if (options.masking) {
+      if (!options.masking.maskImage) return fail('掩码已开启，但没有可用的图像掩码器。')
+      try {
+        const masked = await options.masking.maskImage(data, mimeType)
+        data = masked.data
+        mimeType = masked.mimeType
+      } catch (error) {
+        return fail(`图片掩码失败：${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
+    dataUrls.push(`data:${mimeType};base64,${data}`)
+  }
+
+  const instruction = [
+    options.prompt,
+    '',
+    paths.length === 1 ? 'The image is attached.' : `The ${paths.length} images are attached.`,
+    ...(options.masking ? ['The images were masked.'] : []),
+  ].join('\n')
+  const request = {
+    instruction,
+    images: dataUrls,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+  }
+
+  options.onEgress?.({
+    toolName: 'understand_tool',
+    target: 'llm',
+    input: {
+      command: 'understand',
+      path: paths[0],
+      ...(paths.length > 1 ? { paths } : {}),
+      route: 'frames',
+      frames: paths.length,
+      audio: false,
+    },
+  })
+
+  const startedAt = Date.now()
+  let answer: OmniModelAnswer
+  try {
+    answer = await (options.ask ?? askOmniModel)(request)
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : String(error))
+  }
+  // The connected backend files its own model call under this span; the omni wire does not.
+  if (options.modelCallTraced !== false) {
+    options.onDrillDown?.({
+      origin: 'ask_model',
+      ...(answer.model ? { model: answer.model } : {}),
+      prompt: instruction,
+      ...(options.traceParentId ? { parentRequestId: options.traceParentId } : {}),
+      ...(answer.ok
+        ? answer.text !== undefined
+          ? { responseText: answer.text }
+          : {}
+        : { error: answer.message ?? '模型没有给出答案。' }),
+      ms: Date.now() - startedAt,
+    })
+  }
+  if (!answer.ok) return fail(answer.message ?? '模型没有给出答案。')
+  const counted = `${paths.length} image${paths.length === 1 ? '' : 's'}`
+  return {
+    output: `${answer.text}\n\n— looked at ${counted}, via frames${answer.model ? `, model ${answer.model}` : ''}.`,
+    appendReleaseHint: false,
+  }
+}
+
 export async function understandMedia(options: UnderstandMediaOptions): Promise<BrowserCommandResult> {
   // The tool has exactly one model. Refusing before decoding keeps the answer honest and avoids
   // spending a probe (or a soundtrack extraction) for a call that cannot be answered.
   const capabilities = options.capabilities ?? understandCapabilities()
   if (!capabilities.omni) {
     return {
-      output:
-        'Error: 这个工作区还没有配置全模态模型：在 设置 → 模型 → 全模态理解 里选一个服务商，再试。',
+      output: capabilities.connected
+        ? 'Error: 这个会话还没有可用的模型连接：连上模型后再试。'
+        : 'Error: 这个工作区还没有配置多模态模型：在 设置 → 模型 → 多模态理解 里选一个服务商，再试。',
       appendReleaseHint: true,
     }
   }
+
+  // A still picture is not a recording: no probe, no sampling, no soundtrack.
+  if (imageMimeOf(options.path)) return understandImages(options, [options.path], capabilities)
 
   const probe = await options.fns.sampleVideo({
     path: options.path,
@@ -426,7 +594,7 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
   if (windowMs > UNDERSTAND_MAX_MS) {
     return {
       output:
-        `Error: ${windowed ? '这段窗口' : '这段录像'} ${durationText(windowMs)}，超过 understand 的 120 分钟上限：` +
+        `Error: ${windowed ? '这段窗口' : '这段视频'} ${durationText(windowMs)}，超过 understand 的 120 分钟上限：` +
         '先剪一段，或用 `recording_tool audio` + 分段提问。',
       appendReleaseHint: true,
     }
@@ -758,23 +926,33 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
     }
   }
 
+  /**
+   * One model call. The omni wire has no trace of its own, so it is filed here; the connected
+   * backend already records the call under this tool's span and must not be recorded twice.
+   */
+  const callModel = (request: Parameters<typeof ask>[0]) =>
+    options.modelCallTraced === false ? ask(request) : askTraced(request, () => ask(request))
+
   if (strategy === 'frames') {
     await loadFrames()
     if (!frames.length) {
       return {
-        output: 'Error: 没能从这段录像里取到画面，没法提问。',
+        output: 'Error: 没能从这段视频里取到画面，没法提问。',
         appendReleaseHint: true,
       }
     }
-    // The configured full-modal model reads the frames itself; there is no vision-connection hop.
-    // Each moment travels beside its picture, so the prose keeps none.
+    // The model reads the frames itself; there is no vision-connection hop. The omni wire labels
+    // each moment beside its picture; a connected model may not, so there the prose carries them.
+    const labelled = options.labelsInWire !== false
     reportEgress('frames')
     const request = {
-      instruction: instruction({ timeline: false }),
-      images: frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs })),
+      instruction: instruction({ timeline: !labelled }),
+      images: labelled
+        ? frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs }))
+        : frames.map((frame) => frame.dataUrl),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     }
-    const answer = await askTraced(request, () => ask(request))
+    const answer = await callModel(request)
     return answer.ok ? done(answer.text!, answer.model, strategy) : failed(answer.message)
   }
 
@@ -789,7 +967,7 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
       ...(audio ? { audio: { data: audio.bytes, format: 'mp3' as const } } : {}),
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     }
-    const answer = await askTraced(request, () => ask(request))
+    const answer = await callModel(request)
     return answer.ok ? done(answer.text!, answer.model, strategy) : failed(answer.message)
   }
 
@@ -823,18 +1001,23 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
   reportEgress(strategy)
   const request = {
     instruction: instruction({
-      // Each frame's moment travels beside its picture on the omni wire.
-      timeline: false,
+      // The omni wire labels each moment beside its picture; the prose carries them otherwise.
+      ...(frames.length && options.labelsInWire !== false ? { timeline: false } : {}),
       extra: windowed
         ? `Transcript for ${durationText(fromMs)}–${durationText(toMs)} only:\n${transcript}`
         : `Transcript:\n${transcript}`,
     }),
     ...(frames.length
-      ? { images: frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs })) }
+      ? {
+          images:
+            options.labelsInWire === false
+              ? frames.map((frame) => frame.dataUrl)
+              : frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs })),
+        }
       : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   }
-  // Recognition produces the words; the same full-modal model answers from them.
-  const answer = await askTraced(request, () => ask(request))
+  // Recognition produces the words; the same multimodal model answers from them.
+  const answer = await callModel(request)
   return answer.ok ? done(answer.text!, answer.model, strategy) : failed(answer.message)
 }

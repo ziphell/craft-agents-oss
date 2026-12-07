@@ -294,10 +294,8 @@ export const RecordingToolSchema = z.object({
 });
 
 export const UnderstandToolSchema = z.object({
-  help: z.boolean().optional()
-    .describe('true returns this tool’s guide — routes, samplers, costs — instead of asking a model; no path or prompt needed.'),
-  path: z.string().optional().describe('The recording to read: a video, a screen capture, or an audio file. A relative path counts from the conversation folder. Required unless help is true.'),
-  prompt: z.string().optional().describe('The question to answer about the recording. Required unless help is true.'),
+  path: z.union([z.string(), z.array(z.string()).max(20)]).describe('What to read: one recording or image, or up to 20 images. Relative paths count from the conversation folder; a recording or audio file is one per call.'),
+  prompt: z.string().describe('The question to answer about the recording.'),
   mode: z.enum(['auto', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
     .describe('Name the route; omit for auto — the highest-fidelity route the settings allow. A route the file or settings cannot serve is refused.'),
   sampling: z.enum(['auto', 'changes', 'timeline']).optional()
@@ -896,29 +894,29 @@ Beat-synced cuts: \`beats --src <path> --clip <id> --json\` gives BPM and beat/d
 Read first: state prints settings, duration, and every clip/overlay id. apply writes against the revision you read; a stale one is refused. One call is one batch of 1–50 ops, all or nothing. An open panel takes a new revision as one undo step.
 
 \`reel_tool help\` is the compact reference — commands, units, op groups, transition rules; \`reel_tool help all\` lists every op shape and field.`,
-  asr_tool: `Read an audio file into words. One command per call.
+  asr_tool: `Read an audio or video file into words. One command per call.
 
 \`transcribe <audio> [--out <path>] [--format text|srt|json] [--language auto|zh|en|ja|ko|yue]\` — the words. Without \`--out\` the reply is text by default, or SRT/JSON when \`--format\` asks for it; \`--out\` writes them, and the name decides (.txt, .md, .srt, .json) unless \`--format\` overrides.
 
-wav and mp3 are read everywhere; other containers only where this machine's side can decode them. A video is not audio: \`recording_tool audio <file> --out words.wav\` first.`,
+wav and mp3 are read everywhere; other containers only where this machine's side can decode them. A video is read too: its soundtrack is separated here first, by the same Chromium decoder \`recording_tool audio\` uses, then recognized (a host without that decoder can still be given a WAV made by that door).`,
 
-  recording_tool: `Read a recording — what it is, the frames inside it, and its sound. One command per call. To ask a model one question about it, use \`understand_tool\`.
+  recording_tool: `Read a recording — what it is, the frames inside it, and its sound. One command per call. To ask a model one question about it, use \`understand_tool\` (by default the connected model — frames if it can see; a configured multimodal provider can also hear).
 
 \`probe <path>\` — duration and picture size, header only (no frames).
 
 \`frames <path> [--out <dir>] [flags]\` — decode frames. Without \`--out\` they are the reply, as images; with it they are written as \`frame-0001.jpg\`, … and named in the reply. \`--every <dur>\` sets the spacing (default 1s), \`--changes\` keeps only frames that moved (with \`--threshold <0-1>\`), \`--from\` / \`--to\` bound the window (\`--to\` omitted means the end), \`--first\` / \`--last\` pick the two ends instead of a scan, \`--max <n>\` is the ceiling (default 1000; a longer recording is read more coarsely, not cut short), \`--max-edge <n>\` caps the longest edge (default: the recording's own size).
 
-\`audio <path> --out <file> [--format wav|mp3] [--bitrate <kbps>]\` — the recording's sound as 16 kHz mono WAV (the file \`asr_tool transcribe\` reads) or MP3 (32 kbps by default); the name decides, \`--format\` overrides. A clip or an audio-only file (m4a, ogg, flac) both work; a file with no audio track is refused by name.
+\`audio <path> --out <file> [--format wav|mp3] [--bitrate <kbps>]\` — separate the soundtrack of a video or an audio file into 16 kHz mono WAV (the file \`asr_tool transcribe\` reads) or MP3 (32 kbps by default); the name decides, \`--format\` overrides. A file with no audio track is refused by name.
 
 The decoder is Chromium's — no ffmpeg. mp4 (H.264), webm and most mov read; HEVC needs a hardware decoder, ProRes not at all.
 
 For pictures you already hold, compose: \`frames\` then \`call_llm\` with the images and the moment each came from. Speech-to-text is \`asr_tool transcribe\`.`,
 
-  understand_tool: `Ask a model one question about a recording — a video, a screen capture, or an audio file. One call, one recording.
+  understand_tool: `Ask a model one question about a recording or images — video, screen capture, audio, or up to 20 pictures. One call, one subject.
 
-\`path\` is the recording (relative paths count from the conversation folder), \`prompt\` the question. Nothing is uploaded whole and nothing is extracted first: the call samples frames and compresses the soundtrack itself, then picks a route for the workspace's full-modal model — it hears sound, reads frames, or both; speech recognition can feed it words. Without it the call is refused. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit it for auto. \`sampling\` picks the moments: auto (default) is uniform under a minute and movement-based above; \`changes\` keeps only movement; \`timeline\` is uniform, with \`fps\` 0.1–10. The first and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 with length, max 12 — or \`"off"\`; \`audio: false\` ignores the soundtrack. A route the file or settings cannot serve is refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
+\`path\` is the recording (relative paths count from the conversation folder), \`prompt\` the question. Nothing is uploaded whole or extracted first: the call samples frames and compresses the soundtrack itself, then picks a route for this conversation's model by default — frames when it can see, or speech recognition for words — or for the multimodal provider chosen in Settings, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit it for auto. \`sampling\` picks the moments: auto (default) is uniform under a minute and movement-based above; \`changes\` keeps only movement; \`timeline\` is uniform, with \`fps\` 0.1–10. The first and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 with length — or \`"off"\`; \`audio: false\` ignores the soundtrack. A route the file or settings cannot serve is refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
 
-The answer comes back as text plus a short facts line — what it heard and how many frames it looked at. Decoding is Chromium's, so no ffmpeg. Call with \`help: true\` for the guide — routes, samplers and what each costs. Frames as files are \`recording_tool frames\`; words alone are \`recording_tool audio\` + \`asr_tool transcribe\`.`,
+The answer comes back as text plus a short facts line — what it heard and how many frames it looked at. Decoding is Chromium's, so no ffmpeg. Full guide — routes, samplers, costs — is \`~/.craft-agent/docs/understand-tool.md\`. Frames as files are \`recording_tool frames\`; words alone are \`recording_tool audio\` + \`asr_tool transcribe\`.`,
 
 
   html_tool: `Read and change an HTML file the way the editor sees it (one command per call).

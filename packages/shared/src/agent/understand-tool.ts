@@ -8,27 +8,33 @@
  */
 
 import type { BrowserCommandResult } from './command-cli.ts'
-import { getDocContent } from '../docs/index.ts'
 import { resolveRecordingPath, type RecordingPathContext } from './recording-commands.ts'
 import type { BrowserPaneFns } from './browser-pane.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
 import {
+  understandImages,
   understandMedia,
   type UnderstandMode,
   type UnderstandSampling,
   type UnderstandMediaOptions,
 } from './understand-media.ts'
-import type { UnderstandCapabilities } from '../media/workspace-model.ts'
+import {
+  understandCapabilities,
+  type OmniModelAnswer,
+  type OmniModelRequest,
+  type UnderstandCapabilities,
+} from '../media/workspace-model.ts'
+import { omniUsesConnection } from '../media/omni.ts'
+import type { LLMQueryImage, LlmQueryFn } from './llm-tool.ts'
 
 export interface UnderstandRunOptions extends RecordingPathContext {
-  /** `true` returns the guide instead of asking a model; `path` and `prompt` are then ignored. */
-  help?: boolean
-  /** The recording to read; a relative path counts from the conversation folder. Required unless `help`. */
-  path?: string
-  /** The question. Required unless `help`. */
-  prompt?: string
-  /** Injected by a test; the guide text a `help` call returns. */
-  guideText?: string
+  /**
+   * What to read — one recording, one image, or several images. Relative paths count from the
+   * conversation folder; an array is accepted for pictures only.
+   */
+  path: string | string[]
+  /** The question. */
+  prompt: string
   /** `undefined` means four frames when there is a picture; `'off'` ignores the picture. */
   frames?: number | 'off'
   /** `false` ignores the soundtrack. */
@@ -43,14 +49,20 @@ export interface UnderstandRunOptions extends RecordingPathContext {
   from?: number
   /** End of the window, in seconds. Omitted means to the end. */
   to?: number
-  /** Required unless `help`: the decoder this host has (a pane, or a hub's render host). */
-  fns?: Pick<BrowserPaneFns, 'sampleVideo' | 'extractAudio'>
+  /** The decoder this host has (a pane, or a hub's render host). */
+  fns: Pick<BrowserPaneFns, 'sampleVideo' | 'extractAudio'>
   masking?: UnderstandMediaOptions['masking']
   /** Whether raw audio is kept off cloud routes. Missing means on. */
   audioFiltering?: boolean
   fetchImpl?: typeof fetch
   /** Injected by a test; production reads the person's settings. */
   capabilities?: UnderstandCapabilities
+  /**
+   * The conversation's own model, used in the default "connected" mode. The lazy resolvers are
+   * the same ones `call_llm` uses — the call_llm callback and its vision model.
+   */
+  getQueryFn?: () => LlmQueryFn | undefined
+  getImageModel?: () => string | undefined
   ask?: UnderstandMediaOptions['ask']
   transcribe?: UnderstandMediaOptions['transcribe']
   /** Report the model hand-off at the moment it happens. */
@@ -61,36 +73,84 @@ export interface UnderstandRunOptions extends RecordingPathContext {
   traceParentId?: string
 }
 
+/**
+ * The connected model, asked the way `call_llm` asks it: the conversation's own connection, with
+ * its vision model for frames and its fast/default model for words.
+ */
+function connectedAsk(
+  queryFn: LlmQueryFn | undefined,
+  imageModel: string | undefined,
+  traceParentId: string | undefined,
+): (request: OmniModelRequest) => Promise<OmniModelAnswer> {
+  return async (request) => {
+    if (!queryFn) return { ok: false, message: '这个会话还没有可用的模型连接。' }
+    const images: LLMQueryImage[] = []
+    for (const image of request.images ?? []) {
+      const url = typeof image === 'string' ? image : image.url
+      const match = /^data:([^;]+);base64,(.*)$/s.exec(url)
+      if (!match) continue
+      images.push({
+        data: match[2] ?? '',
+        mimeType: match[1] ?? 'image/jpeg',
+        ...(typeof image !== 'string' && image.atMs !== undefined
+          ? { timestampMs: image.atMs }
+          : {}),
+      })
+    }
+    if (images.length && !imageModel) {
+      return { ok: false, message: '这个会话的连接没有能读画面的模型。' }
+    }
+    try {
+      const result = await queryFn({
+        prompt: request.instruction,
+        // File the inner call under this tool's span, as itself rather than as `call_llm`.
+        traceOrigin: 'understand',
+        ...(traceParentId ? { traceParentId } : {}),
+        ...(images.length ? { images, ...(imageModel ? { model: imageModel } : {}) } : {}),
+      })
+      return {
+        ok: true,
+        text: result.text,
+        ...(result.model ? { model: result.model } : {}),
+      }
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+  }
+}
+
 /** Ask one model question about a recording, resolving the path the same way the decoder door does. */
 export async function executeUnderstandTool(options: UnderstandRunOptions): Promise<BrowserCommandResult> {
-  // `help: true` is the door's own manual: the guide a reader would otherwise have to find and
-  // open, printed in the reply. It spends no model call and resolves no file.
-  if (options.help) {
-    const text = options.guideText ?? getDocContent('understand-tools.md')
+  const rawPaths = (Array.isArray(options.path) ? options.path : [options.path])
+    .map((item) => item.trim())
+    .filter(Boolean)
+  const paths = rawPaths.map((item) => resolveRecordingPath(item, options))
+  const prompt = options.prompt.trim()
+  if (!paths.length || !prompt) {
     return {
-      output: text ?? 'Error: 指南读不到（~/.craft-agent/docs/understand-tools.md）。',
-      appendReleaseHint: false,
-    }
-  }
-  const path = options.path?.trim()
-  const prompt = options.prompt?.trim()
-  if (!path || !prompt) {
-    return {
-      output: 'Error: 需要 path 和 prompt；想先看用法就调用 help: true。',
+      output: 'Error: 需要 path 和 prompt；完整用法见 ~/.craft-agent/docs/understand-tool.md。',
       appendReleaseHint: true,
     }
   }
-  if (!options.fns) {
-    return {
-      output:
-        'Error: 读录像需要一个解码器：帧由 Chromium 解出——桌面的隐藏窗口，或 hub 的 render host。' +
-        '这台机器两者都没有。',
-      appendReleaseHint: true,
-    }
-  }
-  return understandMedia({
-    path: resolveRecordingPath(path, options),
+  const queryFn = options.getQueryFn?.()
+  const imageModel = options.getImageModel?.()
+  const capabilities =
+    options.capabilities ??
+    understandCapabilities({
+      connected: queryFn !== undefined,
+      connectedImages: imageModel !== undefined,
+    })
+  const connected = omniUsesConnection()
+  const ask =
+    options.ask ??
+    (connected ? connectedAsk(queryFn, imageModel, options.traceParentId) : undefined)
+  const media = {
+    path: paths[0]!,
     prompt,
+    capabilities,
+    // The connected model does not necessarily label a picture with its moment; the prose does.
+    ...(connected ? { labelsInWire: false, modelCallTraced: false } : {}),
+    ...(ask ? { ask } : {}),
     ...(options.frames !== undefined
       ? { frames: options.frames === 'off' ? 0 : options.frames }
       : {}),
@@ -113,8 +173,9 @@ export async function executeUnderstandTool(options: UnderstandRunOptions): Prom
       : {}),
     fns: options.fns,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    ...(options.capabilities ? { capabilities: options.capabilities } : {}),
-    ...(options.ask ? { ask: options.ask } : {}),
     ...(options.transcribe ? { transcribe: options.transcribe } : {}),
-  })
+  }
+  return paths.length > 1
+    ? understandImages(media, paths, capabilities)
+    : understandMedia(media)
 }

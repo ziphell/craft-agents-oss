@@ -4,8 +4,8 @@
  * The providers are written down in `omni-config.ts` — omni models are few and every one speaks
  * the same OpenAI-compatible wire — so picking 火山引擎 or 阿里云百炼 asks for one key and nothing
  * else, while the OpenAI-compatible entry also asks where its server lives and what it calls its
- * model. "Not configured" is a valid choice: `understand` then answers from frames and
- * transcripts.
+ * model. The default is this conversation's own connection, exactly like `call_llm`; choosing a
+ * provider is the opt-in for native audio.
  *
  * The saved file is `~/.craft-agent/omni.json`; the key never leaves the credential store.
  */
@@ -22,18 +22,19 @@ import { SettingsMenuSelect } from './SettingsMenuSelect'
 import { SettingsSection } from './SettingsSection'
 import { SettingsToggle } from './SettingsToggle'
 import {
+  CONNECTED_PROVIDER,
   OMNI_PROVIDERS,
   normalizeOmniConfig,
   omniProvider,
   type OmniConfig,
-  type OmniProvider,
+  type OmniProviderChoice,
 } from '@craft-agent/shared/media/omni-config'
 
 export function OmniSection() {
   const { t } = useTranslation()
   const [config, setConfig] = React.useState<OmniConfig>({ version: 1 })
   const [hasKey, setHasKey] = React.useState(false)
-  const [savedProvider, setSavedProvider] = React.useState<OmniProvider | undefined>(undefined)
+  const [savedProvider, setSavedProvider] = React.useState<OmniProviderChoice | undefined>(undefined)
   const [apiKey, setApiKey] = React.useState('')
   const [problem, setProblem] = React.useState<string | undefined>()
   const [loading, setLoading] = React.useState(true)
@@ -44,10 +45,8 @@ export function OmniSection() {
     try {
       const saved = await window.electronAPI.omniConfig()
       const loaded = normalizeOmniConfig(saved.config)
-      // Nothing saved yet: the form opens on the first provider (Volcengine), so one key is all
-      // it takes. The file stays "not configured" until Save — `understand` keeps falling back
-      // to frames and transcripts until then.
-      if (!loaded.provider) loaded.provider = OMNI_PROVIDERS[0].id
+      // Nothing saved yet means "not configured", and that is the default the form shows:
+      // `understand_tool` is not registered until a model is chosen and saved.
       setConfig(loaded)
       setHasKey(saved.hasKey)
       setSavedProvider(loaded.provider)
@@ -65,7 +64,7 @@ export function OmniSection() {
   }, [load])
 
   const setProvider = (value: string) => {
-    const next = omniProvider(value)
+    const next = value === CONNECTED_PROVIDER ? null : omniProvider(value)
     setConfig((current) => {
       // The address and model are kept across providers so switching away and back does not lose
       // them — but only a model the new provider actually serves: another vendor's id would
@@ -74,7 +73,7 @@ export function OmniSection() {
       const keepModel = model && (!next || next.id === 'openai' || (next.models as readonly string[]).includes(model))
       return {
         version: 1,
-        ...(next ? { provider: next.id } : {}),
+        provider: next ? next.id : CONNECTED_PROVIDER,
         ...(current.baseUrl ? { baseUrl: current.baseUrl } : {}),
         ...(keepModel ? { model } : {}),
         // Capability declarations follow the form; a preset ignores them and uses its own.
@@ -140,13 +139,19 @@ export function OmniSection() {
             value={config.provider ?? ''}
             onValueChange={setProvider}
             options={[
+              { value: CONNECTED_PROVIDER, label: t('settings.omni.connected') },
               ...OMNI_PROVIDERS.map((entry) => ({ value: entry.id as string, label: entry.name })),
-              { value: '', label: t('settings.omni.off') },
             ]}
-            placeholder={t('settings.omni.off')}
+            placeholder={t('settings.omni.connected')}
             disabled={disabled}
           />
         </SettingsRow>
+
+        {config.provider === CONNECTED_PROVIDER ? (
+          <div className="px-4 pb-3 text-xs text-muted-foreground">
+            {t('settings.omni.connectedHint')}
+          </div>
+        ) : null}
 
         {provider?.id === 'openai' ? (
           <SettingsInput

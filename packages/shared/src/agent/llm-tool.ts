@@ -73,6 +73,13 @@ export interface LLMQueryRequest {
   temperature?: number;
   /** Structured output JSON schema — backends handle natively when possible */
   outputSchema?: Record<string, unknown>;
+  /**
+   * How this call appears in the trace. `call_llm` unless a door that resolves its own model
+   * (`understand_tool`) asks to be filed as itself.
+   */
+  traceOrigin?: 'call_llm' | 'understand';
+  /** The span this call belongs under, when the caller already opened one. */
+  traceParentId?: string;
 }
 
 /**
@@ -741,14 +748,14 @@ export function createLLMTool(options: LLMToolOptions) {
   return tool(
     'call_llm',
     `Invoke a secondary LLM for focused subtasks. Use for:
-- Cost optimization: use a smaller model for simple tasks (summarization, classification)
+- Cost optimization: the session's fast model answers, not the main one
 - Structured output: JSON schema compliance via native backend support
 - Parallel processing: call multiple times in one message - all run simultaneously
 - Context isolation: process content without polluting main context
 
 Put text/content directly in the 'prompt' parameter. Do NOT pass inline text via attachments.
 Only use 'attachments' for existing file paths on disk - the tool loads file content automatically.
-Images are supported: give an image's file path and a model that can see reads it (the connection's vision model, or this model when it can see). Use this when the image cannot be sent to you directly.
+Images are supported: give an image's file path and a model that can see reads it (the connection's vision model, or this model when it can see). Use this when the image cannot be sent to you directly. A recording (audio/video) is \`understand_tool\`'s job.
 For large files (>2000 lines), use {path, startLine, endLine} to select a portion.`,
     {
       prompt: z.string().min(1, 'Prompt cannot be empty')

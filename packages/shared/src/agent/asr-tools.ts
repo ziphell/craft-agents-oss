@@ -12,6 +12,7 @@ import { TOOL_DESCRIPTIONS } from '@craft-agent/session-tools-core';
 import { executeAsrToolCommand } from './asr-commands.ts';
 import { toolUseIdFromSdkExtra } from './trace-hook.ts';
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts';
+import type { BrowserPaneFns } from './browser-pane.ts';
 
 type ContentBlock = { type: 'text'; text: string };
 
@@ -23,6 +24,9 @@ export interface AsrToolOptions {
   getMaskingEnabled?: () => boolean;
   /** Whether raw audio is kept off cloud routes. Missing means on. */
   getAudioFiltering?: () => boolean;
+  /** The decoder to separate a video's soundtrack with — the same one `recording_tool` uses. */
+  getBrowserPaneFns?: () => BrowserPaneFns | undefined;
+  getRecordingFns?: () => Pick<BrowserPaneFns, 'extractAudio'> | undefined;
   /** Report a cloud hand-off at the moment it happens. */
   onEgress?: (event: TraceEgressEvent) => void;
   /** Report the recognition call (local or cloud) as a trace drill-down. */
@@ -45,8 +49,10 @@ export function createAsrTools(options: AsrToolOptions) {
         try {
           // The recognition span belongs under this tool call, not beside it.
           const toolUseId = toolUseIdFromSdkExtra(extra);
+          const fns = options.getBrowserPaneFns?.() ?? options.getRecordingFns?.();
           const result = await executeAsrToolCommand({
             command: args.command,
+            ...(fns ? { fns } : {}),
             ...(options.workspaceRootPath ? { workspaceRootPath: options.workspaceRootPath } : {}),
             ...(options.sessionId ? { sessionId: options.sessionId } : {}),
             ...(options.getSessionInfo ? { getSessionInfo: options.getSessionInfo } : {}),

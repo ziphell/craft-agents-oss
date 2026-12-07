@@ -365,7 +365,7 @@ export function CustomModelListEditor({
         options={visionOptions}
         emptyOption="None"
         optionNote={option => (knownIds.includes(option) ? undefined : 'not in the list')}
-        hint="Reads images for call_llm and video understanding — used when the main model can't see images."
+        hint="Reads images and video frames — used when the main model can't see them."
         disabled={disabled}
         onChange={next => onVisionModelChange(next || null)}
       />

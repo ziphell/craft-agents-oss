@@ -4386,8 +4386,10 @@ This is a branched conversation. All prior messages in this conversation are par
     ];
     const traceId = traceOptions
       ? await traceRequest(traceOptions, {
-          origin: 'call_llm',
-          ...(this.currentTraceRequestId ? { parentRequestId: this.currentTraceRequestId } : {}),
+          origin: request.traceOrigin ?? 'call_llm',
+          ...(request.traceParentId ?? this.currentTraceRequestId
+            ? { parentRequestId: request.traceParentId ?? this.currentTraceRequestId }
+            : {}),
           messages: [{ role: 'user', content: traceContent }],
           ...(request.systemPrompt ? { systemPrompt: request.systemPrompt } : {}),
         })

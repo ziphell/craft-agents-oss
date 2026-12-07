@@ -49,7 +49,7 @@ describe('what understand can do', () => {
   })
 
   test('a modality does not outlive the model that carries it', () => {
-    // No chat connection can stand in for the full-modal model.
+    // No chat connection can stand in for the multimodal model.
     expect(
       evaluateUnderstandCapabilities({ omni: false, audio: true, images: true, asr: true }),
     ).toMatchObject({ omni: false, audio: false, images: false })

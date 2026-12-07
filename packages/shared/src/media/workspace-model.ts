@@ -14,7 +14,7 @@ import { getCredentialManager } from '../credentials/index.ts'
 import { loadStoredConfig } from '../config/index.ts'
 import { speaksOpenAiWire, resolveImageModel, type LlmConnection } from '../config/llm-connections.ts'
 import { asrConfigProblem, readAsrConfig } from './asr.ts'
-import { readOmniConfig } from './omni.ts'
+import { omniUsesConnection, readOmniConfig } from './omni.ts'
 import { DEFAULT_OMNI_LIMITS, omniProvider, omniWire, type OmniLimits } from './omni-config.ts'
 import { readOmniSecret } from './secrets.ts'
 
@@ -261,11 +261,11 @@ export async function askWorkspaceModel(request: {
 /**
  * What the person's settings can currently do for `understand`.
  *
- * Every route belongs to the one full-modal model configured in the workspace; nothing here looks
+ * Every route belongs to the one multimodal model configured in the workspace; nothing here looks
  * at chat connections, so a call cannot silently borrow another connection's vision model.
  */
 export interface UnderstandCapabilities {
-  /** The full-modal model is configured; every `understand` route needs this. */
+  /** A model is available to ask; every `understand` route needs this. */
   omni: boolean
   /** That model accepts the soundtrack. */
   audio: boolean
@@ -273,6 +273,11 @@ export interface UnderstandCapabilities {
   images: boolean
   /** Speech-to-text is configured (local model installed, or a cloud provider chosen). */
   asr: boolean
+  /**
+   * Understanding asks this conversation's own connection (the default) rather than a configured
+   * provider. It is the `call_llm` model: no native audio, frames when it can see.
+   */
+  connected?: boolean
 }
 
 /** The capability decision, once the media settings are known. */
@@ -281,6 +286,7 @@ export function evaluateUnderstandCapabilities(readiness: {
   audio: boolean
   images: boolean
   asr: boolean
+  connected?: boolean
 }): UnderstandCapabilities {
   // Without a model there is nothing to route to, so a modality cannot outlive it.
   return {
@@ -288,23 +294,42 @@ export function evaluateUnderstandCapabilities(readiness: {
     audio: readiness.omni && readiness.audio,
     images: readiness.omni && readiness.images,
     asr: readiness.asr,
+    ...(readiness.connected ? { connected: true } : {}),
   }
 }
 
-/** Read once per `understand`, so a strategy is chosen from what is actually configured. */
-export function understandCapabilities(): UnderstandCapabilities {
+/**
+ * Read once per `understand`, so a strategy is chosen from what is actually configured.
+ *
+ * `connected`/`connectedImages` describe the conversation's own connection: they only matter in
+ * the default mode, where understanding is `call_llm`'s model — no native audio, frames when that
+ * connection has a vision model.
+ */
+export function understandCapabilities(
+  options: { connected?: boolean; connectedImages?: boolean } = {},
+): UnderstandCapabilities {
   let asr = false
   try {
     asr = asrConfigProblem(readAsrConfig().config) === undefined
   } catch {
     asr = false
   }
-  let wire: ReturnType<typeof omniWire> = null
+  let config = null
   try {
-    wire = omniWire(readOmniConfig().config)
+    config = readOmniConfig().config
   } catch {
-    wire = null
+    config = null
   }
+  if (!config || omniUsesConnection(config)) {
+    return evaluateUnderstandCapabilities({
+      omni: options.connected !== false,
+      audio: false,
+      images: options.connectedImages === true,
+      asr,
+      connected: true,
+    })
+  }
+  const wire = omniWire(config)
   return evaluateUnderstandCapabilities({
     omni: Boolean(wire?.model),
     audio: wire?.inputs.audio ?? false,
@@ -527,7 +552,7 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
       return {
         ok: false,
         message:
-          '这个工作区还没有配置能理解音频/视频的模型：在 设置 → 模型 → 全模态理解 里选一个服务商（例如火山引擎或阿里云百炼），再试。',
+          '这个工作区还没有配置能理解音频/视频的模型：在 设置 → 模型 → 多模态理解 里选一个服务商（例如火山引擎或阿里云百炼），再试。',
       }
     }
     limits = wire.limits
@@ -536,7 +561,7 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
     if (!model) {
       return {
         ok: false,
-        message: '全模态理解还没有填模型名：在 设置 → 模型 → 全模态理解 里补上，或用一个显式的模型名。',
+        message: '多模态理解还没有填模型名：在 设置 → 模型 → 多模态理解 里补上，或用一个显式的模型名。',
       }
     }
     // A local OpenAI-compatible server usually has no key; the cloud presets require one.
@@ -544,7 +569,7 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
     if (!apiKey && wire.provider !== 'openai') {
       return {
         ok: false,
-        message: `全模态理解（${wire.provider}）还没有密钥：在 设置 → 模型 → 全模态理解 里补上，然后重试。`,
+        message: `多模态理解（${wire.provider}）还没有密钥：在 设置 → 模型 → 多模态理解 里补上，然后重试。`,
       }
     }
     endpoint = { baseUrl: `${wire.baseUrl.replace(/\/+$/, '')}/chat/completions`, apiKey, model }

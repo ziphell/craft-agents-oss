@@ -63,6 +63,8 @@ Images require a resolvable vision model on the session's connection; otherwise 
 - Words spoken in an audio file: `asr_tool transcribe`.
 - One answer about a whole recording (video or screen capture): `understand_tool`.
 - Only the pictures inside a recording: `recording_tool frames`, then pass those images here.
+- A still image is fine here (`attachments`), including several; `understand_tool` also accepts
+  images when the configured multimodal provider should read them.
 
 ## Output Formats
 

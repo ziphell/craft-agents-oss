@@ -40,6 +40,13 @@ function audioFormatOf(path: string): string | null {
 
 export interface TranscribeRequest {
   path: string
+  /**
+   * The file the caller named, when `path` is a temporary audio extraction of it.
+   *
+   * Only reporting uses this: trace prompts and the egress hand-off should say "video.mp4", not
+   * the temp WAV the decoder wrote.
+   */
+  sourcePath?: string
   /** Injected by a test, so a run does not depend on the machine's `asr.json`. */
   config?: AsrConfig
   /** Injected by a test: the key for the chosen provider. `null` means "there is none". */
@@ -89,7 +96,8 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
     ...(request.traceParentId ? { parentRequestId: request.traceParentId } : {}),
     ...(request.traceParentToolUseId ? { parentToolUseId: request.traceParentToolUseId } : {}),
   }
-  const prompt = (channel: string): string => `transcribe ${request.path} (${channel})`
+  const displayPath = request.sourcePath ?? request.path
+  const prompt = (channel: string): string => `transcribe ${displayPath} (${channel})`
   const drillDown = (fields: {
     channel: string
     model?: string
@@ -175,7 +183,7 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
   request.onEgress?.({
     toolName,
     target: 'web',
-    input: { command: 'transcribe', provider: provider.name, model: ready.model, file: request.path },
+    input: { command: 'transcribe', provider: provider.name, model: ready.model, file: displayPath },
   })
 
   const startedAt = Date.now()

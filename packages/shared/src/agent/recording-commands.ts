@@ -23,6 +23,7 @@ import { resolveContentFolders, resolveFilePath } from './content-paths.ts'
 import { frameFileName } from '../recording/sampler-script.ts'
 import { encodeWavFileToMp3, type Mp3Bitrate } from '../media/mp3.ts'
 import { understandCapabilities } from '../media/workspace-model.ts'
+import { getSessionScopedToolCallbacks } from './session-scoped-tool-callback-registry.ts'
 import { understandRouteMenu } from './understand-media.ts'
 
 export { frameFileName }
@@ -120,12 +121,13 @@ export function getRecordingToolHelp(): string {
     '  frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]',
     '        decode frames: the reply without --out, numbered JPEGs with it',
     '  audio <path> --out <file> [--format wav|mp3] [--bitrate <kbps>]',
-    '        the sound as 16 kHz mono WAV (default) or MP3 (32 kbps unless --bitrate); the WAV is',
-    '        what asr_tool reads. The name decides unless --format is given.',
+    '        separate the soundtrack of a video or an audio file: 16 kHz mono WAV (default) or MP3',
+    '        (32 kbps unless --bitrate); the WAV is what asr_tool reads. The name decides unless',
+    '        --format is given.',
     '',
     'One answer about the whole recording is a different door: understand_tool { path, prompt }.',
-    'It picks the route the configured full-modal model allows (hearing the sound with',
-    'movement-sampled frames, one modality, or a transcript) and up to 2 hours.',
+    'By default it asks the connected model (frames when it can see, or a transcript); a provider',
+    'configured for multimodal understanding can also hear the sound. Up to 2 hours.',
     '',
     'For pictures you already hold, compose: `frames` then `call_llm` with the images and their',
     'moments. Speech-to-text is `asr_tool`.',
@@ -278,13 +280,21 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
       : 'picture size not reported'
     // Which routes this person can ask for, so the agent chooses instead of guessing `auto`.
     // Read from settings here, in the reply — never in the tool description, which is cached.
-    const routes = understandRouteMenu(understandCapabilities())
+    // In the default connected mode the routes depend on this conversation: its model can read
+    // frames only when the connection has a vision model.
+    const callbacks = ctx.sessionId ? getSessionScopedToolCallbacks(ctx.sessionId) : undefined
+    const routes = understandRouteMenu(
+      understandCapabilities({
+        connected: Boolean(callbacks?.queryFn),
+        connectedImages: Boolean(callbacks?.getImageModelFn?.()),
+      }),
+    )
     return {
       output: [
         `${path} — ${durationText(result.durationMs)} (${result.durationMs} ms), ${size}.`,
         routes.length
           ? `Understand (settings): ${routes.join(', ')}.`
-          : 'Understand (settings): none — no full-modal model or ASR model is configured.',
+          : 'Understand (settings): none — no multimodal model or ASR model is configured.',
       ].join('\n'),
       appendReleaseHint: false,
     }

@@ -28,7 +28,7 @@
 
 > **唯一一处不等同于"保持现状"**：`video_tool understand` 今天不校验、会把帧发给看不了图的模型并被 400——那是 bug，本方案改为**报错**（§5.7 / D11）。**增量加功能不等于保留 bug。**
 
-**同一个设置也服务 `video_tool understand`**：它把录像抽帧后走的是**同一条 `queryLlm` 图片通道**（见 §5.7）。所以"谁能看图"这条候选链（`visionModel` → 小模型 → `defaultModel`，§5.2）是两个门共用的。
+**同一个设置也服务 `video_tool understand`**：它把视频抽帧后走的是**同一条 `queryLlm` 图片通道**（见 §5.7）。所以"谁能看图"这条候选链（`visionModel` → 小模型 → `defaultModel`，§5.2）是两个门共用的。
 
 三条依据：
 

@@ -313,4 +313,67 @@ describe('asr_tool', () => {
     })
     expect(result.output).toContain('wav / mp3 / ogg')
   })
+
+  it('separates a video soundtrack before transcribing it', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const video = join(dir, 'assets', 'clip.mp4')
+    writeFileSync(video, 'not-really-mp4')
+
+    let separatedTo = ''
+    const fns = {
+      extractAudio: async ({ path, out }: { path: string; out: string }) => {
+        expect(path).toBe(video)
+        separatedTo = out
+        writeFileSync(out, 'wav-bytes')
+        return { path: out, durationMs: 1_200, sampleRate: 16_000, byteLength: 9 }
+      },
+    }
+
+    let calls = 0
+    const fetchImpl = (async () => {
+      calls += 1
+      return new Response(
+        JSON.stringify({
+          result: {
+            text: 'hello world',
+            utterances: [{ start_time: 0, end_time: 1200, text: 'hello world' }],
+          },
+          audio_info: { duration: 1200 },
+        }),
+        { status: 200, headers: { 'X-Api-Status-Code': '20000000' } },
+      )
+    }) as unknown as typeof fetch
+
+    const egressed: unknown[] = []
+    const result = await executeAsrToolCommand({
+      command: ['transcribe', video],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', { provider: 'doubao' }),
+      cloudKey: 'k',
+      fetchImpl,
+      fns,
+      onEgress: (event) => egressed.push((event.input as { file?: string } | undefined)?.file),
+    })
+
+    expect(result.output).toContain('hello world')
+    expect(calls).toBe(1)
+    expect(separatedTo).toMatch(/\.wav$/)
+    // The temp WAV is cleaned up, and the hand-off still names the file the caller asked about.
+    expect(existsSync(separatedTo)).toBe(false)
+    expect(egressed[0]).toBe(video)
+  })
+
+  it('refuses a video when this host has no decoder', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const video = join(dir, 'assets', 'clip.mp4')
+    writeFileSync(video, 'not-really-mp4')
+    const result = await executeAsrToolCommand({
+      command: ['transcribe', video],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', { provider: 'doubao' }),
+      cloudKey: 'k',
+    })
+    expect(result.output).toContain('没有视频解码器')
+    expect(result.output).toContain('recording_tool audio')
+  })
 })

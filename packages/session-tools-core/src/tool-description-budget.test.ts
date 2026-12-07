@@ -75,10 +75,10 @@ describe('tool description budgets', () => {
 })
 
 describe('understand guide', () => {
-  const guide = () => readFileSync(join(GUIDES_DIR, 'understand-tools.md'), 'utf8')
+  const guide = () => readFileSync(join(GUIDES_DIR, 'understand-tool.md'), 'utf8')
 
-  it('is the file the help mode prints', () => {
-    expect(TOOL_DESCRIPTIONS.understand_tool).toContain('help: true')
+  it('is the file the tool description points at', () => {
+    expect(TOOL_DESCRIPTIONS.understand_tool).toContain('understand-tool.md')
     expect(guide()).toContain('understand_tool')
   })
 

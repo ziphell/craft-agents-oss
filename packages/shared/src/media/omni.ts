@@ -8,7 +8,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { CONFIG_DIR } from '../config/paths.ts'
-import { DEFAULT_OMNI_CONFIG, normalizeOmniConfig, omniWire, type OmniConfig } from './omni-config.ts'
+import {
+  DEFAULT_OMNI_CONFIG,
+  normalizeOmniConfig,
+  omniConfigUsesConnection,
+  omniWire,
+  type OmniConfig,
+} from './omni-config.ts'
 
 export const OMNI_CONFIG_FILE = 'omni.json'
 
@@ -49,7 +55,7 @@ export function writeOmniConfig(config: OmniConfig): OmniConfig {
 export function omniConfigProblem(config: OmniConfig): string | undefined {
   const wire = omniWire(config)
   if (!wire) return undefined
-  if (!wire.model) return 'OpenAI 兼容的全模态服务还没有填模型名。'
+  if (!wire.model) return 'OpenAI 兼容的多模态服务还没有填模型名。'
   return undefined
 }
 
@@ -61,4 +67,18 @@ export function omniConfigProblem(config: OmniConfig): string | undefined {
 export function omniReady(config: OmniConfig = readOmniConfig().config): boolean {
   const wire = omniWire(config)
   return wire !== null && Boolean(wire.model)
+}
+
+/**
+ * Whether understanding asks this conversation's own connection, like `call_llm`.
+ *
+ * The default, and also what an absent or unreadable settings file means; only a real provider
+ * takes understanding elsewhere.
+ */
+export function omniUsesConnection(config: OmniConfig = readOmniConfig().config): boolean {
+  try {
+    return omniConfigUsesConnection(config)
+  } catch {
+    return true
+  }
 }

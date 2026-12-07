@@ -16,7 +16,12 @@ import {
   frameFileName,
   getRecordingToolHelp,
 } from '../recording-commands'
-import { chooseUnderstandStrategy, understandMedia, understandRouteMenu } from '../understand-media'
+import {
+  chooseUnderstandStrategy,
+  understandImages,
+  understandMedia,
+  understandRouteMenu,
+} from '../understand-media'
 import { executeUnderstandTool } from '../understand-tool'
 import type { BrowserPaneFns } from '../browser-pane'
 import type { TraceDrillDownEvent } from '../trace-hook'
@@ -476,7 +481,143 @@ describe('understand_tool', () => {
     }
   })
 
-  it('refuses before decoding when no full-modal model is configured', async () => {
+  it('sends a still image as one picture, with no decoding', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
+    try {
+      const image = join(dir, 'frame.png')
+      writeFileSync(image, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+      const seen: OmniModelRequest[] = []
+      let decoded = false
+
+      const result = await understandMedia({
+        path: image,
+        prompt: 'What is shown?',
+        capabilities: { omni: true, audio: false, images: true, asr: false, connected: true },
+        fns: {
+          sampleVideo: (async () => {
+            decoded = true
+            return { durationMs: 0, truncated: false, frames: [] }
+          }) as BrowserPaneFns['sampleVideo'],
+          extractAudio: async ({ out }) => {
+            decoded = true
+            return { path: out, durationMs: 0, sampleRate: 16_000, byteLength: 0 }
+          },
+        },
+        ask: async (request) => {
+          seen.push(request)
+          return { ok: true, text: 'A chart.', model: 'vision-1' }
+        },
+      })
+
+      expect(decoded).toBe(false)
+      expect(seen).toHaveLength(1)
+      expect(seen[0]!.images).toHaveLength(1)
+      expect(seen[0]!.images![0] as string).toContain('data:image/png;base64,')
+      expect(seen[0]!.audio).toBeUndefined()
+      expect(result.output).toContain('A chart.')
+      expect(result.output).toContain('looked at 1 image')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('sends several images in one call', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
+    try {
+      const first = join(dir, 'a.png')
+      const second = join(dir, 'b.jpg')
+      writeFileSync(first, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+      writeFileSync(second, Buffer.from([0xff, 0xd8, 0xff]))
+      const seen: OmniModelRequest[] = []
+      const capabilities = {
+        omni: true,
+        audio: false,
+        images: true,
+        asr: false,
+        connected: true,
+      } as const
+
+      const result = await understandImages(
+        {
+          path: first,
+          prompt: 'Compare them.',
+          capabilities,
+          fns: stubFns((async () => ({ durationMs: 0, truncated: false, frames: [] })) as BrowserPaneFns['sampleVideo']),
+          ask: async (request) => {
+            seen.push(request)
+            return { ok: true, text: 'Two pictures.', model: 'vision-1' }
+          },
+        },
+        [first, second],
+        capabilities,
+      )
+
+      expect(seen[0]!.images).toHaveLength(2)
+      expect(result.output).toContain('looked at 2 images')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a recording among several image paths', async () => {
+    const result = await understandImages(
+      {
+        path: '/tmp/a.png',
+        prompt: 'Compare.',
+        fns: stubFns((async () => ({ durationMs: 0, truncated: false, frames: [] })) as BrowserPaneFns['sampleVideo']),
+        ask: async () => {
+          throw new Error('should not ask')
+        },
+      },
+      ['/tmp/a.png', '/tmp/demo.mp4'],
+      { omni: true, audio: false, images: true, asr: false, connected: true },
+    )
+
+    expect(result.output).toContain('多个输入只支持图片')
+  })
+
+  it('refuses an image when the model cannot see', async () => {
+    const result = await understandMedia({
+      path: '/tmp/no-such.png',
+      prompt: 'What is shown?',
+      capabilities: { omni: true, audio: true, images: false, asr: true, connected: true },
+      fns: stubFns((async () => ({ durationMs: 0, truncated: false, frames: [] })) as BrowserPaneFns['sampleVideo']),
+      ask: async () => {
+        throw new Error('should not ask')
+      },
+    })
+
+    expect(result.output).toContain('不能读画面')
+  })
+
+  it('masks a still image before it leaves', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
+    try {
+      const image = join(dir, 'frame.png')
+      writeFileSync(image, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+      const seen: OmniModelRequest[] = []
+
+      await understandMedia({
+        path: image,
+        prompt: 'What is shown?',
+        capabilities: { omni: true, audio: false, images: true, asr: false, connected: true },
+        masking: {
+          maskImage: async (data, mimeType) => ({ data: `MASKED:${data}`, mimeType }),
+        },
+        fns: stubFns((async () => ({ durationMs: 0, truncated: false, frames: [] })) as BrowserPaneFns['sampleVideo']),
+        ask: async (request) => {
+          seen.push(request)
+          return { ok: true, text: 'Masked chart.', model: 'vision-1' }
+        },
+      })
+
+      expect(seen[0]!.images![0] as string).toContain('MASKED:')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses before decoding when no multimodal model is configured', async () => {
     let decoded = false
     const result = await understandMedia({
       path: '/tmp/demo.mp4',
@@ -499,7 +640,7 @@ describe('understand_tool', () => {
     })
 
     expect(decoded).toBe(false)
-    expect(result.output).toContain('还没有配置全模态模型')
+    expect(result.output).toContain('还没有配置多模态模型')
   })
 
   it('asks about one window: frames are sampled inside it and the soundtrack is sliced to it', async () => {
@@ -560,7 +701,7 @@ describe('understand_tool', () => {
       prompt: 'What was said?',
       from: 50,
       to: 60,
-      // An explicit transcript route: with a full-modal model the automatic choice would listen.
+      // An explicit transcript route: with a multimodal model the automatic choice would listen.
       mode: 'transcript',
       capabilities: CAPABILITIES,
       audioBudget: { bytes: 10 * 1024 * 1024, maxMs: 120 * 60_000 },
@@ -866,23 +1007,14 @@ describe('understand_tool', () => {
     ])
   })
 
-  it('prints its guide for help: true, with no decoder and no file', async () => {
-    const result = await executeUnderstandTool({
-      help: true,
-      guideText: '# understand_tool\n\nsampling: auto | changes | timeline',
-      fns: {} as Pick<BrowserPaneFns, 'sampleVideo' | 'extractAudio'>,
-    })
-
-    expect(result.output).toContain('sampling: auto | changes | timeline')
-    expect(result.appendReleaseHint).toBe(false)
-  })
-
   it('names what is missing when neither a file nor the question is given', async () => {
     const result = await executeUnderstandTool({
+      path: '',
+      prompt: '',
       fns: {} as Pick<BrowserPaneFns, 'sampleVideo' | 'extractAudio'>,
     })
 
-    expect(result.output).toContain('help: true')
+    expect(result.output).toContain('understand-tool.md')
   })
 
   it('samples a short clip uniformly by default', async () => {
@@ -1031,7 +1163,7 @@ describe('understand_tool', () => {
     }
   })
 
-  it('sends a picture-only run to the full-modal model, without the soundtrack', async () => {
+  it('sends a picture-only run to the multimodal model, without the soundtrack', async () => {
     const seen: OmniModelRequest[] = []
 
     const result = await understandMedia({
@@ -1120,7 +1252,7 @@ describe('understand_tool', () => {
 
     expect(asked).toBe(false)
     expect(result.output).toContain('模式「frames-audio」不可用')
-    expect(result.output).toContain('全模态模型没有开启音频输入')
+    expect(result.output).toContain('多模态模型没有开启音频输入')
   })
 
   it('refuses to ask when no frame could be sampled', async () => {
@@ -1147,7 +1279,7 @@ describe('understand_tool', () => {
     })
 
     expect(asked).toBe(false)
-    expect(result.output).toContain('没能从这段录像里取到画面')
+    expect(result.output).toContain('没能从这段视频里取到画面')
   })
 
   it('refuses a recording longer than one call can carry, before asking a model', async () => {
@@ -1266,6 +1398,16 @@ describe('understanding route', () => {
     const textOnly = { omni: true, audio: false, images: false, asr: true }
     expect(chooseUnderstandStrategy('auto', facts(), textOnly)).toBe('transcript')
     expect(understandRouteMenu(textOnly)).toEqual(['transcript (Omni + ASR)'])
+  })
+
+  it('names the connected model apart from a configured provider', () => {
+    expect(
+      understandRouteMenu({ omni: true, audio: false, images: true, asr: true, connected: true }),
+    ).toEqual([
+      'frames (Connected: frames)',
+      'transcript (Connected + ASR)',
+      'transcript-frames (Connected: frames + ASR)',
+    ])
   })
 
   it('says nothing can be done when no model is configured', () => {

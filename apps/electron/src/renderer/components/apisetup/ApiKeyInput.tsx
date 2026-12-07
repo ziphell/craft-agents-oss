@@ -58,8 +58,8 @@ export interface ApiKeySubmitData {
    */
   connectionFastModel?: string | null
   /**
-   * Vision model for this connection (reads images for call_llm / video
-   * understanding). Absent = leave as is, `null` = no pick, an id = the pick.
+   * Vision model for this connection (reads images and video frames).
+   * Absent = leave as is, `null` = no pick, an id = the pick.
    */
   connectionVisionModel?: string | null
   /** Model ids, or ids with per-model parameters for custom endpoints. */

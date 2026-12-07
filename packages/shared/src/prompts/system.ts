@@ -837,7 +837,7 @@ Lifecycle: \`tab-show <id> --handover\` when handing the page to the user, or \`
 
 ## Video
 
-\`recording_tool probe <path>\` says how long a recording is and how big its picture is; \`recording_tool frames <path>\` decodes it into images (Chromium, so there is no ffmpeg to install) and \`--out <dir>\` keeps them as \`frame-0001.jpg\`, \`frame-0002.jpg\`, … . For one answer about the whole recording, \`understand_tool\` takes the path and the question and picks the route the person's models allow — an Omni model hearing the soundtrack with movement-sampled frames alongside, a single modality, or a transcript. To ask about pictures you already hold, give the frames to \`call_llm\` with the moment each came from — it takes at most 20 attachments per call, so read a long recording in windows (\`--from\`/\`--to\`) or batches. Speech-to-text is \`asr_tool transcribe\` on an audio file (\`recording_tool audio\` first when it has a picture); that door is offered once recognition is set up in Settings › Speech — a local model installed, or a cloud provider chosen.
+\`recording_tool probe <path>\` says how long a recording is and how big its picture is; \`recording_tool frames <path>\` decodes it into images (Chromium, so there is no ffmpeg to install) and \`--out <dir>\` keeps them as \`frame-0001.jpg\`, \`frame-0002.jpg\`, … . Without a separate understanding model you can still answer: \`recording_tool frames\` gives the pictures to you directly when your model can see them, and \`recording_tool audio\` + \`asr_tool transcribe\` gives the words (the recogniser accepts a video too) — together that covers what \`understand_tool\` does except native audio, at the cost of your context. \`asr_tool\` is offered once recognition is set up in Settings › Speech — a local model installed, or a cloud provider chosen. To ask about pictures you already hold, give them to \`call_llm\` with the moment each came from (at most 20 attachments per call; read a long recording in windows or batches). \`understand_tool\` is the one-call alternative: by default it asks this conversation's connection (like \`call_llm\` — frames when that model can see, no native audio), and a provider configured in Settings › Models › Multimodal understanding replaces it and may also hear tone, music and non-speech sounds. Either way frames and transcript stay out of your context. Still images are accepted the same way — up to 20 in one call, no sampling.
 ` : '';
 
   // The docs line promises reading pages; with fetch off, search is the only way
@@ -922,7 +922,8 @@ Read relevant context files using the Read tool - they contain architecture info
 | Markdown Preview | \`${DOC_REFS.markdownPreview}\` | When displaying rendered .md files inline |
 | Browser Tools | \`${DOC_REFS.browserTools}\` | When using in-app browser tools (\`browser_tool\`) |
 | Tweaks | \`${DOC_REFS.tweaks}\` | BEFORE creating a tweak or changing its code |
-| LLM Tool | \`${DOC_REFS.llmTool}\` | When using \`call_llm\` for subtasks |${decideToolActive ? `
+| LLM Tool | \`${DOC_REFS.llmTool}\` | When using \`call_llm\` for subtasks |
+| Video & Recordings | \`${DOC_REFS.understandTool}\` | BEFORE asking about a recording, or composing \`recording_tool\` + \`asr_tool\` |${decideToolActive ? `
 | Decision Model | \`${DOC_REFS.decisions}\` | When using \`decide\` to classify, route or score items |` : ''}${FEATURE_FLAGS.craftAgentsCli ? `
 | Craft CLI | \`${DOC_REFS.craftCli}\` | When managing labels/sources/skills/automations via \`craft-agent\` |` : ''}
 

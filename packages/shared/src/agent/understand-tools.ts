@@ -14,16 +14,15 @@ import { toolUseIdFromSdkExtra } from './trace-hook.ts';
 import type { BrowserPaneFns } from './browser-pane.ts';
 import type { RecordingFns } from '../recording/cli-fns.ts';
 import type { UnderstandMode, UnderstandSampling } from './understand-media.ts';
+import type { LlmQueryFn } from './llm-tool.ts';
 
 /**
  * The SDK's schema is built here, with this package's zod: the registry's copy is zod v3 (it also
  * feeds the JSON Schema), and the SDK takes zod v4. The two describe the same fields.
  */
 const UnderstandToolShape = {
-  help: z.boolean().optional()
-    .describe('true returns this tool’s guide — routes, samplers, costs — instead of asking a model; no path or prompt needed.'),
-  path: z.string().optional().describe('The recording to read: a video, a screen capture, or an audio file. A relative path counts from the conversation folder. Required unless help is true.'),
-  prompt: z.string().optional().describe('The question to answer about the recording. Required unless help is true.'),
+  path: z.union([z.string(), z.array(z.string()).max(20)]).describe('What to read: one recording or image, or up to 20 images. Relative paths count from the conversation folder; a recording or audio file is one per call.'),
+  prompt: z.string().describe('The question to answer about the recording.'),
   mode: z.enum(['auto', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
     .describe('Name the route; omit for auto — the highest-fidelity route the settings allow.'),
   sampling: z.enum(['auto', 'changes', 'timeline']).optional()
@@ -78,6 +77,10 @@ export interface UnderstandToolOptions {
   fetchImpl?: typeof fetch;
   /** Whether this session's masking switch is on — raw media is kept local when it is. */
   getAudioFiltering?: () => boolean;
+  /** The conversation's `call_llm` callback: the model used in the default connected mode. */
+  getQueryFn?: () => LlmQueryFn | undefined;
+  /** The connection's vision model, for frames in connected mode. */
+  getImageModel?: () => string | undefined;
   /** Report the model hand-off at the moment it happens. */
   onEgress?: (event: import('./trace-hook.ts').TraceEgressEvent) => void;
   /** Report the inner model call, so it becomes a drill-down in the trace. */
@@ -97,12 +100,7 @@ export function createUnderstandTools(options: UnderstandToolOptions) {
       UnderstandToolShape,
       async (args, extra) => {
         try {
-          // `help` is the door's own manual and needs neither a decoder nor a file.
-          if (args.help === true) {
-            const result = await executeUnderstandTool({ help: true })
-            return { content: [{ type: 'text' as const, text: result.output }], isError: false };
-          }
-          // A decoder is still needed: the route may read frames or take the sound out first.
+          // A decoder is needed: the route may read frames or take the sound out first.
           const decoder = options.getBrowserPaneFns?.() ?? options.getRecordingFns?.();
           if (!decoder) {
             return errorResponse(
@@ -120,14 +118,14 @@ export function createUnderstandTools(options: UnderstandToolOptions) {
           const toolUseId = toolUseIdFromSdkExtra(extra);
           const spanId = await options.onDrillDownStart?.({
             origin: 'understand',
-            prompt: `understand ${args.path ?? ''}: ${args.prompt ?? ''}`,
+            prompt: `understand ${Array.isArray(args.path) ? args.path.join(', ') : (args.path ?? '')}: ${args.prompt ?? ''}`,
             toolName: 'understand_tool',
             ...(toolUseId ? { parentToolUseId: toolUseId } : {}),
           });
           try {
             const result = await executeUnderstandTool({
-              ...(args.path !== undefined ? { path: args.path } : {}),
-              ...(args.prompt !== undefined ? { prompt: args.prompt } : {}),
+              path: args.path,
+              prompt: args.prompt,
               ...(args.frames !== undefined ? { frames: args.frames } : {}),
               ...(args.audio !== undefined ? { audio: args.audio } : {}),
               ...(args.mode ? { mode: args.mode as UnderstandMode } : {}),
@@ -142,6 +140,8 @@ export function createUnderstandTools(options: UnderstandToolOptions) {
               ...(session?.workingDirectory ? { sessionWorkingDirectory: session.workingDirectory } : {}),
               ...(masking ? { masking } : {}),
               ...(options.getAudioFiltering?.() === false ? { audioFiltering: false } : {}),
+              ...(options.getQueryFn ? { getQueryFn: options.getQueryFn } : {}),
+              ...(options.getImageModel ? { getImageModel: options.getImageModel } : {}),
               ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
               ...(options.onEgress ? { onEgress: options.onEgress } : {}),
               ...(options.onDrillDown ? { onDrillDown: options.onDrillDown } : {}),

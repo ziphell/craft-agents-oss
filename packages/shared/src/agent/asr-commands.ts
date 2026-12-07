@@ -10,17 +10,32 @@
  * `media_tool generate --kind tts` with the rest of the account work.
  */
 
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { srtOf, type AsrConfig, type AsrResult } from '../media/index.ts'
+import type { BrowserPaneFns } from './browser-pane.ts'
 import {
   resolveContentFolders,
   resolveFilePath,
   type ContentFolders,
 } from './content-paths.ts'
 import { tokenizeCommand, type BrowserCommandResult } from './command-cli.ts'
-import { transcribeRecording, type TranscribeFacts } from './asr-engine.ts'
+import { transcribeRecording, type TranscribeFacts, type TranscribeOutcome } from './asr-engine.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
+
+/**
+ * Containers whose soundtrack has to be separated before recognition.
+ *
+ * Anything else is handed to the engine as it is: a WAV/MP3/Ogg is already audio, and a format
+ * this list does not know may still be readable by the local engine or ffmpeg.
+ */
+const VIDEO_EXTENSIONS = new Set(['mp4', 'm4v', 'mov', 'webm', 'mkv', 'avi', 'ts', 'mts', 'm2ts', '3gp'])
+
+function isVideoPath(path: string): boolean {
+  const extension = path.split('.').pop()?.toLowerCase() ?? ''
+  return VIDEO_EXTENSIONS.has(extension)
+}
 
 const say = (output: string, failed = false): BrowserCommandResult => ({
   output: failed ? `Error: ${output}` : output,
@@ -48,9 +63,9 @@ const positionalAfter = (tokens: string[], command: string): string[] => {
 }
 
 export function asrHelp(): string {
-  return `Read an audio file into words.
+  return `Read an audio or video file into words.
 
-\`transcribe <audio> [--out <path>] [--format text|srt|json] [--language auto|zh|en|ja|ko|yue]\`
+\`transcribe <file> [--out <path>] [--format text|srt|json] [--language auto|zh|en|ja|ko|yue]\`
 
 \`transcribe\` prints the words; \`--out\` writes them (.txt, .md, .srt or .json — the name decides,
 and \`--format\` overrides it). Without \`--out\` the reply is text by default, or SRT/JSON when
@@ -58,8 +73,9 @@ and \`--format\` overrides it). Without \`--out\` the reply is text by default, 
 
 wav and mp3 are read everywhere; other containers only where this machine's side can decode them
 (the local engine and DeepSeek read m4a/flac/ogg with ffmpeg on PATH; Doubao's flash endpoint takes
-wav/mp3/ogg only). A video is not audio: take its sound out first with
-\`recording_tool audio <file> --out words.wav\`.
+wav/mp3/ogg only). A video is read too: its soundtrack is separated here first, by the same Chromium
+decoder \`recording_tool audio\` uses, and the temp WAV is what gets recognized. On a host without
+that decoder, take the sound out first with \`recording_tool audio <file> --out words.wav\`.
 
 The cloud wires are not interchangeable. Doubao answers one upload at once; DeepSeek takes a shorter
 upload, so a long recording is cut into pieces and sent a few at a time — and it reports no
@@ -149,6 +165,12 @@ export interface AsrCommandArgs {
   /** Injected by a test: the key for the chosen provider. `null` means "there is none". */
   cloudKey?: string | null
   /**
+   * The decoder this host has, for separating a video's soundtrack. The same capability
+   * `recording_tool audio` uses; absent means an audio file is read as it is and a video is
+   * refused with a sentence naming that door.
+   */
+  fns?: Pick<BrowserPaneFns, 'extractAudio'>
+  /**
    * Whether this session's masking switch is on. Cloud recognition is another egress, so a
    * masked session must not send the recording to it; local recognition still runs.
    */
@@ -206,21 +228,63 @@ export async function executeAsrToolCommand(args: AsrCommandArgs): Promise<Brows
     // The flag wins; the engine falls back to the cloud language saved in Settings.
     const language = valueOf(tokens, '--language')
 
-    const outcome = await transcribeRecording({
-      path: input.path,
-      ...(args.config ? { config: args.config } : {}),
-      ...(args.cloudKey !== undefined ? { cloudKey: args.cloudKey } : {}),
-      ...(language ? { language } : {}),
-      ...(args.maskingEnabled ? { maskingEnabled: true } : {}),
-      ...(args.audioFiltering === false ? { audioFiltering: false } : {}),
-      ...(args.fetchImpl ? { fetchImpl: args.fetchImpl } : {}),
-      cwd: roots.sessionDir,
-      toolName: 'asr_tool',
-      ...(args.onEgress ? { onEgress: args.onEgress } : {}),
-      ...(args.onDrillDown ? { onDrillDown: args.onDrillDown } : {}),
-      ...(args.traceParentId ? { traceParentId: args.traceParentId } : {}),
-      ...(args.traceParentToolUseId ? { traceParentToolUseId: args.traceParentToolUseId } : {}),
-    })
+    // A video is not something a recogniser reads. Separate its soundtrack here, with the same
+    // Chromium decoder `recording_tool audio` uses, and recognize the temp WAV instead.
+    let audioPath = input.path
+    let temporary: string | null = null
+    if (isVideoPath(input.path)) {
+      if (!args.fns) {
+        return say(
+          '这个文件是视频，但这台机器没有视频解码器：先用 `recording_tool audio <file> --out words.wav` ' +
+            '取出音轨，再转写 words.wav。',
+          true,
+        )
+      }
+      temporary = join(tmpdir(), `craft-asr-${process.pid}-${Date.now()}.wav`)
+      try {
+        await args.fns.extractAudio({ path: input.path, out: temporary })
+        audioPath = temporary
+      } catch (error) {
+        try {
+          unlinkSync(temporary)
+        } catch {
+          // Nothing was written; the sentence below is the answer.
+        }
+        return say(
+          `取不出这段视频的音轨：${error instanceof Error ? error.message : String(error)}。` +
+            '先用 `recording_tool audio <file> --out words.wav` 取出音轨再试。',
+          true,
+        )
+      }
+    }
+
+    let outcome: TranscribeOutcome
+    try {
+      outcome = await transcribeRecording({
+        path: audioPath,
+        ...(temporary ? { sourcePath: input.path } : {}),
+        ...(args.config ? { config: args.config } : {}),
+        ...(args.cloudKey !== undefined ? { cloudKey: args.cloudKey } : {}),
+        ...(language ? { language } : {}),
+        ...(args.maskingEnabled ? { maskingEnabled: true } : {}),
+        ...(args.audioFiltering === false ? { audioFiltering: false } : {}),
+        ...(args.fetchImpl ? { fetchImpl: args.fetchImpl } : {}),
+        cwd: roots.sessionDir,
+        toolName: 'asr_tool',
+        ...(args.onEgress ? { onEgress: args.onEgress } : {}),
+        ...(args.onDrillDown ? { onDrillDown: args.onDrillDown } : {}),
+        ...(args.traceParentId ? { traceParentId: args.traceParentId } : {}),
+        ...(args.traceParentToolUseId ? { traceParentToolUseId: args.traceParentToolUseId } : {}),
+      })
+    } finally {
+      if (temporary) {
+        try {
+          unlinkSync(temporary)
+        } catch {
+          // A leftover temp file is not a failed transcript.
+        }
+      }
+    }
     if (!outcome.ok) return say(outcome.message, true)
 
     const answer = (result: AsrResult, facts: TranscribeFacts) => {

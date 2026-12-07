@@ -127,13 +127,23 @@ export const OMNI_PROVIDERS = [
 
 export type OmniProvider = (typeof OMNI_PROVIDERS)[number]['id']
 
+/**
+ * The default "provider": the connection this conversation is already on.
+ *
+ * It is the `call_llm` model, not a second one — text and frames, no native audio. Picking a real
+ * provider below replaces it outright; there is no fallback from a provider to this model.
+ */
+export const CONNECTED_PROVIDER = 'connection' as const
+export type OmniProviderChoice = OmniProvider | typeof CONNECTED_PROVIDER
+
 export interface OmniConfig {
   version: 1
   /**
-   * Absent means "not configured": `understand_tool` then answers from frames and transcripts
-   * instead of failing. There is no fallback provider — a name this app does not know is dropped.
+   * Which model answers understanding. Absent or `connection` means the conversation's own
+   * connection (like `call_llm`); a preset replaces it, and an unknown name falls back to the
+   * connected model rather than guessing a wire.
    */
-  provider?: OmniProvider
+  provider?: OmniProviderChoice
   /**
    * The address of the OpenAI-compatible server; empty means its default on this machine. The
    * preset providers ignore it: a fixed wire must not become another vendor's wire because a URL
@@ -157,8 +167,13 @@ export interface OmniConfig {
   inputImages?: boolean
 }
 
-/** What a person who has configured nothing gets: no omni model, and that is a valid choice. */
-export const DEFAULT_OMNI_CONFIG: OmniConfig = { version: 1 }
+/** What a person who has configured nothing gets: this conversation's connected model. */
+export const DEFAULT_OMNI_CONFIG: OmniConfig = { version: 1, provider: CONNECTED_PROVIDER }
+
+/** Whether understanding asks the conversation's own connection instead of a configured provider. */
+export function omniConfigUsesConnection(config: OmniConfig): boolean {
+  return config.provider === undefined || config.provider === CONNECTED_PROVIDER
+}
 
 const text = (value: unknown): string | undefined => {
   const trimmed = typeof value === 'string' ? value.trim() : ''
@@ -212,14 +227,17 @@ export function omniWire(
 /** A file on disk read as the settings this app understands; unknown keys are dropped. */
 export function normalizeOmniConfig(value: unknown): OmniConfig {
   const source = (value ?? {}) as Record<string, unknown>
-  const provider = omniProvider(text(source.provider))
+  const rawProvider = text(source.provider)
+  // An absent or unknown name is the connected model: the safe default, never a guessed wire.
+  const provider: OmniProviderChoice =
+    rawProvider === CONNECTED_PROVIDER ? CONNECTED_PROVIDER : (omniProvider(rawProvider)?.id ?? CONNECTED_PROVIDER)
   const baseUrl = text(source.baseUrl)
   const model = text(source.model)
   const inputAudio = typeof source.inputAudio === 'boolean' ? source.inputAudio : undefined
   const inputImages = typeof source.inputImages === 'boolean' ? source.inputImages : undefined
   return {
     version: 1,
-    ...(provider ? { provider: provider.id } : {}),
+    provider,
     // Kept across providers so switching away and back does not lose them; only the
     // OpenAI-compatible wire reads the address and the two capability flags, and a preset reads
     // its own catalogue entry and definition.

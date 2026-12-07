@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { DEFAULT_OMNI_LIMITS, normalizeOmniConfig, omniProvider, omniWire } from '../omni-config.ts'
-import { omniConfigProblem, omniReady } from '../omni.ts'
+import {
+  DEFAULT_OMNI_LIMITS,
+  normalizeOmniConfig,
+  omniProvider,
+  omniWire,
+} from '../omni-config.ts'
+import { omniConfigProblem, omniReady, omniUsesConnection } from '../omni.ts'
 
 describe('the omni provider presets', () => {
   test('a known id resolves, an unknown one does not', () => {
@@ -58,10 +63,16 @@ describe('the omni provider presets', () => {
 })
 
 describe('what the settings resolve to', () => {
-  test('unconfigured means no wire, and that is not a problem', () => {
+  test('the connected default has no workspace wire, and that is not a problem', () => {
     expect(omniWire({ version: 1 })).toBeNull()
     expect(omniConfigProblem({ version: 1 })).toBeUndefined()
     expect(omniReady({ version: 1 })).toBe(false)
+    expect(omniUsesConnection({ version: 1 })).toBe(true)
+  })
+
+  test('a real provider replaces the connected model outright', () => {
+    expect(omniUsesConnection({ version: 1, provider: 'bailian' })).toBe(false)
+    expect(omniWire({ version: 1, provider: 'connection' })).toBeNull()
   })
 
   test('a preset fills its own base URL and first catalogue model', () => {
@@ -96,11 +107,13 @@ describe('what the settings resolve to', () => {
 })
 
 describe('a file on disk read as settings', () => {
-  test('unknown keys and an unknown provider are dropped', () => {
+  test('unknown keys are dropped, and an unknown provider falls back to the connected model', () => {
     expect(normalizeOmniConfig({ provider: 'dashscope', model: 'x', what: 1 })).toEqual({
       version: 1,
+      provider: 'connection',
       model: 'x',
     })
+    expect(normalizeOmniConfig({})).toEqual({ version: 1, provider: 'connection' })
   })
 
   test('empty strings settle on absent', () => {

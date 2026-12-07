@@ -469,6 +469,9 @@ export function getSessionScopedTools(
             },
             getMaskingEnabled: () => getSessionScopedToolCallbacks(sessionId)?.maskingEnabledFn?.() === true,
             getAudioFiltering: () => getSessionScopedToolCallbacks(sessionId)?.audioFilteringFn?.() !== false,
+            // A video's soundtrack is separated with the same decoder `recording_tool` reads.
+            getBrowserPaneFns: () => getSessionScopedToolCallbacks(sessionId)?.browserPaneFns,
+            getRecordingFns: () => getSessionScopedToolCallbacks(sessionId)?.recordingFns,
             onEgress: (event) => getSessionScopedToolCallbacks(sessionId)?.traceEgress?.(event),
             onDrillDown: (event) => getSessionScopedToolCallbacks(sessionId)?.traceDrillDown?.(event),
           })
@@ -497,9 +500,10 @@ export function getSessionScopedTools(
             },
           })
         : []),
-      // Asking a model about a recording is a different surface from decoding it, so it is its own
-      // door; the two are offered together because both need the same decoder.
-      ...(surface.recording
+      // Asking a model about a recording is a different surface from decoding it: it needs the
+      // decoder and, separately, a configured multimodal model. Without the model the door is not
+      // registered at all — there is exactly one model it could ask.
+      ...(surface.recording && surface.understand
         ? createUnderstandTools({
             workspaceRootPath,
             sessionId,
@@ -520,6 +524,9 @@ export function getSessionScopedTools(
             onEgress: (event) => getSessionScopedToolCallbacks(sessionId)?.traceEgress?.(event),
             onDrillDown: (event) => getSessionScopedToolCallbacks(sessionId)?.traceDrillDown?.(event),
             getAudioFiltering: () => getSessionScopedToolCallbacks(sessionId)?.audioFilteringFn?.() !== false,
+            // The default mode asks this conversation's own model, exactly as `call_llm` does.
+            getQueryFn: () => getSessionScopedToolCallbacks(sessionId)?.queryFn,
+            getImageModel: () => getSessionScopedToolCallbacks(sessionId)?.getImageModelFn?.(),
             onDrillDownStart: (event) =>
               getSessionScopedToolCallbacks(sessionId)?.traceDrillDownStart?.(event) ?? Promise.resolve(undefined),
             onDrillDownEnd: (event) => getSessionScopedToolCallbacks(sessionId)?.traceDrillDownEnd?.(event),

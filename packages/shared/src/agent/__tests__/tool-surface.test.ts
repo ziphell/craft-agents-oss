@@ -9,6 +9,7 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import {
   clearToolSurfaceState,
+  filterSessionToolDefsForSurface,
   getToolSurfaceState,
   releaseToolSurfaceForCompaction,
   setAndroidHostState,
@@ -38,6 +39,7 @@ function baseState(overrides: Partial<ToolSurfaceState> = {}): ToolSurfaceState 
     android: false,
     devices: false,
     asr: false,
+    understand: false,
     sourceResources: false,
     sourcePrompts: false,
     ...overrides,
@@ -58,6 +60,7 @@ describe('toolSurfaceSignature', () => {
     expect(toolSurfaceSignature(baseState({ android: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ devices: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ asr: true }))).not.toBe(off)
+    expect(toolSurfaceSignature(baseState({ understand: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ sourceResources: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ sourcePrompts: true }))).not.toBe(off)
   })
@@ -185,6 +188,36 @@ describe('getToolSurfaceState', () => {
     unregisterSessionScopedToolCallbacks(SESSION)
     expect(getToolSurfaceState(SESSION).sourceResources).toBe(true)
     expect(getToolSurfaceState(SESSION).sourcePrompts).toBe(true)
+  })
+})
+
+describe('doors in the tool list', () => {
+  const defs = [
+    { name: 'mcp__session__recording_tool' },
+    { name: 'mcp__session__understand_tool' },
+  ]
+
+  it('offers understand_tool only with a decoder and a model to ask', () => {
+    // Decoding alone is not enough: the tool has exactly one model to ask.
+    expect(
+      filterSessionToolDefsForSurface(defs, baseState({ recording: true, understand: false })).map(
+        (def) => def.name,
+      ),
+    ).toEqual(['mcp__session__recording_tool'])
+    expect(
+      filterSessionToolDefsForSurface(defs, baseState({ recording: true, understand: true })).map(
+        (def) => def.name,
+      ),
+    ).toEqual(['mcp__session__recording_tool', 'mcp__session__understand_tool'])
+  })
+
+  it('does not offer either door without a decoder', () => {
+    expect(
+      filterSessionToolDefsForSurface(
+        defs,
+        baseState({ recording: false, understand: true }),
+      ),
+    ).toEqual([])
   })
 })
 

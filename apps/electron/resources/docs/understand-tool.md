@@ -1,17 +1,40 @@
 # understand_tool — one question about a recording
 
-Call `understand_tool` with `help: true` to print this guide at any time; it spends no model call.
+This is the reference for `understand_tool`; its tool description points here.
 
-Ask a model one question about a video, a screen capture, or an audio file. One call, one answer.
+Ask a model one question about a video, a screen capture, an audio file, or a still image. One
+call, one answer.
 The call samples the frames and compresses the soundtrack itself: nothing is uploaded whole, nothing
 has to be extracted first, and no frame files or paths are produced. When the pictures themselves
 are the deliverable, that is `recording_tool frames`.
 
+## What this door buys you
+
+Your own model can already answer from a recording: `recording_tool frames` puts the pictures in
+your context when you can see them, and `asr_tool transcribe` turns the soundtrack — or a video,
+separated first — into words. That path spends your context on every frame and every transcript
+line, and it cannot hear tone, music, or a sound with no words.
+
+This door moves the reading out of your context: the frames and transcript go to the model (the
+connected one by default, or the provider configured in 多模态理解), and only the answer comes
+back. If that provider accepts audio it also hears what recognition cannot describe. The door is
+always available; the setting only changes which model answers.
+
+## Still images
+
+One still picture (png, jpeg, webp, gif, avif) — or an array of up to 20 — goes to the model as
+images: no probe, no sampling, no soundtrack. Only `frames` applies — an explicit `audio` /
+`transcript` mode is refused, and `frames: "off"` is refused because the pictures are the question.
+Masking applies to each image. A recording or audio file is still one per call. For a picture
+mixed with text files, or a plain image sub-task, `call_llm` with `attachments` is the general
+door; this one is for a recording, or when the configured multimodal provider should read the image.
+
 ## Choosing a route
 
-Every route is answered by the workspace's **全模态理解** (full-modal) model. It does not borrow a
-chat connection's vision model: with nothing configured, the call is refused with a sentence that
-names the setting.
+Every route is answered by one model. By default that is this conversation's own connection, the
+same model `call_llm` uses: it reads frames when it can see and has no native audio. Choosing a
+provider in **多模态理解** replaces it outright — there is no fallback to the connected model — and
+if that provider accepts audio it also hears the soundtrack.
 
 `auto` takes the highest-fidelity route the settings allow, in this order:
 
@@ -82,9 +105,12 @@ recording feels shallow, prefer more frames or a time-bounded question over a bi
 
 ## When another door is the right one
 
-- The pictures themselves — `recording_tool frames` (`--changes`, `--from`/`--to`, `--max-edge`,
-  `--out`), then `call_llm` with the moments.
-- Words only — `recording_tool audio` then `asr_tool transcribe`.
+- The pictures themselves, in your own context — `recording_tool frames` (`--changes`,
+  `--from`/`--to`, `--max-edge`, `--out`); a model that cannot see can still get them through
+  `call_llm`.
+- Words only — `asr_tool transcribe <file>` (a video is separated first), or `recording_tool audio`
+  then transcribe.
+- The same answer without this door — frames + transcript, at the cost of your context.
 - One stretch of a long recording — `understand_tool` with `from`/`to` (seconds); no cutting needed.
 - Several recordings in one question — one `understand_tool` call each, then compare the answers.
 

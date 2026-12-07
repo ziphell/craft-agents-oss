@@ -2728,11 +2728,6 @@ export class PiAgent extends BaseAgent {
       // Asking a model about a recording is its own door — structured arguments, not a command
       // line, and a fixed `llm` surface. The decoder is the same one `recording_tool` uses.
       if (toolName === 'understand_tool') {
-        // `help` is the door's own manual and needs neither a decoder nor a file.
-        if (args.help === true) {
-          const result = await executeUnderstandTool({ help: true })
-          return { content: result.output, isError: false }
-        }
         const callbacks = getSessionScopedToolCallbacks(this._sessionId);
         const decoder = callbacks?.browserPaneFns ?? callbacks?.recordingFns;
         if (!decoder) {
@@ -2760,7 +2755,7 @@ export class PiAgent extends BaseAgent {
         });
         try {
           const result = await executeUnderstandTool({
-            path: String(args.path ?? ''),
+            path: Array.isArray(args.path) ? args.path.map(String) : String(args.path ?? ''),
             prompt: String(args.prompt ?? ''),
             ...(args.frames !== undefined ? { frames: args.frames as number | 'off' } : {}),
             ...(typeof args.audio === 'boolean' ? { audio: args.audio } : {}),
@@ -2771,6 +2766,9 @@ export class PiAgent extends BaseAgent {
             ...(typeof args.fps === 'number' ? { fps: args.fps } : {}),
             ...(typeof args.from === 'number' ? { from: args.from } : {}),
             ...(typeof args.to === 'number' ? { to: args.to } : {}),
+            // The default connected mode asks this conversation's own model, as `call_llm` does.
+            getQueryFn: () => callbacks?.queryFn,
+            getImageModel: () => callbacks?.getImageModelFn?.(),
             fns: decoder,
             sessionId: this._sessionId,
             workspaceRootPath: this.config.workspace.rootPath,
@@ -2804,10 +2802,11 @@ export class PiAgent extends BaseAgent {
       if (paneExecute) {
         const callbacks = getSessionScopedToolCallbacks(this._sessionId);
         const browserFns = callbacks?.browserPaneFns;
-        // `recording_tool` is its own case: what it lacks on a hub is the decoder, not the window. A
-        // hub has no pane, but it may have staged the render host, whose `sampleVideo` is the same
-        // capability this door reads.
-        const decoder = toolName === 'recording_tool' ? browserFns ?? callbacks?.recordingFns : browserFns;
+        // `recording_tool` and `asr_tool` are their own case: what they lack on a hub is the
+        // decoder, not the window. A hub has no pane, but it may have staged the render host,
+        // whose `sampleVideo` / `extractAudio` are the same capabilities these doors read.
+        const needsDecoder = toolName === 'recording_tool' || toolName === 'asr_tool';
+        const decoder = needsDecoder ? browserFns ?? callbacks?.recordingFns : browserFns;
         if (!decoder && toolName === 'recording_tool') {
           return {
             content:
@@ -4311,8 +4310,10 @@ export class PiAgent extends BaseAgent {
       { type: 'text', text: request.prompt },
     ];
     const traceId = await traceRequest(traceOptions, {
-      origin: 'call_llm',
-      ...(this.currentTraceRequestId ? { parentRequestId: this.currentTraceRequestId } : {}),
+      origin: request.traceOrigin ?? 'call_llm',
+      ...(request.traceParentId ?? this.currentTraceRequestId
+        ? { parentRequestId: request.traceParentId ?? this.currentTraceRequestId }
+        : {}),
       messages: [{ role: 'user', content: traceContent }],
       ...(request.systemPrompt ? { systemPrompt: request.systemPrompt } : {}),
     });
