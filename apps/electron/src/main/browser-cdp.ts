@@ -1109,6 +1109,17 @@ export class BrowserCDP {
   }
 
   /**
+   * Whether a **recording**'s screencast is running on this page's second CDP session.
+   *
+   * Separate from {@link isScreencasting} because a tab can be watched and recorded at once: the
+   * page's own session carries a viewer's frames, the recording's session carries the file's. Both
+   * are reasons the tab must stay awake (`tabMustStayLive`).
+   */
+  isRecordingScreencasting(): boolean {
+    return this.recordingScreencast !== null
+  }
+
+  /**
    * A viewer's pointer and keyboard, delivered to the page itself.
    *
    * CDP rather than `webContents.sendInputEvent`: the latter sends keys to whatever widget the

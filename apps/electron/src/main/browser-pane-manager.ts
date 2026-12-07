@@ -161,6 +161,40 @@ const VIEW_SEED_RETRY_MS = 250
  */
 const VIEW_SEED_CDP_TIMEOUT_MS = 1_500
 /**
+ * How often each window re-checks which of its tabs may sleep.
+ *
+ * Per window rather than per tab: the answer depends on the window (is it showing this tab?), the
+ * tab's own marks (`heldBy`, `drivenBy`), and the shared capture registry. One pass over a
+ * window's tabs is both cheaper and easier to reason about than N independent timers that can
+ * disagree about the same view.
+ *
+ * Events apply the same predicate immediately where the answer visibly changes — a tab leaving
+ * the screen, a hold ending, a capture finishing — so this is the backstop, not the delay.
+ */
+const TAB_LIFECYCLE_SWEEP_MS = 15_000
+/**
+ * How far each working tab is offset from the one below it in the parking stack.
+ *
+ * Chromium counts a page **visible** as soon as any part of it is exposed (measured in
+ * `apps/electron/spike/parking-offset`: 1 px is enough, and the page is no longer throttled). So the
+ * tabs a conversation is working on are staggered instead of stacked exactly, and each lower one
+ * keeps a strip visible above the parking cover. The step is one more than the page's own corner
+ * radius (`PANEL_RADIUS_INNER`), so the exposed strip is opaque rather than only a rounded corner.
+ */
+const PARKING_STAGGER_PX = PANEL_RADIUS_INNER + 6
+/**
+ * The stagger is a grid: eight tabs across, then the next eight start a row down.
+ *
+ * Every slot still exposes a strip to the next one (measured in `spike/parking-offset`: any exposed
+ * pixel is enough, and the page stops being throttled), and the largest offset stays 7 × 16 px in
+ * each direction — the same window growth as a single row of eight, with sixty-four slots instead
+ * of eight.
+ */
+const PARKING_STAGGER_COLUMNS = 8
+const PARKING_STAGGER_ROWS = 8
+/** The number of slots in the grid; tabs past it share the last slot instead of marching on. */
+const PARKING_STAGGER_MAX_SLOTS = PARKING_STAGGER_COLUMNS * PARKING_STAGGER_ROWS
+/**
  * How often a viewer's capture is checked for a picture, and how long "no frames" has to last before
  * the check is allowed to act.
  *
@@ -907,6 +941,30 @@ interface BrowserTab {
   themeObserverToken: string | null
   consoleLogs: BrowserConsoleEntry[]
   networkLogs: BrowserNetworkEntry[]
+  /**
+   * Whether Chromium is currently **allowed** to throttle this tab — the `allowed` argument of
+   * `setBackgroundThrottling`, not "is it throttled right now".
+   *
+   * Kept so the sweep can skip a call that would say the same thing again. `true` at birth: a tab
+   * starts quiet until something asks for it (the tab on screen, an agent's target, a capture).
+   *
+   * The flag is also what the Page Visibility API reports: a page allowed to be throttled is
+   * `hidden` while covered, and one that is not is `visible` even under a cover. That coupling is
+   * the reason this is driven by **reasons** rather than by a grace period — a background tab that
+   * reported `visible` for a while after being covered would be the one visibility shape a real
+   * browser never has.
+   */
+  throttled: boolean
+  /**
+   * How many screenshots of this tab are in flight — zero when none are.
+   *
+   * A count rather than a flag: a viewer's seed still and an agent's screenshot can overlap on the
+   * same tab, and the first one finishing must not declare the page idle while the second is still
+   * copying it. A capture raises the view into the parking window, waits a frame and copies it;
+   * throttling it halfway through is exactly the "empty capture" this exists to prevent. It is also
+   * the one reason a cover may not be put back over a parked tab (`coverParkedTabIfIdle`).
+   */
+  captureDepth: number
 }
 
 /** The bar's word when the caller brings none — see `armOverlay`'s own default. */
@@ -932,6 +990,22 @@ interface BrowserInstance {
    * (`parkingWindowFor`).
    */
   parkingWindow: BrowserWindow | null
+  /**
+   * The static view that covers every parked tab, so none of them is the one the compositor has to
+   * keep drawing.
+   *
+   * The parking window is *shown*, which is what gives its views a viewport and a surface — but it
+   * also means the top view in it is **visible**, and Chromium does not throttle a visible page.
+   * Measured (`apps/electron/spike/parking-split`): with every tab throttled, the top one still ran
+   * at ~31 fps. Covering the stack with a page that paints once and then never changes makes every
+   * real tab hidden; its own cost is a single static layer.
+   *
+   * It is one per window, never a tab, and never in `tabs`: the shots and streams raise the view
+   * they need above it (`raiseParkedView`), and put it back when they are done.
+   */
+  parkingCoverView: WebContentsView | null
+  /** The window's idle sweep — one timer per window, not one per tab (`TAB_LIFECYCLE_SWEEP_MS`). */
+  lifecycleTimer: ReturnType<typeof setInterval> | null
   /**
    * The window's own chrome, as **one document in one view**: the rail down the left edge and
    * the bar across the top are the same renderer (`renderer/browser-toolbar.tsx`), so they are
@@ -1403,6 +1477,25 @@ interface ViewStream {
   onFrame: (frame: BrowserStreamFrame) => void
 }
 
+/**
+ * What one page capture asks for — the shape both the waking wrapper and the capture itself take.
+ *
+ * Named rather than repeated because `capturePageWithRecovery` is split in two: the wrapper owns
+ * the "this tab is awake and being photographed" flags, and the inner method owns the picture.
+ */
+type PageCaptureOptions = {
+  /** The tab being captured — named rather than assumed, so a shot of a tab
+   * nobody is looking at is a shot of *that* tab. */
+  tab: BrowserTab
+  mode: 'raw' | 'agent' | 'region'
+  errorPrefix: 'screenshot' | 'region screenshot' | 'recording seed' | 'view seed'
+  rect?: { x: number; y: number; width: number; height: number }
+  dpr?: number
+  cssSize?: { width: number; height: number }
+  format?: 'png' | 'jpeg'
+  jpegQuality?: number
+}
+
 export class BrowserPaneManager implements IBrowserPaneManager {
   private instances: Map<string, BrowserInstance> = new Map()
   /**
@@ -1666,20 +1759,21 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         nodeIntegration: false,
         sandbox: true,
         /**
-         * Never throttled — for every tab, not only the one somebody works from.
+         * Throttling is allowed by default; `keepTabLive` takes it away for the tabs that need to
+         * stay awake.
          *
-         * Every tab but the one on screen is covered by the view above it (the tab on screen,
-         * or the window's overlay while that tab is held), and Chromium marks a covered page
-         * **hidden**. A hidden page stops honouring the layout it is handed: with the window
-         * grown while the page sat behind, its viewport kept the old size — measured in
-         * `apps/electron/spike/resize-follow.cjs`, where a throttled covered page stayed at 573
-         * as the window went 780 → 1420 while its unthrottled twin followed both ways. Growing
-         * was what it ignored; shrinking still applied, which is what made this read as "it
-         * follows one way only". Letting the page stay counted as visible is also what the rest
-         * of this file assumes: a background tab keeps a real viewport, which is what
-         * coordinates, scrolling and captures are read against (`layoutTabView`).
+         * A hidden page is what Chromium throttles, and a page inside a `WebContentsView` becomes
+         * hidden as soon as another view covers it — which is every parked tab, and (with the
+         * parking cover) the top one too. So the default has to be "may sleep": the alternative,
+         * never throttling for anybody, is what made ten background tabs keep ten renderers busy.
+         *
+         * The pages that must not sleep are named where they are needed — the tab on screen, the
+         * tab a conversation holds or drove, a tab being captured, a tab whose document is still
+         * arriving, and a tab with a viewer or a recording on it. That is a live decision
+         * (`sweepTabLifecycle`), not a construction flag, because the same tab is awake at one
+         * moment and asleep the next.
          */
-        backgroundThrottling: false,
+        backgroundThrottling: true,
       },
     })
 
@@ -1710,6 +1804,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       themeObserverToken: null,
       consoleLogs: [],
       networkLogs: [],
+      // Born asleep: the places that need the page awake say so (`keepTabLive`).
+      throttled: true,
+      captureDepth: 0,
     }
   }
 
@@ -2061,6 +2158,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       id: instanceId,
       window,
       parkingWindow: null,
+      parkingCoverView: null,
+      lifecycleTimer: null,
       chromeView,
       nativeOverlayView,
       nativeOverlayReady: false,
@@ -2120,6 +2219,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     this.setupWindowListeners(instance)
     this.instances.set(instanceId, instance)
+    // The window's own idle sweep: which of its tabs may sleep is a fact about the window, so the
+    // clock belongs to the window too. A window that is shown starts with its tab awake; one born
+    // behind the person's (an agent's) lets the page's load keep it awake and then sleeps.
+    this.startTabLifecycle(instance)
+    if (shouldShow) this.keepTabLive(tab)
     // A second window makes "which one?" a question the OS asks too (taskbar, alt-tab).
     this.syncWindowTitles()
     // The rest of the remembered pages, once the window is registered and can take tabs.
@@ -2459,6 +2563,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // clicking their own tab means — and nothing about it moves. Where that keyboard goes is the
       // same decision as anywhere the shown tab is named (`focusShownTab`): the bar for a new-tab
       // page, the page otherwise.
+      this.keepTabLive(tab)
       this.focusShownTab(instance, tab)
       return
     }
@@ -2468,7 +2573,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // another (`toggleTabDevTools`).
     this.closeTabDevTools(activeTab(instance))
 
+    // The tab leaving the screen becomes hidden **now**, not at the next sweep: that is the
+    // `visibilitychange` a real browser fires when a person switches tabs. If it is held, driven,
+    // captured or streamed it stays awake, and the same predicate says so.
+    const leaving = activeTab(instance)
     instance.activeTabId = tab.id
+    if (leaving.id !== tab.id) this.applyTabLifecycle(instance, leaving)
+    this.keepTabLive(tab)
     this.forceCloseToolbarMenu(instance, 'tab-switch')
     this.layoutAllViews(instance)
     this.updateNativeOverlayState(instance)
@@ -3002,7 +3113,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
 
     if (tab.drivenBy === by.sessionId) tab.drivenBy = null
-    if (tab.heldBy === by.sessionId) this.setHeldBy(tab, null)
+    if (tab.heldBy === by.sessionId) this.setHeldBy(instance, tab, null)
     // The hold moving (if it was the giver's) resets the person's dismissal in `setHeldBy`;
     // the receiver's claim starts with its own, visible overlay.
 
@@ -3134,11 +3245,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * screen is not a reason to be the target — that decoupling is the reason this exists.
    */
   private tabOf(instance: BrowserInstance, tabId?: string | null): BrowserTab {
-    if (!tabId) return activeTab(instance)
+    if (!tabId) {
+      const tab = activeTab(instance)
+      // Every method that acts on a tab resolves it here, so this is the single place that can
+      // wake a sleeping target without every command remembering to: the tool's own evaluation,
+      // input and capture all follow.
+      this.keepTabLive(tab)
+      return tab
+    }
     const tab = tabById(instance, tabId)
     if (!tab) {
       throw new Error(`Browser window "${instance.id}" has no tab "${tabId}" — it may have been closed.`)
     }
+    this.keepTabLive(tab)
     return tab
   }
 
@@ -3259,6 +3378,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
     const tab = tabById(instance, tabId)
     if (!tab) throw new Error(`Browser window "${instanceId}" has no tab "${tabId}".`)
+    // Somebody is about to watch this tab: it has to be producing frames now, and for as long as
+    // the stream lives (`tabMustStayLive` reads the capture registry).
+    this.keepTabLive(tab)
 
     const key = viewCaptureKey(instanceId, tab.id)
 
@@ -3766,7 +3888,15 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
     capture.streams.clear()
     const tab = this.tabForStream(capture)
-    if (tab) void tab.cdp.stopScreencast().catch(() => {})
+    if (tab) {
+      // The stream is what raised this view; put it back — and let it sleep — once the screencast is
+      // really down (`coverParkedTabIfIdle` refuses while one is still running).
+      void tab.cdp.stopScreencast()
+        .catch(() => {})
+        .finally(() => this.releaseParkedView(capture.instanceId, capture.tabId))
+    } else {
+      this.releaseParkedView(capture.instanceId, capture.tabId)
+    }
   }
 
   /**
@@ -3790,7 +3920,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     this.viewCaptures.delete(key)
     this.stopViewHealthCheck(capture)
     const tab = this.tabForStream(stream)
-    if (tab) void tab.cdp.stopScreencast().catch(() => {})
+    if (tab) {
+      void tab.cdp.stopScreencast()
+        .catch(() => {})
+        .finally(() => this.releaseParkedView(stream.instanceId, stream.tabId))
+    } else {
+      this.releaseParkedView(stream.instanceId, stream.tabId)
+    }
     return stream
   }
 
@@ -4070,6 +4206,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     instance.isVisible = true
     instance.hasBeenShown = true
+    // A window coming forward is the person looking at the tab on screen again: it wakes now,
+    // rather than at the next sweep.
+    this.keepTabLive(activeTab(instance))
     this.emitStateChange(instance)
     // Bringing the window up also hands the keyboard to the tab it is showing — the address bar
     // when that is the new-tab page, the page otherwise — the same decision a tab switch makes
@@ -4118,6 +4257,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     win.hide()
 
     instance.isVisible = false
+    // A window nobody can see is a tab nobody can see: the predicate hides the tab on screen now
+    // (unless a conversation holds or drives it), rather than leaving it `visible` until the next
+    // sweep.
+    this.sweepTabLifecycle(instance)
 
     // The window is going away — which is exactly what "remember my tabs" is about, and the
     // pages are still here (hiding keeps them), so this is where they can be read.
@@ -4631,20 +4774,35 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     return { pdf, bytes: pdf.byteLength }
   }
 
+  /**
+   * A shot of one tab, with that tab held awake for the whole of it.
+   *
+   * The inner method is the picture; this is the one fact that must hold around it. A capture
+   * raises the view into the parking window, waits a frame and copies it — a sweep that throttled
+   * the page halfway through would produce exactly the empty image the retry loop exists to avoid.
+   * `captureDepth` is also what keeps the parking cover off a tab somebody is photographing
+   * (`coverParkedTabIfIdle`).
+   */
   private async capturePageWithRecovery(
     instance: BrowserInstance,
-    options: {
-      /** The tab being captured — named rather than assumed, so a shot of a tab
-       * nobody is looking at is a shot of *that* tab. */
-      tab: BrowserTab
-      mode: 'raw' | 'agent' | 'region'
-      errorPrefix: 'screenshot' | 'region screenshot' | 'recording seed' | 'view seed'
-      rect?: { x: number; y: number; width: number; height: number }
-      dpr?: number
-      cssSize?: { width: number; height: number }
-      format?: 'png' | 'jpeg'
-      jpegQuality?: number
-    },
+    options: PageCaptureOptions,
+  ): Promise<{ imageBuffer: Buffer; imageFormat: 'png' | 'jpeg'; imageWidth: number; imageHeight: number; warnings: string[] }> {
+    const tab = options.tab
+    this.keepTabLive(tab)
+    tab.captureDepth += 1
+    try {
+      return await this.capturePageWithRecoveryInner(instance, options)
+    } finally {
+      tab.captureDepth = Math.max(0, tab.captureDepth - 1)
+      // The shot is over: let the predicate decide whether the tab may sleep, and put it back under
+      // the cover unless a stream, a recording, another shot or the agent still needs it.
+      if (tab.captureDepth === 0) this.releaseParkedView(instance.id, tab.id)
+    }
+  }
+
+  private async capturePageWithRecoveryInner(
+    instance: BrowserInstance,
+    options: PageCaptureOptions,
   ): Promise<{ imageBuffer: Buffer; imageFormat: 'png' | 'jpeg'; imageWidth: number; imageHeight: number; warnings: string[] }> {
     const tab = options.tab
     let sawNoSurface = false
@@ -4861,6 +5019,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       this.parkTab(instance, tab, own)
     }
     this.restackViews(instance)
+    // The shot may have raised this tab above the cover; putting it back lands it under again,
+    // unless a hold, a drive or another capture still needs it above.
+    this.settleParkingCover(instance)
     this.updateNativeOverlayState(instance)
   }
 
@@ -5405,6 +5566,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // smaller viewport — and leaves the person's window out of it entirely. This is the agent's
       // ordinary case: the window it works in is hidden, so its tab lives in the parking window.
       this.parkTab(instance, tab, wanted)
+      // The tab may be the one a conversation is resizing; if so it belongs above the cover, not
+      // under it.
+      this.settleParkingCover(instance)
       const parked = tab.tabView.getBounds()
       mainLog.info(`[browser-pane] resized a parked tab's view id=${id} tab=${tab.id} to=${parked.width}x${parked.height}`)
       return { width: Math.max(0, Math.floor(parked.width)), height: Math.max(0, Math.floor(parked.height)) }
@@ -5561,6 +5725,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     // Same reason as a viewer's stream (`startViewCapture`): a parked view composites only once its
     // window has been ordered front, and a recording of a page that never paints is one frame.
+    // It also has to stay awake for as long as the recording runs — `tabMustStayLive` reads the
+    // recording's own screencast state.
+    this.keepTabLive(tab)
     if (this.tabHome(instance, tab) === 'parking') this.raiseParkedView(instance, tab)
 
     /** When the recording's own screencast last delivered a frame — see the health check below. */
@@ -5618,7 +5785,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       void this.checkRecordingHealth(instance, tab, () => lastFrameAt).finally(() => { checking = false })
     }, VIEW_STILL_POLL_MS)
     health.unref?.()
-    void result.finished.finally(() => clearInterval(health))
+    void result.finished.finally(() => {
+      clearInterval(health)
+      // The recording raised this view; put it back — and let it sleep — now that nothing is
+      // filming it.
+      this.releaseParkedView(instance.id, tab.id)
+    })
 
     const recording = ref(result.state)
     const extension = result.state.file.split('.').pop() ?? ''
@@ -5957,9 +6129,15 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       for (const tab of instance.tabs) {
         if (tab.drivenBy !== sessionId) continue
         tab.drivenBy = null
+        // Work ended: if nothing else (a hold, a capture, a viewer) still needs it, the tab is
+        // hidden now — the same visibility a real browser gives a covered tab.
+        this.applyTabLifecycle(instance, tab)
         changed = true
       }
       if (!changed) continue
+      // The work that was holding these tabs above the cover is over: cover them again unless
+      // another reason (a hold, a capture, a viewer) says otherwise.
+      this.settleParkingCover(instance)
       this.pushToolbarState(instance)
       this.emitStateChange(instance)
     }
@@ -6038,7 +6216,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     let releasedShownTab = false
     for (const tab of instance.tabs) {
       if (tab.heldBy !== sessionId) continue
-      this.setHeldBy(tab, null)
+      this.setHeldBy(instance, tab, null)
       if (tab.id === instance.activeTabId) releasedShownTab = true
       changed = true
     }
@@ -6512,6 +6690,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // is this mark on a tab the conversation drove and is not inside right now. Moving the
       // cursor to another tab leaves this one as a tab that conversation did work on.
       target.drivenBy = sessionId
+      // A command just resolved to this tab: it has to be awake for the command's own body, which
+      // runs after this returns — and above the cover, so `visible` is the real thing while it runs.
+      this.applyTabLifecycle(instance, target)
+      this.settleParkingCover(instance)
     }
 
     if (target && instance.controlBy.has(sessionId)) {
@@ -6533,13 +6715,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    *
    * @returns whether anything changed — callers only announce a lock that moved.
    */
-  private setHeldBy(tab: BrowserTab, sessionId: string | null): boolean {
+  private setHeldBy(instance: BrowserInstance, tab: BrowserTab, sessionId: string | null): boolean {
     if (tab.heldBy === sessionId) return false
     tab.heldBy = sessionId
     // A new claim is a new overlay: the previous person-facing dismissal does not carry over,
     // and once the hold is gone there is nothing left to dismiss.
     tab.overlayDismissedByPerson = false
     void tab.cdp.setFocusEmulation(sessionId !== null)
+    // Taking it keeps it awake; letting go hands it back to the predicate, which hides it at once
+    // if nothing else (a cursor, a capture, a stream) still needs it.
+    this.applyTabLifecycle(instance, tab)
+    // …and above the cover while the claim lasts: a working tab has to be genuinely visible, not
+    // merely forced `visible` by the throttling flag while sitting under the cover.
+    this.settleParkingCover(instance)
     return true
   }
 
@@ -6555,10 +6743,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     let changed = false
     for (const tab of instance.tabs) {
       if (tab.id === tabId || tab.heldBy !== sessionId) continue
-      if (this.setHeldBy(tab, null)) changed = true
+      if (this.setHeldBy(instance, tab, null)) changed = true
     }
     const target = tabById(instance, tabId)
-    if (target && this.setHeldBy(target, sessionId)) changed = true
+    if (target && this.setHeldBy(instance, target, sessionId)) changed = true
     if (!changed) return
     this.updateNativeOverlayState(instance)
     mainLog.info(`[browser-pane] Tab held session=${sessionId} instance=${instance.id} tab=${tabId}`)
@@ -6571,7 +6759,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private releaseHeldTab(instance: BrowserInstance, tabId: string): void {
     const held = tabById(instance, tabId)
     if (!held?.heldBy) return
-    this.setHeldBy(held, null)
+    this.setHeldBy(instance, held, null)
     this.updateNativeOverlayState(instance)
     mainLog.info(`[browser-pane] tab lock released with its tab instance=${instance.id} tab=${tabId}`)
   }
@@ -6792,6 +6980,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       })
     }
 
+    // The window's own clock goes with it; a sweep over a dead instance has nothing to answer.
+    step('lifecycle timer', () => this.stopTabLifecycle(instance))
+
+    // A window being destroyed does not close the `WebContentsView`s inside it — the cover's page
+    // is closed by name for the same reason every tab's is (see the loop above), and before the
+    // window that holds it goes.
+    step('parking cover', () => {
+      const cover = instance.parkingCoverView
+      const page = cover ? cover.webContents : null
+      if (page && !page.isDestroyed()) page.close()
+    })
+    instance.parkingCoverView = null
+
     // The window the tabs that are not on screen live in goes with the window they belong to.
     step('parking window', () => {
       const parking = instance.parkingWindow
@@ -6831,6 +7032,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // (`tabHome`), and the tab it is on belongs in the parking window with them.
     if (inTheWindow) {
       if (!this.windowHasSize(instance)) return
+      // Into this window **before** the bounds are written. A tab waking up from the parking window
+      // is still under that window's cover until it is moved, and a covered page — even one now
+      // allowed to run — is hidden while it is resized; Chromium's hidden pages ignore a grow
+      // (measured in `spike/background-viewport.ts`). Moving first is what makes the resize land
+      // on the first frame the person sees, instead of one frame later.
+      this.moveTabView(instance, onScreen, instance.window)
       // The page panel, not the whole tab area: the gutter around it is the overlay's to paint
       // (`pageAreaBounds`), and the page's own corners are cut out of its view
       // (`applyPageCornerRadius`) so the surface behind them shows through.
@@ -6846,6 +7053,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       if (this.tabHome(instance, tab) === 'window') continue
       this.parkTab(instance, tab)
     }
+
+    // One pass for the whole stack: cover everything, then raise the tabs somebody is working on.
+    this.settleParkingCover(instance)
 
     this.restackViews(instance)
     this.updateNativeOverlayState(instance)
@@ -6899,12 +7109,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // Both ways: a view set smaller gives the space back, and one set larger gets room rather than
       // being clipped. The parking window is nobody's to look at, so its size is only ever "what it
       // has to be".
-      if (wanted.width !== width || wanted.height !== height) {
+      const resized = wanted.width !== width || wanted.height !== height
+      if (resized) {
         existing.setContentSize(wanted.width, wanted.height)
       }
       // Only a window that has to be off the displays is held there. A transparent one can be left
       // outside them by a screen change, and that is the one thing about it the person could see.
       this.keepParkingWhereItBelongs(existing)
+      // Only when it changed or is missing: `parkTab` raises the cover itself right after, and
+      // re-adding it here on every call would be a second native raise for nothing.
+      if (resized || !instance.parkingCoverView) {
+        const [width, height] = existing.getContentSize()
+        this.ensureParkingCover(instance, existing, { width, height })
+      }
       return existing
     }
 
@@ -6955,6 +7172,14 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     // Shown, or nothing inside it is composited — and never activated, so it cannot take the focus.
     parking.showInactive()
+    // Showing is also a window operation that can drop the mouse pass-through on Windows (the same
+    // measurement `keepShowing` relies on). The cover is a view inside this window, so the
+    // window-level flag is what keeps it — and every parked tab under it — out of the person's way;
+    // say it again once the window is up.
+    parking.setIgnoreMouseEvents(true)
+    // The cover goes in before the first tab does, so a tab parked a moment later has something
+    // above it that keeps it hidden (and therefore sleepy) from the start.
+    this.ensureParkingCover(instance, parking, wanted)
     // Only a window that has to be off the displays is watched for landing on one; a transparent one
     // belongs there — but being *left outside* them is just as visible a mistake, so both are watched.
     parking.on('move', () => this.keepParkingWhereItBelongs(parking))
@@ -6966,6 +7191,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // "minimize everything" (or a stray `hide()` of ours) is not allowed to leave it that way.
     parking.on('minimize', () => this.keepShowing(parking))
     parking.on('hide', () => this.keepShowing(parking))
+    // Any show path — including a future one that forgets `keepShowing` — must not leave the window
+    // taking clicks: the cover is a full-size view, so a missed pass-through would swallow the
+    // person's mouse over its whole rectangle. The window-level flag is the only pass-through a
+    // `WebContentsView` has.
+    parking.on('show', () => parking.setIgnoreMouseEvents(true))
     if (!transparent) this.keepOffEveryDisplay(parking)
     this.watchDisplays()
     // Where it *is*, not where it was asked to go: the desktop caps that on Windows, and the log is
@@ -7117,14 +7347,29 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * (`parkTab`), so there is no second copy of the answer to keep in step. The tab on screen is left
    * out — it is not in this window (`layoutTabView`).
    */
+  /** The stagger slot of a working tab at this position in the working list. */
+  private parkingStaggerOffset(index: number): { x: number; y: number } {
+    const slot = Math.min(index, PARKING_STAGGER_MAX_SLOTS - 1)
+    return {
+      x: (slot % PARKING_STAGGER_COLUMNS) * PARKING_STAGGER_PX,
+      y: Math.floor(slot / PARKING_STAGGER_COLUMNS) * PARKING_STAGGER_PX,
+    }
+  }
+
   private parkedViewsFit(instance: BrowserInstance): { width: number; height: number } {
     let width = 1
     let height = 1
-    for (const tab of instance.tabs) {
-      if (this.tabHome(instance, tab) === 'window') continue
+    const parked = instance.tabs.filter((tab) => this.tabHome(instance, tab) !== 'window')
+    const working = parked.filter((tab) => tab.heldBy !== null || tab.drivenBy !== null)
+    for (const tab of parked) {
       const bounds = tab.tabView.getBounds()
-      width = Math.max(width, Math.ceil(bounds.width))
-      height = Math.max(height, Math.ceil(bounds.height))
+      const index = working.indexOf(tab)
+      // Where the tab is and where the stagger is about to put it. The max of the two is what keeps
+      // a resize from shrinking the window before the offsets move — a window clips its children,
+      // and a clipped view has a smaller viewport.
+      const planned = index >= 0 ? this.parkingStaggerOffset(index) : { x: 0, y: 0 }
+      width = Math.max(width, Math.ceil(bounds.x + bounds.width), Math.ceil(planned.x + bounds.width))
+      height = Math.max(height, Math.ceil(bounds.y + bounds.height), Math.ceil(planned.y + bounds.height))
     }
     return { width, height }
   }
@@ -7228,6 +7473,236 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // the top window. Measured: `addChildView` alone leaves the page `hidden` and the capture 0×0
     // until `moveTop` (`agent-first-shot.cjs`).
     parking.moveTop()
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sleeping and waking
+  // ---------------------------------------------------------------------------
+
+  /** Start the window's idle sweep. Idempotent — a window is born with one and keeps it. */
+  private startTabLifecycle(instance: BrowserInstance): void {
+    if (instance.lifecycleTimer) return
+    const timer = setInterval(() => this.sweepTabLifecycle(instance), TAB_LIFECYCLE_SWEEP_MS)
+    timer.unref?.()
+    instance.lifecycleTimer = timer
+  }
+
+  private stopTabLifecycle(instance: BrowserInstance): void {
+    if (!instance.lifecycleTimer) return
+    clearInterval(instance.lifecycleTimer)
+    instance.lifecycleTimer = null
+  }
+
+  /**
+   * Ask, for every tab of one window, whether Chromium may throttle it.
+   *
+   * The answer is recomputed rather than remembered: a tab's reasons to stay awake live on the tab
+   * (`heldBy`, `drivenBy`, `captureDepth`), in the window (`activeTabId`, `isVisible`), and in the
+   * shared capture registry, and any of them can change without telling this sweep. Running the
+   * whole predicate once per pass is what keeps those facts from drifting into a second state
+   * machine that disagrees with the first.
+   */
+  private sweepTabLifecycle(instance: BrowserInstance): void {
+    if (instance.window.isDestroyed()) {
+      this.stopTabLifecycle(instance)
+      return
+    }
+    for (const tab of instance.tabs) {
+      this.applyTabLifecycle(instance, tab)
+    }
+    // The backstop for the cover's order too: a raise or a park that happened without an event
+    // reaching this layer is corrected on the same pass that corrects throttling.
+    this.settleParkingCover(instance)
+  }
+
+  /**
+   * Why this tab must keep running right now — the complete list, in one place.
+   *
+   * Every entry is a **fact that is true now**: it is the tab on screen, a conversation holds or
+   * drove it, a capture is copying it, a viewer or recording is reading it. There is deliberately
+   * no "recently used" grace: `setBackgroundThrottling(false)` also makes the Page Visibility API
+   * report `visible`, so a grace would leave a covered tab reporting `visible` for a while — a
+   * shape a real browser never has. A tab that needs waking is woken by the operation that needs
+   * it (`keepTabLive`), not by having been used recently.
+   *
+   * "Loading" and "audible" are also deliberately absent: a background tab loads while hidden in
+   * every browser, and audio needs no frames. Counting either here would make a covered tab
+   * report `visible` for no reason.
+   */
+  private tabMustStayLive(instance: BrowserInstance, tab: BrowserTab): boolean {
+    if (tab.id === instance.activeTabId && instance.isVisible && this.tabHome(instance, tab) === 'window') {
+      return true
+    }
+    return this.tabIsBeingWorkedOn(instance, tab)
+  }
+
+  /** Apply the predicate to one tab now — for the events where the answer visibly changes. */
+  private applyTabLifecycle(instance: BrowserInstance, tab: BrowserTab): void {
+    this.setTabThrottled(tab, !this.tabMustStayLive(instance, tab))
+  }
+
+  /** This tab is needed now; the same predicate puts it back to sleep when the reason goes away. */
+  private keepTabLive(tab: BrowserTab): void {
+    this.setTabThrottled(tab, false)
+  }
+
+  /** Tell Chromium whether it may throttle this page, without repeating an unchanged answer. */
+  private setTabThrottled(tab: BrowserTab, throttled: boolean): void {
+    if (tab.throttled === throttled) return
+    const wc = tab.tabView.webContents
+    if (!wc || wc.isDestroyed()) return
+    tab.throttled = throttled
+    try {
+      wc.setBackgroundThrottling(throttled)
+      mainLog.debug(`[browser-pane] tab ${throttled ? 'sleeps' : 'wakes'} tab=${tab.id}`)
+    } catch (error) {
+      mainLog.debug(`[browser-pane] tab throttling ignored tab=${tab.id}: ${String(error)}`)
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // The parking cover
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Make sure the parking window has its cover, sized to the window, and raise it.
+   *
+   * The cover is a page that paints once (`about:blank` on an opaque background) and never changes.
+   * Because it is the top view, every parked tab is covered — hidden from Chromium — and a hidden
+   * tab may sleep. It is re-added rather than merely resized because `addChildView` is also the
+   * only "raise" a `WebContentsView` has.
+   */
+  private ensureParkingCover(
+    instance: BrowserInstance,
+    parking: BrowserWindow,
+    size: { width: number; height: number },
+  ): void {
+    let cover = instance.parkingCoverView
+    const coverPage = cover ? cover.webContents : null
+    if (!cover || !coverPage || coverPage.isDestroyed()) {
+      cover = new WebContentsView({
+        webPreferences: {
+          session: instance.session,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          // Static by construction: there is no script to run, and nothing to repaint.
+          javascript: false,
+          backgroundThrottling: true,
+        },
+      })
+      cover.setBackgroundColor(getBackgroundColor(nativeTheme.shouldUseDarkColors))
+      instance.parkingCoverView = cover
+      void cover.webContents.loadURL('about:blank').catch(() => {})
+    }
+    cover.setBounds({
+      x: 0,
+      y: 0,
+      width: Math.max(1, Math.ceil(size.width)),
+      height: Math.max(1, Math.ceil(size.height)),
+    })
+    try {
+      parking.contentView.addChildView(cover)
+    } catch (error) {
+      mainLog.debug(`[browser-pane] parking cover raise ignored: ${String(error)}`)
+    }
+  }
+
+  private reassertParkingCover(instance: BrowserInstance): void {
+    const parking = instance.parkingWindow
+    if (!parking || parking.isDestroyed()) return
+    const [width, height] = parking.getContentSize()
+    this.ensureParkingCover(instance, parking, { width, height })
+  }
+
+  /**
+   * Put the parking stack back in its natural order: every parked tab under the static cover, and
+   * the tabs somebody is working on above it.
+   *
+   * The order is the whole point. The cover is one view; covering after a raise would put it over
+   * the very tab the agent is using, and raising before covering would be undone by the next park.
+   * So this covers once, then raises the working tabs.
+   */
+  private settleParkingCover(instance: BrowserInstance): void {
+    const parking = instance.parkingWindow
+    if (!parking || parking.isDestroyed()) return
+
+    // Grow first: a view set outside the window would be clipped, and a clipped view has a smaller
+    // viewport — the one thing a parked tab may not lose.
+    this.parkingWindowFor(instance)
+    this.layoutParkedStack(instance)
+    // Then give back the room the previous, wider stagger used.
+    this.parkingWindowFor(instance)
+
+    this.reassertParkingCover(instance)
+
+    // Worked tabs go back above the cover. Held/driven ones first, in stagger order, so every one
+    // keeps its exposed strip; captures and streams last, because they are the ones that need a
+    // surface right now.
+    const raised = instance.tabs.filter((tab) =>
+      this.tabHome(instance, tab) === 'parking' && this.tabIsBeingWorkedOn(instance, tab))
+    const rank = (tab: BrowserTab) => (tab.heldBy !== null || tab.drivenBy !== null ? 0 : 1)
+    raised.sort((a, b) => rank(a) - rank(b))
+    for (const tab of raised) {
+      // A tab that is still being born has no bounds yet; `attachTab` settles again once it has.
+      const bounds = tab.tabView.getBounds()
+      if (bounds.width <= 0 || bounds.height <= 0) continue
+      this.raiseParkedView(instance, tab)
+    }
+  }
+
+  /**
+   * Assign the parking stack's positions: working tabs staggered from the origin, everything else
+   * at the origin under the cover.
+   *
+   * Only the working tabs stagger. They are the ones that must be `visible` honestly, and the step
+   * is what leaves each lower one a strip above the next (measured: 1 px is enough). A non-working
+   * tab has no business being seen — the cover hides it — so it stays at (0, 0).
+   */
+  private layoutParkedStack(instance: BrowserInstance): void {
+    const parked = instance.tabs.filter((tab) => this.tabHome(instance, tab) === 'parking')
+    const working = parked.filter((tab) => tab.heldBy !== null || tab.drivenBy !== null)
+    for (const tab of parked) {
+      const bounds = tab.tabView.getBounds()
+      if (bounds.width <= 0 || bounds.height <= 0) continue
+      const index = working.indexOf(tab)
+      const offset = index >= 0 ? this.parkingStaggerOffset(index) : { x: 0, y: 0 }
+      if (bounds.x === offset.x && bounds.y === offset.y) continue
+      tab.tabView.setBounds({ x: offset.x, y: offset.y, width: bounds.width, height: bounds.height })
+    }
+  }
+
+  /**
+   * Whether this tab is the subject of work right now — a conversation's hold or driven-by mark, a
+   * capture, a viewer or a recording.
+   *
+   * These are the tabs that stay **above** the parking cover. A working tab that is merely forced
+   * `visible` while hidden under a cover is the visibility shape this ordering exists to avoid;
+   * everything else goes under the cover and is honestly `hidden`.
+   */
+  private tabIsBeingWorkedOn(instance: BrowserInstance, tab: BrowserTab): boolean {
+    if (tab.heldBy !== null || tab.drivenBy !== null) return true
+    if (tab.captureDepth > 0) return true
+    if (this.viewCaptures.has(viewCaptureKey(instance.id, tab.id))) return true
+    if (tab.cdp.isScreencasting() || tab.cdp.isRecordingScreencasting()) return true
+    return false
+  }
+
+  /**
+   * A raised view is finished with: let the predicate decide whether it may sleep, then put the
+   * parking stack back in order.
+   *
+   * `applyTabLifecycle` sees the stream/recording/capture reason already gone (each caller runs
+   * after the thing it started has really stopped), so a tab nothing else needs is throttled — and
+   * therefore `hidden` — in the same turn the cover comes back over it.
+   */
+  private releaseParkedView(instanceId: string, tabId: string): void {
+    const instance = this.instances.get(instanceId)
+    if (!instance || instance.window.isDestroyed()) return
+    const tab = tabById(instance, tabId)
+    if (!tab) return
+    this.applyTabLifecycle(instance, tab)
+    this.settleParkingCover(instance)
   }
 
   /**
@@ -8593,6 +9068,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     instance.window.focus()
     instance.isVisible = true
     instance.hasBeenShown = true
+    // A window coming forward is the person looking at the tab on screen again: it wakes now,
+    // rather than at the next sweep.
+    this.keepTabLive(activeTab(instance))
     this.emitStateChange(instance)
     // A window being shown is also the tab on screen getting the keyboard (`focusShownTab`):
     // the address bar for a new-tab page, the page for a real one. Forced — the window's own
@@ -9352,6 +9830,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
      */
     instance.window.on('minimize', () => {
       this.layoutAllViews(instance)
+      // Minimized is not a home for the tab (`tabHome`), so the predicate hides it now instead of
+      // leaving the page `visible` while nothing is looking at it.
+      this.sweepTabLifecycle(instance)
       const tab = activeTab(instance)
       if (tab) {
         mainLog.info(
@@ -9460,6 +9941,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     instance.window.on('hide', () => {
       instance.isVisible = false
+      // A window nobody can see is a tab nobody can see: the predicate hides the tab on screen now
+      // (unless a conversation holds or drives it), rather than leaving it `visible` until the next
+      // sweep.
+      this.sweepTabLifecycle(instance)
       // …and the tab goes back to the parking window, which is the one place a surface exists for it
       // while the window is away (`tabHome`).
       this.layoutAllViews(instance)
@@ -9542,6 +10027,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // The layers go back in order around the new tab — the page over the chrome, and under the
     // overlay while this tab is the one a conversation is holding.
     this.restackViews(instance)
+    // A tab born parked starts under the cover; one born for a conversation (or already held)
+    // starts above it, because it is the tab that work is about to run in.
+    this.settleParkingCover(instance)
 
     /**
      * The page's process ended — the tab is now a rectangle with a dead renderer behind it.
@@ -9577,7 +10065,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     })
 
     tabWc.on('did-start-loading', () => {
-      // A document is arriving, whoever asked for it.
+      // A document is arriving, whoever asked for it. Loading does not need to be visible: a
+      // background tab loads while hidden in every browser, and the `documentLoading` flag is not
+      // a reason to force the Page Visibility API to say `visible`.
       tab.documentLoading = true
       // Loading our own error page is not a new attempt at the address: the failure it
       // reports is still true, and the tab must not flash a spinner over it.

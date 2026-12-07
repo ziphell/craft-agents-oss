@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { pickCommandTarget, whyTabIsLocked, whyTabIsOutOfReach } from '@craft-agent/server-core/domain'
 import { BACKGROUND_HEX } from '@craft-agent/shared/config'
 import type { BrowserTabSummary, TabBelongsTo } from '@craft-agent/shared/protocol'
+import { PANEL_RADIUS_INNER } from '../../shared/panel-geometry'
 
 const createdWindows: any[] = []
 let toolbarLoadFailuresRemaining = 0
@@ -543,6 +544,8 @@ mock.module('../browser-cdp', () => ({
      */
     startRecordingScreencast = mock(async (_options: { onFrame?: (frame: unknown) => void }) => {})
     stopRecordingScreencast = mock(async () => {})
+    /** Whether the recording's own session is filming — a reason the tab may not sleep. */
+    isRecordingScreencasting = mock(() => false)
     dispatchInput = mock(async (_events: unknown[]) => {})
     /**
      * What the page is told about being focused while a tab is held — the emulation, in order.
@@ -2727,27 +2730,154 @@ describe('BrowserPaneManager', () => {
   })
 
   /**
-   * The parking stack carries no "current tab" meaning: a tab is parked at the top (so it has a
-   * surface), and a shot that raises another tab leaves it there. The active tab may be covered —
-   * nothing in the parking window is being looked at.
+   * The parking stack has an order, and the **cover** is always on top of it: a parked tab has to
+   * be hidden for Chromium to throttle it. A shot raises the tab it needs above the cover, and
+   * putting the tab back re-covers it.
    */
-  it('parks a background tab at the top, and leaves a shot where it was raised', () => {
+  it('parks a background tab under the cover, and raises it above the cover for a shot', () => {
     manager.createInstance('parking-top')
     const instance = (manager as any).instances.get('parking-top')
     const first = instance.tabs[0]
     const behindId = manager.createTab('parking-top', { url: 'https://behind.example.com/', activate: false })
     const behind = instance.tabs.find((tab: any) => tab.id === behindId)
     const parking = instance.parkingWindow
+    const cover = instance.parkingCoverView
 
-    // The tab just parked is the one with a surface.
-    expect(parking.contentView.children.at(-1)).toBe(behind.tabView)
+    // Everything parked sits under the static cover, which is what keeps it hidden (and sleepy).
+    expect(cover).toBeTruthy()
+    expect(parking.contentView.children.at(-1)).toBe(cover)
+    expect(parking.contentView.children).toContain(behind.tabView)
 
-    // A shot raises another tab and leaves it there; there is no order to restore.
+    // A shot raises the tab it needs above the cover…
     ;(manager as any).raiseParkedView(instance, first)
     expect(parking.contentView.children.at(-1)).toBe(first.tabView)
+
+    // …and putting it back re-covers it.
     ;(manager as any).putTabBack(instance, first, { width: 1100, height: 845 })
-    expect(parking.contentView.children.at(-1)).toBe(first.tabView)
+    expect(parking.contentView.children.at(-1)).toBe(cover)
+    expect(parking.contentView.children).toContain(first.tabView)
     expect(parking.contentView.children).toContain(behind.tabView)
+  })
+
+  /**
+   * Two tabs a conversation is working on at once cannot both be the top view, so they are
+   * staggered: each lower one keeps a strip above the next, which Chromium counts as visible
+   * (measured — 1 px is enough, and the page stops being throttled).
+   */
+  it('staggers working tabs so each one keeps a strip visible above the cover', () => {
+    manager.createInstance('parking-stagger')
+    const instance = (manager as any).instances.get('parking-stagger')
+    const firstId = manager.createTab('parking-stagger', {
+      url: 'https://first.example.com/',
+      belongsTo: work('session-a'),
+    })
+    const secondId = manager.createTab('parking-stagger', {
+      url: 'https://second.example.com/',
+      belongsTo: work('session-a'),
+    })
+    const first = instance.tabs.find((tab: any) => tab.id === firstId)
+    const second = instance.tabs.find((tab: any) => tab.id === secondId)
+    const parking = instance.parkingWindow
+    const stagger = PANEL_RADIUS_INNER + 6
+
+    expect(first.tabView.getBounds()).toMatchObject({ x: 0, y: 0 })
+    expect(second.tabView.getBounds()).toMatchObject({ x: stagger, y: 0 })
+    // The largest offset is on top, so it does not cover the strip below it.
+    expect(parking.contentView.children.at(-1)).toBe(second.tabView)
+    expect(parking.contentView.children.at(-2)).toBe(first.tabView)
+    expect(parking.contentView.children).toContain(instance.parkingCoverView)
+
+    // The window grew to hold the offset; a clipped view would lose its viewport.
+    const [width] = parking.getContentSize()
+    expect(width).toBeGreaterThan(second.tabView.getBounds().width)
+  })
+
+  // The stagger is an 8 × 8 grid: rows wrap downward instead of marching past the last column,
+  // and the last slot is shared by everything past it.
+  it('wraps the stagger into an 8 × 8 grid instead of walking off the screen', () => {
+    manager.createInstance('parking-stagger-cap')
+    const instance = (manager as any).instances.get('parking-stagger-cap')
+    const ids = Array.from({ length: 10 }, (_, index) =>
+      manager.createTab('parking-stagger-cap', {
+        url: `https://cap-${index}.example.com/`,
+        belongsTo: work('session-a'),
+      }))
+    const working = ids.map((id) => instance.tabs.find((tab: any) => tab.id === id))
+    const stagger = PANEL_RADIUS_INNER + 6
+    const lastSlot = stagger * 7
+
+    expect(working[0].tabView.getBounds()).toMatchObject({ x: 0, y: 0 })
+    expect(working[7].tabView.getBounds()).toMatchObject({ x: lastSlot, y: 0 })
+    // The ninth and tenth wrap to the next row instead of going past the eighth column.
+    expect(working[8].tabView.getBounds()).toMatchObject({ x: 0, y: stagger })
+    expect(working[9].tabView.getBounds()).toMatchObject({ x: stagger, y: stagger })
+
+    const slot = (index: number) => (manager as any).parkingStaggerOffset(index)
+    expect(slot(63)).toEqual({ x: lastSlot, y: lastSlot })
+    expect(slot(64)).toEqual({ x: lastSlot, y: lastSlot })
+    expect(slot(1000)).toEqual({ x: lastSlot, y: lastSlot })
+
+    const [width] = instance.parkingWindow.getContentSize()
+    // Capped at the last column — not 9 × stagger, which is what an uncapped list would have used.
+    expect(width).toBeLessThan(working[0].tabView.getBounds().width + 9 * stagger)
+  })
+
+  // Pulling a tab into the window and parking it again must not leave a stale stagger offset, a
+  // stale cover order or a stale throttling flag behind.
+  it('round-trips a tab between the window and the parking stack', () => {
+    manager.createInstance('parking-round-trip')
+    const instance = (manager as any).instances.get('parking-round-trip')
+    instance.window.show()
+
+    const firstId = manager.createTab('parking-round-trip', {
+      url: 'https://first.example.com/',
+      belongsTo: work('session-a'),
+    })
+    const secondId = manager.createTab('parking-round-trip', {
+      url: 'https://second.example.com/',
+      belongsTo: work('session-a'),
+    })
+    const first = instance.tabs.find((tab: any) => tab.id === firstId)
+    const second = instance.tabs.find((tab: any) => tab.id === secondId)
+    const parking = instance.parkingWindow
+    const pageArea = { x: 201, y: 49, width: 1100, height: 845 }
+    const stagger = PANEL_RADIUS_INNER + 6
+
+    // Both are parked and staggered.
+    expect(first.tabView.getBounds()).toMatchObject({ x: 0, y: 0 })
+    expect(second.tabView.getBounds()).toMatchObject({ x: stagger, y: 0 })
+
+    // Pull the second into the window: it leaves the parking stack, takes the page area, and stays
+    // awake because a conversation is working in it.
+    manager.activateTab('parking-round-trip', secondId)
+    expect(instance.window.contentView.children).toContain(second.tabView)
+    expect(parking.contentView.children).not.toContain(second.tabView)
+    expect(second.tabView.getBounds()).toEqual(pageArea)
+    expect(second.throttled).toBe(false)
+    // The one left behind is still above the cover (it is working) and back in slot 0.
+    expect(first.tabView.getBounds()).toMatchObject({ x: 0, y: 0 })
+    expect(parking.contentView.children.at(-1)).toBe(first.tabView)
+
+    // Send it back by activating the other one: it returns to a parking slot, above the cover, and
+    // it is still awake.
+    manager.activateTab('parking-round-trip', firstId)
+    expect(instance.window.contentView.children).toContain(first.tabView)
+    expect(parking.contentView.children).toContain(second.tabView)
+    expect(second.tabView.getBounds()).toMatchObject({ x: 0, y: 0 })
+    expect(parking.contentView.children.at(-1)).toBe(second.tabView)
+    expect(second.throttled).toBe(false)
+
+    // A tab nobody works in goes back under the cover and back to sleep.
+    const normalId = manager.createTab('parking-round-trip', {
+      url: 'https://normal.example.com/',
+      activate: false,
+    })
+    const normal = instance.tabs.find((tab: any) => tab.id === normalId)
+    manager.activateTab('parking-round-trip', normalId)
+    expect(normal.throttled).toBe(false)
+    manager.activateTab('parking-round-trip', firstId)
+    expect(parking.contentView.children).toContain(normal.tabView)
+    expect(normal.throttled).toBe(true)
   })
 
   /**
@@ -4212,11 +4342,10 @@ describe('BrowserPaneManager', () => {
       expect(whyTabIsOutOfReach(tab(), nodeWork('checkout-flow', 'cart', 'child-2'))).not.toBeNull()
     })
 
-    // Every tab but the one on screen is covered by the view above it, and Chromium marks a
-    // covered page hidden — and a hidden page stops honouring the layout it is handed, which is
-    // how a background tab was left at the old size when the window grew (measured in
-    // `apps/electron/spike/resize-follow.cjs`). So no tab's throttling is narrowed, for anybody.
-    it('builds every tab view never-throttled, whoever works from it', () => {
+    // A tab nobody is looking at may sleep; the tabs that must not are named where they are needed
+    // — the tab on screen, the tab a conversation holds or drives, a capture, a loading document, a
+    // viewer or a recording. Every view is born throttled and `keepTabLive` wakes it.
+    it('lets background tabs sleep and wakes the tab a conversation works from', () => {
       manager.createInstance('tabs-throttle')
       const instance = (manager as any).instances.get('tabs-throttle')
       instance.tabs[0].currentUrl = 'https://first.example.com/'
@@ -4224,23 +4353,50 @@ describe('BrowserPaneManager', () => {
       const mine = manager.createTab('tabs-throttle', { belongsTo: work('session-a') })
       const nobodys = manager.createTab('tabs-throttle')
 
-      /** `false` = Chromium may not throttle this page when it is not the one on screen. */
-      const builtUnthrottled = (tabId: string) => {
-        const tab = instance.tabs.find((candidate: any) => candidate.id === tabId)
-        return tab.tabView._options?.webPreferences?.backgroundThrottling
+      const tabOf = (tabId: string) =>
+        instance.tabs.find((candidate: any) => candidate.id === tabId)
+
+      // Every page is built allowing Chromium to throttle it: a covered tab is hidden, and a
+      // hidden tab is exactly the tab this policy wants quiet.
+      for (const tabId of [instance.tabs[0].id, mine, nobodys]) {
+        expect(tabOf(tabId).tabView._options?.webPreferences?.backgroundThrottling).toBe(true)
       }
 
-      expect(builtUnthrottled(instance.tabs[0].id)).toBe(false)
-      expect(builtUnthrottled(mine)).toBe(false)
-      expect(builtUnthrottled(nobodys)).toBe(false)
+      /** `false` = Chromium may not throttle this page when it is not the one on screen. */
+      const woken = (tabId: string) =>
+        tabOf(tabId).tabView.webContents.setBackgroundThrottling.mock.calls
+          .some((call: any[]) => call[0] === false)
 
-      // And nothing re-states it per tab afterwards: the page's visibility is not something a
-      // cursor or a hand-over may narrow.
-      const narrowed = () => instance.tabs
-        .map((tab: any) => tab.tabView.webContents.setBackgroundThrottling.mock.calls.length)
-      const before = narrowed()
+      // The tab a conversation opened is awake: the command that opened it is about to run there.
+      expect(woken(mine)).toBe(true)
+      // Naming a tab as the one a conversation works from wakes it too.
+      expect(woken(nobodys)).toBe(false)
       manager.setSessionTab('tabs-throttle', nobodys, 'session-a')
-      expect(narrowed()).toEqual(before)
+      expect(woken(nobodys)).toBe(true)
+    })
+
+    // The sweep is the other half: being awake is not permanent. A tab with no reason left goes
+    // quiet on the next pass, and the reasons that must beat it are the tab's own marks.
+    it('sleeps an idle tab, and keeps a held one awake', () => {
+      manager.createInstance('tabs-sweep')
+      const instance = (manager as any).instances.get('tabs-sweep')
+      const heldId = manager.createTab('tabs-sweep', { url: 'https://held.example.com/', activate: false })
+      const idleId = manager.createTab('tabs-sweep', { url: 'https://idle.example.com/', activate: false })
+      const held = instance.tabs.find((candidate: any) => candidate.id === heldId)
+      const idle = instance.tabs.find((candidate: any) => candidate.id === idleId)
+
+      // Both are awake because a command just touched them…
+      ;(manager as any).keepTabLive(idle)
+      ;(manager as any).keepTabLive(held)
+      expect(idle.throttled).toBe(false)
+      expect(held.throttled).toBe(false)
+
+      // …but only the hold is a lasting reason; the other has none left.
+      ;(manager as any).setHeldBy(instance, held, 'session-a')
+      ;(manager as any).sweepTabLifecycle(instance)
+
+      expect(held.throttled).toBe(false)
+      expect(idle.throttled).toBe(true)
     })
 
     /** The registered `browser-toolbar:tabs` handler. */
@@ -4621,7 +4777,10 @@ describe('BrowserPaneManager', () => {
         return report ? { ...empty, status: report.status, picks: report.picks ?? [] } : empty
       })
       const teardownOverlay = mock(async () => {})
-      tab.cdp = { armOverlay, drainOverlay, teardownOverlay }
+      // Spread, not replace: the picker adds three verbs to the tab's CDP session, and the rest of
+      // the session (throttling, captures) still has to answer — the manager asks it during an
+      // activation now.
+      tab.cdp = { ...tab.cdp, armOverlay, drainOverlay, teardownOverlay }
       return { armOverlay, drainOverlay, teardownOverlay }
     }
 
