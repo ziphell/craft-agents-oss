@@ -58,6 +58,10 @@ audio down to an unintelligible bitrate. Past that ceiling the sound routes are 
 recognition configured the model answers from a transcript instead, and without it the refusal
 names the provider and its limit.
 
+A transcript is recognised once per conversation, per window and per speech model: a second
+question about the same clip reuses the words, and switching the recogniser or its language reads
+them again. Only the text is kept — masking still runs on every question.
+
 ## Choosing how frames are picked
 
 `sampling` decides which moments become pictures, and that changes what the answer can see.

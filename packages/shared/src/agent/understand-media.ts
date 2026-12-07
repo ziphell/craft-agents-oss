@@ -15,7 +15,7 @@
 
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import type { BrowserCommandResult } from './command-cli.ts'
 import type { BrowserPaneFns } from './browser-pane.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
@@ -23,7 +23,7 @@ import { transcribeRecording } from './asr-engine.ts'
 import { resolveContentFolders } from './content-paths.ts'
 import { encodeMp3, encodeWavFileToMp3, readWavPcm, sliceWavPcm, type Mp3Bitrate, type WavPcm } from '../media/mp3.ts'
 import { pcm16Wav } from '../media/local-sherpa.ts'
-import { asrRunsLocally } from '../media/asr.ts'
+import { asrCloudChannel, asrModelChoice, asrRunsLocally, readAsrConfig } from '../media/asr.ts'
 import {
   askOmniModel,
   omniAudioBudget,
@@ -205,6 +205,8 @@ export interface UnderstandMediaOptions {
    */
   modelCallTraced?: boolean
   transcribe?: (path: string) => Promise<string>
+  /** Injected by a test: the recogniser identity the transcript cache keys on. */
+  asrModelKey?: () => string
   /** Report the model (or cloud ASR) hand-off at the moment it happens. */
   onEgress?: (event: TraceEgressEvent) => void
   /**
@@ -402,31 +404,105 @@ function maskingRouteHint(
   return '拦截音频已开启：至少需要多模态模型的画面输入（frames），或本机 ASR（transcript）。'
 }
 
-/** A transcript through whatever recognition the person configured. */
-async function transcribeWithSettings(options: UnderstandMediaOptions): Promise<string> {
-  if (options.transcribe) return options.transcribe(options.path)
-  // The local engine runs from the conversation's own folder; the recording path is already
-  // absolute by the time this asks.
-  const roots = resolveContentFolders({
-    sessionId: options.sessionId,
-    workspaceRootPath: options.workspaceRootPath,
-    projectId: options.projectId,
-    workingDirectory: options.sessionWorkingDirectory,
-    hostFolder: options.sessionWorkingDirectory ?? options.workspaceRootPath,
-  })
-  const outcome = await transcribeRecording({
-    path: options.path,
-    ...(options.masking ? { maskingEnabled: true } : {}),
-    ...(options.masking && options.audioFiltering === false ? { audioFiltering: false } : {}),
-    ...(options.onEgress ? { onEgress: options.onEgress } : {}),
-    ...(options.onDrillDown ? { onDrillDown: options.onDrillDown } : {}),
-    ...(options.traceParentId ? { traceParentId: options.traceParentId } : {}),
-    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    ...(roots.ok ? { cwd: roots.roots.sessionDir } : {}),
-    toolName: 'understand_tool',
-  })
-  if (!outcome.ok) throw new Error(outcome.message)
-  return outcome.result.text
+/**
+ * Transcripts already recognised in this process, keyed by the conversation, the recogniser, the
+ * file and the window. A second question about the same clip must not pay recognition again;
+ * words from another ASR model (or another language) are never reused. The raw text is what is
+ * cached — egress masking runs per call, so turning masking on cannot surface an unmasked answer.
+ */
+const TRANSCRIPT_CACHE = new Map<string, string>()
+/** Enough for a handful of clips; a long transcript is not small. */
+const TRANSCRIPT_CACHE_LIMIT = 16
+
+/** Which recogniser the settings name — the model, not just the file, decides the words. */
+function configuredAsrModelKey(): string {
+  const config = readAsrConfig().config
+  if (config.mode === 'local') {
+    const model = asrModelChoice(config)
+    return `local:${model?.id ?? config.local.modelId ?? 'default'}:${config.local.language ?? 'auto'}`
+  }
+  const wire = asrCloudChannel(config)
+  return `cloud:${wire?.id ?? 'unknown'}:${wire?.baseUrl ?? ''}:${wire?.model ?? ''}:${config.cloud.language ?? 'auto'}`
+}
+
+/** A file overwritten in place must not answer from the old words. */
+function fileStamp(path: string): string | undefined {
+  try {
+    const info = statSync(path)
+    return `${info.size}:${Math.round(info.mtimeMs)}`
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * A transcript through whatever recognition the person configured.
+ *
+ * `input` is the file to read: when a window was cut out, it is a temporary WAV while
+ * `options.path` stays the recording the caller named — the cache key names the original, so the
+ * same window is reused across questions. Without a conversation, or for a file that is not on
+ * disk (a test stub), there is no lifetime to key a cache on and the engine is read.
+ */
+async function transcribeWithSettings(
+  options: UnderstandMediaOptions,
+  input: string,
+  window?: { fromMs: number; toMs: number },
+): Promise<string> {
+  const stamp = options.sessionId === undefined ? undefined : fileStamp(options.path)
+  const key = stamp === undefined
+    ? undefined
+    : [
+        options.sessionId,
+        options.asrModelKey?.() ?? configuredAsrModelKey(),
+        options.path,
+        stamp,
+        window ? `${window.fromMs}-${window.toMs}` : 'all',
+      ].join('|')
+  if (key) {
+    const hit = TRANSCRIPT_CACHE.get(key)
+    if (hit !== undefined) {
+      // Recency: the clip asked about again stays in the small cache.
+      TRANSCRIPT_CACHE.delete(key)
+      TRANSCRIPT_CACHE.set(key, hit)
+      return hit
+    }
+  }
+  let text: string
+  if (options.transcribe) {
+    text = await options.transcribe(input)
+  } else {
+    // The local engine runs from the conversation's own folder; the recording path is already
+    // absolute by the time this asks.
+    const roots = resolveContentFolders({
+      sessionId: options.sessionId,
+      workspaceRootPath: options.workspaceRootPath,
+      projectId: options.projectId,
+      workingDirectory: options.sessionWorkingDirectory,
+      hostFolder: options.sessionWorkingDirectory ?? options.workspaceRootPath,
+    })
+    const outcome = await transcribeRecording({
+      path: input,
+      ...(options.masking ? { maskingEnabled: true } : {}),
+      ...(options.masking && options.audioFiltering === false ? { audioFiltering: false } : {}),
+      ...(options.onEgress ? { onEgress: options.onEgress } : {}),
+      ...(options.onDrillDown ? { onDrillDown: options.onDrillDown } : {}),
+      ...(options.traceParentId ? { traceParentId: options.traceParentId } : {}),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(roots.ok ? { cwd: roots.roots.sessionDir } : {}),
+      toolName: 'understand_tool',
+    })
+    if (!outcome.ok) throw new Error(outcome.message)
+    text = outcome.result.text
+  }
+  if (key) {
+    TRANSCRIPT_CACHE.set(key, text)
+    while (TRANSCRIPT_CACHE.size > TRANSCRIPT_CACHE_LIMIT) {
+      const oldest = TRANSCRIPT_CACHE.keys().next().value
+      if (oldest === undefined) break
+      TRANSCRIPT_CACHE.delete(oldest)
+    }
+  }
+  return text
 }
 
 /**
@@ -981,7 +1057,11 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
       writeFileSync(windowWav, pcm16Wav(windowPcm.channels[0]!, windowPcm.sampleRate))
       input = windowWav
     }
-    transcript = await transcribeWithSettings({ ...options, path: input })
+    transcript = await transcribeWithSettings(
+      options,
+      input,
+      windowed ? { fromMs, toMs } : undefined,
+    )
     if (maskingOn) {
       if (!masking?.maskText) throw new Error('掩码已开启，但没有可用的文本掩码器')
       transcript = await masking.maskText(transcript)

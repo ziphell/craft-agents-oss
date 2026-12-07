@@ -732,6 +732,53 @@ describe('understand_tool', () => {
     expect(result.output).toContain('via transcript')
   })
 
+  it('reuses a transcript for a second question, and never across ASR models', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-cache-'))
+    // The cache keys on the file on disk, so the clip has to exist.
+    const clip = join(dir, 'clip.mp4')
+    writeFileSync(clip, 'not really a video')
+    try {
+      let heard = 0
+      let modelKey = 'local:sensevoice:auto'
+      const run = (prompt: string) =>
+        understandMedia({
+          path: clip,
+          prompt,
+          mode: 'transcript',
+          // A conversation gives the cache its lifetime; the model key separates recognisers.
+          sessionId: 'session-cache',
+          capabilities: CAPABILITIES,
+          asrModelKey: () => modelKey,
+          fns: {
+            sampleVideo: (async (args: { probeOnly?: boolean }) =>
+              args.probeOnly
+                ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+                : { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+            extractAudio: async ({ out }) => {
+              writeTinyWav(out, 1)
+              return { path: out, durationMs: 1_000, sampleRate: 16_000, byteLength: 32_044 }
+            },
+          },
+          transcribe: async () => {
+            heard += 1
+            return 'We ship on Friday.'
+          },
+          ask: async () => ({ ok: true, text: 'Friday.', model: 'omni-1' }),
+        })
+
+      await run('When do we ship?')
+      await run('Say that again')
+      expect(heard).toBe(1)
+
+      // A different recogniser is a different transcript, even for the same clip.
+      modelKey = 'cloud:deepseek::::auto'
+      await run('And now?')
+      expect(heard).toBe(2)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('refuses an empty window without asking a model', async () => {
     let asked = false
     const result = await understandMedia({
