@@ -2777,6 +2777,10 @@ describe('BrowserPaneManager', () => {
     })
     const first = instance.tabs.find((tab: any) => tab.id === firstId)
     const second = instance.tabs.find((tab: any) => tab.id === secondId)
+    // Two conversations working in parallel: each holds its own tab. `drivenBy` alone is the
+    // purple dot and no longer staggers — the hold is the reason to be visible.
+    ;(manager as any).setHeldBy(instance, first, 'session-a')
+    ;(manager as any).setHeldBy(instance, second, 'session-b')
     const parking = instance.parkingWindow
     const stagger = PANEL_RADIUS_INNER + 6
 
@@ -2803,6 +2807,8 @@ describe('BrowserPaneManager', () => {
         belongsTo: work('session-a'),
       }))
     const working = ids.map((id) => instance.tabs.find((tab: any) => tab.id === id))
+    // A hold per conversation; ten parallel conversations is the stress case.
+    working.forEach((tab, index) => (manager as any).setHeldBy(instance, tab, `session-${index}`))
     const stagger = PANEL_RADIUS_INNER + 6
     const lastSlot = stagger * 7
 
@@ -2839,6 +2845,8 @@ describe('BrowserPaneManager', () => {
     })
     const first = instance.tabs.find((tab: any) => tab.id === firstId)
     const second = instance.tabs.find((tab: any) => tab.id === secondId)
+    ;(manager as any).setHeldBy(instance, first, 'session-a')
+    ;(manager as any).setHeldBy(instance, second, 'session-b')
     const parking = instance.parkingWindow
     const pageArea = { x: 201, y: 49, width: 1100, height: 845 }
     const stagger = PANEL_RADIUS_INNER + 6
@@ -2878,6 +2886,35 @@ describe('BrowserPaneManager', () => {
     manager.activateTab('parking-round-trip', firstId)
     expect(parking.contentView.children).toContain(normal.tabView)
     expect(normal.throttled).toBe(true)
+  })
+
+  // A driven tab is the purple dot, not a page that stays visible. When the turn ends the hold is
+  // gone and the command grace is cleared, so the tab goes back under the cover even though the dot
+  // remains. Otherwise every turn would leave one more page awake.
+  it('hides a driven tab when its turn ends, while the purple dot stays', async () => {
+    manager.createInstance('turn-end-sleep')
+    const instance = (manager as any).instances.get('turn-end-sleep')
+    const tabId = manager.createTab('turn-end-sleep', {
+      url: 'https://driven.example.com/',
+      belongsTo: work('session-a'),
+    })
+    const tab = instance.tabs.find((candidate: any) => candidate.id === tabId)
+    const parking = instance.parkingWindow
+
+    // The turn is running: an overlay, a hold on this tab, and a command just ran.
+    instance.controlBy.set('session-a', {})
+    ;(manager as any).setHeldBy(instance, tab, 'session-a')
+    expect(tab.throttled).toBe(false)
+    expect(parking.contentView.children.at(-1)).toBe(tab.tabView)
+
+    // The turn ends: the hold and the command grace go, but the driven-by mark stays for the rail.
+    await manager.clearVisualsForSession('session-a')
+
+    expect(tab.drivenBy).toBe('session-a')
+    expect(tab.lastCommandAt).toBe(0)
+    expect(tab.throttled).toBe(true)
+    expect(parking.contentView.children).toContain(tab.tabView)
+    expect(parking.contentView.children.at(-1)).toBe(instance.parkingCoverView)
   })
 
   /**

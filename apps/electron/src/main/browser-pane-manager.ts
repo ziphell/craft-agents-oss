@@ -195,6 +195,16 @@ const PARKING_STAGGER_ROWS = 8
 /** The number of slots in the grid; tabs past it share the last slot instead of marching on. */
 const PARKING_STAGGER_MAX_SLOTS = PARKING_STAGGER_COLUMNS * PARKING_STAGGER_ROWS
 /**
+ * How long a tab stays awake after a command that did not take a turn-level hold.
+ *
+ * `drivenBy` is the purple dot, not a reason to keep a page visible: after a turn the tab should
+ * sleep even though the dot stays. The hold (`heldBy`) is the turn-level reason; this grace is only
+ * for the sessions/commands that never take one (a remote or overlay-less session, or the first
+ * command before the turn's control arrives). A turn end clears it, so a normal driven tab sleeps
+ * immediately rather than after two minutes.
+ */
+const TAB_COMMAND_GRACE_MS = 120_000
+/**
  * How often a viewer's capture is checked for a picture, and how long "no frames" has to last before
  * the check is allowed to act.
  *
@@ -962,9 +972,17 @@ interface BrowserTab {
    * same tab, and the first one finishing must not declare the page idle while the second is still
    * copying it. A capture raises the view into the parking window, waits a frame and copies it;
    * throttling it halfway through is exactly the "empty capture" this exists to prevent. It is also
-   * the one reason a cover may not be put back over a parked tab (`coverParkedTabIfIdle`).
+   * the one reason a cover may not be put back over a parked tab (`settleParkingCover`).
    */
   captureDepth: number
+  /**
+   * When a command last resolved to this tab, or `0` when none has.
+   *
+   * This is **not** the purple dot (`drivenBy`): it is the short window in which a command that did
+   * not take a turn-level hold still needs the page awake. A turn end clears it, so a driven tab
+   * goes back to sleep as soon as the turn is over.
+   */
+  lastCommandAt: number
 }
 
 /** The bar's word when the caller brings none — see `armOverlay`'s own default. */
@@ -1807,6 +1825,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // Born asleep: the places that need the page awake say so (`keepTabLive`).
       throttled: true,
       captureDepth: 0,
+      lastCommandAt: 0,
     }
   }
 
@@ -3112,7 +3131,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       )
     }
 
-    if (tab.drivenBy === by.sessionId) tab.drivenBy = null
+    if (tab.drivenBy === by.sessionId) {
+      tab.drivenBy = null
+      tab.lastCommandAt = 0
+    }
     if (tab.heldBy === by.sessionId) this.setHeldBy(instance, tab, null)
     // The hold moving (if it was the giver's) resets the person's dismissal in `setHeldBy`;
     // the receiver's claim starts with its own, visible overlay.
@@ -3127,6 +3149,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // The work changed, so every cursor on this tab belonged to someone who may no longer work
     // here — the giver's included. The receiver is the only one left.
     tab.cursorOf = [to.sessionId]
+
+    // The giver's lease is gone: let the predicate decide again. If the tab is parked and nothing
+    // (a hold, a capture) still needs it, it goes back under the cover.
+    this.applyTabLifecycle(instance, tab)
+    this.settleParkingCover(instance)
 
     this.updateNativeOverlayState(instance)
     this.pushToolbarState(instance)
@@ -3248,8 +3275,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (!tabId) {
       const tab = activeTab(instance)
       // Every method that acts on a tab resolves it here, so this is the single place that can
-      // wake a sleeping target without every command remembering to: the tool's own evaluation,
-      // input and capture all follow.
+      // wake a sleeping target without every command remembering to. The grace is a command
+      // window, not the purple dot: a turn end clears it.
+      tab.lastCommandAt = Date.now()
       this.keepTabLive(tab)
       return tab
     }
@@ -3257,6 +3285,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (!tab) {
       throw new Error(`Browser window "${instance.id}" has no tab "${tabId}" — it may have been closed.`)
     }
+    tab.lastCommandAt = Date.now()
     this.keepTabLive(tab)
     return tab
   }
@@ -6129,6 +6158,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       for (const tab of instance.tabs) {
         if (tab.drivenBy !== sessionId) continue
         tab.drivenBy = null
+        // The purple dot is gone too: the command grace must not keep the page awake after the
+        // work it belonged to has ended.
+        tab.lastCommandAt = 0
         // Work ended: if nothing else (a hold, a capture, a viewer) still needs it, the tab is
         // hidden now — the same visibility a real browser gives a covered tab.
         this.applyTabLifecycle(instance, tab)
@@ -6158,6 +6190,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (!tab || tab.drivenBy === null || tab.heldBy !== null) return
 
     tab.drivenBy = null
+    // Acknowledged: neither the dot nor the command grace keeps this tab awake. If the person is
+    // opening it, activation is the reason it stays visible; otherwise it goes back under the cover.
+    tab.lastCommandAt = 0
+    this.applyTabLifecycle(instance, tab)
+    this.settleParkingCover(instance)
     // Both readers of the mark: the window's own rail and the top bar's tab list.
     this.pushToolbarState(instance)
     this.emitStateChange(instance)
@@ -6221,6 +6258,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       changed = true
     }
     if (!changed) return
+    // The turn is over. A tab that was only driven (the purple dot) must lose the command grace
+    // too, or it would keep the `visible` it had during the turn for another two minutes and every
+    // turn would leave one more page awake.
+    for (const tab of instance.tabs) {
+      if (tab.drivenBy === sessionId) tab.lastCommandAt = 0
+    }
+    this.sweepTabLifecycle(instance)
     this.updateNativeOverlayState(instance)
     // The shield is gone and the page is the person's again. If they are in this window, the
     // keyboard comes back to the page rather than staying on a shield that no longer takes
@@ -6691,8 +6735,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // cursor to another tab leaves this one as a tab that conversation did work on.
       target.drivenBy = sessionId
       // A command just resolved to this tab: it has to be awake for the command's own body, which
-      // runs after this returns — and above the cover, so `visible` is the real thing while it runs.
-      this.applyTabLifecycle(instance, target)
+      // runs after this returns — and above the cover, so `visible` is the real thing while it
+      // runs. This marks the **command**, not the purple dot; a turn end clears it.
+      target.lastCommandAt = Date.now()
+      this.keepTabLive(target)
       this.settleParkingCover(instance)
     }
 
@@ -6722,8 +6768,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // and once the hold is gone there is nothing left to dismiss.
     tab.overlayDismissedByPerson = false
     void tab.cdp.setFocusEmulation(sessionId !== null)
+    // Letting go ends the turn's reason. The command grace must not outlive the hold, or the tab
+    // would keep the `visible` it got from the turn for another two minutes.
+    if (sessionId === null) tab.lastCommandAt = 0
     // Taking it keeps it awake; letting go hands it back to the predicate, which hides it at once
-    // if nothing else (a cursor, a capture, a stream) still needs it.
+    // if nothing else (a capture, a stream) still needs it.
     this.applyTabLifecycle(instance, tab)
     // …and above the cover while the claim lasts: a working tab has to be genuinely visible, not
     // merely forced `visible` by the throttling flag while sitting under the cover.
@@ -7360,7 +7409,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     let width = 1
     let height = 1
     const parked = instance.tabs.filter((tab) => this.tabHome(instance, tab) !== 'window')
-    const working = parked.filter((tab) => tab.heldBy !== null || tab.drivenBy !== null)
+    // Matches `layoutParkedStack`: only a held tab is staggered. A driven-only tab is a purple dot,
+    // not a visible page.
+    const working = parked.filter((tab) => tab.heldBy !== null)
     for (const tab of parked) {
       const bounds = tab.tabView.getBounds()
       const index = working.indexOf(tab)
@@ -7641,7 +7692,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // surface right now.
     const raised = instance.tabs.filter((tab) =>
       this.tabHome(instance, tab) === 'parking' && this.tabIsBeingWorkedOn(instance, tab))
-    const rank = (tab: BrowserTab) => (tab.heldBy !== null || tab.drivenBy !== null ? 0 : 1)
+    const rank = (tab: BrowserTab) => (tab.heldBy !== null ? 0 : 1)
     raised.sort((a, b) => rank(a) - rank(b))
     for (const tab of raised) {
       // A tab that is still being born has no bounds yet; `attachTab` settles again once it has.
@@ -7661,7 +7712,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    */
   private layoutParkedStack(instance: BrowserInstance): void {
     const parked = instance.tabs.filter((tab) => this.tabHome(instance, tab) === 'parking')
-    const working = parked.filter((tab) => tab.heldBy !== null || tab.drivenBy !== null)
+    // Only the turn-level hold gets a stagger slot. `drivenBy` is the purple dot; after a turn the
+    // tab belongs under the cover with the rest, not in a visible slot.
+    const working = parked.filter((tab) => tab.heldBy !== null)
     for (const tab of parked) {
       const bounds = tab.tabView.getBounds()
       if (bounds.width <= 0 || bounds.height <= 0) continue
@@ -7673,19 +7726,18 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   /**
-   * Whether this tab is the subject of work right now — a conversation's hold or driven-by mark, a
-   * capture, a viewer or a recording.
+   * Whether this tab is the subject of work **right now** — a turn-level hold, a capture, a viewer,
+   * a recording, or the short window after a command that never took a hold.
    *
-   * These are the tabs that stay **above** the parking cover. A working tab that is merely forced
-   * `visible` while hidden under a cover is the visibility shape this ordering exists to avoid;
-   * everything else goes under the cover and is honestly `hidden`.
+   * `drivenBy` is deliberately not here: it is the purple dot. A tab whose turn is over sleeps under
+   * the cover even though the dot remains, which is what keeps turns from piling up visible tabs.
    */
   private tabIsBeingWorkedOn(instance: BrowserInstance, tab: BrowserTab): boolean {
-    if (tab.heldBy !== null || tab.drivenBy !== null) return true
+    if (tab.heldBy !== null) return true
     if (tab.captureDepth > 0) return true
     if (this.viewCaptures.has(viewCaptureKey(instance.id, tab.id))) return true
     if (tab.cdp.isScreencasting() || tab.cdp.isRecordingScreencasting()) return true
-    return false
+    return tab.lastCommandAt > 0 && Date.now() - tab.lastCommandAt < TAB_COMMAND_GRACE_MS
   }
 
   /**
