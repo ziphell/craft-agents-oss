@@ -531,6 +531,15 @@ function chatText(payload: Record<string, unknown> | null): string {
 }
 
 /**
+ * How long an omni answer may be.
+ *
+ * Enough for an unhurried answer even when the model thinks before speaking; a thin cap turns
+ * "answer about this clip" into a truncated sentence. Providers that default lower are outvoted
+ * on purpose — the caller still overrides it per request.
+ */
+const DEFAULT_OMNI_MAX_TOKENS = 4096
+
+/**
  * Ask the omni model about a recording — one chat completion, audio and frames in the content.
  *
  * The shape is the OpenAI one DashScope's compatible mode speaks: `input_audio` for the recording,
@@ -628,7 +637,7 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
       body: JSON.stringify({
         model: endpoint.model,
         messages: [{ role: 'user', content }],
-        max_tokens: request.maxTokens ?? 2048,
+        max_tokens: request.maxTokens ?? DEFAULT_OMNI_MAX_TOKENS,
       }),
       signal: controller.signal,
     })

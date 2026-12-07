@@ -167,3 +167,24 @@ describe('how a frame is sent', () => {
     ])
   })
 })
+
+describe('how long an answer may be', () => {
+  test('the default leaves room for a full answer, and the caller can override it', async () => {
+    let body: { max_tokens?: number } | undefined
+    const run = async (maxTokens?: number) => {
+      await askOmniModel({
+        instruction: 'What is said?',
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        endpoint: { baseUrl: 'http://127.0.0.1:9/v1/chat/completions', apiKey: '', model: 'm' },
+        fetchImpl: (async (_url: string, init?: { body?: string }) => {
+          body = JSON.parse(String(init?.body))
+          return { ok: true, json: async () => ({ choices: [{ message: { content: 'ok' } }] }) }
+        }) as unknown as typeof fetch,
+      })
+      return body!.max_tokens
+    }
+
+    expect(await run()).toBe(4096)
+    expect(await run(1024)).toBe(1024)
+  })
+})
