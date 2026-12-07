@@ -223,7 +223,7 @@ export function OmniSection() {
                 {t('settings.omni.inputsTextOnly')}
               </div>
             ) : null}
-            {/* A model with a short native window (Gemma 4: thirty seconds) declares it here;
+            {/* A model with a short native window (Gemma 4, for example) declares it here;
                 a longer clip then takes the transcript route instead of being truncated. */}
             <SettingsInput
               inCard

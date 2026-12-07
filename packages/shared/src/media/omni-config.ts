@@ -168,9 +168,9 @@ export interface OmniConfig {
   inputImages?: boolean
   /**
    * OpenAI-compatible only: how much soundtrack one request may carry, in seconds. Absent means
-   * the wire's own budget (thirty minutes). A local model with a short native window — Gemma 4
-   * hears thirty seconds — declares it here, and a longer window takes the transcript route
-   * instead of being sent and silently truncated.
+   * the wire's own budget (thirty minutes). A local model with a short native window — Gemma 4's
+   * thirty seconds, for example — declares it here, and a longer window takes the transcript
+   * route instead of being sent and silently truncated.
    */
   maxAudioSeconds?: number
 }

@@ -56,8 +56,8 @@ The route also depends on the person's provider. One request may carry only so m
 roughly two hours on Ark, half an hour on DashScope, whose base64 ceiling would otherwise force the
 audio down to an unintelligible bitrate. Past that ceiling the sound routes are skipped: with speech
 recognition configured the model answers from a transcript instead, and without it the refusal
-names the provider and its limit. A model with a shorter native window — Gemma 4 hears thirty
-seconds per request — declares that in the settings; a longer clip then takes the transcript route
+names the provider and its limit. A model with a shorter native window — Gemma 4's thirty
+seconds, for example — declares that in the settings; a longer clip then takes the transcript route
 rather than being sent and truncated.
 
 A transcript is recognised once per conversation, per window and per speech model: a second

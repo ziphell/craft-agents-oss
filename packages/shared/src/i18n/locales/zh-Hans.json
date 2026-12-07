@@ -2219,7 +2219,7 @@
   "settings.omni.inputImagesDesc": "关闭后不把画面帧发给这个模型；只看图的路线将不可用。",
   "settings.omni.inputsTextOnly": "两者都关闭时，模型只读文字：视频和音频会先转写，需要先配置语音转写。",
   "settings.omni.maxAudioSeconds": "单次音频上限（秒）",
-  "settings.omni.maxAudioSecondsDesc": "模型一次最多能听多长。本地 Gemma 4 填 30；留空按 30 分钟。更长的片段会自动改用转写，或先用 from/to 缩小窗口。",
+  "settings.omni.maxAudioSecondsDesc": "模型一次最多能听多长，例如本地 Gemma 4 是 30 秒；留空按 30 分钟。更长的片段会自动改用转写，或先用 from/to 缩小窗口。",
   "settings.omni.maxAudioSecondsPlaceholder": "1800",
   "settings.omni.model": "模型",
   "settings.omni.modelFreePlaceholder": "模型名，例如 qwen3-omni-flash",

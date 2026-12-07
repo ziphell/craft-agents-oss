@@ -2219,7 +2219,7 @@
   "settings.omni.inputImagesDesc": "Off: no frames are sent to this model, and the picture-only route is not offered.",
   "settings.omni.inputsTextOnly": "With both off the model reads text only: video and audio are transcribed first, so speech to text must be configured.",
   "settings.omni.maxAudioSeconds": "Audio limit per request (seconds)",
-  "settings.omni.maxAudioSecondsDesc": "How much soundtrack the model can hear at once. A local Gemma 4 takes 30; leave empty for thirty minutes. A longer clip answers from the transcript instead, or narrow it with from/to.",
+  "settings.omni.maxAudioSecondsDesc": "How much soundtrack the model can hear at once — a local Gemma 4, for example, takes 30; leave empty for thirty minutes. A longer clip answers from the transcript instead, or narrow it with from/to.",
   "settings.omni.maxAudioSecondsPlaceholder": "1800",
   "settings.omni.model": "Model",
   "settings.omni.modelFreePlaceholder": "Model name, e.g. qwen3-omni-flash",
