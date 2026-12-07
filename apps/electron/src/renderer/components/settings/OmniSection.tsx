@@ -79,6 +79,9 @@ export function OmniSection() {
         // Capability declarations follow the form; a preset ignores them and uses its own.
         ...(current.inputAudio !== undefined ? { inputAudio: current.inputAudio } : {}),
         ...(current.inputImages !== undefined ? { inputImages: current.inputImages } : {}),
+        ...(current.maxAudioSeconds !== undefined
+          ? { maxAudioSeconds: current.maxAudioSeconds }
+          : {}),
       }
     })
     setApiKey('')
@@ -220,6 +223,21 @@ export function OmniSection() {
                 {t('settings.omni.inputsTextOnly')}
               </div>
             ) : null}
+            {/* A model with a short native window (Gemma 4: thirty seconds) declares it here;
+                a longer clip then takes the transcript route instead of being truncated. */}
+            <SettingsInput
+              inCard
+              label={t('settings.omni.maxAudioSeconds')}
+              description={t('settings.omni.maxAudioSecondsDesc')}
+              value={config.maxAudioSeconds !== undefined ? String(config.maxAudioSeconds) : ''}
+              onChange={(value) => {
+                const digits = value.replace(/\D/g, '')
+                const seconds = digits ? Math.min(30 * 60, Math.max(1, Number(digits))) : undefined
+                setConfig((current) => ({ ...current, maxAudioSeconds: seconds }))
+              }}
+              placeholder={t('settings.omni.maxAudioSecondsPlaceholder')}
+              disabled={disabled}
+            />
           </>
         ) : null}
 

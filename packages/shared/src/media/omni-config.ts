@@ -165,6 +165,13 @@ export interface OmniConfig {
    * means yes; a preset provider's own definition wins.
    */
   inputImages?: boolean
+  /**
+   * OpenAI-compatible only: how much soundtrack one request may carry, in seconds. Absent means
+   * the wire's own budget (thirty minutes). A local model with a short native window — Gemma 4
+   * hears thirty seconds — declares it here, and a longer window takes the transcript route
+   * instead of being sent and silently truncated.
+   */
+  maxAudioSeconds?: number
 }
 
 /** What a person who has configured nothing gets: this conversation's connected model. */
@@ -214,11 +221,20 @@ export function omniWire(
   const inputs: OmniInputs = openai
     ? { audio: config.inputAudio !== false, images: config.inputImages !== false }
     : provider.inputs
+  // A model's own listening window can only tighten the wire's budget, never exceed it.
+  const maxAudioSeconds =
+    openai && typeof config.maxAudioSeconds === 'number' && Number.isFinite(config.maxAudioSeconds)
+      ? Math.floor(Math.min(config.maxAudioSeconds, provider.limits.maxAudioMs / 1000))
+      : undefined
+  const limits =
+    maxAudioSeconds !== undefined && maxAudioSeconds > 0
+      ? { ...provider.limits, maxAudioMs: maxAudioSeconds * 1000 }
+      : provider.limits
   return {
     provider: provider.id,
     baseUrl,
     model,
-    limits: provider.limits,
+    limits,
     audioDataUri: provider.audioDataUri,
     inputs,
   }
@@ -235,15 +251,20 @@ export function normalizeOmniConfig(value: unknown): OmniConfig {
   const model = text(source.model)
   const inputAudio = typeof source.inputAudio === 'boolean' ? source.inputAudio : undefined
   const inputImages = typeof source.inputImages === 'boolean' ? source.inputImages : undefined
+  const maxAudioSeconds =
+    typeof source.maxAudioSeconds === 'number' && Number.isFinite(source.maxAudioSeconds) && source.maxAudioSeconds > 0
+      ? Math.floor(source.maxAudioSeconds)
+      : undefined
   return {
     version: 1,
     provider,
     // Kept across providers so switching away and back does not lose them; only the
-    // OpenAI-compatible wire reads the address and the two capability flags, and a preset reads
-    // its own catalogue entry and definition.
+    // OpenAI-compatible wire reads the address, the two capability flags and the audio ceiling,
+    // and a preset reads its own catalogue entry and definition.
     ...(baseUrl ? { baseUrl } : {}),
     ...(model ? { model } : {}),
     ...(inputAudio !== undefined ? { inputAudio } : {}),
     ...(inputImages !== undefined ? { inputImages } : {}),
+    ...(maxAudioSeconds !== undefined ? { maxAudioSeconds } : {}),
   }
 }

@@ -30,6 +30,20 @@ describe('the omni provider presets', () => {
     expect(omniWire({ version: 1, provider: 'bailian' })?.limits.maxAudioMs).toBe(30 * 60_000)
   })
 
+  test('a local model can declare a shorter listening window', () => {
+    // Gemma 4 hears thirty seconds per request; the ceiling only tightens the wire's own budget.
+    expect(
+      omniWire({ version: 1, provider: 'openai', model: 'm', maxAudioSeconds: 30 })?.limits.maxAudioMs,
+    ).toBe(30_000)
+    expect(
+      omniWire({ version: 1, provider: 'openai', model: 'm', maxAudioSeconds: 60 * 60 })?.limits.maxAudioMs,
+    ).toBe(DEFAULT_OMNI_LIMITS.maxAudioMs)
+    // A preset is defined by its own wire; the field does not apply.
+    expect(
+      omniWire({ version: 1, provider: 'volcengine', maxAudioSeconds: 30 })?.limits.maxAudioMs,
+    ).toBe(120 * 60_000)
+  })
+
   test('the audio data form follows the provider', () => {
     // Ark's Chat API takes the bare base64 string; DashScope wants a data URI.
     expect(omniWire({ version: 1, provider: 'volcengine' })?.audioDataUri).toBe(false)
@@ -127,5 +141,24 @@ describe('a file on disk read as settings', () => {
     expect(
       normalizeOmniConfig({ provider: 'openai', model: 'm', inputAudio: false, inputImages: 'no' }),
     ).toEqual({ version: 1, provider: 'openai', model: 'm', inputAudio: false })
+  })
+
+  test('the audio ceiling survives as a positive whole number of seconds', () => {
+    expect(
+      normalizeOmniConfig({ provider: 'openai', model: 'm', maxAudioSeconds: 30 }),
+    ).toEqual({ version: 1, provider: 'openai', model: 'm', maxAudioSeconds: 30 })
+    expect(
+      normalizeOmniConfig({ provider: 'openai', model: 'm', maxAudioSeconds: 30.9 }),
+    ).toEqual({ version: 1, provider: 'openai', model: 'm', maxAudioSeconds: 30 })
+    expect(normalizeOmniConfig({ provider: 'openai', model: 'm', maxAudioSeconds: 0 })).toEqual({
+      version: 1,
+      provider: 'openai',
+      model: 'm',
+    })
+    expect(normalizeOmniConfig({ provider: 'openai', model: 'm', maxAudioSeconds: '30' })).toEqual({
+      version: 1,
+      provider: 'openai',
+      model: 'm',
+    })
   })
 })
