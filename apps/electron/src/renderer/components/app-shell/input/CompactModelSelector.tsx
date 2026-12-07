@@ -221,11 +221,7 @@ export function CompactModelSelector({
           ) : (
             <>
               {showConnectionIcon && effectiveConnectionDetails && (
-                <ConnectionIcon
-                  connection={effectiveConnectionDetails}
-                  model={connectionDefaultModel ?? currentModel}
-                  size={14}
-                />
+                <ConnectionIcon connection={effectiveConnectionDetails} size={14} />
               )}
               <span className="truncate min-w-0">{currentModelDisplayName}</span>
               {pickerMode !== 'locked-single' && (

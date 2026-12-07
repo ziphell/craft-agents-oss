@@ -136,20 +136,16 @@ const BRAND_HINTS: ReadonlyArray<{
   { domain: 'manifest.build', pattern: /manifest/ },
 ]
 
-/** Extra signals a connection can offer when its provider type says nothing. */
+/**
+ * Extra signals a connection can offer when its provider type says nothing.
+ * Deliberately excludes the connection name: it is free-form user text (often
+ * "OpenAI Compatible"), so matching a brand in it misfires more than it helps.
+ */
 export interface ProviderIconHints {
-  /**
-   * The single model the icon represents (the picker's currently selected
-   * model). Ranked above the endpoint host so a custom endpoint serving several
-   * vendors shows the logo of the model actually chosen.
-   */
-  model?: string | null
   /** Connection default model, ranked after the endpoint host. */
   defaultModel?: string | null
   /** All models served by the connection. */
   models?: readonly (string | { id: string })[]
-  /** Connection display name (e.g. "DeepSeek 中转"). */
-  name?: string | null
 }
 
 function matchBrand(text: string): { icon?: ProviderIconKey; domain?: string } | null {
@@ -201,20 +197,16 @@ function listedModelIds(hints?: ProviderIconHints): string[] {
 /**
  * Infer a brand for an endpoint that has no usable provider type.
  *
- * Model first (the selected model's vendor is what the user expects to see),
- * then the endpoint host, then the connection's other models, then its name,
- * and finally the endpoint's own favicon — so an unknown custom provider still
- * shows *a* real logo instead of the generic brain.
+ * The endpoint host wins — a connection icon describes the connection, not the
+ * model selected in it — then the connection's default / listed models, and
+ * finally the endpoint's own favicon, so an unknown custom provider still shows
+ * *a* real logo instead of the generic brain. Per-model chips resolve their own
+ * vendor separately from the model id.
  */
 function inferBrandIcon(
   baseUrl: string | null | undefined,
   hints?: ProviderIconHints,
 ): string | null {
-  if (hints?.model) {
-    const brand = matchBrand(hints.model)
-    if (brand) return brandToIcon(brand)
-  }
-
   const host = safeHostname(baseUrl)
   const remoteHost = host && !isLocalHostname(host) ? host : null
 
@@ -225,11 +217,6 @@ function inferBrandIcon(
 
   for (const id of listedModelIds(hints)) {
     const brand = matchBrand(id)
-    if (brand) return brandToIcon(brand)
-  }
-
-  if (hints?.name) {
-    const brand = matchBrand(hints.name)
     if (brand) return brandToIcon(brand)
   }
 
