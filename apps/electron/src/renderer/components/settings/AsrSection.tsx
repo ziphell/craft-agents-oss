@@ -3,8 +3,8 @@
  *
  * Two sides, one form. Local is a folder of ONNX models read by `asr-tool`; cloud is a fixed wire
  * with the person's own key, which never leaves the credential store. The wires are written down
- * in `asr-config.ts` — recognition is not a media generation account — so picking Doubao asks for
- * one key and nothing else, while the OpenAI-compatible wire also asks where its server lives.
+ * in `asr-config.ts` — recognition is not a media generation account — so picking DeepSeek asks
+ * for one key and nothing else, while the OpenAI-compatible wire also asks where its server lives.
  *
  * The saved file is `~/.craft-agent/asr.json`; what is actually usable locally is measured here
  * (`asr:models`) rather than inferred, so a missing folder is a sentence rather than a silent
@@ -117,7 +117,8 @@ export function AsrSection() {
       cloud: {
         provider: id,
         // The address and model belong to the OpenAI-compatible wire; keep them so switching away
-        // and back does not lose them. Doubao ignores both, and every wire takes the language.
+        // and back does not lose them. DeepSeek ignores both, and the language hint is kept either
+        // way.
         ...(current.cloud.baseUrl ? { baseUrl: current.cloud.baseUrl } : {}),
         ...(current.cloud.model ? { model: current.cloud.model } : {}),
         ...(current.cloud.language ? { language: current.cloud.language } : {}),

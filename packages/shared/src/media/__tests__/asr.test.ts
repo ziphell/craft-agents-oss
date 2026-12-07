@@ -31,13 +31,13 @@ describe('speech settings on disk', () => {
         version: 9,
         mode: 'cloud',
         local: { modelDir: '  /models  ', modelId: ' sensevoice ', language: ' zh ', extra: true },
-        cloud: { provider: ' doubao ', model: ' volc.bigasr.auc ', baseUrl: 'https://x', extra: true },
+        cloud: { provider: ' openai ', model: ' large-v3 ', baseUrl: 'https://x', extra: true },
       }),
     ).toEqual({
       version: 1,
       mode: 'cloud',
       local: { modelDir: '/models', modelId: 'sensevoice', language: 'zh' },
-      cloud: { provider: 'doubao', baseUrl: 'https://x', model: 'volc.bigasr.auc' },
+      cloud: { provider: 'openai', baseUrl: 'https://x', model: 'large-v3' },
     })
   })
 
@@ -117,24 +117,24 @@ describe('when the speech door is offered', () => {
 
   it('accepts cloud recognition as soon as a provider is chosen', () => {
     expect(asrReady(config({ mode: 'cloud' }))).toBe(false)
-    expect(asrReady(config({ mode: 'cloud', cloud: { provider: 'doubao' } }))).toBe(true)
+    expect(asrReady(config({ mode: 'cloud', cloud: { provider: 'deepseek' } }))).toBe(true)
   })
 })
 
 describe('the cloud side', () => {
   it('needs a provider, not a local model', () => {
     expect(asrConfigProblem(config({ mode: 'cloud' }))).toContain('没有选择服务商')
-    expect(asrConfigProblem(config({ mode: 'cloud', cloud: { provider: 'doubao' } }))).toBeUndefined()
+    expect(asrConfigProblem(config({ mode: 'cloud', cloud: { provider: 'deepseek' } }))).toBeUndefined()
   })
 
   it('builds the wire it wrote down itself, with the key the caller found', () => {
-    const channel = asrCloudChannel(config({ mode: 'cloud', cloud: { provider: 'doubao' } }), 'k-1')
+    const channel = asrCloudChannel(config({ mode: 'cloud', cloud: { provider: 'deepseek' } }), 'k-1')
     expect(channel).toMatchObject({
-      id: 'doubao',
-      name: '火山豆包（录音文件极速版）',
-      baseUrl: 'https://openspeech.bytedance.com',
-      submitPath: '/api/v3/auc/bigmodel/recognize/flash',
-      model: 'volc.bigasr.auc_turbo',
+      id: 'deepseek',
+      name: 'DeepSeek 语音识别',
+      baseUrl: 'https://api.deepseek.com',
+      submitPath: '/v1/tools/asr',
+      model: '',
       apiKey: 'k-1',
     })
   })

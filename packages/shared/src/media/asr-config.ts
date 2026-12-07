@@ -23,9 +23,10 @@ export type AsrMode = 'local' | 'cloud'
  *
  * The first entry is what a person gets when they switch to cloud without choosing one. DeepSeek
  * is the default: it is on sale, it is cheap, and its per-request ceiling is handled here rather
- * than by the recording. Doubao is the older hosted wire — its flash tier is no longer on offer to
- * new accounts — and the OpenAI-compatible wire is a server on this machine (CrispASR and the
- * like), whose address the person may set and whose key is usually empty.
+ * than by the recording. Doubao's hosted flash tier retired, so it is no longer offered; an old
+ * settings file that named it settles on the first wire. The OpenAI-compatible wire is a server
+ * on this machine (CrispASR and the like), whose address the person may set and whose key is
+ * usually empty.
  */
 export const ASR_CLOUD_PROVIDERS = [
   {
@@ -39,18 +40,6 @@ export const ASR_CLOUD_PROVIDERS = [
     auth: { header: 'Authorization', prefix: 'Bearer ' },
     // The endpoint takes no model id; empty means "the wire's own".
     model: '',
-  },
-  {
-    id: 'doubao',
-    name: '火山豆包（录音文件极速版）',
-    docs: 'https://docs.volcengine.com/docs/doubao-voice/large-model-recording-file-lite-recognition-api?lang=zh',
-    baseUrl: 'https://openspeech.bytedance.com',
-    // The flash endpoint takes the audio in the request body and answers at once: no task id, no
-    // query call. The two-hour / 100 MB ceiling is the provider's, not ours.
-    submitPath: '/api/v3/auc/bigmodel/recognize/flash',
-    auth: { header: 'X-Api-Key', prefix: '' },
-    // The "model" this API takes is a resource id; `auc_turbo` is the entitlement flash requires.
-    model: 'volc.bigasr.auc_turbo',
   },
   {
     id: 'openai',
@@ -87,13 +76,14 @@ export interface AsrCloudSettings {
   /** The provider a key was saved under; the wire itself is provider knowledge. */
   provider?: AsrCloudProvider
   /**
-   * The address of the OpenAI-compatible server; empty means its default on this machine. Doubao
-   * ignores it: a fixed wire must not become another vendor's wire because a URL was left behind.
+   * The address of the OpenAI-compatible server; empty means its default on this machine. Fixed
+   * wires ignore it: a fixed wire must not become another vendor's wire because a URL was left
+   * behind.
    */
   baseUrl?: string
   /**
    * The model id the OpenAI-compatible server answers to; empty means `whisper-1`. CrispASR
-   * ignores the id, while vLLM-style servers may require their own. Doubao ignores this too.
+   * ignores the id, while vLLM-style servers may require their own.
    */
   model?: string
   /**
@@ -157,8 +147,9 @@ export function normalizeAsrConfig(value: unknown): AsrConfig {
     cloud: provider
       ? {
           provider: provider.id,
-          // Kept across providers so switching away and back does not lose them; the OpenAI-
-          // compatible wire reads all three, while Doubao only takes the language hint.
+          // Kept across providers so switching away and back does not lose them; only the
+          // OpenAI-compatible wire reads the address, model and language hint — DeepSeek detects
+          // the language itself.
           ...(baseUrl ? { baseUrl } : {}),
           ...(model ? { model } : {}),
           ...(cloudLanguage ? { language: cloudLanguage } : {}),

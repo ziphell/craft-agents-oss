@@ -35,13 +35,11 @@ describe('asr_tool', () => {
       calls += 1
       return new Response(
         JSON.stringify({
-          result: {
-            text: 'hello world',
-            utterances: [{ start_time: 0, end_time: 1200, text: 'hello world' }],
-          },
-          audio_info: { duration: 1200 },
+          text: 'hello world',
+          duration: 1.2,
+          segments: [{ start: 0, end: 1.2, text: 'hello world' }],
         }),
-        { status: 200, headers: { 'X-Api-Status-Code': '20000000' } },
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
       )
     }) as unknown as typeof fetch
 
@@ -49,7 +47,7 @@ describe('asr_tool', () => {
     const result = await executeAsrToolCommand({
       command: ['transcribe', recording, '--out', out],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
+      config: asrConfig('cloud', { provider: 'openai' }),
       cloudKey: 'k',
       fetchImpl,
     })
@@ -69,17 +67,18 @@ describe('asr_tool', () => {
     const fetchImpl = (async () =>
       new Response(
         JSON.stringify({
-          result: { text: 'hello world', utterances: [{ start_time: 0, end_time: 1200, text: 'hello world' }] },
-          audio_info: { duration: 1200 },
+          text: 'hello world',
+          duration: 1.2,
+          segments: [{ start: 0, end: 1.2, text: 'hello world' }],
         }),
-        { status: 200, headers: { 'X-Api-Status-Code': '20000000' } },
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
       )) as unknown as typeof fetch
 
     const drills: Array<{ origin: string; parentRequestId?: string; prompt: string }> = []
     await executeAsrToolCommand({
       command: ['transcribe', recording],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
+      config: asrConfig('cloud', { provider: 'openai' }),
       cloudKey: 'k',
       fetchImpl,
       onDrillDown: (event) => drills.push(event),
@@ -106,7 +105,7 @@ describe('asr_tool', () => {
     const result = await executeAsrToolCommand({
       command: ['transcribe', recording],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
+      config: asrConfig('cloud', { provider: 'openai' }),
       cloudKey: 'k',
       fetchImpl,
       maskingEnabled: true,
@@ -124,16 +123,16 @@ describe('asr_tool', () => {
     let calls = 0
     const fetchImpl = (async () => {
       calls += 1
-      return new Response(JSON.stringify({ result: { text: 'hello' }, audio_info: { duration: 1000 } }), {
+      return new Response(JSON.stringify({ text: 'hello', duration: 1 }), {
         status: 200,
-        headers: { 'X-Api-Status-Code': '20000000' },
+        headers: { 'Content-Type': 'application/json' },
       })
     }) as unknown as typeof fetch
 
     const result = await executeAsrToolCommand({
       command: ['transcribe', recording],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
+      config: asrConfig('cloud', { provider: 'openai' }),
       cloudKey: 'k',
       fetchImpl,
       maskingEnabled: true,
@@ -157,7 +156,7 @@ describe('asr_tool', () => {
     const result = await executeAsrToolCommand({
       command: ['transcribe', recording, '--out', out],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
+      config: asrConfig('cloud', { provider: 'openai' }),
       cloudKey: 'k',
       fetchImpl,
     })
@@ -170,7 +169,7 @@ describe('asr_tool', () => {
     const asked = await executeAsrToolCommand({
       command: ['transcribe', recording, '--out', join(dir, 'a.srt'), '--format', 'xml'],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
+      config: asrConfig('cloud', { provider: 'openai' }),
       cloudKey: 'k',
       fetchImpl,
     })
@@ -231,15 +230,15 @@ describe('asr_tool', () => {
     const recording = join(dir, 'assets', 'c2.wav')
     writeFileSync(recording, 'not-really-wav')
     const fetchImpl = (async () =>
-      new Response(JSON.stringify({ result: { text: 'hello world' }, audio_info: { duration: 1200 } }), {
+      new Response(JSON.stringify({ text: 'hello world', duration: 1.2 }), {
         status: 200,
-        headers: { 'X-Api-Status-Code': '20000000' },
+        headers: { 'Content-Type': 'application/json' },
       })) as unknown as typeof fetch
 
     const result = await executeAsrToolCommand({
       command: ['transcribe', recording, '--format', 'json'],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
+      config: asrConfig('cloud', { provider: 'openai' }),
       cloudKey: 'k',
       fetchImpl,
     })
@@ -255,7 +254,7 @@ describe('asr_tool', () => {
       ok: true,
       text: 'hello world',
       utterances: [],
-      channel: '火山豆包（录音文件极速版）',
+      channel: 'OpenAI 兼容',
     })
     expect(payload.durationMs).toBe(1200)
   })
@@ -267,19 +266,17 @@ describe('asr_tool', () => {
     const fetchImpl = (async () =>
       new Response(
         JSON.stringify({
-          result: {
-            text: 'hello world',
-            utterances: [{ start_time: 0, end_time: 1200, text: 'hello world' }],
-          },
-          audio_info: { duration: 1200 },
+          text: 'hello world',
+          duration: 1.2,
+          segments: [{ start: 0, end: 1.2, text: 'hello world' }],
         }),
-        { status: 200, headers: { 'X-Api-Status-Code': '20000000' } },
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
       )) as unknown as typeof fetch
 
     const result = await executeAsrToolCommand({
       command: ['transcribe', recording, '--format', 'srt'],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
+      config: asrConfig('cloud', { provider: 'openai' }),
       cloudKey: 'k',
       fetchImpl,
     })
@@ -295,23 +292,10 @@ describe('asr_tool', () => {
     const result = await executeAsrToolCommand({
       command: ['transcribe', recording],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
+      config: asrConfig('cloud', { provider: 'deepseek' }),
       cloudKey: null,
     })
     expect(result.output).toContain('还没有密钥')
-  })
-
-  it('cloud transcription refuses a container the service cannot read', async () => {
-    mkdirSync(join(dir, 'assets'), { recursive: true })
-    const recording = join(dir, 'assets', 'b.m4a')
-    writeFileSync(recording, 'not-really-audio')
-    const result = await executeAsrToolCommand({
-      command: ['transcribe', recording],
-      workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
-      cloudKey: 'k',
-    })
-    expect(result.output).toContain('wav / mp3 / ogg')
   })
 
   it('separates a video soundtrack before transcribing it', async () => {
@@ -334,13 +318,11 @@ describe('asr_tool', () => {
       calls += 1
       return new Response(
         JSON.stringify({
-          result: {
-            text: 'hello world',
-            utterances: [{ start_time: 0, end_time: 1200, text: 'hello world' }],
-          },
-          audio_info: { duration: 1200 },
+          text: 'hello world',
+          duration: 1.2,
+          segments: [{ start: 0, end: 1.2, text: 'hello world' }],
         }),
-        { status: 200, headers: { 'X-Api-Status-Code': '20000000' } },
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
       )
     }) as unknown as typeof fetch
 
@@ -348,7 +330,7 @@ describe('asr_tool', () => {
     const result = await executeAsrToolCommand({
       command: ['transcribe', video],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
+      config: asrConfig('cloud', { provider: 'openai' }),
       cloudKey: 'k',
       fetchImpl,
       fns,
@@ -370,7 +352,7 @@ describe('asr_tool', () => {
     const result = await executeAsrToolCommand({
       command: ['transcribe', video],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'doubao' }),
+      config: asrConfig('cloud', { provider: 'openai' }),
       cloudKey: 'k',
     })
     expect(result.output).toContain('没有视频解码器')

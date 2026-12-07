@@ -20,7 +20,6 @@ import {
   readAsrCloudSecret,
   readAsrConfig,
   transcribeDeepseekOverApi,
-  transcribeDoubaoOverApi,
   transcribeInChunks,
   transcribeOpenAiOverApi,
   type AsrConfig,
@@ -28,15 +27,6 @@ import {
 } from '../media/index.ts'
 import { runBundledCliTool } from '../media/local-cli.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
-
-/** Containers each cloud wire reads; the local engine reads more. */
-function audioFormatOf(path: string): string | null {
-  const extension = path.split('.').pop()?.toLowerCase() ?? ''
-  if (extension === 'wav') return 'wav'
-  if (extension === 'mp3') return 'mp3'
-  if (extension === 'ogg' || extension === 'opus') return 'ogg'
-  return null
-}
 
 export interface TranscribeRequest {
   path: string
@@ -236,27 +226,9 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
       return { ok: true, result: combined, facts: { channel: provider.name, model: ready.model } }
     }
 
-    // The flash endpoint reads the container from the bytes, but only these three are offered.
-    if (!audioFormatOf(request.path)) {
-      return fail(
-        `云端识别只接受 wav / mp3 / ogg，${request.path} 不是其中之一。先用 \`recording_tool audio\`` +
-          ' 转成 wav，或把语音识别改成本地。',
-      )
-    }
-    const result = await transcribeDoubaoOverApi({
-      baseUrl: ready.baseUrl,
-      apiKey,
-      // The resource id is this API's model, and `auc_turbo` is what the flash endpoint accepts.
-      model: ready.model,
-      ...(ready.auth ? { auth: ready.auth } : {}),
-      ...(ready.submitPath ? { submitPath: ready.submitPath } : {}),
-      bytes: new Uint8Array(readFileSync(request.path)),
-      // `auto` is the absence of a hint; the adapter names Chinese apart and passes the rest as-is.
-      ...(request.language && request.language !== 'auto' ? { language: request.language } : {}),
-      ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
-    })
-    drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })
-    return { ok: true, result, facts: { channel: provider.name, model: ready.model } }
+    // The provider list is closed; a wire this build does not know is a settings file from
+    // another version, not a route to improvise.
+    return fail(`不支持的云端识别服务：${provider.name}。`)
   } catch (error) {
     const message =
       error instanceof MediaFailure
