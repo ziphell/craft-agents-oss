@@ -29,6 +29,10 @@ export function isAbsolutePath(p: string): boolean {
   if (!p) return false
   if (p.startsWith('/')) return true
   if (/^[A-Za-z]:[\\/]/.test(p)) return true
+  // A UNC path (`\\server\share\…`) is absolute too. Without this a network path the model named
+  // was read as relative, prefixed with the working directory, and turned into a path that cannot
+  // exist — the same failure the drive-letter check above was added for (#922/#875).
+  if (p.startsWith('\\\\')) return true
   return false
 }
 

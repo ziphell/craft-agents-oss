@@ -169,7 +169,10 @@ interface PathHit {
 }
 
 const isAbsolutePath = (path: string): boolean =>
-  /^[A-Za-z]:[\\/]/.test(path) || /^\/(?!\/)/.test(path) || /^~[\\/]/.test(path)
+  /^[A-Za-z]:[\\/]/.test(path) ||
+  /^\/(?!\/)/.test(path) ||
+  /^~[\\/]/.test(path) ||
+  path.startsWith('\\\\')
 
 /**
  * A string that is one path, resolved against the session's working directory when relative.
@@ -187,7 +190,11 @@ function wholePath(raw: string, baseDir?: string): PathHit | undefined {
   if (!isAbsolutePath(candidate)) {
     const relative = candidate.replace(/^\.\//, '')
     if (!baseDir || !relative.includes('/') || !/\.[A-Za-z0-9]{1,8}$/.test(relative)) return undefined
-    return { path: `${baseDir.replace(/[\\/]+$/, '')}/${relative}`, suffix }
+    // Spell the join the way the folder is spelled: a Windows base with a `/` glued on gave
+    // `C:\…\session/sub/a.md`, a shape no path on that machine has.
+    const separator = baseDir.includes('\\') ? '\\' : '/'
+    const spelled = relative.replace(/[\\/]+/g, separator)
+    return { path: `${baseDir.replace(/[\\/]+$/, '')}${separator}${spelled}`, suffix }
   }
   if (!/\.[A-Za-z0-9]{1,8}$/.test(candidate)) return undefined
   return { path: candidate, suffix }

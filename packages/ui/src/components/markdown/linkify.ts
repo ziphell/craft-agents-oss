@@ -209,6 +209,12 @@ export function detectLinks(text: string): DetectedLink[] {
     const path = fileMatch[1]
     if (!path) continue // Skip if no capture group
 
+    // A bare file name (`report.md`, `README.md`) names no location. With no folder in it there
+    // is nothing to resolve it against, so the click can only fall back to the conversation's own
+    // directory — where the model's file usually is not. The model writing a name is not the model
+    // naming a file; a path with a directory (`docs/plan.md`) still becomes a link.
+    if (!/[\\/]/.test(path)) continue
+
     // Calculate actual start position (after any leading whitespace/punctuation)
     const fullMatch = fileMatch[0]
     const pathOffset = fullMatch.indexOf(path)

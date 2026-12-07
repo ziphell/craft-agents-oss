@@ -31,6 +31,10 @@ describe('isAbsolutePath', () => {
     expect(isAbsolutePath('D:/data/file.pdf')).toBe(true)
   })
 
+  it('accepts Windows UNC paths', () => {
+    expect(isAbsolutePath('\\\\fileserver\\team\\a.txt')).toBe(true)
+  })
+
   it('rejects filename-only / relative / empty paths', () => {
     expect(isAbsolutePath('image.png')).toBe(false)
     expect(isAbsolutePath('./image.png')).toBe(false)

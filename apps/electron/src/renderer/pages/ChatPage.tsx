@@ -412,9 +412,12 @@ const ChatPage = React.memo(function ChatPage({ sessionId, assistantHeader }: Ch
         const baseDir = workingDirectory || activeWorkspace?.rootPath
         if (!baseDir) return path
 
-        const cleanedBase = baseDir.replace(/\/+$/, '')
-        const cleanedPath = path.replace(/^\.\//, '')
-        return `${cleanedBase}/${cleanedPath}`
+        // Join with the separator the folder itself uses. Pinning `/` on a Windows folder wrote
+        // `C:\Users\…\session/docs/plan.md` — neither the path on disk nor one any tool meant.
+        const separator = baseDir.includes('\\') ? '\\' : '/'
+        const cleanedBase = baseDir.replace(/[\\/]+$/, '')
+        const cleanedPath = path.replace(/^\.[\\/]/, '').replace(/[\\/]+/g, separator)
+        return `${cleanedBase}${separator}${cleanedPath}`
       })()
 
       // Smart fallback for missing files in AI output:

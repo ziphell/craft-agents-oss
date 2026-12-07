@@ -229,8 +229,10 @@ describe('preprocessLinks', () => {
       expect(preprocessLinks('Draw it in draw.io')).toBe('Draw it in draw.io')
     })
 
-    it('leaves a bare file name to the file-path pass', () => {
-      expect(preprocessLinks('See README.md for details')).toBe('See [README.md](README.md) for details')
+    it('leaves a bare file name as text — a name is not a location', () => {
+      // With no folder in it, the click can only be resolved against the conversation's own
+      // directory, which is where the model's file usually is not.
+      expect(preprocessLinks('See README.md for details')).toBe('See README.md for details')
     })
 
     it('wraps bare URL but preserves adjacent markdown link', () => {
@@ -455,8 +457,8 @@ describe('detectLinks', () => {
     expect(links[0]!.type).toBe('url')
   })
 
-  it('reads names with file-extension TLDs as file paths, not domains', () => {
-    expect(detectLinks('The file is deploy.sh and the doc is README.md').map(l => l.type)).toEqual(['file', 'file'])
+  it('leaves names with file-extension TLDs as text — they are neither domains nor locations', () => {
+    expect(detectLinks('The file is deploy.sh and the doc is README.md')).toHaveLength(0)
   })
 
   it('strips trailing ** from bold-wrapped URL', () => {
@@ -553,9 +555,9 @@ describe('detectLinks', () => {
     it('detects a rooted POSIX path with spaces, but never a bare relative one', () => {
       const rooted = '/Users/ryan/My Documents/final report.md'
       expect(detectLinks(`Open ${rooted} for details`).map((l) => l.url)).toEqual([rooted])
-      // `notes and a.md` is prose: there is no root to tell its spaces from the sentence's.
-      expect(detectLinks('see notes and a.md')).toHaveLength(1)
-      expect(detectLinks('see notes and a.md')[0]!.url).toBe('a.md')
+      // `notes and a.md` is prose: there is no root to tell its spaces from the sentence's, and
+      // the bare name is not a location either.
+      expect(detectLinks('see notes and a.md')).toHaveLength(0)
     })
 
     it('keeps the whole path in one link, destination bracketed so markdown does not split it', () => {
