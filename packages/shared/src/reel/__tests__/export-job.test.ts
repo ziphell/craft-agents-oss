@@ -1,18 +1,22 @@
 import { describe, expect, test } from 'bun:test'
-import type { EditDocument } from '../document.ts'
-import type { EditOverlay } from '../overlay.ts'
+import type { EditDocument, EditTrack } from '../document.ts'
 import { exportPlanOf } from '../export-job.ts'
 
 const pathOf = (src: string) => `/project/${src}`
 
-const doc = (tracks: EditDocument['tracks']): EditDocument => ({
-  schemaVersion: 1,
+const doc = (tracks: EditTrack[]): EditDocument => ({
+  schemaVersion: 3,
   revision: 1,
   name: '预告',
   settings: { width: 1080, height: 1920, frameRate: 30 },
-  tracks,
-  overlays: [
-    { id: 'ov-1', kind: 'media', src: 'assets/pip.mp4', start: 1, duration: 2 } as EditOverlay,
+  tracks: [
+    ...tracks,
+    {
+      id: 'graphics-1',
+      kind: 'graphics',
+      clips: [],
+      items: [{ id: 'ov-1', kind: 'media', src: 'assets/pip.mp4', start: 1, duration: 2 }],
+    },
   ],
 })
 
@@ -41,12 +45,14 @@ describe('exportPlanOf', () => {
               freeze: true,
             },
           ],
+          items: [],
         },
         {
           id: 'video-2',
           kind: 'video',
           hidden: true,
           clips: [{ id: 'c2', src: 'assets/b.png', start: 1, in: 0, duration: 2 }],
+          items: [],
         },
       ]),
       pathOf,
@@ -88,6 +94,7 @@ describe('exportPlanOf', () => {
           id: 'video-1',
           kind: 'video',
           clips: [{ id: 'c1', src: 'assets/a.mp4', start: 0, in: 0, duration: 2 }],
+          items: [],
         },
       ]),
       pathOf,
@@ -109,6 +116,7 @@ describe('exportPlanOf', () => {
           id: 'video-1',
           kind: 'video',
           clips: [{ id: 'c1', src: 'assets/a.mp4', start: 0, in: 0, duration: 2 }],
+          items: [],
         },
       ]),
       pathOf,
@@ -131,17 +139,20 @@ describe('exportPlanOf', () => {
           kind: 'video',
           solo: true,
           clips: [{ id: 'c1', src: 'assets/a.mp4', start: 0, in: 0, duration: 2 }],
+          items: [],
         },
         {
           id: 'audio-1',
           kind: 'audio',
           clips: [{ id: 'c2', src: 'assets/music.mp3', start: 0, in: 0, duration: 2, volume: 0.6 }],
+          items: [],
         },
         {
           id: 'audio-2',
           kind: 'audio',
           muted: true,
           clips: [{ id: 'c3', src: 'assets/room.wav', start: 0, in: 0, duration: 2 }],
+          items: [],
         },
       ]),
       pathOf,

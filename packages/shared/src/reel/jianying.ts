@@ -20,12 +20,14 @@ import {
   clipSpeed,
   clipVolume,
   durationOf,
+  itemsOf,
   tracksOf,
   trackAudible,
   type EditClip,
   type EditDocument,
   type EditTrack,
 } from './document.ts'
+import { renderItemsOf } from './render-clips.ts'
 import { resolveOverlayBox, resolveTextStyle, type EditOverlay } from './overlay.ts'
 
 export type JianyingFlavor = 'jianying' | 'capcut'
@@ -598,8 +600,8 @@ export function toJianyingDraft(doc: EditDocument, options: JianyingOptions = {}
   }
 
   // ── Text overlays, one track per overlapping group ──────────────────────────────────────────
-  const texts = doc.overlays.filter(
-    (overlay) => overlay.kind === 'text' && (overlay.text ?? '').trim() && overlay.duration > 0,
+  const texts = renderItemsOf(doc).filter(
+    (overlay) => overlay.kind !== 'media' && (overlay.text ?? '').trim() && overlay.duration > 0,
   )
   let textRender = TEXT_RENDER_BASE
   for (const lane of textLanes(texts)) {
@@ -670,10 +672,10 @@ export function toJianyingDraft(doc: EditDocument, options: JianyingOptions = {}
   }
 
   // ── What this draft cannot carry, said plainly ──────────────────────────────────────────────
-  if (doc.overlays.some((overlay) => overlay.kind === 'media')) {
+  if (itemsOf(doc).some((overlay) => overlay.kind === 'media')) {
     warnings.push('画中画素材未随草稿导出，需要时请在剪映中重新添加')
   }
-  if (doc.overlays.some((overlay) => overlay.animation)) {
+  if (itemsOf(doc).some((overlay) => overlay.animation)) {
     warnings.push('文字动画未随草稿导出，可在剪映中重新选择')
   }
   if (doc.tracks.some((track) => track.clips.some((clip) => clip.transition))) {

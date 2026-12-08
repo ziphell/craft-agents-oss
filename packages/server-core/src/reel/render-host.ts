@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync }
 import { unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { renderClipsOf } from '@craft-agent/shared/reel/render-clips'
+import { renderClipsOf, renderItemsOf } from '@craft-agent/shared/reel/render-clips'
 import { setReelAudio, type ReelAudioReader, type ReelAudioResult } from '@craft-agent/shared/reel/audio'
 import {
   setReelExportHost,
@@ -389,7 +389,7 @@ async function snapshotViaHost(launcher: ReelLauncher, input: ReelSnapshotInput)
       JSON.stringify({
         // Sources become absolute here: the page has no project folder and no roots.
         clips: clips.map((clip) => ({ ...clip, path: input.pathOf(clip.path) })),
-        overlays: input.document.overlays.map((overlay) =>
+        overlays: renderItemsOf(input.document).map((overlay) =>
           overlay.src ? { ...overlay, src: input.pathOf(overlay.src) } : overlay,
         ),
         width: input.document.settings.width,

@@ -48,7 +48,11 @@ import {
   findClip,
   findOverlay,
   insertFreezeFrame,
+  isItemTrackKind,
   isKeyframeEasing,
+  itemFitsTrack,
+  itemTracksOf,
+  itemsOf,
   markersOf,
   masksOf,
   MIN_CLIP,
@@ -119,7 +123,6 @@ import type { AudioEffect } from '@craft-agent/shared/reel/audio-effects'
 import {
   cuesFromOverlays,
   formatSrt,
-  isSubtitleOverlay,
   normalizeCues,
   overlaysFromCues,
   parseSrt,
@@ -218,9 +221,10 @@ const HELP = [
   '                                        only that slice and starts the file at 0; several',
   '                                        presets render several files (竖屏 + 方形…)',
   '  export --status [<id>] / export --cancel <id>',
-  '  subtitles [--out <path>]              SRT',
-  '  subtitles --auto (--src <path> | --clip <id>) [--language zh|en|…] [--preset <name>]',
-  '         [--replace]                    speech → subtitle overlays in one call',
+  '  subtitles [--track <id>] [--out <path>]',
+  '                                        SRT from every caption track, or one named track',
+  '  subtitles --auto (--src <path> | --clip <id>) [--track <id>] [--language zh|en|…]',
+  '         [--preset <name>] [--replace]  speech → subtitle overlays on that track',
   '  fcpxml [--out <path>]                 FCPXML 1.9 for FCP / Resolve / Premiere',
   '  jianying [--flavor jianying|capcut] [--name <draft>]',
   '                                        剪映 / CapCut 草稿（需桌面端；装进草稿列表）',
@@ -233,8 +237,11 @@ const HELP = [
   '',
   'Captions & voice',
   '  Speech → subtitles: `subtitles --auto --clip <id>` (or --src <path>) — one call; --replace',
-  '  clears the old transcript first. A host without a recogniser can still do it in two:',
+  '  clears that caption track first. A host without a recogniser can still do it in two:',
   '  `asr_tool transcribe <file> --format srt --out x.srt`, then `apply add_subtitles`.',
+  '  Captions live on caption tracks; titles/花字 live on text tracks; PiP on graphics tracks.',
+  '  `add_track { kind: "caption" }` adds a second language; `--track` / `trackId` scopes a',
+  '  caption batch to one track, and each track exports its own SRT.',
   '  Voice-over: `voice --text "…" [--voice <id>] [--speed 1.0] [--instructions "温柔自然"]`',
   '  — 火山 Seed TTS writes the file and places it on an audio track; `--subtitles` also lays',
   '  the script down. Duck the music under it with `apply_ducking` afterwards.',
@@ -254,9 +261,10 @@ const HELP = [
   '              set_overlay_frame, set_mask, clear_mask',
   '  sound       set_audio, detach_audio, set_fade, set_track_audio, set_automation,',
   '              apply_ducking, clear_ducking, set_audio_effect',
-  '  text        add_overlay, add_subtitles, update_overlay, remove_overlay, clear_subtitles,',
-  '              shift_subtitles, replace_subtitle_text, dedupe_subtitles, style_subtitles',
-  '  tracks      set_track, move_track, add_track, remove_track',
+  '  text        add_overlay, add_subtitles, update_overlay, move_overlay, remove_overlay,',
+  '              clear_subtitles, shift_subtitles, replace_subtitle_text, dedupe_subtitles,',
+  '              style_subtitles',
+  '  tracks      set_track, move_track, add_track (video|audio|caption|text|graphics), remove_track',
   '  document    rename, set_settings, add_marker, rename_marker, remove_marker',
   '  transition  set_transition, clear_transition',
   '',
@@ -315,12 +323,13 @@ const HELP_DETAIL = [
   '  export --status [<id>]                how a render is doing; no id lists this conversation’s',
   '                                        exports',
   '  export --cancel <id>                  stop a render; the partial file is removed',
-  '  subtitles [--file <path>] [--out <path>]',
-  '                                        the cut’s subtitles as SRT (stdout, or written to --out)',
-  '  subtitles --auto [--src <path> | --clip <id>] [--language zh|en|…] [--preset <name>]',
-  '           [--replace]',
+  '  subtitles [--file <path>] [--track <id>] [--out <path>]',
+  '                                        the cut’s subtitles as SRT from every caption track,',
+  '                                        or from the one --track names (stdout, or --out)',
+  '  subtitles --auto [--src <path> | --clip <id>] [--track <id>] [--language zh|en|…]',
+  '           [--preset <name>] [--replace]',
   '                                        transcribe a source with the person’s speech settings',
-  '                                        and write the cues onto the subtitle layer; --clip maps',
+  '                                        and write the cues onto that caption track; --clip maps',
   '                                        source seconds through that clip’s window and speed',
   '  voice --text "…" | --text-file <path> [--voice <id>] [--language zh-CN|…]',
   '        [--speed 0.5-2] [--instructions "温柔自然,…"] [--track <id>] [--at <s>]',
@@ -344,6 +353,9 @@ const HELP_DETAIL = [
   'keyframe times — to the nearest frame of settings.frameRate (0.25s at 30fps lands on 0.2667s),',
   'while a source `in` is left as written because it addresses another file’s timebase. `state --json`',
   'carries the exact numbers; the text view rounds to two decimals.',
+  'Tracks are video | audio | caption | text | graphics. Caption, text and graphics tracks carry',
+  'no clips — their items live inside the track as `items`. A later track paints above an earlier',
+  'one; item tracks always paint above the picture. Each track has hidden / locked flags.',
   '`add_clip` may omit `duration`: the host reads it from the container and the window runs from',
   '`in` to the end of the file, so a batch of sources is one probe rather than one guess per clip.',
   '',
@@ -371,14 +383,19 @@ const HELP_DETAIL = [
   '`rename_marker` ({ markerId, name }) and `remove_marker` ({ markerId }), with the ids listed by',
   '`state`. They are the chapter list a person sees and the handles a range export uses.',
   '',
-  'Overlays are the track above the picture — subtitles, styled text and picture-in-picture — and',
-  'they are the same objects the panel edits. Subtitles usually arrive from speech recognition as',
-  'SRT; `add_subtitles` turns cues into one overlay per line.',
-  'A batch can tidy the transcript without touching titles or 花字: `shift_subtitles` moves every',
-  'subtitle by `by` seconds, `replace_subtitle_text` rewords them, `dedupe_subtitles` drops the',
+  'Items live on caption, text and graphics tracks — the lanes above the picture. A caption track',
+  'holds dialogue cues; a text track holds titles and 花字; a graphics track holds picture-in-picture',
+  'boxes. Items are contained by their lane, so a track\'s `hidden` / `locked` flags apply to them.',
+  'Subtitles usually arrive from speech recognition as SRT; `add_subtitles` turns cues into one',
+  'caption per line on the named (or first) caption track. Add a second language with',
+  '`add_track { kind: "caption" }`, then place its cues with `trackId`.',
+  'A batch can tidy one transcript without touching titles or 花字: `shift_subtitles` moves every',
+  'caption by `by` seconds, `replace_subtitle_text` rewords them, `dedupe_subtitles` drops the',
   'shorter copy of a repeated line, and `style_subtitles` merges one style into all of them. Each',
-  'accepts optional `from` / `to` timeline seconds to limit the window. Re-transcribing is',
-  '`clear_subtitles` (same range) followed by `add_subtitles`, so the old lines do not stack.',
+  'accepts optional `from` / `to` timeline seconds and a `trackId` to limit the batch. Re-transcribing',
+  'is `clear_subtitles` (same range/track) followed by `add_subtitles`, so the old lines do not stack.',
+  '`move_overlay` moves an item to another matching lane; `add_overlay.trackId` picks one at',
+  'creation. A track paints above the ones before it, and `state` names each item\'s lane.',
   'A text overlay can arrive and leave — `animation: { preset, inDuration?, outDuration? }` with',
   'fade / slide-left / slide-right / slide-up / slide-down / scale / typewriter — and `state` prints',
   'the preset it carries. Preview and export evaluate the same formula.',
@@ -498,7 +515,7 @@ const HELP_DETAIL = [
   '`flipX: true` to mirror the picture horizontally (a keyframed flip switches halfway through).',
   '',
   'Operations (a batch of 1–50):',
-  '  { "op": "add_track",   "kind": "video" | "audio" }',
+  '  { "op": "add_track",   "kind": "video" | "audio" | "caption" | "text" | "graphics" }',
   '  { "op": "add_clip",    "src": "assets/a.mp4", "duration": 4.2, "in": 0, "start": 0, "trackId": "video-1", "volume": 0.8 }',
   '  { "op": "move_clip",   "id": "clip-1", "start": 4.5 }',
   '  { "op": "trim_clip",   "id": "clip-1", "head": 1.2, "tail": 0.8 }',
@@ -511,19 +528,20 @@ const HELP_DETAIL = [
   '  { "op": "auto_edit",   "trackId": "video-1", "mode": "downbeats", "sources": [{ "src": "assets/a.mp4", "duration": 8 }],',
   '      "downbeats": [0, 2, 4, 6] }',
   '  { "op": "remove_clip", "id": "clip-1" }',
-  '  { "op": "add_overlay", "overlay": { "kind": "text", "text": "你好", "start": 0, "duration": 2, "preset": "subtitle" } }',
+  '  { "op": "add_overlay", "overlay": { "kind": "caption", "text": "你好", "start": 0, "duration": 2, "preset": "subtitle", "trackId": "caption-1" } }',
   '  { "op": "add_overlay", "overlay": { "template": "impact", "text": "第 1 集", "start": 0, "duration": 3 } }',
   '  { "op": "add_overlay", "overlay": { "kind": "media", "src": "assets/face.mp4", "start": 1, "duration": 4, "box": { "x": 0.7, "y": 0.06, "w": 0.26, "h": 0.26 } } }',
-  '  { "op": "add_subtitles", "path": "assets/voice.srt" }',
+  '  { "op": "add_subtitles", "path": "assets/voice.srt", "trackId": "subtitle-1" }',
   '  { "op": "add_subtitles", "srt": "1\\n00:00:01,000 --> 00:00:03,000\\n你好\\n" }',
   '  { "op": "add_subtitles", "cues": [{ "start": 1, "end": 3, "text": "你好" }], "style": { "fontSize": 54 } }',
-  '  { "op": "shift_subtitles", "by": 0.4 }',
+  '  { "op": "shift_subtitles", "by": 0.4, "trackId": "subtitle-1" }',
   '  { "op": "clear_subtitles" }',
   '  { "op": "clear_subtitles", "from": 10, "to": 20 }',
   '  { "op": "replace_subtitle_text", "find": "AI", "replace": "人工智能", "wholeWords": true }',
   '  { "op": "dedupe_subtitles", "window": 0.05 }',
   '  { "op": "style_subtitles", "style": { "fontSize": 52, "backgroundColor": "rgba(0,0,0,0.6)" } }',
   '  { "op": "update_overlay", "id": "ov-1", "change": { "text": "改一句", "start": 1 } }',
+  '  { "op": "move_overlay", "id": "ov-1", "trackId": "subtitle-2" }',
   '  { "op": "remove_overlay", "id": "ov-1" }',
   '  { "op": "set_audio",   "id": "clip-1", "volume": 0.6, "muted": false }',
   '  { "op": "detach_audio", "id": "clip-1" }',
@@ -750,15 +768,17 @@ function summarize(path: string, doc: EditDocument): string {
     }
   }
   if (clipsOf(doc).length === 0) lines.push('  (empty — add media in the panel, or with add_clip)')
-  for (const overlay of doc.overlays) {
-    const label = overlay.kind === 'media' ? overlay.src : JSON.stringify(overlay.text ?? '')
-    const level = resolveOverlayVolume(overlay)
-    const audio = overlay.kind === 'media' ? (level > 0 ? ` · vol ${Math.round(level * 100)}%` : ' · silent') : ''
-    const animation = overlay.animation ? ` · ${overlay.animation.preset}` : ''
-    const frame = overlay.frame ? ` · frame ${overlay.frame.width}px` : ''
-    lines.push(
-      `  ${overlay.id} (${overlay.kind}${overlay.preset ? `/${overlay.preset}` : ''})  start ${overlay.start.toFixed(2)}s (f${Math.round(overlay.start * fps)}) · ${overlay.duration.toFixed(2)}s (${Math.round(overlay.duration * fps)}f)${audio}${animation}${frame}  ${label}`,
-    )
+  for (const track of itemTracksOf(doc)) {
+    for (const overlay of track.items) {
+      const label = overlay.kind === 'media' ? overlay.src : JSON.stringify(overlay.text ?? '')
+      const level = resolveOverlayVolume(overlay)
+      const audio = overlay.kind === 'media' ? (level > 0 ? ` · vol ${Math.round(level * 100)}%` : ' · silent') : ''
+      const animation = overlay.animation ? ` · ${overlay.animation.preset}` : ''
+      const frame = overlay.frame ? ` · frame ${overlay.frame.width}px` : ''
+      lines.push(
+        `  ${overlay.id} (${overlay.kind}${overlay.preset ? `/${overlay.preset}` : ''}) @ ${track.id}  start ${overlay.start.toFixed(2)}s (f${Math.round(overlay.start * fps)}) · ${overlay.duration.toFixed(2)}s (${Math.round(overlay.duration * fps)}f)${audio}${animation}${frame}  ${label}`,
+      )
+    }
   }
   for (const marker of markersOf(doc)) {
     lines.push(
@@ -781,20 +801,55 @@ function summarize(path: string, doc: EditDocument): string {
  * `add_overlay` and `add_subtitles`, so a cue and a hand-made box take the same path in.
  */
 function appendOverlay(doc: EditDocument, raw: unknown): EditDocument {
-  const normalized = normalizeOverlay(raw, doc.overlays.length)
-  if (!normalized) throw new Error('an overlay needs text (text) or src (media)')
-  const used = new Set(doc.overlays.map((overlay) => overlay.id))
+  const all = itemsOf(doc)
+  const requestedTrack =
+    raw && typeof raw === 'object' && typeof (raw as { trackId?: unknown }).trackId === 'string'
+      ? String((raw as { trackId: string }).trackId).trim()
+      : ''
+  const normalized = normalizeOverlay(raw, all.length)
+  if (!normalized) throw new Error('an overlay needs text (caption|text) or src (media)')
+  const used = new Set(all.map((overlay) => overlay.id))
   let overlayId = normalized.id
   let suffix = 2
   while (used.has(overlayId)) {
-    overlayId = `ov-${doc.overlays.length + suffix}`
+    overlayId = `ov-${all.length + suffix}`
     suffix += 1
   }
-  return addOverlay(doc, { ...normalized, id: overlayId })
+  return addOverlay(doc, {
+    ...normalized,
+    id: overlayId,
+    ...(requestedTrack ? { trackId: requestedTrack } : {}),
+  })
 }
 
 /** The optional `from` / `to` window a subtitle batch may carry. */
-function subtitleRange(op: Record<string, unknown>): { from?: number; to?: number } {
+/**
+ * The caption track an op names. Omitted means every caption track for a batch edit; callers
+ * that place new cues ask for the first caption track instead.
+ */
+function subtitleTrackId(
+  doc: EditDocument,
+  op: Record<string, unknown>,
+  fallback = false,
+): string | undefined {
+  const raw = typeof op.trackId === 'string' ? op.trackId.trim() : ''
+  if (!raw) {
+    return fallback ? doc.tracks.find((track) => track.kind === 'caption')?.id : undefined
+  }
+  const track = doc.tracks.find((candidate) => candidate.id === raw)
+  if (!track) throw new Error(`no track ${raw} in this cut`)
+  if (track.kind !== 'caption') {
+    throw new Error(`track ${raw} is a ${track.kind} track; subtitles need a caption track`)
+  }
+  return track.id
+}
+
+/** The optional `from` / `to` window and `trackId` a subtitle batch may carry. */
+function subtitleRange(
+  doc: EditDocument,
+  op: Record<string, unknown>,
+  fallbackTrack = false,
+): { from?: number; to?: number; trackId?: string } {
   const read = (key: 'from' | 'to'): number | undefined => {
     if (op[key] === undefined) return undefined
     const value = Number(op[key])
@@ -803,7 +858,12 @@ function subtitleRange(op: Record<string, unknown>): { from?: number; to?: numbe
   }
   const from = read('from')
   const to = read('to')
-  return { ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) }
+  const trackId = subtitleTrackId(doc, op, fallbackTrack)
+  return {
+    ...(from !== undefined ? { from } : {}),
+    ...(to !== undefined ? { to } : {}),
+    ...(trackId !== undefined ? { trackId } : {}),
+  }
 }
 
 export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs): Promise<ToolResult> {
@@ -1110,7 +1170,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
     if (!render) {
       return fail('这个宿主没有画面渲染器：快照要由桌面端窗口或渲染宿主来画，这里只有文件。')
     }
-    if (clipsOf(doc).length === 0 && doc.overlays.length === 0) {
+    if (clipsOf(doc).length === 0 && itemsOf(doc).length === 0) {
       return fail('This cut is empty — add a clip before asking to look at a frame.')
     }
     const clipFlag = (flags.get('clip') ?? '').trim()
@@ -1197,7 +1257,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
       return fail('这个宿主没有渲染器：导出要由桌面端窗口来编码，这里只有文件。')
     }
 
-    if (clipsOf(doc).length === 0 && doc.overlays.length === 0) {
+    if (clipsOf(doc).length === 0 && itemsOf(doc).length === 0) {
       return fail('This cut is empty — add a clip before exporting.')
     }
 
@@ -1219,8 +1279,8 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
       }
       const clippedTo = Math.min(to, total)
       exportDoc = sliceDocument(doc, from, clippedTo)
-      if (clipsOf(exportDoc).length === 0 && exportDoc.overlays.length === 0) {
-        return fail(`That range (${from}s–${clippedTo.toFixed(2)}s) covers no clips or overlays.`)
+      if (clipsOf(exportDoc).length === 0 && itemsOf(exportDoc).length === 0) {
+        return fail(`That range (${from}s–${clippedTo.toFixed(2)}s) covers no clips or items.`)
       }
       range = { from, to: clippedTo }
     }
@@ -1457,14 +1517,27 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
         `Unknown subtitle preset ${presetFlag}. Choose: ${Object.keys(TEXT_PRESETS).join(', ')}.`,
       )
     }
-    // `--replace` is the retake path: re-transcribing should not stack the old lines.
+    const trackFlag = (flags.get('track') ?? '').trim()
+    let subtitleTrack: string | undefined
+    if (trackFlag) {
+      const track = doc.tracks.find((candidate) => candidate.id === trackFlag)
+      if (!track) return fail(`No track ${trackFlag} in this cut.`)
+      if (track.kind !== 'caption') {
+        return fail(`${trackFlag} is a ${track.kind} track; subtitles live on caption tracks.`)
+      }
+      subtitleTrack = track.id
+    } else {
+      subtitleTrack = doc.tracks.find((track) => track.kind === 'caption')?.id
+    }
+    // `--replace` is the retake path: re-transcribing should not stack the old lines. It only
+    // clears the target track, so a second language keeps its own captions.
     let next = flags.has('replace')
-      ? { ...doc, overlays: doc.overlays.filter((overlay) => !isSubtitleOverlay(overlay)) }
+      ? clearSubtitles(doc, subtitleTrack ? { trackId: subtitleTrack } : undefined)
       : doc
     for (const overlay of overlaysFromCues(cues, {
       ...(presetFlag ? { preset: presetFlag as TextPreset } : {}),
     })) {
-      next = addOverlay(next, overlay)
+      next = addOverlay(next, subtitleTrack ? { ...overlay, trackId: subtitleTrack } : overlay)
     }
     next = quantizeDocument(next)
     const written: EditDocument = { ...next, revision: doc.revision + 1 }
@@ -1605,10 +1678,13 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
           cursor += span
         }
       }
+      const subtitleTrack = next.tracks.find((candidate) => candidate.kind === 'caption')?.id
       if (flags.has('replace')) {
-        next = { ...next, overlays: next.overlays.filter((overlay) => !isSubtitleOverlay(overlay)) }
+        next = clearSubtitles(next, subtitleTrack ? { trackId: subtitleTrack } : undefined)
       }
-      for (const overlay of overlaysFromCues(cues)) next = addOverlay(next, overlay)
+      for (const overlay of overlaysFromCues(cues)) {
+        next = addOverlay(next, subtitleTrack ? { ...overlay, trackId: subtitleTrack } : overlay)
+      }
       cueCount = cues.length
     }
 
@@ -1624,10 +1700,22 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
 
   // Subtitles out: the same overlays the panel shows, as SRT another tool can take.
   if (verb === 'subtitles') {
-    const cues = cuesFromOverlays(doc.overlays)
+    const trackFlag = (flags.get('track') ?? '').trim()
+    let subtitleTrack: string | undefined
+    if (trackFlag) {
+      const track = doc.tracks.find((candidate) => candidate.id === trackFlag)
+      if (!track) return fail(`No track ${trackFlag} in this cut.`)
+      if (track.kind !== 'caption') {
+        return fail(`${trackFlag} is a ${track.kind} track; subtitles live on caption tracks.`)
+      }
+      subtitleTrack = track.id
+    }
+    const cues = cuesFromOverlays(subtitleOverlaysOf(doc, subtitleTrack))
     if (cues.length === 0) {
       return text(
-        'This cut has no subtitle overlays yet. Add them with add_subtitles (srt, path or cues), or import an .srt in the panel.',
+        subtitleTrack
+          ? `Track ${subtitleTrack} has no subtitle overlays yet. Add them with add_subtitles, or import an .srt in the panel.`
+          : 'This cut has no subtitle overlays yet. Add them with add_subtitles (srt, path or cues), or import an .srt in the panel.',
       )
     }
     const requested = (flags.get('format') ?? '').trim().toLowerCase()
@@ -1817,8 +1905,21 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
       }
       switch (op.op) {
         case 'add_track': {
-          const kind = op.kind === 'audio' ? 'audio' : op.kind === 'video' ? 'video' : null
-          if (!kind) throw new Error('add_track needs kind: "video" or "audio"')
+          const kind =
+            op.kind === 'audio'
+              ? 'audio'
+              : op.kind === 'video'
+                ? 'video'
+                : op.kind === 'caption'
+                  ? 'caption'
+                  : op.kind === 'text'
+                    ? 'text'
+                    : op.kind === 'graphics'
+                      ? 'graphics'
+                      : null
+          if (!kind) {
+            throw new Error('add_track needs kind: "video", "audio", "caption", "text" or "graphics"')
+          }
           next = addTrack(next, kind)
           break
         }
@@ -1862,7 +1963,11 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
           if (trackId && !next.tracks.some((track) => track.id === trackId)) {
             throw new Error(`no track ${trackId} in this cut`)
           }
-          if (trackId && next.tracks.find((track) => track.id === trackId)?.locked) {
+          const targetTrack = trackId ? next.tracks.find((track) => track.id === trackId) : undefined
+          if (targetTrack && isItemTrackKind(targetTrack.kind)) {
+            throw new Error(`track ${trackId} is a ${targetTrack.kind} track; media needs a video or audio track`)
+          }
+          if (targetTrack?.locked) {
             throw new Error(`track ${trackId} is locked (unlock it with set_track)`)
           }
           // A cut stores an absolute path: `assets/a.mp4` is resolved once, here, not on every read.
@@ -2121,7 +2226,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
         case 'add_overlay': {
           const raw = op.overlay
           if (!raw || typeof raw !== 'object') {
-            throw new Error('add_overlay needs an overlay object (kind text|media, start, duration; text or src)')
+            throw new Error('add_overlay needs an overlay object (kind caption|text|media, start, duration; text or src)')
           }
           const input = raw as Record<string, unknown>
           const templateId = typeof input.template === 'string' ? input.template : ''
@@ -2150,6 +2255,38 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
                   : {}),
               }
             : rest
+          // A caller that names no kind gets the obvious one: a source is a picture-in-picture,
+          // the subtitle preset is dialogue, anything else is a title.
+          const statedKind = (overlay as { kind?: string }).kind
+          if (!template && statedKind === undefined) {
+            const source = (overlay as { src?: unknown }).src
+            const preset = (overlay as { preset?: unknown }).preset
+            ;(overlay as { kind: string }).kind =
+              typeof source === 'string' && source.trim()
+                ? 'media'
+                : preset === 'subtitle'
+                  ? 'caption'
+                  : 'text'
+          }
+          const statedTrackId =
+            typeof (overlay as Record<string, unknown>).trackId === 'string'
+              ? String((overlay as Record<string, unknown>).trackId).trim()
+              : ''
+          if (statedTrackId) {
+            const track = next.tracks.find((candidate) => candidate.id === statedTrackId)
+            if (!track) throw new Error(`no track ${statedTrackId} in this cut`)
+            const kind =
+              (overlay as { kind?: string }).kind === 'media'
+                ? 'media'
+                : (overlay as { kind?: string }).kind === 'caption'
+                  ? 'caption'
+                  : 'text'
+            if (!itemFitsTrack({ kind }, track.kind)) {
+              throw new Error(
+                `overlay kind ${kind} cannot sit on ${track.id} (${track.kind}); use a ${kind === 'media' ? 'graphics' : kind} track`,
+              )
+            }
+          }
           next = appendOverlay(next, absoluteOverlaySource(overlay, roots))
           break
         }
@@ -2169,36 +2306,39 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
               'add_subtitles needs srt text, a path to an .srt file, or cues[{start,end,text}] — and found no cues',
             )
           }
+          const trackId = subtitleTrackId(next, op, true)
           const style = op.style && typeof op.style === 'object' ? (op.style as TextStyle) : undefined
           for (const overlay of overlaysFromCues(cues, {
             ...(typeof op.preset === 'string' ? { preset: op.preset as TextPreset } : {}),
             ...(style ? { style } : {}),
-            ...(typeof op.z === 'number' && Number.isFinite(op.z) ? { z: op.z } : {}),
           })) {
-            next = appendOverlay(next, overlay)
+            next = appendOverlay(next, trackId ? { ...overlay, trackId } : overlay)
           }
           break
         }
         case 'clear_subtitles': {
-          const before = subtitleOverlaysOf(next).length
+          const range = subtitleRange(next, op)
+          const before = subtitleOverlaysOf(next, range.trackId).length
           if (before === 0) throw new Error('this cut has no subtitle overlays to clear')
-          next = clearSubtitles(next, subtitleRange(op))
-          if (subtitleOverlaysOf(next).length === before) {
+          next = clearSubtitles(next, range)
+          if (subtitleOverlaysOf(next, range.trackId).length === before) {
             throw new Error('clear_subtitles found no subtitle starting inside that from/to range')
           }
           break
         }
         case 'shift_subtitles': {
-          if (subtitleOverlaysOf(next).length === 0) {
+          const range = subtitleRange(next, op)
+          if (subtitleOverlaysOf(next, range.trackId).length === 0) {
             throw new Error('this cut has no subtitle overlays to shift')
           }
           const by = Number(op.by)
           if (!Number.isFinite(by)) throw new Error('shift_subtitles needs `by` in seconds')
-          next = shiftSubtitles(next, by, subtitleRange(op))
+          next = shiftSubtitles(next, by, range)
           break
         }
         case 'replace_subtitle_text': {
-          if (subtitleOverlaysOf(next).length === 0) {
+          const trackId = subtitleTrackId(next, op)
+          if (subtitleOverlaysOf(next, trackId).length === 0) {
             throw new Error('this cut has no subtitle overlays to edit')
           }
           const find = typeof op.find === 'string' ? op.find : ''
@@ -2210,23 +2350,26 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
             {
               ...(op.matchCase === true ? { matchCase: true } : {}),
               ...(op.wholeWords === true ? { wholeWords: true } : {}),
+              ...(trackId !== undefined ? { trackId } : {}),
             },
           )
           break
         }
         case 'dedupe_subtitles': {
-          if (subtitleOverlaysOf(next).length === 0) {
+          const trackId = subtitleTrackId(next, op)
+          if (subtitleOverlaysOf(next, trackId).length === 0) {
             throw new Error('this cut has no subtitle overlays to dedupe')
           }
           const window = op.window === undefined ? 0.02 : Number(op.window)
           if (!Number.isFinite(window) || window < 0) {
             throw new Error('dedupe_subtitles.window must be >= 0')
           }
-          next = dedupeSubtitles(next, window)
+          next = dedupeSubtitles(next, window, trackId !== undefined ? { trackId } : {})
           break
         }
         case 'style_subtitles': {
-          if (subtitleOverlaysOf(next).length === 0) {
+          const range = subtitleRange(next, op)
+          if (subtitleOverlaysOf(next, range.trackId).length === 0) {
             throw new Error('this cut has no subtitle overlays to style')
           }
           if (!op.style || typeof op.style !== 'object') {
@@ -2237,7 +2380,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
           }
           next = styleSubtitles(next, op.style as TextStyle, {
             ...(op.preset === undefined ? {} : { preset: op.preset }),
-            range: subtitleRange(op),
+            range,
           })
           break
         }
@@ -2249,10 +2392,37 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
           if (!change || typeof change !== 'object') throw new Error('update_overlay needs a change object')
           const merged = normalizeOverlay(
             { ...existing, ...(change as Record<string, unknown>), id },
-            next.overlays.indexOf(existing),
+            itemsOf(next).indexOf(existing),
           )
           if (!merged) throw new Error('update_overlay produced an invalid overlay')
-          next = updateOverlay(next, id, absoluteOverlaySource(merged, roots))
+          const trackIdChange =
+            typeof (change as Record<string, unknown>).trackId === 'string'
+              ? String((change as Record<string, unknown>).trackId).trim()
+              : undefined
+          if (trackIdChange !== undefined) {
+            const track = next.tracks.find((candidate) => candidate.id === trackIdChange)
+            if (!track) throw new Error(`no track ${trackIdChange} in this cut`)
+            if (!itemFitsTrack(merged, track.kind)) {
+              throw new Error(`overlay ${id} cannot sit on ${track.id} (${track.kind})`)
+            }
+          }
+          next = updateOverlay(next, id, {
+            ...absoluteOverlaySource(merged, roots),
+            ...(trackIdChange !== undefined ? { trackId: trackIdChange } : {}),
+          })
+          break
+        }
+        case 'move_overlay': {
+          const id = String(op.id ?? '')
+          const overlay = findOverlay(next, id)
+          if (!overlay) throw new Error(`no overlay ${id} in this cut`)
+          const trackId = String(op.trackId ?? '')
+          const track = next.tracks.find((candidate) => candidate.id === trackId)
+          if (!track) throw new Error(`no track ${trackId} in this cut`)
+          if (!itemFitsTrack(overlay, track.kind)) {
+            throw new Error(`overlay ${id} (${overlay.kind}) cannot sit on ${track.id} (${track.kind})`)
+          }
+          next = updateOverlay(next, id, { trackId: track.id })
           break
         }
         case 'remove_overlay': {
@@ -2309,7 +2479,11 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
         }
         case 'set_track_audio': {
           const trackId = String(op.trackId ?? '')
-          if (!next.tracks.some((track) => track.id === trackId)) throw new Error(`no track ${trackId} in this cut`)
+          const track = next.tracks.find((candidate) => candidate.id === trackId)
+          if (!track) throw new Error(`no track ${trackId} in this cut`)
+          if (isItemTrackKind(track.kind)) {
+            throw new Error(`${trackId} is a ${track.kind} track; mute and solo belong to sound tracks`)
+          }
           const change: { muted?: boolean; solo?: boolean } = {}
           if (typeof op.muted === 'boolean') change.muted = op.muted
           if (typeof op.solo === 'boolean') change.solo = op.solo
@@ -2987,7 +3161,7 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
   // so a source this batch references is recorded the same way the person's own pick is.
   allowReelMedia([
     ...clipsOf(written).map((clip) => clip.src),
-    ...written.overlays.flatMap((overlay) =>
+    ...itemsOf(written).flatMap((overlay) =>
       overlay.kind === 'media' && overlay.src ? [overlay.src] : [],
     ),
   ].filter((src) => isAbsolute(src) && !isInside(workspaceRoot, src)))

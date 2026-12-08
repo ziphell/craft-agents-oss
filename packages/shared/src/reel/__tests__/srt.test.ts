@@ -92,21 +92,21 @@ describe('SRT, the shape speech recognition hands back', () => {
     ])
   })
 
-  test('cues become subtitle overlays, the shape the panel already paints', () => {
-    const overlays = overlaysFromCues([{ start: 1, end: 2.5, text: '你好' }], { z: 10 })
+  test('cues become caption items, the shape the panel already paints', () => {
+    const overlays = overlaysFromCues([{ start: 1, end: 2.5, text: '你好' }])
 
     expect(overlays).toEqual([
-      { kind: 'text', text: '你好', start: 1, duration: 1.5, preset: 'subtitle', z: 10 },
+      { kind: 'caption', text: '你好', start: 1, duration: 1.5, preset: 'subtitle' },
     ])
   })
 
-  test('exporting takes subtitles only, in time order — a title is not dialogue', () => {
+  test('exporting takes captions only, in time order — a title is not dialogue', () => {
     const overlays: EditOverlay[] = [
-      { id: 'a', kind: 'text', text: '第二句', start: 4, duration: 2, preset: 'subtitle' },
+      { id: 'a', kind: 'caption', text: '第二句', start: 4, duration: 2, preset: 'subtitle' },
       { id: 'b', kind: 'text', text: 'Episode 1', start: 0, duration: 2, preset: 'title' },
-      { id: 'c', kind: 'text', text: '第一句', start: 1, duration: 2 },
+      { id: 'c', kind: 'caption', text: '第一句', start: 1, duration: 2 },
       { id: 'd', kind: 'media', src: 'assets/face.mp4', start: 1, duration: 2 },
-      { id: 'e', kind: 'text', text: '  ', start: 6, duration: 2, preset: 'subtitle' },
+      { id: 'e', kind: 'caption', text: '  ', start: 6, duration: 2, preset: 'subtitle' },
     ]
 
     expect(cuesFromOverlays(overlays)).toEqual([

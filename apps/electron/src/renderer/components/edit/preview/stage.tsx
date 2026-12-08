@@ -17,13 +17,13 @@ import {
   type EditOverlay,
   type OverlayBox,
 } from '@craft-agent/shared/reel/overlay'
-import type { EditDocument } from '@craft-agent/shared/reel/document'
+import { itemsOf, type EditDocument } from '@craft-agent/shared/reel/document'
 import {
   drawComposition,
   type Picture,
   type RenderClip,
 } from '@craft-agent/shared/reel/canvas-compositor'
-import { renderClipsOf } from '@craft-agent/shared/reel/render-clips'
+import { renderClipsOf, renderItemsOf } from '@craft-agent/shared/reel/render-clips'
 import { FrameSourcePool } from './frame-source'
 
 export interface PreviewStageProps {
@@ -223,13 +223,13 @@ export function PreviewStage({
         ctx,
         canvas,
         clips: renderClipsOf(doc),
-        overlays: doc.overlays,
+        overlays: renderItemsOf(doc),
         time,
         pictureOf,
         overlayPictureOf,
       })
       if (token !== sequence.current) return
-      drawSelection(ctx, canvas, doc.overlays, time, selectedOverlay)
+      drawSelection(ctx, canvas, itemsOf(doc), time, selectedOverlay)
       pool.finish()
     })()
   }, [doc, time, playing, urlOf, selectedOverlay, ready])
@@ -237,11 +237,11 @@ export function PreviewStage({
   /** The selected overlay, when it is actually on screen at this moment. */
   const activeSelected = React.useMemo(() => {
     if (!selectedOverlay) return null
-    const overlay = doc.overlays.find((item) => item.id === selectedOverlay)
+    const overlay = itemsOf(doc).find((item) => item.id === selectedOverlay)
     if (!overlay) return null
     if (time < overlay.start || time >= overlay.start + overlay.duration) return null
     return overlay
-  }, [doc.overlays, selectedOverlay, time])
+  }, [doc, selectedOverlay, time])
 
   const pointOf = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -281,7 +281,7 @@ export function PreviewStage({
       }
     }
     // Otherwise a click selects the topmost box under it.
-    const stack = overlaysAt(doc.overlays, time)
+    const stack = overlaysAt(renderItemsOf(doc), time)
     for (let index = stack.length - 1; index >= 0; index -= 1) {
       const overlay = stack[index]!
       const box = resolveOverlayBox(overlay)

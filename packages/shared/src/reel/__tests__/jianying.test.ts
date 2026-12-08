@@ -28,7 +28,7 @@ const base = (): EditDocument => {
     trackId: 'audio-1',
   })
   doc = addOverlay(doc, {
-    kind: 'text',
+    kind: 'caption',
     text: '你好',
     start: 0.5,
     duration: 1.5,
@@ -106,7 +106,7 @@ describe('剪映 draft — the JSON 剪映 opens', () => {
 
   test('a muted track is written as zero volume', () => {
     let doc = base()
-    doc = setClipAudio(doc, doc.tracks[1]!.clips[0]!.id, { muted: true })
+    doc = setClipAudio(doc, doc.tracks.find((track) => track.kind === 'audio')!.clips[0]!.id, { muted: true })
     const tracks = toJianyingDraft(doc, { now: NOW }).content.tracks as Array<{
       type: string
       segments: Array<Record<string, unknown>>

@@ -10,7 +10,7 @@ import { setReelAudio } from '@craft-agent/shared/reel/audio'
 import { setReelJianyingHost } from '@craft-agent/shared/reel/jianying-host'
 import { setReelTranscriber } from '@craft-agent/shared/reel/transcribe-host'
 import { setReelSynthesizer } from '@craft-agent/shared/reel/synth-host'
-import type { EditDocument } from '@craft-agent/shared/reel/document'
+import { itemsOf, type EditDocument } from '@craft-agent/shared/reel/document'
 import type { SessionToolContext } from '../../context.ts'
 
 /** The workspace root; the project lives at `<workspace>/projects/p1`, cuts at `<workspace>/reels`. */
@@ -96,12 +96,16 @@ describe('reel_tool create', () => {
       revision: number
       name: string
       settings: { width: number; height: number; frameRate: number }
-      tracks: Array<{ id: string; kind: string; clips: unknown[] }>
+      tracks: Array<{ id: string; kind: string; clips: unknown[]; items: unknown[] }>
     }
     expect(doc.revision).toBe(0)
     expect(doc.name).toBe('预告')
     expect(doc.settings).toEqual({ width: 1920, height: 1080, frameRate: 24 })
-    expect(doc.tracks).toEqual([{ id: 'video-1', kind: 'video', clips: [] }])
+    expect(doc.tracks).toEqual([
+      { id: 'video-1', kind: 'video', clips: [], items: [] },
+      { id: 'caption-1', kind: 'caption', clips: [], items: [] },
+      { id: 'text-1', kind: 'text', clips: [], items: [] },
+    ])
   })
 
   test('takes an explicit file and size, for a vertical cut', async () => {
@@ -178,17 +182,17 @@ describe('reel_tool create', () => {
       command: [
         'apply',
         '--ops',
-        '[{"op":"add_overlay","overlay":{"kind":"text","text":"第一句","start":0,"duration":2,"preset":"subtitle"}}]',
+        '[{"op":"add_overlay","overlay":{"kind":"caption","text":"第一句","start":0,"duration":2,"preset":"subtitle"}}]',
       ],
     })
     expect(added.isError).toBeFalsy()
 
     const state = await handleReelTool(ctx(project), { command: 'state --json' })
     const doc = JSON.parse(textOf(state))
-    expect(doc.overlays).toHaveLength(1)
-    expect(doc.overlays[0].text).toBe('第一句')
-    expect(doc.overlays[0].preset).toBe('subtitle')
-    const overlayId = doc.overlays[0].id
+    expect(itemsOf(doc)).toHaveLength(1)
+    expect(itemsOf(doc)[0].text).toBe('第一句')
+    expect(itemsOf(doc)[0].preset).toBe('subtitle')
+    const overlayId = itemsOf(doc)[0].id
 
     const changed = await handleReelTool(ctx(project), {
       command: [
@@ -199,15 +203,15 @@ describe('reel_tool create', () => {
     })
     expect(changed.isError).toBeFalsy()
     const after = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(after.overlays[0].text).toBe('改过的')
-    expect(after.overlays[0].start).toBe(1)
+    expect(itemsOf(after)[0].text).toBe('改过的')
+    expect(itemsOf(after)[0].start).toBe(1)
 
     const removed = await handleReelTool(ctx(project), {
       command: ['apply', '--ops', `[{"op":"remove_overlay","id":"${overlayId}"}]`],
     })
     expect(removed.isError).toBeFalsy()
     const empty = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(empty.overlays).toEqual([])
+    expect(itemsOf(empty)).toEqual([])
   })
 
   test('adds a picture-in-picture overlay with its own box', async () => {
@@ -222,7 +226,7 @@ describe('reel_tool create', () => {
     expect(added.isError).toBeFalsy()
 
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.overlays[0]).toMatchObject({
+    expect(itemsOf(doc)[0]).toMatchObject({
       kind: 'media',
       src: join(sessionOf(), 'assets', 'face.mp4'),
       start: 1,
@@ -245,15 +249,15 @@ describe('reel_tool create', () => {
     expect(added.isError).toBeFalsy()
 
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.overlays).toHaveLength(2)
-    expect(doc.overlays[0]).toMatchObject({
-      kind: 'text',
+    expect(itemsOf(doc)).toHaveLength(2)
+    expect(itemsOf(doc)[0]).toMatchObject({
+      kind: 'caption',
       preset: 'subtitle',
       text: '第一句',
       start: 1,
       duration: 2,
     })
-    expect(doc.overlays[1]).toMatchObject({ text: '第二句', start: 4, duration: 1.5 })
+    expect(itemsOf(doc)[1]).toMatchObject({ text: '第二句', start: 4, duration: 1.5 })
 
     const printed = await handleReelTool(ctx(project), { command: 'subtitles' })
     expect(printed.isError).toBeFalsy()
@@ -274,24 +278,23 @@ describe('reel_tool create', () => {
     expect(textOf(named)).toContain('.srt')
   })
 
-  test('cues from a JSON transcript take a preset, a style and a paint order', async () => {
+  test('cues from a JSON transcript take a preset and a style', async () => {
     await handleReelTool(ctx(project), { command: 'create --name 预告' })
     const added = await handleReelTool(ctx(project), {
       command: [
         'apply',
         '--ops',
-        '[{"op":"add_subtitles","cues":[{"start":0,"end":2,"text":"你好"}],"style":{"fontSize":54},"z":10}]',
+        '[{"op":"add_subtitles","cues":[{"start":0,"end":2,"text":"你好"}],"style":{"fontSize":54}}]',
       ],
     })
     expect(added.isError).toBeFalsy()
 
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.overlays[0]).toMatchObject({
-      kind: 'text',
+    expect(itemsOf(doc)[0]).toMatchObject({
+      kind: 'caption',
       preset: 'subtitle',
       text: '你好',
       style: { fontSize: 54 },
-      z: 10,
     })
   })
 
@@ -305,7 +308,7 @@ describe('reel_tool create', () => {
 
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
     expect(doc.revision).toBe(0)
-    expect(doc.overlays).toEqual([])
+    expect(itemsOf(doc)).toEqual([])
   })
 
   test('every clip has its own sound, and a video can give it to an audio clip', async () => {
@@ -351,14 +354,14 @@ describe('reel_tool create', () => {
       ],
     })
     let doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    const overlayId = doc.overlays[0].id
+    const overlayId = itemsOf(doc).find((item) => item.kind === 'media')!.id
 
     const sound = await handleReelTool(ctx(project), {
       command: ['apply', '--ops', `[{"op":"set_audio","id":"${overlayId}","volume":0.5,"muted":false}]`],
     })
     expect(sound.isError).toBeFalsy()
     doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.overlays[0]).toMatchObject({ volume: 0.5, muted: false })
+    expect(itemsOf(doc).find((item) => item.kind === 'media')).toMatchObject({ volume: 0.5, muted: false })
 
     await handleReelTool(ctx(project), {
       command: [
@@ -368,7 +371,7 @@ describe('reel_tool create', () => {
       ],
     })
     doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    const textId = doc.overlays[1].id
+    const textId = itemsOf(doc).find((item) => item.kind === 'text')!.id
     const refused = await handleReelTool(ctx(project), {
       command: ['apply', '--ops', `[{"op":"set_audio","id":"${textId}","muted":true}]`],
     })
@@ -563,7 +566,12 @@ describe('reel_tool create', () => {
     })
     expect(moved.isError).toBeFalsy()
     doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.tracks.map((track: { id: string }) => track.id)).toEqual(['video-2', 'video-1'])
+    expect(doc.tracks.map((track: { id: string }) => track.id)).toEqual([
+      'video-2',
+      'video-1',
+      'caption-1',
+      'text-1',
+    ])
 
     // Locking video-1 refuses a clip edit on it, and unlocking restores the write.
     await handleReelTool(ctx(project), {
@@ -604,14 +612,18 @@ describe('reel_tool create', () => {
       ],
     })
     let doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.tracks).toHaveLength(2)
+    expect(doc.tracks).toHaveLength(4)
 
     const removed = await handleReelTool(ctx(project), {
       command: ['apply', '--ops', '[{"op":"remove_track","trackId":"video-2"}]'],
     })
     expect(removed.isError).toBeFalsy()
     doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.tracks.map((track: { id: string }) => track.id)).toEqual(['video-1'])
+    expect(doc.tracks.map((track: { id: string }) => track.id)).toEqual([
+      'video-1',
+      'caption-1',
+      'text-1',
+    ])
     expect(doc.tracks[0].clips).toHaveLength(1)
 
     // The picture must have somewhere to live: the last video track is refused.
@@ -966,11 +978,11 @@ describe('reel_tool subtitle batches', () => {
     expect(applied.isError).toBeFalsy()
 
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.overlays[0].start).toBe(0.5)
-    expect(doc.overlays[1].start).toBe(2.5)
-    expect(doc.overlays[1].text).toBe('第二句 人工智能')
-    expect(doc.overlays[2].start).toBe(0)
-    expect(doc.overlays[2].text).toBe('标题')
+    expect(itemsOf(doc)[0].start).toBe(0.5)
+    expect(itemsOf(doc)[1].start).toBe(2.5)
+    expect(itemsOf(doc)[1].text).toBe('第二句 人工智能')
+    expect(itemsOf(doc)[2].start).toBe(0)
+    expect(itemsOf(doc)[2].text).toBe('标题')
   })
 
   test('clear_subtitles removes the old transcript in range, then entirely — a retake in two ops', async () => {
@@ -981,14 +993,14 @@ describe('reel_tool subtitle batches', () => {
     })
     expect(ranged.isError).toBeFalsy()
     let doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.overlays.map((overlay: { text: string }) => overlay.text)).toEqual(['第一句', '标题'])
+    expect(itemsOf(doc).map((overlay) => overlay.text)).toEqual(['第一句', '标题'])
 
     const rest = await handleReelTool(ctx(project), {
       command: ['apply', '--ops', '[{"op":"clear_subtitles"}]'],
     })
     expect(rest.isError).toBeFalsy()
     doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.overlays.map((overlay: { text: string }) => overlay.text)).toEqual(['标题'])
+    expect(itemsOf(doc).map((overlay) => overlay.text)).toEqual(['标题'])
 
     // Nothing left to clear is refused instead of writing an empty batch.
     const empty = await handleReelTool(ctx(project), {
@@ -1033,12 +1045,73 @@ describe('reel_tool subtitle batches', () => {
     expect(applied.isError).toBeFalsy()
 
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    const subtitles = doc.overlays.filter((overlay: { preset?: string }) => overlay.preset === 'subtitle')
+    const subtitles = itemsOf(doc).filter((overlay: { preset?: string }) => overlay.preset === 'subtitle')
     expect(subtitles).toHaveLength(1)
     expect(subtitles[0].duration).toBe(1)
-    expect(subtitles[0].style.fontSize).toBe(60)
-    const title = doc.overlays.find((overlay: { text?: string }) => overlay.text === '标题')
-    expect(title.style).toBeUndefined()
+    expect(subtitles[0]!.style!.fontSize).toBe(60)
+    const title = itemsOf(doc).find((overlay) => overlay.text === '标题')
+    expect(title!.style).toBeUndefined()
+  })
+
+  test('a second caption track is another language: batches, move_overlay and SRT can name one track', async () => {
+    await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    const added = await handleReelTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_track', kind: 'caption' },
+          { op: 'add_subtitles', cues: [{ start: 0, end: 2, text: '你好' }] },
+          { op: 'add_subtitles', trackId: 'caption-2', cues: [{ start: 0, end: 2, text: 'Hello' }] },
+        ]),
+      ],
+    })
+    expect(added.isError).toBeFalsy()
+
+    let doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
+    const chinese = itemsOf(doc).find((overlay: { text?: string }) => overlay.text === '你好')
+    expect(doc.tracks.find((track: { items: Array<{ text?: string }> }) =>
+      track.items.some((item) => item.text === '你好'),
+    ).id).toBe('caption-1')
+    expect(doc.tracks.find((track: { items: Array<{ text?: string }> }) =>
+      track.items.some((item) => item.text === 'Hello'),
+    ).id).toBe('caption-2')
+
+    // One track exports as one language, not a merged file.
+    const srt = textOf(await handleReelTool(ctx(project), { command: 'subtitles --track caption-2' }))
+    expect(srt).toContain('Hello')
+    expect(srt).not.toContain('你好')
+
+    const moved = await handleReelTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'move_overlay', id: chinese!.id, trackId: 'caption-2' }]),
+      ],
+    })
+    expect(moved.isError).toBeFalsy()
+    doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
+    expect(doc.tracks.find((track: { items: Array<{ id: string }> }) =>
+      track.items.some((item) => item.id === chinese!.id),
+    ).id).toBe('caption-2')
+
+    // A batch scoped to the track leaves the other language alone; then clears just that track.
+    const cleared = await handleReelTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"clear_subtitles","trackId":"caption-2"}]'],
+    })
+    expect(cleared.isError).toBeFalsy()
+    doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
+    expect(itemsOf(doc)).toHaveLength(0)
+
+    const wrongTrack = await handleReelTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        '[{"op":"add_subtitles","trackId":"video-1","cues":[{"start":0,"end":1,"text":"x"}]}]',
+      ],
+    })
+    expect(wrongTrack.isError).toBe(true)
+    expect(textOf(wrongTrack)).toContain('caption track')
   })
 
   test('a template supplies the look, and an unknown id is refused', async () => {
@@ -1053,9 +1126,9 @@ describe('reel_tool subtitle batches', () => {
     expect(applied.isError).toBeFalsy()
 
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.overlays[0].text).toBe('第 1 集')
-    expect(doc.overlays[0].style.fontSize).toBe(120)
-    expect(doc.overlays[0].animation.preset).toBe('scale')
+    expect(itemsOf(doc)[0]!.text).toBe('第 1 集')
+    expect(itemsOf(doc)[0]!.style!.fontSize).toBe(120)
+    expect(itemsOf(doc)[0]!.animation!.preset).toBe('scale')
 
     const bad = await handleReelTool(ctx(project), {
       command: [
@@ -1087,7 +1160,7 @@ describe('reel_tool composition size', () => {
     let doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
     expect(doc.settings).toEqual({ width: 1080, height: 1920, frameRate: 30 })
     // 1920 / 1080 by the height, so the words keep their share of the frame.
-    expect(doc.overlays[0].style.fontSize).toBeCloseTo(81.8)
+    expect(itemsOf(doc)[0]!.style!.fontSize).toBeCloseTo(81.8)
 
     const alone = await handleReelTool(ctx(project), {
       command: [
@@ -1099,7 +1172,7 @@ describe('reel_tool composition size', () => {
     expect(alone.isError).toBeFalsy()
     doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
     expect(doc.settings.width).toBe(1920)
-    expect(doc.overlays[0].style.fontSize).toBeCloseTo(81.8)
+    expect(itemsOf(doc)[0]!.style!.fontSize).toBeCloseTo(81.8)
   })
 })
 
@@ -1727,7 +1800,7 @@ describe('reel_tool crop and picture-in-picture frame', () => {
     expect(added.isError).toBeFalsy()
 
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    const overlayId = doc.overlays[0].id
+    const overlayId = itemsOf(doc)[0].id
 
     const framed = await handleReelTool(ctx(project), {
       command: [
@@ -1739,7 +1812,7 @@ describe('reel_tool crop and picture-in-picture frame', () => {
     expect(framed.isError).toBeFalsy()
 
     const after = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(after.overlays[0].frame).toEqual({ width: 8, color: '#ffcc00', radius: 0.2 })
+    expect(itemsOf(after)[0].frame).toEqual({ width: 8, color: '#ffcc00', radius: 0.2 })
     expect(textOf(await handleReelTool(ctx(project), { command: 'state' }))).toContain('frame 8px')
 
     const cleared = await handleReelTool(ctx(project), {
@@ -1747,7 +1820,7 @@ describe('reel_tool crop and picture-in-picture frame', () => {
     })
     expect(cleared.isError).toBeFalsy()
     const final = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(final.overlays[0].frame).toBeUndefined()
+    expect(itemsOf(final)[0].frame).toBeUndefined()
   })
 
   test('a frame on a text overlay is ignored', async () => {
@@ -1757,12 +1830,12 @@ describe('reel_tool crop and picture-in-picture frame', () => {
     })
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
     const result = await handleReelTool(ctx(project), {
-      command: ['apply', '--ops', `[{"op":"set_overlay_frame","id":"${doc.overlays[0].id}","width":6}]`],
+      command: ['apply', '--ops', `[{"op":"set_overlay_frame","id":"${itemsOf(doc)[0].id}","width":6}]`],
     })
     // Accepted, but a text overlay has no picture to frame — nothing is stored.
     expect(result.isError).toBeFalsy()
     const after = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(after.overlays[0].frame).toBeUndefined()
+    expect(itemsOf(after)[0].frame).toBeUndefined()
   })
 })
 
@@ -1824,9 +1897,13 @@ describe('reel_tool freeze frame', () => {
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
     expect((doc.tracks[0].clips as Array<{ start: number }>).map((clip) => clip.start)).toEqual([0, 2, 3])
     // A bed that began before the hold stays continuous.
-    expect(doc.tracks[1].clips[0].start).toBe(0)
+    expect(
+      (doc.tracks.find((track: { kind: string }) => track.kind === 'audio') as {
+        clips: Array<{ start: number }>
+      }).clips[0].start,
+    ).toBe(0)
     // A caption after the hold moves with the picture it belongs to.
-    expect(doc.overlays[0].start).toBe(4)
+    expect(itemsOf(doc)[0].start).toBe(4)
   })
 
   test('ripple: track moves only the frozen lane, and an unknown mode is refused', async () => {
@@ -1852,7 +1929,7 @@ describe('reel_tool freeze frame', () => {
     })
     expect(applied.isError).toBeFalsy()
     const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
-    expect(doc.overlays[0].start).toBe(3)
+    expect(itemsOf(doc)[0].start).toBe(3)
 
     const bad = await handleReelTool(ctx(project), {
       command: [
@@ -2463,7 +2540,7 @@ describe('reel_tool subtitles --auto', () => {
     expect(asked[0]?.path?.endsWith('a.mp4')).toBe(true)
 
     const doc = await readDoc()
-    const cues = doc.overlays.filter((overlay) => overlay.kind === 'text')
+    const cues = itemsOf(doc).filter((overlay) => overlay.kind === 'caption')
     // The first two fall inside the clip's source window; the third starts after it ends.
     expect(cues).toHaveLength(2)
     expect(cues[0]).toMatchObject({ text: '第一句', start: 2, duration: 2 })
@@ -2486,8 +2563,8 @@ describe('reel_tool subtitles --auto', () => {
     })
     expect(result.isError).toBeFalsy()
     const doc = await readDoc()
-    const texts = doc.overlays
-      .filter((overlay) => overlay.kind === 'text')
+    const texts = itemsOf(doc)
+      .filter((overlay) => overlay.kind === 'caption')
       .map((overlay) => overlay.text)
     expect(texts).toEqual(['新字幕'])
   })
@@ -2552,7 +2629,7 @@ describe('reel_tool voice', () => {
     })
     expect(result.isError).toBeFalsy()
     const doc = await readDoc()
-    const cues = doc.overlays.filter((overlay) => overlay.kind === 'text')
+    const cues = itemsOf(doc).filter((overlay) => overlay.kind === 'caption')
     expect(cues.map((cue) => cue.text)).toEqual(['第一句', '第二句'])
     expect(cues[0]?.start).toBe(0)
     expect((cues[1]?.start ?? 0) + (cues[1]?.duration ?? 0)).toBeCloseTo(4, 2)
@@ -2576,7 +2653,7 @@ describe('reel_tool voice', () => {
     })
     expect(result.isError).toBeFalsy()
     const doc = await readDoc()
-    const cues = doc.overlays.filter((overlay) => overlay.kind === 'text')
+    const cues = itemsOf(doc).filter((overlay) => overlay.kind === 'caption')
     expect(cues.map((cue) => [cue.text, cue.start, cue.duration])).toEqual([
       ['第一句', 5, 1],
       ['第二句', 6.2, 1.3],

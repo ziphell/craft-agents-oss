@@ -109,11 +109,16 @@ import {
   videoClipAt,
   clipVisualAt,
   insertFreezeFrame,
+  isItemTrackKind,
   isStaleRevision,
+  itemFitsTrack,
+  itemTracksOf,
+  itemsOf,
   markersOf,
   maskAt,
   masksForClip,
   nextRevision,
+  trackOfItem,
   quantizeDocument,
   resizeComposition,
   setClipCrop,
@@ -164,6 +169,7 @@ import {
   replaceSubtitleText,
   shiftSubtitles,
   styleSubtitles,
+  subtitleOverlaysOf,
   type SubtitleRange,
 } from '@craft-agent/shared/reel/subtitles'
 import { analyzeBeats, clipBeatsOf } from '@craft-agent/shared/reel/beats'
@@ -679,15 +685,6 @@ function OverlayInspector({
             />
           </>
         ) : null}
-        <span className="shrink-0 text-muted-foreground">{t('edit.layer')}</span>
-        <input
-          type="number"
-          step={1}
-          defaultValue={overlay.z ?? 10}
-          key={`z-${overlay.id}-${overlay.z ?? 10}`}
-          onBlur={(event) => onChange({ z: Number(event.target.value) })}
-          className={`${inputClass} w-12`}
-        />
       </div>
       <div className="flex items-center gap-1.5">
         <span className="w-12 shrink-0 text-muted-foreground">{t('edit.box')}</span>
@@ -777,6 +774,8 @@ function OverlayLane({
   selected,
   pxPerSecond,
   label,
+  locked,
+  hidden,
   onSeek,
   onPick,
   onMove,
@@ -787,6 +786,8 @@ function OverlayLane({
   selected: string | null
   pxPerSecond: number
   label: string
+  locked?: boolean
+  hidden?: boolean
   onSeek: (event: React.PointerEvent) => void
   onPick: (event: React.PointerEvent, overlay: EditOverlay) => void
   onMove: (event: React.PointerEvent) => void
@@ -795,7 +796,7 @@ function OverlayLane({
 }) {
   return (
     <div
-      className="relative h-12 border-b border-border/40 bg-foreground/[0.04]"
+      className={`relative h-12 border-b border-border/40 bg-foreground/[0.04] ${hidden ? 'opacity-45' : ''}`}
       onPointerDown={onSeek}
       onPointerMove={onMove}
       onPointerUp={onEnd}
@@ -810,7 +811,9 @@ function OverlayLane({
         <div
           key={overlay.id}
           data-overlay={overlay.id}
-          className={`absolute top-1.5 h-9 cursor-grab overflow-hidden rounded border px-1.5 text-[10px] leading-9 ${
+          className={`absolute top-1.5 h-9 overflow-hidden rounded border px-1.5 text-[10px] leading-9 ${
+            locked ? 'cursor-default' : 'cursor-grab'
+          } ${
             selected === overlay.id
               ? 'border-foreground/80 bg-foreground/[0.22]'
               : overlay.kind === 'media'
@@ -821,7 +824,10 @@ function OverlayLane({
             left: overlay.start * pxPerSecond,
             width: Math.max(overlay.duration * pxPerSecond, 6),
           }}
-          onPointerDown={(event) => onPick(event, overlay)}
+          onPointerDown={(event) => {
+            if (locked) return
+            onPick(event, overlay)
+          }}
           onContextMenu={(event) => onMenu(event, overlay)}
           title={overlay.kind === 'media' ? nameOf(overlay.src ?? '') : overlay.text ?? ''}
         >
@@ -1253,7 +1259,7 @@ export function EditSurface({
               clip.start,
               clip.start + clip.duration,
             ]),
-            ...(docRef.current?.overlays ?? []).flatMap((overlay) => [
+            ...(docRef.current ? itemsOf(docRef.current) : []).flatMap((overlay) => [
               overlay.start,
               overlay.start + overlay.duration,
             ]),
@@ -1702,7 +1708,7 @@ export function EditSurface({
     const current = docRef.current
     if (current) {
       for (const clip of clipsOf(current)) found.add(absolute(workspaceRoot, clip.src))
-      for (const overlay of current.overlays) {
+      for (const overlay of itemsOf(current)) {
         if (overlay.kind === 'media' && overlay.src) found.add(absolute(workspaceRoot, overlay.src))
       }
     }
@@ -1812,12 +1818,11 @@ export function EditSurface({
       commit(
         addOverlay(current, {
           id: overlayId,
-          kind: 'text',
+          kind: preset === 'subtitle' ? 'caption' : 'text',
           text: preset === 'subtitle' ? '字幕' : preset === 'title' ? '标题' : '花字',
           start: playhead,
           duration: 2.5,
           preset,
-          z: 10,
         }),
       )
       setSelectedOverlay(overlayId)
@@ -1840,7 +1845,6 @@ export function EditSurface({
           duration: 5,
           in: 0,
           box: { x: 0.68, y: 0.06, w: 0.28, h: 0.28 },
-          z: 10,
         }),
       )
       setSelectedOverlay(overlayId)
@@ -1866,7 +1870,6 @@ export function EditSurface({
           style: template.style,
           box: template.box,
           ...(template.animation ? { animation: template.animation } : {}),
-          z: 10,
         }),
       )
       setSelectedOverlay(overlayId)
@@ -1884,10 +1887,19 @@ export function EditSurface({
   const subtitleRange = (): SubtitleRange | undefined => {
     const from = subtitleFrom.trim() === '' ? undefined : Number(subtitleFrom)
     const to = subtitleTo.trim() === '' ? undefined : Number(subtitleTo)
-    if (from === undefined && to === undefined) return undefined
+    // A selected cue scopes the batch to its subtitle track, so one language can be retimed
+    // without moving the other.
+    const current = docRef.current
+    const chosen = current && selectedOverlay
+      ? itemsOf(current).find((overlay) => overlay.id === selectedOverlay)
+      : undefined
+    const track = current && chosen ? trackOfItem(current, chosen.id) : undefined
+    const trackId = track?.kind === 'caption' ? track.id : undefined
+    if (from === undefined && to === undefined && trackId === undefined) return undefined
     return {
       ...(from !== undefined && Number.isFinite(from) ? { from: Math.max(0, from) } : {}),
       ...(to !== undefined && Number.isFinite(to) ? { to: Math.max(0, to) } : {}),
+      ...(trackId !== undefined ? { trackId } : {}),
     }
   }
 
@@ -1907,19 +1919,24 @@ export function EditSurface({
   const replaceAllSubtitles = () => {
     const current = docRef.current
     if (!current || !findText) return
-    commit(replaceSubtitleText(current, findText, replaceValue))
+    const trackId = subtitleRange()?.trackId
+    commit(
+      replaceSubtitleText(current, findText, replaceValue, trackId ? { trackId } : {}),
+    )
   }
 
   const dedupeAllSubtitles = () => {
     const current = docRef.current
-    if (current) commit(dedupeSubtitles(current))
+    if (!current) return
+    const trackId = subtitleRange()?.trackId
+    commit(dedupeSubtitles(current, 0.02, trackId ? { trackId } : {}))
   }
 
   /** Copy the selected text's look — but not its words or timing — onto every subtitle. */
   const styleAllSubtitles = () => {
     const current = docRef.current
     if (!current) return
-    const source = current.overlays.find((overlay) => overlay.id === selectedOverlay)
+    const source = itemsOf(current).find((overlay) => overlay.id === selectedOverlay)
     if (!source?.style) return
     // The base look travels only when the source is itself a subtitle; a title's preset must not
     // turn every subtitle into a title.
@@ -1948,12 +1965,11 @@ export function EditSurface({
       if (!current) return
       for (const cue of cues) {
         current = addOverlay(current, {
-          kind: 'text',
+          kind: 'caption',
           preset: 'subtitle',
           text: cue.text,
           start: cue.start,
           duration: Math.max(0.05, cue.end - cue.start),
-          z: 10,
         })
       }
       commit(current)
@@ -2001,11 +2017,21 @@ export function EditSurface({
     [reelsRoot, t],
   )
 
-  /** The cut's subtitles as SRT — the same cues `reel_tool subtitles` prints. */
+  /** The cut's subtitles as SRT — the same cues `reel_tool subtitles --track` prints. */
   const exportSubtitles = React.useCallback(async () => {
     const current = docRef.current
     if (!current) return
-    const cues = cuesFromOverlays(current.overlays)
+    // One track is one language: a selected cue chooses its track, otherwise the first subtitle
+    // track. Exporting every track at once would mix two languages into one SRT.
+    const chosen = selectedOverlay
+      ? itemsOf(current).find((overlay) => overlay.id === selectedOverlay)
+      : undefined
+    const chosenTrack = chosen ? trackOfItem(current, chosen.id) : undefined
+    const trackId =
+      chosenTrack?.kind === 'caption'
+        ? chosenTrack.id
+        : current.tracks.find((track) => track.kind === 'caption')?.id
+    const cues = cuesFromOverlays(subtitleOverlaysOf(current, trackId))
     if (cues.length === 0) {
       toast.error(t('edit.srtEmpty'))
       return
@@ -2022,7 +2048,7 @@ export function EditSurface({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     }
-  }, [deliverSidecar, t])
+  }, [deliverSidecar, selectedOverlay, t])
 
   /**
    * Speech → subtitles for the selected clip, in one button.
@@ -2067,8 +2093,11 @@ export function EditSurface({
         toast.error(t('edit.captionEmpty'))
         return
       }
-      let next = clearSubtitles(current)
-      for (const overlay of overlaysFromCues(mapped)) next = addOverlay(next, overlay)
+      const subtitleTrack = current.tracks.find((track) => track.kind === 'caption')?.id
+      let next = clearSubtitles(current, subtitleTrack ? { trackId: subtitleTrack } : undefined)
+      for (const overlay of overlaysFromCues(mapped)) {
+        next = addOverlay(next, subtitleTrack ? { ...overlay, trackId: subtitleTrack } : overlay)
+      }
       commit(next)
       toast.success(t('edit.captionDone', { count: mapped.length }))
     } catch (error) {
@@ -2461,7 +2490,7 @@ export function EditSurface({
         0,
         playhead,
         ...clipsOf(current).flatMap((clip) => [clip.start, clip.start + clip.duration]),
-        ...current.overlays
+        ...itemsOf(current)
           .filter((overlay) => overlay.id !== overlayDrag.id)
           .flatMap((overlay) => [overlay.start, overlay.start + overlay.duration]),
       ]
@@ -3007,7 +3036,7 @@ export function EditSurface({
       presetIds: string[] = ['project'],
     ) => {
     const doc = docRef.current
-    if (!doc || (clipsOf(doc).length === 0 && doc.overlays.length === 0)) return
+    if (!doc || (clipsOf(doc).length === 0 && itemsOf(doc).length === 0)) return
     // In/out points export a slice of the cut, with the same renderer: clips crossing the head
     // advance their source window and everything is placed from 0.
     const hasRange = inPoint !== null || outPoint !== null
@@ -3018,7 +3047,7 @@ export function EditSurface({
       return
     }
     const exported = hasRange ? sliceDocument(doc, rangeStart, rangeEnd) : doc
-    if (clipsOf(exported).length === 0 && exported.overlays.length === 0) {
+    if (clipsOf(exported).length === 0 && itemsOf(exported).length === 0) {
       toast.error(t('edit.rangeEmpty'))
       return
     }
@@ -3117,19 +3146,15 @@ export function EditSurface({
   }
 
   const tracks: EditTrack[] = doc.tracks
+  const clipTracks = tracks.filter((track) => !isItemTrackKind(track.kind))
+  const overlayTracks = tracks.filter((track) => isItemTrackKind(track.kind))
   const markers = markersOf(doc)
-  // The same split SRT uses: a subtitle is words that belong to the dialogue, everything else
-  // (title, 花字, picture-in-picture) is a graphic.
-  const isSubtitle = (overlay: EditOverlay) =>
-    overlay.kind === 'text' && (!overlay.preset || overlay.preset === 'subtitle')
-  const subtitleOverlays = doc.overlays.filter(isSubtitle)
-  const graphicOverlays = doc.overlays.filter((overlay) => !isSubtitle(overlay))
-  const textOverlays = doc.overlays.filter((overlay) => overlay.kind === 'text')
-  const mediaOverlays = doc.overlays.filter((overlay) => overlay.kind === 'media')
+  const textOverlays = itemsOf(doc).filter((overlay) => overlay.kind !== 'media')
+  const mediaOverlays = itemsOf(doc).filter((overlay) => overlay.kind === 'media')
   const textSelected =
-    doc.overlays.find((overlay) => overlay.id === selectedOverlay && overlay.kind === 'text') ?? null
+    itemsOf(doc).find((overlay) => overlay.id === selectedOverlay && overlay.kind !== 'media') ?? null
   const mediaSelected =
-    doc.overlays.find((overlay) => overlay.id === selectedOverlay && overlay.kind === 'media') ?? null
+    itemsOf(doc).find((overlay) => overlay.id === selectedOverlay && overlay.kind === 'media') ?? null
   const shown = assets.filter((src) => !query || src.toLowerCase().includes(query.toLowerCase()))
   const ratio = doc.settings.width / doc.settings.height
   const aspectId =
@@ -4125,7 +4150,7 @@ export function EditSurface({
               type="button"
               className="flex h-7 items-center gap-1.5 rounded-md bg-foreground px-3 text-[12px] font-medium text-background hover:bg-foreground/90 disabled:opacity-40"
               disabled={
-                (clipsOf(doc).length === 0 && doc.overlays.length === 0) || exportProgress !== null
+                (clipsOf(doc).length === 0 && itemsOf(doc).length === 0) || exportProgress !== null
               }
             >
               <Download className="h-3.5 w-3.5" />
@@ -4135,7 +4160,7 @@ export function EditSurface({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-64">
             <DropdownMenuItem
-              disabled={clipsOf(doc).length === 0 && doc.overlays.length === 0}
+              disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
               onSelect={() => void runExport(false)}
             >
               <Download className="h-4 w-4" />
@@ -4143,7 +4168,7 @@ export function EditSurface({
               <DropdownMenuShortcut>MP4</DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={clipsOf(doc).length === 0 && doc.overlays.length === 0}
+              disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
               onSelect={() => void runExport(true)}
             >
               <Music2 className="h-4 w-4" />
@@ -4151,7 +4176,7 @@ export function EditSurface({
               <DropdownMenuShortcut>M4A</DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuItem
-              disabled={clipsOf(doc).length === 0 && doc.overlays.length === 0}
+              disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
               onSelect={() => void runExport(true, 'mp3')}
             >
               <AudioLines className="h-4 w-4" />
@@ -4160,7 +4185,7 @@ export function EditSurface({
             </DropdownMenuItem>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger
-                disabled={clipsOf(doc).length === 0 && doc.overlays.length === 0}
+                disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
               >
                 <SlidersHorizontal className="h-4 w-4" />
                 {t('edit.exportPreset')}
@@ -5813,6 +5838,30 @@ export function EditSurface({
         </button>
         <button
           type="button"
+          className="grid h-8 w-8 place-items-center rounded text-muted-foreground hover:bg-foreground/[0.06]"
+          onClick={() => commit(addTrack(docRef.current ?? doc, 'caption'))}
+          title={t('edit.addSubtitleTrack')}
+        >
+          <Type className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          className="grid h-8 w-8 place-items-center rounded text-muted-foreground hover:bg-foreground/[0.06]"
+          onClick={() => commit(addTrack(docRef.current ?? doc, 'text'))}
+          title={t('edit.addTextTrack')}
+        >
+          <Sparkles className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          className="grid h-8 w-8 place-items-center rounded text-muted-foreground hover:bg-foreground/[0.06]"
+          onClick={() => commit(addTrack(docRef.current ?? doc, 'graphics'))}
+          title={t('edit.addGraphicsTrack')}
+        >
+          <Film className="h-4 w-4" />
+        </button>
+        <button
+          type="button"
           className="grid h-8 w-8 place-items-center rounded text-muted-foreground hover:bg-foreground/[0.06] disabled:opacity-30"
           disabled={!selected && !current}
           onClick={split}
@@ -5881,22 +5930,93 @@ export function EditSurface({
               timeline right keeps the labels visible instead of sliding them off the surface. */}
           <div className="sticky left-0 z-30 w-[104px] shrink-0 border-r border-border/60 bg-background">
             <div className="h-6 border-b border-border/60" />
-            {/* The overlay tracks: what is painted above the picture. */}
-            <div
-              className="flex h-12 items-center gap-1.5 border-b border-border/40 px-2 text-[10px] text-muted-foreground"
-              title={t('edit.subtitleTrack')}
-            >
-              <Type className="h-3 w-3" />S
-            </div>
-            <div
-              className="flex h-12 items-center gap-1.5 border-b border-border/40 px-2 text-[10px] text-muted-foreground"
-              title={t('edit.overlayTrack')}
-            >
-              <Sparkles className="h-3 w-3" />O
-            </div>
-            {tracks.map((track) => {
+            {/* The overlay tracks: what is painted above the picture. Later tracks paint above
+                earlier ones, so the stack is drawn top-most first. */}
+            {[...overlayTracks].reverse().map((track) => {
               const index =
-                tracks.filter((candidate) => candidate.kind === track.kind).indexOf(track) + 1
+                overlayTracks.filter((candidate) => candidate.kind === track.kind).indexOf(track) + 1
+              const label = track.name ?? `${track.kind === 'caption' ? 'S' : track.kind === 'text' ? 'T' : 'G'}${index}`
+              return (
+                <div
+                  key={track.id}
+                  className={`flex h-12 flex-col justify-center gap-0.5 border-b border-border/40 px-2 text-[10px] ${
+                    track.hidden ? 'text-muted-foreground/50' : 'text-muted-foreground'
+                  }`}
+                >
+                  <div className="flex items-center gap-1">
+                    {track.kind === 'caption' ? (
+                      <Type className="h-3 w-3 shrink-0" />
+                    ) : track.kind === 'text' ? (
+                      <Sparkles className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <Film className="h-3 w-3 shrink-0" />
+                    )}
+                    {renamingTrack === track.id ? (
+                      <input
+                        autoFocus
+                        value={trackNameDraft}
+                        onChange={(event) => setTrackNameDraft(event.target.value)}
+                        onBlur={() => commitTrackName(track.id, trackNameDraft)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault()
+                            commitTrackName(track.id, trackNameDraft)
+                          } else if (event.key === 'Escape') {
+                            event.preventDefault()
+                            setRenamingTrack(null)
+                          }
+                        }}
+                        className="h-4 w-full min-w-0 rounded border border-border/60 bg-transparent px-0.5 text-[10px] text-foreground outline-none focus:border-foreground/40"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => clearClipSelection()}
+                        onDoubleClick={() => {
+                          setRenamingTrack(track.id)
+                          setTrackNameDraft(track.name ?? '')
+                        }}
+                        title={t('edit.renameTrack')}
+                        className="min-w-0 flex-1 truncate text-left hover:text-foreground"
+                      >
+                        {label}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => deleteTrack(track.id)}
+                      title={t('edit.deleteTrack')}
+                      className="grid h-4 w-3.5 shrink-0 place-items-center rounded text-muted-foreground hover:bg-red-500/15 hover:text-red-500"
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleTrackFlag(track.id, 'locked')}
+                      title={track.locked ? t('edit.unlockTrack') : t('edit.lockTrack')}
+                      className={`grid h-4 w-4 place-items-center rounded ${
+                        track.locked ? 'bg-foreground text-background' : 'hover:bg-foreground/[0.08]'
+                      }`}
+                    >
+                      {track.locked ? <Lock className="h-2.5 w-2.5" /> : <Unlock className="h-2.5 w-2.5" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleTrackFlag(track.id, 'hidden')}
+                      title={track.hidden ? t('edit.showTrack') : t('edit.hideTrack')}
+                      className="grid h-4 w-4 place-items-center rounded hover:bg-foreground/[0.08]"
+                    >
+                      {track.hidden ? <EyeOff className="h-2.5 w-2.5" /> : <Eye className="h-2.5 w-2.5" />}
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+            {clipTracks.map((track) => {
+              const index =
+                clipTracks.filter((candidate) => candidate.kind === track.kind).indexOf(track) + 1
               const globalIndex = tracks.indexOf(track)
               const label = track.name ?? `${track.kind === 'audio' ? 'A' : 'V'}${index}`
               return (
@@ -6085,31 +6205,29 @@ export function EditSurface({
 
             {/* The overlay tracks, above the picture tracks exactly as they paint. Blocks are
                 dragged in time here; the inspector edits what they say and how they look. */}
-            <OverlayLane
-              overlays={subtitleOverlays}
-              selected={selectedOverlay}
-              pxPerSecond={pxPerSecond}
-              label={t('edit.subtitleTrack')}
-              onSeek={seekOverlayLane}
-              onPick={beginOverlayDrag}
-              onMove={onOverlayDrag}
-              onEnd={endOverlayDrag}
-              onMenu={openOverlayMenu}
-            />
-            <OverlayLane
-              overlays={graphicOverlays}
-              selected={selectedOverlay}
-              pxPerSecond={pxPerSecond}
-              label={t('edit.overlayTrack')}
-              onSeek={seekOverlayLane}
-              onPick={beginOverlayDrag}
-              onMove={onOverlayDrag}
-              onEnd={endOverlayDrag}
-              onMenu={openOverlayMenu}
-            />
+            {[...overlayTracks].reverse().map((track) => {
+              const index =
+                overlayTracks.filter((candidate) => candidate.kind === track.kind).indexOf(track) + 1
+              return (
+                <OverlayLane
+                  key={track.id}
+                  overlays={track.items}
+                  selected={selectedOverlay}
+                  pxPerSecond={pxPerSecond}
+                  label={track.name ?? `${track.kind === 'caption' ? 'S' : track.kind === 'text' ? 'T' : 'G'}${index}`}
+                  locked={track.locked}
+                  hidden={track.hidden}
+                  onSeek={seekOverlayLane}
+                  onPick={beginOverlayDrag}
+                  onMove={onOverlayDrag}
+                  onEnd={endOverlayDrag}
+                  onMenu={openOverlayMenu}
+                />
+              )
+            })}
 
             {/* One row per track; a drop lands on the row it was aimed at. */}
-            {tracks.map((track) => (
+            {clipTracks.map((track) => (
               <div
                 key={track.id}
                 className={`relative h-20 border-b border-border/40 bg-foreground/[0.02] ${
@@ -6446,7 +6564,7 @@ export function EditSurface({
       {overlayMenu
         ? (() => {
             const current = docRef.current
-            const target = current?.overlays.find((overlay) => overlay.id === overlayMenu.id)
+            const target = current ? itemsOf(current).find((overlay) => overlay.id === overlayMenu.id) : undefined
             if (!current || !target) return null
             const close = () => setOverlayMenu(null)
             return (
@@ -6469,11 +6587,16 @@ export function EditSurface({
                     role="menuitem"
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5"
                     onClick={() => {
-                      const before = new Set(current.overlays.map((overlay) => overlay.id))
+                      const before = new Set(itemsOf(current).map((overlay) => overlay.id))
                       const { id: _id, ...rest } = target
-                      const next = addOverlay(current, { ...rest, start: target.start + 0.25 })
+                      const sourceTrack = trackOfItem(current, target.id)
+                      const next = addOverlay(current, {
+                        ...rest,
+                        start: target.start + 0.25,
+                        ...(sourceTrack ? { trackId: sourceTrack.id } : {}),
+                      })
                       commit(next)
-                      const added = next.overlays.find((overlay) => !before.has(overlay.id))
+                      const added = itemsOf(next).find((overlay) => !before.has(overlay.id))
                       if (added) setSelectedOverlay(added.id)
                       close()
                     }}
@@ -6481,6 +6604,28 @@ export function EditSurface({
                     <Copy className="h-3.5 w-3.5" />
                     {t('edit.duplicateClip')}
                   </button>
+                  {current.tracks
+                    .filter(
+                      (track) =>
+                        isItemTrackKind(track.kind) &&
+                        itemFitsTrack(target, track.kind) &&
+                        trackOfItem(current, target.id)?.id !== track.id,
+                    )
+                    .map((track) => (
+                      <button
+                        key={track.id}
+                        type="button"
+                        role="menuitem"
+                        className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5"
+                        onClick={() => {
+                          commit(updateOverlay(current, target.id, { trackId: track.id }))
+                          close()
+                        }}
+                      >
+                        <Type className="h-3.5 w-3.5" />
+                        {t('edit.moveOverlayTo', { name: track.name ?? track.id })}
+                      </button>
+                    ))}
                   <div className="my-1 h-px bg-border" />
                   <button
                     type="button"

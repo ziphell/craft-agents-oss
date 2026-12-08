@@ -24,6 +24,7 @@
 import {
   clipGainAt,
   clipSpeed,
+  itemsOf,
   trackAudible,
   type EditClip,
   type EditDocument,
@@ -363,7 +364,7 @@ export class RealtimeAudioGraph {
       }
     }
     // A media overlay's box can carry sound too; it is mixed like a clip on its own lane.
-    for (const overlay of doc.overlays) {
+    for (const overlay of itemsOf(doc)) {
       if (overlay.kind !== 'media' || !overlay.src || IMAGE.test(overlay.src)) continue
       const volume = resolveOverlayVolume(overlay)
       const start = overlay.start

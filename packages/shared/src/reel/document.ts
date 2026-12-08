@@ -16,7 +16,7 @@
  * and none of them should be dragging `fs` or a DOM along with them.
  */
 
-import { normalizeOverlay, type EditOverlay, type OverlayFrame } from './overlay.ts'
+import { normalizeOverlay, type EditOverlay, type OverlayFrame, type TextStyle } from './overlay.ts'
 import { automationGainAt, type DuckingSettings, type VolumePoint } from './ducking.ts'
 import { normalizeEffect, type ClipEffect } from './effects.ts'
 import { normalizeAudioEffect, type AudioEffect } from './audio-effects.ts'
@@ -34,7 +34,15 @@ export function reelNameOf(path: string): string {
   return isReelPath(base) ? base.slice(0, -REEL_EXTENSION.length) : base
 }
 
-export type TrackKind = 'video' | 'audio'
+export type TrackKind = 'video' | 'audio' | 'caption' | 'text' | 'graphics'
+
+/** Tracks that own timeline items instead of media clips. */
+export const ITEM_TRACK_KINDS = ['caption', 'text', 'graphics'] as const
+
+export type ItemTrackKind = (typeof ITEM_TRACK_KINDS)[number]
+
+export const isItemTrackKind = (kind: TrackKind): kind is ItemTrackKind =>
+  kind === 'caption' || kind === 'text' || kind === 'graphics'
 
 export interface EditClip {
   id: string
@@ -134,7 +142,13 @@ export function easeKeyframe(easing: KeyframeEasing | undefined, progress: numbe
 export interface EditTrack {
   id: string
   kind: TrackKind
+  /** Media clips. Video and audio tracks use these; item tracks leave it empty. */
   clips: EditClip[]
+  /** Captions, titles and graphics. Item tracks use these; media tracks leave it empty. */
+  items: EditOverlay[]
+  /** Caption tracks: the language these cues are in, and the default look they inherit. */
+  language?: string
+  style?: TextStyle
   /** What the timeline calls this lane; omitted means "V1" / "A1" by position. */
   name?: string
   /** The track's own sound is off. The picture on a video track keeps playing. */
@@ -324,14 +338,13 @@ export interface EditMask {
 }
 
 export interface EditDocument {
-  schemaVersion: 1
+  schemaVersion: 3
   /** Bumped on every write; a writer states the revision it read. */
   revision: number
   name: string
   settings: EditSettings
+  /** Ordered lanes. Track order is composite order: a later track paints above an earlier one. */
   tracks: EditTrack[]
-  /** Words and picture-in-picture boxes painted above the tracks. */
-  overlays: EditOverlay[]
   /** Points on the timeline; they do not render, they are named places to cut or export from. */
   markers?: EditMarker[]
   /** Shape masks, each tied to one clip. They are kept here so a clip can carry several. */
@@ -417,12 +430,15 @@ const id = (prefix: string) =>
   `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 
 export const emptyDocument = (name: string, settings: EditSettings = DEFAULT_SETTINGS): EditDocument => ({
-  schemaVersion: 1,
+  schemaVersion: 3,
   revision: 0,
   name,
   settings,
-  tracks: [{ id: 'video-1', kind: 'video', clips: [] }],
-  overlays: [],
+  tracks: [
+    { id: 'video-1', kind: 'video', clips: [], items: [] },
+    { id: 'caption-1', kind: 'caption', clips: [], items: [] },
+    { id: 'text-1', kind: 'text', clips: [], items: [] },
+  ],
 })
 
 /** The one track things are added to until there is a reason for a second. */
@@ -434,15 +450,15 @@ export const clipsOf = (doc: EditDocument): EditClip[] => doc.tracks.flatMap((tr
 export const findClip = (doc: EditDocument, clipId: string): EditClip | undefined =>
   clipsOf(doc).find((clip) => clip.id === clipId)
 
-/** Where the last clip on a track ends — the default place to put the next one. */
+/** Where the last clip or item on a track ends — the default place to put the next one. */
 export const endOf = (track: EditTrack): number =>
-  track.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0)
+  track.clips.reduce(
+    (end, clip) => Math.max(end, clip.start + clip.duration),
+    track.items.reduce((end, item) => Math.max(end, item.start + item.duration), 0),
+  )
 
 export const durationOf = (doc: EditDocument): number =>
-  doc.tracks.reduce(
-    (longest, track) => Math.max(longest, endOf(track)),
-    doc.overlays.reduce((longest, overlay) => Math.max(longest, overlay.start + overlay.duration), 0),
-  )
+  doc.tracks.reduce((longest, track) => Math.max(longest, endOf(track)), 0)
 
 /** One clip under a moment, and how far into it that moment is. */
 export interface ClipPlacement {
@@ -469,6 +485,36 @@ const placementIn = (track: EditTrack, time: number): ClipPlacement | null => {
 /** Tracks of one kind, in document order. */
 export const tracksOf = (doc: EditDocument, kind: TrackKind): EditTrack[] =>
   doc.tracks.filter((track) => track.kind === kind)
+
+/** The caption, text and graphics tracks, in document order. */
+export const itemTracksOf = (doc: EditDocument): EditTrack[] =>
+  doc.tracks.filter((track) => isItemTrackKind(track.kind))
+
+/** Every item in the cut, in lane order. */
+export const itemsOf = (doc: EditDocument): EditOverlay[] => doc.tracks.flatMap((track) => track.items)
+
+export const findOverlay = (doc: EditDocument, overlayId: string): EditOverlay | undefined =>
+  itemsOf(doc).find((item) => item.id === overlayId)
+
+/** The lane an item lives on. */
+export const trackOfItem = (doc: EditDocument, itemId: string): EditTrack | undefined =>
+  doc.tracks.find((track) => track.items.some((item) => item.id === itemId))
+
+/** A caption belongs on a caption track; a title on a text track; PiP on a graphics track. */
+const defaultItemTrackKind = (item: Pick<EditOverlay, 'kind'>): ItemTrackKind =>
+  item.kind === 'caption' ? 'caption' : item.kind === 'media' ? 'graphics' : 'text'
+
+/** Whether an item may sit on a track of this kind. */
+export const itemFitsTrack = (item: Pick<EditOverlay, 'kind'>, kind: TrackKind): boolean =>
+  kind === defaultItemTrackKind(item)
+
+/** Add the first track of a kind when the cut has none; existing order is left alone. */
+const withItemTrack = (doc: EditDocument, kind: ItemTrackKind): EditDocument =>
+  doc.tracks.some((track) => track.kind === kind) ? doc : addTrack(doc, kind)
+
+/** Items on one lane are ordered by time; a stable sort keeps insertion order on a tie. */
+const insertItem = (items: EditOverlay[], item: EditOverlay): EditOverlay[] =>
+  [...items, item].sort((left, right) => left.start - right.start)
 
 /** Whether one track is heard: not muted, and soloed when anything else is. */
 export function trackAudible(doc: EditDocument, track: EditTrack): boolean {
@@ -515,22 +561,19 @@ export const addTrack = (doc: EditDocument, kind: TrackKind): EditDocument => {
     index += 1
     id = `${kind}-${index}`
   }
-  return { ...doc, tracks: [...doc.tracks, { id, kind, clips: [] }] }
+  return { ...doc, tracks: [...doc.tracks, { id, kind, clips: [], items: [] }] }
 }
 
 /**
- * Drop a track and the clips on it. Transitions live on the incoming clip, so nothing outside the
- * track points at it; whether a cut may lose its last video track is the caller's call (the panel
- * and the agent both refuse it), not this function's.
+ * Drop a track with its clips or items. Transitions live on the incoming clip, so nothing outside
+ * the track points at it; whether a cut may lose its last video track is the caller's call (the
+ * panel and the agent both refuse it), not this function's.
  */
 export const removeTrack = (doc: EditDocument, trackId: string): EditDocument =>
   pruneMasks({
     ...doc,
     tracks: doc.tracks.filter((track) => track.id !== trackId),
   })
-
-export const findOverlay = (doc: EditDocument, overlayId: string): EditOverlay | undefined =>
-  doc.overlays.find((overlay) => overlay.id === overlayId)
 
 /** The points on the timeline, in time order — an empty list when the file has none. */
 export const markersOf = (doc: EditDocument): EditMarker[] => doc.markers ?? []
@@ -814,29 +857,70 @@ function carrySplitMasks(before: EditDocument, after: EditDocument): EditDocumen
   return additions.length ? { ...after, masks: [...masksOf(after), ...additions] } : after
 }
 
-/** Add words or a picture-in-picture box above the tracks. */
+/** Add a caption, title or picture-in-picture on a matching item track. */
 export const addOverlay = (
   doc: EditDocument,
-  overlay: Omit<EditOverlay, 'id'> & { id?: string },
-): EditDocument => ({
-  ...doc,
-  overlays: [...doc.overlays, { ...overlay, id: overlay.id ?? id('ov') }],
-})
+  overlay: Omit<EditOverlay, 'id'> & { id?: string; trackId?: string },
+): EditDocument => {
+  let next = doc
+  let track = overlay.trackId
+    ? next.tracks.find(
+        (candidate) => candidate.id === overlay.trackId && itemFitsTrack(overlay, candidate.kind),
+      )
+    : undefined
+  if (!track) {
+    next = withItemTrack(next, defaultItemTrackKind(overlay))
+    track = next.tracks.find((candidate) => candidate.kind === defaultItemTrackKind(overlay))!
+  }
+  const { trackId: _trackId, ...fields } = overlay
+  const item: EditOverlay = { ...fields, id: overlay.id ?? id('ov') }
+  return {
+    ...next,
+    tracks: next.tracks.map((candidate) =>
+      candidate.id === track!.id ? { ...candidate, items: insertItem(candidate.items, item) } : candidate,
+    ),
+  }
+}
 
 export const updateOverlay = (
   doc: EditDocument,
   overlayId: string,
-  change: Partial<EditOverlay>,
-): EditDocument => ({
-  ...doc,
-  overlays: doc.overlays.map((overlay) =>
-    overlay.id === overlayId ? { ...overlay, ...change, id: overlay.id } : overlay,
-  ),
-})
+  change: Partial<EditOverlay> & { trackId?: string },
+): EditDocument => {
+  const source = trackOfItem(doc, overlayId)
+  const current = source?.items.find((item) => item.id === overlayId)
+  if (!source || !current) return doc
+  const { trackId, ...rest } = change
+  const merged: EditOverlay = { ...current, ...rest, id: current.id }
+  // An unknown or unsuitable track is ignored rather than moving the item somewhere it cannot live.
+  const target =
+    trackId !== undefined
+      ? doc.tracks.find((track) => track.id === trackId && itemFitsTrack(merged, track.kind))
+      : undefined
+  const destination = target ?? source
+  return {
+    ...doc,
+    tracks: doc.tracks.map((track) => {
+      if (track.id === source.id && track.id === destination.id) {
+        return { ...track, items: track.items.map((item) => (item.id === overlayId ? merged : item)) }
+      }
+      if (track.id === source.id) {
+        return { ...track, items: track.items.filter((item) => item.id !== overlayId) }
+      }
+      if (track.id === destination.id) {
+        return { ...track, items: insertItem(track.items, merged) }
+      }
+      return track
+    }),
+  }
+}
 
 export const removeOverlay = (doc: EditDocument, overlayId: string): EditDocument => ({
   ...doc,
-  overlays: doc.overlays.filter((overlay) => overlay.id !== overlayId),
+  tracks: doc.tracks.map((track) => ({
+    ...track,
+    items: track.items.filter((item) => item.id !== overlayId),
+  })),
 })
 
 /** A hand-written fade is usable only when at least one side is positive. */
@@ -990,8 +1074,18 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
   const tracks: EditTrack[] = []
   if (Array.isArray(value.tracks)) {
     for (const [index, candidate] of (value.tracks as Array<Record<string, unknown>>).entries()) {
-      const kind: TrackKind = candidate.kind === 'audio' ? 'audio' : 'video'
-      const clips = Array.isArray(candidate.clips)
+      const kind: TrackKind =
+        candidate.kind === 'audio'
+          ? 'audio'
+          : candidate.kind === 'caption'
+            ? 'caption'
+            : candidate.kind === 'text'
+              ? 'text'
+              : candidate.kind === 'graphics'
+                ? 'graphics'
+                : 'video'
+      // Item tracks own captions/titles/graphics; media tracks own clips.
+      const clips = !isItemTrackKind(kind) && Array.isArray(candidate.clips)
         ? (candidate.clips as Array<Record<string, unknown>>)
             .map((clip) => {
               const duration = Math.max(MIN_CLIP, Number(clip.duration) || 0)
@@ -1029,12 +1123,27 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
             })
             .filter((clip) => clip.src)
         : []
+      const itemKind: EditOverlay['kind'] =
+        kind === 'caption' ? 'caption' : kind === 'graphics' ? 'media' : 'text'
+      const items = isItemTrackKind(kind) && Array.isArray(candidate.items)
+        ? (candidate.items as unknown[])
+            .map((raw, itemIndex) => normalizeOverlay(raw, itemIndex, itemKind))
+            .filter((item): item is EditOverlay => !!item)
+            .sort((left, right) => left.start - right.start)
+        : []
       tracks.push({
         id: typeof candidate.id === 'string' ? candidate.id : `${kind}-${index + 1}`,
         kind,
         clips,
+        items,
         ...(typeof candidate.name === 'string' && candidate.name.trim()
           ? { name: candidate.name.trim() }
+          : {}),
+        ...(typeof candidate.language === 'string' && candidate.language.trim()
+          ? { language: candidate.language.trim() }
+          : {}),
+        ...(candidate.style && typeof candidate.style === 'object'
+          ? { style: candidate.style as TextStyle }
           : {}),
         ...(candidate.muted === true ? { muted: true } : {}),
         ...(candidate.solo === true ? { solo: true } : {}),
@@ -1044,32 +1153,8 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
     }
   }
 
-  // The first version of this file was `{ name, clips }` — one track, no absolute times. Reading
-  // it here means an existing cut keeps working instead of silently opening empty.
-  if (tracks.length === 0 && Array.isArray(value.clips)) {
-    let at = 0
-    const clips = (value.clips as Array<Record<string, unknown>>)
-      .map((clip) => {
-        const duration = Math.max(MIN_CLIP, Number(clip.duration) || 0)
-        const next: EditClip = {
-          id: typeof clip.id === 'string' ? clip.id : id('clip'),
-          src: typeof clip.src === 'string' ? clip.src : '',
-          start: at,
-          in: Math.max(0, Number(clip.in) || 0),
-          duration,
-        }
-        at += duration
-        return next
-      })
-      .filter((clip) => clip.src)
-    tracks.push({ id: 'video-1', kind: 'video', clips })
-  }
-
-  const overlays: EditOverlay[] = Array.isArray(value.overlays)
-    ? (value.overlays as unknown[])
-        .map((raw, index) => normalizeOverlay(raw, index))
-        .filter((overlay): overlay is EditOverlay => !!overlay)
-    : []
+  // Every cut has at least the picture track.
+  if (tracks.length === 0) tracks.push({ id: 'video-1', kind: 'video', clips: [], items: [] })
 
   const markerIds = new Set<string>()
   const markers: EditMarker[] = Array.isArray(value.markers)
@@ -1105,12 +1190,11 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
     : []
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 3,
     revision: Math.max(0, Number(value.revision) || 0),
     name,
     settings,
-    tracks: tracks.length > 0 ? tracks : base.tracks,
-    overlays,
+    tracks,
     ...(markers.length ? { markers } : {}),
     ...(masks.length ? { masks } : {}),
   }
@@ -1224,8 +1308,7 @@ export function sliceDocument(doc: EditDocument, from: number, to: number): Edit
   if (!(length > 0)) {
     return {
       ...doc,
-      tracks: doc.tracks.map((track) => ({ ...track, clips: [] })),
-      overlays: [],
+      tracks: doc.tracks.map((track) => ({ ...track, clips: [], items: [] })),
       ...(doc.markers ? { markers: [] } : {}),
     }
   }
@@ -1274,16 +1357,15 @@ export function sliceDocument(doc: EditDocument, from: number, to: number): Edit
         },
       ]
     }),
+    items: track.items.flatMap((item) => {
+      const itemEnd = item.start + item.duration
+      const overlapStart = Math.max(item.start, start)
+      const overlapEnd = Math.min(itemEnd, end)
+      const duration = overlapEnd - overlapStart
+      if (duration < MIN_CLIP - 1e-9) return []
+      return [{ ...item, start: overlapStart - start, duration }]
+    }),
   }))
-
-  const overlays = doc.overlays.flatMap((overlay) => {
-    const overlayEnd = overlay.start + overlay.duration
-    const overlapStart = Math.max(overlay.start, start)
-    const overlapEnd = Math.min(overlayEnd, end)
-    const duration = overlapEnd - overlapStart
-    if (duration < MIN_CLIP - 1e-9) return []
-    return [{ ...overlay, start: overlapStart - start, duration }]
-  })
 
   const markers = doc.markers
     ?.filter((marker) => marker.time >= start - 1e-9 && marker.time <= end + 1e-9)
@@ -1297,7 +1379,6 @@ export function sliceDocument(doc: EditDocument, from: number, to: number): Edit
   return pruneMasks({
     ...doc,
     tracks,
-    overlays,
     ...(markers ? { markers } : {}),
     ...(masks ? { masks } : {}),
   })
@@ -1583,12 +1664,15 @@ export const setOverlayFrame = (
   frame: OverlayFrame | null,
 ): EditDocument => ({
   ...doc,
-  overlays: doc.overlays.map((overlay) => {
-    if (overlay.id !== overlayId) return overlay
-    const { frame: _previous, ...rest } = overlay
-    if (overlay.kind !== 'media' || !frame || frame.width <= 0) return rest
-    return { ...rest, frame }
-  }),
+  tracks: doc.tracks.map((track) => ({
+    ...track,
+    items: track.items.map((item) => {
+      if (item.id !== overlayId) return item
+      const { frame: _previous, ...rest } = item
+      if (item.kind !== 'media' || !frame || frame.width <= 0) return rest
+      return { ...rest, frame }
+    }),
+  })),
 })
 
 /**
@@ -2094,7 +2178,7 @@ export function insertFreezeFrame(
 
   if (!inserted) return null
 
-  // Other lanes and overlays move only with `all`; the frozen lane has already shifted.
+  // Other lanes move only with `all`; the frozen lane has already shifted.
   const tracks = rippleAll
     ? shifted.map((track) =>
         track.id === holderTrackId
@@ -2104,14 +2188,12 @@ export function insertFreezeFrame(
               clips: track.clips.map((clip) =>
                 clip.start >= at ? { ...clip, start: clip.start + hold } : clip,
               ),
+              items: track.items.map((item) =>
+                item.start >= at ? { ...item, start: item.start + hold } : item,
+              ),
             },
       )
     : shifted
-  const overlays = rippleAll
-    ? doc.overlays.map((overlay) =>
-        overlay.start >= at ? { ...overlay, start: overlay.start + hold } : overlay,
-      )
-    : doc.overlays
   // The hold and the tail are the same picture under the same mask; each new id gets its copy,
   // with the animation moved to that piece's own origin.
   const copiedMasks = created.flatMap((piece) =>
@@ -2124,7 +2206,6 @@ export function insertFreezeFrame(
   return {
     ...doc,
     tracks,
-    overlays,
     ...(copiedMasks.length ? { masks: [...masksOf(doc), ...copiedMasks] } : {}),
   }
 }
@@ -2194,12 +2275,11 @@ export function quantizeDocument(doc: EditDocument): EditDocument {
           : {}),
       }
     }),
-  }))
-
-  const overlays = doc.overlays.map((overlay) => ({
-    ...overlay,
-    start: Math.max(0, snap(overlay.start)),
-    duration: snapDuration(overlay.duration),
+    items: track.items.map((item) => ({
+      ...item,
+      start: Math.max(0, snap(item.start)),
+      duration: snapDuration(item.duration),
+    })),
   }))
 
   // A marker is a point the caller names; it lands on the same grid as every other timeline time.
@@ -2219,7 +2299,6 @@ export function quantizeDocument(doc: EditDocument): EditDocument {
   return {
     ...doc,
     tracks,
-    overlays,
     ...(markers ? { markers } : {}),
     ...(masks ? { masks } : {}),
   }
@@ -2245,23 +2324,11 @@ export function resizeComposition(
   const scaled = (value: number, min: number, max = Number.POSITIVE_INFINITY): number =>
     Math.min(max, Math.max(min, Math.round(value * ratio * 10) / 10))
 
-  const overlays = next.overlays.map((overlay) => {
-    const style = overlay.style
-    const nextStyle = style
-      ? {
-          ...style,
-          ...(style.fontSize !== undefined ? { fontSize: scaled(style.fontSize, 1) } : {}),
-          ...(style.strokeWidth !== undefined ? { strokeWidth: scaled(style.strokeWidth, 0) } : {}),
-          ...(style.shadowBlur !== undefined ? { shadowBlur: scaled(style.shadowBlur, 0) } : {}),
-        }
-      : undefined
-    return {
-      ...overlay,
-      ...(nextStyle ? { style: nextStyle } : {}),
-      ...(overlay.frame
-        ? { frame: { ...overlay.frame, width: scaled(overlay.frame.width, 0.5, 40) } }
-        : {}),
-    }
+  const scaleStyle = (style: TextStyle): TextStyle => ({
+    ...style,
+    ...(style.fontSize !== undefined ? { fontSize: scaled(style.fontSize, 1) } : {}),
+    ...(style.strokeWidth !== undefined ? { strokeWidth: scaled(style.strokeWidth, 0) } : {}),
+    ...(style.shadowBlur !== undefined ? { shadowBlur: scaled(style.shadowBlur, 0) } : {}),
   })
 
   const tracks = next.tracks.map((track) => ({
@@ -2271,6 +2338,14 @@ export function resizeComposition(
         ? { ...clip, effect: { ...clip.effect, blur: scaled(clip.effect.blur, 0, 20) } }
         : clip,
     ),
+    items: track.items.map((item) => ({
+      ...item,
+      ...(item.style ? { style: scaleStyle(item.style) } : {}),
+      ...(item.frame
+        ? { frame: { ...item.frame, width: scaled(item.frame.width, 0.5, 40) } }
+        : {}),
+    })),
+    ...(track.style ? { style: scaleStyle(track.style) } : {}),
   }))
 
   // Mask geometry is fractional and needs no work, but feather and expansion are pixels.
@@ -2280,5 +2355,5 @@ export function resizeComposition(
     expansion: scaled(mask.expansion, -200, 200),
   }))
 
-  return { ...next, overlays, tracks, ...(masks ? { masks } : {}) }
+  return { ...next, tracks, ...(masks ? { masks } : {}) }
 }

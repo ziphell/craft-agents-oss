@@ -892,13 +892,13 @@ the end is reported to you later; with it, the answer already lists the files.`,
 
   reel_tool: `The workspace's cuts — a timeline the person and you both edit, stored at <workspace>/reels/<slug>.reel. All conversations in the workspace share them.
 
-Commands: list · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] [--clip <id> [--edge first|last]] · export [--out <path>] [--preset <id[,id]>] [--width/--height/--fps/--bitrate <kbps>/--quality] [--status [<id>]] · subtitles [--out <path>] · subtitles --auto [--clip <id> | --src <path>] · voice --text "…" (TTS → audio) · fcpxml [--out <path>] · apply --ops <json|@file>.
+Commands: list · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] [--clip <id> [--edge first|last]] · export [--out <path>] [--preset <id[,id]>] [--width/--height/--fps/--bitrate <kbps>/--quality] [--status [<id>]] · subtitles [--track <id>] [--out <path>] · subtitles --auto [--track <id>] [--clip <id> | --src <path>] · voice --text "…" (TTS → audio) · fcpxml [--out <path>] · apply --ops <json|@file>.
 
-A clip is { id, src, start, in, duration }: src is an absolute path (a relative \`assets/a.mp4\` resolves against the conversation’s folder when added), start is where it sits on the timeline, in/duration are the source window; omit duration and the host reads it from the file. Overlays above the picture carry subtitles, 花字 and picture-in-picture.
+A clip is { id, src, start, in, duration }: src is absolute (relative paths resolve against the conversation folder), start is its timeline position, in/duration the source window; omit duration and the host reads it. Tracks are video/audio/caption/text/graphics; the last three own items (caption cues, titles/花字, PiP), and later tracks paint above earlier ones.
 
 Beat-synced cuts: \`beats --src <path> --clip <id> --json\` gives BPM and beat/downbeat times; \`auto_edit\` fills a track from them.
 
-Read first: state prints settings, duration, and every clip/overlay id. apply writes against the revision you read; a stale one is refused. One call is one batch of 1–50 ops, all or nothing. An open panel takes a new revision as one undo step.
+Read first: state prints settings, duration, and every clip/item id. apply writes against the revision you read; a stale one is refused. One call is one batch of 1–50 ops, all or nothing. An open panel takes a new revision as one undo step.
 
 \`reel_tool help\` is the compact reference — commands, units, op groups, transition rules; \`reel_tool help all\` lists every op shape and field.`,
   asr_tool: `Read an audio or video file into words. One command per call.

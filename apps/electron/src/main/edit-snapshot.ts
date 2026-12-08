@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { renderClipsOf } from '@craft-agent/shared/reel/render-clips'
+import { renderClipsOf, renderItemsOf } from '@craft-agent/shared/reel/render-clips'
 import type { ReelSnapshotInput, ReelSnapshotResult } from '@craft-agent/shared/reel/snapshot'
 import type { SnapshotAnswer, SnapshotJob } from './edit-snapshot-page'
 
@@ -30,7 +30,7 @@ export async function snapshotCut(input: ReelSnapshotInput): Promise<ReelSnapsho
 
   const doc = input.document
   const clips = renderClipsOf(doc)
-  if (clips.length === 0 && doc.overlays.length === 0) {
+  if (clips.length === 0 && renderItemsOf(doc).length === 0) {
     return { ok: false, message: 'this cut is empty — there is nothing to draw' }
   }
 
@@ -64,7 +64,7 @@ export async function snapshotCut(input: ReelSnapshotInput): Promise<ReelSnapsho
     const payload: SnapshotJob = {
       // Sources become absolute here: the page has no project folder and no roots.
       clips: clips.map((clip) => ({ ...clip, path: input.pathOf(clip.path) })),
-      overlays: doc.overlays.map((overlay) =>
+      overlays: renderItemsOf(doc).map((overlay) =>
         overlay.src ? { ...overlay, src: input.pathOf(overlay.src) } : overlay,
       ),
       width: doc.settings.width,

@@ -63,6 +63,7 @@ import {
   updateOverlay,
   videoClipAt,
 } from '../document.ts'
+import { itemsOf, trackOfItem } from '../document.ts'
 import { ownerAt } from '../canvas-compositor.ts'
 import { renderClipsOf } from '../render-clips.ts'
 import {
@@ -80,6 +81,7 @@ import {
   resolveEffect,
 } from '../effects.ts'
 import { maskBoundsPx, maskPolygonPx } from '../masks.ts'
+import { renderItemsOf } from '../render-clips.ts'
 import type { EditMask } from '../document.ts'
 
 const withClip = (
@@ -96,7 +98,13 @@ const withClip = (
 describe('a cut with more than one track', () => {
   test('a new track gets an id no other track uses', () => {
     const doc = addTrack(addTrack(emptyDocument('cut'), 'audio'), 'audio')
-    expect(doc.tracks.map((track) => track.id)).toEqual(['video-1', 'audio-1', 'audio-2'])
+    expect(doc.tracks.map((track) => track.id)).toEqual([
+      'video-1',
+      'caption-1',
+      'text-1',
+      'audio-1',
+      'audio-2',
+    ])
   })
 
   test('the later video track is what the viewer sees when pictures overlap', () => {
@@ -257,7 +265,7 @@ describe('speed — one number the preview and the file share', () => {
     // The next picture pulls left so the packed cut stays packed.
     expect(fast.tracks[0]!.clips[1]!.start).toBe(2)
     // The sound lane is a different track: untouched.
-    expect(fast.tracks[1]!.clips[0]!.start).toBe(0)
+    expect(fast.tracks.find((track) => track.kind === 'audio')!.clips[0]!.start).toBe(0)
   })
 
   test('ripple: false rescales the clip alone', () => {
@@ -355,12 +363,12 @@ describe('resizing the composition', () => {
     const resized = resizeComposition(doc, { width: 1080, height: 1920 })
     expect(resized.settings).toEqual({ width: 1080, height: 1920, frameRate: 30 })
     // 1920 / 1080 = 1.777…, applied to every composition-pixel measure.
-    expect(resized.overlays[0]!.style!.fontSize).toBeCloseTo(81.8)
-    expect(resized.overlays[0]!.style!.strokeWidth).toBeCloseTo(3.6)
-    expect(resized.overlays[0]!.style!.shadowBlur).toBeCloseTo(14.2)
-    expect(resized.overlays[1]!.frame!.width).toBeCloseTo(10.7)
+    expect(itemsOf(resized)[0]!.style!.fontSize).toBeCloseTo(81.8)
+    expect(itemsOf(resized)[0]!.style!.strokeWidth).toBeCloseTo(3.6)
+    expect(itemsOf(resized)[0]!.style!.shadowBlur).toBeCloseTo(14.2)
+    expect(itemsOf(resized)[1]!.frame!.width).toBeCloseTo(10.7)
     // Boxes are fractions of the frame, so they need no rewrite.
-    expect(resized.overlays[1]!.box).toBeUndefined()
+    expect(itemsOf(resized)[1]!.box).toBeUndefined()
   })
 
   test('rescale: false changes the canvas alone', () => {
@@ -373,7 +381,7 @@ describe('resizing the composition', () => {
     })
     const resized = resizeComposition(doc, { width: 1080, height: 1920 }, { rescale: false })
     expect(resized.settings.width).toBe(1080)
-    expect(resized.overlays[0]!.style!.fontSize).toBe(46)
+    expect(itemsOf(resized)[0]!.style!.fontSize).toBe(46)
   })
 })
 
@@ -393,8 +401,8 @@ describe('frame grid', () => {
     // Source time is that file's own timebase, not the project grid.
     expect(clip.in).toBeCloseTo(0.11)
     expect(clip.duration).toBeCloseTo(34 / 30)
-    expect(snapped.overlays[0]!.start).toBeCloseTo(5 / 30)
-    expect(snapped.overlays[0]!.duration).toBeCloseTo(34 / 30)
+    expect(itemsOf(snapped)[0]!.start).toBeCloseTo(5 / 30)
+    expect(itemsOf(snapped)[0]!.duration).toBeCloseTo(34 / 30)
     expect(clip.keyframes![0]!.time).toBeCloseTo(5 / 30)
     expect(clip.keyframes![1]!.time).toBeCloseTo(33 / 30)
     expect(quantizeDocument(snapped)).toEqual(snapped)
@@ -459,7 +467,7 @@ describe('cutting on a grid', () => {
     const cut = cutAt(doc, [2.5, 5, 5, 7.5, 0, 10])
     expect(cut.tracks[0]!.clips.map((clip) => clip.start)).toEqual([0, 2.5, 5, 7.5])
     expect(cut.tracks[0]!.clips.map((clip) => clip.duration)).toEqual([2.5, 2.5, 2.5, 2.5])
-    expect(cut.tracks[1]!.clips.map((clip) => clip.start)).toEqual([0, 2.5, 5, 7.5])
+    expect(cut.tracks.find((track) => track.kind === 'audio')!.clips.map((clip) => clip.start)).toEqual([0, 2.5, 5, 7.5])
   })
 
   test('a split keeps sound settings, and keeps fades and the transition on their own edges', () => {
@@ -516,7 +524,12 @@ describe('tracks: name, lock, hide and order', () => {
 
     // Video tracks paint in document order, so raising the second one puts it on top.
     const reordered = moveTrack(doc, 'video-2', 0)
-    expect(reordered.tracks.map((track) => track.id)).toEqual(['video-2', 'video-1'])
+    expect(reordered.tracks.map((track) => track.id)).toEqual([
+      'video-2',
+      'video-1',
+      'caption-1',
+      'text-1',
+    ])
 
     const cleared = setTrack(reordered, 'video-1', { name: null, locked: false })
     expect(cleared.tracks[1]!.name).toBeUndefined()
@@ -529,10 +542,12 @@ describe('tracks: name, lock, hide and order', () => {
     doc = withClip(doc, 'video-2', 0, 4).doc
 
     const removed = removeTrack(doc, 'video-2')
-    expect(removed.tracks.map((track) => track.id)).toEqual(['video-1'])
+    expect(removed.tracks.map((track) => track.id)).toEqual(['video-1', 'caption-1', 'text-1'])
     expect(clipsOf(removed)).toHaveLength(1)
     expect(addTrack(removed, 'video').tracks.map((track) => track.id)).toEqual([
       'video-1',
+      'caption-1',
+      'text-1',
       'video-2',
     ])
   })
@@ -637,10 +652,10 @@ describe('overlays: subtitles, 花字 and picture-in-picture', () => {
     expect(resolveOverlayBox(pip)).toEqual({ x: 0.7, y: 0.1, w: 0.2, h: 0.2 })
   })
 
-  test('overlays mix in paint order under a moment', () => {
+  test('items mix in the paint order the caller supplies', () => {
     const overlays = [
-      normalizeOverlay({ kind: 'text', text: 'under', start: 0, duration: 5, z: 0 }, 0)!,
-      normalizeOverlay({ kind: 'text', text: 'over', start: 1, duration: 2, z: 5 }, 1)!,
+      normalizeOverlay({ kind: 'text', text: 'under', start: 0, duration: 5 }, 0)!,
+      normalizeOverlay({ kind: 'text', text: 'over', start: 1, duration: 2 }, 1)!,
       normalizeOverlay({ kind: 'text', text: 'later', start: 6, duration: 1 }, 2)!,
     ]
     expect(overlaysAt(overlays, 1.5).map((overlay) => overlay.text)).toEqual(['under', 'over'])
@@ -656,41 +671,165 @@ describe('overlays: subtitles, 花字 and picture-in-picture', () => {
       duration: 2,
       preset: 'subtitle',
     })
-    expect(doc.overlays).toHaveLength(1)
-    const overlayId = doc.overlays[0]!.id
+    expect(itemsOf(doc)).toHaveLength(1)
+    const overlayId = itemsOf(doc)[0]!.id
 
     doc = updateOverlay(doc, overlayId, { text: '改过的', start: 1 })
-    expect(doc.overlays[0]!.text).toBe('改过的')
-    expect(doc.overlays[0]!.start).toBe(1)
+    expect(itemsOf(doc)[0]!.text).toBe('改过的')
+    expect(itemsOf(doc)[0]!.start).toBe(1)
 
     // An overlay can outlast the picture; the cut is as long as either.
     expect(durationOf(doc)).toBe(3)
 
     doc = removeOverlay(doc, overlayId)
-    expect(doc.overlays).toEqual([])
+    expect(itemsOf(doc)).toEqual([])
   })
 
-  test('a file written before overlays existed still opens, and a hand-edited one is repaired', () => {
+  test('an old file opens with empty lanes, and a hand-edited track is repaired', () => {
     const old = normalizeDocument({ schemaVersion: 1, revision: 2, name: '旧' }, '旧')
-    expect(old.overlays).toEqual([])
+    expect(itemsOf(old)).toEqual([])
+    expect(old.tracks[0]!.kind).toBe('video')
 
     const repaired = normalizeDocument(
       {
-        schemaVersion: 1,
+        schemaVersion: 3,
         revision: 3,
         name: '新',
-        overlays: [
-          { kind: 'text', text: 'a', start: -3, duration: 0 },
-          { kind: 'media', src: 'assets/x.png', start: 0, duration: 'nope', box: { x: -1, y: 2, w: 0, h: 9 } },
-          { kind: 'text' },
+        tracks: [
+          { id: 'video-1', kind: 'video', clips: [], items: [] },
+          {
+            id: 'caption-1',
+            kind: 'caption',
+            clips: [],
+            items: [
+              { kind: 'caption', text: 'a', start: -3, duration: 0 },
+              { kind: 'caption' },
+            ],
+          },
+          {
+            id: 'graphics-1',
+            kind: 'graphics',
+            clips: [],
+            items: [
+              {
+                kind: 'media',
+                src: 'assets/x.png',
+                start: 0,
+                duration: 'nope',
+                box: { x: -1, y: 2, w: 0, h: 9 },
+              },
+            ],
+          },
         ],
       },
       '新',
     )
-    expect(repaired.overlays).toHaveLength(3)
-    expect(repaired.overlays[0]!.start).toBe(0)
-    expect(repaired.overlays[0]!.duration).toBe(0.05)
-    expect(repaired.overlays[1]!.box).toEqual({ x: 0, y: 1, w: 0.01, h: 1 })
+    expect(itemsOf(repaired)).toHaveLength(3)
+    expect(itemsOf(repaired)[0]!.start).toBe(0)
+    expect(itemsOf(repaired)[0]!.duration).toBe(0.05)
+    expect(itemsOf(repaired)[2]!.box).toEqual({ x: 0, y: 1, w: 0.01, h: 1 })
+  })
+})
+
+describe('item tracks — captions, text and graphics are lanes', () => {
+  test('a caption and a title land on their own tracks', () => {
+    let doc = addOverlay(emptyDocument('cut'), {
+      kind: 'caption',
+      text: '字幕',
+      start: 0,
+      duration: 1,
+      preset: 'subtitle',
+    })
+    doc = addOverlay(doc, { kind: 'text', text: '标题', start: 0, duration: 1, preset: 'title' })
+
+    expect(itemsOf(doc).map((overlay) => overlay.kind)).toEqual(['caption', 'text'])
+    expect(trackOfItem(doc, itemsOf(doc)[0]!.id)?.id).toBe('caption-1')
+    expect(trackOfItem(doc, itemsOf(doc)[1]!.id)?.id).toBe('text-1')
+  })
+
+  test('a second caption track holds another language, and a cue can move between tracks', () => {
+    let doc = addTrack(emptyDocument('cut'), 'caption')
+    doc = addOverlay(doc, {
+      kind: 'caption',
+      text: 'Hello',
+      start: 0,
+      duration: 1,
+      preset: 'subtitle',
+      trackId: 'caption-2',
+    })
+    expect(trackOfItem(doc, itemsOf(doc)[0]!.id)?.id).toBe('caption-2')
+
+    const moved = updateOverlay(doc, itemsOf(doc)[0]!.id, { trackId: 'caption-1' })
+    expect(trackOfItem(moved, itemsOf(moved)[0]!.id)?.id).toBe('caption-1')
+  })
+
+  test('items are stored inside their track, and load keeps that containment', () => {
+    const doc = normalizeDocument(
+      {
+        schemaVersion: 3,
+        tracks: [
+          { id: 'video-1', kind: 'video', clips: [], items: [] },
+          {
+            id: 'caption-1',
+            kind: 'caption',
+            clips: [],
+            items: [
+              { kind: 'caption', text: '对白', start: 0, duration: 1 },
+              { kind: 'caption', text: '第二句', start: 1, duration: 1 },
+            ],
+          },
+          {
+            id: 'text-1',
+            kind: 'text',
+            clips: [],
+            items: [{ kind: 'text', text: '标题', start: 0, duration: 1, preset: 'title' }],
+          },
+        ],
+      },
+      '新',
+    )
+    expect(doc.schemaVersion).toBe(3)
+    expect(doc.tracks.find((track) => track.id === 'caption-1')!.items).toHaveLength(2)
+    expect(doc.tracks.find((track) => track.id === 'text-1')!.items[0]!.text).toBe('标题')
+  })
+
+  test('removing a track takes its items with it', () => {
+    let doc = addOverlay(emptyDocument('cut'), {
+      kind: 'text',
+      text: '标题',
+      start: 0,
+      duration: 1,
+      preset: 'title',
+    })
+    expect(itemsOf(doc)).toHaveLength(1)
+    const removed = removeTrack(doc, 'text-1')
+    expect(itemsOf(removed)).toEqual([])
+    expect(removed.tracks.some((track) => track.id === 'text-1')).toBe(false)
+  })
+
+  test('paint order follows lane order, and a hidden lane is not painted', () => {
+    let doc = addOverlay(emptyDocument('cut'), {
+      kind: 'caption',
+      text: '字幕',
+      start: 0,
+      duration: 2,
+      preset: 'subtitle',
+    })
+    doc = addOverlay(doc, {
+      kind: 'text',
+      text: '标题',
+      start: 0,
+      duration: 2,
+      preset: 'title',
+    })
+    expect(renderItemsOf(doc).map((overlay) => overlay.text)).toEqual(['字幕', '标题'])
+
+    // Raising the text lane paints it above the caption lane.
+    const raised = moveTrack(doc, 'text-1', 0)
+    expect(renderItemsOf(raised).map((overlay) => overlay.text)).toEqual(['标题', '字幕'])
+
+    const hidden = setTrack(doc, 'text-1', { hidden: true })
+    expect(renderItemsOf(hidden).map((overlay) => overlay.text)).toEqual(['字幕'])
   })
 })
 
@@ -1134,15 +1273,15 @@ describe('crop and picture-in-picture frame', () => {
       start: 0,
       duration: 2,
     })
-    const overlayId = base.overlays[0]!.id
+    const overlayId = itemsOf(base)[0]!.id
     const framed = setOverlayFrame(base, overlayId, { width: 8, color: '#ffcc00', radius: 0.2 })
 
     const reloaded = normalizeDocument(JSON.parse(JSON.stringify(framed)), 'cut')
-    expect(reloaded.overlays[0]!.frame).toEqual({ width: 8, color: '#ffcc00', radius: 0.2 })
+    expect(itemsOf(reloaded)[0]!.frame).toEqual({ width: 8, color: '#ffcc00', radius: 0.2 })
 
-    expect(setOverlayFrame(framed, overlayId, null).overlays[0]!.frame).toBeUndefined()
+    expect(itemsOf(setOverlayFrame(framed, overlayId, null))[0]!.frame).toBeUndefined()
     expect(
-      setOverlayFrame(framed, overlayId, { width: 0, color: '#ffffff' }).overlays[0]!.frame,
+      itemsOf(setOverlayFrame(framed, overlayId, { width: 0, color: '#ffffff' }))[0]!.frame,
     ).toBeUndefined()
   })
 })
@@ -1174,15 +1313,15 @@ describe('freeze frames', () => {
     let built = addClip(doc, { src: 'assets/b.mp4', duration: 2, start: 6 })
     built = addTrack(built, 'audio')
     built = addClip(built, { src: 'assets/music.mp3', duration: 8, start: 0, trackId: 'audio-1' })
-    built = addOverlay(built, { kind: 'text', text: '字幕', start: 5, duration: 1, preset: 'subtitle' })
-    built = addOverlay(built, { kind: 'text', text: '早', start: 1, duration: 1, preset: 'subtitle' })
+    built = addOverlay(built, { kind: 'caption', text: '字幕', start: 5, duration: 1, preset: 'subtitle' })
+    built = addOverlay(built, { kind: 'caption', text: '早', start: 1, duration: 1, preset: 'subtitle' })
 
     const held = insertFreezeFrame(built, clip.id, 2, 1.5)!
     expect(held.tracks[0]!.clips.find((item) => item.src === 'assets/b.mp4')!.start).toBeCloseTo(7.5)
     // A bed that began before the hold stays continuous.
-    expect(held.tracks[1]!.clips[0]!.start).toBe(0)
-    expect(held.overlays.find((overlay) => overlay.text === '字幕')!.start).toBeCloseTo(6.5)
-    expect(held.overlays.find((overlay) => overlay.text === '早')!.start).toBe(1)
+    expect(held.tracks.find((track) => track.kind === 'audio')!.clips[0]!.start).toBe(0)
+    expect(itemsOf(held).find((overlay) => overlay.text === '字幕')!.start).toBeCloseTo(6.5)
+    expect(itemsOf(held).find((overlay) => overlay.text === '早')!.start).toBe(1)
   })
 
   test('ripple: track keeps the other lanes where they are', () => {
@@ -1190,14 +1329,14 @@ describe('freeze frames', () => {
     let built = addClip(doc, { src: 'assets/b.mp4', duration: 2, start: 6 })
     built = addTrack(built, 'audio')
     built = addClip(built, { src: 'assets/music.mp3', duration: 8, start: 0, trackId: 'audio-1' })
-    built = addOverlay(built, { kind: 'text', text: '字幕', start: 5, duration: 1, preset: 'subtitle' })
+    built = addOverlay(built, { kind: 'caption', text: '字幕', start: 5, duration: 1, preset: 'subtitle' })
 
     const held = insertFreezeFrame(built, clip.id, 2, 1.5, { ripple: 'track' })!
     // The frozen lane still ripples; only the other lanes and overlays stay put.
     expect(held.tracks[0]!.clips.find((item) => item.src === 'assets/b.mp4')!.start).toBeCloseTo(7.5)
     expect(held.tracks[0]!.clips.find((item) => item.freeze)!.start).toBe(2)
-    expect(held.tracks[1]!.clips[0]!.start).toBe(0)
-    expect(held.overlays[0]!.start).toBe(5)
+    expect(held.tracks.find((track) => track.kind === 'audio')!.clips[0]!.start).toBe(0)
+    expect(itemsOf(held)[0]!.start).toBe(5)
   })
 
   test('a moment on an edge, or a clip that is not there, holds nothing', () => {
@@ -1259,10 +1398,16 @@ describe('markers and a sliced range', () => {
                 transition: { kind: 'crossfade', duration: 0.5 },
               },
             ],
+            items: [],
           },
-        ],
-        overlays: [
-          { id: 'ov-1', kind: 'text', text: '你好', start: 0.5, duration: 3, preset: 'subtitle' },
+          {
+            id: 'caption-1',
+            kind: 'caption',
+            clips: [],
+            items: [
+              { id: 'ov-1', kind: 'caption', text: '你好', start: 0.5, duration: 3, preset: 'subtitle' },
+            ],
+          },
         ],
         markers: [
           { id: 'm1', time: 2, name: 'two' },
@@ -1290,8 +1435,8 @@ describe('markers and a sliced range', () => {
     expect(second!.duration).toBe(2)
     expect(second!.transition).toEqual({ kind: 'crossfade', duration: 0.5 })
 
-    expect(sliced.overlays[0]!.start).toBe(0)
-    expect(sliced.overlays[0]!.duration).toBe(2.5)
+    expect(itemsOf(sliced)[0]!.start).toBe(0)
+    expect(itemsOf(sliced)[0]!.duration).toBe(2.5)
     expect(markersOf(sliced)).toHaveLength(1)
     expect(markersOf(sliced)[0]!.time).toBe(1)
   })

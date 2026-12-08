@@ -24,7 +24,7 @@ import type { EditOverlay } from './overlay.ts'
 import type { VolumePoint } from './ducking.ts'
 import type { ClipEffect } from './effects.ts'
 import type { AudioEffect } from './audio-effects.ts'
-import { isStill } from './render-clips.ts'
+import { isStill, renderItemsOf } from './render-clips.ts'
 import { resolveExportSettings, type ExportQuality, type ExportSettings } from './export-presets.ts'
 
 export interface EditExportClip {
@@ -139,7 +139,7 @@ export function exportPlanOf(
   const output = resolveExportSettings(doc, settings)
   return {
     clips,
-    overlays: doc.overlays.map((overlay) =>
+    overlays: renderItemsOf(doc).map((overlay) =>
       overlay.src ? { ...overlay, src: pathOf(overlay.src) } : overlay,
     ),
     width: output.width,

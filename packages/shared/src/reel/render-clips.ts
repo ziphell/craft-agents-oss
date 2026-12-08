@@ -15,7 +15,8 @@ import type {
   TransformKeyframe,
   TransitionKind,
 } from './document.ts'
-import { masksForClip } from './document.ts'
+import { isItemTrackKind, masksForClip } from './document.ts'
+import type { EditOverlay } from './overlay.ts'
 import type { ClipEffect } from './effects.ts'
 
 /**
@@ -89,4 +90,19 @@ export function renderClipsOf(doc: EditDocument): RenderClip[] {
       }
     }),
   )
+}
+
+/**
+ * The items as the painter wants them: hidden lanes dropped, in lane order. A caption track's
+ * default look is merged into each cue, so preview and export agree without the painter knowing
+ * about tracks.
+ */
+export function renderItemsOf(doc: EditDocument): EditOverlay[] {
+  return doc.tracks
+    .filter((track) => isItemTrackKind(track.kind) && !track.hidden)
+    .flatMap((track) =>
+      track.items.map((item) =>
+        track.style ? { ...item, style: { ...track.style, ...item.style } } : item,
+      ),
+    )
 }

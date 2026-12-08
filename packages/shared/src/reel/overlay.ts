@@ -67,8 +67,11 @@ export interface TextStyle {
 
 export interface EditOverlay {
   id: string
-  /** `text` is words; `media` is a picture or a clip. */
-  kind: 'text' | 'media'
+  /**
+   * What the item is: `caption` is a dialogue cue, `text` is a free-positioned title or 花字,
+   * `media` is a picture-in-picture box.
+   */
+  kind: 'caption' | 'text' | 'media'
   text?: string
   /** Project-relative path for `media`. */
   src?: string
@@ -96,8 +99,6 @@ export interface EditOverlay {
    * worse than silence; the inspector turns it on deliberately.
    */
   muted?: boolean
-  /** Paint order; higher is nearer. */
-  z?: number
   /** Words arriving and leaving; a media overlay ignores it. */
   animation?: TextAnimation
 }
@@ -297,13 +298,9 @@ export function textAnimationAt(overlay: EditOverlay, local: number): TextAnimat
   }
 }
 
-/** Everything under a moment, back to front. */
+/** Everything under a moment, in the paint order the caller supplied (lower first). */
 export function overlaysAt(overlays: readonly EditOverlay[], time: number): EditOverlay[] {
-  return overlays
-    .map((overlay, index) => ({ overlay, index }))
-    .filter(({ overlay }) => time >= overlay.start && time < overlay.start + overlay.duration)
-    .sort((a, b) => (a.overlay.z ?? 0) - (b.overlay.z ?? 0) || a.index - b.index)
-    .map(({ overlay }) => overlay)
+  return overlays.filter((overlay) => time >= overlay.start && time < overlay.start + overlay.duration)
 }
 
 function normalizeStyle(raw: unknown): TextStyle | undefined {
@@ -372,10 +369,22 @@ function normalizeFrame(raw: unknown): OverlayFrame | undefined {
 }
 
 /** A half-written or hand-edited overlay becomes a usable one, or nothing at all. */
-export function normalizeOverlay(raw: unknown, index: number): EditOverlay | null {
+/** A hand-written or hand-edited item becomes a usable one, or nothing at all. */
+export function normalizeOverlay(
+  raw: unknown,
+  index: number,
+  defaultKind: EditOverlay['kind'] = 'text',
+): EditOverlay | null {
   if (!raw || typeof raw !== 'object') return null
   const value = raw as Record<string, unknown>
-  const kind = value.kind === 'media' ? 'media' : 'text'
+  const kind: EditOverlay['kind'] =
+    value.kind === 'media'
+      ? 'media'
+      : value.kind === 'caption'
+        ? 'caption'
+        : value.kind === 'text'
+          ? 'text'
+          : defaultKind
   const text = typeof value.text === 'string' ? value.text : undefined
   const src = typeof value.src === 'string' && value.src.trim() ? value.src.trim() : undefined
   if (kind === 'media' && !src) return null
@@ -389,11 +398,10 @@ export function normalizeOverlay(raw: unknown, index: number): EditOverlay | nul
   const offset = finite(value.in)
   const opacity = finite(value.opacity)
   const volume = finite(value.volume)
-  const z = finite(value.z)
   return {
     id,
     kind,
-    ...(kind === 'text' ? { text: text ?? '' } : { src }),
+    ...(kind === 'media' ? { src } : { text: text ?? '' }),
     start,
     duration,
     ...(offset !== undefined ? { in: Math.max(0, offset) } : {}),
@@ -406,7 +414,6 @@ export function normalizeOverlay(raw: unknown, index: number): EditOverlay | nul
     ...(opacity !== undefined ? { opacity: clamp(opacity, 0, 1) } : {}),
     ...(volume !== undefined ? { volume: clamp(volume, 0, 1) } : {}),
     ...(typeof value.muted === 'boolean' ? { muted: value.muted } : {}),
-    ...(z !== undefined ? { z } : {}),
-    ...(kind === 'text' && animation ? { animation } : {}),
+    ...(kind !== 'media' && animation ? { animation } : {}),
   }
 }

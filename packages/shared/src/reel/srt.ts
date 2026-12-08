@@ -135,39 +135,31 @@ export function formatSrt(cues: readonly SubtitleCue[]): string {
 export interface CueOverlayOptions {
   preset?: TextPreset
   style?: TextStyle
-  /** Paint order; subtitles sit above the picture and below nothing else by default. */
-  z?: number
 }
 
-/** Cues as text overlays — the same shape the panel and the exporter already handle. */
+/** Cues as caption items — the same shape the panel and the exporter already handle. */
 export function overlaysFromCues(
   cues: readonly SubtitleCue[],
   options: CueOverlayOptions = {},
 ): Array<Omit<EditOverlay, 'id'>> {
   return cues.map((cue) => ({
-    kind: 'text',
+    kind: 'caption',
     text: cue.text,
     start: cue.start,
     duration: Math.max(0.05, cue.end - cue.start),
     preset: options.preset ?? 'subtitle',
     ...(options.style ? { style: options.style } : {}),
-    ...(options.z !== undefined ? { z: options.z } : {}),
   }))
 }
 
-/**
- * A text overlay that is dialogue rather than a graphic: the subtitle preset, or a hand-written
- * text with no preset (most likely a subtitle). Titles and 花字 are excluded.
- */
-export const isSubtitleOverlay = (overlay: EditOverlay): boolean =>
-  overlay.kind === 'text' && (!overlay.preset || overlay.preset === 'subtitle')
+/** A caption cue. Titles and 花字 are `text` items and are never written as dialogue. */
+export const isSubtitleOverlay = (overlay: EditOverlay): boolean => overlay.kind === 'caption'
 
 /**
  * The cut's subtitles, as cues.
  *
  * A title or a 花字 is text too, but it is not a subtitle: exporting it would put "Episode 1" in
- * the middle of dialogue. So only subtitle-preset overlays (and hand-written ones with no preset,
- * which are most likely subtitles) are written out.
+ * the middle of dialogue. Only `caption` items are written out.
  */
 export function cuesFromOverlays(overlays: readonly EditOverlay[]): SubtitleCue[] {
   return overlays
