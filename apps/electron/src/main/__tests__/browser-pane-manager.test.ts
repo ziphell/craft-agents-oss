@@ -3662,6 +3662,51 @@ describe('BrowserPaneManager', () => {
       expect(tabsRaised[tabsRaised.length - 1]).toBe(first.tabView)
     })
 
+    // Switching tabs moves the arriving view out of the parking window and into this one. Moving
+    // restores the compositor but not a frame, and a page that was hidden under the cover has
+    // nothing to paint on its own — without this ask it comes back as the view's backdrop (the
+    // grey rectangle a switch shows) until something reloads it. A relayout of the tab already on
+    // screen must not ask: that is a resize, and it paints by itself.
+    it('asks the arriving tab for a frame, and leaves a relayout alone', () => {
+      manager.createInstance('tabs-repaint-on-return')
+      const instance = (manager as any).instances.get('tabs-repaint-on-return')
+      instance.window.show()
+      const first = instance.tabs[0]
+      first.currentUrl = 'https://first.example.com/'
+      const secondId = manager.createTab('tabs-repaint-on-return', { activate: false })
+      const second = instance.tabs.find((tab: any) => tab.id === secondId)
+      second.tabView.webContents.invalidate.mockClear()
+
+      manager.activateTab('tabs-repaint-on-return', secondId)
+      expect(second.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
+
+      // It is in the window now, so a window resize lays it out without asking for a frame.
+      second.tabView.webContents.invalidate.mockClear()
+      instance.window._emit('resize')
+      expect(second.tabView.webContents.invalidate).not.toHaveBeenCalled()
+    })
+
+    // Dragging the window to another display rebuilds the page's surface when the scale factor
+    // differs, and a still page does not paint on its own — the tab on screen would come back as
+    // the view's backdrop (grey) until something reloaded it. The ask goes to the tab on screen,
+    // and only to it: a parked page gets its frame when it comes forward.
+    it('asks the tab on screen for a frame when the window lands on another display', () => {
+      manager.createInstance('tabs-repaint-on-moved')
+      const instance = (manager as any).instances.get('tabs-repaint-on-moved')
+      instance.window.show()
+      const onScreen = instance.tabs[0]
+      onScreen.currentUrl = 'https://front.example.com/'
+      const behindId = manager.createTab('tabs-repaint-on-moved', { activate: false })
+      const behind = instance.tabs.find((tab: any) => tab.id === behindId)
+      onScreen.tabView.webContents.invalidate.mockClear()
+      behind.tabView.webContents.invalidate.mockClear()
+
+      instance.window._emit('moved')
+
+      expect(onScreen.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
+      expect(behind.tabView.webContents.invalidate).not.toHaveBeenCalled()
+    })
+
     it('takes a tab out of the window before the parking window takes it', () => {
       manager.createInstance('tabs-leave-order')
       const instance = (manager as any).instances.get('tabs-leave-order')

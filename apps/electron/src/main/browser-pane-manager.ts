@@ -7093,6 +7093,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // (`tabHome`), and the tab it is on belongs in the parking window with them.
     if (inTheWindow) {
       if (!this.windowHasSize(instance)) return
+      // Whether this tab is **arriving** from the parking stack, before it is moved: a view already
+      // in this window is only being laid out again (a resize), and has a frame to show.
+      const arriving = !instance.window.contentView.children.includes(onScreen.tabView)
       // Into this window **before** the bounds are written. A tab waking up from the parking window
       // is still under that window's cover until it is moved, and a covered page — even one now
       // allowed to run — is hidden while it is resized; Chromium's hidden pages ignore a grow
@@ -7103,6 +7106,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // (`pageAreaBounds`), and the page's own corners are cut out of its view
       // (`applyPageCornerRadius`) so the surface behind them shows through.
       onScreen.tabView.setBounds(this.pageAreaBounds(instance))
+      // Moving restores the compositor but not a frame: a still page has no reason to paint, and a
+      // page that was hidden under the cover would otherwise come back as the view's backdrop — the
+      // grey rectangle a tab switch used to show — until something reloads it. The resize above is
+      // no trigger when the tab comes back at the size it left at, which is the common case.
+      if (arriving && !onScreen.tabView.webContents.isDestroyed()) {
+        onScreen.tabView.webContents.invalidate()
+      }
     }
 
     // Everything the window is not holding is parked at the viewport it has — so the person dragging
@@ -9932,6 +9942,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // the radius only needs rebuilding once the window has landed.
     instance.window.on('moved', () => {
       this.reassertPageCornerRadii(instance)
+      // …and the page's own frame does not come with it either: landing on a display with another
+      // scale factor rebuilds the surface, and a still page has no reason to paint, so it would
+      // show the view's backdrop (a grey rectangle) until something reloads it. One repaint after
+      // the window has landed is what a person dragging a tab between screens expects to see.
+      const shown = activeTab(instance)
+      const page = shown?.tabView.webContents
+      if (page && !page.isDestroyed()) page.invalidate()
     })
 
     toolbarWc.on('did-finish-load', () => {
