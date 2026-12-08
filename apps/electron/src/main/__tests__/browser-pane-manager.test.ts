@@ -3695,6 +3695,46 @@ describe('BrowserPaneManager', () => {
       expect(instance.window.contentView.children).not.toContain(first.tabView)
     })
 
+    // Electron remembers the **first** window a WebContents is attached to and never retargets it
+    // when its view moves (fixed in 44.12 / 45.6), and the built-in DevTools frontend takes its
+    // owner window from that value when it opens. A tab born behind the person must therefore
+    // touch the real window once before it is parked, or its DevTools would open owned by the
+    // invisible parking window (and the page would come back blank).
+    it('gives a tab born behind the window its window as the first owner, before parking it', () => {
+      manager.createInstance('tab-first-owner')
+      const instance = (manager as any).instances.get('tab-first-owner')
+      instance.window.show()
+      instance.tabs[0].currentUrl = 'https://front.example.com/'
+      // The parking window is built by the first tab that needs it; make one so the next tab's
+      // order can be observed on both windows.
+      manager.createTab('tab-first-owner', { activate: false })
+      expect(instance.parkingWindow).toBeTruthy()
+
+      const adds: Array<{ where: 'window' | 'parking'; view: unknown }> = []
+      const windowAdd = instance.window.contentView.addChildView
+      instance.window.contentView.addChildView = mock((view: unknown) => {
+        adds.push({ where: 'window', view })
+        return windowAdd(view)
+      })
+      const parkingAdd = instance.parkingWindow.contentView.addChildView
+      instance.parkingWindow.contentView.addChildView = mock((view: unknown) => {
+        adds.push({ where: 'parking', view })
+        return parkingAdd(view)
+      })
+
+      const behindId = manager.createTab('tab-first-owner', {
+        url: 'https://behind.example.com/',
+        activate: false
+      })
+      const behind = instance.tabs.find((tab: any) => tab.id === behindId)
+      const touches = adds.filter((call) => call.view === behind.tabView)
+
+      expect(touches[0]?.where).toBe('window')
+      expect(touches.some((call) => call.where === 'parking')).toBe(true)
+      expect(instance.parkingWindow.contentView.children).toContain(behind.tabView)
+      expect(instance.window.contentView.children).not.toContain(behind.tabView)
+    })
+
     // Committing a page is where Chromium hands a webContents the focus, and it does not ask
     // which tab is showing (measured: the cursor left the field on the tab on screen the moment
     // an agent's tab loaded, and switching back did not bring it back).

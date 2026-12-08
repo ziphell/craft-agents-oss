@@ -2918,9 +2918,21 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * out inside that view's own rectangle — over the page it is inspecting.
    */
   private toggleTabDevTools(instance: BrowserInstance): void {
-    const contents = activeTab(instance).tabView.webContents
-    if (contents.isDevToolsOpened()) contents.closeDevTools()
-    else contents.openDevTools({ mode: 'detach' })
+    const tab = activeTab(instance)
+    const contents = tab.tabView.webContents
+    if (contents.isDevToolsOpened()) {
+      contents.closeDevTools()
+      return
+    }
+    contents.openDevTools({ mode: 'detach' })
+    // The tools take their owner window from what Electron remembered when this webContents was
+    // first attached, and a tab's view moves between the window and the parking stack all the time
+    // (`attachTab` gives birth-tabs the window first for the same reason). Put the page back in the
+    // window and ask for one frame, so a tools window that came up against the wrong owner — or a
+    // page whose surface went with it — does not leave the person looking at a blank rectangle.
+    this.moveTabView(instance, tab, instance.window)
+    this.layoutAllViews(instance)
+    if (!contents.isDestroyed()) contents.invalidate()
   }
 
   /** Put a tab's developer tools away, if they are up. */
@@ -10074,6 +10086,16 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       tab.tabView.setBounds(bornAt)
       instance.window.contentView.addChildView(tab.tabView)
     } else {
+      // Give the view its real window as its **first** owner before parking it.
+      //
+      // Electron 39's `NativeWindowRelay` remembers the first window a WebContents was attached
+      // to and is never retargeted when its view moves (fixed in 44.12 / 45.6). The built-in
+      // DevTools frontend takes its owner window from that relay at the moment it opens, so a tab
+      // born in the parking window would keep opening its DevTools into that invisible window —
+      // and the same stale owner parents the download dialogs. One attach to the window the tab
+      // belongs to is what makes the owner right for the tab's whole life; the parking move that
+      // follows (`parkTab` → `moveTabView`) is the same one any background tab takes.
+      instance.window.contentView.addChildView(tab.tabView)
       this.parkTab(instance, tab, bornAt)
     }
     // The layers go back in order around the new tab — the page over the chrome, and under the
