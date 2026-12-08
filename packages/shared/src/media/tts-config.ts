@@ -274,7 +274,8 @@ export function normalizeTtsConfig(value: unknown): TtsConfig {
     version: 1,
     provider: 'volcengine',
     voiceId: ttsVoice(text(source.voiceId))?.id ?? provider.defaultVoice,
-    model: text(source.model) ?? provider.defaultModel,
+    // Seed TTS 3.0 exposes one model id; a value left in the file is not a choice.
+    model: provider.defaultModel,
     language: text(source.language) ?? 'auto',
     speed: clampSpeed(source.speed, 1),
     instructions,

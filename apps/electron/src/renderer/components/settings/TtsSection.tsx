@@ -124,6 +124,19 @@ export function TtsSection() {
   const provider = ttsProvider(config.provider) ?? TTS_PROVIDERS[0]!
   const keyPresent = hasKey && config.provider === savedProvider
   const bailian = provider.id === 'bailian'
+  /** Each wire asks for its own key, from its own console — never one shared sentence. */
+  const keyPlaceholderKey =
+    provider.id === 'bailian'
+      ? 'settings.tts.apiKeyPlaceholderBailian'
+      : provider.id === 'openai'
+        ? 'settings.tts.apiKeyPlaceholderOpenai'
+        : 'settings.tts.apiKeyPlaceholderVolcengine'
+  const docsHintKey =
+    provider.id === 'bailian'
+      ? 'settings.tts.docsHintBailian'
+      : provider.id === 'openai'
+        ? 'settings.tts.docsHintOpenai'
+        : 'settings.tts.docsHintVolcengine'
   const bailianVoiceOptions = React.useMemo(() => {
     const voices = bailianVoices(config.model)
     const options = voices.map((voice) => ({
@@ -237,7 +250,7 @@ export function TtsSection() {
             <SettingsInput
               inCard
               label={t('settings.tts.model')}
-              description={t('settings.tts.modelHint')}
+              description={t('settings.tts.compatModelHint')}
               value={config.model}
               onChange={(model) => setConfig((current) => ({ ...current, model }))}
               placeholder={provider.defaultModel}
@@ -256,6 +269,10 @@ export function TtsSection() {
           </>
         ) : (
           <>
+            <SettingsRow label={t('settings.tts.model')} description={t('settings.tts.modelFixedHint')}>
+              <span className="text-[13px] text-muted-foreground">{provider.defaultModel}</span>
+            </SettingsRow>
+
             <SettingsRow label={t('settings.tts.voice')}>
               <SettingsMenuSelect
                 value={config.voiceId}
@@ -276,16 +293,6 @@ export function TtsSection() {
                 disabled={disabled}
               />
             </SettingsRow>
-
-            <SettingsInput
-              inCard
-              label={t('settings.tts.model')}
-              description={t('settings.tts.modelHint')}
-              value={config.model}
-              onChange={(model) => setConfig((current) => ({ ...current, model }))}
-              placeholder={provider.defaultModel}
-              disabled={disabled}
-            />
           </>
         )}
 
@@ -325,7 +332,7 @@ export function TtsSection() {
             label={t('settings.tts.apiKey')}
             value={apiKey}
             onChange={setApiKey}
-            placeholder={keyPresent ? t('settings.tts.apiKeySaved') : t('settings.tts.apiKeyPlaceholder')}
+            placeholder={keyPresent ? t('settings.tts.apiKeySaved') : t(keyPlaceholderKey)}
             disabled={disabled}
           />
           {keyPresent ? (
@@ -340,7 +347,7 @@ export function TtsSection() {
           ) : null}
         </div>
 
-        <p className="px-4 pb-3 text-[11px] text-muted-foreground">{t('settings.tts.docsHint')}</p>
+        <p className="px-4 pb-3 text-[11px] text-muted-foreground">{t(docsHintKey)}</p>
       </SettingsCard>
     </SettingsSection>
   )
