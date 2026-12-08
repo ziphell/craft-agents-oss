@@ -3735,6 +3735,49 @@ describe('BrowserPaneManager', () => {
       expect(instance.window.contentView.children).not.toContain(behind.tabView)
     })
 
+    // The same rule when the window is not on screen: a hidden window is still the tab's home for
+    // the owner relay (DevTools must not open against the parking window later), even though the
+    // view goes straight to the parking stack — the attach is one synchronous step, and nothing is
+    // ever composited from the hidden window.
+    it('gives a tab a hidden window as its first owner, then parks it', () => {
+      manager.createInstance('tab-first-owner-hidden')
+      const instance = (manager as any).instances.get('tab-first-owner-hidden')
+      // A hidden window is not a home while the platform cannot copy one: the tab's `tabHome` is
+      // the parking window, which is the state this test is about.
+      ;(manager as any).canCaptureHiddenWindows = false
+      instance.window.show()
+      instance.tabs[0].currentUrl = 'https://front.example.com/'
+      // The parking window is built by the first tab that needs it; make one so the order can be
+      // observed on both windows.
+      manager.createTab('tab-first-owner-hidden', { activate: false })
+      instance.window.hide()
+      expect(instance.isVisible).toBe(false)
+
+      const adds: Array<{ where: 'window' | 'parking'; view: unknown }> = []
+      const windowAdd = instance.window.contentView.addChildView
+      instance.window.contentView.addChildView = mock((view: unknown) => {
+        adds.push({ where: 'window', view })
+        return windowAdd(view)
+      })
+      const parkingAdd = instance.parkingWindow.contentView.addChildView
+      instance.parkingWindow.contentView.addChildView = mock((view: unknown) => {
+        adds.push({ where: 'parking', view })
+        return parkingAdd(view)
+      })
+
+      const behindId = manager.createTab('tab-first-owner-hidden', {
+        url: 'https://hidden.example.com/',
+        activate: false
+      })
+      const behind = instance.tabs.find((tab: any) => tab.id === behindId)
+      const touches = adds.filter((call) => call.view === behind.tabView)
+
+      expect(touches[0]?.where).toBe('window')
+      expect(touches.some((call) => call.where === 'parking')).toBe(true)
+      expect(instance.parkingWindow.contentView.children).toContain(behind.tabView)
+      expect(instance.window.contentView.children).not.toContain(behind.tabView)
+    })
+
     // Committing a page is where Chromium hands a webContents the focus, and it does not ask
     // which tab is showing (measured: the cursor left the field on the tab on screen the moment
     // an agent's tab loaded, and switching back did not bring it back).
