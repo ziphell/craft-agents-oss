@@ -119,11 +119,14 @@ import type { AudioEffect } from '@craft-agent/shared/reel/audio-effects'
 import {
   cuesFromOverlays,
   formatSrt,
+  isSubtitleOverlay,
   normalizeCues,
   overlaysFromCues,
   parseSrt,
   type SubtitleCue,
 } from '@craft-agent/shared/reel/srt'
+import { reelTranscriber } from '@craft-agent/shared/reel/transcribe-host'
+import { reelSynthesizer } from '@craft-agent/shared/reel/synth-host'
 import { toFcpxml } from '@craft-agent/shared/reel/fcpxml'
 import { toJianyingDraft, type JianyingFlavor } from '@craft-agent/shared/reel/jianying'
 import { reelJianyingHost } from '@craft-agent/shared/reel/jianying-host'
@@ -138,6 +141,13 @@ import {
 } from '@craft-agent/shared/reel/subtitles'
 import { reelSnapshot } from '@craft-agent/shared/reel/snapshot'
 import { reelExportHost, type ExportContainer, type ReelExportJob } from '@craft-agent/shared/reel/export-host'
+import {
+  EXPORT_PRESETS,
+  findExportPreset,
+  resolveExportSettings,
+  type ExportQuality,
+  type ExportSettings,
+} from '@craft-agent/shared/reel/export-presets'
 import { reelProbe } from '@craft-agent/shared/reel/probe'
 import { reelAudio } from '@craft-agent/shared/reel/audio'
 import {
@@ -196,16 +206,38 @@ const HELP = [
   '                                        a new cut at <workspace>/reels/<name>.reel',
   '  apply --ops <json|@file> [--expected-revision N] [--label "…"]',
   '                                        1–50 ops, applied whole or not at all',
+  '  voice --text "…" | --text-file <path> [--voice <id>] [--language zh-CN|…] [--speed 0.5-2]',
+  '         [--instructions "温柔自然,热情"] [--track <id>] [--at <s>] [--subtitles [--replace]]',
+  '                                        火山 Seed TTS → an audio track, optionally with captions',
   '',
   'Output',
   '  export [--out <path>] [--container mp4|webm|mp3] [--audio-only] [--from <s> --to <s>]',
+  '         [--preset <id[,id]>] [--width W --height H --fps N] [--bitrate <kbps>]',
+  '         [--quality low|medium|high|very-high]',
   '                                        start a render (returns at once); a range exports',
-  '                                        only that slice and starts the file at 0',
+  '                                        only that slice and starts the file at 0; several',
+  '                                        presets render several files (竖屏 + 方形…)',
   '  export --status [<id>] / export --cancel <id>',
   '  subtitles [--out <path>]              SRT',
+  '  subtitles --auto (--src <path> | --clip <id>) [--language zh|en|…] [--preset <name>]',
+  '         [--replace]                    speech → subtitle overlays in one call',
   '  fcpxml [--out <path>]                 FCPXML 1.9 for FCP / Resolve / Premiere',
   '  jianying [--flavor jianying|capcut] [--name <draft>]',
   '                                        剪映 / CapCut 草稿（需桌面端；装进草稿列表）',
+  '',
+  `Presets (export --preset <id>): ${EXPORT_PRESETS.map((preset) => preset.id).join(', ')}`,
+  '  project follows the cut’s own size and frame rate; the rest are delivery sizes for',
+  '  短视频 / 电商. Explicit --width/--height/--fps/--bitrate (kbps) /--quality win over the',
+  '  preset. A preset never reframes: a different aspect letterboxes, because changing the',
+  '  composition is a document setting, not an export one.',
+  '',
+  'Captions & voice',
+  '  Speech → subtitles: `subtitles --auto --clip <id>` (or --src <path>) — one call; --replace',
+  '  clears the old transcript first. A host without a recogniser can still do it in two:',
+  '  `asr_tool transcribe <file> --format srt --out x.srt`, then `apply add_subtitles`.',
+  '  Voice-over: `voice --text "…" [--voice <id>] [--speed 1.0] [--instructions "温柔自然"]`',
+  '  — 火山 Seed TTS writes the file and places it on an audio track; `--subtitles` also lays',
+  '  the script down. Duck the music under it with `apply_ducking` afterwards.',
   '',
   'Time',
   '  Times are seconds (float), never frames. A batch snaps timeline values — clip start,',
@@ -275,13 +307,27 @@ const HELP_DETAIL = [
   '                                        one frame as a JPEG, drawn by the same compositor the',
   '                                        preview and the export use',
   '  export [--file <path>] [--out <path>] [--container mp4|webm|mp3] [--audio-only]',
+  '         [--preset <id[,id]>] [--width W --height H --fps N] [--bitrate <kbps>]',
+  '         [--quality low|medium|high|very-high]',
   '                                        render the whole cut in the background (this returns',
-  '                                        at once; nothing waits for the encode)',
+  '                                        at once; nothing waits for the encode); a comma list',
+  '                                        of presets renders one file per delivery spec',
   '  export --status [<id>]                how a render is doing; no id lists this conversation’s',
   '                                        exports',
   '  export --cancel <id>                  stop a render; the partial file is removed',
   '  subtitles [--file <path>] [--out <path>]',
   '                                        the cut’s subtitles as SRT (stdout, or written to --out)',
+  '  subtitles --auto [--src <path> | --clip <id>] [--language zh|en|…] [--preset <name>]',
+  '           [--replace]',
+  '                                        transcribe a source with the person’s speech settings',
+  '                                        and write the cues onto the subtitle layer; --clip maps',
+  '                                        source seconds through that clip’s window and speed',
+  '  voice --text "…" | --text-file <path> [--voice <id>] [--language zh-CN|…]',
+  '        [--speed 0.5-2] [--instructions "温柔自然,…"] [--track <id>] [--at <s>]',
+  '        [--subtitles [--replace]]',
+  '                                        synthesize with 火山 Seed TTS, write the mp3 under',
+  '                                        reels/assets, and place it on an audio track; --subtitles',
+  '                                        splits the script across the audio as caption lines',
   '  fcpxml [--file <path>] [--out <path>]',
   '                                        the cut as FCPXML for FCP / Resolve / Premiere',
   '  jianying [--file <path>] [--flavor jianying|capcut] [--name <draft>] [--json]',
@@ -544,6 +590,7 @@ const VERBS = new Set([
   'snapshot',
   'export',
   'subtitles',
+  'voice',
   'fcpxml',
   'jianying',
   'apply',
@@ -625,6 +672,36 @@ function describeExport(job: ReelExportJob): string {
 function readCut(path: string): EditDocument {
   const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
   return normalizeDocument(parsed, cutNameOf(path))
+}
+
+/**
+ * Write one revision, refusing a stale base.
+ *
+ * The composite verbs (`voice`, `subtitles --auto`) commit the same way a batch does: frame-snap
+ * first, then re-read and refuse if the panel landed a revision while this one was being built.
+ * Without that guard two writers silently replace each other.
+ */
+function commitCut(
+  path: string,
+  doc: EditDocument,
+  next: EditDocument,
+): { written?: EditDocument; error?: ToolResult } {
+  const quantized = quantizeDocument(next)
+  const written: EditDocument = { ...quantized, revision: doc.revision + 1 }
+  try {
+    const latest = readCut(path)
+    if (latest.revision !== doc.revision) {
+      return {
+        error: fail(
+          `This cut moved to revision ${latest.revision} while the change was being built (you read ${doc.revision}). Read it again, then retry.`,
+        ),
+      }
+    }
+    writeFileSync(path, JSON.stringify(written, null, 2))
+  } catch (error) {
+    return { error: fail(`Could not write ${path}: ${(error as Error).message}`) }
+  }
+  return { written }
 }
 
 function summarize(path: string, doc: EditDocument): string {
@@ -1169,58 +1246,379 @@ export async function handleReelTool(ctx: SessionToolContext, args: ReelToolArgs
     if (audioOnly && container === 'webm') container = 'mp4'
     const extension = container === 'mp3' ? 'mp3' : audioOnly ? 'm4a' : container
 
-    let outPath: string
-    if (namedOut) {
-      const resolved = resolveFilePath(namedOut, roots)
-      if (!resolved.ok) return fail(resolved.error)
-      outPath = resolved.path
-    } else {
-      outPath = join(
-        cutsDir,
-        'exports',
-        `${safeName(doc.name)}-${Date.now().toString(36)}.${extension}`,
+    // Delivery specs: one preset id, or a comma list for several files from one cut.
+    const presetFlag = (flags.get('preset') ?? '').trim()
+    const presetIds = presetFlag
+      ? presetFlag
+          .split(',')
+          .map((id) => id.trim().toLowerCase())
+          .filter(Boolean)
+      : ['project']
+    const presets = presetIds.map((id) => findExportPreset(id))
+    const unknown = presetIds.filter((_, index) => !presets[index])
+    if (unknown.length > 0) {
+      return fail(
+        `Unknown --preset ${unknown.join(', ')}. Choose one of: ${EXPORT_PRESETS.map(
+          (preset) => preset.id,
+        ).join(', ')}.`,
+      )
+    }
+    if (audioOnly && presetIds.length > 1) {
+      return fail('An audio-only render is one file — pass one --preset, or drop --preset.')
+    }
+    if (presetIds.length > 1 && namedOut) {
+      return fail(
+        '--out names one file; pass one --preset, or drop --out to get one file per preset.',
       )
     }
 
-    const job = host.start({
-      sessionId: ctx.sessionId,
-      document: exportDoc,
-      name: doc.name,
-      outPath,
-      container,
-      ...(audioOnly ? { audioOnly: true } : {}),
-      pathOf: (src) => {
-        const resolved = resolveFilePath(src, roots)
-        return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
-      },
-      // Read the getter when the job settles, not now: the callbacks registry is live.
-      onFinished: (finished) => {
-        const notify = ctx.notifyBackgroundResult
-        if (!notify) return
-        notify(
-          finished.status === 'completed'
-            ? [
-                `[clip-export-completed] The cut you exported ("${finished.name}") has finished rendering.`,
-                `File: ${finished.outPath} (${finished.duration?.toFixed(1) ?? '?'}s of timeline, ${finished.container}).`,
-                'Tell the user the film is ready and where it is. Do not call export again.',
-              ].join('\n')
-            : finished.status === 'cancelled'
-              ? `[clip-export-cancelled] The export of "${finished.name}" was stopped, and no file was kept. Tell the user briefly.`
-              : [
-                  `[clip-export-failed] The export of "${finished.name}" did not finish: ${finished.message ?? 'no reason given'}.`,
-                  'Tell the user briefly; the cut itself is untouched.',
-                ].join('\n'),
-        )
-      },
-    })
+    // Explicit numbers win over the preset that carried them — the same rule the panel follows.
+    const numeric = (name: string): number | undefined => {
+      const raw = flags.get(name)
+      if (raw === undefined || raw === '') return undefined
+      const value = Number(raw)
+      return Number.isFinite(value) ? value : NaN
+    }
+    const widthFlag = numeric('width')
+    const heightFlag = numeric('height')
+    const fpsFlag = numeric('fps')
+    const bitrateFlag = numeric('bitrate')
+    if (
+      Number.isNaN(widthFlag) ||
+      Number.isNaN(heightFlag) ||
+      Number.isNaN(fpsFlag) ||
+      Number.isNaN(bitrateFlag)
+    ) {
+      return fail('--width, --height, --fps and --bitrate take numbers.')
+    }
+    if (widthFlag !== undefined && widthFlag < 2) return fail('--width must be at least 2 pixels.')
+    if (heightFlag !== undefined && heightFlag < 2) {
+      return fail('--height must be at least 2 pixels.')
+    }
+    if (fpsFlag !== undefined && (fpsFlag < 1 || fpsFlag > 240)) {
+      return fail('--fps must be between 1 and 240.')
+    }
+    if (bitrateFlag !== undefined && bitrateFlag <= 0) {
+      return fail('--bitrate is in kbps and must be positive.')
+    }
+    const qualityFlag = (flags.get('quality') ?? '').trim().toLowerCase()
+    if (
+      qualityFlag &&
+      qualityFlag !== 'low' &&
+      qualityFlag !== 'medium' &&
+      qualityFlag !== 'high' &&
+      qualityFlag !== 'very-high'
+    ) {
+      return fail('--quality must be low, medium, high or very-high.')
+    }
+    const overrides: ExportSettings = {
+      ...(widthFlag !== undefined ? { width: widthFlag } : {}),
+      ...(heightFlag !== undefined ? { height: heightFlag } : {}),
+      ...(fpsFlag !== undefined ? { fps: fpsFlag } : {}),
+      ...(bitrateFlag !== undefined ? { bitrate: Math.round(bitrateFlag * 1000) } : {}),
+      ...(qualityFlag ? { quality: qualityFlag as ExportQuality } : {}),
+    }
 
-    const what = audioOnly
-      ? `sound only, ${container === 'mp3' ? 'mp3' : 'm4a'}`
-      : `${doc.settings.width}×${doc.settings.height}, ${container}`
+    let namedPath: string | null = null
+    if (namedOut) {
+      const resolved = resolveFilePath(namedOut, roots)
+      if (!resolved.ok) return fail(resolved.error)
+      namedPath = resolved.path
+    }
+
     const span = range ? `, ${range.from.toFixed(2)}s–${range.to.toFixed(2)}s` : ''
+    const started: Array<{ id: string; outPath: string; settings: ExportSettings }> = []
+    for (const preset of presets as NonNullable<(typeof presets)[number]>[]) {
+      const settings: ExportSettings = { ...preset.settings, ...overrides }
+      const suffix = presets.length > 1 ? `-${preset.id}` : ''
+      const outPath =
+        namedPath ??
+        join(cutsDir, 'exports', `${safeName(doc.name)}-${Date.now().toString(36)}${suffix}.${extension}`)
+
+      const job = host.start({
+        sessionId: ctx.sessionId,
+        document: exportDoc,
+        name: presets.length > 1 ? `${doc.name} · ${preset.label}` : doc.name,
+        outPath,
+        container,
+        ...(audioOnly ? { audioOnly: true } : {}),
+        options: settings,
+        pathOf: (src) => {
+          const resolved = resolveFilePath(src, roots)
+          return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
+        },
+        // Read the getter when the job settles, not now: the callbacks registry is live.
+        onFinished: (finished) => {
+          const notify = ctx.notifyBackgroundResult
+          if (!notify) return
+          notify(
+            finished.status === 'completed'
+              ? [
+                  `[clip-export-completed] The cut you exported ("${finished.name}") has finished rendering.`,
+                  `File: ${finished.outPath} (${finished.duration?.toFixed(1) ?? '?'}s of timeline, ${finished.container}).`,
+                  'Tell the user the film is ready and where it is. Do not call export again.',
+                ].join('\n')
+              : finished.status === 'cancelled'
+                ? `[clip-export-cancelled] The export of "${finished.name}" was stopped, and no file was kept. Tell the user briefly.`
+                : [
+                    `[clip-export-failed] The export of "${finished.name}" did not finish: ${finished.message ?? 'no reason given'}.`,
+                    'Tell the user briefly; the cut itself is untouched.',
+                  ].join('\n'),
+          )
+        },
+      })
+      started.push({ id: job.id, outPath: job.outPath, settings })
+    }
+
+    const describe = (entry: (typeof started)[number]): string => {
+      const output = resolveExportSettings(exportDoc, entry.settings)
+      const what = audioOnly
+        ? `sound only, ${container === 'mp3' ? 'mp3' : 'm4a'}`
+        : `${output.width}×${output.height} @ ${output.fps}fps, ${container}${
+            entry.settings.bitrate !== undefined
+              ? `, ${Math.round(entry.settings.bitrate / 1000)} kbps`
+              : ''
+          }`
+      return `${entry.id} → ${entry.outPath} (${what}${span})`
+    }
+
+    if (started.length === 1) {
+      const entry = started[0]!
+      return text(
+        `Rendering started: ${describe(entry)}. It runs in the background — do not ` +
+          `wait. Ask \`export --status ${entry.id}\` for the result; the conversation is also woken when it lands.`,
+      )
+    }
     return text(
-      `Rendering started: ${job.id} → ${job.outPath} (${what}${span}). It runs in the background — do not ` +
-        `wait. Ask \`export --status ${job.id}\` for the result; the conversation is also woken when it lands.`,
+      `Rendering ${started.length} versions of this cut:\n${started
+        .map(describe)
+        .join('\n')}\nThey run in the background — do not wait. Ask \`export --status <id>\` for ` +
+        'each; the conversation is also woken as each lands.',
+    )
+  }
+
+  // Speech → subtitles in one call. The recogniser is a host seam (the agent runtime has the
+  // person's speech settings and decoder), and a clip maps the source's clock onto the timeline —
+  // its window and speed decide where a cue lands.
+  if (verb === 'subtitles' && flags.has('auto')) {
+    const transcriber = reelTranscriber()
+    if (!transcriber) {
+      return fail(
+        '这个宿主没有语音识别器：自动字幕要由 agent 运行时提供。先用 asr_tool 转写，再用 add_subtitles。',
+      )
+    }
+    const clipFlag = (flags.get('clip') ?? '').trim()
+    const target = clipFlag ? findClip(doc, clipFlag) : null
+    if (clipFlag && !target) return fail(`No clip ${clipFlag} in this cut.`)
+    const srcFlag = (flags.get('src') ?? '').trim()
+    let source: string | null = target?.src ?? null
+    if (srcFlag) {
+      const resolved = resolveFilePath(srcFlag, roots)
+      if (!resolved.ok) return fail(resolved.error)
+      source = resolved.path
+    }
+    if (!source) {
+      return fail('subtitles --auto needs --src <media>, or --clip <id> to use that clip’s file.')
+    }
+
+    const language = (flags.get('language') ?? '').trim()
+    const transcript = await transcriber({
+      sessionId: ctx.sessionId,
+      workspaceRootPath: ctx.workspacePath,
+      path: source,
+      ...(language && language !== 'auto' ? { language } : {}),
+    })
+    if (!transcript.ok || !transcript.cues?.length) {
+      return fail(transcript.message ?? 'No speech was detected in that recording.')
+    }
+
+    const speed = Math.max(0.1, target?.speed ?? 1)
+    const cues: SubtitleCue[] = target
+      ? transcript.cues.flatMap((cue) => {
+          const from = Math.max(cue.start, target.in)
+          const to = Math.min(cue.end, target.in + target.duration * speed)
+          if (to - from <= 0.01) return []
+          return [
+            {
+              start: target.start + (from - target.in) / speed,
+              end: target.start + (to - target.in) / speed,
+              text: cue.text,
+            },
+          ]
+        })
+      : transcript.cues
+    if (cues.length === 0) {
+      return fail('Speech was found, but none of it falls inside that clip’s window.')
+    }
+
+    const presetFlag = (flags.get('preset') ?? '').trim()
+    if (presetFlag && !isTextPreset(presetFlag)) {
+      return fail(
+        `Unknown subtitle preset ${presetFlag}. Choose: ${Object.keys(TEXT_PRESETS).join(', ')}.`,
+      )
+    }
+    // `--replace` is the retake path: re-transcribing should not stack the old lines.
+    let next = flags.has('replace')
+      ? { ...doc, overlays: doc.overlays.filter((overlay) => !isSubtitleOverlay(overlay)) }
+      : doc
+    for (const overlay of overlaysFromCues(cues, {
+      ...(presetFlag ? { preset: presetFlag as TextPreset } : {}),
+    })) {
+      next = addOverlay(next, overlay)
+    }
+    next = quantizeDocument(next)
+    const written: EditDocument = { ...next, revision: doc.revision + 1 }
+    try {
+      const latest = readCut(path)
+      if (latest.revision !== doc.revision) {
+        return fail(
+          `This cut moved to revision ${latest.revision} while the transcript was being built (you read ${doc.revision}). Read it again, then retry.`,
+        )
+      }
+      writeFileSync(path, JSON.stringify(written, null, 2))
+    } catch (error) {
+      return fail(`Could not write ${path}: ${(error as Error).message}`)
+    }
+    return text(
+      `Transcribed ${source} into ${cues.length} subtitle cue(s)${target ? ` mapped onto clip ${target.id}` : ''} → ${path}, now revision ${written.revision}.`,
+    )
+  }
+
+  // Text → a voice-over in one call: synthesize, write the file, place it on an audio track, and
+  // (when asked) lay the script down as subtitles. The audio is the artifact; the timeline points
+  // at it. Music ducking stays a separate `apply_ducking`, because it needs the music's peaks.
+  if (verb === 'voice') {
+    const synth = reelSynthesizer()
+    if (!synth) {
+      return fail('这个宿主没有语音合成器：要由 agent 运行时提供。')
+    }
+    const fileFlag = (flags.get('text-file') ?? '').trim()
+    let spoken = (flags.get('text') ?? '').trim()
+    if (fileFlag) {
+      const resolved = resolveFilePath(fileFlag, roots)
+      if (!resolved.ok) return fail(resolved.error)
+      spoken = readFileSync(resolved.path, 'utf8').trim()
+    }
+    if (!spoken) return fail('voice needs --text "…" or --text-file <path>.')
+
+    const voiceId = (flags.get('voice') ?? '').trim()
+    const language = (flags.get('language') ?? '').trim()
+    const speedFlag = flags.get('speed')
+    const speed = speedFlag === undefined ? undefined : Number(speedFlag)
+    if (speed !== undefined && (!Number.isFinite(speed) || speed < 0.5 || speed > 2)) {
+      return fail('--speed must be between 0.5 and 2.0.')
+    }
+    const instructions = (flags.get('instructions') ?? '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+    const atFlag = flags.get('at')
+    const at = atFlag === undefined ? undefined : Number(atFlag)
+    if (at !== undefined && (!Number.isFinite(at) || at < 0)) {
+      return fail('--at must be seconds on the timeline.')
+    }
+
+    const result = await synth({
+      sessionId: ctx.sessionId,
+      workspaceRootPath: ctx.workspacePath,
+      text: spoken,
+      ...(voiceId ? { voiceId } : {}),
+      ...(language && language !== 'auto' ? { language } : {}),
+      ...(speed !== undefined ? { speed } : {}),
+      ...(instructions.length > 0 ? { instructions } : {}),
+      // Bailian returns sentence clocks only on its streaming route; ask when captions are wanted.
+      ...(flags.has('subtitles') ? { wantTimestamps: true } : {}),
+    })
+    if (!result.ok || !result.audio) return fail(result.message ?? '语音合成失败。')
+
+    const format = result.format ?? 'mp3'
+    const outPath = join(
+      cutsDir,
+      'assets',
+      `${safeName(doc.name)}-voice-${Date.now().toString(36)}.${format}`,
+    )
+    try {
+      mkdirSync(dirname(outPath), { recursive: true })
+      writeFileSync(outPath, result.audio)
+    } catch (error) {
+      return fail(`Could not write ${outPath}: ${(error as Error).message}`)
+    }
+
+    let duration = result.duration ?? 0
+    if (!(duration > 0)) {
+      const probe = reelProbe()
+      if (probe) {
+        try {
+          const [info] = await probe([outPath])
+          duration = info?.duration ?? 0
+        } catch {
+          // Measured as zero below, with a sentence naming the file.
+        }
+      }
+    }
+    if (!(duration > 0)) {
+      return fail(`合成好了，但量不出这段音频的长度：${outPath}。用 add_clip 手动放上时间线。`)
+    }
+    duration = Math.max(0.05, Math.round(duration * 1000) / 1000)
+
+    // Target track: the one named, the first audio track, or a new one.
+    const trackFlag = (flags.get('track') ?? '').trim()
+    let next = doc
+    let track = trackFlag ? doc.tracks.find((candidate) => candidate.id === trackFlag) : undefined
+    if (trackFlag && !track) return fail(`No track ${trackFlag} in this cut.`)
+    if (track && track.kind !== 'audio') {
+      return fail(`${track.id} is a ${track.kind} track; a voice-over needs an audio track.`)
+    }
+    if (!track) {
+      track = doc.tracks.find((candidate) => candidate.kind === 'audio')
+      if (!track) {
+        next = addTrack(next, 'audio')
+        track = next.tracks[next.tracks.length - 1]!
+      }
+    }
+    const start =
+      at ?? track.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0)
+    next = addClip(next, { src: outPath, duration, start, trackId: track.id })
+
+    // `--subtitles` lays the script down with the voice. A provider that returns sentence clocks
+    // (Bailian streaming) gives exact cues; otherwise the script is split across the audio.
+    let cueCount = 0
+    if (flags.has('subtitles')) {
+      let cues: SubtitleCue[]
+      if (result.sentences && result.sentences.length > 0) {
+        cues = result.sentences.map((sentence) => ({
+          start: start + sentence.start,
+          end: start + sentence.end,
+          text: sentence.text,
+        }))
+      } else {
+        const lines = spoken
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+        const total = lines.reduce((sum, line) => sum + line.length, 0) || 1
+        let cursor = start
+        cues = []
+        for (const line of lines) {
+          const span = (line.length / total) * duration
+          cues.push({ start: cursor, end: cursor + span, text: line })
+          cursor += span
+        }
+      }
+      if (flags.has('replace')) {
+        next = { ...next, overlays: next.overlays.filter((overlay) => !isSubtitleOverlay(overlay)) }
+      }
+      for (const overlay of overlaysFromCues(cues)) next = addOverlay(next, overlay)
+      cueCount = cues.length
+    }
+
+    const committed = commitCut(path, doc, next)
+    if (committed.error) return committed.error
+    return text(
+      `Voice-over: ${outPath} (${duration.toFixed(2)}s, ${result.voice ?? 'default voice'}) on ` +
+        `${track.id} at ${start.toFixed(2)}s` +
+        `${cueCount > 0 ? `, with ${cueCount} subtitle line(s)` : ''} → ${path}, now revision ` +
+        `${committed.written!.revision}. Duck music under it with \`apply_ducking\`.`,
     )
   }
 

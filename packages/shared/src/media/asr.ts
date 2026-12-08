@@ -47,6 +47,18 @@ export function asrCloudChannel(config: AsrConfig, apiKey?: string): AsrCloudWir
   const provider = asrCloudProvider(config.cloud.provider)
   if (!provider) return null
   const key = apiKey?.trim()
+  // Bailian's host is the business workspace id; without one the wire cannot resolve.
+  if (provider.id === 'bailian') {
+    const workspaceId = config.cloud.workspaceId?.trim()
+    if (!workspaceId) return null
+    const region = config.cloud.region === 'ap-southeast-1' ? 'ap-southeast-1' : 'cn-beijing'
+    return {
+      ...provider,
+      baseUrl: `https://${workspaceId}.${region}.maas.aliyuncs.com`,
+      model: config.cloud.model?.trim() || provider.model,
+      ...(key ? { apiKey: key } : {}),
+    }
+  }
   // The OpenAI-compatible wire names its own address and model; the others are fixed.
   const openai = provider.id === 'openai'
   const baseUrl = openai && config.cloud.baseUrl?.trim() ? config.cloud.baseUrl.trim() : provider.baseUrl

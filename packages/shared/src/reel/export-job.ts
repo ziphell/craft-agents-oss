@@ -25,6 +25,7 @@ import type { VolumePoint } from './ducking.ts'
 import type { ClipEffect } from './effects.ts'
 import type { AudioEffect } from './audio-effects.ts'
 import { isStill } from './render-clips.ts'
+import { resolveExportSettings, type ExportQuality, type ExportSettings } from './export-presets.ts'
 
 export interface EditExportClip {
   /** Absolute path of the source media. */
@@ -79,15 +80,24 @@ export interface ReelExportPlan {
   width: number
   height: number
   fps: number
+  /** Video bitrate in bits per second. Omitted means the encoder's own quality choice. */
+  videoBitrate?: number
+  /** Named quality tier, used only when `videoBitrate` is absent. */
+  quality?: ExportQuality
 }
 
 /**
  * The whole cut, ready to encode. `pathOf` turns a project-relative source into the file on disk;
  * an overlay's picture-in-picture source goes through it too.
+ *
+ * `settings` is the delivery spec a preset or an explicit flag asked for. It changes the output
+ * size, frame rate and bitrate — never the composition — and is resolved in one place so the
+ * panel's menu and the agent's command render the same numbers.
  */
 export function exportPlanOf(
   doc: EditDocument,
   pathOf: (src: string) => string,
+  settings?: ExportSettings,
 ): ReelExportPlan {
   const soloed = doc.tracks.some((track) => track.solo)
   const clips: EditExportClip[] = doc.tracks.flatMap((track, trackIndex) => {
@@ -126,13 +136,16 @@ export function exportPlanOf(
     })
   })
 
+  const output = resolveExportSettings(doc, settings)
   return {
     clips,
     overlays: doc.overlays.map((overlay) =>
       overlay.src ? { ...overlay, src: pathOf(overlay.src) } : overlay,
     ),
-    width: doc.settings.width,
-    height: doc.settings.height,
-    fps: doc.settings.frameRate,
+    width: output.width,
+    height: output.height,
+    fps: output.fps,
+    ...(output.bitrate !== undefined ? { videoBitrate: output.bitrate } : {}),
+    ...(output.quality ? { quality: output.quality } : {}),
   }
 }

@@ -64,6 +64,7 @@ export const reelExportJobs: ReelExportHost = {
           outPath: input.outPath,
           container: input.container,
           ...(input.audioOnly ? { audioOnly: true } : {}),
+          ...(input.options ? { options: input.options } : {}),
           pathOf: input.pathOf,
           signal: controller.signal,
           // The encoder's own number, kept on the job so `--status` can answer "how much longer?".

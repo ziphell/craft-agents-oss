@@ -44,7 +44,9 @@ export type CredentialType =
   // Speech recognition cloud provider API key, keyed by provider id via `name`
   | 'asr_api_key'
   // Omni (audio/video understanding) provider API key, keyed by provider id via `name`
-  | 'omni_api_key';
+  | 'omni_api_key'
+  // Speech synthesis provider API key, keyed by provider id via `name`
+  | 'tts_api_key';
 
 /** Valid credential types for validation */
 const VALID_CREDENTIAL_TYPES: readonly CredentialType[] = [
@@ -65,6 +67,7 @@ const VALID_CREDENTIAL_TYPES: readonly CredentialType[] = [
   'fetch_api_key',
   'asr_api_key',
   'omni_api_key',
+  'tts_api_key',
 ] as const;
 
 /** Check if a string is a valid CredentialType */

@@ -36,6 +36,7 @@ import {
 import { getSessionScopedToolCallbacks } from './session-scoped-tool-callback-registry.ts'
 import { asrReady } from '../media/asr.ts'
 import { omniReady, omniUsesConnection } from '../media/omni.ts'
+import { ttsReady } from '../media/tts.ts'
 
 export interface ToolSurfaceState {
   /** `browser_tool`: the switch is on (or was, earlier in this session) and this host has a browser. */
@@ -50,6 +51,8 @@ export interface ToolSurfaceState {
   devices: boolean
   /** `asr_tool`: speech recognition has been set up at some point during this session. */
   asr: boolean
+  /** `tts_tool`: speech synthesis has been configured at some point during this session. */
+  tts: boolean
   /**
    * `understand_tool`: a multimodal model has been configured at some point during this session.
    * Without one the door is not registered at all — the tool has exactly one model to ask.
@@ -98,6 +101,7 @@ export function getAndroidHostState(sessionId: string): boolean | undefined {
 /** Sessions that have already had a device / speech setup during their lifetime. */
 const deviceToolLatches = new Set<string>()
 const asrToolLatches = new Set<string>()
+const ttsToolLatches = new Set<string>()
 const understandToolLatches = new Set<string>()
 const sourceResourceToolLatches = new Set<string>()
 const sourcePromptToolLatches = new Set<string>()
@@ -151,6 +155,7 @@ export function releaseToolSurfaceForCompaction(sessionId: string): void {
   androidToolLatches.delete(sessionId)
   deviceToolLatches.delete(sessionId)
   asrToolLatches.delete(sessionId)
+  ttsToolLatches.delete(sessionId)
   understandToolLatches.delete(sessionId)
   sourceResourceToolLatches.delete(sessionId)
   sourcePromptToolLatches.delete(sessionId)
@@ -185,6 +190,9 @@ export function getToolSurfaceState(sessionId: string): ToolSurfaceState {
     android: switchDoorOffered(sessionId, androidToolLatches, getAndroidUseEnabled(), getAndroidHostState(sessionId) !== false),
     devices: latch(sessionId, deviceToolLatches, hasDevices),
     asr: latch(sessionId, asrToolLatches, asrReady()),
+    // No `tts.json` is the default and keeps the door out entirely; saving the settings brings it
+    // in, and compaction is the only thing that takes it away again.
+    tts: latch(sessionId, ttsToolLatches, ttsReady()),
     // The default is the conversation's own model, which every session already has; a configured
     // provider takes over from it, and a half-written one is not a door.
     understand: latch(sessionId, understandToolLatches, omniUsesConnection() || omniReady()),
@@ -210,6 +218,7 @@ export function toolSurfaceSignature(state: ToolSurfaceState): string {
     state.android ? 'android' : '-',
     state.devices ? 'devices' : '-',
     state.asr ? 'asr' : '-',
+    state.tts ? 'tts' : '-',
     state.understand ? 'understand' : '-',
     state.sourceResources ? 'source-resources' : '-',
     state.sourcePrompts ? 'source-prompts' : '-',
@@ -224,7 +233,7 @@ export function getToolSurfaceSignature(sessionId: string): string {
 /** Which of the five switch/host-gated doors a tool list was built with. */
 export type SurfaceDoors = Pick<
   ToolSurfaceState,
-  'browser' | 'computer' | 'android' | 'recording' | 'asr' | 'understand'
+  'browser' | 'computer' | 'android' | 'recording' | 'asr' | 'tts' | 'understand'
 >;
 
 /**
@@ -251,6 +260,8 @@ export function filterSessionToolDefsForSurface<T extends { name: string }>(defs
         return surface.recording && surface.understand
       case 'mcp__session__asr_tool':
         return surface.asr
+      case 'mcp__session__tts_tool':
+        return surface.tts
       default:
         return true
     }

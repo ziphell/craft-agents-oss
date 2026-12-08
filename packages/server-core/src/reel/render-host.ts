@@ -115,6 +115,10 @@ async function renderReelPlan(
         width: request.plan.width,
         height: request.plan.height,
         fps: request.plan.fps,
+        ...(request.plan.videoBitrate !== undefined
+          ? { videoBitrate: request.plan.videoBitrate }
+          : {}),
+        ...(request.plan.quality !== undefined ? { quality: request.plan.quality } : {}),
         container: request.container,
         audioOnly: request.audioOnly === true,
       }),
@@ -271,7 +275,11 @@ function createExportHost(launcher: ReelLauncher, timeoutMs: number): ReelExport
       void (async () => {
         let outcome: { ok: boolean; cancelled: boolean; end?: number; message?: string }
         try {
-          outcome = await render(job, controller, exportPlanOf(input.document, input.pathOf))
+          outcome = await render(
+            job,
+            controller,
+            exportPlanOf(input.document, input.pathOf, input.options),
+          )
         } catch (error) {
           outcome = {
             ok: false,

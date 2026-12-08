@@ -81,6 +81,48 @@ describe('exportPlanOf', () => {
     expect(plan.overlays[0]?.src).toBe('/project/assets/pip.mp4')
   })
 
+  test('a delivery preset overrides the output spec without touching the composition', () => {
+    const plan = exportPlanOf(
+      doc([
+        {
+          id: 'video-1',
+          kind: 'video',
+          clips: [{ id: 'c1', src: 'assets/a.mp4', start: 0, in: 0, duration: 2 }],
+        },
+      ]),
+      pathOf,
+      { width: 1081, height: 1920, fps: 60, bitrate: 6_000_000 },
+    )
+
+    // Odd pixels are rounded to even for the encoder; the rest is exactly what was asked for.
+    expect(plan.width).toBe(1082)
+    expect(plan.height).toBe(1920)
+    expect(plan.fps).toBe(60)
+    expect(plan.videoBitrate).toBe(6_000_000)
+    expect(plan.quality).toBeUndefined()
+  })
+
+  test('a quality tier travels when no bitrate is named', () => {
+    const plan = exportPlanOf(
+      doc([
+        {
+          id: 'video-1',
+          kind: 'video',
+          clips: [{ id: 'c1', src: 'assets/a.mp4', start: 0, in: 0, duration: 2 }],
+        },
+      ]),
+      pathOf,
+      { quality: 'medium' },
+    )
+
+    expect(plan.quality).toBe('medium')
+    expect(plan.videoBitrate).toBeUndefined()
+    // With no size asked for, the composition's own numbers stand.
+    expect(plan.width).toBe(1080)
+    expect(plan.height).toBe(1920)
+    expect(plan.fps).toBe(30)
+  })
+
   test('a muted track silences its clips; solo silences the others', () => {
     const plan = exportPlanOf(
       doc([

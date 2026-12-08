@@ -52,7 +52,25 @@ export const ASR_CLOUD_PROVIDERS = [
     auth: { header: 'Authorization', prefix: 'Bearer ' },
     model: 'whisper-1',
   },
+  {
+    id: 'bailian',
+    name: '阿里云百炼（Qwen-Audio-ASR）',
+    docs: 'https://docs.bailian.console.aliyun.com/zh/model-studio/non-realtime-speech-recognition-user-guide',
+    // Built from the business workspace id; the region decides the host. A settings file that has
+    // no workspace id cannot resolve this wire, which is refused where the request is made.
+    baseUrl: '',
+    submitPath: '/api/v1/services/aigc/multimodal-generation/generation',
+    auth: { header: 'Authorization', prefix: 'Bearer ' },
+    model: 'qwen-audio-3.1-asr-flash',
+  },
 ] as const
+
+/** The Bailian ASR models this app offers. 3.1 adds native polish and speaker labels. */
+export const ASR_BAILIAN_MODELS = ['qwen-audio-3.1-asr-flash', 'qwen-audio-3.0-asr-flash'] as const
+export const ASR_BAILIAN_REGIONS = ['cn-beijing', 'ap-southeast-1'] as const
+export type AsrBailianRegion = (typeof ASR_BAILIAN_REGIONS)[number]
+/** Bailian's language hints; `auto` lets the model detect. */
+export const ASR_BAILIAN_LANGUAGES = ['auto', 'zh', 'en', 'ja', 'ko'] as const
 
 export type AsrCloudProvider = (typeof ASR_CLOUD_PROVIDERS)[number]['id']
 
@@ -91,6 +109,10 @@ export interface AsrCloudSettings {
    * what it understands; empty means the provider's own default.
    */
   language?: string
+  /** Bailian only: the business workspace id (the endpoint subdomain). */
+  workspaceId?: string
+  /** Bailian only: which regional endpoint. */
+  region?: AsrBailianRegion
 }
 
 export interface AsrConfig {
@@ -136,6 +158,11 @@ export function normalizeAsrConfig(value: unknown): AsrConfig {
   const baseUrl = text(cloud.baseUrl)
   const model = text(cloud.model)
   const cloudLanguage = text(cloud.language)
+  const workspaceId = text(cloud.workspaceId)
+  const region =
+    cloud.region === 'ap-southeast-1' || cloud.region === 'cn-beijing'
+      ? (cloud.region as AsrBailianRegion)
+      : undefined
   return {
     version: 1,
     mode,
@@ -153,6 +180,8 @@ export function normalizeAsrConfig(value: unknown): AsrConfig {
           ...(baseUrl ? { baseUrl } : {}),
           ...(model ? { model } : {}),
           ...(cloudLanguage ? { language: cloudLanguage } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(region ? { region } : {}),
         }
       : {},
   }

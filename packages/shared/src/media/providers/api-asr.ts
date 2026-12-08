@@ -272,3 +272,232 @@ export async function transcribeOpenAiOverApi(request: AsrUploadRequest): Promis
     silent: text.length === 0,
   }
 }
+
+interface BailianSentence {
+  sentence_id?: number
+  sentence_end?: boolean
+  begin_time?: number
+  end_time?: number
+  text?: string
+}
+
+interface BailianPayload {
+  code?: string
+  message?: string
+  output?: {
+    text?: string
+    sentence?: BailianSentence
+    sentences?: BailianSentence[]
+  }
+  usage?: { duration?: number }
+}
+
+/**
+ * 百炼 Qwen-Audio-ASR: one Data-URI request, streamed sentence events back.
+ *
+ * The audio is base64 inside the JSON body (there is no multipart route), and the sentence clocks
+ * only arrive in SSE events. Collecting `sentence_end` events gives the cues a caption or a reel
+ * needs; the running `output.text` is the final transcript. The provider caps synchronous input at
+ * five minutes, which the error hint says when it refuses.
+ */
+export async function transcribeBailianOverApi(request: {
+  baseUrl: string
+  apiKey: string
+  model: string
+  bytes: Uint8Array
+  fileName: string
+  mimeType: string
+  format: string
+  language?: string
+  timeoutMs?: number
+  fetch?: typeof fetch
+  signal?: AbortSignal
+}): Promise<AsrResult> {
+  const fetchImpl = request.fetch ?? fetch
+  const url = `${request.baseUrl.replace(/\/+$/, '')}/api/v1/services/aigc/multimodal-generation/generation`
+  const dataUri = `data:${request.mimeType};base64,${Buffer.from(request.bytes).toString('base64')}`
+  const body = {
+    model: request.model,
+    input: {
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'input_audio', input_audio: { data: dataUri } }],
+        },
+      ],
+    },
+    parameters: {
+      format: request.format,
+      ...(request.language && request.language !== 'auto'
+        ? { language_hints: [request.language] }
+        : {}),
+    },
+  }
+
+  const timeoutMs = request.timeoutMs ?? 10 * 60 * 1000
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  const signal = request.signal ?? controller.signal
+
+  let response: Response
+  try {
+    response = await fetchImpl(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${request.apiKey}`,
+        'X-DashScope-SSE': 'enable',
+      },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } catch (error) {
+    throw new MediaFailure(
+      'transcribe',
+      controller.signal.aborted
+        ? `${Math.round(timeoutMs / 1000)} 秒内没有结果。`
+        : `连不上识别服务：${error instanceof Error ? error.message : String(error)}`,
+      { code: 'network', retryable: true },
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '')
+    let message = detail.slice(0, 300)
+    try {
+      const parsed = JSON.parse(detail) as { code?: unknown; message?: unknown }
+      if (typeof parsed.message === 'string') message = parsed.message
+    } catch {
+      // Not every refusal is JSON; the text it did send is still the useful part.
+    }
+    throw new MediaFailure(
+      'transcribe',
+      `识别服务拒绝：HTTP ${response.status}${message ? ` — ${message}` : ''}` +
+        (response.status === 400
+          ? '（百炼同步识别单次上限 5 分钟 / 2 GB；更长的音频请分段后重试。）'
+          : ''),
+      { code: 'provider_rejected', retryable: response.status >= 500 },
+    )
+  }
+
+  const reader = response.body?.getReader()
+  if (!reader) throw new MediaFailure('transcribe', '百炼没有返回可读的识别结果。', { code: 'invalid_request' })
+
+  const sentences = new Map<number, AsrUtterance>()
+  let text = ''
+  let durationMs: number | undefined
+  let failure: string | null = null
+  let sawData = false
+  let rawAll = ''
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  const handle = (line: string): void => {
+    if (!line.startsWith('data:')) return
+    sawData = true
+    const raw = line.slice(5).trim()
+    if (!raw || raw === '[DONE]') return
+    let payload: BailianPayload
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (!parsed || typeof parsed !== 'object') return
+      payload = parsed as BailianPayload
+    } catch {
+      return
+    }
+    if (payload.code) {
+      failure = payload.message ?? payload.code
+      return
+    }
+    if (typeof payload.output?.text === 'string' && payload.output.text.trim()) {
+      text = payload.output.text.trim()
+    }
+    const list = payload.output?.sentences ?? (payload.output?.sentence ? [payload.output.sentence] : [])
+    for (const sentence of list) {
+      if (!sentence || sentence.sentence_end === false) continue
+      const transcript = typeof sentence.text === 'string' ? sentence.text.trim() : ''
+      if (!transcript) continue
+      const id = typeof sentence.sentence_id === 'number' ? sentence.sentence_id : sentences.size
+      const start = Number(sentence.begin_time) || 0
+      const end = Number(sentence.end_time) || start
+      sentences.set(id, { startMs: Math.round(start), endMs: Math.round(Math.max(start, end)), text: transcript })
+    }
+    if (typeof payload.usage?.duration === 'number' && Number.isFinite(payload.usage.duration)) {
+      durationMs = Math.round(payload.usage.duration * 1000)
+    }
+  }
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const piece = decoder.decode(value, { stream: true })
+      rawAll += piece
+      buffer += piece
+      let newline = buffer.indexOf('\n')
+      while (newline >= 0) {
+        const line = buffer.slice(0, newline).replace(/\r$/, '')
+        buffer = buffer.slice(newline + 1)
+        if (line) handle(line)
+        newline = buffer.indexOf('\n')
+      }
+    }
+    if (buffer.trim()) handle(buffer)
+  } catch (error) {
+    if (signal.aborted) {
+      throw new MediaFailure('transcribe', '识别已取消。', { code: 'cancelled' })
+    }
+    throw new MediaFailure(
+      'transcribe',
+      `读取识别结果失败：${error instanceof Error ? error.message : String(error)}`,
+      { code: 'network', retryable: true },
+    )
+  }
+
+  // A provider that ignored the SSE header answers one JSON document; read it the same way.
+  if (!sawData && rawAll.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(rawAll)
+      if (parsed && typeof parsed === 'object') {
+        const payload = parsed as BailianPayload
+        if (payload.code) failure = payload.message ?? payload.code
+        if (typeof payload.output?.text === 'string') text = payload.output.text.trim()
+        const list =
+          payload.output?.sentences ?? (payload.output?.sentence ? [payload.output.sentence] : [])
+        for (const sentence of list) {
+          const transcript = typeof sentence.text === 'string' ? sentence.text.trim() : ''
+          if (!transcript) continue
+          const start = Number(sentence.begin_time) || 0
+          const end = Number(sentence.end_time) || start
+          sentences.set(sentences.size, {
+            startMs: Math.round(start),
+            endMs: Math.round(Math.max(start, end)),
+            text: transcript,
+          })
+        }
+        if (typeof payload.usage?.duration === 'number') {
+          durationMs = Math.round(payload.usage.duration * 1000)
+        }
+      }
+    } catch {
+      // Not JSON and not SSE: the empty transcript below is the honest answer.
+    }
+  }
+
+  if (failure) throw new MediaFailure('transcribe', failure, { code: 'provider_rejected' })
+
+  const utterances = [...sentences.values()].sort((left, right) => left.startMs - right.startMs)
+  if (!text) text = utterances.map((line) => line.text).join('')
+  if (durationMs === undefined && utterances.length > 0) {
+    durationMs = utterances[utterances.length - 1]!.endMs
+  }
+  return {
+    text,
+    utterances,
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    via: 'bailian-asr',
+    silent: text.length === 0,
+  }
+}

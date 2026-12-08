@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  transcribeBailianOverApi,
   transcribeDeepseekOverApi,
   transcribeOpenAiOverApi,
 } from '../providers/api-asr.ts'
@@ -14,6 +15,25 @@ const json = (body: unknown, headers: Record<string, string> = {}): Response =>
     status: 200,
     headers: { 'Content-Type': 'application/json', ...headers },
   })
+
+/** One SSE body: each event is one `data:` line. */
+function sse(lines: string[]): Response {
+  const payload = lines.map((line) => `data: ${line}\n\n`).join('')
+  let sent = false
+  const reader = {
+    read: async () => {
+      if (sent) return { done: true, value: undefined }
+      sent = true
+      return { done: false, value: new TextEncoder().encode(payload) }
+    },
+  }
+  return {
+    ok: true,
+    status: 200,
+    body: { getReader: () => reader },
+    text: async () => payload,
+  } as unknown as Response
+}
 
 describe('OpenAI-compatible speech to text', () => {
   test('takes the file as multipart, reads verbose segments, and sends no key when there is none', async () => {
@@ -113,6 +133,75 @@ describe('OpenAI-compatible speech to text', () => {
     expect(error).toBeInstanceOf(MediaFailure)
     expect(error.retryable).toBe(false)
     expect(error.message).toContain('model is required')
+  })
+})
+
+describe('Bailian Qwen-Audio-ASR', () => {
+  test('sends a Data URI and reads sentence clocks from the SSE stream', async () => {
+    let seenUrl = ''
+    let seen: Init = {}
+    const fetchImpl = (async (url: string, init?: Init) => {
+      seenUrl = url
+      seen = init ?? {}
+      return sse([
+        JSON.stringify({
+          output: {
+            text: '你好。',
+            sentence: {
+              sentence_id: 1,
+              sentence_end: true,
+              begin_time: 100,
+              end_time: 900,
+              text: '你好。',
+            },
+          },
+        }),
+        JSON.stringify({
+          output: {
+            text: '你好。再见。',
+            sentence: {
+              sentence_id: 2,
+              sentence_end: true,
+              begin_time: 1000,
+              end_time: 1800,
+              text: '再见。',
+            },
+          },
+          usage: { duration: 2 },
+        }),
+      ])
+    }) as unknown as typeof fetch
+
+    const result = await transcribeBailianOverApi({
+      baseUrl: 'https://ws-abc.cn-beijing.maas.aliyuncs.com',
+      apiKey: 'k',
+      model: 'qwen-audio-3.1-asr-flash',
+      bytes,
+      fileName: 'a.wav',
+      mimeType: 'audio/wav',
+      format: 'wav',
+      language: 'zh',
+      fetch: fetchImpl,
+    })
+
+    expect(seenUrl).toContain('/api/v1/services/aigc/multimodal-generation/generation')
+    expect(seen.headers?.['X-DashScope-SSE']).toBe('enable')
+    expect(seen.headers?.Authorization).toBe('Bearer k')
+    const body = JSON.parse(String(seen.body)) as {
+      model: string
+      input: { messages: Array<{ content: Array<{ input_audio: { data: string } }> }> }
+    }
+    expect(body.model).toBe('qwen-audio-3.1-asr-flash')
+    expect(body.input.messages[0]?.content[0]?.input_audio.data.startsWith('data:audio/wav;base64,')).toBe(
+      true,
+    )
+    expect(result.text).toBe('你好。再见。')
+    expect(result.utterances).toEqual([
+      { startMs: 100, endMs: 900, text: '你好。' },
+      { startMs: 1000, endMs: 1800, text: '再见。' },
+    ])
+    expect(result.durationMs).toBe(2000)
+    expect(result.via).toBe('bailian-asr')
   })
 })
 

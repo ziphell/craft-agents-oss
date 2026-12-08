@@ -145,7 +145,18 @@ import {
   type TextAnimationPreset,
   type TextPreset,
 } from '@craft-agent/shared/reel/overlay'
-import { cuesFromOverlays, formatSrt, parseSrt } from '@craft-agent/shared/reel/srt'
+import {
+  cuesFromOverlays,
+  formatSrt,
+  overlaysFromCues,
+  parseSrt,
+  type SubtitleCue,
+} from '@craft-agent/shared/reel/srt'
+import {
+  DEFAULT_TTS_CONFIG,
+  TTS_VOICES,
+  bailianVoices,
+} from '@craft-agent/shared/media/tts-config'
 import { TEXT_TEMPLATES, type TextTemplate } from '@craft-agent/shared/reel/text-templates'
 import {
   clearSubtitles,
@@ -160,6 +171,7 @@ import { arrangeOnCutPoints, type ArrangeSource } from '@craft-agent/shared/reel
 import { toFcpxml } from '@craft-agent/shared/reel/fcpxml'
 import { toJianyingDraft } from '@craft-agent/shared/reel/jianying'
 import { exportPlanOf } from '@craft-agent/shared/reel/export-job'
+import { EXPORT_PRESETS, findExportPreset } from '@craft-agent/shared/reel/export-presets'
 import { MasterTimelineClock } from './preview/master-clock'
 import { RealtimeAudioGraph } from './preview/audio-graph'
 import { PreviewStage } from './preview/stage'
@@ -184,6 +196,9 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuShortcut,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -1280,6 +1295,38 @@ export function EditSurface({
 
   /** The hidden picker behind "import SRT". */
   const srtInput = React.useRef<HTMLInputElement>(null)
+  /** Speech → subtitles for the selected clip, in one button. */
+  const [captionBusy, setCaptionBusy] = React.useState(false)
+  /** Text → a voice-over clip, in one popover. */
+  const [voiceOpen, setVoiceOpen] = React.useState(false)
+  const [voiceBusy, setVoiceBusy] = React.useState(false)
+  const [voiceText, setVoiceText] = React.useState('')
+  const [voiceId, setVoiceId] = React.useState(DEFAULT_TTS_CONFIG.voiceId)
+  const [voiceSpeed, setVoiceSpeed] = React.useState('1')
+  /** Which wire the saved speech settings use, and the model whose voice catalogue applies. */
+  const [ttsProviderId, setTtsProviderId] = React.useState<
+    'volcengine' | 'bailian' | 'openai' | null
+  >(null)
+  const [ttsModel, setTtsModel] = React.useState(DEFAULT_TTS_CONFIG.model)
+
+  React.useEffect(() => {
+    if (!voiceOpen) return
+    let cancelled = false
+    void window.electronAPI
+      .ttsConfig()
+      .then((saved) => {
+        if (cancelled) return
+        setTtsProviderId(saved.config.provider)
+        setTtsModel(saved.config.model)
+        setVoiceId(saved.config.voiceId ?? '')
+      })
+      .catch(() => {
+        /* The popover still opens; the saved default voice applies. */
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [voiceOpen])
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const docRef = React.useRef<EditDocument | null>(null)
   const lastWrite = React.useRef(0)
@@ -1976,6 +2023,114 @@ export function EditSurface({
       toast.error(error instanceof Error ? error.message : String(error))
     }
   }, [deliverSidecar, t])
+
+  /**
+   * Speech → subtitles for the selected clip, in one button.
+   *
+   * This is the panel's door onto the same `asr_tool` the agent uses: the person's local/cloud
+   * choice applies, a video's soundtrack is separated by the same decoder, and the cues are mapped
+   * through the clip's source window and speed. Existing subtitles are replaced, so a retake does
+   * not stack — the same shape as `reel_tool subtitles --auto --replace`.
+   */
+  const autoCaption = React.useCallback(async () => {
+    const current = docRef.current
+    const clip =
+      current && selected ? clipsOf(current).find((entry) => entry.id === selected) ?? null : null
+    if (!current || !clip) {
+      toast.error(t('edit.captionNeedsClip'))
+      return
+    }
+    setCaptionBusy(true)
+    try {
+      const result = await window.electronAPI.asrTranscribe({
+        audioPath: absolute(workspaceRoot, clip.src),
+      })
+      if (!result.ok) {
+        toast.error(result.message ?? t('edit.captionFailed'))
+        return
+      }
+      const cues = result.srt ? parseSrt(result.srt) : []
+      const speed = clipSpeed(clip)
+      const mapped: SubtitleCue[] = cues.flatMap((cue) => {
+        const from = Math.max(cue.start, clip.in)
+        const to = Math.min(cue.end, clip.in + clip.duration * speed)
+        if (to - from <= 0.01) return []
+        return [
+          {
+            start: clip.start + (from - clip.in) / speed,
+            end: clip.start + (to - clip.in) / speed,
+            text: cue.text,
+          },
+        ]
+      })
+      if (mapped.length === 0) {
+        toast.error(t('edit.captionEmpty'))
+        return
+      }
+      let next = clearSubtitles(current)
+      for (const overlay of overlaysFromCues(mapped)) next = addOverlay(next, overlay)
+      commit(next)
+      toast.success(t('edit.captionDone', { count: mapped.length }))
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    } finally {
+      setCaptionBusy(false)
+    }
+  }, [commit, selected, t, workspaceRoot])
+
+  /**
+   * Text → a voice-over clip, in one popover.
+   *
+   * Synthesis writes an mp3 beside the cut's own assets; adding it is the same `addClip` the agent
+   * uses, on the first audio track (created when there is none). The whole insert is one undo step.
+   */
+  const generateVoice = React.useCallback(async () => {
+    const current = docRef.current
+    const text = voiceText.trim()
+    if (!current || !text) return
+    setVoiceBusy(true)
+    try {
+      const outPath = `${reelsRoot}/assets/${current.name}-voice-${Date.now().toString(36)}.mp3`
+      const result = await window.electronAPI.ttsSynthesize({
+        text,
+        outPath,
+        ...(voiceId.trim() ? { voiceId: voiceId.trim() } : {}),
+        speed: Number(voiceSpeed),
+      })
+      if (!result.ok || !result.path) {
+        toast.error(result.message ?? t('edit.voiceFailed'))
+        return
+      }
+      if (!result.duration || result.duration <= 0) {
+        toast.error(t('edit.voiceNoDuration'))
+        return
+      }
+      let next = current
+      let track = current.tracks.find((entry) => entry.kind === 'audio')
+      if (!track) {
+        next = addTrack(next, 'audio')
+        track = next.tracks[next.tracks.length - 1]!
+      }
+      const start = track.clips.reduce(
+        (end, entry) => Math.max(end, entry.start + entry.duration),
+        0,
+      )
+      next = addClip(next, {
+        src: result.path,
+        duration: result.duration,
+        start,
+        trackId: track.id,
+      })
+      commit(next)
+      toast.success(t('edit.voiceInserted'))
+      setVoiceOpen(false)
+      setVoiceText('')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    } finally {
+      setVoiceBusy(false)
+    }
+  }, [commit, reelsRoot, t, voiceId, voiceSpeed, voiceText])
 
   /**
    * The cut as FCPXML — the same timeline another editor can open. Each source is named by its
@@ -2845,7 +3000,12 @@ export function EditSurface({
     }
     surfaceRef.current?.focus({ preventScroll: true })
   }
-  const runExport = React.useCallback(async (audioOnly: boolean, container: 'mp4' | 'webm' | 'mp3' = 'mp4') => {
+  const runExport = React.useCallback(
+    async (
+      audioOnly: boolean,
+      container: 'mp4' | 'webm' | 'mp3' = 'mp4',
+      presetIds: string[] = ['project'],
+    ) => {
     const doc = docRef.current
     if (!doc || (clipsOf(doc).length === 0 && doc.overlays.length === 0)) return
     // In/out points export a slice of the cut, with the same renderer: clips crossing the head
@@ -2891,6 +3051,8 @@ export function EditSurface({
         width: number
         height: number
         fps: number
+        videoBitrate?: number
+        quality?: 'low' | 'medium' | 'high' | 'very-high'
         outPath: string
         container?: 'mp4' | 'webm' | 'mp3'
         audioOnly?: boolean
@@ -2903,30 +3065,45 @@ export function EditSurface({
     }
     // Every track goes into the render: the picture track supplies frames, the sound tracks (and
     // the audio inside video clips) are mixed. `start` is kept, so a gap stays a gap.
-    // The flattening is shared with the agent's `export`, so both doors render the same film.
-    const plan = exportPlanOf(exported, (src) => absolute(workspaceRoot, src))
+    // The flattening is shared with the agent's `export`, so both doors render the same film —
+    // including the delivery spec a preset names.
     const off = api.onEditExportProgress?.((ratio) => setExportProgress(ratio))
     setExportProgress(0)
     try {
-      const result = await api.editExport({
-        ...plan,
-        // The render lands beside the cuts it was made from, in the project's `reels/exports/`:
-        // it belongs to that project's editing work, not to the generation history or the library.
-        outPath: `${reelsRoot}/exports/${doc.name}-${Date.now().toString(36)}.${
-          container === 'mp3' ? 'mp3' : audioOnly ? 'm4a' : container
-        }`,
-        container,
-        audioOnly,
-      })
-      if (result.ok) toast.success(audioOnly ? t('edit.audioExported') : t('edit.exported'))
-      else toast.error(result.message ?? t('edit.exportFailed'))
+      // One preset is the normal path; several render the same timeline once per delivery spec.
+      for (const presetId of presetIds) {
+        const preset = findExportPreset(presetId)
+        const plan = exportPlanOf(
+          exported,
+          (src) => absolute(workspaceRoot, src),
+          preset?.settings,
+        )
+        const suffix = presetIds.length > 1 ? `-${presetId}` : ''
+        const result = await api.editExport({
+          ...plan,
+          // The render lands beside the cuts it was made from, in the project's `reels/exports/`:
+          // it belongs to that project's editing work, not to the generation history or the library.
+          outPath: `${reelsRoot}/exports/${doc.name}-${Date.now().toString(36)}${suffix}.${
+            container === 'mp3' ? 'mp3' : audioOnly ? 'm4a' : container
+          }`,
+          container,
+          audioOnly,
+        })
+        if (!result.ok) {
+          toast.error(result.message ?? t('edit.exportFailed'))
+          return
+        }
+      }
+      toast.success(audioOnly ? t('edit.audioExported') : t('edit.exported'))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     } finally {
       off?.()
       setExportProgress(null)
     }
-  }, [reelsRoot, workspaceRoot, t, inPoint, outPoint])
+    },
+    [reelsRoot, workspaceRoot, t, inPoint, outPoint],
+  )
 
   // The key handler is declared above this callback, so it reaches the exporter through a ref.
   runExportRef.current = runExport
@@ -3981,6 +4158,38 @@ export function EditSurface({
               {t('edit.exportMp3')}
               <DropdownMenuShortcut>MP3</DropdownMenuShortcut>
             </DropdownMenuItem>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger
+                disabled={clipsOf(doc).length === 0 && doc.overlays.length === 0}
+              >
+                <SlidersHorizontal className="h-4 w-4" />
+                {t('edit.exportPreset')}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-64">
+                {EXPORT_PRESETS.map((preset) => (
+                  <DropdownMenuItem
+                    key={preset.id}
+                    className="items-start"
+                    onSelect={() => void runExport(false, 'mp4', [preset.id])}
+                  >
+                    <div className="flex min-w-0 flex-col">
+                      <span>{preset.label}</span>
+                      <span className="whitespace-normal text-[11px] leading-snug text-muted-foreground">
+                        {preset.hint}
+                      </span>
+                    </div>
+                    {preset.id === 'project' ? (
+                      <DropdownMenuShortcut>{t('edit.exportPresetDefault')}</DropdownMenuShortcut>
+                    ) : null}
+                  </DropdownMenuItem>
+                ))}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onSelect={() => void runExport(false, 'mp4', ['vertical', 'square'])}>
+                  <Copy className="h-4 w-4" />
+                  {t('edit.exportMulti')}
+                </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               className="items-start"
@@ -4394,6 +4603,95 @@ export function EditSurface({
                 >
                   {t('edit.exportSubtitles')}
                 </button>
+                <span className="mx-0.5 h-4 w-px bg-border" />
+                <button
+                  type="button"
+                  onClick={() => void autoCaption()}
+                  disabled={captionBusy}
+                  title={t('edit.autoCaptionHint')}
+                  className="h-7 rounded-md border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05] disabled:opacity-50"
+                >
+                  {captionBusy ? t('edit.captionBusy') : t('edit.autoCaption')}
+                </button>
+                <Popover open={voiceOpen} onOpenChange={setVoiceOpen}>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      title={t('edit.voiceHint')}
+                      className="h-7 rounded-md border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                    >
+                      {t('edit.voiceOver')}
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="w-80 space-y-2 p-3">
+                    <div className="text-[12px] font-medium">{t('edit.voiceTitle')}</div>
+                    <textarea
+                      value={voiceText}
+                      onChange={(event) => setVoiceText(event.target.value)}
+                      placeholder={t('edit.voicePlaceholder')}
+                      rows={3}
+                      className="w-full resize-y rounded-md border border-border/60 bg-transparent px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground/70"
+                    />
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="text-muted-foreground">{t('edit.voiceVoice')}</span>
+                      {ttsProviderId === 'bailian' ? (
+                        <select
+                          value={voiceId}
+                          onChange={(event) => setVoiceId(event.target.value)}
+                          className="max-w-[150px] rounded border border-border/60 bg-transparent px-1 py-0.5 text-[11px] outline-none"
+                        >
+                          {bailianVoices(ttsModel).map((voice) => (
+                            <option key={voice.id} value={voice.id}>
+                              {voice.name}
+                            </option>
+                          ))}
+                          {voiceId && !bailianVoices(ttsModel).some((voice) => voice.id === voiceId) ? (
+                            <option value={voiceId}>{voiceId}</option>
+                          ) : null}
+                        </select>
+                      ) : ttsProviderId === 'openai' ? (
+                        <input
+                          value={voiceId}
+                          onChange={(event) => setVoiceId(event.target.value)}
+                          placeholder="alloy"
+                          className="w-[110px] rounded border border-border/60 bg-transparent px-1 py-0.5 text-[11px] outline-none"
+                        />
+                      ) : (
+                        <select
+                          value={voiceId}
+                          onChange={(event) => setVoiceId(event.target.value)}
+                          className="max-w-[150px] rounded border border-border/60 bg-transparent px-1 py-0.5 text-[11px] outline-none"
+                        >
+                          {TTS_VOICES.map((voice) => (
+                            <option key={voice.id} value={voice.id}>
+                              {voice.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      <span className="ml-1 text-muted-foreground">{t('edit.voiceSpeed')}</span>
+                      <select
+                        value={voiceSpeed}
+                        onChange={(event) => setVoiceSpeed(event.target.value)}
+                        className="rounded border border-border/60 bg-transparent px-1 py-0.5 text-[11px] outline-none"
+                      >
+                        {['0.8', '0.9', '1', '1.1', '1.2', '1.5', '1.8'].map((speed) => (
+                          <option key={speed} value={speed}>
+                            {speed}×
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void generateVoice()}
+                      disabled={voiceBusy || !voiceText.trim()}
+                      className="h-7 w-full rounded-md bg-foreground px-2 text-[12px] font-medium text-background hover:bg-foreground/90 disabled:opacity-40"
+                    >
+                      {voiceBusy ? t('edit.voiceBusy') : t('edit.voiceGenerate')}
+                    </button>
+                  </PopoverContent>
+                </Popover>
               </div>
               {/* 花字 gallery: the same catalog the agent names in `add_overlay.template`, drawn
                   from the same fields the canvas paints, so a thumbnail cannot drift. */}

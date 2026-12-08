@@ -24,9 +24,13 @@ import { SettingsSection } from './SettingsSection'
 import { SettingsSegmentedControl } from './SettingsSegmentedControl'
 import { SettingsSelectRow } from './SettingsSelect'
 import {
+  ASR_BAILIAN_LANGUAGES,
+  ASR_BAILIAN_MODELS,
+  ASR_BAILIAN_REGIONS,
   ASR_CLOUD_PROVIDERS,
   ASR_LANGUAGES,
   normalizeAsrConfig,
+  type AsrBailianRegion,
   type AsrCloudProvider,
   type AsrConfig,
 } from '@craft-agent/shared/media/asr-config'
@@ -112,18 +116,31 @@ export function AsrSection() {
   }
 
   const setProvider = (id: AsrCloudProvider) => {
-    setConfig((current) => ({
-      ...current,
-      cloud: {
-        provider: id,
-        // The address and model belong to the OpenAI-compatible wire; keep them so switching away
-        // and back does not lose them. DeepSeek ignores both, and the language hint is kept either
-        // way.
-        ...(current.cloud.baseUrl ? { baseUrl: current.cloud.baseUrl } : {}),
-        ...(current.cloud.model ? { model: current.cloud.model } : {}),
-        ...(current.cloud.language ? { language: current.cloud.language } : {}),
-      },
-    }))
+    setConfig((current) => {
+      // Each wire has its own model vocabulary; carrying one vendor's model into another would be a
+      // request that cannot be answered.
+      const keepModel =
+        id !== 'bailian' ||
+        (current.cloud.model !== undefined &&
+          (ASR_BAILIAN_MODELS as readonly string[]).includes(current.cloud.model))
+      return {
+        ...current,
+        cloud: {
+          provider: id,
+          // Address/workspace belong to their own wires; keep them so switching away and back does
+          // not lose them. DeepSeek ignores all of these, and the language hint is kept either way.
+          ...(current.cloud.baseUrl ? { baseUrl: current.cloud.baseUrl } : {}),
+          ...(keepModel && current.cloud.model
+            ? { model: current.cloud.model }
+            : id === 'bailian'
+              ? { model: ASR_BAILIAN_MODELS[0] }
+              : {}),
+          ...(current.cloud.language ? { language: current.cloud.language } : {}),
+          ...(current.cloud.workspaceId ? { workspaceId: current.cloud.workspaceId } : {}),
+          ...(current.cloud.region ? { region: current.cloud.region } : {}),
+        },
+      }
+    })
     setApiKey('')
   }
 
@@ -352,6 +369,72 @@ export function AsrSection() {
               />
             </SettingsRow>
 
+            {provider?.id === 'bailian' ? (
+              <>
+                <SettingsInput
+                  inCard
+                  label={t('settings.asr.workspaceId')}
+                  description={t('settings.asr.workspaceIdHint')}
+                  value={config.cloud.workspaceId ?? ''}
+                  onChange={(workspaceId) =>
+                    setConfig((current) => ({
+                      ...current,
+                      cloud: { ...current.cloud, workspaceId },
+                    }))
+                  }
+                  placeholder={t('settings.asr.workspaceIdPlaceholder')}
+                  disabled={disabled}
+                />
+
+                <SettingsRow label={t('settings.asr.region')}>
+                  <SettingsMenuSelect
+                    value={config.cloud.region ?? 'cn-beijing'}
+                    onValueChange={(region) =>
+                      setConfig((current) => ({
+                        ...current,
+                        cloud: { ...current.cloud, region: region as AsrBailianRegion },
+                      }))
+                    }
+                    options={ASR_BAILIAN_REGIONS.map((region) => ({
+                      value: region,
+                      label: region,
+                    }))}
+                    disabled={disabled}
+                  />
+                </SettingsRow>
+
+                <SettingsRow label={t('settings.speech.model')}>
+                  <SettingsMenuSelect
+                    value={config.cloud.model ?? ASR_BAILIAN_MODELS[0]}
+                    onValueChange={(model) =>
+                      setConfig((current) => ({
+                        ...current,
+                        cloud: { ...current.cloud, model },
+                      }))
+                    }
+                    options={ASR_BAILIAN_MODELS.map((model) => ({ value: model, label: model }))}
+                    disabled={disabled}
+                  />
+                </SettingsRow>
+
+                <SettingsSelectRow
+                  label={t('settings.asr.language')}
+                  value={config.cloud.language || 'auto'}
+                  onValueChange={(language) =>
+                    setConfig((current) => ({
+                      ...current,
+                      cloud: { ...current.cloud, language: language === 'auto' ? '' : language },
+                    }))
+                  }
+                  options={ASR_BAILIAN_LANGUAGES.map((language) => ({
+                    value: language,
+                    label: language,
+                  }))}
+                  disabled={disabled}
+                />
+              </>
+            ) : null}
+
             {provider?.id === 'openai' ? (
               <SettingsInput
                 inCard
@@ -385,9 +468,9 @@ export function AsrSection() {
               />
             ) : null}
 
-            {/* DeepSeek detects the language itself and takes no hint; offering the choice would
-                be a setting that does nothing. */}
-            {provider?.id === 'deepseek' ? null : (
+            {/* DeepSeek detects the language itself and takes no hint; Bailian has its own list
+                above. The OpenAI-compatible wire takes this one. */}
+            {provider?.id === 'openai' ? (
               <SettingsSelectRow
                 label={t('settings.asr.language')}
                 value={config.cloud.language || 'auto'}
@@ -400,7 +483,7 @@ export function AsrSection() {
                 options={ASR_LANGUAGES.map((language) => ({ value: language, label: language }))}
                 disabled={disabled}
               />
-            )}
+            ) : null}
 
             <div>
               <SettingsSecretInput

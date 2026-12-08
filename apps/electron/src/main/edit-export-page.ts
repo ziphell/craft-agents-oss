@@ -37,6 +37,7 @@ import {
   Input,
   Mp4OutputFormat,
   Output,
+  Quality,
   QUALITY_HIGH,
   StreamTarget,
   VideoSampleSink,
@@ -119,6 +120,10 @@ export interface ExportJob {
   width: number
   height: number
   fps: number
+  /** Delivery bitrate in bits per second; absent means `quality` decides. */
+  videoBitrate?: number
+  /** Named quality tier when no explicit bitrate was asked for. */
+  quality?: 'low' | 'medium' | 'high' | 'very-high'
   /**
    * `mp4` (H.264 + AAC), `webm` (VP9 + Opus), or `mp3` (sound only, LAME through WASM — a bare
    * frame stream, so nothing is muxed). The caller names the file, so it picks this.
@@ -441,6 +446,14 @@ window.__render = async (job: ExportJob) => {
       ...(videoPreference.filter((codec) => supportedVideo.includes(codec as VideoCodec)) as VideoCodec[]),
       ...supportedVideo.filter((codec) => !videoPreference.includes(codec)),
     ]
+    // An explicit bitrate is a promise about the file; a tier is a promise about the look.
+    // `preferBitrate` keeps a named tier predictable instead of silently switching to a quantizer.
+    const videoQuality =
+      job.videoBitrate !== undefined
+        ? new Quality({ bitrate: job.videoBitrate })
+        : job.quality
+          ? new Quality({ quality: job.quality, preferBitrate: true })
+          : QUALITY_HIGH
     // An audio-only job never asks the machine for a picture codec.
     let videoCodec: VideoCodec | null = null
     if (!audioOnly) {
@@ -448,7 +461,7 @@ window.__render = async (job: ExportJob) => {
         width: canvas.width,
         height: canvas.height,
         frameRate: job.fps,
-        quality: QUALITY_HIGH,
+        quality: videoQuality,
       })
       if (!videoCodec) {
         throw new Error(
@@ -501,7 +514,7 @@ window.__render = async (job: ExportJob) => {
       target: new StreamTarget(writable, { chunked: true }),
     })
     const videoSource = videoCodec
-      ? new CanvasSource(canvas, { codec: videoCodec, quality: QUALITY_HIGH })
+      ? new CanvasSource(canvas, { codec: videoCodec, quality: videoQuality })
       : null
     const audioSource = audioCodec
       ? new AudioBufferSource({ codec: audioCodec, quality: QUALITY_HIGH })

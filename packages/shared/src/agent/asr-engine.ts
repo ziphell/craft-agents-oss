@@ -19,6 +19,7 @@ import {
   mimeOfFile,
   readAsrCloudSecret,
   readAsrConfig,
+  transcribeBailianOverApi,
   transcribeDeepseekOverApi,
   transcribeInChunks,
   transcribeOpenAiOverApi,
@@ -158,6 +159,9 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
   if (!provider) {
     return fail('语音识别被设成云端，却没有配置服务商。请在设置 › 语音 › 语音识别里保存一次，或改成本地。')
   }
+  if (provider.id === 'bailian' && !config.cloud.workspaceId?.trim()) {
+    return fail('百炼语音识别还没有业务空间 ID（WorkspaceId）：在 设置 → 语音 → 语音识别 里填上。')
+  }
   const key = request.cloudKey !== undefined ? request.cloudKey : await readAsrCloudSecret(provider.id)
   const ready = asrCloudChannel(config, key ?? undefined)
   if (!ready) {
@@ -189,6 +193,26 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
         ...(cloudLanguage && cloudLanguage !== 'auto' ? { language: cloudLanguage } : {}),
         fileName: request.path.split(/[\\/]/).pop() ?? 'recording',        bytes: new Uint8Array(readFileSync(request.path)),
         mimeType: mimeOfFile(request.path),
+        ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
+      })
+      drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })
+      return { ok: true, result, facts: { channel: provider.name, model: ready.model } }
+    }
+
+    // 百炼 takes the audio as a Data URI and returns sentence clocks in SSE. The synchronous route
+    // caps input at five minutes; a longer file is refused with that limit in the message.
+    if (ready.id === 'bailian') {
+      const fileName = request.path.split(/[\\/]/).pop() ?? 'recording'
+      const format = (fileName.split('.').pop() ?? 'wav').toLowerCase()
+      const result = await transcribeBailianOverApi({
+        baseUrl: ready.baseUrl,
+        apiKey,
+        model: ready.model,
+        bytes: new Uint8Array(readFileSync(request.path)),
+        fileName,
+        mimeType: mimeOfFile(request.path),
+        format,
+        ...(cloudLanguage && cloudLanguage !== 'auto' ? { language: cloudLanguage } : {}),
         ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
       })
       drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })

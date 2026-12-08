@@ -24,6 +24,8 @@ const BUDGETS: Record<string, number> = {
   xmind_tool: 900,
   // `asr_tool` reads a recording into words, routed by the person's setting.
   asr_tool: 500,
+  // `tts_tool` writes one script as speech; the voice catalog lives in `voices`, not the brief.
+  tts_tool: 350,
   // `recording_tool` is the local decoder: probe, frames and audio; no account and no model.
   recording_tool: 450,
   // `understand_tool` is the one model question about a recording, and its own door.

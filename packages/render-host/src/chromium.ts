@@ -175,6 +175,8 @@ export interface ReelExportPageJob {
   width: number
   height: number
   fps: number
+  videoBitrate?: number
+  quality?: 'low' | 'medium' | 'high' | 'very-high'
   container: 'mp4' | 'webm' | 'mp3'
   audioOnly?: boolean
 }

@@ -42,6 +42,7 @@ import { createXmindTools } from './xmind-tools.ts';
 import { createMarkdownTools } from './markdown-tools.ts';
 import { createHtmlTools } from './html-tools.ts';
 import { createAsrTools } from './asr-tools.ts';
+import { createTtsTools } from './tts-tools.ts';
 import { createRecordingTools } from './recording-tools.ts';
 import { createUnderstandTools } from './understand-tools.ts';
 import { createOfficeTools } from './office-tools.ts';
@@ -85,6 +86,92 @@ export {
 // Local imports for use within this file's factory function
 import { getSessionScopedToolCallbacks } from './session-scoped-tool-callback-registry.ts';
 import { attachSessionSelfManagementBindings } from './session-self-management-bindings.ts';
+import { executeAsrToolCommand } from './asr-commands.ts';
+import { setReelTranscriber } from '../reel/transcribe-host.ts';
+import { setReelSynthesizer } from '../reel/synth-host.ts';
+import { synthesizeSpeech } from '../media/tts.ts';
+import { parseSrt } from '../reel/srt.ts';
+
+/**
+ * Speech → cues for `reel_tool subtitles --auto`.
+ *
+ * The reel tool runs in a dependency-light package, so it cannot reach the recogniser itself.
+ * This is where the two meet: the session's own masking and decoder settings are read at call
+ * time, and the answer is the same SRT the `asr_tool` door would have printed — parsed once into
+ * cues, which the reel tool places on the timeline. A host with no recogniser refuses in words.
+ */
+function installReelTranscriber(): void {
+  setReelTranscriber(async ({ sessionId, workspaceRootPath, path, language }) => {
+    const callbacks = getSessionScopedToolCallbacks(sessionId);
+    const fns = callbacks?.recordingFns ?? callbacks?.browserPaneFns;
+    const result = await executeAsrToolCommand({
+      command: [
+        'transcribe',
+        path,
+        '--format',
+        'srt',
+        ...(language ? ['--language', language] : []),
+      ],
+      workspaceRootPath,
+      sessionId,
+      ...(fns ? { fns } : {}),
+      ...(callbacks?.getSessionInfoFn ? { getSessionInfo: callbacks.getSessionInfoFn } : {}),
+      ...(callbacks?.maskingEnabledFn?.() === true ? { maskingEnabled: true } : {}),
+      ...(callbacks?.audioFilteringFn?.() === false ? { audioFiltering: false } : {}),
+      ...(callbacks?.traceEgress ? { onEgress: callbacks.traceEgress } : {}),
+      ...(callbacks?.traceDrillDown ? { onDrillDown: callbacks.traceDrillDown } : {}),
+    });
+    if (result.appendReleaseHint) {
+      return { ok: false, message: result.output.replace(/^Error:\s*/, '') };
+    }
+    const cues = parseSrt(result.output);
+    if (cues.length === 0) {
+      return { ok: false, message: 'No speech was detected in that recording.' };
+    }
+    return { ok: true, cues };
+  });
+}
+
+installReelTranscriber();
+
+/**
+ * Text → audio for `reel_tool voice`.
+ *
+ * The provider is workspace-level (`tts.json` + its key), so the conversation adds nothing but the
+ * text and the delivery wish. Keeping it behind the seam means the reel handler never imports the
+ * credential store or the network.
+ */
+function installReelSynthesizer(): void {
+  setReelSynthesizer(
+    async ({ text, voiceId, model, language, speed, instructions, wantTimestamps }) => {
+      const result = await synthesizeSpeech({
+        text,
+        ...(voiceId ? { voiceId } : {}),
+        ...(model ? { model } : {}),
+        ...(language ? { language } : {}),
+        ...(speed !== undefined ? { speed } : {}),
+        ...(instructions && instructions.length > 0 ? { instructions } : {}),
+        ...(wantTimestamps ? { wantTimestamps: true } : {}),
+      });
+      if (!result.ok || !result.audio) {
+        return { ok: false, message: result.message ?? '语音合成失败。' };
+      }
+      return {
+        ok: true,
+        audio: result.audio,
+        format: 'mp3' as const,
+        ...(result.duration !== undefined ? { duration: result.duration } : {}),
+        ...(result.words && result.words.length > 0 ? { words: result.words } : {}),
+        ...(result.sentences && result.sentences.length > 0
+          ? { sentences: result.sentences }
+          : {}),
+        ...(result.facts?.voiceId ? { voice: result.facts.voiceId } : {}),
+      };
+    },
+  );
+}
+
+installReelSynthesizer();
 
 /** Backend-executed session tools currently supported by the Claude adapter layer. */
 export const CLAUDE_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
@@ -97,6 +184,7 @@ export const CLAUDE_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'markdown_tool',
   'html_tool',
   'asr_tool',
+  'tts_tool',
   'recording_tool',
   'understand_tool',
   'docx_tool',
@@ -474,6 +562,30 @@ export function getSessionScopedTools(
             getRecordingFns: () => getSessionScopedToolCallbacks(sessionId)?.recordingFns,
             onEgress: (event) => getSessionScopedToolCallbacks(sessionId)?.traceEgress?.(event),
             onDrillDown: (event) => getSessionScopedToolCallbacks(sessionId)?.traceDrillDown?.(event),
+          })
+        : []),
+      // Speech synthesis is the mirror of recognition: the same "configured at least once" gate,
+      // and with no configuration at all the door is not registered — a default workspace pays
+      // neither for its brief nor for a tool that could only say "not configured".
+      ...(surface.tts
+        ? createTtsTools({
+            workspaceRootPath,
+            sessionId,
+            getSessionInfo: () => {
+              const callbacks = getSessionScopedToolCallbacks(sessionId);
+              return callbacks?.getSessionInfoFn?.() ?? null;
+            },
+            // A cloud voice call is an egress: mask the script when the session asks, and report
+            // the hand-off where the runtime can see it.
+            getMaskingEnabled: () =>
+              getSessionScopedToolCallbacks(sessionId)?.maskingEnabledFn?.() === true,
+            maskText: (text) => {
+              const fn = getSessionScopedToolCallbacks(sessionId)?.maskTextFn;
+              return fn ? fn(text) : Promise.resolve(text);
+            },
+            onEgress: (event) => getSessionScopedToolCallbacks(sessionId)?.traceEgress?.(event),
+            onDrillDown: (event) =>
+              getSessionScopedToolCallbacks(sessionId)?.traceDrillDown?.(event),
           })
         : []),
       // Decoding is Chromium's, so a host needs a browser to offer this door — but not a *pane*.

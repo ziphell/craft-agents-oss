@@ -39,6 +39,7 @@ function baseState(overrides: Partial<ToolSurfaceState> = {}): ToolSurfaceState 
     android: false,
     devices: false,
     asr: false,
+    tts: false,
     understand: false,
     sourceResources: false,
     sourcePrompts: false,
@@ -60,6 +61,7 @@ describe('toolSurfaceSignature', () => {
     expect(toolSurfaceSignature(baseState({ android: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ devices: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ asr: true }))).not.toBe(off)
+    expect(toolSurfaceSignature(baseState({ tts: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ understand: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ sourceResources: true }))).not.toBe(off)
     expect(toolSurfaceSignature(baseState({ sourcePrompts: true }))).not.toBe(off)

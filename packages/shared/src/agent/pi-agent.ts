@@ -126,6 +126,7 @@ import { executeOfficeToolCommand } from './office-commands.ts';
 import { executeMarkdownToolCommand } from './markdown-commands.ts';
 import { executeHtmlToolCommand } from './html-commands.ts'
 import { executeAsrToolCommand } from './asr-commands.ts';
+import { executeTtsToolCommand } from './tts-commands.ts';
 import { executeDeviceToolCommand, type DeviceToolName } from './device-tools.ts';
 import { saveBinaryResponse } from '../utils/binary-detection.ts';
 import { maskPrompt, getSessionRuntime } from './masking-hook.ts';
@@ -159,6 +160,7 @@ export const PI_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'markdown_tool',
   'html_tool',
   'asr_tool',
+  'tts_tool',
   'recording_tool',
   'understand_tool',
   'docx_tool',
@@ -223,6 +225,7 @@ const PANE_TOOL_EXECUTORS: Record<string, typeof executeBrowserToolCommand> = {
   markdown_tool: executeMarkdownToolCommand,
   html_tool: executeHtmlToolCommand,
   asr_tool: executeAsrToolCommand,
+  tts_tool: executeTtsToolCommand,
   recording_tool: executeRecordingToolCommand,
 };
 

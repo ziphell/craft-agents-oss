@@ -218,6 +218,15 @@ export function registerAsrHandlers(server: RpcServer, deps: HandlerDeps): void 
       )
       if (!safePath) return { ok: false, message: '找不到这个音频文件' }
 
+      // A video is recognized through its soundtrack, separated by the same Chromium decoder
+      // `recording_tool audio` uses. Without this adapter the command refuses a video by name.
+      const extractor = deps.browserPaneManager
+        ? {
+            extractAudio: (args: { path: string; out: string }) =>
+              deps.browserPaneManager!.extractAudio(args.path, args.out),
+          }
+        : undefined
+
       // Lazy: the agent modules are not part of this handler's own dependency graph.
       const { executeAsrToolCommand } = await import('@craft-agent/shared/agent/asr-commands')
       const run = await executeAsrToolCommand({
@@ -229,6 +238,7 @@ export function registerAsrHandlers(server: RpcServer, deps: HandlerDeps): void 
           ...(request.language ? ['--language', request.language] : []),
         ],
         ...(workspace?.rootPath ? { workspaceRootPath: workspace.rootPath } : {}),
+        ...(extractor ? { fns: extractor } : {}),
       })
       const output = run.output.trim()
       if (output.startsWith('Error:')) {

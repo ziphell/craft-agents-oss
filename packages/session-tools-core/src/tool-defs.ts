@@ -286,6 +286,13 @@ export const AsrToolSchema = z.object({
   ]).describe('Transcription command as a string (e.g., "transcribe words.wav") or array. One command per call — batches are not supported here.'),
 });
 
+export const TtsToolSchema = z.object({
+  command: z.union([
+    z.string(),
+    z.array(z.string()),
+  ]).describe('Speech synthesis command as a string (e.g., "synthesize --text \\"你好\\" --out assets/voice.mp3") or array. One command per call — batches are not supported here.'),
+});
+
 export const RecordingToolSchema = z.object({
   command: z.union([
     z.string(),
@@ -885,7 +892,7 @@ the end is reported to you later; with it, the answer already lists the files.`,
 
   reel_tool: `The workspace's cuts — a timeline the person and you both edit, stored at <workspace>/reels/<slug>.reel. All conversations in the workspace share them.
 
-Commands: list · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] [--clip <id> [--edge first|last]] · export [--out <path>] [--status [<id>]] · subtitles [--out <path>] · fcpxml [--out <path>] · apply --ops <json|@file>.
+Commands: list · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] [--clip <id> [--edge first|last]] · export [--out <path>] [--preset <id[,id]>] [--width/--height/--fps/--bitrate <kbps>/--quality] [--status [<id>]] · subtitles [--out <path>] · subtitles --auto [--clip <id> | --src <path>] · voice --text "…" (TTS → audio) · fcpxml [--out <path>] · apply --ops <json|@file>.
 
 A clip is { id, src, start, in, duration }: src is an absolute path (a relative \`assets/a.mp4\` resolves against the conversation’s folder when added), start is where it sits on the timeline, in/duration are the source window; omit duration and the host reads it from the file. Overlays above the picture carry subtitles, 花字 and picture-in-picture.
 
@@ -899,6 +906,12 @@ Read first: state prints settings, duration, and every clip/overlay id. apply wr
 \`transcribe <audio> [--out <path>] [--format text|srt|json] [--language auto|zh|en|ja|ko|yue]\` — the words. Without \`--out\` the reply is text by default, or SRT/JSON when \`--format\` asks for it; \`--out\` writes them, and the name decides (.txt, .md, .srt, .json) unless \`--format\` overrides.
 
 wav and mp3 are read everywhere; other containers only where this machine's side can decode them. A video is read too: its soundtrack is separated here first, by the same Chromium decoder \`recording_tool audio\` uses, then recognized (a host without that decoder can still be given a WAV made by that door).`,
+
+  tts_tool: `Turn text into speech with the workspace's configured provider (火山 Seed TTS 3.0 or 百炼 Qwen-Audio-TTS). One command per call. Offered only after speech synthesis is configured in Settings.
+
+\`synthesize --text-file <path> | --text "…" [--out <path>] [--srt <path>] [--voice <id>] [--language auto|zh|…] [--speed 0.5-2] [--instructions "温柔自然,…"]\` — writes an mp3 (default under this conversation's assets/) and answers its path, length and voice. With --srt, Bailian's streaming route also writes sentence-level SubRip beside it. Prefer --text-file for long scripts: the text is read here once, not repeated in every call.
+
+Only mp3 is produced. \`voices\` lists the voices; \`help\` prints every flag. The person's saved voice and speed are the defaults. When session masking is on, the script is masked before it leaves.`,
 
   recording_tool: `Read a recording — what it is, the frames inside it, and its sound. One command per call. To ask a model one question about it, use \`understand_tool\` (by default the connected model — frames if it can see; a configured multimodal provider can also hear).
 
@@ -1276,6 +1289,9 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   // Cloud recognition is refused while masking is on; whether an unmasked run is an egress
   // depends on the configured backend, so it is reported at that hand-off, not here.
   { name: 'asr_tool', description: TOOL_DESCRIPTIONS.asr_tool, inputSchema: AsrToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
+  // Speech synthesis (backend — text into an mp3, through the workspace's configured provider).
+  // Only offered once `tts.json` exists, so the default workspace carries no TTS tool at all.
+  { name: 'tts_tool', description: TOOL_DESCRIPTIONS.tts_tool, inputSchema: TtsToolSchema, executionMode: 'backend', safeMode: 'allow', egress: 'web', handler: null },
   // Video tool (backend — local decoding: probe / frames / audio; needs the app's Chromium)
   { name: 'recording_tool', description: TOOL_DESCRIPTIONS.recording_tool, inputSchema: RecordingToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // Video understanding (backend — one model question about a recording; its own door so the

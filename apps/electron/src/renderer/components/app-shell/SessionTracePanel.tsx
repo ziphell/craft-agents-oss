@@ -40,7 +40,7 @@ interface Entry {
   ts: string
   model?: string
   backend?: string
-  origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'subagent' | 'compaction'
+  origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction'
   parentRequestId?: string
   /** On a drill-down opened inside a tool call: the model's `tool_use` id. */
   parentToolUseId?: string
@@ -81,7 +81,7 @@ const KIND_STYLES: Record<Entry['kind'], string> = {
 
 const KINDS: Array<Entry['kind']> = ['request', 'response', 'tool', 'egress', 'compaction']
 const ORIGINS: Array<NonNullable<Entry['origin']>> = [
-  'main', 'call_llm', 'mini', 'understand', 'ask_model', 'asr', 'subagent', 'compaction',
+  'main', 'call_llm', 'mini', 'understand', 'ask_model', 'asr', 'tts', 'subagent', 'compaction',
 ]
 /** One page of rows; "load more" grows this, as a log table's page size does. */
 const PAGE_SIZE = 200

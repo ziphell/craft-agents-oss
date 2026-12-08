@@ -83,6 +83,8 @@ export function registerReelHandlers(server: RpcServer, deps: HandlerDeps): void
         width: request.width,
         height: request.height,
         fps: request.fps,
+        ...(request.videoBitrate !== undefined ? { videoBitrate: request.videoBitrate } : {}),
+        ...(request.quality !== undefined ? { quality: request.quality } : {}),
       }
 
       const result = await new Promise<{ ok: boolean; cancelled?: boolean; message?: string }>((resolve) => {

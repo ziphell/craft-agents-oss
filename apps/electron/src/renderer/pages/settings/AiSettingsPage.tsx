@@ -47,7 +47,6 @@ import {
   SettingsToggle,
   SettingsInput,
 } from '@/components/settings'
-import { AsrSection } from '@/components/settings/AsrSection'
 import { OmniSection } from '@/components/settings/OmniSection'
 import { MaskingSection } from '@/components/settings/MaskingSection'
 import { useOnboarding } from '@/hooks/useOnboarding'
@@ -1521,10 +1520,6 @@ export default function AiSettingsPage() {
                 </SettingsCard>
               </SettingsSection>
 
-              {/* Privacy filtering — the workspace default for what leaves the machine, right
-                  after performance because both decide how a request is shaped. */}
-              <MaskingSection workspaceId={activeWorkspaceId ?? undefined} />
-
               {/* Decision model (Jev) — opt-in decision layer, off by default */}
               {decisionStatus && (
                 <SettingsSection title={t("settings.ai.decisions.title")} description={t("settings.ai.decisions.sectionDesc")}>
@@ -1856,11 +1851,13 @@ export default function AiSettingsPage() {
                 </SettingsCard>
               </SettingsSection>
 
-              {/* Speech to text — after the decision model, where the page's other doors end. */}
-              <AsrSection />
-
-              {/* The model that listens and watches for `understand_tool` — one workspace pick, beside recognition. */}
+              {/* The model that listens and watches for `understand_tool` — one workspace pick.
+                  Recognition and synthesis live on the Speech page, beside this one. */}
               <OmniSection />
+
+              {/* Privacy filtering — the last block: the workspace default for what may leave
+                  the machine, after every model and route it applies to. */}
+              <MaskingSection workspaceId={activeWorkspaceId ?? undefined} />
 
 
               {/* API Setup Fullscreen Overlay */}

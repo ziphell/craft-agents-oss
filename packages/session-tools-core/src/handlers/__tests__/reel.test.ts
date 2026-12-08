@@ -8,6 +8,8 @@ import { setReelExportHost, type ReelExportJob } from '@craft-agent/shared/reel/
 import { setReelProbe } from '@craft-agent/shared/reel/probe'
 import { setReelAudio } from '@craft-agent/shared/reel/audio'
 import { setReelJianyingHost } from '@craft-agent/shared/reel/jianying-host'
+import { setReelTranscriber } from '@craft-agent/shared/reel/transcribe-host'
+import { setReelSynthesizer } from '@craft-agent/shared/reel/synth-host'
 import type { EditDocument } from '@craft-agent/shared/reel/document'
 import type { SessionToolContext } from '../../context.ts'
 
@@ -1283,6 +1285,80 @@ describe('reel_tool export', () => {
     expect(asked.src?.endsWith('a.mp4')).toBe(true)
   })
 
+  test('a preset sets the delivery spec; explicit numbers win over it', async () => {
+    await cut()
+    const asked: Array<{ options?: unknown; outPath?: string }> = []
+    setReelExportHost({
+      start: (input) => {
+        asked.push({ options: input.options, outPath: input.outPath })
+        return job({ outPath: input.outPath, container: input.container, name: input.name })
+      },
+      status: () => null,
+      list: () => [],
+      cancel: () => false,
+    })
+
+    const result = await handleReelTool(ctx(project), { command: 'export --preset vertical' })
+    expect(result.isError).toBeFalsy()
+    expect(asked[0]?.options).toMatchObject({
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      bitrate: 6_000_000,
+    })
+
+    await handleReelTool(ctx(project), {
+      command: 'export --preset vertical --width 720 --fps 60 --bitrate 3000',
+    })
+    expect(asked[1]?.options).toMatchObject({
+      width: 720,
+      height: 1920,
+      fps: 60,
+      bitrate: 3_000_000,
+    })
+  })
+
+  test('a comma list of presets renders one file per delivery spec', async () => {
+    await cut()
+    const asked: Array<{ options?: unknown; outPath?: string }> = []
+    setReelExportHost({
+      start: (input) => {
+        asked.push({ options: input.options, outPath: input.outPath })
+        return job({
+          id: `export-${asked.length}`,
+          outPath: input.outPath,
+          container: input.container,
+          name: input.name,
+        })
+      },
+      status: () => null,
+      list: () => [],
+      cancel: () => false,
+    })
+
+    const result = await handleReelTool(ctx(project), { command: 'export --preset vertical,square' })
+    expect(result.isError).toBeFalsy()
+    expect(asked).toHaveLength(2)
+    expect(asked[0]?.outPath).toContain('-vertical')
+    expect(asked[1]?.outPath).toContain('-square')
+    expect(textOf(result)).toContain('2 versions')
+  })
+
+  test('an unknown preset is named back with the choices', async () => {
+    await cut()
+    setReelExportHost({
+      start: () => job(),
+      status: () => null,
+      list: () => [],
+      cancel: () => false,
+    })
+
+    const result = await handleReelTool(ctx(project), { command: 'export --preset tiktok' })
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toContain('Unknown --preset tiktok')
+    expect(textOf(result)).toContain('vertical')
+  })
+
   test('the name decides the container when none is stated', async () => {
     await cut()
     const asked: { outPath?: string; container?: string; audioOnly?: boolean } = {}
@@ -2345,5 +2421,184 @@ describe('reel_tool jianying — a 剪映 / CapCut draft', () => {
     const result = await handleReelTool(ctx(project), { command: 'jianying' })
     expect(result.isError).toBeFalsy()
     expect(textOf(result)).toContain('no clips')
+  })
+})
+
+describe('reel_tool subtitles --auto', () => {
+  afterEach(() => setReelTranscriber(null))
+
+  const cutWithClip = async (): Promise<string> => {
+    await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    await handleReelTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","start":2,"duration":8}]'],
+    })
+    const doc = JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
+    return doc.tracks[0].clips[0].id as string
+  }
+
+  const readDoc = async (): Promise<EditDocument> =>
+    JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
+
+  test('transcribes a clip and maps source seconds through its window', async () => {
+    const id = await cutWithClip()
+    const asked: Array<{ path?: string; language?: string; sessionId?: string }> = []
+    setReelTranscriber(async (input) => {
+      asked.push({ path: input.path, language: input.language, sessionId: input.sessionId })
+      return {
+        ok: true,
+        cues: [
+          { start: 0, end: 2, text: '第一句' },
+          { start: 3, end: 5, text: '第二句' },
+          { start: 9, end: 11, text: '窗口外' },
+        ],
+      }
+    })
+
+    const result = await handleReelTool(ctx(project), {
+      command: `subtitles --auto --clip ${id} --language zh`,
+    })
+    expect(result.isError).toBeFalsy()
+    expect(asked[0]?.sessionId).toBe('s1')
+    expect(asked[0]?.language).toBe('zh')
+    expect(asked[0]?.path?.endsWith('a.mp4')).toBe(true)
+
+    const doc = await readDoc()
+    const cues = doc.overlays.filter((overlay) => overlay.kind === 'text')
+    // The first two fall inside the clip's source window; the third starts after it ends.
+    expect(cues).toHaveLength(2)
+    expect(cues[0]).toMatchObject({ text: '第一句', start: 2, duration: 2 })
+    expect(cues[1]).toMatchObject({ text: '第二句', start: 5, duration: 2 })
+  })
+
+  test('--replace clears the old transcript so a retake does not stack', async () => {
+    const id = await cutWithClip()
+    await handleReelTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'add_subtitles', cues: [{ start: 0, end: 1, text: '旧字幕' }] }]),
+      ],
+    })
+    setReelTranscriber(async () => ({ ok: true, cues: [{ start: 1, end: 2, text: '新字幕' }] }))
+
+    const result = await handleReelTool(ctx(project), {
+      command: `subtitles --auto --clip ${id} --replace`,
+    })
+    expect(result.isError).toBeFalsy()
+    const doc = await readDoc()
+    const texts = doc.overlays
+      .filter((overlay) => overlay.kind === 'text')
+      .map((overlay) => overlay.text)
+    expect(texts).toEqual(['新字幕'])
+  })
+
+  test('refuses in words on a host with no recogniser', async () => {
+    const id = await cutWithClip()
+    const result = await handleReelTool(ctx(project), { command: `subtitles --auto --clip ${id}` })
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toContain('语音识别器')
+  })
+})
+
+describe('reel_tool voice', () => {
+  afterEach(() => {
+    setReelSynthesizer(null)
+    setReelProbe(null)
+  })
+
+  const readDoc = async (): Promise<EditDocument> =>
+    JSON.parse(textOf(await handleReelTool(ctx(project), { command: 'state --json' })))
+
+  test('synthesizes, creates an audio track, and places the clip', async () => {
+    await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    const asked: Array<{ text?: string; speed?: number }> = []
+    setReelSynthesizer(async (input) => {
+      asked.push({ text: input.text, speed: input.speed })
+      return {
+        ok: true,
+        audio: new Uint8Array([1, 2, 3]),
+        format: 'mp3',
+        duration: 3.2,
+        voice: 'multi_female_tuanzi_v3_uranus_bigtts',
+      }
+    })
+
+    const result = await handleReelTool(ctx(project), {
+      command: 'voice --text "你好，欢迎" --speed 1.1',
+    })
+    expect(result.isError).toBeFalsy()
+    expect(asked[0]?.text).toBe('你好，欢迎')
+    expect(asked[0]?.speed).toBe(1.1)
+
+    const doc = await readDoc()
+    const audio = doc.tracks.find((track) => track.kind === 'audio')
+    expect(audio).toBeDefined()
+    expect(audio?.clips[0]).toMatchObject({ start: 0, duration: 3.2 })
+    expect(audio?.clips[0]?.src.endsWith('.mp3')).toBe(true)
+    expect(textOf(result)).toContain('audio-1')
+  })
+
+  test('--subtitles lays the script down, split across the audio', async () => {
+    await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    setReelSynthesizer(async () => ({
+      ok: true,
+      audio: new Uint8Array([1]),
+      format: 'mp3',
+      duration: 4,
+    }))
+
+    const result = await handleReelTool(ctx(project), {
+      command: 'voice --text "第一句\n第二句" --subtitles',
+    })
+    expect(result.isError).toBeFalsy()
+    const doc = await readDoc()
+    const cues = doc.overlays.filter((overlay) => overlay.kind === 'text')
+    expect(cues.map((cue) => cue.text)).toEqual(['第一句', '第二句'])
+    expect(cues[0]?.start).toBe(0)
+    expect((cues[1]?.start ?? 0) + (cues[1]?.duration ?? 0)).toBeCloseTo(4, 2)
+  })
+
+  test('--subtitles uses the provider’s sentence clocks when it returns them', async () => {
+    await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    setReelSynthesizer(async () => ({
+      ok: true,
+      audio: new Uint8Array([1]),
+      format: 'mp3',
+      duration: 2.5,
+      sentences: [
+        { start: 0, end: 1, text: '第一句' },
+        { start: 1.2, end: 2.5, text: '第二句' },
+      ],
+    }))
+
+    const result = await handleReelTool(ctx(project), {
+      command: 'voice --text "第一句\n第二句" --subtitles --at 5',
+    })
+    expect(result.isError).toBeFalsy()
+    const doc = await readDoc()
+    const cues = doc.overlays.filter((overlay) => overlay.kind === 'text')
+    expect(cues.map((cue) => [cue.text, cue.start, cue.duration])).toEqual([
+      ['第一句', 5, 1],
+      ['第二句', 6.2, 1.3],
+    ])
+  })
+
+  test('a duration the provider omits is measured from the file', async () => {
+    await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    setReelSynthesizer(async () => ({ ok: true, audio: new Uint8Array([1]), format: 'mp3' }))
+    setReelProbe(async (paths) => paths.map((path) => ({ path, duration: 2.5 })))
+
+    const result = await handleReelTool(ctx(project), { command: 'voice --text "旁白"' })
+    expect(result.isError).toBeFalsy()
+    const doc = await readDoc()
+    const audio = doc.tracks.find((track) => track.kind === 'audio')
+    expect(audio?.clips[0]?.duration).toBe(2.5)
+  })
+
+  test('refuses in words on a host with no synthesizer', async () => {
+    await handleReelTool(ctx(project), { command: 'create --name 预告' })
+    const result = await handleReelTool(ctx(project), { command: 'voice --text "你好"' })
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toContain('语音合成器')
   })
 })

@@ -60,3 +60,30 @@ export async function clearOmniSecret(provider: OmniProvider): Promise<boolean> 
     return false
   }
 }
+
+function ttsSecretId(provider: string): CredentialId {
+  return { type: 'tts_api_key', name: provider }
+}
+
+export async function readTtsSecret(provider: string): Promise<string | null> {
+  try {
+    const stored = await getCredentialManager().get(ttsSecretId(provider))
+    const value = stored?.value?.trim()
+    return value ? value : null
+  } catch {
+    // An unreadable store is the same as no key: the request says what is missing.
+    return null
+  }
+}
+
+export async function writeTtsSecret(provider: string, apiKey: string): Promise<void> {
+  await getCredentialManager().set(ttsSecretId(provider), { value: apiKey.trim() })
+}
+
+export async function clearTtsSecret(provider: string): Promise<boolean> {
+  try {
+    return await getCredentialManager().delete(ttsSecretId(provider))
+  } catch {
+    return false
+  }
+}

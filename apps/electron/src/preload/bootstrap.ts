@@ -243,6 +243,8 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
   width: number
   height: number
   fps: number
+  videoBitrate?: number
+  quality?: 'low' | 'medium' | 'high' | 'very-high'
   outPath: string
   container?: 'mp4' | 'webm' | 'mp3'
   audioOnly?: boolean

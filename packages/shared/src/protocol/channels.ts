@@ -39,6 +39,19 @@ export const RPC_CHANNELS = {
   },
 
   /**
+   * The workspace's speech synthesizer — one provider (火山引擎 Seed TTS) with its own file and
+   * key, beside recognition's `asr.json`. These channels are what the settings page reads.
+   */
+  tts: {
+    /** The settings, where they are read from, and what cannot be read. */
+    CONFIG: "tts:config",
+    /** Write the settings back, and the key when one was typed. */
+    CONFIG_SAVE: "tts:config:save",
+    /** Synthesize one script and write the mp3 at the path the panel chose. */
+    SYNTHESIZE: "tts:synthesize",
+  },
+
+  /**
    * Reading and changing a picture on this machine.
    *
    * Pixel arithmetic (crop, rotate, flip, resize) runs in the renderer, which already decodes every

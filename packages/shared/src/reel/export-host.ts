@@ -13,6 +13,7 @@
 
 import type { EditDocument } from './document.ts'
 import type { ReelExportPlan } from './export-job.ts'
+import type { ExportSettings } from './export-presets.ts'
 
 export type ExportContainer = 'mp4' | 'webm' | 'mp3'
 
@@ -28,6 +29,8 @@ export interface ReelExportInput {
   audioOnly?: boolean
   /** A project-relative source, resolved to the file on disk by the caller that knows the roots. */
   pathOf: (src: string) => string
+  /** Delivery spec (size / frame rate / bitrate / quality). Omitted means the composition's own. */
+  options?: ExportSettings
   /** Aborting stops the encode; a cancelled render is not a failed one. */
   signal?: AbortSignal
   /** 0..1, as the encoder reports it — the answer to "how much longer?". */

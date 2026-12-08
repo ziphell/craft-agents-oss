@@ -94,6 +94,8 @@ async function writeCutToFile(
       width: request.width,
       height: request.height,
       fps: request.fps,
+      ...(request.videoBitrate !== undefined ? { videoBitrate: request.videoBitrate } : {}),
+      ...(request.quality !== undefined ? { quality: request.quality } : {}),
       container: request.container,
       audioOnly: request.audioOnly === true,
       onChunk: (bytes, position) => {
@@ -115,7 +117,7 @@ async function writeCutToFile(
  * panel uses, so the file the agent renders is the file the person would have got.
  */
 export async function exportCutToFile(input: ReelExportInput): Promise<ReelExportResult> {
-  const plan = exportPlanOf(input.document, input.pathOf)
+  const plan = exportPlanOf(input.document, input.pathOf, input.options)
   if (plan.clips.length === 0 && plan.overlays.length === 0) {
     return { ok: false, message: 'this cut is empty — there is nothing to render' }
   }
@@ -268,6 +270,8 @@ async function run(job: EditExportJob): Promise<{
       width: job.width,
       height: job.height,
       fps: job.fps,
+      videoBitrate: job.videoBitrate,
+      quality: job.quality,
       container: job.container,
       audioOnly: job.audioOnly === true,
       overlays: job.overlays,

@@ -201,6 +201,18 @@
       "types": "./src/reel/export-host.ts",
       "import": "./src/reel/export-host.ts"
     },
+    "./reel/export-presets": {
+      "types": "./src/reel/export-presets.ts",
+      "import": "./src/reel/export-presets.ts"
+    },
+    "./reel/transcribe-host": {
+      "types": "./src/reel/transcribe-host.ts",
+      "import": "./src/reel/transcribe-host.ts"
+    },
+    "./reel/synth-host": {
+      "types": "./src/reel/synth-host.ts",
+      "import": "./src/reel/synth-host.ts"
+    },
     "./reel/probe": {
       "types": "./src/reel/probe.ts",
       "import": "./src/reel/probe.ts"
@@ -214,7 +226,9 @@
     "./masking/types": "./src/masking/types.ts",
     "./masking/text-geometry": "./src/masking/text-geometry.ts",
     "./agent/masking-hook": "./src/agent/masking-hook.ts",
-    "./media/omni-config": "./src/media/omni-config.ts"
+    "./media/omni-config": "./src/media/omni-config.ts",
+    "./media/tts-config": "./src/media/tts-config.ts",
+    "./media/tts": "./src/media/tts.ts"
   },
   "dependencies": {
     "@anush008/tokenizers": "^0.6.0",

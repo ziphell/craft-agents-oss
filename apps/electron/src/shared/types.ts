@@ -890,6 +890,40 @@ export interface ElectronAPI {
     hasKey?: boolean;
     message?: string;
   }>;
+  /** The workspace's speech synthesizer: settings, and whether the key is stored. */
+  ttsConfig(): Promise<{
+    config: import("@craft-agent/shared/media").TtsConfig;
+    path: string;
+    problem?: string;
+    hasKey: boolean;
+  }>;
+  ttsConfigSave(request: {
+    config: import("@craft-agent/shared/media").TtsConfig;
+    /** A key typed in the form; omitted or empty keeps the stored one. */
+    apiKey?: string;
+    /** Forget the stored key. */
+    clearKey?: boolean;
+  }): Promise<{
+    ok: boolean;
+    config?: import("@craft-agent/shared/media").TtsConfig;
+    hasKey?: boolean;
+    message?: string;
+  }>;
+  /** The panel's "配音": one script into an mp3 at a path inside the workspace. */
+  ttsSynthesize(request: {
+    text: string;
+    outPath: string;
+    voiceId?: string;
+    language?: string;
+    speed?: number;
+    instructions?: string[];
+  }): Promise<{
+    ok: boolean;
+    path?: string;
+    duration?: number;
+    voice?: string;
+    message?: string;
+  }>;
   /** One recording's words — `asr_tool transcribe` behind a card's button, so local or cloud is the person's setting. */
   asrTranscribe(request: {
     audioPath: string;
@@ -919,7 +953,7 @@ export interface ElectronAPI {
     sessionId: string
     limit?: number
     kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
-    origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'subagent' | 'compaction'
+    origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction'
   }): Promise<{
     ok: boolean
     entries?: Array<{
@@ -929,7 +963,7 @@ export interface ElectronAPI {
       ts: string
       model?: string
       backend?: string
-      origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'subagent' | 'compaction'
+      origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction'
       parentRequestId?: string
       /** On a drill-down opened inside a tool call: the model's `tool_use` id. */
       parentToolUseId?: string
