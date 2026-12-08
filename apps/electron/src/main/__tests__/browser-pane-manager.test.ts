@@ -60,6 +60,23 @@ const mockScreen = (() => {
   }
 })()
 
+/** The power monitor, as the manager sees it: a system wake is the event it hears. */
+const mockPowerMonitor = (() => {
+  const listeners: Record<string, Function[]> = {}
+  return {
+    on: mock((event: string, listener: Function) => {
+      ;(listeners[event] ??= []).push(listener)
+    }),
+    removeListener: mock((event: string, listener: Function) => {
+      listeners[event] = (listeners[event] ?? []).filter((registered) => registered !== listener)
+    }),
+    _emit: (event: string) => {
+      for (const listener of listeners[event] ?? []) listener()
+    },
+    _listeners: listeners,
+  }
+})()
+
 /**
  * The downloads folder, as `app.getPath` reports it.
  *
@@ -440,6 +457,7 @@ mock.module('electron', () => ({
   },
   // One display, so "off screen" has a definite meaning in a test: past its right edge.
   screen: mockScreen,
+  powerMonitor: mockPowerMonitor,
   BrowserWindow: class MockBrowserWindow {
     webContents: any
     constructor(opts?: any) {
@@ -691,6 +709,7 @@ describe('BrowserPaneManager', () => {
     mockScreen.getAllDisplays.mockImplementation(() => [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }])
     mockPlatform.opacityWorks = true
     for (const event of Object.keys(mockScreen._listeners)) delete mockScreen._listeners[event]
+    for (const event of Object.keys(mockPowerMonitor._listeners)) delete mockPowerMonitor._listeners[event]
     manager = new BrowserPaneManager()
   })
 
@@ -2415,6 +2434,7 @@ describe('BrowserPaneManager', () => {
     const behind = instance.tabs[1]
     expect(onScreen.tabView.getBounds()).toEqual({ x: 201, y: 49, width: 1100, height: 845 })
     expect(instance.window.contentView.children).toContain(onScreen.tabView)
+    onScreen.tabView.webContents.invalidate.mockClear()
 
     // Minimized — and still reporting a size, as macOS does — with a layout asked for anyway, which is
     // what the window's own `resize` does on the way down (`minimize` lays out too).
@@ -2426,6 +2446,8 @@ describe('BrowserPaneManager', () => {
     // has, rather than being left in a window on a size the window never had.
     expect(instance.parkingWindow.contentView.children).toContain(onScreen.tabView)
     expect(onScreen.tabView.getBounds()).toEqual({ x: 0, y: 0, width: 1100, height: 845 })
+    // Going away is not a repaint: nothing is looking at the page.
+    expect(onScreen.tabView.webContents.invalidate).not.toHaveBeenCalled()
     // …and the tab that is not on screen keeps what it had: it lives in the parking window, at its own
     // viewport.
     expect(behind.tabView.getBounds()).toEqual({ x: 0, y: 0, width: 1100, height: 845 })
@@ -2437,6 +2459,9 @@ describe('BrowserPaneManager', () => {
     instance.window._emit('restore')
     expect(onScreen.tabView.setBounds).toHaveBeenLastCalledWith({ x: 201, y: 49, width: 803, height: 845 })
     expect(instance.window.contentView.children).toContain(onScreen.tabView)
+    // Restoring is arriving from the parking stack, and the surface is rebuilt under a window that
+    // was not composited: one ask is what puts the page's own frame back instead of its backdrop.
+    expect(onScreen.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
   })
 
   /**
@@ -3705,6 +3730,95 @@ describe('BrowserPaneManager', () => {
 
       expect(onScreen.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
       expect(behind.tabView.webContents.invalidate).not.toHaveBeenCalled()
+    })
+
+    // One display can change its scale too, and that neither moves the window nor, on Windows,
+    // necessarily resizes it (DIPs stay put) — so neither `moved` nor `resize` would ask the page
+    // for a frame. The display watcher does it, after saying the cut corner again for the new
+    // metrics; only the tab on screen is asked, because a parked one gets its frame when it comes
+    // forward.
+    it('asks the tab on screen for a frame when the display scale changes', () => {
+      manager.createInstance('tabs-repaint-on-scale')
+      const instance = (manager as any).instances.get('tabs-repaint-on-scale')
+      instance.window.show()
+      const onScreen = instance.tabs[0]
+      onScreen.currentUrl = 'https://front.example.com/'
+      const behindId = manager.createTab('tabs-repaint-on-scale', { activate: false })
+      const behind = instance.tabs.find((tab: any) => tab.id === behindId)
+      onScreen.tabView.webContents.invalidate.mockClear()
+      behind.tabView.webContents.invalidate.mockClear()
+      onScreen.tabView.setBorderRadius.mockClear()
+
+      mockScreen._emit('display-metrics-changed')
+
+      expect(onScreen.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
+      expect(behind.tabView.webContents.invalidate).not.toHaveBeenCalled()
+      expect(onScreen.tabView.setBorderRadius).toHaveBeenCalled()
+    })
+
+    // The parking window's views are rebuilt by the same metric change, and the tabs above its
+    // cover are what a viewer's stream or a recording reads. The live ones are asked too; a hidden
+    // tab is not — nothing reads it, and a shot raises it and waits for a frame itself.
+    it('asks the working tabs above the parking cover for a frame when the display scale changes', () => {
+      manager.createInstance('tabs-repaint-parked-working')
+      const instance = (manager as any).instances.get('tabs-repaint-parked-working')
+      instance.window.show()
+      const onScreen = instance.tabs[0]
+      onScreen.currentUrl = 'https://front.example.com/'
+      const workingId = manager.createTab('tabs-repaint-parked-working', { activate: false })
+      const working = instance.tabs.find((tab: any) => tab.id === workingId)
+      const idleId = manager.createTab('tabs-repaint-parked-working', { activate: false })
+      const idle = instance.tabs.find((tab: any) => tab.id === idleId)
+      ;(manager as any).setHeldBy(instance, working, 'session-a')
+      onScreen.tabView.webContents.invalidate.mockClear()
+      working.tabView.webContents.invalidate.mockClear()
+      idle.tabView.webContents.invalidate.mockClear()
+
+      mockScreen._emit('display-metrics-changed')
+
+      expect(onScreen.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
+      expect(working.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
+      expect(idle.tabView.webContents.invalidate).not.toHaveBeenCalled()
+    })
+
+    // A monitor power-cycled under a window sends no display event at all. Coming back to the
+    // window is the natural recovery point: one frame for the tab on screen.
+    it('asks the tab on screen for a frame when the window is focused', () => {
+      manager.createInstance('tabs-repaint-on-focus')
+      const instance = (manager as any).instances.get('tabs-repaint-on-focus')
+      instance.window.show()
+      const tab = instance.tabs[0]
+      tab.currentUrl = 'https://front.example.com/'
+      tab.tabView.webContents.invalidate.mockClear()
+
+      instance.window._emit('focus')
+
+      expect(tab.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
+    })
+
+    // A wake rebuilds surfaces without any display event when the topology did not change. `resume`
+    // asks the live tabs — the one on screen and the working ones above the parking cover — and
+    // leaves the hidden ones alone.
+    it('asks the live tabs for a frame when the machine wakes', () => {
+      manager.createInstance('tabs-repaint-on-resume')
+      const instance = (manager as any).instances.get('tabs-repaint-on-resume')
+      instance.window.show()
+      const onScreen = instance.tabs[0]
+      onScreen.currentUrl = 'https://front.example.com/'
+      const workingId = manager.createTab('tabs-repaint-on-resume', { activate: false })
+      const working = instance.tabs.find((tab: any) => tab.id === workingId)
+      const idleId = manager.createTab('tabs-repaint-on-resume', { activate: false })
+      const idle = instance.tabs.find((tab: any) => tab.id === idleId)
+      ;(manager as any).setHeldBy(instance, working, 'session-a')
+      onScreen.tabView.webContents.invalidate.mockClear()
+      working.tabView.webContents.invalidate.mockClear()
+      idle.tabView.webContents.invalidate.mockClear()
+
+      mockPowerMonitor._emit('resume')
+
+      expect(onScreen.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
+      expect(working.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
+      expect(idle.tabView.webContents.invalidate).not.toHaveBeenCalled()
     })
 
     it('takes a tab out of the window before the parking window takes it', () => {

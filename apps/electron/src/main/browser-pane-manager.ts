@@ -15,7 +15,7 @@ import {
   type RenderedDrawioFile,
   type ISessionManager,
 } from '@craft-agent/server-core/handlers'
-import { BrowserView, BrowserWindow, WebContentsView, app, ipcMain, nativeTheme, screen, session, shell, type Session as ElectronSession } from 'electron'
+import { BrowserView, BrowserWindow, WebContentsView, app, ipcMain, nativeTheme, powerMonitor, screen, session, shell, type Session as ElectronSession } from 'electron'
 import { mainLog } from './logger'
 import { preventTaskbarPinning } from './windows-prevent-pinning'
 import type { WindowManager } from './window-manager'
@@ -1678,6 +1678,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private parkingOffDisplay = new WeakSet<BrowserWindow>()
   /** The one `screen` subscription that keeps parking windows off the displays, if any is live. */
   private displayWatcher: (() => void) | null = null
+  /** The system-wake listener, while any browser window is open (`watchPower`). */
+  private powerWatcher: (() => void) | null = null
   /**
    * Whether a window that is not on screen can still be captured where it is.
    *
@@ -2238,6 +2240,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     this.setupWindowListeners(instance)
     this.instances.set(instanceId, instance)
+    // Displays matter to a browser window with no parking window too: a scale change is a surface
+    // change for the page it is showing (see `watchDisplays`).
+    this.watchDisplays()
+    // …and so does a wake, which rebuilds the same surfaces with no display event at all
+    // (`watchPower`).
+    this.watchPower()
     // The window's own idle sweep: which of its tabs may sleep is a fact about the window, so the
     // clock belongs to the window too. A window that is shown starts with its tab awake; one born
     // behind the person's (an agent's) lets the page's load keep it awake and then sleeps.
@@ -2929,10 +2937,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // first attached, and a tab's view moves between the window and the parking stack all the time
     // (`attachTab` gives birth-tabs the window first for the same reason). Put the page back in the
     // window and ask for one frame, so a tools window that came up against the wrong owner — or a
-    // page whose surface went with it — does not leave the person looking at a blank rectangle.
+    // page whose surface went with it — does not leave the person looking at a blank rectangle
+    // (`repaintShownTab`).
     this.moveTabView(instance, tab, instance.window)
     this.layoutAllViews(instance)
-    if (!contents.isDestroyed()) contents.invalidate()
+    this.repaintShownTab(instance)
   }
 
   /** Put a tab's developer tools away, if they are up. */
@@ -6983,6 +6992,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       this.destroyInstance(id)
     }
     this.stopWatchingDisplays()
+    this.stopWatchingPower()
   }
 
   private finalizeDestroyedInstance(instance: BrowserInstance, source: 'destroy' | 'closed'): void {
@@ -7106,13 +7116,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // (`pageAreaBounds`), and the page's own corners are cut out of its view
       // (`applyPageCornerRadius`) so the surface behind them shows through.
       onScreen.tabView.setBounds(this.pageAreaBounds(instance))
-      // Moving restores the compositor but not a frame: a still page has no reason to paint, and a
-      // page that was hidden under the cover would otherwise come back as the view's backdrop — the
-      // grey rectangle a tab switch used to show — until something reloads it. The resize above is
-      // no trigger when the tab comes back at the size it left at, which is the common case.
-      if (arriving && !onScreen.tabView.webContents.isDestroyed()) {
-        onScreen.tabView.webContents.invalidate()
-      }
+      // A tab arriving from the parking stack has no frame to hand over — see `repaintShownTab`.
+      // The resize above is not a trigger when it comes back at the size it left at, which is the
+      // common case.
+      if (arriving) this.repaintShownTab(instance)
     }
 
     // Everything the window is not holding is parked at the viewport it has — so the person dragging
@@ -7329,8 +7336,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * display by a screen going away. Either way the answer is the same — stay shown, and stay where the
    * window's own mode wants it (`keepShowing`).
    *
-   * Registered the first time a parking window exists, and dropped with the last one
-   * (`stop`/`destroyAll`), so a manager that never parks anything subscribes to nothing.
+   * A display change is also a **surface** change for every page: the metrics are new, so the cut
+   * corner is built again, and the tab on screen is asked for one frame. That is the same ask as
+   * `moved` — a scale change does not move the window, and on Windows it need not resize it either
+   * (DIPs stay put), so nothing else would tell the page to paint and it would show its backdrop.
+   *
+   * Registered with the first browser window, and dropped with the last one (`stop`/`destroyAll`).
    */
   private watchDisplays(): void {
     if (this.displayWatcher) return
@@ -7342,6 +7353,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
           // display, and it stays *shown* — it is what makes the views inside it real.
           this.keepShowing(parking)
         }
+        if (instance.window.isDestroyed()) continue
+        this.reassertPageCornerRadii(instance)
+        // New metrics: every live surface was rebuilt underneath it (see `repaintLiveTabs`).
+        this.repaintLiveTabs(instance)
       }
     }
     screen.on('display-added', this.displayWatcher)
@@ -7356,6 +7371,33 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     screen.removeListener('display-removed', this.displayWatcher)
     screen.removeListener('display-metrics-changed', this.displayWatcher)
     this.displayWatcher = null
+  }
+
+  /**
+   * Ask the live tabs for a frame when the machine wakes.
+   *
+   * A wake rebuilds surfaces without any display event when the topology did not change — and so
+   * does a monitor power-cycled under a window. A still page has no reason to paint, so both leave
+   * the backdrop showing until something asks. `resume` is the one signal they share; the window's
+   * own `focus` is the other, for the monitor half (`setupWindowListeners`).
+   *
+   * Registered with the first browser window, and dropped with the last one (`destroyAll`).
+   */
+  private watchPower(): void {
+    if (this.powerWatcher) return
+    this.powerWatcher = () => {
+      for (const instance of this.instances.values()) {
+        if (instance.window.isDestroyed()) continue
+        this.repaintLiveTabs(instance)
+      }
+    }
+    powerMonitor.on('resume', this.powerWatcher)
+  }
+
+  private stopWatchingPower(): void {
+    if (!this.powerWatcher) return
+    powerMonitor.removeListener('resume', this.powerWatcher)
+    this.powerWatcher = null
   }
 
   /**
@@ -7868,6 +7910,49 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private reassertPageCornerRadii(instance: BrowserInstance): void {
     for (const tab of instance.tabs) {
       this.applyPageCornerRadius(tab)
+    }
+  }
+
+  /**
+   * Ask the tab on screen for one frame.
+   *
+   * A page's surface is rebuilt while the page itself has not changed on three edges: its view
+   * changes window (`layoutTabView` on a tab switch), the window lands on another display or that
+   * display's scale changes (`moved`, the display watcher), and DevTools open
+   * (`toggleTabDevTools`). Chromium then has nothing to draw for a still page and the view's
+   * backdrop shows — the grey rectangle a tab switch used to leave — so every edge says "paint
+   * now" here, once, instead of each site remembering the call.
+   *
+   * Only the tab on screen: a parked tab gets its frame when it comes forward (`layoutTabView`),
+   * and a capture raises its own (`parkTabForShot`).
+   */
+  private repaintShownTab(instance: BrowserInstance): void {
+    const tab = activeTab(instance)
+    if (!tab) return
+    if (this.tabHome(instance, tab) !== 'window') return
+    const page = tab.tabView.webContents
+    if (!page || page.isDestroyed()) return
+    page.invalidate()
+  }
+
+  /**
+   * Ask every tab that is on screen **or above the parking cover** for one frame.
+   *
+   * A display change rebuilds the surface of every view in every window — not only the tab in the
+   * browser window, but the parking window's too, where the tabs somebody is working on sit above
+   * the cover. Nobody looks at those, but a viewer's stream or a recording reads them, so the live
+   * ones are asked here instead of staying grey until the stream's own health check notices. A
+   * hidden tab is left alone: a shot raises it and waits for a frame itself
+   * (`capturePageWithRecovery`).
+   */
+  private repaintLiveTabs(instance: BrowserInstance): void {
+    this.repaintShownTab(instance)
+    for (const tab of instance.tabs) {
+      if (this.tabHome(instance, tab) === 'window') continue
+      if (!this.tabIsBeingWorkedOn(instance, tab)) continue
+      const page = tab.tabView.webContents
+      if (!page || page.isDestroyed()) continue
+      page.invalidate()
     }
   }
 
@@ -9943,12 +10028,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     instance.window.on('moved', () => {
       this.reassertPageCornerRadii(instance)
       // …and the page's own frame does not come with it either: landing on a display with another
-      // scale factor rebuilds the surface, and a still page has no reason to paint, so it would
-      // show the view's backdrop (a grey rectangle) until something reloads it. One repaint after
-      // the window has landed is what a person dragging a tab between screens expects to see.
-      const shown = activeTab(instance)
-      const page = shown?.tabView.webContents
-      if (page && !page.isDestroyed()) page.invalidate()
+      // scale factor rebuilds the surface (see `repaintShownTab`).
+      this.repaintShownTab(instance)
     })
 
     toolbarWc.on('did-finish-load', () => {
@@ -9998,6 +10079,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     })
 
     instance.window.on('focus', () => {
+      // Coming back to the window is also the natural recovery point from a surface that was lost
+      // without an event — a monitor power-cycled under it, or a wake the OS reported no display
+      // change for. One frame for the tab on screen (`repaintShownTab`).
+      this.repaintShownTab(instance)
       this.interactedCallback?.(instance.id)
     })
 
