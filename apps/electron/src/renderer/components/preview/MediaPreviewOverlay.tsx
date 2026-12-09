@@ -51,7 +51,6 @@ export function MediaPreviewOverlay({
             src={mediaUrl(filePath)}
             controls
             controlsList="nodownload noremoteplayback"
-            autoPlay
             playsInline
             className="max-h-[calc(100vh-12rem)] max-w-full rounded-md bg-black"
           />
