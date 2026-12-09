@@ -383,9 +383,6 @@ function createComponents(
       const link = (
         <a
           href={safeHref}
-          // A URL keeps the platform's own tip; a file's path is drawn by the app's tooltip below,
-          // so the two never appear at once.
-          title={filePath ? undefined : tooltip}
           onClick={handleClick}
           onContextMenu={handleContextMenu}
           // A file reads as a filled chip, a URL as a bordered one: both are links, and the fill
@@ -393,21 +390,25 @@ function createComponents(
           className={
             filePath
               ? 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle bg-accent/10 text-accent no-underline hover:bg-accent/15 transition-colors cursor-pointer'
-              : 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle border border-border text-accent no-underline hover:underline transition-colors cursor-pointer'
+              : 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle border border-border text-blue-600 dark:text-blue-400 no-underline hover:underline transition-colors cursor-pointer'
           }
         >
           {children}
         </a>
       )
 
-      if (!filePath) return link
+      // Both kinds say where they go with the app's own tooltip — a file its path, a URL its
+      // address — so neither falls back to the platform's untimed native tip.
+      const tipText = filePath ?? tooltip
+
+      if (!tipText) return link
 
       return (
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>{link}</TooltipTrigger>
             <TooltipContent side="top" className="max-w-[420px] break-all">
-              {filePath}
+              {tipText}
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>
