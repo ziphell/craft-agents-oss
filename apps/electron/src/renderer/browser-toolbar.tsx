@@ -1875,7 +1875,8 @@ function BrowserToolbarApp() {
                     </StyledDropdownMenuItem>
                   )}
                   <StyledDropdownMenuItem onSelect={() => runContextMenuAction('copy-page-address')}>
-                    <Copy className="h-3.5 w-3.5" />
+                    {/* No icon: the row keeps the icon's column, like the other rows here. */}
+                    <svg aria-hidden className="h-3.5 w-3.5 shrink-0" />
                     {t('browser.contextMenu.copyPageAddress')}
                   </StyledDropdownMenuItem>
                   {contextMenu.canInspect && (

@@ -24,6 +24,18 @@ import {
 import { getFileManagerName } from '@/lib/platform'
 import { linkMenuName, opensInBrowser, type LinkMenuState } from './link-menu'
 
+/**
+ * The icon's column, for a row that has no icon of its own.
+ *
+ * An empty *svg*, not a span: the shared alignment rule indents rows whose first child is not an
+ * svg, so a span would be indented *and* push the label one column further in. As an svg it is
+ * simply an icon with nothing drawn — the rule leaves the row alone and every label lines up,
+ * including in a menu where no row drew an icon at all (the URL menu).
+ */
+function IconGap() {
+  return <svg aria-hidden className="h-3.5 w-3.5 shrink-0" />
+}
+
 export interface LinkActionMenuProps {
   /** The open menu, or null when closed */
   menu: LinkMenuState | null
@@ -138,26 +150,32 @@ export function LinkActionMenu({
     secondaryLink.kind === 'file' ? (
       <>
         <StyledDropdownMenuItem onSelect={() => onOpenFileInAppBrowser(secondaryLink.path)}>
+          <IconGap />
           {t('linkMenu.openInAppBrowser')}
         </StyledDropdownMenuItem>
         {opensInBrowser(secondaryLink.path) && (
           <StyledDropdownMenuItem onSelect={() => onOpenFileInSystemBrowser(secondaryLink.path)}>
+            <IconGap />
             {t('linkMenu.openInSystemBrowser')}
           </StyledDropdownMenuItem>
         )}
         <StyledDropdownMenuItem onSelect={() => copyAddress(secondaryLink.path)}>
+          <IconGap />
           {t('common.copyPath')}
         </StyledDropdownMenuItem>
       </>
     ) : (
       <>
         <StyledDropdownMenuItem onSelect={() => onOpenUrlInAppBrowser(secondaryLink.url)}>
+          <IconGap />
           {t('linkMenu.openInAppBrowser')}
         </StyledDropdownMenuItem>
         <StyledDropdownMenuItem onSelect={() => onOpenUrlInSystemBrowser(secondaryLink.url)}>
+          <IconGap />
           {t('linkMenu.openInSystemBrowser')}
         </StyledDropdownMenuItem>
         <StyledDropdownMenuItem onSelect={() => copyAddress(secondaryLink.url)}>
+          <IconGap />
           {t('linkMenu.copyLinkAddress')}
         </StyledDropdownMenuItem>
       </>
@@ -227,9 +245,11 @@ export function LinkActionMenu({
                   {t('linkMenu.openFolder')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(shown.target)}>
+                  <IconGap />
                   {t('linkMenu.openInAppBrowser')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem onSelect={copyPath}>
+                  <IconGap />
                   {t('common.copyPath')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem onSelect={() => onReveal(shown.target)}>
@@ -266,32 +286,39 @@ export function LinkActionMenu({
                 {isHtml ? (
                   <>
                     <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(shown.target)}>
+                      <IconGap />
                       {t('linkMenu.openInAppBrowser')}
                     </StyledDropdownMenuItem>
                     <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInSystemBrowser(shown.target)}>
+                      <IconGap />
                       {t('linkMenu.openInSystemBrowser')}
                     </StyledDropdownMenuItem>
                   </>
                 ) : (
                   <>
                     <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileExternal(shown.target)}>
+                      <IconGap />
                       {t('linkMenu.openInDefaultApp')}
                       <ArrowUpRight className="ml-auto size-3.5 text-tertiary" />
                     </StyledDropdownMenuItem>
                     <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(shown.target)}>
+                      <IconGap />
                       {t('linkMenu.openInAppBrowser')}
                     </StyledDropdownMenuItem>
                   </>
                 )}
                 {isImage && (
                   <StyledDropdownMenuItem disabled={missing} onSelect={() => onCopyImage(shown.target)}>
+                    <IconGap />
                     {t('linkMenu.copyImage')}
                   </StyledDropdownMenuItem>
                 )}
                 <StyledDropdownMenuItem disabled={missing} onSelect={() => onCopyFile(shown.target)}>
+                  <IconGap />
                   {t('linkMenu.copyFile')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem onSelect={copyPath}>
+                  <IconGap />
                   {t('common.copyPath')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem onSelect={() => onReveal(shown.target)}>
@@ -313,21 +340,30 @@ export function LinkActionMenu({
             {shown.inline ? (
               // A picture the page already holds: there is no address to open, only a bitmap to copy.
               <StyledDropdownMenuItem onSelect={() => onCopyImageUrl(shown.target)}>
+                <IconGap />
                 {t('linkMenu.copyImage')}
               </StyledDropdownMenuItem>
             ) : (
               <>
                 <StyledDropdownMenuItem onSelect={() => onOpenUrlInAppBrowser(shown.target, shown.sessionId)}>
+                  <IconGap />
                   {t('linkMenu.openInAppBrowser')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem onSelect={() => onOpenUrlInSystemBrowser(shown.target)}>
+                  <IconGap />
                   {t('linkMenu.openInSystemBrowser')}
                 </StyledDropdownMenuItem>
                 {shown.image && (
                   <StyledDropdownMenuItem onSelect={() => onCopyImageUrl(shown.target)}>
+                    <IconGap />
                     {t('linkMenu.copyImage')}
                   </StyledDropdownMenuItem>
                 )}
+                {/* Last, where every menu keeps the address it was opened on. */}
+                <StyledDropdownMenuItem onSelect={() => copyAddress(shown.target)}>
+                  <IconGap />
+                  {t('linkMenu.copyLinkAddress')}
+                </StyledDropdownMenuItem>
               </>
             )}
           </>
