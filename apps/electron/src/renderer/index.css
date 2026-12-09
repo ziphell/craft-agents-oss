@@ -789,6 +789,11 @@ html[data-font="inter"] {
     color: var(--foreground);
     border-radius: 8px;
     border: none;
+    /* A menu can open over a window's drag strip — the preview header is one. Chromium's drag
+       hit-test takes the mouse for that strip even where the menu is painted above it, so the
+       menu's first few pixels (the header's bottom edge) were dead to hover. */
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
     box-shadow:
       rgba(0, 0, 0, 0) 0px 0px 0px 0px,
       rgba(0, 0, 0, 0) 0px 0px 0px 0px,
