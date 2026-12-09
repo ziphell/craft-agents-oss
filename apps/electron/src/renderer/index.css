@@ -1497,6 +1497,23 @@ html.dark[data-scenic] .fullscreen-overlay-background {
  * Works in both webui (narrow viewport) and desktop (narrow panels).
  * ============================================================================ */
 
+/*
+ * Rows without an icon keep the icon's column.
+ *
+ * A menu that has icon rows can also have rows that do not (the browser rows, copy-path rows).
+ * Without this their text starts under the icon instead of beside it, so the icon's width and the
+ * item's gap are added on the left. A menu whose rows all lack icons is left as it was.
+ */
+.popover-styled:has([data-menu-item='styled'] > svg:first-child)
+  [data-menu-item='styled']:not(:has(> svg:first-child)) {
+  padding-inline-start: 1.875rem;
+}
+
+.popover-styled:has([data-slot='context-menu-item'] > svg:first-child)
+  [data-slot='context-menu-item']:not([data-inset]):not(:has(> svg:first-child)) {
+  padding-inline-start: 2.125rem;
+}
+
 /* Constrain floating elements (dropdowns, selects) in narrow panel containers */
 @container panel (max-width: 448px) {
   [data-slot="dropdown-menu-content"],

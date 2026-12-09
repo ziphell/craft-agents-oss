@@ -256,7 +256,13 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
           </DropdownMenuTrigger>
         </ContextMenu.Trigger>
         <ContextMenu.Portal>
-          <ContextMenu.Content className={contextMenuContentClasses}>
+          {/* Same layer as the left-click menu. A preview is always a fullscreen overlay
+              (`--z-fullscreen`), and the menu portals to `document.body` — left at the default
+              `z-dropdown` it opened *behind* the overlay and could not be seen at all. */}
+          <ContextMenu.Content
+            className={contextMenuContentClasses}
+            style={{ zIndex: 'var(--z-floating-menu, 400)' }}
+          >
             {contextItems}
           </ContextMenu.Content>
         </ContextMenu.Portal>
