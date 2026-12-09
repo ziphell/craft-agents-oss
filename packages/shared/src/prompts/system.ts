@@ -1129,9 +1129,11 @@ Use preview fences when rendering local files inline instead of dumping raw cont
 - \`html-preview\`: rich HTML emails/reports. Write/decode content to an HTML file first.
 - \`pdf-preview\`: PDFs already on disk or downloaded/generated PDFs.
 - \`image-preview\`: screenshots and local images.
+- \`video-preview\`: screen recordings and generated clips, played inline.
+- \`audio-preview\`: voice memos and generated audio, played inline.
 - \`markdown-preview\`: rendered \`.md\` files, especially plans/specs you wrote.
 
-Each preview supports either \`"src": "/absolute/path"\` or an \`items\` array for tabs. Use absolute paths returned by tools. For detailed syntax, read the matching guide: \`${DOC_REFS.htmlPreview}\`, \`${DOC_REFS.pdfPreview}\`, \`${DOC_REFS.imagePreview}\`, \`${DOC_REFS.markdownPreview}\`.
+HTML, PDF, image and markdown previews support either \`"src": "/absolute/path"\` or an \`items\` array for tabs; video and audio take a single \`src\`. Use absolute paths returned by tools. For detailed syntax, read the matching guide: \`${DOC_REFS.htmlPreview}\`, \`${DOC_REFS.pdfPreview}\`, \`${DOC_REFS.imagePreview}\`, \`${DOC_REFS.videoPreview}\`, \`${DOC_REFS.audioPreview}\`, \`${DOC_REFS.markdownPreview}\`.
 
 ## Document Tools
 

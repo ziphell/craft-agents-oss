@@ -16,7 +16,7 @@
  */
 
 import * as React from 'react'
-import type { FileOpenHandler } from './link-target'
+import type { FileLinkClick, FileOpenHandler } from './link-target'
 
 export interface MarkdownFenceView {
   /**
@@ -29,7 +29,7 @@ export interface MarkdownFenceView {
   /** The folder the document lives in, for a picture named beside it. */
   baseDir?: string
   /** Where a link inside a block goes. */
-  onUrlClick?: (url: string) => void
+  onUrlClick?: (url: string, click?: FileLinkClick) => void
   /** Where a file named inside a block opens. */
   onFileClick?: FileOpenHandler
   /**

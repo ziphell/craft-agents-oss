@@ -55,6 +55,7 @@ type ApiToChannelMapKeys = Exclude<
   | 'setDefaultZoomLevel' // direct IPC to main — applies to every window, never the remote server
   | 'getFilePath' // renderer-local — webUtils.getPathForFile, no IPC round-trip
   | 'saveProducedFile' // direct IPC to main — saves a hub-produced file, no WS payload
+  | 'saveMediaCopy' // direct IPC to main — copies a served media file, no WS payload
   | 'onOfficeEditRequest' // preload → page — the page half of a client capability
   | 'respondOfficeEdit' // page → preload — the answer to it
   | 'onDocumentFlushRequest' // preload → page — the same hop, for "save what you are holding"

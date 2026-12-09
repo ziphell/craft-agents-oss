@@ -14,6 +14,10 @@ The `image-preview` block renders local image files inline in chat messages — 
 
 **Key principle:** Images are already files on disk. Reference them directly with an absolute path in `src`.
 
+A remote picture works too, when it is a public `https:` address — the block draws it directly, with
+no file read. `http:`, private or link-local addresses and `.local` / `.internal` names are not
+requested at all.
+
 ## When to Use
 
 Use `image-preview` when:

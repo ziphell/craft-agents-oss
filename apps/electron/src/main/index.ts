@@ -7,7 +7,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, ses
 import { createHash, randomUUID } from 'crypto'
 import { hostname, homedir } from 'os'
 import { writeFile } from 'node:fs/promises'
-import { dirname, extname } from 'node:path'
+import { dirname, extname, basename } from 'node:path'
 import * as Sentry from '@sentry/electron/main'
 import { redactSensitiveHeadersInPlace, redactSensitiveKeysInPlace } from '@craft-agent/shared/utils'
 
@@ -97,6 +97,7 @@ import { initModelRefreshService, getModelRefreshService, setFetcherPlatform } f
 import { setSearchPlatform, setImageProcessor } from '@craft-agent/server-core/services'
 import { createApplicationMenu } from './menu'
 import { WindowManager } from './window-manager'
+import { serveMediaRequest } from './media-host'
 import { loadWindowState, saveWindowState } from './window-state'
 import { syncHubConnections, stopHubConnections, getHubConnectionClient, getHubConnectionStatus, type HubClientIdentity } from './hub-connection'
 import type { RemoteWindowTarget } from '../shared/types'
@@ -2183,6 +2184,34 @@ app.whenReady().then(async () => {
         throw new Error(`Export download failed (${response.status})`)
       }
       await pipeline(Readable.fromWeb(response.body as any), createWriteStream(picked.filePath))
+      shell.showItemInFolder(picked.filePath)
+      return { canceled: false, path: picked.filePath }
+    })
+
+    /**
+     * Copy a media file to where the person asks.
+     *
+     * The bytes come from the same served answer the player uses: one handler for a local window
+     * (the file on disk) and a remote one (the hub's file, fetched with this window's credential),
+     * and the workspace whitelist in `serveMediaRequest` still decides what may be read.
+     */
+    ipcMain.handle('media:save-copy', async (event, source: unknown) => {
+      const path = typeof source === 'string' ? source : ''
+      if (!path) throw new Error('Missing media path')
+
+      const win = BrowserWindow.fromWebContents(event.sender)
+      const picked = win
+        ? await dialog.showSaveDialog(win, { defaultPath: basename(path) })
+        : await dialog.showSaveDialog({ defaultPath: basename(path) })
+      if (picked.canceled || !picked.filePath) return { canceled: true }
+
+      const served = await serveMediaRequest(
+        new Request(`craft-local://media/?path=${encodeURIComponent(path)}&window=${event.sender.id}`),
+      )
+      if (!served || !served.ok || !served.body) {
+        throw new Error(`Could not read the media file (${served?.status ?? 'no answer'})`)
+      }
+      await pipeline(Readable.fromWeb(served.body as any), createWriteStream(picked.filePath))
       shell.showItemInFolder(picked.filePath)
       return { canceled: false, path: picked.filePath }
     })

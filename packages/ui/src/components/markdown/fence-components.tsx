@@ -20,6 +20,7 @@ import { MarkdownDocBlock } from './MarkdownDocBlock'
 import { MarkdownDrawioBlock } from './MarkdownDrawioBlock'
 import { MarkdownHtmlBlock } from './MarkdownHtmlBlock'
 import { MarkdownImageBlock } from './MarkdownImageBlock'
+import { MarkdownMediaBlock } from './MarkdownMediaBlock'
 import { MarkdownJsonBlock } from './MarkdownJsonBlock'
 import { MarkdownLatexBlock } from './MarkdownLatexBlock'
 import { MarkdownMermaidBlock } from './MarkdownMermaidBlock'
@@ -29,11 +30,11 @@ import { MarkdownOfficeBlock } from './MarkdownOfficeBlock'
 import { MarkdownPdfBlock } from './MarkdownPdfBlock'
 import { MarkdownSpreadsheetBlock } from './MarkdownSpreadsheetBlock'
 import type { FenceDrawing } from './fences'
-import type { FileOpenHandler } from './link-target'
+import type { FileLinkClick, FileOpenHandler } from './link-target'
 
 export interface FenceRenderContext {
   /** A link inside the block goes where the document's links go. */
-  onUrlClick?: (url: string) => void
+  onUrlClick?: (url: string, click?: FileLinkClick) => void
   /** A file named inside the block opens where the document's files open. */
   onFileClick?: FileOpenHandler
   /**
@@ -115,7 +116,32 @@ const FENCE_COMPONENTS: Record<FenceDrawing, FenceRenderer> = {
     <MarkdownPdfBlock code={code} className={className} onFileClick={ctx.onFileClick} />
   ),
   'image-preview': ({ code, className, ctx }) => (
-    <MarkdownImageBlock code={code} className={className} onFileClick={ctx.onFileClick} />
+    <MarkdownImageBlock
+      code={code}
+      className={className}
+      onFileClick={ctx.onFileClick}
+      onUrlClick={ctx.onUrlClick}
+    />
+  ),
+  'video-preview': ({ code, className, ctx }) => (
+    <MarkdownMediaBlock
+      code={code}
+      kind="video"
+      className={className}
+      onFileClick={ctx.onFileClick}
+      onUrlClick={ctx.onUrlClick}
+      interactive={ctx.interactive}
+    />
+  ),
+  'audio-preview': ({ code, className, ctx }) => (
+    <MarkdownMediaBlock
+      code={code}
+      kind="audio"
+      className={className}
+      onFileClick={ctx.onFileClick}
+      onUrlClick={ctx.onUrlClick}
+      interactive={ctx.interactive}
+    />
   ),
   'markdown-preview': ({ code, className, ctx }) => (
     <MarkdownDocBlock

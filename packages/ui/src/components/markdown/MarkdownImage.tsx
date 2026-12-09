@@ -12,6 +12,7 @@
  */
 
 import * as React from 'react'
+import { isPublicHttpsUrl } from '@craft-agent/shared/utils/url-safety'
 import { usePlatform } from '../../context/PlatformContext'
 import { imageFilePath, resolveDocumentPath } from './document-path'
 import { describeFileContextMenu, type FileLinkClick, type FileOpenHandler } from './link-target'
@@ -37,6 +38,17 @@ function isInlineImage(src: string): boolean {
   return /^(?:data|blob):/i.test(src)
 }
 
+/**
+ * An address that names this machine or the network it sits on.
+ *
+ * Such a picture is not fetched when the message is drawn — a message (or a model quoting one)
+ * must not be able to probe the person's intranet from their own browser. The host still resolves
+ * names, so this catches the direct form a message can spell.
+ */
+function isBlockedAddress(src: string | null | undefined): boolean {
+  return typeof src === 'string' && /^https?:\/\//i.test(src.trim()) && !isPublicHttpsUrl(src)
+}
+
 export function MarkdownImage({ src, alt, baseDir, onFileClick, onUrlClick, node, ...props }: MarkdownImageProps) {
   const { onReadFileDataUrl } = usePlatform()
   const localPath = resolveDocumentPath(baseDir, src)
@@ -59,6 +71,20 @@ export function MarkdownImage({ src, alt, baseDir, onFileClick, onUrlClick, node
       cancelled = true
     }
   }, [localPath, onReadFileDataUrl])
+
+  // A picture that names the person's own machine or network is not requested when the message
+  // is drawn. It keeps its words: dropping it silently would read as a broken document.
+  if (isBlockedAddress(src)) {
+    const label = typeof alt === 'string' && alt.trim() ? alt : String(src)
+    return (
+      <span
+        title={typeof src === 'string' ? src : undefined}
+        className="inline-block max-w-full truncate align-middle text-muted-foreground"
+      >
+        {label}
+      </span>
+    )
+  }
 
   // A relative destination is never handed to the browser: it would be requested from the
   // renderer's origin, which is not where the document is. Until the file has been read there

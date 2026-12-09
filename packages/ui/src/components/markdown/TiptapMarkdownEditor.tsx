@@ -742,6 +742,20 @@ export function TiptapMarkdownEditor({
           const element = event.target as HTMLElement | null
           const click = describeFileContextMenu(event)
 
+          /*
+           * A fence the app draws is a block of its own, not a picture in the document.
+           *
+           * Its cover is drawn with a picture (a video's first frame, an image preview's data
+           * URL), so the image branch below would take the right click and offer to copy the
+           * *bitmap* — the frame, not the file. While reading, the block's own handler answers
+           * instead (it knows the file behind the picture), so the event is left to bubble to it;
+           * while editing, the block leaves the right click to the editor, exactly as text does.
+           */
+          if (element?.closest('.tiptap-preview-block')) {
+            if (view.editable) event.stopPropagation()
+            return false
+          }
+
           // An editable document keeps its own right click. In the text it belongs to the editor —
           // cut, paste, spelling, the caret — so the reading face's selection menu must not take
           // it; only a link or a picture is ours here.

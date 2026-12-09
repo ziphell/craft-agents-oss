@@ -21,6 +21,7 @@
 import Image from '@tiptap/extension-image'
 import { mergeAttributes } from '@tiptap/core'
 import type { Editor } from '@tiptap/core'
+import { isPublicHttpsUrl } from '@craft-agent/shared/utils/url-safety'
 import { resolveDocumentPath } from '../document-path'
 
 /** Where each editor has already asked for a file, so one picture is not read twice per render. */
@@ -41,6 +42,14 @@ export const DocumentImage = Image.extend({
 
   renderHTML({ node, HTMLAttributes }) {
     const preview = typeof node.attrs.previewSrc === 'string' ? node.attrs.previewSrc : null
+    const src = typeof node.attrs.src === 'string' ? node.attrs.src : ''
+    // A picture that names the person's own machine or network is not requested while the
+    // document is drawn. The node keeps its `src`, so saving still writes the address it came
+    // with; only the drawing is withheld.
+    if (/^https?:\/\//i.test(src) && !isPublicHttpsUrl(src)) {
+      const alt = typeof node.attrs.alt === 'string' ? node.attrs.alt : ''
+      return ['span', { 'data-blocked-image': src }, alt || src]
+    }
     // `previewSrc` last: it is a replacement for `src`, not an addition to it.
     return ['img', mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, preview ? { src: preview } : {})]
   },

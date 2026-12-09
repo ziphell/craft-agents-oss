@@ -84,6 +84,108 @@ export function isBrowserUrl(rawUrl: string): boolean {
 }
 
 /**
+ * Whether an address is one a page may load **on its own** — a public `http(s)` address.
+ *
+ * A picture in a message, or a video's first frame, is requested before anybody can decide about
+ * it. An address that names this machine or the network it sits on must not be one of those: a
+ * message (or a model quoting one) could otherwise probe the person's intranet from their own
+ * browser, carrying whatever cookies that intranet holds. `false` is the answer for anything that
+ * is not a public `http(s)` address.
+ *
+ * **Only literals are judged.** A name that resolves to a private address cannot be told apart
+ * without a DNS lookup, and this module is pure; the browser still resolves names. What this
+ * catches is the direct form, which is the one a message can spell.
+ */
+export function isPublicHttpUrl(rawUrl: string): boolean {
+  let url: URL
+  try {
+    url = new URL(rawUrl.trim())
+  } catch {
+    return false
+  }
+
+  const protocol = url.protocol.toLowerCase()
+  if (protocol !== 'http:' && protocol !== 'https:') return false
+
+  const host = url.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/%.*$/, '')
+  if (!host) return false
+
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host.endsWith('.home.arpa')
+  ) {
+    return false
+  }
+
+  // A bare number or a hex integer is an IPv4 address in another spelling (`2130706433`,
+  // `0x7f000001`); a short form (`127.1`) is one too. None of them is a public name.
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return false
+  if (/^[\d.]+$/.test(host)) return isPublicIPv4(host)
+  if (host.includes(':')) return isPublicIPv6(host)
+  return true
+}
+
+/**
+ * Whether a page may fetch this address **and** the fetch is secure.
+ *
+ * This is the rule for a remote picture or clip a message names: `http:` is refused because the
+ * desktop's own CSP refuses it for pictures and a page served over https refuses it as mixed
+ * content — what "works" would otherwise depend on which host is showing the message.
+ */
+export function isPublicHttpsUrl(rawUrl: string): boolean {
+  try {
+    if (new URL(rawUrl.trim()).protocol !== 'https:') return false
+  } catch {
+    return false
+  }
+  return isPublicHttpUrl(rawUrl)
+}
+
+/** Dotted-quad, with the ranges that mean "this machine or the network it is on" refused. */
+function isPublicIPv4(host: string): boolean {
+  const parts = host.split('.')
+  if (parts.length !== 4) return false
+  const octets = parts.map((part) => {
+    // An octet written with a leading zero is octal to the resolver, not decimal to us (`0177`).
+    if (part.length > 1 && part.startsWith('0')) return Number.NaN
+    return /^\d{1,3}$/.test(part) ? Number(part) : Number.NaN
+  })
+  if (octets.some((value) => !Number.isInteger(value) || value < 0 || value > 255)) return false
+
+  const [a, b] = octets as [number, number]
+  if (a === 0 || a === 10 || a === 127) return false
+  if (a === 100 && b >= 64 && b <= 127) return false // carrier-grade NAT
+  if (a === 169 && b === 254) return false // link-local; cloud metadata lives here
+  if (a === 172 && b >= 16 && b <= 31) return false
+  if (a === 192 && b === 168) return false
+  if (a >= 224) return false // multicast and reserved
+  return true
+}
+
+/** IPv6, with loopback, unspecified, unique-local and link-local refused. */
+function isPublicIPv6(host: string): boolean {
+  if (host === '::' || host === '::1') return false
+  if (/^f[cd][0-9a-f]{2}:/.test(host)) return false // fc00::/7 unique local
+  if (/^fe[89ab][0-9a-f]:/.test(host)) return false // fe80::/10 link-local
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host)
+  if (mapped?.[1]) return isPublicIPv4(mapped[1])
+  // The URL parser rewrites a mapped IPv4 tail in hex (`::ffff:127.0.0.1` → `::ffff:7f00:1`).
+  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host)
+  if (mappedHex?.[1] && mappedHex[2]) {
+    const high = parseInt(mappedHex[1], 16)
+    const low = parseInt(mappedHex[2], 16)
+    return isPublicIPv4(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`)
+  }
+  return true
+}
+
+/**
  * Format a `dangerous` classification into a user-facing error message.
  * Returns an empty string for non-dangerous classifications.
  */

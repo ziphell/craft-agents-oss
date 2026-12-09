@@ -35,6 +35,8 @@ export type DisablablePreviewBlock =
   | 'office-preview'
   | 'pdf-preview'
   | 'image-preview'
+  | 'video-preview'
+  | 'audio-preview'
   | 'drawio-preview'
   | 'xmind-preview'
 
@@ -45,6 +47,8 @@ const DISABLABLE_PREVIEW_BLOCKS = new Set<DisablablePreviewBlock>([
   'office-preview',
   'pdf-preview',
   'image-preview',
+  'video-preview',
+  'audio-preview',
   'drawio-preview',
   'xmind-preview',
 ])

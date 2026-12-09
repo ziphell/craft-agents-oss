@@ -44,6 +44,8 @@ export type FenceDrawing =
   | 'office-preview'
   | 'pdf-preview'
   | 'image-preview'
+  | 'video-preview'
+  | 'audio-preview'
   | 'markdown-preview'
 
 /**
@@ -247,6 +249,20 @@ const BUILT_IN_FENCES: readonly FenceSpec[] = [
     scaffold: '{"src": "image.png"}',
   },
   {
+    name: 'video-preview',
+    kind: 'preview',
+    title: 'Video',
+    description: 'A video file, played in place',
+    scaffold: '{"src": "clip.mp4", "title": "Clip"}',
+  },
+  {
+    name: 'audio-preview',
+    kind: 'preview',
+    title: 'Audio',
+    description: 'An audio file, played in place',
+    scaffold: '{"src": "recording.mp3", "title": "Recording"}',
+  },
+  {
     name: 'markdown-preview',
     kind: 'document',
     title: 'Document',
@@ -374,6 +390,8 @@ const DRAWING_NAMES = [
   'office-preview',
   'pdf-preview',
   'image-preview',
+  'video-preview',
+  'audio-preview',
   'markdown-preview',
 ] as const satisfies readonly FenceDrawing[]
 
@@ -393,6 +411,8 @@ export const PREVIEW_BLOCK_LANGUAGES = [
   // `office-preview` is absent on purpose: retired, see `RETIRED_FENCES`.
   'pdf-preview',
   'image-preview',
+  'video-preview',
+  'audio-preview',
   'datatable',
   'spreadsheet',
   'diff',

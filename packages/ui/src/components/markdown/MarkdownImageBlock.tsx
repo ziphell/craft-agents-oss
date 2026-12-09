@@ -25,7 +25,8 @@ import * as React from 'react'
 import { Maximize2 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { CodeBlock } from './CodeBlock'
-import { describeFileContextMenu, type FileOpenHandler } from './link-target'
+import { isPublicHttpsUrl } from '@craft-agent/shared/utils/url-safety'
+import { describeFileContextMenu, resolveMarkdownLinkTarget, type FileLinkClick, type FileOpenHandler } from './link-target'
 import { ImagePreviewOverlay } from '../overlay/ImagePreviewOverlay'
 import { usePlatform } from '../../context/PlatformContext'
 import { ImageCardStack } from './ImageCardStack'
@@ -62,7 +63,26 @@ export interface MarkdownImageBlockProps {
   code: string
   className?: string
   onFileClick?: FileOpenHandler
+  /** A right click on an online picture asks for its address's menu. */
+  onUrlClick?: (url: string, click?: FileLinkClick) => void
   onCreateRegionAnnotation?: (region: { x: number; y: number; w: number; h: number; unit: 'pixel' | 'percent' }) => void
+}
+
+/** A destination the browser fetches itself: the page's own bytes, or a public address. */
+function isRemoteItem(src: string): boolean {
+  return /^(?:https?|data|blob):/i.test(src)
+}
+
+/** An address a message could use to probe the person's own network — never requested. */
+function isBlockedItem(src: string): boolean {
+  return /^https?:\/\//i.test(src) && !isPublicHttpsUrl(src)
+}
+
+/** A `file:` URL names a path; the reader is handed paths, the same spelling a file link uses. */
+function itemSource(src: string): string {
+  if (!/^file:/i.test(src)) return src
+  const target = resolveMarkdownLinkTarget(src)
+  return target.kind === 'file' ? target.path : src
 }
 
 function detectImageRatio(src: string): Promise<number | null> {
@@ -80,7 +100,7 @@ function detectImageRatio(src: string): Promise<number | null> {
   })
 }
 
-export function MarkdownImageBlock({ code, className, onFileClick, onCreateRegionAnnotation: _onCreateRegionAnnotation }: MarkdownImageBlockProps) {
+export function MarkdownImageBlock({ code, className, onFileClick, onUrlClick, onCreateRegionAnnotation: _onCreateRegionAnnotation }: MarkdownImageBlockProps) {
   const { t } = useTranslation()
   const { onReadFileDataUrl } = usePlatform()
 
@@ -101,9 +121,15 @@ export function MarkdownImageBlock({ code, className, onFileClick, onCreateRegio
 
   const items = React.useMemo<PreviewItem[]>(() => {
     if (!spec) return []
-    if (spec.items && spec.items.length > 0) return spec.items
-    if (spec.src) return [{ src: spec.src }]
-    return []
+    const raw = spec.items && spec.items.length > 0
+      ? spec.items
+      : spec.src
+        ? [{ src: spec.src }]
+        : []
+    const withSources = raw.map((item) => ({ ...item, src: itemSource(item.src) }))
+    // An address that names the person's own network is dropped rather than requested; a block
+    // left with nothing falls back to its source, which is what an unreadable block does.
+    return withSources.filter((item) => !isBlockedItem(item.src))
   }, [spec])
 
   const [activeIndex, setActiveIndex] = React.useState(0)
@@ -132,7 +158,7 @@ export function MarkdownImageBlock({ code, className, onFileClick, onCreateRegio
   }, [activeIndex, activeItem, items.length])
 
   React.useEffect(() => {
-    if (!onReadFileDataUrl || items.length === 0) return
+    if (items.length === 0) return
 
     const pendingItems = items.filter((item) => !contentCache[item.src])
     if (pendingItems.length === 0) {
@@ -146,6 +172,13 @@ export function MarkdownImageBlock({ code, className, onFileClick, onCreateRegio
 
     Promise.allSettled(
       pendingItems.map(async (item) => {
+        // A public address or the page's own bytes are drawn as they are; only a file beside the
+        // document has to be read through the platform first.
+        if (isRemoteItem(item.src)) {
+          const ratio = await detectImageRatio(item.src)
+          return { src: item.src, dataUrl: item.src, ratio }
+        }
+        if (!onReadFileDataUrl) throw new Error('Cannot load image')
         const dataUrl = await onReadFileDataUrl(item.src)
         const ratio = await detectImageRatio(dataUrl)
         return { src: item.src, dataUrl, ratio }
@@ -194,6 +227,7 @@ export function MarkdownImageBlock({ code, className, onFileClick, onCreateRegio
   }, [items, onReadFileDataUrl, contentCache])
 
   const handleLoadDataUrl = React.useCallback(async (path: string) => {
+    if (isRemoteItem(path)) return path
     if (contentCache[path]) return contentCache[path]
     if (!onReadFileDataUrl) throw new Error('Cannot load image')
     const dataUrl = await onReadFileDataUrl(path)
@@ -201,7 +235,9 @@ export function MarkdownImageBlock({ code, className, onFileClick, onCreateRegio
     return dataUrl
   }, [contentCache, onReadFileDataUrl])
 
-  if (!spec || items.length === 0 || !onReadFileDataUrl) {
+  // A public address or the page's own bytes need no reader; a file beside the document does.
+  const needsReader = items.some((item) => !isRemoteItem(item.src))
+  if (!spec || items.length === 0 || (needsReader && !onReadFileDataUrl)) {
     return <CodeBlock code={code} language="json" mode="full" className={className} />
   }
 
@@ -228,9 +264,20 @@ export function MarkdownImageBlock({ code, className, onFileClick, onCreateRegio
       <div
         className={cn('relative group rounded-[8px] overflow-visible', className)}
         onContextMenu={(e) => {
-          if (!onFileClick || !safeActiveItem?.src) return
+          const target = safeActiveItem?.src
+          if (!target) return
+          const click = describeFileContextMenu(e)
+          // A picture the page fetches has no file behind it: its menu is the address's.
+          if (isRemoteItem(target)) {
+            if (!onUrlClick) return
+            e.preventDefault()
+            const inline = /^(?:data|blob):/i.test(target)
+            onUrlClick(target, inline ? { ...click, image: true, inline: true } : { ...click, image: true })
+            return
+          }
+          if (!onFileClick) return
           e.preventDefault()
-          onFileClick(safeActiveItem.src, describeFileContextMenu(e))
+          onFileClick(target, click)
         }}
       >
         <div className="relative h-[320px] overflow-visible flex items-center justify-center p-3">

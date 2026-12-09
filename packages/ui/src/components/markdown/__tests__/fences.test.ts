@@ -22,6 +22,8 @@ const JSON_BODY_FENCES = [
   'html-preview',
   'pdf-preview',
   'image-preview',
+  'video-preview',
+  'audio-preview',
   'markdown-preview',
 ]
 

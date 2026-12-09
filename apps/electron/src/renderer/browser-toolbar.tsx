@@ -11,7 +11,7 @@ import ReactDOM from 'react-dom/client'
 import { useTranslation, initReactI18next } from 'react-i18next'
 import LanguageDetector from 'i18next-browser-languagedetector'
 import { setupI18n } from '@craft-agent/shared/i18n'
-import { ArrowLeft, ArrowRight, Check, Circle, Code, Copy, ClipboardPaste, Download, ExternalLink, EyeOff, Globe, Image as ImageIcon, Lock, MessageSquare, Minus, MousePointerClick, Plus, RotateCw, Scissors, Square, X, XCircle } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Circle, Code, Copy, ClipboardPaste, Download, ExternalLink, EyeOff, FileAudio, Globe, Image as ImageIcon, Lock, MessageSquare, Minus, MousePointerClick, Plus, RotateCw, Scissors, Square, Video, X, XCircle } from 'lucide-react'
 import { BrowserControls, Spinner, useReleaseStaleInteraction } from '@craft-agent/ui'
 import { HeaderIconButton } from '@/components/ui/HeaderIconButton'
 import { PanelLeftRounded } from '@/components/icons/PanelLeftRounded'
@@ -1218,6 +1218,17 @@ function BrowserToolbarApp() {
    * chrome lifted over it (`restackViews`). Placed after the hooks so one document runs one hook
    * list in one order.
    */
+  /**
+   * How the context menu words a media source.
+   *
+   * `srcURL` is set for a picture, a video and an audio file alike, so the rows cannot all be
+   * worded for an image: only a picture has bytes this process can copy, and the address is the
+   * useful thing for a clip or a recording.
+   */
+  const srcIsVideo = contextMenu?.mediaType === 'video'
+  const srcIsAudio = contextMenu?.mediaType === 'audio'
+  const srcIsPicture = !srcIsVideo && !srcIsAudio
+
   return (
     <div className="fixed inset-0 flex flex-col">
       {/*
@@ -1591,24 +1602,39 @@ function BrowserToolbarApp() {
 
               {contextMenu.srcURL && (
                 <>
-                  {/* A picture can be opened as its own page — unless it already is that page
-                      (a local image opened directly), where the row would navigate to itself. */}
+                  {/* A media source can be opened as its own page — unless it already is that
+                      page (a local video opened directly), where the row would navigate to
+                      itself. */}
                   {/^(https?|file):/i.test(contextMenu.srcURL) && contextMenu.srcURL !== contextMenu.pageURL && (
                     <StyledDropdownMenuItem onSelect={() => runContextMenuAction('open-image')}>
-                      <ImageIcon className="h-3.5 w-3.5" />
-                      {t('browser.contextMenu.openImageInApp')}
+                      {srcIsVideo
+                        ? <Video className="h-3.5 w-3.5" />
+                        : srcIsAudio
+                          ? <FileAudio className="h-3.5 w-3.5" />
+                          : <ImageIcon className="h-3.5 w-3.5" />}
+                      {srcIsVideo
+                        ? t('browser.contextMenu.openVideoInApp')
+                        : srcIsAudio
+                          ? t('browser.contextMenu.openAudioInApp')
+                          : t('browser.contextMenu.openImageInApp')}
                     </StyledDropdownMenuItem>
                   )}
-                  <StyledDropdownMenuItem
-                    disabled={!contextMenu.canCopyImage}
-                    onSelect={() => runContextMenuAction('copy-image')}
-                  >
-                    <ImageIcon className="h-3.5 w-3.5" />
-                    {t('browser.contextMenu.copyImage')}
-                  </StyledDropdownMenuItem>
+                  {/* Copying the media itself is a picture's action: a video or an audio file has
+                      no bitmap to put on the clipboard, only an address. */}
+                  {srcIsPicture && (
+                    <StyledDropdownMenuItem
+                      disabled={!contextMenu.canCopyImage}
+                      onSelect={() => runContextMenuAction('copy-image')}
+                    >
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      {t('browser.contextMenu.copyImage')}
+                    </StyledDropdownMenuItem>
+                  )}
                   <StyledDropdownMenuItem onSelect={() => runContextMenuAction('copy-image-address')}>
                     <Copy className="h-3.5 w-3.5" />
-                    {t('browser.contextMenu.copyImageAddress')}
+                    {srcIsPicture
+                      ? t('browser.contextMenu.copyImageAddress')
+                      : t('browser.contextMenu.copyMediaAddress')}
                   </StyledDropdownMenuItem>
                 </>
               )}

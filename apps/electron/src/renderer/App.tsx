@@ -2208,6 +2208,23 @@ export default function App() {
   }, [isRemoteWindow, t])
 
   /**
+   * Put a copy of a media file where the person asks.
+   *
+   * The bytes come from the same served answer the player uses, so a remote window's file is
+   * fetched from its hub rather than looked for on this machine.
+   */
+  const saveMediaCopy = useCallback(async (path: string) => {
+    try {
+      const result = await window.electronAPI.saveMediaCopy(path)
+      if (!result.canceled) toast.success(t('toast.fileCopied'))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      console.error('Failed to save a media copy:', error)
+      toast.error(t('toast.failedToCopyFile'), { description: message })
+    }
+  }, [t])
+
+  /**
    * Put the picture itself on the clipboard, so it can be pasted into a message or an editor.
    * Same remote rule as the file copy: the hub's files are not on this machine.
    */
@@ -3034,6 +3051,7 @@ export default function App() {
             onOpenFileExternal={linkInterceptor.openFileExternal}
             onReveal={linkInterceptor.showInFolder}
             onCopyFile={copyFile}
+            onSaveMediaCopy={typeof window.electronAPI?.saveMediaCopy === 'function' ? saveMediaCopy : undefined}
             onCopyImage={copyImage}
             onCopyImageUrl={copyImageUrl}
             onOpenFileInAppBrowser={openFileInAppBrowser}
@@ -3177,6 +3195,7 @@ function FilePreviewRenderer({
           onClose={onClose}
           filePath={state.filePath}
           kind={state.type}
+          onFileContextMenu={onOpenFile}
         />
       )
     case 'reel':

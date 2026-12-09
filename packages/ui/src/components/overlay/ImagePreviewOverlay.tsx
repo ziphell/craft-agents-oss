@@ -45,7 +45,7 @@ export function ImagePreviewOverlay({
   const { t } = useTranslation()
   // The window's own file menu for the picture on screen — the same menu every file surface
   // opens, so copy/open/reveal are the app's, not the browser's.
-  const { onOpenFile } = usePlatform()
+  const { onOpenFile, onOpenUrl } = usePlatform()
   const resolvedItems = useMemo<PreviewItem[]>(() => {
     if (items && items.length > 0) return items
     return [{ src: filePath }]
@@ -116,6 +116,14 @@ export function ImagePreviewOverlay({
 
   const isDefaultView = scale === 1 && translate.x === 0 && translate.y === 0
 
+  /**
+   * The picture on screen, and whether it is one the page fetches (an address or the page's own
+   * bytes) rather than a file on disk. The two have different menus and different badges: a file
+   * has open/reveal, an address has "open in a browser".
+   */
+  const shownTarget = activeItem?.src || filePath
+  const shownIsRemote = /^(?:https?|data|blob):/i.test(shownTarget)
+
   const headerActions = (
     <div className="flex items-center gap-2">
       <ItemNavigator items={resolvedItems} activeIndex={activeIdx} onSelect={setActiveIdx} size="md" />
@@ -147,8 +155,8 @@ export function ImagePreviewOverlay({
         label: 'Image',
         variant: 'purple',
       }}
-      filePath={activeItem?.src || filePath}
-      title={title}
+      filePath={shownIsRemote ? '' : shownTarget}
+      title={shownIsRemote ? (title ?? shownTarget) : title}
       error={error ? { label: 'Load Failed', message: error } : undefined}
       headerActions={headerActions}
     >
@@ -158,10 +166,18 @@ export function ImagePreviewOverlay({
         onMouseDown={onMouseDown}
         onDoubleClick={onDoubleClick}
         onContextMenu={(event) => {
-          const target = activeItem?.src || filePath
-          if (!onOpenFile || !target) return
+          if (!shownTarget) return
+          const click = describeFileContextMenu(event)
+          if (shownIsRemote) {
+            if (!onOpenUrl) return
+            event.preventDefault()
+            const inline = /^(?:data|blob):/i.test(shownTarget)
+            onOpenUrl(shownTarget, inline ? { ...click, image: true, inline: true } : { ...click, image: true })
+            return
+          }
+          if (!onOpenFile) return
           event.preventDefault()
-          onOpenFile(target, describeFileContextMenu(event))
+          onOpenFile(shownTarget, click)
         }}
         style={{
           // The image is capped by this box (`max-h-full`), so the box needs a real height: a

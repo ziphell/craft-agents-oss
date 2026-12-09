@@ -10,6 +10,11 @@ export { CollapsibleMarkdownProvider, useCollapsibleMarkdown } from './Collapsib
 export { MarkdownDatatableBlock, type MarkdownDatatableBlockProps } from './MarkdownDatatableBlock'
 export { MarkdownSpreadsheetBlock, type MarkdownSpreadsheetBlockProps } from './MarkdownSpreadsheetBlock'
 export { MarkdownImageBlock, type MarkdownImageBlockProps } from './MarkdownImageBlock'
+export {
+  MarkdownMediaBlock,
+  type MarkdownMediaBlockProps,
+  type MarkdownMediaKind,
+} from './MarkdownMediaBlock'
 export { MarkdownImage, type MarkdownImageProps } from './MarkdownImage'
 export { MarkdownDocBlock, type MarkdownDocBlockProps } from './MarkdownDocBlock'
 export { MarkdownEditorPane, type MarkdownEditorPaneProps } from './MarkdownEditorPane'

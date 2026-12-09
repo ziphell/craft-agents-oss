@@ -905,6 +905,11 @@ ipcRenderer.on('client-mode:target-changed', (_event, payload: RemoteTargetUpdat
  * and streams the file. The renderer only ever sees an id and a name.
  */
 ;(api as ElectronAPI).saveProducedFile = (download) => ipcRenderer.invoke('produced-file:save', download)
+/**
+ * A media copy is made by main, not here: it asks where to save and streams the same bytes the
+ * player uses, which is what lets a remote window's file come from its hub.
+ */
+;(api as ElectronAPI).saveMediaCopy = (path) => ipcRenderer.invoke('media:save-copy', path)
 ;(api as ElectronAPI).transferSessionToWorkspace = async (sessionId: string, targetWorkspaceId: string, sessionIndex?: number, sessionCount?: number) => {
   if (windowTarget) {
     // Both workspaces live on this window's hub — the transfer is a call on that connection,

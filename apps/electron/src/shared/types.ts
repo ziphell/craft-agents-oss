@@ -484,7 +484,7 @@ export interface BrowserPageContextMenuRequest {
   pageURL: string;
   linkURL: string;
   linkText: string;
-  /** The picture's address — `http(s)` or `data:` only; other schemes have no bytes to copy. */
+  /** The media's address — a picture, a video or an audio file; `http(s)`, `file:` or `data:` only. Other schemes have no bytes to copy. */
   srcURL: string;
   mediaType: 'none' | 'image' | 'audio' | 'video' | 'canvas' | 'file' | 'plugin';
   selectionText: string;
@@ -2254,6 +2254,16 @@ export interface ElectronAPI {
     mime: string;
     size: number;
   }): Promise<{ canceled: true } | { canceled: false; path: string }>;
+
+  /**
+   * Copy a media file to a path the person picks.
+   *
+   * The bytes come from the same served answer the player uses, so a remote window's file is
+   * fetched from its hub and a local one is read from disk; the workspace whitelist still applies.
+   */
+  saveMediaCopy(
+    path: string,
+  ): Promise<{ canceled: true } | { canceled: false; path: string }>;
 
   // Automations
   getAutomations(workspaceId: string): Promise<unknown>;

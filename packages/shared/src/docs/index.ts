@@ -119,6 +119,8 @@ export const DOC_REFS = {
   drawioTools: `${APP_ROOT}/docs/drawio-tools.md`,
   pdfPreview: `${APP_ROOT}/docs/pdf-preview.md`,
   imagePreview: `${APP_ROOT}/docs/image-preview.md`,
+  videoPreview: `${APP_ROOT}/docs/video-preview.md`,
+  audioPreview: `${APP_ROOT}/docs/audio-preview.md`,
   markdownPreview: `${APP_ROOT}/docs/markdown-preview.md`,
   llmTool: `${APP_ROOT}/docs/llm-tool.md`,
   understandTool: `${APP_ROOT}/docs/understand-tool.md`,

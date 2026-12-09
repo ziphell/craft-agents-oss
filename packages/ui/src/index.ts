@@ -311,6 +311,7 @@ export {
 
 // Utilities
 export { cn } from './lib/utils'
+export { mediaUrl } from './lib/media-url'
 export {
   openExternalUrl,
   type OpenExternalUrlResult,

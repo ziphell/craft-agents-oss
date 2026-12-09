@@ -1,5 +1,63 @@
 import { describe, it, expect } from 'bun:test'
-import { classifyExternalUrl, isSafeExternalUrl, isBrowserUrl, formatBlockedUrlError } from '../url-safety.ts'
+import { classifyExternalUrl, isSafeExternalUrl, isBrowserUrl, formatBlockedUrlError, isPublicHttpUrl, isPublicHttpsUrl } from '../url-safety.ts'
+
+describe('isPublicHttpUrl — addresses a page may fetch on its own', () => {
+  it.each([
+    ['https://example.com/photo.png'],
+    ['http://example.com/clip.mp4'],
+    ['https://8.8.8.8/x'],
+    ['https://[2001:4860:4860::8888]/x'],
+  ])('accepts %s', (url) => {
+    expect(isPublicHttpUrl(url)).toBe(true)
+  })
+
+  it.each([
+    ['http://localhost:3000/x'],
+    ['http://app.localhost/x'],
+    ['http://printer.local/x'],
+    ['http://db.internal/x'],
+    ['http://127.0.0.1/x'],
+    ['http://127.1/x'],
+    ['http://0177.0.0.1/x'],
+    ['http://2130706433/x'],
+    ['http://0x7f000001/x'],
+    ['http://10.0.0.1/x'],
+    ['http://100.64.0.1/x'],
+    ['http://172.16.0.1/x'],
+    ['http://192.168.1.1/x'],
+    ['http://169.254.169.254/latest/meta-data'],
+    ['http://0.0.0.0/x'],
+    ['http://224.0.0.1/x'],
+    ['http://[::1]/x'],
+    ['http://[fe80::1]/x'],
+    ['http://[fd00::1]/x'],
+    ['http://[::ffff:127.0.0.1]/x'],
+  ])('refuses %s', (url) => {
+    expect(isPublicHttpUrl(url)).toBe(false)
+  })
+
+  it('refuses a scheme a page must not fetch', () => {
+    expect(isPublicHttpUrl('ftp://example.com/x')).toBe(false)
+    expect(isPublicHttpUrl('file:///etc/passwd')).toBe(false)
+    expect(isPublicHttpUrl('javascript:alert(1)')).toBe(false)
+    expect(isPublicHttpUrl('not a url')).toBe(false)
+  })
+})
+
+describe('isPublicHttpsUrl — the same rule, secure scheme only', () => {
+  it('accepts a public https address', () => {
+    expect(isPublicHttpsUrl('https://example.com/photo.png')).toBe(true)
+  })
+
+  it.each([
+    ['http://example.com/photo.png'],
+    ['https://localhost/photo.png'],
+    ['https://169.254.169.254/latest/meta-data'],
+    ['ftp://example.com/photo.png'],
+  ])('refuses %s', (url) => {
+    expect(isPublicHttpsUrl(url)).toBe(false)
+  })
+})
 
 describe('classifyExternalUrl — safe external (standard web schemes)', () => {
   it('classifies http:// as safe-external', () => {

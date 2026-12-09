@@ -11,8 +11,9 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { AppWindow, ArrowUpRight, Copy, Eye, Files, FolderOpen, Globe, Image as ImageIcon } from 'lucide-react'
+import { AppWindow, ArrowUpRight, Copy, Download, Eye, Files, FolderOpen, Globe, Image as ImageIcon } from 'lucide-react'
 import { classifyFile } from '@craft-agent/ui'
+import { mediaKindOfFile } from '@craft-agent/shared/media/file-kind'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -35,6 +36,8 @@ export interface LinkActionMenuProps {
   onReveal: (path: string) => void
   /** Put the file itself on the OS clipboard */
   onCopyFile: (path: string) => void
+  /** Copy a media file to a place the person picks */
+  onSaveMediaCopy?: (path: string) => void
   /** Put the picture itself on the OS clipboard */
   onCopyImage: (path: string) => void
   /** Open a file as a page in the app's browser window */
@@ -56,6 +59,7 @@ export function LinkActionMenu({
   onOpenFileExternal,
   onReveal,
   onCopyFile,
+  onSaveMediaCopy,
   onCopyImage,
   onOpenFileInAppBrowser,
   onOpenFileInSystemBrowser,
@@ -90,7 +94,12 @@ export function LinkActionMenu({
   // a default app; "show in file manager" still means the folder that contains it.
   const isDirectory = isFile && shown.directory === true
   const isHtml = isFile && !isDirectory && opensInBrowser(shown.target)
-  const canPreview = isFile && !isDirectory && classifyFile(shown.target).canPreview
+  // `classifyFile` leaves video and audio to the system for a plain click in a document, so they
+  // are not "previewable" there — but this menu can offer the app's own player, which is what a
+  // right click on a media block is asking for.
+  const mediaKind = isFile && !isDirectory ? mediaKindOfFile(shown.target) : null
+  const canPreview = isFile && !isDirectory
+    && (classifyFile(shown.target).canPreview || mediaKind !== null)
   const isImage = isFile && !isDirectory && classifyFile(shown.target).type === 'image'
   // Nothing is at the path: opening it cannot work, but copying the path and opening its folder can.
   const missing = isFile && shown.missing === true
@@ -192,6 +201,18 @@ export function LinkActionMenu({
                   >
                     <Eye />
                     {t('linkMenu.preview')}
+                  </StyledDropdownMenuItem>
+                )}
+                {/* Media has no native "download" we can trust: the served URL carries no file
+                    name, and the file is already on disk (or on the hub). This is the copy the
+                    person actually means, to a path they pick. */}
+                {mediaKind !== null && onSaveMediaCopy && (
+                  <StyledDropdownMenuItem
+                    disabled={missing}
+                    onSelect={() => onSaveMediaCopy(shown.target)}
+                  >
+                    <Download />
+                    {t('linkMenu.saveCopy')}
                   </StyledDropdownMenuItem>
                 )}
                 {isHtml ? (

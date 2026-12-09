@@ -49,6 +49,8 @@ const NOT_DRAWN: ReadonlySet<DisablablePreviewBlock> = new Set<DisablablePreview
   'html-preview',
   'pdf-preview',
   'image-preview',
+  'video-preview',
+  'audio-preview',
   'drawio-preview',
 ])
 
