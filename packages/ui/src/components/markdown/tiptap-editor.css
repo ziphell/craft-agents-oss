@@ -554,6 +554,39 @@
   color: var(--foreground);
 }
 
+.tiptap-bubble-btn.is-danger:hover {
+  background: color-mix(in oklch, var(--destructive) 10%, transparent);
+  color: var(--destructive);
+}
+
+/* Groups inside one toolbar: headings, inline marks, lists, insert. */
+.tiptap-bubble-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: color-mix(in oklch, var(--foreground) 12%, transparent);
+}
+
+/* Link editing replaces the toolbar's buttons while it is open. */
+.tiptap-bubble-menu--link {
+  padding: 4px 8px;
+}
+
+.tiptap-bubble-link-input {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  color: var(--foreground);
+  background: transparent;
+  border: none;
+  padding: 0;
+  outline: none;
+  min-width: 260px;
+}
+
+.tiptap-bubble-link-input::placeholder {
+  color: color-mix(in oklch, var(--foreground) 45%, transparent);
+}
+
 .tiptap-bubble-label {
   font-size: 12px;
   font-weight: 500;

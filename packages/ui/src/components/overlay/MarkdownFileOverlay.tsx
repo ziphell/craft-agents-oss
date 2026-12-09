@@ -3,26 +3,24 @@
  *
  * It is the same overlay every other file preview opens (`PreviewOverlay`: one header, one place the
  * file's own menu lives, modal on a wide screen and full screen on a narrow one), filled by
- * `MarkdownEditorPane`. **Two faces: the document as it reads** (rendered by the app's own markdown
- * engine, preview blocks and all) **and the file as its source** (a textarea with markdown
- * highlighting, which is exactly what would be written back). A markdown file here is a document
- * to read, so there is no editing face and no pencil.
- *
- * Which face it opens on comes from the caller (`initialMode`): a `.md` link opens on the reading
- * view. Toggling inside the window is the header's own business — that is what it is for.
+ * `MarkdownEditorPane`. **Three faces over one file**: the document as it reads, the document as an
+ * editor (blocks, a caret, the formatting toolbar), and the file as its source text. Reading is the
+ * default — a `.md` link opens the document — and the header's own switches are the way into the two
+ * editing faces.
  */
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { Code2, FileText, ListTodo } from 'lucide-react'
+import { Code2, FileText, ListTodo, Pencil } from 'lucide-react'
 import { PreviewOverlay } from './PreviewOverlay'
 import { MarkdownEditorPane } from '../markdown/MarkdownEditorPane'
+import { usePlatform } from '../../context/PlatformContext'
 import type { FileLinkClick } from '../markdown/link-target'
 
 /**
- * The faces a markdown document has in this window: reading, and the file as text.
+ * The faces a markdown document has in this window: reading, rich editing, and the file as text.
  */
-export type MarkdownFace = 'view' | 'source'
+export type MarkdownFace = 'view' | 'edit' | 'source'
 
 /**
  * The box, the colouring and the hover of every icon button in this header's row — one constant, so
@@ -75,11 +73,13 @@ export function MarkdownFileOverlay({
   onOpenFile,
 }: MarkdownFileOverlayProps) {
   const { t } = useTranslation()
+  const { onWriteFile } = usePlatform()
   const name = title ?? filePath.split(/[\\/]/).pop() ?? filePath
 
   /**
-   * **A markdown file is read, not edited.** Opening it shows the document; the only header switch
-   * is between the rendered document and its source. Nothing is written from this window.
+   * Which face this window is showing. Reading is where it opens; the rich editor and the source are
+   * the two ways in. A host with no way to write the file gets neither an editor that cannot save
+   * nor a pencil that promises one.
    */
   const [mode, setMode] = React.useState<MarkdownFace>(initialMode)
   // Each opening takes the face it was opened with: this overlay stays mounted while it is closed,
@@ -88,10 +88,27 @@ export function MarkdownFileOverlay({
     if (isOpen) setMode(initialMode)
   }, [isOpen, initialMode])
 
+  const canEdit = Boolean(onWriteFile)
+  const editing = mode === 'edit'
   const sources = mode === 'source'
 
   const headerActions = (
     <div className="flex items-center gap-2">
+      {/* The document as a document: a caret, blocks, and the toolbar over a selection. Pressed means
+          "this is the editor", and pressing it again goes back to reading. */}
+      {canEdit && (
+        <button
+          type="button"
+          onClick={() => setMode(editing ? 'view' : 'edit')}
+          title={editing ? t('preview.backToPreview') : t('common.edit')}
+          aria-label={editing ? t('preview.backToPreview') : t('common.edit')}
+          aria-pressed={editing}
+          className={HEADER_BUTTON_CLASS}
+        >
+          <Pencil className="w-4 h-4" />
+        </button>
+      )}
+
       {/* The file as text, beside the document. Not a reading/editing switch: a fence body, a table of numbers, a
           diff someone is repairing — the blocks are a picture of the source, and a picture is exactly what gets in
           the way when the source is what is wrong. Pressed means "this is the source", and pressing it again shows

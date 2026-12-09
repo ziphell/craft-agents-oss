@@ -2515,10 +2515,12 @@ export default function App() {
   /**
    * A right click in the app's own document.
    *
-   * An editable field — the composer's rich text, a dialog's input — answers with cut, copy and
-   * paste, and opens its menu even with nothing selected: paste is about the caret. Everywhere
-   * else links and pictures have already answered the click with their own menu, and the Tiptap
-   * editor stops the event where editing needs the platform's — what is left is a plain selection.
+   * An editable field — the composer's rich text, a dialog's input, the Tiptap editing face —
+   * answers with cut, copy and paste, and opens its menu even with nothing selected: paste is
+   * about the caret. A link or a picture inside one is still text being edited, so it gets that
+   * menu too; the link's own menu belongs to faces nobody can type in (the reading face), whose
+   * handlers answer — and prevent the default — before this listener sees the event. What is left
+   * after that is a plain selection, which gets copy.
    */
   const editableFieldRef = useRef<HTMLElement | null>(null)
   const editableSelectionRef = useRef<EditableSelection | null>(null)
@@ -2553,7 +2555,9 @@ export default function App() {
     const onContextMenu = (event: MouseEvent) => {
       if (event.defaultPrevented) return
       const target = event.target as HTMLElement | null
-      if (target?.closest('a, img, [role="menu"], [data-radix-popper-content-wrapper]')) return
+      if (target?.closest('[role="menu"], [data-radix-popper-content-wrapper]')) return
+      // The editable field is checked before the link/picture bail-out below: a right click on a
+      // link while editing is a click in the text being edited, not a request for its file menu.
       const field = editableFieldOf(target)
       if (field) {
         event.preventDefault()
@@ -2565,6 +2569,9 @@ export default function App() {
         })
         return
       }
+      // A link, a picture or a menu outside an editable field has its own handler; if nothing
+      // answered it, there is nothing useful this menu could offer.
+      if (target?.closest('a, img')) return
       const text = selectionTextOf(event)
       if (!text.trim()) return
       event.preventDefault()

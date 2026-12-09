@@ -3,7 +3,28 @@ import { useTranslation } from 'react-i18next'
 import { BubbleMenu } from '@tiptap/react/menus'
 import type { Editor } from '@tiptap/react'
 import { NodeSelection } from '@tiptap/pm/state'
-import { Bold, Italic, Strikethrough, Code, Sigma } from 'lucide-react'
+import {
+  BetweenHorizontalEnd,
+  BetweenHorizontalStart,
+  BetweenVerticalEnd,
+  BetweenVerticalStart,
+  Bold,
+  Code,
+  Columns3,
+  Heading1,
+  Heading2,
+  Heading3,
+  Italic,
+  Link2,
+  List,
+  ListChecks,
+  ListOrdered,
+  Rows3,
+  Sigma,
+  Strikethrough,
+  TextQuote,
+  Trash2,
+} from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { RICH_BLOCK_EDIT_EVENT } from './rich-block-events'
 
@@ -17,22 +38,31 @@ const INLINE_MATH_EDIT_EVENT = 'inlineMathEdit'
 function BubbleButton({
   onClick,
   isActive,
+  danger,
   title,
   children,
 }: {
   onClick: () => void
   isActive?: boolean
+  danger?: boolean
   title: string
   children: React.ReactNode
 }) {
   return (
     <button
       type="button"
+      // Keep the document's selection: a bubble button acts on what is selected, and moving focus
+      // to the button before the click fires would leave it with nothing to act on.
+      onMouseDown={(event) => {
+        event.preventDefault()
+        event.stopPropagation()
+      }}
       onClick={onClick}
       title={title}
       className={cn(
         'tiptap-bubble-btn',
         isActive && 'is-active',
+        danger && 'is-danger',
       )}
     >
       {children}
@@ -44,10 +74,97 @@ function BubbleButton({
 // Text formatting bubble menu — Bold, Italic, Strike, Code
 // ============================================================================
 
+function linkHrefAtSelection(editor: Editor): string {
+  // The link the selection is *in*, read from its edges rather than from the whole range: a range
+  // that merely contains a link ("shortcut to the docs") is a new link, not an edit of that one.
+  const { $from, $to } = editor.state.selection
+  const mark = $from.marks().find((item) => item.type.name === 'link')
+    ?? $to.marks().find((item) => item.type.name === 'link')
+  return mark ? String(mark.attrs.href ?? '') : ''
+}
+
 function TextFormattingMenu({ editor }: { editor: Editor }) {
   const { t } = useTranslation()
+  const [linkEditing, setLinkEditing] = React.useState(false)
+  const [linkValue, setLinkValue] = React.useState('')
+  const linkInputRef = React.useRef<HTMLInputElement>(null)
+
+  const openLinkEditor = React.useCallback(() => {
+    setLinkValue(linkHrefAtSelection(editor))
+    setLinkEditing(true)
+    queueMicrotask(() => {
+      linkInputRef.current?.focus()
+      linkInputRef.current?.select()
+    })
+  }, [editor])
+
+  const commitLink = React.useCallback(() => {
+    const href = linkValue.trim()
+    const chain = editor.chain().focus()
+    if (href) chain.setLink({ href }).run()
+    else chain.unsetLink().run()
+    setLinkEditing(false)
+  }, [editor, linkValue])
+
+  if (linkEditing) {
+    return (
+      <div className="tiptap-bubble-menu tiptap-bubble-menu--link">
+        <input
+          ref={linkInputRef}
+          type="text"
+          value={linkValue}
+          placeholder={t('editor.linkPlaceholder')}
+          onChange={(event) => setLinkValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              commitLink()
+              return
+            }
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              setLinkEditing(false)
+              editor.commands.focus()
+              return
+            }
+            event.stopPropagation()
+          }}
+          onBlur={commitLink}
+          className="tiptap-bubble-link-input"
+          spellCheck={false}
+        />
+      </div>
+    )
+  }
+
   return (
     <div className="tiptap-bubble-menu">
+      <BubbleButton
+        onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
+        isActive={editor.isActive('heading', { level: 1 })}
+        title={t('editor.heading1')}
+      >
+        <Heading1 className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+        isActive={editor.isActive('heading', { level: 2 })}
+        title={t('editor.heading2')}
+      >
+        <Heading2 className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().toggleHeading({ level: 3 }).run()}
+        isActive={editor.isActive('heading', { level: 3 })}
+        title={t('editor.heading3')}
+      >
+        <Heading3 className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <span className="tiptap-bubble-sep" />
+
       <BubbleButton
         onClick={() => editor.chain().focus().toggleBold().run()}
         isActive={editor.isActive('bold')}
@@ -80,6 +197,52 @@ function TextFormattingMenu({ editor }: { editor: Editor }) {
         <Code className="w-3.5 h-3.5" />
       </BubbleButton>
 
+      <span className="tiptap-bubble-sep" />
+
+      <BubbleButton
+        onClick={openLinkEditor}
+        isActive={editor.isActive('link')}
+        title={t('editor.link')}
+      >
+        <Link2 className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <span className="tiptap-bubble-sep" />
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().toggleBulletList().run()}
+        isActive={editor.isActive('bulletList')}
+        title={t('editor.bulletList')}
+      >
+        <List className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().toggleOrderedList().run()}
+        isActive={editor.isActive('orderedList')}
+        title={t('editor.orderedList')}
+      >
+        <ListOrdered className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().toggleTaskList().run()}
+        isActive={editor.isActive('taskList')}
+        title={t('editor.taskList')}
+      >
+        <ListChecks className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().toggleBlockquote().run()}
+        isActive={editor.isActive('blockquote')}
+        title={t('editor.blockquote')}
+      >
+        <TextQuote className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <span className="tiptap-bubble-sep" />
+
       <BubbleButton
         onClick={() => {
           const { from, to } = editor.state.selection
@@ -100,6 +263,73 @@ function TextFormattingMenu({ editor }: { editor: Editor }) {
         title={t('editor.math')}
       >
         <Sigma className="w-3.5 h-3.5" />
+      </BubbleButton>
+    </div>
+  )
+}
+
+// ============================================================================
+// Table bubble menu — the row and column operations
+// ============================================================================
+
+function TableToolsMenu({ editor }: { editor: Editor }) {
+  const { t } = useTranslation()
+  return (
+    <div className="tiptap-bubble-menu tiptap-bubble-menu--table">
+      <BubbleButton
+        onClick={() => editor.chain().focus().addRowBefore().run()}
+        title={t('editor.addRowAbove')}
+      >
+        <BetweenHorizontalStart className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().addRowAfter().run()}
+        title={t('editor.addRowBelow')}
+      >
+        <BetweenHorizontalEnd className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().deleteRow().run()}
+        title={t('editor.deleteRow')}
+        danger
+      >
+        <Rows3 className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <span className="tiptap-bubble-sep" />
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().addColumnBefore().run()}
+        title={t('editor.addColumnLeft')}
+      >
+        <BetweenVerticalStart className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().addColumnAfter().run()}
+        title={t('editor.addColumnRight')}
+      >
+        <BetweenVerticalEnd className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().deleteColumn().run()}
+        title={t('editor.deleteColumn')}
+        danger
+      >
+        <Columns3 className="w-3.5 h-3.5" />
+      </BubbleButton>
+
+      <span className="tiptap-bubble-sep" />
+
+      <BubbleButton
+        onClick={() => editor.chain().focus().deleteTable().run()}
+        title={t('editor.deleteTable')}
+        danger
+      >
+        <Trash2 className="w-3.5 h-3.5" />
       </BubbleButton>
     </div>
   )
@@ -457,6 +687,23 @@ const TIPTAP_BUBBLE_MENU_BASE_OPTIONS = {
   zIndex: TIPTAP_BUBBLE_MENU_Z_INDEX,
 }
 
+/** A range of cells rather than a range of text — prosemirror-tables' own selection. */
+function isCellSelection(selection: { anchorCell?: unknown; empty?: boolean }): boolean {
+  return selection.anchorCell != null
+}
+
+/** The table cell the caret is in, as a floating element the toolbar can sit above. */
+function tableAnchorOf(editor: Editor): Element | null {
+  const { from } = editor.state.selection
+  try {
+    const node = editor.view.domAtPos(from).node
+    const element = node.nodeType === 1 ? (node as HTMLElement) : node.parentElement
+    return element?.closest('td, th') ?? element?.closest('table') ?? null
+  } catch {
+    return null
+  }
+}
+
 export function TiptapBubbleMenus({ editor }: { editor: Editor }) {
   const getRichBlockEditAnchor = React.useCallback(() => {
     const { selection } = editor.state
@@ -493,6 +740,16 @@ export function TiptapBubbleMenus({ editor }: { editor: Editor }) {
     }
   }, [editor])
 
+  const getTableAnchor = React.useCallback(() => {
+    const table = tableAnchorOf(editor)
+    if (!table) return null
+    const getRect = () => table.getBoundingClientRect()
+    return {
+      getBoundingClientRect: getRect,
+      getClientRects: () => [getRect()],
+    }
+  }, [editor])
+
   return (
     <>
       {/* Text formatting — shows on text selection, hidden in code blocks */}
@@ -504,12 +761,33 @@ export function TiptapBubbleMenus({ editor }: { editor: Editor }) {
           const { selection } = state
           if (selection.from === selection.to) return false
           if (selection instanceof NodeSelection) return false
+          // A cell selection is a table operation, not a text one: two toolbars over the same table
+          // would say different things about the same selection.
+          if (isCellSelection(selection)) return false
           if (e.isActive('codeBlock')) return false
           return true
         }}
         options={{ ...TIPTAP_BUBBLE_MENU_BASE_OPTIONS, placement: 'top', offset: 8 }}
       >
         <TextFormattingMenu editor={editor} />
+      </BubbleMenu>
+
+      {/* Table tools — shows while the caret is in a table, anchored above the table itself */}
+      <BubbleMenu
+        editor={editor}
+        pluginKey="tableTools"
+        updateDelay={0}
+        shouldShow={({ editor: e, state }) => {
+          const { selection } = state
+          // Text selected inside a cell keeps the text toolbar; a caret (or a selection of cells)
+          // gets the table's own row and column operations.
+          if (!selection.empty && !isCellSelection(selection)) return false
+          return e.isEditable && e.isActive('table')
+        }}
+        getReferencedVirtualElement={getTableAnchor}
+        options={{ ...TIPTAP_BUBBLE_MENU_BASE_OPTIONS, placement: 'top-start', offset: 8 }}
+      >
+        <TableToolsMenu editor={editor} />
       </BubbleMenu>
 
       {/* Rich block edit — shows for selected Mermaid/Mind map/LaTeX rich blocks (and legacy codeBlock fallback). */}
@@ -532,8 +810,6 @@ export function TiptapBubbleMenus({ editor }: { editor: Editor }) {
           ...TIPTAP_BUBBLE_MENU_BASE_OPTIONS,
           placement: 'left-start',
           offset: { mainAxis: 8, crossAxis: 0 },
-          shift: false,
-          flip: false,
         }}
       >
         <RichBlockEditMenu editor={editor} />

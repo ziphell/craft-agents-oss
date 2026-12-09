@@ -732,39 +732,33 @@ export function TiptapMarkdownEditor({
         return true
       },
       /**
-       * A right click on a link or a picture asks for its menu, on both faces: the reading face has
-       * no native menu to fall back on, and the second button has no caret meaning while editing. A
-       * host that handles neither kind leaves the event alone rather than swallowing it for nothing.
+       * A right click in the reading face asks a link or a picture for its menu: there is no native
+       * menu behind a document nobody can type in. An editing face is left alone entirely (see the
+       * early return below) so the host's cut/copy/paste menu is what answers.
        */
       handleDOMEvents: {
         contextmenu: (view, event) => {
           if (!(event instanceof MouseEvent)) return false
+          // While editing, the right click belongs to the editor: the host draws cut/copy/paste
+          // for the contenteditable surface, and a link is not a target of its own there.
+          if (view.editable) return false
+
           const element = event.target as HTMLElement | null
           // While editing, a left click belongs to the document and does not open a link; only
           // the reading face, where a plain click follows it, may offer "Preview".
-          const click = describeFileContextMenu(event, 'file', { preview: !view.editable })
+          const click = describeFileContextMenu(event, 'file', { preview: true })
 
           /*
            * A fence the app draws is a block of its own, not a picture in the document.
            *
            * Its cover is drawn with a picture (a video's first frame, an image preview's data
            * URL), so the image branch below would take the right click and offer to copy the
-           * *bitmap* — the frame, not the file. While reading, the block's own handler answers
-           * instead (it knows the file behind the picture), so the event is left to bubble to it;
-           * while editing, the block leaves the right click to the editor, exactly as text does.
+           * *bitmap* — the frame, not the file. The block's own handler knows the file behind the
+           * picture, so the event is left to bubble to it.
            */
-          if (element?.closest('.tiptap-preview-block')) {
-            if (view.editable) event.stopPropagation()
-            return false
-          }
+          if (element?.closest('.tiptap-preview-block')) return false
 
-          // An editable document keeps its own right click. In the text it belongs to the editor —
-          // cut, paste, spelling, the caret — so the reading face's selection menu must not take
-          // it; only a link or a picture is ours here.
-          if (view.editable && !element?.closest('a') && !element?.closest('img')) {
-            event.stopPropagation()
-            return false
-          }
+          // Plain text is left to bubble: the host's handler draws the copy menu for a selection.
 
           const anchor = element?.closest('a')
           const href = anchor?.getAttribute('href')?.trim()
@@ -816,7 +810,7 @@ export function TiptapMarkdownEditor({
         },
       },
       handlePaste: (_view, event) => {
-        if (!editable) return false
+        if (!canEdit) return false
         if (event.clipboardData?.files?.length) return false
 
         const text = event.clipboardData?.getData('text/plain') ?? ''
@@ -829,7 +823,7 @@ export function TiptapMarkdownEditor({
         return true
       },
       handleDrop: (view, event) => {
-        if (!editable) return false
+        if (!canEdit) return false
         if (event.dataTransfer?.files?.length) return false
 
         const text = event.dataTransfer?.getData('text/plain') ?? ''
@@ -899,12 +893,15 @@ export function TiptapMarkdownEditor({
   }, [editor, content, baseDir, readFileDataUrl])
 
 
-  // Sync editable prop
+  // Sync the *effective* editability, not the raw prop: the reading face is `presentation` and
+  // must stay non-editable even though its host does not pass `editable={false}`. Syncing the raw
+  // prop turned the reading face back into a contenteditable surface — a caret over text nobody
+  // could save, and links that stopped opening because the view believed it was editable.
   React.useEffect(() => {
-    if (editor && editor.isEditable !== editable) {
-      editor.setEditable(editable)
+    if (editor && editor.isEditable !== canEdit) {
+      editor.setEditable(canEdit)
     }
-  }, [editor, editable])
+  }, [editor, canEdit])
 
   /**
    * The caret, once, for a document that was opened to be typed in — see `autoFocus`.

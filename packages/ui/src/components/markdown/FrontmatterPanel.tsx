@@ -22,12 +22,19 @@ export interface FrontmatterPanelProps {
   /** The new raw block, or `''` to take it off the file. */
   onChange: (frontmatter: string) => void
   readOnly?: boolean
+  /**
+   * Whether the block starts expanded.
+   *
+   * Editing wants it open — that is the metadata being changed. A preview wants it out of the way, so it starts
+   * collapsed and still says how many lines there are.
+   */
+  defaultOpen?: boolean
   className?: string
 }
 
-export function FrontmatterPanel({ frontmatter, onChange, readOnly = false, className }: FrontmatterPanelProps) {
+export function FrontmatterPanel({ frontmatter, onChange, readOnly = false, defaultOpen = true, className }: FrontmatterPanelProps) {
   const { t } = useTranslation()
-  const [open, setOpen] = React.useState(true)
+  const [open, setOpen] = React.useState(defaultOpen)
   /**
    * Removal asks first.
    *

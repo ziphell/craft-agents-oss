@@ -1,23 +1,22 @@
 /**
  * A markdown file, shown and changed.
  *
- * **Two faces, one file**, and they are different kinds of thing on purpose:
+ * **Three faces, one file**, and they are different kinds of thing on purpose:
  *
- * - **Reading is the renderer.** The document is drawn by the same `Markdown` the conversation
- *   draws messages with, so a `.md` looks the same here as a message quoting it, and the preview
- *   blocks inside it — a `drawio-preview`, an `html-preview`, a table, a diff — are the app's own
- *   blocks rather than a second rendering of them.
- * - **Editing is the source.** The file as text, and what is written back is exactly what is on
- *   screen. Nothing goes through a document model on the way out, so a construct the app has no
- *   node for cannot be silently dropped from somebody's file — which is the failure a rich editor
- *   risks every time it parses a document it then saves. The blocks the file names are drawn *in
- *   place* while the caret is elsewhere (`SourceEditor`), which is the part that used to
- *   need a switch to the reading face to check.
+ * - **Reading** is the document drawn by the reading engine (`TiptapMarkdownEditor` in its
+ *   `presentation` mode), so a `.md` looks the same here as the same file in a message, preview
+ *   blocks and all.
+ * - **Rich editing** (`edit`) is that same document with a caret: blocks, an undo stack, and edits
+ *   arriving from outside as transactions (`landMarkdown`). The formatting toolbar, the table
+ *   operations and the diagram editors live here.
+ * - **Source** (`source`) is the file as text. What is written back is exactly what is on screen:
+ *   nothing goes through a document model on the way out, so a construct the app has no node for
+ *   cannot be silently dropped.
  *
  * Which face is shown belongs to the caller (`mode`): a block inside a conversation only ever
- * reads, and the full-size window is where the two are switched. When to write, whether the write
+ * reads, and the full-size window is where they are switched. When to write, whether the write
  * will be allowed, and what to do when the file changed underneath are not decided here at all —
- * they are `useFileWriter` (see §2⑪ of the workbench notes).
+ * they are `useSourceDraft`.
  */
 
 import * as React from 'react'
@@ -115,13 +114,13 @@ export function MarkdownEditorPane({
   /**
    * The file's own parts, read off the working copy: its YAML frontmatter, which is not part of the document.
    *
-   * It is edited by its own strip above the text (`FrontmatterPanel`) and put back by `serializeDocText`, so the
-   * document a save serializes never contains it and cannot damage it.
+   * Reading shows it in a read-only strip above the text; the editing faces let it be edited there. Either
+   * way it is put back by `serializeDocText`, so the document a save serializes never contains it and cannot
+   * damage it.
    */
   const envelope = React.useMemo(
-    // Only the editing faces draw the frontmatter strip; a preview neither reads nor writes it.
-    () => (draft === null || mode === 'view' ? null : parseDocText(draft)),
-    [draft, mode],
+    () => (draft === null ? null : parseDocText(draft)),
+    [draft],
   )
 
   /**
@@ -326,30 +325,44 @@ export function MarkdownEditorPane({
             /* Reading is the *same document*, drawn by the same renderer as editing (`presentation`).
                That is the point of the two faces sharing an engine: what a person reads is what they
                would edit, block for block, so switching faces cannot change what the file says. The
-               width and the padding are the document column's, as before. */
-            <div className="flex-1 min-h-0 overflow-auto">
-              {plainPreview ? (
-                <div className={cn('pb-6', className)}>
-                  <p className="mb-3 text-[12px] text-muted-foreground">{t('preview.largeFilePlain')}</p>
-                  <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-foreground/80">
-                    {draft}
-                  </pre>
-                </div>
-              ) : (
-                <TiptapMarkdownEditor
-                  content={readingText}
-                  presentation
-                  markdownEngine="official"
-                  className={className}
-                  onUrlClick={onUrlClick}
-                  onFileClick={onFileClick}
-                  baseDir={documentDir(src)}
-                  readFileDataUrl={onReadFileDataUrl}
-                  suppressedFenceDrawings={NO_NESTED_DOCUMENTS}
-                  renderLiteralBlock={renderLiteralBlock}
+               width and the padding are the document column's, as before.
+
+               The YAML header is the file's, not the document's: reading draws it read-only above the text,
+               starting collapsed so it does not push the document down. The plain-text fallback below is the
+               whole file already, so it does not get a strip as well. */
+            <>
+              {envelope?.frontmatter && !plainPreview ? (
+                <FrontmatterPanel
+                  frontmatter={envelope.frontmatter}
+                  onChange={() => {}}
+                  readOnly
+                  defaultOpen={false}
                 />
-              )}
-            </div>
+              ) : null}
+              <div className="flex-1 min-h-0 overflow-auto">
+                {plainPreview ? (
+                  <div className={cn('pb-6', className)}>
+                    <p className="mb-3 text-[12px] text-muted-foreground">{t('preview.largeFilePlain')}</p>
+                    <pre className="whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-foreground/80">
+                      {draft}
+                    </pre>
+                  </div>
+                ) : (
+                  <TiptapMarkdownEditor
+                    content={readingText}
+                    presentation
+                    markdownEngine="official"
+                    className={className}
+                    onUrlClick={onUrlClick}
+                    onFileClick={onFileClick}
+                    baseDir={documentDir(src)}
+                    readFileDataUrl={onReadFileDataUrl}
+                    suppressedFenceDrawings={NO_NESTED_DOCUMENTS}
+                    renderLiteralBlock={renderLiteralBlock}
+                  />
+                )}
+              </div>
+            </>
           )}
         </div>
       )}

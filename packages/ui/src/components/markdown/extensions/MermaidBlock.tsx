@@ -67,6 +67,14 @@ export const MermaidBlock = Node.create({
             event.stopPropagation()
             selectNode()
           }}
+          onDoubleClick={(event: React.MouseEvent) => {
+            // The picture is the doorway: a double click opens the fence it is drawn from, the
+            // same editor the pencil opens.
+            if ((event.target as HTMLElement | null)?.closest('button')) return
+            event.preventDefault()
+            event.stopPropagation()
+            handleEditClick()
+          }}
         >
           <RichBlockShell onEdit={handleEditClick} editTitle="Edit Mermaid">
             <MarkdownMermaidBlock code={(node.attrs.code as string) ?? ''} showExpandButton={false} interactive={false} minHeight={140} />

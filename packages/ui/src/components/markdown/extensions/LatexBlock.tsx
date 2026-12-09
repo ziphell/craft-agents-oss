@@ -69,6 +69,12 @@ export const LatexBlock = Node.create({
             event.stopPropagation()
             selectNode()
           }}
+          onDoubleClick={(event: React.MouseEvent) => {
+            if ((event.target as HTMLElement | null)?.closest('button')) return
+            event.preventDefault()
+            event.stopPropagation()
+            handleEditClick()
+          }}
         >
           <RichBlockShell onEdit={handleEditClick} editTitle="Edit LaTeX">
             <MarkdownLatexBlock code={(node.attrs.code as string) ?? ''} />
