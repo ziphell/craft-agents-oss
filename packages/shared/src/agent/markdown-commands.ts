@@ -18,16 +18,18 @@
  * so "block 3" means the same thing to a tool and to the document on screen.
  */
 
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { blockTexts, layoutMarkdown, spliceBlocks } from '../markdown/blocks.ts'
 import { buildFrontmatterRaw, frontmatterInner, parseDocText, serializeDocText } from '../markdown/envelope.ts'
 import { replaceOnce } from '../text/replace-once.ts'
+import { fitImageForReply } from '../media/image-fit.ts'
 import {
   sessionDirOf,
   resolveLocalPath,
   tokenizeCommand,
+  normalizeCommandArg,
   type BrowserCommandImage,
   type BrowserCommandResult,
   type ToolCommandArgs,
@@ -74,6 +76,8 @@ const say = (output: string, failed = false): BrowserCommandResult => ({
  */
 async function shotDocument(args: {
   path: string
+  /** The conversation's folder: a relative `--out` counts from here. */
+  cwd: string
   tokens: string[]
   captureMarkdownShot?: ToolCommandArgs['captureMarkdownShot']
 }): Promise<BrowserCommandResult> {
@@ -110,16 +114,23 @@ async function shotDocument(args: {
   }
 
   const out = flags.get('out')
-  const outDir = out ? resolveLocalPath(out, process.cwd()) : join(tmpdir(), `craft-md-shot-${process.pid}-${Date.now()}`)
+  const outDir = out ? resolveLocalPath(out, args.cwd) : join(tmpdir(), `craft-md-shot-${process.pid}-${Date.now()}`)
   const scratch = !out
   mkdirSync(outDir, { recursive: true })
   try {
     const files = await args.captureMarkdownShot({ path: args.path, width, height, outDir })
     if (!files.length) return say(`Could not draw ${basename(args.path)}.`, true)
-    const images = imagesOf(files)
     const label = `${basename(args.path)} — ${width}×${height}, as the reader draws it`
-    const named = [label, ...files].join(String.fromCharCode(10))
-    return { output: images.length ? label : named, images, appendReleaseHint: false }
+    const images = await imagesOf(files, !scratch)
+    // `--out`: the file is the record, so the reply names it. Without one the picture rides the
+    // reply and the scratch directory is removed below — a path to it would be a path to nothing.
+    if (!scratch) {
+      return { output: [label, ...files].join(String.fromCharCode(10)), images, appendReleaseHint: false }
+    }
+    if (!images.length) {
+      return say(`${label} is too large to show here. Pass \`--out <dir>\` to keep it as a file.`, true)
+    }
+    return { output: label, images, appendReleaseHint: false }
   } catch (error) {
     return say(`${basename(args.path)} could not be drawn: ${error instanceof Error ? error.message : String(error)}`, true)
   } finally {
@@ -127,14 +138,20 @@ async function shotDocument(args: {
   }
 }
 
-/** The pictures that ride the reply, and a path for any that could not fit. */
-function imagesOf(files: string[]): BrowserCommandImage[] {
+/**
+ * The pictures that ride the reply.
+ *
+ * A path is named only when the file outlives the call (`--out`). A picture over the reply's byte
+ * ceiling is downscaled the way `Read` does it rather than dropped; a fit that cannot get small
+ * enough is left to the caller's own message.
+ */
+async function imagesOf(files: string[], withPath: boolean): Promise<BrowserCommandImage[]> {
   const images: BrowserCommandImage[] = []
   for (const path of files) {
     try {
-      const size = statSync(path).size
-      if (size > 3_750_000) continue
-      images.push({ data: readFileSync(path).toString('base64'), mimeType: 'image/png', sizeBytes: size, path })
+      const picture = await fitImageForReply(readFileSync(path))
+      if (!picture) continue
+      images.push({ ...picture, ...(withPath ? { path } : {}) })
     } catch {
       // A picture that vanished is already a path in the text.
     }
@@ -179,9 +196,10 @@ export async function executeMarkdownToolCommand(args: {
   captureMarkdownShot?: ToolCommandArgs['captureMarkdownShot']
 }): Promise<BrowserCommandResult> {
   const cwd = sessionDirOf(args) ?? args.workspaceRootPath ?? process.cwd()
-  const tokens = Array.isArray(args.command)
-    ? args.command.flatMap((part) => tokenizeCommand(part))
-    : tokenizeCommand(args.command ?? '')
+  const commandArg = normalizeCommandArg(args.command)
+  const tokens = Array.isArray(commandArg)
+    ? commandArg.flatMap((part) => tokenizeCommand(part))
+    : tokenizeCommand(commandArg)
 
   const command = tokens[0]?.toLowerCase()
   if (!command || command === 'help' || command === '--help' || command === '-h') return say(markdownHelp())
@@ -206,7 +224,7 @@ export async function executeMarkdownToolCommand(args: {
 
   // Before reading the file: a picture is drawn by the renderer, which reads the document itself.
   if (command === 'shot') {
-    return shotDocument({ path, tokens, captureMarkdownShot: args.captureMarkdownShot })
+    return shotDocument({ path, cwd, tokens, captureMarkdownShot: args.captureMarkdownShot })
   }
 
   let source: string

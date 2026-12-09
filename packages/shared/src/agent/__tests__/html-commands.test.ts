@@ -165,4 +165,19 @@ describe('shot — the page as a picture', () => {
   it('names shot in the help, so a caller can find it', () => {
     expect(htmlHelp()).toContain('shot <file>')
   })
+
+  it('reads the JSON-array spelling a provider may send as one command', async () => {
+    const answer = await executeHtmlToolCommand({
+      // Exactly what `deepseek-flash` sent over an OpenAI-compatible endpoint.
+      command: '["shot", "page.html", "--width", "1000", "--height", "1400"]',
+      workspaceRootPath: dir,
+      captureWebShot: async (request) => {
+        const file = join(request.outDir, 'page.png')
+        writeFileSync(file, Buffer.from('89504e470d0a1a0a', 'hex'))
+        return [file]
+      },
+    })
+    expect(answer.output).toContain('scripts run')
+    expect(answer.images).toHaveLength(1)
+  })
 })

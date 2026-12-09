@@ -313,6 +313,8 @@ function missingHint(
   facts: UnderstandFacts,
   audioOff: boolean,
   pictureOff: boolean,
+  /** The soundtrack exists but could not be read, so the file is not "silent". */
+  soundUnreadable = false,
 ): string {
   const { hasPicture, hasAudio } = facts
 
@@ -334,13 +336,16 @@ function missingHint(
     }
     if (need.asr && !capabilities.asr) missing.push('缺少语音转写')
     if (need.picture && !hasPicture) missing.push(pictureOff ? '画面按 --frames off 未使用' : '文件没有画面')
-    if (need.sound && !hasAudio) missing.push(audioOff ? '声音按 --audio off 未使用' : '文件没有声音')
+    if (need.sound && !hasAudio) {
+      missing.push(audioOff ? '声音按 --audio off 未使用' : soundUnreadable ? '声音没有读出来' : '文件没有声音')
+    }
     return missing.length
       ? `模式「${requested}」不可用：${missing.join('；')}。`
       : `模式「${requested}」在当前文件下不可用。`
   }
 
   if (!hasPicture && !hasAudio) {
+    if (soundUnreadable && !audioOff) return '声音没有读出来。'
     return audioOff ? '文件没有可读的画面，声音按 --audio off 未使用。' : '这个文件没有可读的画面或声音。'
   }
   if (!capabilities.omni) {
@@ -374,7 +379,10 @@ function omniLengthHint(
   budget: OmniAudioBudget,
 ): string {
   const provider = budget.providerName ?? '所选 Omni 服务商'
-  const cap = `${Math.round(budget.maxMs / 60_000)} 分钟`
+  // Whole minutes read naturally ("30 分钟"); anything else keeps its real unit, so a 30-second
+  // limit is not rounded up into a minute the provider never promised.
+  const minutes = budget.maxMs / 60_000
+  const cap = Number.isInteger(minutes) ? `${minutes} 分钟` : durationText(budget.maxMs)
   const asked = requested === 'frames-audio' || requested === 'audio'
   return (
     `${asked ? `模式「${requested}」不可用` : '当前设置不可用'}：` +
@@ -687,6 +695,8 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
   const wav = join(tmpdir(), `craft-understand-${process.pid}-${Date.now()}.wav`)
   let audio: { bytes: Uint8Array; durationMs: number } | null = null
   let windowPcm: WavPcm | null = null
+  /** Why the soundtrack could not be read, when it could not — quoted instead of "no sound". */
+  let audioFailure: string | null = null
   if (options.audio !== false) {
     try {
       await options.fns.extractAudio({ path: options.path, out: wav })
@@ -702,8 +712,9 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
       } else {
         audio = await encodeWavFileToMp3(wav, audioBitrate)
       }
-    } catch {
+    } catch (error) {
       audio = null
+      audioFailure = error instanceof Error ? error.message : String(error)
     } finally {
       try {
         unlinkSync(wav)
@@ -771,9 +782,13 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
               hasPicture: facts.hasPicture,
               hasAudio: facts.hasAudio,
             })
-          : missingHint(requested, capabilities, facts, options.audio === false, pictureOff)
+          : missingHint(requested, capabilities, facts, options.audio === false, pictureOff, Boolean(audioFailure))
+    // The file may well have a soundtrack: if reading it failed, say why instead of letting the
+    // route hint call it "no sound".
+    const wantsSound = requested === 'auto' || requested === 'frames-audio' || requested === 'audio'
+    const soundFailure = audioFailure && wantsSound ? `（音轨读取失败：${audioFailure}）` : ''
     return {
-      output: `Error: ${hint}`,
+      output: `Error: ${hint}${soundFailure}`,
       appendReleaseHint: true,
     }
   }

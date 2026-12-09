@@ -446,6 +446,8 @@ describe('understand_tool', () => {
         path: '/tmp/demo.mp4',
         prompt: 'What happens here?',
         mode: 'frames-audio',
+        // The clip is a minute long; pin the budget so the local settings cannot decide the test.
+        audioBudget: { bytes: 10 * 1024 * 1024, maxMs: 120 * 60_000 },
         capabilities: CAPABILITIES,
         fns: {
           sampleVideo: (async (args: { probeOnly?: boolean }) =>
@@ -479,6 +481,32 @@ describe('understand_tool', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+
+  it('quotes an unreadable soundtrack instead of calling the file silent', async () => {
+    const result = await understandMedia({
+      path: '/tmp/demo.mp4',
+      prompt: 'What happens here?',
+      mode: 'audio',
+      audioBudget: { bytes: 10 * 1024 * 1024, maxMs: 120 * 60_000 },
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: { probeOnly?: boolean }) =>
+          args.probeOnly
+            ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+            : { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('the decoder is not available')
+        },
+      },
+      ask: async () => {
+        throw new Error('the model must not be asked')
+      },
+    })
+
+    expect(result.output).toContain('声音没有读出来')
+    expect(result.output).toContain('the decoder is not available')
+    expect(result.output).not.toContain('文件没有声音')
   })
 
   it('sends a still image as one picture, with no decoding', async () => {

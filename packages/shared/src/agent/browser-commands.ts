@@ -47,6 +47,7 @@ import {
   resolveLocalPath,
   sessionDirOf,
   tokenizeCommand,
+  normalizeCommandArg,
 } from './command-cli.ts';
 
 // ============================================================================
@@ -561,14 +562,15 @@ const runOneCommand = createCommandRunner({
  * page, since every ref collected before it is stale.
  */
 export async function executeBrowserToolCommand(args: ToolCommandArgs): Promise<BrowserCommandResult> {
-  if (Array.isArray(args.command)) {
-    if (args.command.length === 0) {
+  const command = normalizeCommandArg(args.command);
+  if (Array.isArray(command)) {
+    if (command.length === 0) {
       throw new Error('Missing command. Use "--help" to see supported browser_tool commands.');
     }
-    return runOneCommand(args);
+    return runOneCommand({ ...args, command });
   }
 
-  const trimmed = args.command.trim();
+  const trimmed = command.trim();
   if (!trimmed) {
     throw new Error('Missing command. Use "--help" to see supported browser_tool commands.');
   }
@@ -578,7 +580,7 @@ export async function executeBrowserToolCommand(args: ToolCommandArgs): Promise<
     return executeBatchCommands({ ...args, commands });
   }
 
-  return runOneCommand(args);
+  return runOneCommand({ ...args, command });
 }
 
 export function getBrowserToolHelp(): string {

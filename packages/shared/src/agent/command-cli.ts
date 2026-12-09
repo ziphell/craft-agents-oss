@@ -153,6 +153,31 @@ export function tokenizeCommand(input: string): string[] {
 }
 
 /**
+ * A door's `command`, with the JSON-array spelling some models send.
+ *
+ * A command is a string or an array of strings. A model answering a `string | string[]` schema
+ * sometimes picks the string branch and puts the array inside it as one JSON string —
+ * `["shot", "page.html"]` (observed with an OpenAI-compatible endpoint over `deepseek-flash`).
+ * The intent is the array, so it is read as one here; text that merely starts with `[` and is not
+ * a JSON array of strings is left exactly as it was, and fails the way it always did.
+ */
+export function normalizeCommandArg(
+  command: string | string[] | undefined | null,
+): string | string[] {
+  if (!Array.isArray(command) && typeof command !== 'string') return '';
+  if (Array.isArray(command)) return command;
+  const trimmed = command.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return command;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (Array.isArray(parsed) && parsed.every((part) => typeof part === 'string')) return parsed;
+  } catch {
+    // Not JSON: an ordinary command line that happens to start with a bracket.
+  }
+  return command;
+}
+
+/**
  * The same split, with each token's place in the input kept.
  *
  * The only caller that needs the places is the one handing a body its **verbatim** text: an
@@ -612,9 +637,11 @@ export function createCommandRunner(
     // Array mode: use parts directly, no parsing needed. The two forms are read apart rather than
     // through one ternary, because what each one can answer differs (`span`s only exist for the
     // string form) and a narrowing lost is a `string | string[]` for the rest of the runner.
-    const source = Array.isArray(args.command) ? '' : args.command.trim();
-    const spans = Array.isArray(args.command) ? null : tokenizeCommandSpans(source);
-    const raw = spans ? spans.map((span) => span.text) : [...args.command];
+    // `normalizeCommandArg` first: a provider that serialised the array as JSON is array mode.
+    const command = normalizeCommandArg(args.command);
+    const source = Array.isArray(command) ? '' : command.trim();
+    const spans = Array.isArray(command) ? null : tokenizeCommandSpans(source);
+    const raw = spans ? spans.map((span) => span.text) : [...command];
     // The global flags come off the line before any body sees it, and off its **text** here too:
     // a body that runs its argument as code has to be handed the line without them, or it would
     // execute `--tab tab-2` as part of the program (see `ToolCommandContext.rawCommand`).

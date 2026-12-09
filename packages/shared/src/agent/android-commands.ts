@@ -26,6 +26,7 @@ import { getSessionPath } from '../sessions/storage.ts'
 import {
   type BrowserCommandImage,
   formatBytes,
+  normalizeCommandArg,
   requiredDurationOption,
   sessionDirOf,
 } from './command-cli.ts'
@@ -168,7 +169,8 @@ export async function executeAndroidToolCommand(options: {
   /** Needed only for `record-start`: the conversation's `records/` is where recordings land. */
   sessionId?: string
 }): Promise<AndroidToolResult> {
-  const commands = (Array.isArray(options.command) ? options.command : [options.command])
+  const command = normalizeCommandArg(options.command)
+  const commands = (Array.isArray(command) ? command : [command])
     .map((entry) => entry.trim())
     .filter(Boolean)
   if (commands.length === 0) fail('No command given.')

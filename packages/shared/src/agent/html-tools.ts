@@ -22,7 +22,10 @@ import type { ToolCommandArgs } from './command-cli.ts';
 
 // Tool result type - matches MCP CallToolResult content blocks
 type ToolResult = {
-  content: Array<{ type: 'text'; text: string }>;
+  content: Array<
+    | { type: 'text'; text: string }
+    | { type: 'image'; data: string; mimeType: string }
+  >;
   isError?: boolean;
 };
 
@@ -83,6 +86,17 @@ export function createHtmlTools(options: HtmlToolOptions) {
             applyEdit: options.applyEdit,
             captureWebShot: options.captureWebShot,
           });
+          // A shot's picture rides the reply the way `office_tool`'s rendered page does: the model
+          // sees the page, not a description of it. The text still names anything that did not fit.
+          const images = result.images ?? (result.image ? [result.image] : []);
+          if (images.length) {
+            return {
+              content: [
+                { type: 'text' as const, text: result.output },
+                ...images.map((image) => ({ type: 'image' as const, data: image.data, mimeType: image.mimeType })),
+              ],
+            };
+          }
           // A refusal is words, not an exception: the command line says what it could not do and
           // the model reads that. `isError` is reserved for a command that threw.
           return successResponse(result.output);

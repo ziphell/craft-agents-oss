@@ -20,7 +20,7 @@
  */
 
 import type { BrowserCommandImage } from './command-cli.ts'
-import { sessionDirOf } from './command-cli.ts'
+import { sessionDirOf, normalizeCommandArg } from './command-cli.ts'
 import { writeScreenshotBytes } from './screenshot-file.ts'
 import type {
   ComputerActionOutcome,
@@ -494,7 +494,8 @@ async function runOne(
 export async function executeComputerToolCommand(
   opts: ComputerToolCommandArgs,
 ): Promise<ComputerToolCommandResult> {
-  const lines = Array.isArray(opts.command) ? opts.command : [opts.command]
+  const command = normalizeCommandArg(opts.command)
+  const lines = Array.isArray(command) ? command : [command]
   if (lines.length === 0) throw new Error('No command given.')
   const outputs: string[] = []
   const images: BrowserCommandImage[] = []

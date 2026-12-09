@@ -13,14 +13,16 @@
  * Read-only for now, and deliberately shaped like `markdown_tool blocks`: name it before you change it.
  */
 
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { indexHtml, patchElementHtml, replaceOnce } from '../html/source-edits.ts'
+import { fitImageForReply } from '../media/image-fit.ts'
 import {
   sessionDirOf,
   resolveLocalPath,
   tokenizeCommand,
+  normalizeCommandArg,
   type BrowserCommandImage,
   type BrowserCommandResult,
   type ToolCommandArgs,
@@ -55,17 +57,23 @@ const say = (output: string, failed = false): BrowserCommandResult => ({
   appendReleaseHint: failed,
 })
 
-/** 5 MB is the API's limit for an image once encoded; base64 inflates by 4/3. */
-const MAX_IMAGE_BYTES = 3_750_000
-
-/** The pictures that ride the reply, and a path for any that could not. */
-function imagesOf(files: string[]): BrowserCommandImage[] {
+/**
+ * The pictures that ride the reply.
+ *
+ * `withPath` is for a picture the caller keeps (`--out`): the file outlives the call, so naming it
+ * is useful. A scratch picture is deleted before the reply leaves, so naming it would hand back a
+ * dead path — the bytes are the whole answer.
+ *
+ * A picture over the reply's byte ceiling is downscaled the way `Read` does it rather than dropped;
+ * a fit that cannot get small enough is left to the caller's own message.
+ */
+async function imagesOf(files: string[], withPath: boolean): Promise<BrowserCommandImage[]> {
   const images: BrowserCommandImage[] = []
   for (const path of files) {
     try {
-      const size = statSync(path).size
-      if (size > MAX_IMAGE_BYTES) continue
-      images.push({ data: readFileSync(path).toString('base64'), mimeType: 'image/png', sizeBytes: size, path })
+      const picture = await fitImageForReply(readFileSync(path))
+      if (!picture) continue
+      images.push({ ...picture, ...(withPath ? { path } : {}) })
     } catch {
       // A picture that vanished is already a path in the text.
     }
@@ -83,6 +91,8 @@ function imagesOf(files: string[]): BrowserCommandImage[] {
  */
 async function shotPage(args: {
   path: string
+  /** The conversation's folder: a relative `--out` counts from here. */
+  cwd: string
   tokens: string[]
   captureWebShot?: ToolCommandArgs['captureWebShot']
 }): Promise<BrowserCommandResult> {
@@ -123,18 +133,24 @@ async function shotPage(args: {
   }
 
   const out = flags.get('out')
-  const outDir = out ? resolveLocalPath(out, process.cwd()) : join(tmpdir(), `craft-shot-${process.pid}-${Date.now()}`)
+  const outDir = out ? resolveLocalPath(out, args.cwd) : join(tmpdir(), `craft-shot-${process.pid}-${Date.now()}`)
   const scratch = !out
   // The host writes into the directory it is given; a scratch one is ours to create.
   mkdirSync(outDir, { recursive: true })
   try {
     const files = await args.captureWebShot({ path: args.path, width, height, outDir })
     if (!files.length) return say(`Could not draw ${basename(args.path)}.`, true)
-    const images = imagesOf(files)
     const label = `${basename(args.path)} — ${width}×${height}, scripts run`
-    // When a picture is too large to ride the reply, its path is still what `Read` needs.
-    const named = [label, ...files].join(String.fromCharCode(10))
-    return { output: images.length ? label : named, images, appendReleaseHint: false }
+    const images = await imagesOf(files, !scratch)
+    // `--out`: the file is the record, so the reply names it. Without one the picture rides the
+    // reply and the scratch directory is removed below — a path to it would be a path to nothing.
+    if (!scratch) {
+      return { output: [label, ...files].join(String.fromCharCode(10)), images, appendReleaseHint: false }
+    }
+    if (!images.length) {
+      return say(`${label} is too large to show here. Pass \`--out <dir>\` to keep it as a file.`, true)
+    }
+    return { output: label, images, appendReleaseHint: false }
   } catch (error) {
     return say(`${basename(args.path)} could not be drawn: ${error instanceof Error ? error.message : String(error)}`, true)
   } finally {
@@ -155,9 +171,10 @@ export async function executeHtmlToolCommand(args: {
   captureWebShot?: ToolCommandArgs['captureWebShot']
 }): Promise<BrowserCommandResult> {
   const cwd = sessionDirOf(args) ?? args.workspaceRootPath ?? process.cwd()
-  const tokens = Array.isArray(args.command)
-    ? args.command.flatMap((part) => tokenizeCommand(part))
-    : tokenizeCommand(args.command ?? '')
+  const commandArg = normalizeCommandArg(args.command)
+  const tokens = Array.isArray(commandArg)
+    ? commandArg.flatMap((part) => tokenizeCommand(part))
+    : tokenizeCommand(commandArg)
 
   const command = tokens[0]?.toLowerCase()
   if (!command || command === 'help' || command === '--help' || command === '-h') return say(htmlHelp())
@@ -173,7 +190,7 @@ export async function executeHtmlToolCommand(args: {
   if (!file) return say(command + ' needs a file: `' + command + ' <file>`.', true)
   const path = resolveLocalPath(file, cwd)
 
-  if (command === 'shot') return shotPage({ path, tokens, captureWebShot: args.captureWebShot })
+  if (command === 'shot') return shotPage({ path, cwd, tokens, captureWebShot: args.captureWebShot })
 
   let source: string
   try {

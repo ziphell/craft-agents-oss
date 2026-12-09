@@ -44,11 +44,13 @@ import { basename, dirname, join, resolve } from 'node:path'
 import {
   sessionDirOf,
   tokenizeCommand,
+  normalizeCommandArg,
   resolveLocalPath,
   type BrowserCommandImage,
   type BrowserCommandResult,
 } from './command-cli.ts'
 import { PDF_VERBS, pageNeedsOcr, pdfHelp, pdfPageStats, runPdfCommand } from './office-pdf-commands.ts'
+import { fitImageForReply } from '../media/image-fit.ts'
 import {
   officeDomainForCommand,
   officeDomainOf,
@@ -330,18 +332,23 @@ function refuseTooBig(file: string, cwd: string): { kind: 'say'; output: string 
   }
 }
 
-/** 5 MB is the API's hard limit for an image once encoded; base64 inflates by 4/3. */
-const MAX_RENDER_IMAGE_BYTES = 3_750_000
-
-/** The rendered pages, ready to ride the reply. Too large a page stays a path in the text. */
-function pageImages(pages: string[]): BrowserCommandImage[] {
+/**
+ * The rendered pages, ready to ride the reply.
+ *
+ * `withPath` is for pages the caller keeps (`--out`). A scratch render is deleted before the reply
+ * leaves, so naming its files would hand back dead paths — the bytes are the whole answer.
+ *
+ * A page over the reply's byte ceiling is downscaled the way `Read` does it rather than dropped; a
+ * fit that cannot get small enough is left as a path in the text.
+ */
+async function pageImages(pages: string[], withPath: boolean): Promise<BrowserCommandImage[]> {
   const images: BrowserCommandImage[] = []
   for (const path of pages) {
     if (images.length >= MAX_RENDER_IMAGES) break
     try {
-      const stats = statSync(path)
-      if (stats.size > MAX_RENDER_IMAGE_BYTES) continue
-      images.push({ data: readFileSync(path).toString('base64'), mimeType: 'image/png', sizeBytes: stats.size, path })
+      const picture = await fitImageForReply(readFileSync(path))
+      if (!picture) continue
+      images.push({ ...picture, ...(withPath ? { path } : {}) })
     } catch {
       // A page that vanished is already a path in the text; it is not a reason to fail the command.
     }
@@ -1896,6 +1903,9 @@ export async function executeOfficeToolCommand(
     tool?: string
   },
 ): Promise<BrowserCommandResult> {
+  // A provider that serialised an array command as JSON is still an array command; every helper
+  // below reads `args.command`, so it is normalised once here.
+  args = { ...args, command: normalizeCommandArg(args.command) }
   const wrongDoor = doorRefusal(args.command, args.tool)
   if (wrongDoor) return say(wrongDoor)
 
@@ -1958,12 +1968,14 @@ export async function executeOfficeToolCommand(
     try {
       const files = await args.capturePages({ ...plan.capture, outDir: plan.list })
       if (files.length) {
-        const images = pageImages(files)
+        const images = await pageImages(files, !plan.ephemeral)
         const label = `${basename(plan.capture.path)} page ${plan.capture.page + 1}`
-        // When the picture could not ride the reply it is still a path to `Read`.
+        // When the picture could not ride the reply it is still a path to `Read` — unless the
+        // directory is a scratch one, which is removed below.
         const named = files.map((page) => `  ${page}`).join(String.fromCharCode(10))
+        const tooLarge = `${label} is too large to show here. Pass \`--out <dir>\` to keep it as a file.`
         return {
-          output: images.length ? label : `${label}${String.fromCharCode(10)}${named}`,
+          output: images.length ? label : plan.ephemeral ? tooLarge : `${label}${String.fromCharCode(10)}${named}`,
           images,
           appendReleaseHint: false,
         }
@@ -2007,7 +2019,7 @@ export async function executeOfficeToolCommand(
   // A look, not an output: the pictures ride the reply and the scratch directory goes away.
   if (plan.list && plan.ephemeral) {
     try {
-      return { ...result, images: pageImages(pagesIn(plan.list)) }
+      return { ...result, images: await pageImages(pagesIn(plan.list), false) }
     } finally {
       rmSync(plan.list, { recursive: true, force: true })
     }
@@ -2015,7 +2027,7 @@ export async function executeOfficeToolCommand(
 
   if (plan.list) {
     const pages = pagesIn(plan.list)
-    const images = pageImages(pages)
+    const images = await pageImages(pages, true)
     const named = /\.png/i.test(result.output)
     const text =
       pages.length && !named

@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { dirname, extname } from 'node:path'
-import { tokenizeCommand } from './command-cli.ts'
+import { normalizeCommandArg, tokenizeCommand } from './command-cli.ts'
 import { resolveToolPath, type ToolPathContext } from './command-cli.ts'
 import {
   applyOps,
@@ -148,7 +148,8 @@ const FLAGS_WITH_VALUE = new Set([
 ])
 
 function parseCommand(command: string | string[]): ParsedCommand {
-  const parts = Array.isArray(command) ? [...command] : tokenizeCommand(command)
+  const normalized = normalizeCommandArg(command)
+  const parts = Array.isArray(normalized) ? [...normalized] : tokenizeCommand(normalized)
   const positional: string[] = []
   for (let index = 0; index < parts.length; index += 1) {
     const part = parts[index] ?? ''

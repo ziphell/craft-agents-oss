@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { tokenizeCommand } from '../command-cli.ts'
+import { normalizeCommandArg, tokenizeCommand } from '../command-cli.ts'
 
 /**
  * The command line is shared by every pane door, and it is typed on Windows as often as not.
@@ -31,5 +31,30 @@ describe('tokenizeCommand > paths and escapes', () => {
 
   it('still honours quotes around text', () => {
     expect(tokenizeCommand('type "hello world"')).toEqual(['type', 'hello world'])
+  })
+})
+
+/**
+ * Some models answer a `string | string[]` schema by picking the string branch and putting the
+ * array in it as JSON. The intent is the array, so a door reads it as one instead of splitting it
+ * into `["[shot,", …]` (observed on a real `html_tool shot` call).
+ */
+describe('normalizeCommandArg > the JSON-array spelling', () => {
+  it('reads a JSON array of strings as the array it is', () => {
+    const raw = '["shot", "data/sample.html", "--width", "1000", "--height", "1400"]'
+    expect(normalizeCommandArg(raw)).toEqual(['shot', 'data/sample.html', '--width', '1000', '--height', '1400'])
+  })
+
+  it('leaves a plain command line exactly as it was', () => {
+    expect(normalizeCommandArg('shot data/sample.html --width 1000')).toBe('shot data/sample.html --width 1000')
+  })
+
+  it('leaves text that only starts with a bracket alone', () => {
+    expect(normalizeCommandArg('[not json')).toBe('[not json')
+    expect(normalizeCommandArg('["ok", 2]')).toBe('["ok", 2]')
+  })
+
+  it('passes an array through untouched', () => {
+    expect(normalizeCommandArg(['shot', 'page.html'])).toEqual(['shot', 'page.html'])
   })
 })

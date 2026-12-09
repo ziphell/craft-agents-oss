@@ -20,7 +20,7 @@ import {
   resolveFilePath,
   type ContentFolders,
 } from './content-paths.ts'
-import { tokenizeCommand, type BrowserCommandResult } from './command-cli.ts'
+import { tokenizeCommand, normalizeCommandArg, type BrowserCommandResult } from './command-cli.ts'
 import { transcribeRecording, type TranscribeFacts, type TranscribeOutcome } from './asr-engine.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
 
@@ -191,7 +191,8 @@ export interface AsrCommandArgs {
 }
 
 export async function executeAsrToolCommand(args: AsrCommandArgs): Promise<BrowserCommandResult> {
-  const tokens = Array.isArray(args.command) ? args.command : tokenizeCommand(args.command ?? '')
+  const commandArg = normalizeCommandArg(args.command)
+  const tokens = Array.isArray(commandArg) ? commandArg : tokenizeCommand(commandArg)
   const command = tokens[0]?.toLowerCase()
   if (!command || command === 'help' || command === '--help' || command === '-h') {
     return say(asrHelp())
