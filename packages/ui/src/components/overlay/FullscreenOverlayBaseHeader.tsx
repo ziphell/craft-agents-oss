@@ -200,6 +200,15 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
     </>
   )
 
+  /**
+   * A row with no icon keeps the icon's column.
+   *
+   * The left-click menu is covered by the shared alignment rule, but these items are raw Radix
+   * items (this package cannot import the app's menu wrappers), so the spacer is drawn here: same
+   * width as the 3.5 icons beside it, so every label starts at the same place.
+   */
+  const iconSpacer = <span aria-hidden className="h-3.5 w-3.5 shrink-0" />
+
   const contextItems = (
     <>
       {canOpen && (
@@ -210,15 +219,18 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
       )}
       {onOpenFileInAppBrowser && (
         <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleAppBrowser}>
+          {iconSpacer}
           {appBrowserLabel}
         </ContextMenu.Item>
       )}
       {opensInSystemBrowser && (
         <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleSystemBrowser}>
+          {iconSpacer}
           {systemBrowserLabel}
         </ContextMenu.Item>
       )}
       <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleCopyPath}>
+        {iconSpacer}
         {t('common.copyPath')}
       </ContextMenu.Item>
       {onRevealInFinder && (
