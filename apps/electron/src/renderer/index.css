@@ -1511,7 +1511,8 @@ html.dark[data-scenic] .fullscreen-overlay-background {
 
 .popover-styled:has([data-slot='context-menu-item'] > svg:first-child)
   [data-slot='context-menu-item']:not([data-inset]):not(:has(> svg:first-child)) {
-  padding-inline-start: 2.125rem;
+  /* The icon row's own sum: px-2 + a 3.5 icon + gap-2 — the same column a left-click menu keeps. */
+  padding-inline-start: 1.875rem;
 }
 
 /* Constrain floating elements (dropdowns, selects) in narrow panel containers */
