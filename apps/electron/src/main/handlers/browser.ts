@@ -215,6 +215,10 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     const isLocalWindow = !ctx.clientId || (server.isLocalClient?.(ctx.clientId) ?? true)
     const workspaceId = ctx.workspaceId
       ?? (isLocalWindow ? windowManager?.getWorkspaceForWindow(ctx.webContentsId!) : null)
+    // The path is absolute by the time it gets here: the click site resolved it against the
+    // folder the work happens in (a conversation's own folder, a document's `baseDir`). A relative
+    // path arriving here is a caller bug, and `validateFilePath` says so instead of guessing a
+    // base — the workspace root is not the folder a session's files live in.
     // `trusted` is the person's answer after being told the link points outside the boundary or
     // at a sensitive file; only that confirmed open skips the policy, and it still realpaths.
     const filePath = trusted

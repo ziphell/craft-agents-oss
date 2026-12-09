@@ -381,6 +381,8 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
 
       setLinkMenu({
         kind: 'file',
+        // Left as the host gave it: the host that knows the session resolves a relative link
+        // against the conversation's folder first. A server-side fallback would only guess.
         target: path,
         x,
         y,
