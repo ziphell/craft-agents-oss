@@ -5516,7 +5516,7 @@ describe('BrowserPaneManager', () => {
    */
   describe('the page context menu', () => {
     /** A right click as Electron reports it, delivered to the manager's own listener. */
-    function pageRightClick(instanceId: string, params: Record<string, unknown>): any {
+    function pageRightClick(instanceId: string, params: Record<string, unknown>, pageUrl = 'https://example.com/'): any {
       manager.createInstance(instanceId)
       const instance = (manager as any).instances.get(instanceId)
       const pageTab = tab(instance)
@@ -5524,7 +5524,7 @@ describe('BrowserPaneManager', () => {
       // A real page, not the built-in new-tab document: our own surfaces are deliberately left
       // to the chrome, so the click has to land on a page somebody else wrote.
       pageTab.internalPage = undefined
-      pageTab.currentUrl = 'https://example.com/'
+      pageTab.currentUrl = pageUrl
       pageWc._listeners['context-menu'][0](
         { preventDefault: mock(() => {}) },
         {
@@ -5601,6 +5601,25 @@ describe('BrowserPaneManager', () => {
       // The local picture is read by path — its bytes are on this disk, not behind a URL.
       expect(mockNativeImageFromPath).toHaveBeenCalledWith(expect.stringMatching(/photo\.png$/))
       expect(mockClipboardWriteImage).toHaveBeenCalled()
+    })
+
+    it('opens the local page itself in the system browser, not refusing its file: address', async () => {
+      manager.registerToolbarIpc()
+      // A real absolute address for this platform, as in the copy-image test above.
+      const pagePath = join(tmpdir(), 'page.html')
+      const pageUrl = pathToFileURL(pagePath).href
+      pageRightClick('ctx-local-page', {}, pageUrl)
+
+      const action = (
+        mockIpcMainHandle.mock.calls as unknown as Array<[string, (...args: any[]) => Promise<void>]>
+      ).find(([name]) => name === 'browser-toolbar:context-menu-action')?.[1]
+      if (!action) throw new Error('Expected browser-toolbar:context-menu-action IPC registration')
+
+      await action({}, 'ctx-local-page', 'open-page-system')
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      // The page's own `file:` address goes to the OS — the one place that scheme is handed over.
+      expect(mockShellOpenExternal).toHaveBeenCalledWith(pageUrl)
     })
 
     it('shows view-source: as a document of this app, while the tab keeps the address asked for', async () => {

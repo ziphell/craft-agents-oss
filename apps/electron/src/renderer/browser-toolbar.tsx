@@ -1382,6 +1382,18 @@ function BrowserToolbarApp() {
   const srcIsVideo = contextMenu?.mediaType === 'video'
   const srcIsAudio = contextMenu?.mediaType === 'audio'
   const srcIsPicture = !srcIsVideo && !srcIsAudio
+  /**
+   * Whether the page on screen is one the system browser can take.
+   *
+   * A web page is; a local page only when it is an HTML document. A local picture, clip, PDF or
+   * folder is a file the system opens with whatever it associates with that kind of file, so
+   * "open in system browser" would not be the system browser there — the row is left out.
+   */
+  const pageOpensInSystemBrowser = (() => {
+    const target = (contextMenu?.pageURL ?? '').replace(/^view-source:/i, '')
+    if (/^https?:/i.test(target)) return true
+    return /^file:/i.test(target) && /\.html?$/i.test(target.split(/[?#]/)[0] ?? '')
+  })()
   /** The address field's selection when its menu opened: cut and copy need one. */
   const addressSelection = addressSelectionRef.current
   const canCutOrCopy = !!addressSelection && addressSelection.start !== addressSelection.end
@@ -1857,9 +1869,11 @@ function BrowserToolbarApp() {
                     {t('common.reload')}
                   </StyledDropdownMenuItem>
                   <StyledDropdownMenuSeparator />
-                  <StyledDropdownMenuItem onSelect={() => runContextMenuAction('open-page-system')}>
-                    {t('browser.contextMenu.openPageInSystemBrowser')}
-                  </StyledDropdownMenuItem>
+                  {pageOpensInSystemBrowser && (
+                    <StyledDropdownMenuItem onSelect={() => runContextMenuAction('open-page-system')}>
+                      {t('browser.contextMenu.openPageInSystemBrowser')}
+                    </StyledDropdownMenuItem>
+                  )}
                   <StyledDropdownMenuItem onSelect={() => runContextMenuAction('copy-page-address')}>
                     <Copy className="h-3.5 w-3.5" />
                     {t('browser.contextMenu.copyPageAddress')}

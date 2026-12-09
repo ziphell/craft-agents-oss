@@ -4539,11 +4539,20 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         case 'copy-page-address':
           writeClipboard(menu.pageURL)
           break
-        case 'open-page-system':
+        case 'open-page-system': {
           // A source view's address is `view-source:<page>`; the system browser is asked for the
           // page itself, not for a scheme it cannot load.
-          this.openPageAddress(instance, viewSourceTargetOf(menu.pageURL) ?? menu.pageURL, true)
+          const target = viewSourceTargetOf(menu.pageURL) ?? menu.pageURL
+          // A local image or document opened in this window has a `file:` address, which the
+          // system opener refuses on purpose (see `classifyExternalUrl`). It still leaves through
+          // the file gate, the way every read of this machine's disk does.
+          if (/^file:/i.test(target)) {
+            void this.openLocalPageExternally(target)
+            break
+          }
+          this.openPageAddress(instance, target, true)
           break
+        }
         case 'view-source':
           // A source view has no source of its own to show; the row is drawn disabled, and this
           // is the same rule on the side that performs it.
@@ -4656,6 +4665,22 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     void shell.openExternal(url).catch((error) => {
       mainLog.warn(`[browser-pane] failed to open page context url: ${error instanceof Error ? error.message : String(error)}`)
     })
+  }
+
+  /**
+   * Hand the local page this window is showing to the person's own browser.
+   *
+   * `file:` is the scheme the system opener refuses for an address a *page* named (see
+   * `classifyExternalUrl`). This is the page's own address — the file this window already holds —
+   * so it goes out the way the app's other "open in system browser" answers do: as a `file:` URL,
+   * which the OS opens with the program associated with that document (a browser, for HTML).
+   */
+  private async openLocalPageExternally(url: string): Promise<void> {
+    try {
+      await shell.openExternal(url)
+    } catch (error) {
+      mainLog.warn(`[browser-pane] failed to open local page: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /**

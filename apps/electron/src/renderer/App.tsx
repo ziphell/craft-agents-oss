@@ -2895,9 +2895,13 @@ export default function App() {
     onOpenFileInAppBrowser: (path: string) => {
       void openFileInAppBrowser(path)
     },
-    onOpenFileInSystemBrowser: (path: string) => {
-      void openFileInSystemBrowser(path)
-    },
+    // A browser tab is already the person's own browser, and a hub file has no address to give
+    // it — the row is absent here rather than calling a handler no server has.
+    onOpenFileInSystemBrowser: isWebUI
+      ? undefined
+      : (path: string) => {
+          void openFileInSystemBrowser(path)
+        },
     // Hand an element from the visual HTML editor to the conversation's composer
     onSendToChat: sendHtmlSelectionToChat,
     // The origin the bundled drawio editor is served at (used by drawio-preview blocks).

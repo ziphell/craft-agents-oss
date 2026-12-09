@@ -140,9 +140,11 @@ export function LinkActionMenu({
         <StyledDropdownMenuItem onSelect={() => onOpenFileInAppBrowser(secondaryLink.path)}>
           {t('linkMenu.openInAppBrowser')}
         </StyledDropdownMenuItem>
-        <StyledDropdownMenuItem onSelect={() => onOpenFileInSystemBrowser(secondaryLink.path)}>
-          {t('linkMenu.openInSystemBrowser')}
-        </StyledDropdownMenuItem>
+        {opensInBrowser(secondaryLink.path) && (
+          <StyledDropdownMenuItem onSelect={() => onOpenFileInSystemBrowser(secondaryLink.path)}>
+            {t('linkMenu.openInSystemBrowser')}
+          </StyledDropdownMenuItem>
+        )}
         <StyledDropdownMenuItem onSelect={() => copyAddress(secondaryLink.path)}>
           {t('common.copyPath')}
         </StyledDropdownMenuItem>
@@ -227,9 +229,6 @@ export function LinkActionMenu({
                 <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(shown.target)}>
                   {t('linkMenu.openInAppBrowser')}
                 </StyledDropdownMenuItem>
-                <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInSystemBrowser(shown.target)}>
-                  {t('linkMenu.openInSystemBrowser')}
-                </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem onSelect={copyPath}>
                   {t('common.copyPath')}
                 </StyledDropdownMenuItem>
@@ -281,9 +280,6 @@ export function LinkActionMenu({
                     </StyledDropdownMenuItem>
                     <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(shown.target)}>
                       {t('linkMenu.openInAppBrowser')}
-                    </StyledDropdownMenuItem>
-                    <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInSystemBrowser(shown.target)}>
-                      {t('linkMenu.openInSystemBrowser')}
                     </StyledDropdownMenuItem>
                   </>
                 )}

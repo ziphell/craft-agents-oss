@@ -22,6 +22,7 @@ import {
   StyledDropdownMenuItem,
 } from '../ui/StyledDropdown'
 import { usePlatform } from '../../context/PlatformContext'
+import { classifyFile } from '../../lib/file-classification'
 import { cn } from '../../lib/utils'
 
 /** Structured type badge — tool/format indicator (e.g. "Read", "Image", "Bash") */
@@ -151,6 +152,13 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
   }, [onOpenFileInSystemBrowser, filePath])
 
   /**
+   * The system-browser row is for an HTML document: that is the kind of file a browser opens.
+   * Anything else — a picture, a clip, a PDF, a folder — is handed to the app the OS associates
+   * with it, which is not the system browser, so the row would be mislabelled.
+   */
+  const opensInSystemBrowser = !!onOpenFileInSystemBrowser && classifyFile(filePath).type === 'html'
+
+  /**
    * Put the path itself on the clipboard.
    *
    * Every preview has one — the badge only exists because there is a file — so this row is always
@@ -175,7 +183,7 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
           {appBrowserLabel}
         </StyledDropdownMenuItem>
       )}
-      {onOpenFileInSystemBrowser && (
+      {opensInSystemBrowser && (
         <StyledDropdownMenuItem onSelect={handleSystemBrowser}>
           {systemBrowserLabel}
         </StyledDropdownMenuItem>
@@ -205,7 +213,7 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
           {appBrowserLabel}
         </ContextMenu.Item>
       )}
-      {onOpenFileInSystemBrowser && (
+      {opensInSystemBrowser && (
         <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleSystemBrowser}>
           {systemBrowserLabel}
         </ContextMenu.Item>
