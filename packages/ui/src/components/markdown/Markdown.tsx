@@ -393,7 +393,7 @@ function createComponents(
           className={
             filePath
               ? 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle bg-accent/10 text-accent no-underline hover:bg-accent/15 transition-colors cursor-pointer'
-              : 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle border border-accent/35 text-accent no-underline hover:border-accent/60 hover:underline transition-colors cursor-pointer'
+              : 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle border border-border text-accent no-underline hover:underline transition-colors cursor-pointer'
           }
         >
           {children}

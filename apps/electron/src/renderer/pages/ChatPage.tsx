@@ -420,10 +420,32 @@ const ChatPage = React.memo(function ChatPage({ sessionId, assistantHeader }: Ch
         return `${cleanedBase}${separator}${cleanedPath}`
       })()
 
+      // A right click only opens the menu. The "closest match" search below belongs to opening
+      // a path that is not there — not to choosing a menu subject — and a menu for a file the
+      // link never named (with a toast saying it was "opened") is the reported surprise.
+      if (click?.button === 'right') {
+        onOpenFile(resolved, click)
+        return
+      }
+
       // Smart fallback for missing files in AI output:
       // if the exact path doesn't exist, search nearby for same basename
       // (e.g. markdown/linkify.test.ts -> markdown/__tests__/linkify.test.ts).
       if (isAbsolutePath(resolved)) {
+        // If the path is already there, it is the answer. Skipping this check made the fallback
+        // decide for us: the search builds paths with the platform separator, so a link written
+        // `C:/x/plan.md` never string-matched the `C:\x\plan.md` result — and a lone same-name
+        // file was then opened with a closest-match toast for a path that existed all along.
+        try {
+          const verdict = await window.electronAPI.checkFilePath(resolved)
+          if (verdict.exists) {
+            onOpenFile(resolved, click)
+            return
+          }
+        } catch {
+          // Existence check is best-effort; the search below can still find a match.
+        }
+
         // Backslash-aware so the fallback also runs for `C:\…` paths (#922)
         const lastSlash = Math.max(resolved.lastIndexOf('/'), resolved.lastIndexOf('\\'))
         if (lastSlash > 0 && lastSlash < resolved.length - 1) {
