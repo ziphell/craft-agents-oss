@@ -2247,23 +2247,18 @@ export default function App() {
     }
   }, [t])
 
-  const openFileInBrowser = useCallback(async (path: string) => {    // A file on the workspace's server has no local address to give the system browser: the
+  const openFileInBrowser = useCallback(async (path: string) => {
+    // A file on the workspace's server has no local address to give the system browser: the
     // server's browser is the only place it can become a page, so the setting only decides
     // which browser a *local* file opens in.
     if (usesServerBrowser || await shouldOpenFileInAppBrowser()) {
       await openFileInAppBrowser(path)
       return
     }
-
-    if (!(await confirmPathForAction(path))) return
-    try {
-      await window.electronAPI.openFile(path, isPathConfirmed(path))
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
-      console.error('Failed to open file:', error)
-      toast.error(t('toast.failedToOpenFile'), { description: message })
-    }
-  }, [t, usesServerBrowser, openFileInAppBrowser, confirmPathForAction])
+    // The setting's other half is the person's own browser — the same answer the explicit row
+    // gives, so the vague "Open" and "Open in System Browser" cannot drift apart.
+    await openFileInSystemBrowser(path)
+  }, [usesServerBrowser, openFileInAppBrowser, openFileInSystemBrowser])
 
   const connectionState = useTransportConnectionState()
   const showTransportConnectionBanner = shouldShowTransportConnectionBanner(connectionState)
@@ -2765,6 +2760,13 @@ export default function App() {
     onOpenFileInBrowser: (path: string) => {
       void openFileInBrowser(path)
     },
+    // The menu's two explicit browser rows say where, so no setting is consulted.
+    onOpenFileInAppBrowser: (path: string) => {
+      void openFileInAppBrowser(path)
+    },
+    onOpenFileInSystemBrowser: (path: string) => {
+      void openFileInSystemBrowser(path)
+    },
     // Hand an element from the visual HTML editor to the conversation's composer
     onSendToChat: sendHtmlSelectionToChat,
     // The origin the bundled drawio editor is served at (used by drawio-preview blocks).
@@ -2822,7 +2824,7 @@ export default function App() {
       setCaptionButtonsVisible(visible)
       window.electronAPI.setTrafficLightsVisible(visible)
     },
-  }), [handleOpenFile, handleOpenUrl, openFileInBrowser, linkInterceptor.openFileExternal, sendHtmlSelectionToChat, isRemoteWindow])
+  }), [handleOpenFile, handleOpenUrl, openFileInBrowser, openFileInAppBrowser, openFileInSystemBrowser, linkInterceptor.openFileExternal, sendHtmlSelectionToChat, isRemoteWindow])
 
   // Loading state - show splash screen
   if (appState === 'loading') {

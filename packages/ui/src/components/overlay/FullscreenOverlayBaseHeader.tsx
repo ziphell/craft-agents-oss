@@ -13,7 +13,7 @@
 import { useState, useCallback, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import * as ContextMenu from '@radix-ui/react-context-menu'
-import { Check, Copy, ExternalLink, FolderOpen, Globe, type LucideIcon } from 'lucide-react'
+import { AppWindow, Check, Copy, ExternalLink, FolderOpen, Globe, type LucideIcon } from 'lucide-react'
 import { PreviewHeader, PreviewHeaderBadge, type PreviewBadgeVariant } from '../ui/PreviewHeader'
 import {
   DropdownMenu,
@@ -49,12 +49,16 @@ export interface FullscreenOverlayBaseHeaderProps {
   /** When provided, renders a built-in copy button (matching close button style) */
   copyContent?: string
   /**
-   * Open this file in a browser — a menu item on the file badge, beside "Open" and "Reveal".
+   * The generic Open's browser behaviour, when this file has one.
+   *
+   * "Open" is the ambiguous row: for an HTML page it means "open it where I usually open pages",
+   * which is the person's link setting — the app's browser window or their own. The two explicit
+   * rows below say where without asking that setting.
    *
    * In the menu rather than in the header's action row because it belongs to the **file**, not to
    * the window: where a document goes is answered in one place, and a page — which can also be
-   * *read* by a browser — is the only one that has a third answer. As a header button it competed
-   * for space with the actions that belong to what is on screen (edit, source, page count).
+   * *read* by a browser — is the only one that has more than one answer there. As a header button
+   * it competed for space with the actions that belong to what is on screen (edit, source, page count).
    */
   onOpenInBrowser?: (filePath: string) => void
 }
@@ -97,7 +101,7 @@ const contextMenuItemClasses = cn(
 
 interface FilePathBadgeProps {
   filePath: string
-  /** A page can be handed to a browser; the other formats have nothing to open there. */
+  /** The generic Open's browser behaviour, when this file has one — see the header's prop. */
   onOpenInBrowser?: (filePath: string) => void
 }
 
@@ -112,39 +116,76 @@ interface FilePathBadgeProps {
  */
 function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
   const { t } = useTranslation()
-  const { onOpenFileExternal, onRevealInFinder, fileManagerName } = usePlatform()
-  const revealLabel = `Reveal in ${fileManagerName || 'Finder'}`
-  const browserLabel = t('preview.openInBrowser')
+  const {
+    onOpenFileExternal,
+    onOpenFileInAppBrowser,
+    onOpenFileInSystemBrowser,
+    onRevealInFinder,
+  } = usePlatform()
+  const revealLabel = t('chat.showInFileManager')
+  const appBrowserLabel = t('preview.openInAppBrowser')
+  const systemBrowserLabel = t('preview.openInSystemBrowser')
 
+  /**
+   * The vague row. When this file can be a page, the person's link setting is what "open" means —
+   * the app's browser window or their own; without one, the default application is the answer.
+   */
   const handleOpen = useCallback(() => {
+    if (onOpenInBrowser) {
+      onOpenInBrowser(filePath)
+      return
+    }
     onOpenFileExternal?.(filePath)
-  }, [onOpenFileExternal, filePath])
+  }, [onOpenInBrowser, onOpenFileExternal, filePath])
 
   const handleReveal = useCallback(() => {
     onRevealInFinder?.(filePath)
   }, [onRevealInFinder, filePath])
 
-  const handleBrowser = useCallback(() => {
-    onOpenInBrowser?.(filePath)
-  }, [onOpenInBrowser, filePath])
+  const handleAppBrowser = useCallback(() => {
+    onOpenFileInAppBrowser?.(filePath)
+  }, [onOpenFileInAppBrowser, filePath])
 
-  // Shared menu items — same content rendered by both dropdown and context menu
-  const hasMenuItems = !!onOpenFileExternal || !!onRevealInFinder || !!onOpenInBrowser
+  const handleSystemBrowser = useCallback(() => {
+    onOpenFileInSystemBrowser?.(filePath)
+  }, [onOpenFileInSystemBrowser, filePath])
+
+  /**
+   * Put the path itself on the clipboard.
+   *
+   * Every preview has one — the badge only exists because there is a file — so this row is always
+   * here, and it is the one action a host needs nothing for.
+   */
+  const handleCopyPath = useCallback(() => {
+    void navigator.clipboard.writeText(filePath).catch(() => undefined)
+  }, [filePath])
+
+  const canOpen = !!(onOpenFileExternal || onOpenInBrowser)
 
   const dropdownItems = (
     <>
-      {onOpenFileExternal && (
+      {canOpen && (
         <StyledDropdownMenuItem onSelect={handleOpen}>
           <ExternalLink />
-          Open
+          {t('common.open')}
         </StyledDropdownMenuItem>
       )}
-      {onOpenInBrowser && (
-        <StyledDropdownMenuItem onSelect={handleBrowser}>
+      {onOpenFileInAppBrowser && (
+        <StyledDropdownMenuItem onSelect={handleAppBrowser}>
+          <AppWindow />
+          {appBrowserLabel}
+        </StyledDropdownMenuItem>
+      )}
+      {onOpenFileInSystemBrowser && (
+        <StyledDropdownMenuItem onSelect={handleSystemBrowser}>
           <Globe />
-          {browserLabel}
+          {systemBrowserLabel}
         </StyledDropdownMenuItem>
       )}
+      <StyledDropdownMenuItem onSelect={handleCopyPath}>
+        <Copy />
+        {t('common.copyPath')}
+      </StyledDropdownMenuItem>
       {onRevealInFinder && (
         <StyledDropdownMenuItem onSelect={handleReveal}>
           <FolderOpen />
@@ -156,18 +197,28 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
 
   const contextItems = (
     <>
-      {onOpenFileExternal && (
+      {canOpen && (
         <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleOpen}>
           <ExternalLink />
-          Open
+          {t('common.open')}
         </ContextMenu.Item>
       )}
-      {onOpenInBrowser && (
-        <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleBrowser}>
+      {onOpenFileInAppBrowser && (
+        <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleAppBrowser}>
+          <AppWindow />
+          {appBrowserLabel}
+        </ContextMenu.Item>
+      )}
+      {onOpenFileInSystemBrowser && (
+        <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleSystemBrowser}>
           <Globe />
-          {browserLabel}
+          {systemBrowserLabel}
         </ContextMenu.Item>
       )}
+      <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleCopyPath}>
+        <Copy />
+        {t('common.copyPath')}
+      </ContextMenu.Item>
       {onRevealInFinder && (
         <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleReveal}>
           <FolderOpen />
@@ -178,11 +229,6 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
   )
 
   const display = displayPath(filePath)
-
-  // If no menu items available (e.g. web viewer), just show a static badge
-  if (!hasMenuItems) {
-    return <PreviewHeaderBadge label={display} title={filePath} shrinkable />
-  }
 
   // Wrap: ContextMenu (right-click) wraps DropdownMenu (left-click) wraps the badge
   return (

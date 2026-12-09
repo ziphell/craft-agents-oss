@@ -58,6 +58,21 @@ export interface PlatformActions {
   onOpenFileInBrowser?: (path: string) => void
 
   /**
+   * Open a file in the app's own browser window, whatever the person's link setting says.
+   *
+   * The explicit half of the preview menu's browser choices: "Open" may follow the setting, but
+   * "Open in App Browser" is the person saying where, so no setting is consulted.
+   */
+  onOpenFileInAppBrowser?: (path: string) => void
+
+  /**
+   * Open a file at its own address in the person's own browser, whatever the link setting says.
+   *
+   * The other explicit half — see {@link onOpenFileInAppBrowser}.
+   */
+  onOpenFileInSystemBrowser?: (path: string) => void
+
+  /**
    * Open a code preview in a new window (Electron: opens Monaco window)
    * Web: Could show inline modal with syntax highlighting
    */

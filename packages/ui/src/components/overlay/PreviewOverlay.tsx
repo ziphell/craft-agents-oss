@@ -65,10 +65,10 @@ export interface PreviewOverlayProps {
   headerActions?: ReactNode
 
   /**
-   * Open the file in a browser — offered in the file badge's menu, beside "Open" and "Reveal".
+   * The generic Open's browser behaviour — offered in the file badge's menu.
    *
-   * Only a preview that *is* a page passes this (`HTMLPreviewOverlay`): the action belongs to the
-   * document, not to the window, and it is the third answer to "where does this file go".
+   * Only a preview that *is* a page passes this (`HTMLPreviewOverlay`): "Open" then means "open it
+   * where I usually open pages", which is the person's link setting.
    */
   onOpenInBrowser?: (filePath: string) => void
 
