@@ -37,15 +37,34 @@ Do NOT use `audio-preview` when:
 ```
 ````
 
+### Multiple Items (List)
+
+Use `items` to show related recordings behind one player.
+
+````
+```audio-preview
+{
+  "title": "Interview",
+  "items": [
+    { "src": "/path/to/part-1.mp3", "label": "Part 1" },
+    { "src": "/path/to/part-2.mp3", "label": "Part 2" }
+  ]
+}
+```
+````
+
 ### Config Fields
 
 | Field | Required | Type | Description |
 |-------|----------|------|-------------|
-| `src` | Yes | string | Absolute path to an audio file, or an `http(s)` URL |
+| `src` | One of `src` / `items` | string | Absolute path to an audio file, or a public `https:` URL |
+| `items` | One of `src` / `items` | array | `{ src, label? }` entries shown behind a navigator |
 | `title` | No | string | Header shown above the player; defaults to the file name |
 
-One clip per block: unlike `image-preview`, this block does not take an `items` list. Give one
-`src`; a second recording is a second block.
+Give one `src` for a single recording, or `items` for a list of related clips (the same shape
+`image-preview` uses). When both are present, `items` wins. Only the item on screen mounts a
+player — every mounted player keeps a decoder and a buffer — so the list is a navigator over one
+player rather than several hidden ones.
 
 A remote address is used only when it is a public `https:` one. `http:`, `localhost`, a private or
 link-local range, and a `.local` / `.internal` name are not loaded — the block keeps its cover.
@@ -60,7 +79,7 @@ A container whose codec Chromium does not support will still show the player and
 
 ## Rendering Behavior
 
-- The player is mounted while the block is near the viewport, and **keeps playing when you scroll away**; it is unmounted only when it is paused and out of view, so a long conversation does not keep every file's decoder and buffer alive. Its position is remembered — coming back seeks to where it stopped.
+- The player is mounted while the block is near the viewport, and **keeps playing when you scroll away**; it is unmounted only when it is paused and out of view, so a long conversation does not keep every file's decoder and buffer alive. Its position is remembered — coming back seeks to where it stopped. With `items`, the header carries a navigator and each item's position is remembered separately.
 - Only one player plays at a time; starting a block pauses whatever was playing.
 - Nothing autoplays. The person presses play.
 - In a document editor the block is a cover, not a player: a click there belongs to the document. Audio has no frame to draw, so its cover is the file icon and name.

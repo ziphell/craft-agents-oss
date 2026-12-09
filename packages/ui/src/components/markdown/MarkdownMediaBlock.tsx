@@ -4,9 +4,9 @@
  * The file is **served**, through `mediaUrl`, and never read into a data URL: a player has to seek,
  * and a base64 copy of a clip is memory that stays with the message for as long as it is on screen.
  *
- * A block mounts only near the viewport (`useInView`), the rule the pdf block already follows: a
- * conversation renders every turn it has, with no windowing, so a dozen players would each hold a
- * decoder and a buffer at scroll position zero. **A player that is playing stays mounted** — the
+ * A block mounts only near the viewport (`useInView`), the rule the pdf block already follows. The
+ * transcript pages older turns in, but what is mounted has no per-turn windowing: a long turn can
+ * hold a dozen players, and each would keep a decoder and a buffer at scroll position zero. **A player that is playing stays mounted** — the
  * browser's own rule, and the one a person expects: scrolling past a clip does not stop it. What
  * unmounting costs is paid only by a player nobody is using: paused **and** out of view.
  *
@@ -20,6 +20,10 @@
  * range support and redirects are not ours to promise, so an online address keeps the icon cover
  * instead of a request that probably fails.
  *
+ * A fence may name one clip (`src`) or a list (`items`, each with a `label`), the shape the sibling
+ * preview blocks use. Only the item on screen gets a player: each mounted player holds a decoder
+ * and a buffer, so the list is a navigator over one player rather than several hidden ones.
+ *
  * In an editor the block is a cover rather than a player: a click there belongs to the document, and
  * a player would take it.
  */
@@ -31,8 +35,9 @@ import { cn } from '../../lib/utils'
 import { mediaUrl } from '../../lib/media-url'
 import { useInView } from '../../hooks/useInView'
 import { CodeBlock } from './CodeBlock'
-import { parseMarkdownPreviewSpec } from './markdown-preview-helpers'
+import { parseMarkdownPreviewSpec, normalizePreviewItems } from './markdown-preview-helpers'
 import { describeFileContextMenu, resolveMarkdownLinkTarget, type FileLinkClick, type FileOpenHandler } from './link-target'
+import { ItemNavigator } from '../overlay/ItemNavigator'
 
 export type MarkdownMediaKind = 'video' | 'audio'
 
@@ -261,10 +266,18 @@ export function MarkdownMediaBlock({
   interactive = true,
 }: MarkdownMediaBlockProps) {
   const spec = React.useMemo(() => parseMarkdownPreviewSpec(code), [code])
-  // One clip per block: `items` is `image-preview`'s shape, not this one. A spec with only a list
-  // has no `src` and falls through to its source, which is what an unreadable block does.
-  const src = normalizeMediaSource(spec?.src ?? null)
-  const title = spec?.title ?? (src ? src.split(/[\\/]/).pop() ?? src : '')
+  /** One clip (`src`) or a list (`items`): the same spec shape the sibling preview blocks use. */
+  const items = React.useMemo(() => normalizePreviewItems(spec), [spec])
+  const [activeIndex, setActiveIndex] = React.useState(0)
+  // A streamed fence can be rewritten with fewer items; the index follows the list down.
+  const safeIndex = items.length > 0 ? Math.min(activeIndex, items.length - 1) : 0
+  React.useEffect(() => {
+    if (activeIndex > items.length - 1) setActiveIndex(0)
+  }, [activeIndex, items.length])
+  const activeItem = items[safeIndex]
+  const src = normalizeMediaSource(activeItem?.src ?? null)
+  const title = activeItem?.label ?? spec?.title ?? (src ? src.split(/[\\/]/).pop() ?? src : '')
+  const hasMultiple = items.length > 1
   const [viewportRef, inView] = useInView<HTMLDivElement>({ rootMargin: '300px 0px' })
   /** Playback survives scrolling: the element stays mounted while it is playing. */
   const [isPlaying, setIsPlaying] = React.useState(false)
@@ -297,20 +310,17 @@ export function MarkdownMediaBlock({
     setHeld({ src: frameSrc, frame })
   }
   /**
-   * Where this block's player was left, in seconds.
+   * Where this block's clips were left, in seconds — one place per item.
    *
    * A paused player is unmounted once it leaves the viewport — its decoder and buffer are the cost
-   * unmounting exists to avoid. The place is kept per **block**, not per file: two blocks naming
+   * unmounting exists to avoid. The places are kept per **block**, not per file: two blocks naming
    * the same clip are two players, and one must not move the other (the comparison case: pause
-   * each at a different frame and scroll between them). The value lives with the block, so it is
-   * bounded by what is on screen and needs no shared cache.
+   * each at a different frame and scroll between them). The map lives with the block, so it is
+   * bounded by the items in the fence and needs no shared cache.
    */
-  const savedPosition = React.useRef<{ src: string | null; seconds: number }>({ src: null, seconds: 0 })
+  const savedPositions = React.useRef(new Map<string, number>())
   const mediaElementRef = useMediaElementRef(src, (element, elementSrc) => {
-    savedPosition.current = {
-      src: elementSrc,
-      seconds: element.ended ? 0 : element.currentTime,
-    }
+    savedPositions.current.set(elementSrc, element.ended ? 0 : element.currentTime)
     if (kind !== 'video' || online || elementSrc !== src || element.ended) return
     // A pause or a settled scrub may already have kept this exact frame.
     const last = heldRef.current
@@ -347,7 +357,7 @@ export function MarkdownMediaBlock({
    * cover, and audio has no frame at all, so neither pays that seek.
    */
   const preparePlayback = (media: HTMLMediaElement) => {
-    const saved = savedPosition.current.src === src ? savedPosition.current.seconds : 0
+    const saved = (src ? savedPositions.current.get(src) : undefined) ?? 0
     const duration = media.duration
     const resumable = saved >= 0.5 && !(Number.isFinite(duration) && saved >= duration - 0.25)
     if (resumable) {
@@ -363,6 +373,18 @@ export function MarkdownMediaBlock({
 
   /** Keep the frame the player is on; a remote element cannot be read. */
   const rememberHeldFrame = (media: HTMLMediaElement) => captureHeldFrame(media, src)
+
+  /**
+   * Move the block's one player to another item.
+   *
+   * The element is keyed by source, so the outgoing player unmounts (and pauses) on its own; the
+   * playing flag is cleared here rather than left to that pause, because a pause from an element
+   * that is already gone is not a state to draw from.
+   */
+  const selectItem = React.useCallback((index: number) => {
+    setIsPlaying(false)
+    setActiveIndex(index)
+  }, [])
 
   // The paused frame wins over the first-frame poster: it is the picture the person stopped on.
   // It is only the cover for the clip it was captured from, never a picture under another one.
@@ -395,9 +417,12 @@ export function MarkdownMediaBlock({
         onFileClick(src, click)
       }}
     >
-      {spec.title && (
-        <div className="border-b border-border/50 px-3 py-1.5 text-[12px] text-muted-foreground">
-          {spec.title}
+      {(spec.title || hasMultiple) && (
+        <div className="flex items-center gap-2 border-b border-border/50 px-3 py-1.5 text-[12px] text-muted-foreground">
+          {spec.title ? <span className="min-w-0 flex-1 truncate">{spec.title}</span> : <span className="flex-1" />}
+          {hasMultiple && (
+            <ItemNavigator items={items} activeIndex={safeIndex} onSelect={selectItem} />
+          )}
         </div>
       )}
 

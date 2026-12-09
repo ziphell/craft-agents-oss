@@ -37,15 +37,34 @@ Do NOT use `video-preview` when:
 ```
 ````
 
+### Multiple Items (List)
+
+Use `items` to show related clips behind one player.
+
+````
+```video-preview
+{
+  "title": "Checkout flow",
+  "items": [
+    { "src": "/path/to/desktop.mp4", "label": "Desktop" },
+    { "src": "/path/to/mobile.mp4", "label": "Mobile" }
+  ]
+}
+```
+````
+
 ### Config Fields
 
 | Field | Required | Type | Description |
 |-------|----------|------|-------------|
-| `src` | Yes | string | Absolute path to a video file, or an `http(s)` URL |
+| `src` | One of `src` / `items` | string | Absolute path to a video file, or a public `https:` URL |
+| `items` | One of `src` / `items` | array | `{ src, label? }` entries shown behind a navigator |
 | `title` | No | string | Header shown above the player; defaults to the file name |
 
-One clip per block: unlike `image-preview`, this block does not take an `items` list. Give one
-`src`; a second video is a second block.
+Give one `src` for a single clip, or `items` for a list of related clips (the same shape
+`image-preview` uses). When both are present, `items` wins. Only the item on screen mounts a
+player — every mounted player keeps a decoder and a buffer — so the list is a navigator over one
+player rather than several hidden ones.
 
 A remote address is used only when it is a public `https:` one. `http:`, `localhost`, a private or
 link-local range, and a `.local` / `.internal` name are not loaded — the block keeps its cover.
@@ -61,7 +80,7 @@ A container whose codec Chromium does not support will still show the player and
 
 ## Rendering Behavior
 
-- The player is mounted while the block is near the viewport, and **keeps playing when you scroll away**; it is unmounted only when it is paused and out of view, so a long conversation does not keep every video's decoder and buffer alive. Its position is remembered — coming back seeks to where it stopped.
+- The player is mounted while the block is near the viewport, and **keeps playing when you scroll away**; it is unmounted only when it is paused and out of view, so a long conversation does not keep every video's decoder and buffer alive. Its position is remembered — coming back seeks to where it stopped. With `items`, the header carries a navigator and each item's position is remembered separately.
 - Only one player plays at a time; starting a block pauses whatever was playing.
 - Nothing autoplays. The person presses play.
 - The cover is the file's **first frame**, read once while the block is near the viewport and kept as a small image; it is what shows before playback and whenever the player is not mounted. Once you pause, **that frame** becomes the cover, so scrolling away and back keeps the picture you stopped on. A remote address has no cached cover; it seeks a hair past zero to paint the first frame without playing, so the playhead still reads 0:00.
