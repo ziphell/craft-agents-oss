@@ -46,6 +46,8 @@ export const LOCAL_ONLY_CHANNELS = new Set<string>([
   // — even when the workspace itself lives on a remote server. Routing this REMOTE_ELIGIBLE
   // would send the local path to a remote filesystem that can't resolve it.
   RPC_CHANNELS.file.READ_USER_ATTACHMENT,
+  // file — the origin a preview's folder is served at on this machine's own scheme
+  RPC_CHANNELS.file.GET_HTML_ORIGIN,
 
   // dialog — native folder dialog
   RPC_CHANNELS.dialog.OPEN_FOLDER,
@@ -58,7 +60,11 @@ export const LOCAL_ONLY_CHANNELS = new Set<string>([
   // shell — local OS shell (openFile/showInFolder guarded for remote)
   RPC_CHANNELS.shell.OPEN_URL,
   RPC_CHANNELS.shell.OPEN_FILE,
+  RPC_CHANNELS.shell.OPEN_FILE_IN_SYSTEM_BROWSER,
   RPC_CHANNELS.shell.SHOW_IN_FOLDER,
+  RPC_CHANNELS.shell.COPY_FILE,
+  RPC_CHANNELS.shell.COPY_IMAGE,
+  RPC_CHANNELS.shell.COPY_IMAGE_URL,
 
   // skills — local filesystem actions (guarded for remote)
   RPC_CHANNELS.skills.OPEN_EDITOR,

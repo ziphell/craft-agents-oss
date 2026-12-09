@@ -11,7 +11,7 @@
  */
 
 import { createContext, useContext, type ReactNode } from 'react'
-import type { FileOpenHandler } from '../components/markdown/link-target'
+import type { FileLinkClick, FileOpenHandler } from '../components/markdown/link-target'
 
 /**
  * Platform-specific actions that components may need
@@ -34,8 +34,11 @@ export interface PlatformActions {
   /**
    * Open a URL in the default browser (Electron: shell.openExternal)
    * Web: window.open or navigation
+   *
+   * The click says which gesture asked: a plain click opens, a right click asks the host for its
+   * link menu at the pointer.
    */
-  onOpenUrl?: (url: string) => void
+  onOpenUrl?: (url: string, click?: FileLinkClick) => void
 
   /**
    * Open this HTML in a browser — as a tab, at the file's own address.
@@ -302,6 +305,15 @@ export interface PlatformActions {
    * Used by PDF preview blocks that need raw binary data
    */
   onReadFileBinary?: (path: string) => Promise<Uint8Array>
+
+  /**
+   * The origin this host serves a document's own folder at, or null when it cannot serve one.
+   *
+   * A preview drawn from text has no address, so its relative references would resolve against the
+   * app. The answer is written as the document's `<base>`, which is what makes them resolve where
+   * the file lives — the way a browser resolves them for a page at an address.
+   */
+  onGetHtmlOrigin?: (path: string) => Promise<string | null>
 
   /**
    * Reveal a file in the system file manager (Electron: shell.showItemInFolder)

@@ -1,4 +1,6 @@
 import { statSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { RPC_CHANNELS, type BrowserPaneCreateOptions, type BrowserPaneTabAction, type BrowserEmptyStateLaunchPayload, type BrowserStreamInput, type BrowserStreamStartRequest } from '../../shared/types'
 import type { BrowserScreenshotOptions } from '../browser-pane-manager'
@@ -172,7 +174,8 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
       ...(sessionId ? { bindToSessionId: sessionId } : {}),
     }, url)
     if (local) browserPaneManager.focus(instanceId)
-    await browserPaneManager.navigate(instanceId, url)
+    // The path was already put through the file gate above.
+    await browserPaneManager.navigate(instanceId, url, undefined, { trustLocalPaths: true })
     return { instanceId, tabId: browserPaneManager.getActiveTabId(instanceId) }
   }
 
@@ -191,9 +194,11 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
    * The path is put through the same gate every other way in (`validateFilePath`: absolute, and
    * inside the home directory, the temp directory, the workspace root or a project's working directory
    * — with sensitive names like `.ssh/`, `.env` and `*.pem` refused everywhere) — one click must
-   * not be able to reach more than another. It is also what resolves `..` and symlinks, so the
-   * tab's address is the file's real one, and it refuses a path that is not a **file**: a
-   * directory has nothing to draw but a listing of somebody's disk.
+   * not be able to reach more than another. The one exception is `trusted`: the person was shown
+   * the path and chose to open it anyway, so the gate is skipped but the path is still realpathed.
+   * It is also what resolves `..` and symlinks, so the
+   * tab's address is the file's real one. A directory is allowed too: the browser draws its own
+   * listing, the same thing the person's browser does with a `file:` address.
    *
    * Said out loud, since this is where the answer is: the file opens **in the browser window**,
    * not in a frame inside this app. That is what makes it something the agent can keep working
@@ -201,7 +206,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
    * a frame in our own renderer at all. Drawing HTML inside a message is `html-preview`'s job and
    * stays that way.
    */
-  server.handle(RPC_CHANNELS.browserPane.OPEN_FILE, async (ctx, path: string, sessionId?: string | null) => {
+  server.handle(RPC_CHANNELS.browserPane.OPEN_FILE, async (ctx, path: string, sessionId?: string | null, trusted?: boolean) => {
     // A thin client's `webContentsId` is an id in *its own* process: looking it up here can land
     // on an unrelated local window, and the file would be checked against — and the tab opened
     // in — that window's workspace. Only this machine's windows may be inferred from; a remote
@@ -210,10 +215,17 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     const isLocalWindow = !ctx.clientId || (server.isLocalClient?.(ctx.clientId) ?? true)
     const workspaceId = ctx.workspaceId
       ?? (isLocalWindow ? windowManager?.getWorkspaceForWindow(ctx.webContentsId!) : null)
-    const filePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+    // `trusted` is the person's answer after being told the link points outside the boundary or
+    // at a sensitive file; only that confirmed open skips the policy, and it still realpaths.
+    const filePath = trusted
+      ? await realpath(isAbsolute(path) ? path : join(process.cwd(), path))
+      : await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
     const info = statSync(filePath, { throwIfNoEntry: false })
-    if (!info?.isFile()) {
-      throw new Error(`Not a file: ${path}`)
+    if (!info) {
+      throw new Error(`Not found: ${path}`)
+    }
+    if (!info.isFile() && !info.isDirectory()) {
+      throw new Error(`Not a file or folder: ${path}`)
     }
 
     return await openInWindow(ctx, pathToFileURL(filePath).href, sessionId, workspaceId)
@@ -287,7 +299,9 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
 
   server.handle(RPC_CHANNELS.browserPane.NAVIGATE, async (_ctx, id: string, url: string) => {
     try {
-      return await browserPaneManager.navigate(id, url)
+      // This channel is the person's own address bar (the window's and the viewer's). It is the
+      // one caller allowed to open a local path without the file gate.
+      return await browserPaneManager.navigate(id, url, undefined, { trustLocalPaths: true })
     } catch (err) {
       platform.logger.error(`[browser-pane] navigate failed for ${id}:`, err)
       throw err

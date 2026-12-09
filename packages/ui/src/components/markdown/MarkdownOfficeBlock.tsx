@@ -28,6 +28,7 @@ import { useProjectFilesWatch } from '../../hooks/useProjectFilesWatch'
 import { sameFilePath } from '../../lib/file-paths'
 import { officeLanguage, type OfficeApp } from '@craft-agent/shared/office/types'
 import { CodeBlock } from './CodeBlock'
+import { describeFileContextMenu, type FileOpenHandler } from './link-target'
 
 interface OfficeBlockSpec {
   src?: string
@@ -102,7 +103,7 @@ export function parseSpec(code: string): OfficeBlockSpec | null {
   return parseOfficeSpec(code)
 }
 
-export function MarkdownOfficeBlock({ code, className }: { code: string; className?: string }) {
+export function MarkdownOfficeBlock({ code, className, onFileClick }: { code: string; className?: string; onFileClick?: FileOpenHandler }) {
   const platform = usePlatform()
   const { t, i18n } = useTranslation()
   const [expanded, setExpanded] = React.useState(false)
@@ -253,7 +254,14 @@ export function MarkdownOfficeBlock({ code, className }: { code: string; classNa
 
   return (
     <>
-      <div className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}>
+      <div
+        className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}
+        onContextMenu={(e) => {
+          if (!onFileClick || !path) return
+          e.preventDefault()
+          onFileClick(path, describeFileContextMenu(e))
+        }}
+      >
         <div className="px-3 py-2 bg-muted/50 border-b flex items-center gap-2">
           <FileText className="w-3.5 h-3.5 text-muted-foreground/50" />
           <span className="text-[12px] text-muted-foreground font-medium flex-1 truncate">

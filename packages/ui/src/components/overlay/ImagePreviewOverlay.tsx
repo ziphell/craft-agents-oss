@@ -13,6 +13,8 @@ import { ItemNavigator } from './ItemNavigator'
 import { ZoomControls } from './ZoomControls'
 import { RICH_BLOCK_DEFAULTS } from './rich-block-interaction-spec'
 import { useRichBlockInteractions } from './useRichBlockInteractions'
+import { usePlatform } from '../../context/PlatformContext'
+import { describeFileContextMenu } from '../markdown/link-target'
 
 interface PreviewItem {
   src: string
@@ -41,6 +43,9 @@ export function ImagePreviewOverlay({
   theme = 'light',
 }: ImagePreviewOverlayProps) {
   const { t } = useTranslation()
+  // The window's own file menu for the picture on screen — the same menu every file surface
+  // opens, so copy/open/reveal are the app's, not the browser's.
+  const { onOpenFile } = usePlatform()
   const resolvedItems = useMemo<PreviewItem[]>(() => {
     if (items && items.length > 0) return items
     return [{ src: filePath }]
@@ -152,6 +157,12 @@ export function ImagePreviewOverlay({
         className="flex items-center justify-center p-4 select-none"
         onMouseDown={onMouseDown}
         onDoubleClick={onDoubleClick}
+        onContextMenu={(event) => {
+          const target = activeItem?.src || filePath
+          if (!onOpenFile || !target) return
+          event.preventDefault()
+          onOpenFile(target, describeFileContextMenu(event))
+        }}
         style={{
           // The image is capped by this box (`max-h-full`), so the box needs a real height: a
           // percentage against the auto-height centering wrapper resolves to `none`, which drew a

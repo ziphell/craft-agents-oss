@@ -39,6 +39,12 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { StyledDropdownMenuContent } from '@/components/ui/styled-dropdown'
+import {
+  ContextMenu,
+  ContextMenuTrigger,
+  StyledContextMenuContent,
+} from '@/components/ui/styled-context-menu'
+import { ContextMenuProvider } from '@/components/ui/menu-context'
 
 // Spring transition for smooth animations (matches sidebar)
 const springTransition = { type: 'spring' as const, stiffness: 300, damping: 30 }
@@ -162,24 +168,33 @@ export function PanelHeader({
   // would otherwise get clipped by the panel container query.
   const desktopTitleNode = titleMenu ? (
     <DropdownMenu open={dropdownOpen} onOpenChange={setDropdownOpen}>
-      {/* Wrapper button for the whole clickable area */}
-      <button
-        onClick={() => setDropdownOpen(true)}
-        className={cn(
-          "flex items-center gap-1 px-2 py-1 rounded-md titlebar-no-drag min-w-0",
-          "hover:bg-foreground/[0.03] transition-colors",
-          "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring",
-          dropdownOpen && "bg-foreground/[0.03]"
-        )}
-      >
-        {titleContent}
-        {/* Chevron is the actual trigger anchor point */}
-        <DropdownMenuTrigger asChild>
-          <span className="shrink-0 flex items-center justify-center">
-            <ChevronDown className="h-3.5 w-3.5 text-muted-foreground translate-y-[1px]" />
-          </span>
-        </DropdownMenuTrigger>
-      </button>
+      <ContextMenu>
+        <ContextMenuTrigger asChild>
+          {/* Wrapper button for the whole clickable area */}
+          <button
+            onClick={() => setDropdownOpen(true)}
+            className={cn(
+              "flex items-center gap-1 px-2 py-1 rounded-md titlebar-no-drag min-w-0",
+              "hover:bg-foreground/[0.03] transition-colors",
+              "focus:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              dropdownOpen && "bg-foreground/[0.03]"
+            )}
+          >
+            {titleContent}
+            {/* Chevron is the actual trigger anchor point */}
+            <DropdownMenuTrigger asChild>
+              <span className="shrink-0 flex items-center justify-center">
+                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground translate-y-[1px]" />
+              </span>
+            </DropdownMenuTrigger>
+          </button>
+        </ContextMenuTrigger>
+        {/* Right click shows the same list at the pointer. The caller's menu content renders
+            through the menu primitives, so both gestures read from one definition. */}
+        <StyledContextMenuContent>
+          <ContextMenuProvider>{titleMenu}</ContextMenuProvider>
+        </StyledContextMenuContent>
+      </ContextMenu>
       <StyledDropdownMenuContent align="center" sideOffset={8}>
         {titleMenu}
       </StyledDropdownMenuContent>

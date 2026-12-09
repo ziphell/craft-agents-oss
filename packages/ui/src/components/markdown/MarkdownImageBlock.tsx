@@ -25,6 +25,7 @@ import * as React from 'react'
 import { Maximize2 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { CodeBlock } from './CodeBlock'
+import { describeFileContextMenu, type FileOpenHandler } from './link-target'
 import { ImagePreviewOverlay } from '../overlay/ImagePreviewOverlay'
 import { usePlatform } from '../../context/PlatformContext'
 import { ImageCardStack } from './ImageCardStack'
@@ -60,6 +61,7 @@ class ImageBlockErrorBoundary extends React.Component<
 export interface MarkdownImageBlockProps {
   code: string
   className?: string
+  onFileClick?: FileOpenHandler
   onCreateRegionAnnotation?: (region: { x: number; y: number; w: number; h: number; unit: 'pixel' | 'percent' }) => void
 }
 
@@ -78,7 +80,7 @@ function detectImageRatio(src: string): Promise<number | null> {
   })
 }
 
-export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: _onCreateRegionAnnotation }: MarkdownImageBlockProps) {
+export function MarkdownImageBlock({ code, className, onFileClick, onCreateRegionAnnotation: _onCreateRegionAnnotation }: MarkdownImageBlockProps) {
   const { t } = useTranslation()
   const { onReadFileDataUrl } = usePlatform()
 
@@ -223,7 +225,14 @@ export function MarkdownImageBlock({ code, className, onCreateRegionAnnotation: 
 
   return (
     <ImageBlockErrorBoundary fallback={fallback}>
-      <div className={cn('relative group rounded-[8px] overflow-visible', className)}>
+      <div
+        className={cn('relative group rounded-[8px] overflow-visible', className)}
+        onContextMenu={(e) => {
+          if (!onFileClick || !safeActiveItem?.src) return
+          e.preventDefault()
+          onFileClick(safeActiveItem.src, describeFileContextMenu(e))
+        }}
+      >
         <div className="relative h-[320px] overflow-visible flex items-center justify-center p-3">
           <button
             onClick={() => setIsFullscreen(true)}

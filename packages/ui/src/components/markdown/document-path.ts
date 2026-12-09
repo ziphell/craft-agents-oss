@@ -1,8 +1,7 @@
 /**
  * Where a file named in a document comes from.
  *
- * A markdown document on disk can name a file beside it — `![](shots/cart.png)`, `[the flow](docs/checkout.md)`.
- * Outside this app that works: a markdown renderer resolves a relative destination against the
+ * A markdown document on disk can name a file beside it — `![](shots/cart.png)`, `[the flow](docs/checkout.md)`. * Outside this app that works: a markdown renderer resolves a relative destination against the
  * document's own folder. Inside, it does not — the destination reaches the app either as an
  * `<img src>`, which is resolved against the *renderer's* origin rather than the document's folder,
  * or as a file path handed straight to `onOpenFile`, which a relative path cannot satisfy (the app
@@ -21,6 +20,8 @@
  * resolved path is still subject to it — resolving a `../` escape is precisely what that boundary is
  * for.
  */
+
+import { resolveMarkdownLinkTarget } from './link-target'
 
 /** The folder a file lives in, spelled the way the file's own path is spelled. */
 export function documentDir(filePath: string): string {
@@ -53,9 +54,29 @@ function isRelativeDestination(src: string): boolean {
  */
 export function resolveDocumentPath(
   baseDir: string | undefined,
-  src: string | undefined,
+  src: string | null | undefined,
 ): string | null {
   if (!baseDir || !src || !isRelativeDestination(src)) return null
   const separator = baseDir.includes('\\') ? '\\' : '/'
   return `${baseDir.replace(/[\\/]+$/, '')}${separator}${src}`
+}
+
+/**
+ * The on-disk file an image destination names, when it names one.
+ *
+ * A relative destination is resolved against the document's folder; a rooted one or a `file:` URL
+ * already names the file itself. Everything else (`http(s)`, `data:`) is a picture the browser
+ * fetches, and has no file to offer a menu for.
+ */
+export function imageFilePath(baseDir: string | undefined, src: string | null | undefined): string | null {
+  const local = resolveDocumentPath(baseDir, src)
+  if (local) return local
+  const trimmed = src?.trim()
+  if (!trimmed) return null
+  if (/^file:/i.test(trimmed)) {
+    const target = resolveMarkdownLinkTarget(trimmed)
+    return target.kind === 'file' ? target.path : null
+  }
+  if (/^(?:\/|~[\\/]|[A-Za-z]:[\\/]|\\\\)/.test(trimmed)) return trimmed
+  return null
 }

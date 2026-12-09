@@ -225,6 +225,13 @@ export const RPC_CHANNELS = {
     READ_DATA_URL: "file:readDataUrl",
     READ_PREVIEW_DATA_URL: "file:readPreviewDataUrl",
     READ_BINARY: "file:readBinary",
+    /** Whether a path is inside the read boundary, and which side of it it is on. */
+    CHECK_PATH: "file:checkPath",
+    /**
+     * The origin that serves a document's own folder — what a drawn preview needs as its `<base>`
+     * so relative references resolve where the file lives. Null where the host cannot serve one.
+     */
+    GET_HTML_ORIGIN: "file:getHtmlOrigin",
     /** Bytes in, bytes out — the write side of READ_BINARY (documents are not UTF-8). */
     WRITE_BINARY: "file:writeBinary",
     WRITE: "file:write",
@@ -285,7 +292,11 @@ export const RPC_CHANNELS = {
   shell: {
     OPEN_URL: "shell:openUrl",
     OPEN_FILE: "shell:openFile",
+    OPEN_FILE_IN_SYSTEM_BROWSER: "shell:openFileInSystemBrowser",
     SHOW_IN_FOLDER: "shell:showInFolder",
+    COPY_FILE: "shell:copyFile",
+    COPY_IMAGE: "shell:copyImage",
+    COPY_IMAGE_URL: "shell:copyImageUrl",
   },
   menu: {
     NEW_CHAT: "menu:newChat",

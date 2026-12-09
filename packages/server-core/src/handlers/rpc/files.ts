@@ -1,4 +1,4 @@
-import { readFile, writeFile, unlink, mkdir, readdir, stat, open } from 'fs/promises'
+import { readFile, writeFile, unlink, mkdir, readdir, stat, open, realpath } from 'fs/promises'
 import { isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
 import { homedir } from 'os'
 import { validatePathFormat, isValidWorkingDirectory } from '../../utils/path-validation'
@@ -22,6 +22,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.file.READ_DATA_URL,
   RPC_CHANNELS.file.READ_PREVIEW_DATA_URL,
   RPC_CHANNELS.file.READ_BINARY,
+  RPC_CHANNELS.file.CHECK_PATH,
   RPC_CHANNELS.file.WRITE,
   RPC_CHANNELS.file.WRITE_BINARY,
   RPC_CHANNELS.file.DELETE_EDIT,
@@ -68,14 +69,33 @@ async function normalizeImageBytes(
 }
 
 export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): void {
+  /**
+   * The path a read may open.
+   *
+   * `trusted` is the person's answer after being shown a path outside the boundary: the read
+   * still resolves and realpaths the file, but skips the policy that refused it. Only preview
+   * reads pass it, and only after that confirmation.
+   */
+  const readPath = async (
+    path: string,
+    workspaceId: string | null | undefined,
+    trusted?: boolean,
+  ): Promise<string> => {
+    const resolved = resolveWorkspacePath(path, workspaceId)
+    if (!trusted) {
+      return validateFilePath(resolved, getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+    }
+    return realpath(isAbsolute(resolved) ? resolved : join(process.cwd(), resolved))
+  }
+
   // Read a file (with path validation to prevent traversal attacks).
   //
   // `maxBytes` is for previews: a thumbnail of a large transcript only needs its first lines, so
   // reading the head of the file keeps a 50 MB log from crossing the wire to draw three lines.
-  server.handle(RPC_CHANNELS.file.READ, async (ctx, path: string, maxBytes?: number) => {
+  server.handle(RPC_CHANNELS.file.READ, async (ctx, path: string, maxBytes?: number, trusted?: boolean) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+      const safePath = await readPath(path, workspaceId, trusted)
       if (maxBytes && maxBytes > 0) {
         const handle = await open(safePath, 'r')
         try {
@@ -201,10 +221,10 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // the only thing a `<video>` has to go on — served as `application/octet-stream` it refuses the
   // source with `MEDIA_ELEMENT_ERROR: Unable to load URL due to content type`, which reads as
   // "the player is broken" rather than "the mime is wrong".
-  server.handle(RPC_CHANNELS.file.READ_DATA_URL, async (ctx, path: string) => {
+  server.handle(RPC_CHANNELS.file.READ_DATA_URL, async (ctx, path: string, trusted?: boolean) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+      const safePath = await readPath(path, workspaceId, trusted)
       const buffer = await readFile(safePath)
       const ext = safePath.split('.').pop()?.toLowerCase() ?? ''
 
@@ -265,10 +285,10 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
 
   // Read a file as raw binary (Uint8Array) for react-pdf.
   // The WS transport codec preserves Uint8Array payloads over JSON envelopes.
-  server.handle(RPC_CHANNELS.file.READ_BINARY, async (ctx, path: string) => {
+  server.handle(RPC_CHANNELS.file.READ_BINARY, async (ctx, path: string, trusted?: boolean) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+      const safePath = await readPath(path, workspaceId, trusted)
       const buffer = await readFile(safePath)
       // Return as Uint8Array (serializes to ArrayBuffer over IPC)
       return new Uint8Array(buffer)
@@ -276,6 +296,35 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('readFileBinary error:', message)
       throw new Error(`Failed to read file as binary: ${message}`)
+    }
+  })
+
+  /**
+   * Whether a read would be allowed, without reading — and what the path is.
+   *
+   * A preview asks this first so it can offer the person the choice — "this link points at a
+   * sensitive file, preview it anyway?" — instead of failing with "Access denied" after the fact.
+   * The one stat here also answers whether the path exists and whether it is a folder, so a click
+   * can open a folder as a folder and say "not there" before drawing an empty preview.
+   */
+  server.handle(RPC_CHANNELS.file.CHECK_PATH, async (ctx, path: string) => {
+    const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+    const resolved = resolveWorkspacePath(path, workspaceId)
+    // Stat the resolved path, not the policy's answer: the shape is wanted even for a path the
+    // boundary refuses, since the person is about to be asked about it.
+    const info = await stat(resolved).catch(() => null)
+    const shape = { exists: info !== null, isDirectory: info?.isDirectory() === true }
+    try {
+      await validateFilePath(
+        resolved,
+        getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }),
+      )
+      return { ok: true as const, ...shape }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      if (/sensitive/i.test(message)) return { ok: false as const, reason: 'sensitive' as const, ...shape }
+      if (/outside allowed/i.test(message)) return { ok: false as const, reason: 'outside' as const, ...shape }
+      return { ok: false as const, reason: 'other' as const, message, ...shape }
     }
   })
 

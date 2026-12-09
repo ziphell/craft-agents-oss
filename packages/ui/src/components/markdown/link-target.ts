@@ -73,37 +73,57 @@ export function classifyMarkdownLinkTarget(target: string): 'file' | 'url' {
   return resolveMarkdownLinkTarget(target).kind
 }
 
-/** A click on a file link: where the link is, so the host can show choices next to it, and whether ⌥/Alt was held. */
+/**
+ * A click on a file link.
+ *
+ * A left click opens the file; a right click asks for the file's menu, drawn at the pointer. The
+ * two are separate gestures, so the choice of *how* to open is a menu the person summoned, not
+ * something a plain click has to step through.
+ */
 export interface FileLinkClick {
-  /** The link's box in viewport pixels; for a link that wraps, the line that was clicked. */
-  anchor: { x: number; y: number; width: number; height: number }
-  /** ⌥/Alt held: open the file right away instead of offering choices. */
-  altKey: boolean
+  /** Pointer position in viewport pixels — where the menu opens. */
+  x: number
+  y: number
+  /** `left` opens the file, `right` opens the file's menu. */
+  button: 'left' | 'right'
+  /**
+   * What the link points at, when the caller already knows. A tree row knows a folder from a
+   * file; a path inside a message does not, and is treated as a file.
+   */
+  kind?: 'file' | 'directory'
+  /**
+   * The gesture was on a picture. True only for a URL, where it means the menu can also copy the
+   * image itself, not just open its address.
+   */
+  image?: boolean
+  /**
+   * The address is a picture the page already holds (`data:`/`blob:`). It has nowhere to open, so
+   * its menu is "copy the picture" and nothing else.
+   */
+  inline?: boolean
 }
 
 /**
  * Opens a local file. `click` is set only when the request comes from clicking a file link, so a
- * host can offer choices there and keep its direct behavior for every other caller.
+ * host can keep its direct behavior for every other caller.
  */
 export type FileOpenHandler = (path: string, click?: FileLinkClick) => void
 
-/** The parts of a link's click event that `describeFileLinkClick` reads. */
+/** The parts of a pointer event that the two describer functions read. */
 export interface FileLinkClickEvent {
-  currentTarget: Pick<Element, 'getClientRects' | 'getBoundingClientRect'>
-  /** Click count; 0 when the link was activated from the keyboard, which has no pointer position. */
-  detail: number
+  clientX: number
   clientY: number
-  altKey: boolean
 }
 
+/** A plain click: open the file. */
 export function describeFileLinkClick(event: FileLinkClickEvent): FileLinkClick {
-  const lines = Array.from(event.currentTarget.getClientRects())
-  const clickedLine = event.detail > 0
-    ? lines.find((line) => event.clientY >= line.top && event.clientY <= line.bottom)
-    : undefined
-  const box = clickedLine ?? lines[0] ?? event.currentTarget.getBoundingClientRect()
-  return {
-    anchor: { x: box.left, y: box.top, width: box.width, height: box.height },
-    altKey: event.altKey,
-  }
+  return { x: event.clientX, y: event.clientY, button: 'left' }
+}
+
+/** A right click: the host shows the file's menu at the pointer. */
+export function describeFileContextMenu(
+  event: FileLinkClickEvent,
+  kind: 'file' | 'directory' = 'file',
+): FileLinkClick {
+  return { x: event.clientX, y: event.clientY, button: 'right', kind }
 }

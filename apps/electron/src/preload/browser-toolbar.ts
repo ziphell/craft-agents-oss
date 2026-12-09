@@ -8,6 +8,7 @@
 
 import { contextBridge, ipcRenderer } from 'electron'
 import type { TabBelongsTo } from '@craft-agent/shared/protocol'
+import type { BrowserPageContextMenuAction, BrowserPageContextMenuRequest } from '../shared/types'
 
 const CHANNELS = {
   NAVIGATE: 'browser-toolbar:navigate',
@@ -16,6 +17,8 @@ const CHANNELS = {
   RELOAD: 'browser-toolbar:reload',
   STOP: 'browser-toolbar:stop',
   MENU_GEOMETRY: 'browser-toolbar:menu-geometry',
+  CONTEXT_MENU: 'browser-toolbar:context-menu',
+  CONTEXT_MENU_ACTION: 'browser-toolbar:context-menu-action',
   SHOW_ERROR_PAGE: 'browser-toolbar:show-error-page',
   FORCE_CLOSE_MENU: 'browser-toolbar:force-close-menu',
   HIDE: 'browser-toolbar:hide',
@@ -65,6 +68,23 @@ contextBridge.exposeInMainWorld('browserToolbar', {
   reload: () => ipcRenderer.invoke(CHANNELS.RELOAD, instanceId),
   stop: () => ipcRenderer.invoke(CHANNELS.STOP, instanceId),
   setMenuGeometry: (open: boolean, height = 0) => ipcRenderer.invoke(CHANNELS.MENU_GEOMETRY, instanceId, open, height),
+  /**
+   * A right click on the page, captured in the main process and drawn here.
+   *
+   * The page is a native view with no document of ours in it, so this chrome document is the one
+   * surface that can be lifted over the page to show a menu across it.
+   */
+  onContextMenu: (callback: (menu: BrowserPageContextMenuRequest) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, menu: BrowserPageContextMenuRequest) => callback(menu)
+    ipcRenderer.on(CHANNELS.CONTEXT_MENU, handler)
+    return () => { ipcRenderer.removeListener(CHANNELS.CONTEXT_MENU, handler) }
+  },
+  /**
+   * One row of that menu. Only the verb travels: the click's address, picture and selection stay
+   * in the main process, which is also where the menu is put away afterwards.
+   */
+  contextMenuAction: (action: BrowserPageContextMenuAction) =>
+    ipcRenderer.invoke(CHANNELS.CONTEXT_MENU_ACTION, instanceId, action),
   /**
    * Ask the host to render the built-in error page into the tab that failed.
    *

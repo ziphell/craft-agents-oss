@@ -25,9 +25,11 @@
 
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { classifyFile, officeAppFor, type FileLinkClick, type FilePreviewType } from '@craft-agent/ui'
-import { routeFileOpen, type FileLinkMenuState } from '@/components/app-shell/file-link-menu'
+import { routeLinkOpen, type LinkMenuState } from '@/components/app-shell/link-menu'
 import { mediaKindOfFile } from '@craft-agent/shared/media/file-kind'
 import { getLanguageFromPath } from '@/lib/file-utils'
+import { isPathConfirmed, markPathConfirmed } from '@/lib/confirmed-read-paths'
+import type { PathCheckResult } from '../../shared/types'
 
 // ── Preview state types ────────────────────────────────────────────────────────
 // Each variant carries the data needed to render its specific overlay.
@@ -171,35 +173,48 @@ interface LinkInterceptorOptions {
   /** Reveal file in system file manager */
   showInFolder: (path: string) => Promise<void>
   /** Read file as UTF-8 text (for code, markdown, json, text and html previews) */
-  readFile: (path: string) => Promise<string>
+  readFile: (path: string, trusted?: boolean) => Promise<string>
   /** Read file as data URL (for image previews) */
-  readFileDataUrl: (path: string) => Promise<string>
+  readFileDataUrl: (path: string, trusted?: boolean) => Promise<string>
   /** Read file as binary (Uint8Array) for PDF previews via react-pdf */
-  readFileBinary: (path: string) => Promise<Uint8Array>
+  readFileBinary: (path: string, trusted?: boolean) => Promise<Uint8Array>
+  /** Whether a path may be read, whether it exists, and whether it is a folder */
+  checkFilePath: (path: string) => Promise<PathCheckResult>
+  /** Ask the person whether to preview a path the boundary refused */
+  confirmPreview: (path: string, reason: 'sensitive' | 'outside' | 'other') => boolean | Promise<boolean>
+  /** The path a click named is not on disk; the host tells the person instead of opening nothing. */
+  onPathMissing: (path: string) => void
   /**
-   * Offer choices when a file link is clicked (FileLinkActionMenu); ⌥-click opens the file directly.
-   * Off in the Web UI, which can't open or reveal local files, so links keep the direct behavior.
+   * Whether a right click on a file or URL may open the link menu (`LinkActionMenu`).
+   * Off in the Web UI, which can't open or reveal local files and leaves links to the browser.
    */
-  fileLinkMenu: boolean
+  linkMenu: boolean
 }
 
 // ── Hook return type ───────────────────────────────────────────────────────────
 
 interface LinkInterceptorResult {
-  /** Replacement for App.tsx handleOpenFile — a file-link click opens the menu, anything else classifies and routes */
+  /** Replacement for App.tsx handleOpenFile — a click previews, a right click opens the file menu */
   handleOpenFile: (path: string, click?: FileLinkClick) => void
-  /** Replacement for App.tsx handleOpenUrl — always opens externally */
-  handleOpenUrl: (url: string, sessionId?: string) => void
+  /** Replacement for App.tsx handleOpenUrl — a click opens, a right click opens the link menu */
+  handleOpenUrl: (url: string, sessionId?: string, click?: FileLinkClick) => void
   /** Open file directly in external app, bypassing classification/preview */
   openFileExternal: (path: string) => void
   /** Preview the file in-app when its type has a preview, else open it externally (no menu) */
   previewFile: (path: string) => void
   /** Reveal a file in the system file manager */
   showInFolder: (path: string) => void
-  /** The open file-link menu, drives FileLinkActionMenu in App.tsx */
-  fileLinkMenu: FileLinkMenuState | null
-  /** Close the file-link menu */
-  closeFileLinkMenu: () => void
+  /** The open file/URL menu, drives LinkActionMenu in App.tsx */
+  linkMenu: LinkMenuState | null
+  /** Open the menu for selected text — the app's own "copy", at the pointer. */
+  openTextMenu: (
+    text: string,
+    x: number,
+    y: number,
+    options?: { editable?: boolean; html?: string },
+  ) => void
+  /** Close the link menu */
+  closeLinkMenu: () => void
   /** Current preview state, drives which overlay renders in App.tsx */
   previewState: FilePreviewState | null
   /** Close the preview overlay */
@@ -218,7 +233,7 @@ interface LinkInterceptorResult {
 
 export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterceptorResult {
   const [previewState, setPreviewState] = useState<FilePreviewState | null>(null)
-  const [fileLinkMenu, setFileLinkMenu] = useState<FileLinkMenuState | null>(null)
+  const [linkMenu, setLinkMenu] = useState<LinkMenuState | null>(null)
 
   // Use refs for options so callbacks remain referentially stable.
   // Without this, every render creates a new options object → new callbacks → cascading
@@ -242,6 +257,36 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
    * the same reason: the window draws what it is handed, it does not open the file itself.
    */
   const previewFile = useCallback(async (path: string) => {
+    // The path may have come from a message rather than from a picker: one probe answers whether
+    // anything is there, whether it is a folder, and whether it is past the read boundary.
+    let verdict: PathCheckResult | null = null
+    try {
+      verdict = await optionsRef.current.checkFilePath(path)
+    } catch {
+      // An unanswered probe leaves the decision to the read/open below, which reports failures.
+    }
+
+    if (verdict && !verdict.exists) {
+      optionsRef.current.onPathMissing(path)
+      return
+    }
+
+    // A folder is opened, not previewed: there is nothing to read, and the system's own answer for
+    // a folder is the file manager. The open carries its own boundary confirmation.
+    if (verdict?.isDirectory) {
+      optionsRef.current.openFileExternal(path)
+      return
+    }
+
+    // Reading past the boundary is the person's decision, asked once; the same answer is remembered
+    // and shared with every other way of opening the file.
+    if (verdict && !verdict.ok && verdict.reason !== 'other' && !isPathConfirmed(path)) {
+      const confirmed = await optionsRef.current.confirmPreview(path, verdict.reason)
+      if (!confirmed) return
+      markPathConfirmed(path)
+    }
+    const trusted = isPathConfirmed(path)
+
     const media = mediaKindOfFile(path)
     if (media) {
       setPreviewState({ type: media, filePath: path })
@@ -298,7 +343,7 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     // For text-based files: read content first, then show overlay with content ready.
     // Local filesystem reads are near-instant — no loading state needed.
     try {
-      const content = await optionsRef.current.readFile(path)
+      const content = await optionsRef.current.readFile(path, trusted)
       const state = buildInitialTextState(type, path)
       setPreviewState({ ...state, content } as FilePreviewState)
     } catch (err) {
@@ -309,24 +354,60 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
   }, []) // Stable: uses optionsRef
 
   /**
-   * Main entry point for file opens. A click on a file link (`click` set) opens the file-link
-   * menu next to the link, or with ⌥ held opens the file in its default app. Every other caller
-   * (session files, attachments, folders) and the Web UI get the direct open.
+   * Main entry point for file opens. A plain click on a file link previews it (or hands it to the
+   * system when its type has no preview); a right click opens the file's menu at the pointer.
+   * Every other caller (session files, attachments, folders) and the Web UI get the direct open.
    */
   const handleOpenFile = useCallback((path: string, click?: FileLinkClick) => {
-    const route = routeFileOpen(click, optionsRef.current.fileLinkMenu)
-    if (route.kind === 'menu') {
-      setFileLinkMenu({ path, anchor: route.anchor })
-    } else if (route.kind === 'external') {
-      void optionsRef.current.openFileExternal(path)
-    } else {
+    const route = routeLinkOpen(click, optionsRef.current.linkMenu)
+
+    if (route.kind === 'direct') {
       void previewFile(path)
+      return
     }
+    if (route.kind === 'none') return
+
+    // A right click always draws the menu, even when nothing is at the path: the probe only
+    // decides which actions can run. Copying the path and opening its folder still make sense for
+    // a file that has been deleted, so those stay; opening it does not, so those are disabled.
+    const { x, y } = route
+    void (async () => {
+      let verdict: PathCheckResult | null = null
+      try {
+        verdict = await optionsRef.current.checkFilePath(path)
+      } catch {
+        // No answer: draw the ordinary file menu; the actions report their own failures.
+      }
+
+      setLinkMenu({
+        kind: 'file',
+        target: path,
+        x,
+        y,
+        directory: verdict?.isDirectory === true || click?.kind === 'directory',
+        missing: verdict?.exists === false,
+      })
+    })()
   }, [previewFile])
 
-  const closeFileLinkMenu = useCallback(() => {
-    setFileLinkMenu(null)
+  const closeLinkMenu = useCallback(() => {
+    setLinkMenu(null)
   }, [])
+
+  /**
+   * Selected text, in a frame React cannot see or one where nothing else claims the button: the
+   * app's own menu, with copy. Empty or whitespace-only selection is not a menu.
+   *
+   * `html` is the same selection as markup: a paste into a rich editor then keeps the formatting
+   * the page had, which is what the browser's own copy puts on the clipboard.
+   */
+  const openTextMenu = useCallback(
+    (text: string, x: number, y: number, options?: { editable?: boolean; html?: string }) => {
+      if (!text.trim()) return
+      setLinkMenu({ kind: 'text', text, x, y, editable: options?.editable, html: options?.html })
+    },
+    [],
+  )
 
   const showInFolder = useCallback((path: string) => {
     void optionsRef.current.showInFolder(path)
@@ -339,12 +420,28 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
   }, []) // Stable: uses optionsRef
 
   /**
-   * A URL is handed to the app, which decides where it opens: a page goes to the workspace's
-   * browser window by default (the person's setting, read there), the system browser when they
-   * asked for that, and the shell opener for anything that is not a page. This hook only
-   * carries the click.
+   * A URL click. A plain click is handed to the app, which decides where it opens: a page goes to
+   * the workspace's browser window by default (the person's setting, read there), the system
+   * browser when they asked for that, and the shell opener for anything that is not a page. A
+   * right click opens the address's menu at the pointer.
    */
-  const handleOpenUrl = useCallback((url: string, sessionId?: string) => {
+  const handleOpenUrl = useCallback((url: string, sessionId?: string, click?: FileLinkClick) => {
+    const route = routeLinkOpen(click, optionsRef.current.linkMenu)
+
+    if (route.kind === 'menu') {
+      setLinkMenu({
+        kind: 'url',
+        target: url,
+        x: route.x,
+        y: route.y,
+        sessionId,
+        image: click?.image === true,
+        inline: click?.inline === true,
+      })
+      return
+    }
+    if (route.kind === 'none') return
+
     optionsRef.current.openUrl(url, sessionId)
   }, []) // Stable: uses optionsRef
 
@@ -370,12 +467,12 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
 
   /** Stable reference to readFileDataUrl for overlay components */
   const readFileDataUrl = useCallback((path: string) => {
-    return optionsRef.current.readFileDataUrl(path)
+    return optionsRef.current.readFileDataUrl(path, isPathConfirmed(path))
   }, []) // Stable: uses optionsRef
 
   /** Stable reference to readFileBinary for PDF overlay */
   const readFileBinary = useCallback((path: string) => {
-    return optionsRef.current.readFileBinary(path)
+    return optionsRef.current.readFileBinary(path, isPathConfirmed(path))
   }, []) // Stable: uses optionsRef
 
   return {
@@ -384,8 +481,9 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     openFileExternal,
     previewFile,
     showInFolder,
-    fileLinkMenu,
-    closeFileLinkMenu,
+    linkMenu,
+    openTextMenu,
+    closeLinkMenu,
     previewState,
     closePreview,
     openCurrentExternal,

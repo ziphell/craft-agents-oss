@@ -32,6 +32,7 @@ import { FileText, Maximize2 } from 'lucide-react'
 import { Document, Page, pdfjs } from 'react-pdf'
 import { cn } from '../../lib/utils'
 import { CodeBlock } from './CodeBlock'
+import { describeFileContextMenu, type FileOpenHandler } from './link-target'
 import { PDFPreviewOverlay } from '../overlay/PDFPreviewOverlay'
 import { ItemNavigator } from '../overlay/ItemNavigator'
 import { useInView } from '../../hooks/useInView'
@@ -98,10 +99,11 @@ class PdfBlockErrorBoundary extends React.Component<
 export interface MarkdownPdfBlockProps {
   code: string
   className?: string
+  onFileClick?: FileOpenHandler
   onCreateRegionAnnotation?: (region: { page?: number; x: number; y: number; w: number; h: number; unit: 'pixel' | 'percent' }) => void
 }
 
-export function MarkdownPdfBlock({ code, className, onCreateRegionAnnotation: _onCreateRegionAnnotation }: MarkdownPdfBlockProps) {
+export function MarkdownPdfBlock({ code, className, onFileClick, onCreateRegionAnnotation: _onCreateRegionAnnotation }: MarkdownPdfBlockProps) {
   const { t } = useTranslation()
   const { onReadFileBinary } = usePlatform()
 
@@ -255,7 +257,14 @@ export function MarkdownPdfBlock({ code, className, onCreateRegionAnnotation: _o
 
   return (
     <PdfBlockErrorBoundary fallback={fallback}>
-      <div className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}>
+      <div
+        className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}
+        onContextMenu={(e) => {
+          if (!onFileClick || !src) return
+          e.preventDefault()
+          onFileClick(src, describeFileContextMenu(e))
+        }}
+      >
         {/* Header */}
         <div className="px-3 py-2 bg-muted/50 border-b flex items-center gap-2">
           <FileText className="w-3.5 h-3.5 text-muted-foreground/50" />

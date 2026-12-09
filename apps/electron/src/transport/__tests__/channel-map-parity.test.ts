@@ -48,6 +48,8 @@ type ApiToChannelMapKeys = Exclude<
   | 'transferSessionToWorkspace' // direct IPC to main process — orchestrated remote transfer
   | 'onTransferProgress' // direct IPC listener — chunk upload progress
   | 'onBrowserOpenLink' // direct IPC listener — a preview's top-frame link, handed to the renderer
+  | 'onBrowserContextMenu' // direct IPC listener — a subframe's right click, handed to the renderer
+  | 'onBrowserTextMenu' // direct IPC listener — selected text's right click, handed to the renderer
   | 'changeLanguage' // direct IPC to main process — syncs i18n language
   | 'getDefaultZoomLevel' // direct IPC to main — per-device display pref, never the remote server
   | 'setDefaultZoomLevel' // direct IPC to main — applies to every window, never the remote server

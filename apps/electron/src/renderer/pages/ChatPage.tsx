@@ -455,10 +455,10 @@ const ChatPage = React.memo(function ChatPage({ sessionId, assistantHeader }: Ch
   )
 
   const handleOpenUrl = React.useCallback(
-    (url: string) => {
+    (url: string, click?: FileLinkClick) => {
       // The conversation is the context the click came from: it names the browser profile
       // the page opens in, so a link in this chat lands in this chat's own window.
-      onOpenUrl(url, sessionId)
+      onOpenUrl(url, sessionId, click)
     },
     [onOpenUrl, sessionId]
   )

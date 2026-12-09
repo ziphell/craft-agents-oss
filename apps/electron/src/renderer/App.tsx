@@ -88,6 +88,8 @@ import {
   classifyFile,
   applyOfficeEdit,
   flushDocument,
+  resolveMarkdownLinkTarget,
+  type FileLinkClick,
 } from '@craft-agent/ui'
 import { useLinkInterceptor, type FilePreviewState } from '@/hooks/useLinkInterceptor'
 import { ReelPreviewOverlay } from '@/components/edit/ReelPreviewOverlay'
@@ -97,12 +99,14 @@ import { shouldOpenLinkInAppBrowser, shouldOpenFileInAppBrowser } from '@/lib/op
 import { useTransportConnectionState } from '@/hooks/useTransportConnectionState'
 import { useStaleSessionRecovery } from '@/hooks/useStaleSessionRecovery'
 import { TransportConnectionBanner, shouldShowTransportConnectionBanner } from '@/components/app-shell/TransportConnectionBanner'
-import { FileLinkActionMenu } from '@/components/app-shell/FileLinkActionMenu'
+import { LinkActionMenu } from '@/components/app-shell/LinkActionMenu'
+import { isPathConfirmed, markPathConfirmed } from '@/lib/confirmed-read-paths'
 import {
   markBackgroundTaskSignal,
   markLiveBackgroundTasksOrphaned,
 } from '@/components/app-shell/background-task-chip-state'
 import { getFileManagerName, isWebUI } from '@/lib/platform'
+import { copyInlineImage } from '@/lib/copy-inline-image'
 import { rendererLog } from '@/lib/logger'
 import { ActionRegistryProvider } from '@/actions'
 import { toast } from 'sonner'
@@ -150,6 +154,32 @@ function summarizeIds(ids: Iterable<string>, limit = SESSION_REFRESH_LOG_ID_LIMI
     ids: all.slice(0, limit),
     truncated: all.length > limit,
   }
+}
+
+/** What a right click has selected — a text field's own range, or the document's selection. */
+function selectionTextOf(event: React.MouseEvent): string {
+  const target = event.target as HTMLElement | null
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
+    const { selectionStart, selectionEnd, value } = target
+    if (selectionStart === null || selectionEnd === null || selectionEnd <= selectionStart) return ''
+    return value.slice(selectionStart, selectionEnd)
+  }
+  return window.getSelection()?.toString() ?? ''
+}
+
+/**
+ * The same selection as markup, for the clipboard's second flavour. A text field has none — its
+ * value is what the platform copies — so the menu offers only the text there.
+ */
+function selectionHtmlOf(target: HTMLElement | null): string | undefined {
+  if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) return undefined
+  const selection = window.getSelection()
+  if (!selection || selection.rangeCount === 0) return undefined
+  const container = document.createElement('div')
+  for (let index = 0; index < selection.rangeCount; index += 1) {
+    container.appendChild(selection.getRangeAt(index).cloneContents())
+  }
+  return container.innerHTML || undefined
 }
 
 function workspaceDistribution(sessions: Iterable<{ workspaceId?: string }>): Record<string, number> {
@@ -1986,6 +2016,66 @@ export default function App() {
     }
   }, [])
 
+  /**
+   * Open a URL in the app's browser window, regardless of the person's link setting. The session
+   * names the browser profile, so a link from a conversation lands in that conversation's window.
+   */
+  const openUrlInAppBrowser = useCallback(async (url: string, sessionId?: string) => {
+    try {
+      const opened = await window.electronAPI.browserPane.openUrl(url, sessionId)
+      // That window is on the workspace's server here, so the person sees it through the viewer.
+      if (usesServerBrowser && opened.tabId) {
+        openBrowserView({ instanceId: opened.instanceId, tabId: opened.tabId })
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      console.error('Failed to open URL in the browser window:', error)
+      toast.error(t('toast.failedToCreateBrowser'), { description: message })
+    }
+  }, [t, usesServerBrowser, openBrowserView])
+
+  /** Open a URL in the person's own browser, regardless of the link setting. */
+  const openUrlInSystemBrowser = useCallback(async (url: string) => {
+    try {
+      await window.electronAPI.openUrl(url)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      console.error('Failed to open URL:', error)
+      // The blocked-URL classifier already explains WHY and (for file:) points the user at
+      // preview blocks. Don't append the generic "use Open File instead" hint when the message
+      // already carries that guidance.
+      const hasRichGuidance = /URL blocked/.test(message)
+      const tail = hasRichGuidance ? '' : '. If this is a local path, use Open File instead.'
+      toast.error(t('toast.failedToOpenLink'), {
+        description: `${message}${tail}`,
+      })
+    }
+  }, [t])
+
+  /**
+   * Ask before acting on a path the app's own boundary refused.
+   *
+   * A link can point anywhere, and the file it names is not always the one its text shows, so the
+   * person is shown the real path once and their answer is remembered for the session. Previewing
+   * and opening share that answer: confirming a file once is enough for either.
+   */
+  const confirmPathForAction = useCallback(async (path: string): Promise<boolean> => {
+    if (isPathConfirmed(path)) return true
+    let verdict: Awaited<ReturnType<typeof window.electronAPI.checkFilePath>>
+    try {
+      verdict = await window.electronAPI.checkFilePath(path)
+    } catch {
+      // Let the action itself report a path it cannot resolve.
+      return true
+    }
+    if (verdict.ok || verdict.reason === 'other') return true
+    const confirmed = window.confirm(
+      t(verdict.reason === 'sensitive' ? 'linkMenu.confirmSensitive' : 'linkMenu.confirmOutside', { path }),
+    )
+    if (confirmed) markPathConfirmed(path)
+    return confirmed
+  }, [t])
+
   // Centralized link interceptor: classifies file types and decides whether to
   // show an in-app preview overlay or open externally. Replaces the old
   // handleOpenFile/handleOpenUrl that always opened in external apps.
@@ -1996,8 +2086,9 @@ export default function App() {
         toast.info(t('toast.fileOnServer'))
         return
       }
+      if (!(await confirmPathForAction(path))) return
       try {
-        await window.electronAPI.openFile(path)
+        await window.electronAPI.openFile(path, isPathConfirmed(path))
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error'
         console.error('Failed to open file:', error)
@@ -2013,41 +2104,11 @@ export default function App() {
       // else's app scheme, `craftagents:`, and what cannot go anywhere at all — is the shell
       // opener's business: those answers, and their wording, live there.
       if (await shouldOpenLinkInAppBrowser(url)) {
-        try {
-          // The session decides the browser profile, so a link clicked in a conversation opens
-          // in that conversation's own window rather than the workspace's default one.
-          const opened = await window.electronAPI.browserPane.openUrl(url, sessionId)
-          // That window is on the workspace's server here, so the person sees it through the
-          // viewer — the same way the agent's pages are watched.
-          if (usesServerBrowser && opened.tabId) {
-            openBrowserView({ instanceId: opened.instanceId, tabId: opened.tabId })
-          }
-          return
-        } catch (error) {
-          // Falling through would put the link in the system browser, which is not what was
-          // asked for — say what happened and stop.
-          const message = error instanceof Error ? error.message : 'Unknown error'
-          console.error('Failed to open URL in the browser window:', error)
-          toast.error(t('toast.failedToCreateBrowser'), { description: message })
-          return
-        }
+        await openUrlInAppBrowser(url, sessionId)
+        return
       }
 
-      try {
-        await window.electronAPI.openUrl(url)
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Unknown error'
-        console.error('Failed to open URL:', error)
-        // The blocked-URL classifier already explains WHY and (for file:)
-        // points the user at preview blocks. Don't append the generic
-        // "use Open File instead" hint when the message already carries
-        // that guidance.
-        const hasRichGuidance = /URL blocked/.test(message)
-        const tail = hasRichGuidance ? '' : '. If this is a local path, use Open File instead.'
-        toast.error(t('toast.failedToOpenLink'), {
-          description: `${message}${tail}`,
-        })
-      }
+      await openUrlInSystemBrowser(url)
     },
     showInFolder: async (path) => {
       // The path belongs to the hub in a remote window — this machine cannot reveal it.
@@ -2065,11 +2126,21 @@ export default function App() {
         })
       }
     },
-    readFile: (path) => window.electronAPI.readFile(path),
-    readFileDataUrl: (path) => window.electronAPI.readFileDataUrl(path),
-    readFileBinary: (path) => window.electronAPI.readFileBinary(path),
-    // The Web UI can't open or reveal local files, so its file links keep the direct preview.
-    fileLinkMenu: !isWebUI,
+    readFile: (path, trusted) => window.electronAPI.readFile(path, undefined, trusted),
+    readFileDataUrl: (path, trusted) => window.electronAPI.readFileDataUrl(path, trusted),
+    readFileBinary: (path, trusted) => window.electronAPI.readFileBinary(path, trusted),
+    checkFilePath: (path) => window.electronAPI.checkFilePath(path),
+    // A link can name a file that is no longer there. Say so, at the click, rather than opening an
+    // empty preview or letting the system opener fail with a message about nothing.
+    onPathMissing: (path) => toast.error(t('toast.fileNotFound'), { description: path }),
+    // A path the boundary refused is the person's decision, but only after they are told which
+    // file the link actually points at — the visible text may say something else entirely.
+    confirmPreview: (path, reason) =>
+      window.confirm(
+        t(reason === 'sensitive' ? 'preview.confirmSensitive' : 'preview.confirmOutside', { path }),
+      ),
+    // The Web UI leaves links to the browser: there is no local file or menu to offer.
+    linkMenu: !isWebUI,
   })
 
   /**
@@ -2081,35 +2152,118 @@ export default function App() {
    * frame has no origin, no base and no scripts — so this is how the file becomes a page in a
    * browser, at its own address, where all of that works.
    */
-  const openFileInBrowser = useCallback(async (path: string) => {
-    // A file on the workspace's server has no local address to give the system browser: the
+  /**
+   * Open a file as a page in the app's browser window, regardless of the link setting.
+   */
+  const openFileInAppBrowser = useCallback(async (path: string) => {
+    if (!(await confirmPathForAction(path))) return
+    try {
+      const opened = await window.electronAPI.browserPane.openFile(path, undefined, isPathConfirmed(path))
+      if (usesServerBrowser && opened.tabId) {
+        openBrowserView({ instanceId: opened.instanceId, tabId: opened.tabId })
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      console.error('Failed to open file in the browser window:', error)
+      toast.error(t('toast.failedToCreateBrowser'), { description: message })
+    }
+  }, [t, usesServerBrowser, openBrowserView, confirmPathForAction])
+
+  /**
+   * Open a file or folder as a `file://` page in the person's own browser.
+   */
+  const openFileInSystemBrowser = useCallback(async (path: string) => {
+    // The path belongs to the hub in a remote window — this machine cannot address it.
+    if (isRemoteWindow) {
+      toast.info(t('toast.fileOnServer'))
+      return
+    }
+    if (!(await confirmPathForAction(path))) return
+    try {
+      await window.electronAPI.openFileInSystemBrowser(path, isPathConfirmed(path))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      console.error('Failed to open file in browser:', error)
+      toast.error(t('toast.failedToOpenFile'), { description: message })
+    }
+  }, [isRemoteWindow, t, confirmPathForAction])
+
+  /**
+   * Put the file itself on the clipboard, so it can be pasted into a file manager or a mail
+   * window. A remote window's file lives on the hub: this machine has nothing to copy.
+   */
+  const copyFile = useCallback(async (path: string) => {
+    if (isRemoteWindow) {
+      toast.info(t('toast.fileOnServer'))
+      return
+    }
+    try {
+      await window.electronAPI.copyFileToClipboard(path)
+      toast.success(t('toast.fileCopied'))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      console.error('Failed to copy file:', error)
+      toast.error(t('toast.failedToCopyFile'), { description: message })
+    }
+  }, [isRemoteWindow, t])
+
+  /**
+   * Put the picture itself on the clipboard, so it can be pasted into a message or an editor.
+   * Same remote rule as the file copy: the hub's files are not on this machine.
+   */
+  const copyImage = useCallback(async (path: string) => {
+    if (isRemoteWindow) {
+      toast.info(t('toast.fileOnServer'))
+      return
+    }
+    try {
+      await window.electronAPI.copyImageToClipboard(path)
+      toast.success(t('toast.imageCopied'))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      console.error('Failed to copy image:', error)
+      toast.error(t('toast.failedToCopyImage'), { description: message })
+    }
+  }, [isRemoteWindow, t])
+
+  /**
+   * Copy a picture the document names online. The download happens in main (`net.fetch`), because
+   * a page's own `fetch` is subject to CORS while an `<img>` is not.
+   */
+  const copyImageUrl = useCallback(async (url: string) => {
+    try {
+      // A `data:`/`blob:` picture exists only in this document: it is drawn and written as a
+      // bitmap, while an online one is fetched by main (a page's own fetch is subject to CORS).
+      if (/^(?:data|blob):/i.test(url)) {
+        await copyInlineImage(url)
+      } else {
+        await window.electronAPI.copyImageUrlToClipboard(url)
+      }
+      toast.success(t('toast.imageCopied'))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      console.error('Failed to copy image URL:', error)
+      toast.error(t('toast.failedToCopyImage'), { description: message })
+    }
+  }, [t])
+
+  const openFileInBrowser = useCallback(async (path: string) => {    // A file on the workspace's server has no local address to give the system browser: the
     // server's browser is the only place it can become a page, so the setting only decides
     // which browser a *local* file opens in.
     if (usesServerBrowser || await shouldOpenFileInAppBrowser()) {
-      try {
-        const opened = await window.electronAPI.browserPane.openFile(path)
-        if (usesServerBrowser && opened.tabId) {
-          openBrowserView({ instanceId: opened.instanceId, tabId: opened.tabId })
-        }
-        return
-      } catch (error) {
-        // Falling through would put the page in the system browser, which is not what was
-        // asked for — say what happened and stop.
-        const message = error instanceof Error ? error.message : 'Unknown error'
-        console.error('Failed to open file in the browser window:', error)
-        toast.error(t('toast.failedToCreateBrowser'), { description: message })
-        return
-      }
+      await openFileInAppBrowser(path)
+      return
     }
 
+    if (!(await confirmPathForAction(path))) return
     try {
-      await window.electronAPI.openFile(path)
+      await window.electronAPI.openFile(path, isPathConfirmed(path))
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
       console.error('Failed to open file:', error)
       toast.error(t('toast.failedToOpenFile'), { description: message })
     }
-  }, [t, usesServerBrowser, openBrowserView])
+  }, [t, usesServerBrowser, openFileInAppBrowser, confirmPathForAction])
 
   const connectionState = useTransportConnectionState()
   const showTransportConnectionBanner = shouldShowTransportConnectionBanner(connectionState)
@@ -2233,6 +2387,66 @@ export default function App() {
   useEffect(() => {
     return window.electronAPI.onBrowserOpenLink?.((url) => handleOpenUrl(url))
   }, [handleOpenUrl])
+
+  /**
+   * A right click inside a frame React cannot see (a sandboxed preview): main reports the link or
+   * picture under the pointer, and the app's own menu opens where the click was — the same menu a
+   * link in a message gets, with the address's picture copy when it was an image.
+   */
+  useEffect(() => {
+    return window.electronAPI.onBrowserContextMenu?.((menu) => {
+      const target = menu.linkURL || (menu.mediaType === 'image' ? menu.srcURL : '')
+      if (!target) return
+      const click: FileLinkClick = { x: menu.x, y: menu.y, button: 'right' }
+      // A relative reference the preview's own origin served is a file: its own menu, with a
+      // preview and a picture copy. Everything else is an address, whose menu is the browser pair.
+      if (menu.filePath) {
+        handleOpenFile(menu.filePath, click)
+        return
+      }
+      const resolved = resolveMarkdownLinkTarget(target)
+      if (resolved.kind === 'file') {
+        handleOpenFile(resolved.path, click)
+      } else {
+        const isImage = menu.mediaType === 'image' && !!menu.srcURL
+        const isInline = /^(?:data|blob):/i.test(resolved.url)
+        handleOpenUrl(
+          resolved.url,
+          undefined,
+          isImage ? { ...click, image: true, ...(isInline ? { inline: true } : {}) } : click,
+        )
+      }
+    })
+  }, [handleOpenFile, handleOpenUrl])
+
+  /** The menu for selected text, kept as its own binding so the effects below stay stable. */
+  const openTextMenu = linkInterceptor.openTextMenu
+
+  /**
+   * A right click on selected text, wherever it was selected — the composer, a message, a
+   * document, a preview frame. Main reports the selection because a sandboxed frame's events
+   * never reach React; the menu is the app's own, with copy.
+   */
+  useEffect(() => {
+    return window.electronAPI.onBrowserTextMenu?.((menu) => {
+      openTextMenu(menu.text, menu.x, menu.y, { editable: menu.editable, html: menu.html })
+    })
+  }, [openTextMenu])
+
+  /**
+   * Selected text in the app's own document: the composer, a message, a document. Links and
+   * pictures have already answered the click with their own menu, and the Tiptap editor stops the
+   * event where editing needs the platform's — what is left is a plain selection.
+   */
+  const handleRootContextMenu = useCallback((event: React.MouseEvent) => {
+    if (event.defaultPrevented) return
+    const target = event.target as HTMLElement | null
+    if (target?.closest('a, img, [role="menu"], [data-radix-popper-content-wrapper]')) return
+    const text = selectionTextOf(event)
+    if (!text.trim()) return
+    event.preventDefault()
+    openTextMenu(text, event.clientX, event.clientY, { html: selectionHtmlOf(target) })
+  }, [openTextMenu])
 
   const handleOpenSettings = useCallback(() => {
     navigate(routes.view.settings())
@@ -2510,16 +2724,21 @@ export default function App() {
   // NOTE: Must be defined before early returns to maintain consistent hook order
   const platformActions = useMemo(() => ({
     onOpenFile: handleOpenFile,
-    onOpenUrl: handleOpenUrl,
+    // The platform callback has no conversation of its own; the chat page supplies its own
+    // wrapper when a link needs one.
+    onOpenUrl: (url: string, click?: import('@craft-agent/ui').FileLinkClick) =>
+      handleOpenUrl(url, undefined, click),
     // Bypass link interceptor — opens file directly in system editor.
     // Used by overlay header badges (when already viewing a file, "Open" should launch editor).
     onOpenFileExternal: linkInterceptor.openFileExternal,
     // Read file contents as UTF-8 string (used by datatable/spreadsheet/html-preview src fields)
-    onReadFile: (path: string) => window.electronAPI.readFile(path),
+    onReadFile: (path: string) => window.electronAPI.readFile(path, undefined, isPathConfirmed(path)),
     // Read file as data URL (used by image-preview blocks)
-    onReadFileDataUrl: (path: string) => window.electronAPI.readFileDataUrl(path),
+    onReadFileDataUrl: (path: string) => window.electronAPI.readFileDataUrl(path, isPathConfirmed(path)),
     // Read file as binary Uint8Array (used by PDF preview blocks)
-    onReadFileBinary: (path: string) => window.electronAPI.readFileBinary(path),
+    onReadFileBinary: (path: string) => window.electronAPI.readFileBinary(path, isPathConfirmed(path)),
+    // The origin a preview's folder is served at, for the document's `<base>` (relative references)
+    onGetHtmlOrigin: (path: string) => window.electronAPI.getHtmlOrigin(path),
     // Write file contents as UTF-8 string (a file the person is editing in place)
     onWriteFile: (path: string, content: string) => window.electronAPI.writeFile(path, content),
     // Write bytes (the office editors hand back a docx/xlsx/pptx, which is an archive, not text)
@@ -2744,6 +2963,7 @@ export default function App() {
           <div
             className="h-full flex flex-col text-foreground"
             style={{ paddingTop: 'var(--topbar-height)' }}
+            onContextMenu={handleRootContextMenu}
           >
             {showTransportConnectionBanner && connectionState && (
               <TransportConnectionBanner
@@ -2787,6 +3007,7 @@ export default function App() {
               running. Before this boundary an exception in an overlay replaced the whole window with
               "please restart", which named neither the file nor the reason. */}
           {linkInterceptor.previewState && (
+            <div className="contents" onContextMenu={handleRootContextMenu}>
             <PreviewErrorBoundary key={linkInterceptor.previewState.filePath} onClose={linkInterceptor.closePreview}>
             <FilePreviewRenderer
               state={linkInterceptor.previewState}
@@ -2795,20 +3016,28 @@ export default function App() {
               loadPdfData={linkInterceptor.readFileBinary}
               isDark={isDark}
               onOpenFile={handleOpenFile}
-              onOpenUrl={handleOpenUrl}
+              onOpenUrl={(url, click) => handleOpenUrl(url, undefined, click)}
               onOpenFileInBrowser={openFileInBrowser}
               workspaceRootPath={workspaces.find((workspace) => workspace.id === windowWorkspaceId)?.rootPath}
             />
             </PreviewErrorBoundary>
+            </div>
           )}
 
           {/* File-link menu — opened by the link interceptor when a local file link is clicked */}
-          <FileLinkActionMenu
-            menu={linkInterceptor.fileLinkMenu}
-            onClose={linkInterceptor.closeFileLinkMenu}
-            onOpenExternal={linkInterceptor.openFileExternal}
+          <LinkActionMenu
+            menu={linkInterceptor.linkMenu}
+            onClose={linkInterceptor.closeLinkMenu}
             onPreview={linkInterceptor.previewFile}
+            onOpenFileExternal={linkInterceptor.openFileExternal}
             onReveal={linkInterceptor.showInFolder}
+            onCopyFile={copyFile}
+            onCopyImage={copyImage}
+            onCopyImageUrl={copyImageUrl}
+            onOpenFileInAppBrowser={openFileInAppBrowser}
+            onOpenFileInSystemBrowser={openFileInSystemBrowser}
+            onOpenUrlInAppBrowser={openUrlInAppBrowser}
+            onOpenUrlInSystemBrowser={openUrlInSystemBrowser}
           />
         </NavigationProvider>
         </TooltipProvider>
@@ -2909,8 +3138,8 @@ function FilePreviewRenderer({
   loadPdfData: (path: string) => Promise<Uint8Array>
   isDark: boolean
   /** Where a link inside a previewed document goes — the app's own file and URL routing. */
-  onOpenFile: (path: string) => void
-  onOpenUrl: (url: string) => void
+  onOpenFile: (path: string, click?: FileLinkClick) => void
+  onOpenUrl: (url: string, click?: FileLinkClick) => void
   /** Send the HTML being previewed to a browser — the app's window or the person's own (their setting). */
   onOpenFileInBrowser: (path: string) => void
   /** The window's workspace root, for a cut's exports. */

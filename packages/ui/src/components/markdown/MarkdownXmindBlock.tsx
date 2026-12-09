@@ -14,6 +14,7 @@ import { Maximize2, Workflow } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useProjectFilesWatch } from '../../hooks/useProjectFilesWatch'
 import { CodeBlock } from './CodeBlock'
+import { describeFileContextMenu, type FileOpenHandler } from './link-target'
 import { parseMarkdownPreviewSpec } from './markdown-preview-helpers'
 import { XmindFrame } from '../xmind/XmindFrame'
 import { XmindOverlay } from '../xmind/XmindOverlay'
@@ -21,9 +22,10 @@ import { XmindOverlay } from '../xmind/XmindOverlay'
 export interface MarkdownXmindBlockProps {
   code: string
   className?: string
+  onFileClick?: FileOpenHandler
 }
 
-export function MarkdownXmindBlock({ code, className }: MarkdownXmindBlockProps) {
+export function MarkdownXmindBlock({ code, className, onFileClick }: MarkdownXmindBlockProps) {
   const { t } = useTranslation()
   const spec = React.useMemo(() => parseMarkdownPreviewSpec(code), [code])
   const src = spec?.src
@@ -39,7 +41,14 @@ export function MarkdownXmindBlock({ code, className }: MarkdownXmindBlockProps)
   const name = spec?.title ?? src.split(/[\\/]/).pop() ?? src
 
   return (
-    <div className={className}>
+    <div
+      className={className}
+      onContextMenu={(e) => {
+        if (!onFileClick || !src) return
+        e.preventDefault()
+        onFileClick(src, describeFileContextMenu(e))
+      }}
+    >
       <div className="overflow-hidden rounded-xl border border-border bg-surface">
         <div className="flex items-center gap-2 border-b border-border px-3 py-2">
           <Workflow className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />

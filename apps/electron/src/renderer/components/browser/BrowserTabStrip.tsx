@@ -47,6 +47,7 @@ import {
   ContextMenuTrigger,
   StyledContextMenuContent,
   StyledContextMenuItem,
+  StyledContextMenuSeparator,
 } from '@/components/ui/styled-context-menu'
 import {
   browserProfilesAtom,
@@ -515,6 +516,23 @@ export function BrowserTabStrip({
     else focusBrowserWindow(instance)
   }, [focusBrowserWindow, instancesOverride, setActiveInstanceId, viewerOnly, watchWindow])
 
+  /** Close one of the window's tabs. The window owns its tabs, so the list redraws from its own
+   *  broadcast rather than from a local guess. */
+  const closeTab = useCallback((instance: BrowserInstanceInfo, tabId: string) => {
+    if (instancesOverride) return
+    const browserPaneApi = window.electronAPI?.browserPane
+    if (!browserPaneApi) {
+      console.warn('[BrowserTabStrip] browserPane API unavailable for tab close')
+      return
+    }
+
+    void browserPaneApi
+      .tabAction({ instanceId: instance.id, action: 'close', tabId })
+      .catch((error) => {
+        console.warn(`[BrowserTabStrip] Failed to close tab ${tabId} of ${instance.id}:`, error)
+      })
+  }, [instancesOverride])
+
   /**
    * Give the window one more tab.
    *
@@ -565,8 +583,9 @@ export function BrowserTabStrip({
    *   up with it — a tab switched in a window nobody can see is half an action — so
    *   this is how a window behind something else is reached. The entry that is marked
    *   is where the window is, and that mark follows the window's own state.
-   * - **the row's context menu** hands the tab to a conversation as a chip —
-   *   about the tab as a thing to look at, so it leaves the window alone.
+   * - **the row's context menu** collects what can be done to the tab itself: switch to
+   *   it, hand it to a conversation as a chip, or close it. The window owns its tabs, so
+   *   every one of those is asked of the window rather than written here.
    *
    * It lists the window even when that is one tab (用户报告): this is where you
    * look to see what is open, and leaving it out for a single tab answers the
@@ -655,15 +674,24 @@ export function BrowserTabStrip({
                 </StyledDropdownMenuItem>
               )
 
-              if (!onAddTabToConversation) return <Fragment key={tab.id}>{row}</Fragment>
-
               return (
                 <ContextMenu key={tab.id}>
                   <ContextMenuTrigger asChild>{row}</ContextMenuTrigger>
                   <StyledContextMenuContent>
-                    <StyledContextMenuItem onSelect={() => onAddTabToConversation(tabRefOf(tab))}>
-                      <Icons.MessageSquarePlus className="h-3.5 w-3.5" />
-                      {t('browser.addToConversation')}
+                    <StyledContextMenuItem onSelect={() => openTab(instance, tab.id)}>
+                      <Icons.Check className="h-3.5 w-3.5" />
+                      {t('browser.switchToTab')}
+                    </StyledContextMenuItem>
+                    {onAddTabToConversation && (
+                      <StyledContextMenuItem onSelect={() => onAddTabToConversation(tabRefOf(tab))}>
+                        <Icons.MessageSquarePlus className="h-3.5 w-3.5" />
+                        {t('browser.addToConversation')}
+                      </StyledContextMenuItem>
+                    )}
+                    <StyledContextMenuSeparator />
+                    <StyledContextMenuItem onSelect={() => closeTab(instance, tab.id)}>
+                      <Icons.X className="h-3.5 w-3.5" />
+                      {t('browser.closeTab')}
                     </StyledContextMenuItem>
                   </StyledContextMenuContent>
                 </ContextMenu>
@@ -673,7 +701,7 @@ export function BrowserTabStrip({
         ))}
       </>
     )
-  }, [onAddTabToConversation, openTab, sessionMeta, t])
+  }, [closeTab, onAddTabToConversation, openTab, sessionMeta, t])
 
   const terminateBrowserWindow = useCallback((instance: BrowserInstanceInfo) => {
     if (!instancesOverride) {

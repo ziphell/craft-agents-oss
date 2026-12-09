@@ -528,10 +528,28 @@ export function hasLinks(text: string): boolean {
 const WINDOWS_PATH_REGEX = /^(?:[A-Za-z]:(?:[\\/]|%5c)|\\\\|%5c%5c)/i
 
 /**
+ * A path that starts from a root, rather than from a name.
+ *
+ * These are local/server paths in this app: `/…` and `~/…` are absolute, `./…` and `../…` are
+ * relative to the document — none of them is a page address. A browser would resolve them against
+ * the current origin, but a conversation has no origin, and the URL opener rejects a relative
+ * target as malformed. Treating them as paths is the only reading that does something.
+ */
+const ROOTED_PATH_REGEX = /^(?:\/|~[\\/]|\.[\\/]|\.\.[\\/])/
+
+/**
  * Check whether a markdown anchor target should be treated as a local file path.
  * Used by click handlers to route local paths to onFileClick instead of onUrlClick.
+ *
+ * No extension is required for a rooted path: `/Users/me/project` is a folder, and it is still a
+ * path. The extension rule stays for bare relative names (`docs/plan.md`), which have no leading
+ * separator to tell them apart from prose.
  */
 export function isFilePathTarget(target: string): boolean {
   const trimmed = target.trim()
-  return WINDOWS_PATH_REGEX.test(trimmed) || FILE_PATH_TARGET_REGEX.test(trimmed)
+  return (
+    WINDOWS_PATH_REGEX.test(trimmed) ||
+    ROOTED_PATH_REGEX.test(trimmed) ||
+    FILE_PATH_TARGET_REGEX.test(trimmed)
+  )
 }

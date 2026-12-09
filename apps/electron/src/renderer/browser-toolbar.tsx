@@ -11,7 +11,7 @@ import ReactDOM from 'react-dom/client'
 import { useTranslation, initReactI18next } from 'react-i18next'
 import LanguageDetector from 'i18next-browser-languagedetector'
 import { setupI18n } from '@craft-agent/shared/i18n'
-import { Check, Circle, Code, Copy, Download, EyeOff, Globe, Lock, MessageSquare, Minus, MousePointerClick, Plus, Square, X, XCircle } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Circle, Code, Copy, ClipboardPaste, Download, ExternalLink, EyeOff, Globe, Image as ImageIcon, Lock, MessageSquare, Minus, MousePointerClick, Plus, RotateCw, Scissors, Square, X, XCircle } from 'lucide-react'
 import { BrowserControls, Spinner, useReleaseStaleInteraction } from '@craft-agent/ui'
 import { HeaderIconButton } from '@/components/ui/HeaderIconButton'
 import { PanelLeftRounded } from '@/components/icons/PanelLeftRounded'
@@ -19,13 +19,20 @@ import { cn } from '@/lib/utils'
 import { getHostname } from '@/components/browser/utils'
 import { groupTabsByWork, shouldShowGroupHeaders, type TabGroup } from '@/components/browser/tab-groups'
 import { TAB_RAIL_WIDTH, TOOLBAR_HEIGHT } from '../shared/panel-geometry'
-import type { BrowserLoadError, BrowserTabSummary, TabBelongsTo } from '../shared/types'
+import type {
+  BrowserLoadError,
+  BrowserPageContextMenuAction,
+  BrowserPageContextMenuRequest,
+  BrowserTabSummary,
+  TabBelongsTo,
+} from '../shared/types'
 import { RECORDING_FORMATS, pickRecordingFormat } from '../shared/recording-formats'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
   StyledDropdownMenuContent,
   StyledDropdownMenuItem,
+  StyledDropdownMenuSeparator,
 } from '@/components/ui/styled-dropdown'
 import './index.css'
 
@@ -170,6 +177,10 @@ declare global {
       reload: () => Promise<void>
       stop: () => Promise<void>
       setMenuGeometry: (open: boolean, height?: number) => Promise<void>
+      /** A right click on the page, captured by the host and drawn here. */
+      onContextMenu: (callback: (menu: BrowserPageContextMenuRequest) => void) => () => void
+      /** One row of that menu; the click's subject stays in the main process. */
+      contextMenuAction: (action: BrowserPageContextMenuAction) => Promise<void>
       /**
        * Render the built-in error page into the tab that failed. The copy travels with
        * the call — this document is the side that has i18n.
@@ -670,8 +681,16 @@ function BrowserToolbarApp() {
   })
   const [windowMenuOpen, setWindowMenuOpen] = useState(false)
   const [downloadsMenuOpen, setDownloadsMenuOpen] = useState(false)
+  /**
+   * The right click on the page the host is asking this document to draw a menu for.
+   *
+   * The page is a native view, not part of this document, so there is nowhere in the page itself
+   * to draw one — this chrome is the surface the window can lift over it.
+   */
+  const [contextMenu, setContextMenu] = useState<BrowserPageContextMenuRequest | null>(null)
   const menuContentRef = useRef<HTMLDivElement | null>(null)
   const downloadsMenuContentRef = useRef<HTMLDivElement | null>(null)
+  const contextMenuContentRef = useRef<HTMLDivElement | null>(null)
   /**
    * Whether this opening of the window menu has already been answered.
    *
@@ -753,13 +772,31 @@ function BrowserToolbarApp() {
     return api.onForceCloseMenu(() => {
       setWindowMenuOpen(false)
       setDownloadsMenuOpen(false)
+      setContextMenu(null)
+    })
+  }, [api])
+
+  /**
+   * A right click on the page.
+   *
+   * The host captured it because the page is a native view with no document of ours in it. Drawing
+   * it here is what puts a menu over the page at all: the window lifts this chrome above the page
+   * for as long as one of its menus is open (`setMenuGeometry`). Opening one puts the other two
+   * away — the window has one slot, because only one menu can be over the page at a time.
+   */
+  useEffect(() => {
+    if (!api) return
+    return api.onContextMenu((menu) => {
+      setWindowMenuOpen(false)
+      setDownloadsMenuOpen(false)
+      setContextMenu(menu)
     })
   }, [api])
 
   /**
    * The open menu's geometry, whichever menu it is.
    *
-   * Both menus are drawn in this same document, so both have to tell the host one is open or it
+   * Every menu here is drawn in this same document, so each has to tell the host one is open or it
    * does not know to lift the chrome over the page for the menu to hang across — and the height
    * says how far down it hangs. One slot, because only one of them can be open at a time.
    */
@@ -772,7 +809,7 @@ function BrowserToolbarApp() {
     // menu the force-close it was just told to open. After that the full-window tap
     // catcher is up over the bar, so every further click on the button is swallowed by it
     // and only ever puts the invisible menu away — the button stops working for good.
-    if (!windowMenuOpen && !downloadsMenuOpen) {
+    if (!windowMenuOpen && !downloadsMenuOpen && !contextMenu) {
       void api.setMenuGeometry(false, 0)
       return
     }
@@ -780,7 +817,8 @@ function BrowserToolbarApp() {
     // Prime expansion immediately to avoid a constrained first measurement.
     void api.setMenuGeometry(true, 120)
 
-    const content = () => (windowMenuOpen ? menuContentRef.current : downloadsMenuContentRef.current)
+    const content = () =>
+      contextMenu ? contextMenuContentRef.current : windowMenuOpen ? menuContentRef.current : downloadsMenuContentRef.current
 
     const sendGeometry = () => {
       const el = content()
@@ -812,7 +850,7 @@ function BrowserToolbarApp() {
       observer.disconnect()
       void api.setMenuGeometry(false, 0)
     }
-  }, [api, windowMenuOpen, downloadsMenuOpen])
+  }, [api, windowMenuOpen, downloadsMenuOpen, contextMenu])
 
   /**
    * How long the recording has been running, counted from when it started.
@@ -1006,6 +1044,23 @@ function BrowserToolbarApp() {
     setDownloadsMenuOpen(open)
     if (open) setSeenDownloadId(newestFinished?.id ?? null)
   }, [newestFinished])
+
+  /** Put the page's menu away; the host lowers the chrome again when the geometry says so. */
+  const closeContextMenu = useCallback(() => setContextMenu(null), [])
+
+  /**
+   * One row of the page's menu.
+   *
+   * The verb is all that leaves this document: the click's address, picture and selection are the
+   * host's own record of it, so a row cannot be turned into an instruction about some other page.
+   */
+  const runContextMenuAction = useCallback(
+    (action: BrowserPageContextMenuAction) => {
+      setContextMenu(null)
+      void api?.contextMenuAction(action)
+    },
+    [api],
+  )
 
   /**
    * What a row says about one download.
@@ -1457,18 +1512,177 @@ function BrowserToolbarApp() {
         </div>
 
         {/*
+          The page's own right click.
+
+          The page is a native view under this document, so the click is captured in the host and
+          drawn here. While it is open the window lifts this chrome above the page (`setMenuGeometry`)
+          — that lift is the only reason a menu of ours can cross the page at all — and the catcher
+          below takes every tap that does not land on a row.
+        */}
+        {contextMenu && (
+          <DropdownMenu open onOpenChange={(open) => { if (!open) closeContextMenu() }}>
+            <DropdownMenuTrigger asChild>
+              {/* The anchor: a zero-size box at the pointer that opened the menu */}
+              <span
+                aria-hidden
+                className="pointer-events-none fixed"
+                style={{ left: contextMenu.x, top: contextMenu.y, width: 0, height: 0 }}
+              />
+            </DropdownMenuTrigger>
+            <StyledDropdownMenuContent
+              ref={contextMenuContentRef}
+              align="start"
+              sideOffset={2}
+              collisionPadding={8}
+              minWidth="min-w-0"
+              className="titlebar-no-drag z-[110] w-56 max-h-none overflow-visible"
+            >
+              {(contextMenu.selectionText.trim() !== '' || contextMenu.isEditable) && (
+                <>
+                  {contextMenu.isEditable && (
+                    <StyledDropdownMenuItem
+                      disabled={!contextMenu.canCut}
+                      onSelect={() => runContextMenuAction('cut')}
+                    >
+                      <Scissors className="h-3.5 w-3.5" />
+                      {t('menu.cut')}
+                    </StyledDropdownMenuItem>
+                  )}
+                  <StyledDropdownMenuItem
+                    disabled={!contextMenu.canCopy}
+                    onSelect={() => runContextMenuAction('copy')}
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    {t('common.copy')}
+                  </StyledDropdownMenuItem>
+                  {contextMenu.isEditable && (
+                    <StyledDropdownMenuItem
+                      disabled={!contextMenu.canPaste}
+                      onSelect={() => runContextMenuAction('paste')}
+                    >
+                      <ClipboardPaste className="h-3.5 w-3.5" />
+                      {t('menu.paste')}
+                    </StyledDropdownMenuItem>
+                  )}
+                  <StyledDropdownMenuSeparator />
+                </>
+              )}
+
+              {contextMenu.linkURL && (
+                <>
+                  <StyledDropdownMenuItem onSelect={() => runContextMenuAction('open-link')}>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    {t('browser.contextMenu.openLinkInApp')}
+                  </StyledDropdownMenuItem>
+                  {/* The system browser is for a web address; a `file:` link belongs to this window. */}
+                  {/^https?:/i.test(contextMenu.linkURL) && (
+                    <StyledDropdownMenuItem onSelect={() => runContextMenuAction('open-link-system')}>
+                      <Globe className="h-3.5 w-3.5" />
+                      {t('browser.contextMenu.openLinkInSystemBrowser')}
+                    </StyledDropdownMenuItem>
+                  )}
+                  <StyledDropdownMenuItem onSelect={() => runContextMenuAction('copy-link')}>
+                    <Copy className="h-3.5 w-3.5" />
+                    {t('browser.contextMenu.copyLinkAddress')}
+                  </StyledDropdownMenuItem>
+                  {contextMenu.srcURL && <StyledDropdownMenuSeparator />}
+                </>
+              )}
+
+              {contextMenu.srcURL && (
+                <>
+                  {/* A picture can be opened as its own page — unless it already is that page
+                      (a local image opened directly), where the row would navigate to itself. */}
+                  {/^(https?|file):/i.test(contextMenu.srcURL) && contextMenu.srcURL !== contextMenu.pageURL && (
+                    <StyledDropdownMenuItem onSelect={() => runContextMenuAction('open-image')}>
+                      <ImageIcon className="h-3.5 w-3.5" />
+                      {t('browser.contextMenu.openImageInApp')}
+                    </StyledDropdownMenuItem>
+                  )}
+                  <StyledDropdownMenuItem
+                    disabled={!contextMenu.canCopyImage}
+                    onSelect={() => runContextMenuAction('copy-image')}
+                  >
+                    <ImageIcon className="h-3.5 w-3.5" />
+                    {t('browser.contextMenu.copyImage')}
+                  </StyledDropdownMenuItem>
+                  <StyledDropdownMenuItem onSelect={() => runContextMenuAction('copy-image-address')}>
+                    <Copy className="h-3.5 w-3.5" />
+                    {t('browser.contextMenu.copyImageAddress')}
+                  </StyledDropdownMenuItem>
+                </>
+              )}
+
+              {!contextMenu.linkURL && !contextMenu.srcURL && (
+                <>
+                  <StyledDropdownMenuItem
+                    disabled={!contextMenu.canGoBack}
+                    onSelect={() => runContextMenuAction('back')}
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    {t('common.back')}
+                  </StyledDropdownMenuItem>
+                  <StyledDropdownMenuItem
+                    disabled={!contextMenu.canGoForward}
+                    onSelect={() => runContextMenuAction('forward')}
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" />
+                    {t('common.forward')}
+                  </StyledDropdownMenuItem>
+                  <StyledDropdownMenuItem onSelect={() => runContextMenuAction('reload')}>
+                    <RotateCw className="h-3.5 w-3.5" />
+                    {t('common.reload')}
+                  </StyledDropdownMenuItem>
+                  <StyledDropdownMenuSeparator />
+                  <StyledDropdownMenuItem onSelect={() => runContextMenuAction('copy-page-address')}>
+                    <Copy className="h-3.5 w-3.5" />
+                    {t('browser.contextMenu.copyPageAddress')}
+                  </StyledDropdownMenuItem>
+                  {contextMenu.canInspect && (
+                    <StyledDropdownMenuItem onSelect={() => runContextMenuAction('inspect')}>
+                      <Code className="h-3.5 w-3.5" />
+                      {t('browser.contextMenu.inspectElement')}
+                    </StyledDropdownMenuItem>
+                  )}
+                </>
+              )}
+
+              {/* A source view is already the source, so the row is there but disabled — it
+                  cannot open another copy of the page the tab is looking at. */}
+              <StyledDropdownMenuSeparator />
+              <StyledDropdownMenuItem
+                disabled={!contextMenu.canViewSource}
+                onSelect={() => runContextMenuAction('view-source')}
+              >
+                <Code className="h-3.5 w-3.5" />
+                {t('browser.contextMenu.viewPageSource')}
+              </StyledDropdownMenuItem>
+            </StyledDropdownMenuContent>
+          </DropdownMenu>
+        )}
+
+        {/*
           Full-window outside-tap catcher while a menu is open.
           Critical for draggable titlebar windows (Windows) where outside-click
           dismissal can be unreliable if events fall into app-region: drag zones.
-          One catcher for both menus: either way the tap means "put it away".
+          One catcher for every menu: either way the tap means "put it away".
         */}
-        {(windowMenuOpen || downloadsMenuOpen) && (
+        {(windowMenuOpen || downloadsMenuOpen || contextMenu) && (
           <div
             className="fixed inset-0 z-[90] titlebar-no-drag bg-black/[0.0039215686]"
             onPointerDown={(event) => {
               event.preventDefault()
               setWindowMenuOpen(false)
               setDownloadsMenuOpen(false)
+              setContextMenu(null)
+            }}
+            // The chrome takes the wheel while it is over the page, so a wheel that leaves the menu
+            // is the person saying "not this" — the menu goes, and the page keeps its scroll once
+            // the chrome is lowered again.
+            onWheel={() => {
+              setWindowMenuOpen(false)
+              setDownloadsMenuOpen(false)
+              setContextMenu(null)
             }}
           />
         )}

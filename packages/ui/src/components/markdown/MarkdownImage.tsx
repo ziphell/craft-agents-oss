@@ -13,16 +13,31 @@
 
 import * as React from 'react'
 import { usePlatform } from '../../context/PlatformContext'
-import { resolveDocumentPath } from './document-path'
+import { imageFilePath, resolveDocumentPath } from './document-path'
+import { describeFileContextMenu, type FileLinkClick, type FileOpenHandler } from './link-target'
 
 export interface MarkdownImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
   /** The folder the document lives in; a relative `src` is read from there. */
   baseDir?: string
+  /** A right click on a picture of a file asks for that file's menu, at the pointer. */
+  onFileClick?: FileOpenHandler
+  /** A right click on an online picture asks for its address's menu, at the pointer. */
+  onUrlClick?: (url: string, click?: FileLinkClick) => void
   /** react-markdown's own node, dropped here rather than spread onto the element. */
   node?: unknown
 }
 
-export function MarkdownImage({ src, alt, baseDir, node, ...props }: MarkdownImageProps) {
+/** An address a browser loads — the pictures a document names online. */
+function isOnlineImage(src: string): boolean {
+  return /^https?:\/\//i.test(src)
+}
+
+/** A picture the page already holds — no address to open, only bytes to copy. */
+function isInlineImage(src: string): boolean {
+  return /^(?:data|blob):/i.test(src)
+}
+
+export function MarkdownImage({ src, alt, baseDir, onFileClick, onUrlClick, node, ...props }: MarkdownImageProps) {
   const { onReadFileDataUrl } = usePlatform()
   const localPath = resolveDocumentPath(baseDir, src)
   const [dataUrl, setDataUrl] = React.useState<string | null>(null)
@@ -48,5 +63,32 @@ export function MarkdownImage({ src, alt, baseDir, node, ...props }: MarkdownIma
   // A relative destination is never handed to the browser: it would be requested from the
   // renderer's origin, which is not where the document is. Until the file has been read there
   // is nothing to put in `src`.
-  return <img {...props} src={localPath ? dataUrl ?? undefined : src} alt={alt} />
+  const filePath = imageFilePath(baseDir, src)
+  return (
+    <img
+      {...props}
+      src={localPath ? dataUrl ?? undefined : src}
+      alt={alt}
+      onContextMenu={(event) => {
+        const click = describeFileContextMenu(event)
+        if (filePath) {
+          if (!onFileClick) return
+          event.preventDefault()
+          onFileClick(filePath, click)
+          return
+        }
+        const source = typeof src === 'string' ? src.trim() : ''
+        if (!source) return
+        if (isInlineImage(source)) {
+          if (!onUrlClick) return
+          event.preventDefault()
+          onUrlClick(source, { ...click, image: true, inline: true })
+          return
+        }
+        if (!isOnlineImage(source) || !onUrlClick) return
+        event.preventDefault()
+        onUrlClick(source, { ...click, image: true })
+      }}
+    />
+  )
 }

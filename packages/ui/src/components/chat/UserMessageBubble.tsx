@@ -20,7 +20,7 @@ import { FileTypeIcon, getFileTypeLabel } from './attachment-helpers'
 import { MentionIcon, mentionIconKindFor } from './mention-icons'
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '../tooltip'
 import { useTranslation } from 'react-i18next'
-import type { FileOpenHandler } from '../markdown/link-target'
+import { describeFileContextMenu, type FileOpenHandler } from '../markdown/link-target'
 
 // A reference badge's icon comes from the one set shared with the composer's chip and the @
 // menu (see ./mention-icons). These two are not references, so they keep their own marks.
@@ -137,6 +137,11 @@ function InlineFileBadge({
     <span
       role={isClickable ? 'button' : undefined}
       onClick={() => isClickable && onFileClick!(badge.filePath!)}
+      onContextMenu={(e) => {
+        if (!isClickable) return
+        e.preventDefault()
+        onFileClick!(badge.filePath!, describeFileContextMenu(e))
+      }}
       className={cn(
         "inline-flex items-center gap-1 h-[22px] px-1.5 mx-0.5 rounded-[5px] bg-background shadow-minimal text-[12px] align-middle",
         isClickable && "hover:bg-foreground/5 transition-colors cursor-pointer"
@@ -369,6 +374,11 @@ export function UserMessageBubble({
                 key={att.id || i}
                 className="shrink-0 cursor-pointer hover:opacity-80 transition-opacity"
                 onClick={() => att.storedPath && onFileClick?.(att.storedPath)}
+                onContextMenu={(e) => {
+                  if (!att.storedPath || !onFileClick) return
+                  e.preventDefault()
+                  onFileClick(att.storedPath, describeFileContextMenu(e))
+                }}
                 title={t('chat.clickToOpen', { name: att.name })}
               >
                 {isImage ? (

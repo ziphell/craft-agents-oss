@@ -644,6 +644,16 @@ export function buildDesignDoc(
    * replaced by a different *kind* of frame to start editing.
    */
   inspect = true,
+  /**
+   * The address the document's own folder is served at, when the host can serve one.
+   *
+   * A `srcDoc` frame has no address of its own, so a relative `pics/a.png` would resolve against
+   * the parent application — the one thing it cannot mean. This is written into the document as
+   * its `<base>`, which is what makes relative references resolve where the file lives, exactly as
+   * a browser resolves them for a page loaded from its own address. A document that already
+   * declares a base keeps the author's.
+   */
+  baseHref?: string | null,
 ): string {
   const frac = finite(scroll.frac)
   const px = finite(scroll.px)
@@ -651,7 +661,8 @@ export function buildDesignDoc(
     .replace('__INSPECT__', inspect ? 'true' : 'false')
     .replace('__RESTORE_SCROLL_PX__', String(px))
     .replace('__RESTORE_SCROLL__', String(frac))
-  const tag = '<script>' + script + '</' + 'script>'
+  const base = baseHref && !/<base\s/i.test(html) ? `<base href="${escapeAttribute(baseHref)}">` : ''
+  const tag = base + '<script>' + script + '</' + 'script>'
 
   const headMatch = html.match(/<head(?:\s[^>]*)?>/i)
   if (headMatch && headMatch.index !== undefined) {
@@ -670,4 +681,9 @@ export function buildDesignDoc(
 /** A positive finite number, or 0 — the probe tests these with `> 0`. */
 function finite(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+/** An attribute value as HTML: an address with `&` or a quote stays the address it was. */
+function escapeAttribute(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
 }

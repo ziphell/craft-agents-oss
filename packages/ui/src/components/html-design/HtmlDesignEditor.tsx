@@ -117,7 +117,7 @@ export interface HtmlDesignEditorProps {
 
 export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, onSaved }: HtmlDesignEditorProps) {
   const { t } = useTranslation()
-  const { onSendToChat } = usePlatform()
+  const { onSendToChat, onGetHtmlOrigin } = usePlatform()
   /** The chain: the file, when it is written, and what a competing write means. */
   const { document, problem, report, saveState, conflict, keepMine, reloadFromDisk, flush, reloadToken } =
     useFileWriter(src, onSaved)
@@ -127,6 +127,34 @@ export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, o
   const [ready, setReady] = React.useState(false)
   /** The frame's document and the key that remounts it. Rebuilt only for undo/redo or an outside write. */
   const [frame, setFrame] = React.useState<{ html: string; key: number } | null>(null)
+
+  /**
+   * The base the frame is built with: the origin the file's own folder is served at.
+   *
+   * `undefined` while the host is being asked — the first build waits for the answer, so a relative
+   * reference is never resolved against the app even once. `null` means this host serves nothing
+   * (the Web UI, a file that lives on another machine) and the document is drawn without a base,
+   * as it was before.
+   */
+  const [baseHref, setBaseHref] = React.useState<string | null | undefined>(undefined)
+  React.useEffect(() => {
+    let cancelled = false
+    setBaseHref(undefined)
+    if (!onGetHtmlOrigin) {
+      setBaseHref(null)
+      return
+    }
+    onGetHtmlOrigin(src)
+      .then((origin) => {
+        if (!cancelled) setBaseHref(origin ? `${origin}/` : null)
+      })
+      .catch(() => {
+        if (!cancelled) setBaseHref(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [src, onGetHtmlOrigin])
 
   const [selPath, setSelPath] = React.useState('')
   const [selTag, setSelTag] = React.useState('')
@@ -193,11 +221,11 @@ export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, o
         // Built to be *read*: the probe is in place but stands aside, and `inspect` turns it on
         // through the frame's own channel. One document for both modes — so switching cannot
         // flash a repaint or lose the reader's place.
-        html: buildDesignDoc(source, token, scroll, false),
+        html: buildDesignDoc(source, token, scroll, false, baseHref),
         key: frameKeyRef.current,
       })
     },
-    [token],
+    [token, baseHref],
   )
 
   const postToFrame = React.useCallback((action: string, extra?: Record<string, unknown>) => {
@@ -488,6 +516,9 @@ export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, o
    */
   React.useEffect(() => {
     if (document === null) return
+    // The first build waits for the host's answer about the document's own address: a frame built
+    // without it would resolve a relative reference against the app and load the wrong thing.
+    if (baseHref === undefined) return
     // An outside write (an agent's) arrives as a new document. Recording the version this editor
     // was holding first makes adopting it **one step of the person's undo** — which is the only
     // way to refuse it: undo, and the frame rebuilds from the version before the write.
@@ -516,7 +547,7 @@ export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, o
     // and a rebuild asks it rather than being told (`rebuildWithScroll`).
     buildFrame(document, { px: initialScrollRef.current })
     initialScrollRef.current = 0
-  }, [document, reloadToken, buildFrame, pushUndo])
+  }, [document, reloadToken, buildFrame, pushUndo, baseHref])
 
   // A different file is a different page: its history and its selection belong to the document that
   // was open, not to the one that just opened, and the old frame is not something to show meanwhile.

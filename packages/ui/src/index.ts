@@ -110,6 +110,8 @@ export {
   SourceText,
   type SourceTextProps,
   describeFileLinkClick,
+  describeFileContextMenu,
+  resolveMarkdownLinkTarget,
   type FileLinkClick,
   type FileLinkClickEvent,
   type FileOpenHandler,

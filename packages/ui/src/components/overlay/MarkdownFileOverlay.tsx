@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next'
 import { Code2, FileText, ListTodo } from 'lucide-react'
 import { PreviewOverlay } from './PreviewOverlay'
 import { MarkdownEditorPane } from '../markdown/MarkdownEditorPane'
+import type { FileLinkClick } from '../markdown/link-target'
 
 /**
  * The faces a markdown document has in this window: reading, and the file as text.
@@ -57,8 +58,8 @@ export interface MarkdownFileOverlayProps {
    * Where a link inside the document goes — the same pair the sibling document overlay takes,
    * because a link in a document is the app's to open wherever the document is being read.
    */
-  onOpenUrl?: (url: string) => void
-  onOpenFile?: (path: string) => void
+  onOpenUrl?: (url: string, click?: FileLinkClick) => void
+  onOpenFile?: (path: string, click?: FileLinkClick) => void
 }
 
 export function MarkdownFileOverlay({

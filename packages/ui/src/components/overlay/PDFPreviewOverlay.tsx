@@ -8,10 +8,11 @@
  * The pdf.js worker handles decoding and rendering in a background thread.
  */
 
-import { useState, useCallback, useMemo, useEffect } from 'react'
+import { useState, useCallback, useMemo, useEffect, type MouseEvent as ReactMouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Document, Page, pdfjs } from 'react-pdf'
 import { FileText, PenLine } from 'lucide-react'
+import { usePlatform } from '../../context/PlatformContext'
 import { PreviewOverlay } from './PreviewOverlay'
 import { CopyButton } from './CopyButton'
 import { ItemNavigator } from './ItemNavigator'
@@ -73,6 +74,31 @@ export function PDFPreviewOverlay({
   onEdit,
 }: PDFPreviewOverlayProps) {
   const { t } = useTranslation()
+  const { onOpenUrl } = usePlatform()
+
+  /**
+   * A right click on a link annotation.
+   *
+   * pdf.js draws link annotations as real anchors in the annotation layer (the text layer is real
+   * DOM too), so this window has something to hand the app's own URL menu — the same one a link in
+   * a message opens. It is the annotation's written address that is offered, and only a web or
+   * mail address: a destination inside the document (`#page=…`) is the reader's own navigation,
+   * not an address anybody else can open.
+   *
+   * A picture on a page is not an `<img>`: the page is one canvas, so there is no picture address
+   * to copy here. That is the PDF's own shape, not something this handler chooses.
+   */
+  const handleContextMenu = useCallback(
+    (event: ReactMouseEvent) => {
+      const anchor = (event.target as HTMLElement | null)?.closest('a[href]')
+      if (!anchor) return
+      const url = anchor.getAttribute('href')?.trim() ?? ''
+      if (!onOpenUrl || !/^(?:https?|mailto):/i.test(url)) return
+      event.preventDefault()
+      onOpenUrl(url, { x: event.clientX, y: event.clientY, button: 'right' })
+    },
+    [onOpenUrl],
+  )
 
   // Normalize: items array or single filePath
   const resolvedItems = useMemo<PreviewItem[]>(() => {
@@ -182,7 +208,7 @@ export function PDFPreviewOverlay({
       error={error ? { label: 'Load Failed', message: error } : undefined}
       headerActions={headerActions}
     >
-      <div className="h-full flex flex-col items-center overflow-auto">
+      <div className="h-full flex flex-col items-center overflow-auto" onContextMenu={handleContextMenu}>
         {isLoading && (
           <div className="text-muted-foreground text-sm">{t('preview.loadingPdf')}</div>
         )}

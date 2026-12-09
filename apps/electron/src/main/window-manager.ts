@@ -1,5 +1,6 @@
 import { BrowserWindow, shell, nativeTheme, Menu, app } from 'electron'
 import { windowLog } from './logger'
+import { resolveHtmlOriginPath } from './html-origin'
 import { join, resolve, sep } from 'path'
 import { existsSync } from 'fs'
 import { fileURLToPath } from 'url'
@@ -22,6 +23,24 @@ const VITE_DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL
  * that is where they stayed for the rest of the session.
  */
 const MAC_TRAFFIC_LIGHT_POSITION = { x: 18, y: 16 }
+
+/**
+ * The selection as markup, read from the frame that holds it.
+ *
+ * A copied selection goes onto the clipboard in two flavours, exactly as the browser's own copy
+ * does: the text, and the same text as it was laid out. Only inline styling travels — the computed
+ * style of the page does not — which is the same shape the platform's copy produces for ordinary
+ * content.
+ */
+const SELECTION_HTML_SCRIPT = `(() => {
+  const selection = window.getSelection()
+  if (!selection || selection.rangeCount === 0) return ''
+  const container = document.createElement('div')
+  for (let index = 0; index < selection.rangeCount; index += 1) {
+    container.appendChild(selection.getRangeAt(index).cloneContents())
+  }
+  return container.innerHTML
+})()`
 
 interface ManagedWindow {
   window: BrowserWindow
@@ -413,9 +432,78 @@ export class WindowManager {
     // Chromium resets zoom whenever a load commits: re-apply the default zoom (Settings → Appearance).
     window.webContents.on('did-finish-load', () => applyDefaultZoom(window.webContents))
 
-    // Enable right-click context menu in development
-    if (!app.isPackaged) {
-      window.webContents.on('context-menu', (_event, params) => {
+    // Right clicks in a frame the app's React tree cannot see.
+    //
+    // A sandboxed preview — an HTML page, an editor's own document — is a subframe of this window:
+    // its events never reach the renderer's React handlers, so the app's own menu is opened from
+    // here, by handing the click to this window's renderer. The main frame is React's and is left
+    // exactly as it was; the development menu below stays for it.
+    window.webContents.on('context-menu', async (_event, params) => {
+      const fromSubframe = params.frame !== null && params.frame !== window.webContents.mainFrame
+      /**
+       * A drawn preview (`srcDoc`) has no base of its own, so Chromium resolves a *relative*
+       * destination against the app's own address — the one thing the click cannot mean. It comes
+       * back as an absolute address on this app's origin; that is reported as nothing rather than
+       * offered as a link to somewhere the author never wrote. A served page has a base, and its
+       * relative references resolve to their own origin, so they are untouched.
+       */
+      const fromDrawnFrame = params.frameURL === 'about:srcdoc'
+      const appOrigin = (() => {
+        try { return new URL(params.pageURL).origin } catch { return null }
+      })()
+      const isAppOwnAsset = (url: string): boolean => {
+        if (!fromDrawnFrame || !appOrigin || appOrigin === 'null' || !/^https?:/i.test(url)) return false
+        try { return new URL(url).origin === appOrigin } catch { return false }
+      }
+      // What the app's menu can act on: an address, and a picture that is an address of its own.
+      // A data/blob picture has nothing to open and nothing to download, so it is not reported.
+      const link = params.linkURL && !isAppOwnAsset(params.linkURL) ? params.linkURL : ''
+      // A picture that is displayed can be copied: an address, a file, or the bytes the page holds.
+      const image = params.mediaType === 'image' && /^(https?|file|data|blob):/i.test(params.srcURL) && !isAppOwnAsset(params.srcURL)
+        ? params.srcURL
+        : ''
+      // A relative reference in a drawn page resolves against the preview's own served origin; the
+      // menu is the app's own, so that address is turned back into the file it names.
+      const filePath = (link && resolveHtmlOriginPath(link)) || (image && resolveHtmlOriginPath(image)) || ''
+      if (fromSubframe && (link || image)) {
+        window.webContents.send('browser:context-menu', {
+          x: params.x,
+          y: params.y,
+          linkURL: filePath ? '' : link,
+          srcURL: filePath ? '' : image,
+          mediaType: params.mediaType,
+          filePath,
+        })
+        return
+      }
+
+      // Selected text in a frame React cannot see — a preview, an editor's own document. The app's
+      // own document is React's: its root handler draws the same menu, and the Tiptap editor keeps
+      // its own right click where editing needs the platform's.
+      if (fromSubframe && !link && !image && !params.linkText && !params.srcURL && params.selectionText.trim()) {
+        // The markup is read from the frame itself, and it may not answer: the page can be gone by
+        // the time the script runs, or simply be slow. The menu is opened either way, and a copy
+        // with only the text is exactly what a plain selection gives.
+        const frame = params.frame
+        const html = frame
+          ? await Promise.race([
+              frame.executeJavaScript(SELECTION_HTML_SCRIPT, false).catch(() => ''),
+              new Promise<string>((resolve) => setTimeout(() => resolve(''), 200)),
+            ])
+          : ''
+        if (window.isDestroyed()) return
+        window.webContents.send('browser:text-menu', {
+          x: params.x,
+          y: params.y,
+          text: params.selectionText,
+          editable: params.isEditable,
+          html: typeof html === 'string' ? html : '',
+        })
+        return
+      }
+
+      // Enable right-click context menu in development
+      if (!app.isPackaged) {
         Menu.buildFromTemplate([
           { label: 'Inspect Element', click: () => window.webContents.inspectElement(params.x, params.y) },
           { type: 'separator' },
@@ -423,8 +511,8 @@ export class WindowManager {
           { label: 'Copy', role: 'copy', enabled: params.editFlags.canCopy },
           { label: 'Paste', role: 'paste', enabled: params.editFlags.canPaste },
         ]).popup()
-      })
-    }
+      }
+    })
 
     // The renderer's index.html ships with `<title>Craft Agents</title>`, so
     // without this Electron auto-syncs every window's title back to that on

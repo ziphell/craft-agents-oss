@@ -6,8 +6,10 @@
  * shared session/cookie partition and CDP automation support.
  */
 
-import { join, parse as parsePath } from 'path'
+import { isAbsolute, join, parse as parsePath } from 'path'
+import { fileURLToPath, pathToFileURL } from 'url'
 import { existsSync, rmSync } from 'fs'
+import { readFile } from 'fs/promises'
 import {
   validateFilePath,
   getWorkspaceAllowedDirs,
@@ -21,6 +23,7 @@ import { preventTaskbarPinning } from './windows-prevent-pinning'
 import type { WindowManager } from './window-manager'
 import { BrowserCDP, type AccessibilitySnapshot, type ElementGeometry, type OverlayLabels } from './browser-cdp'
 import { registerLocalOriginHandler } from './local-origin-router'
+import { registerSourceDocument, resolveSourceOrigin } from './source-origin'
 import { applyLowEntropyClientHints, currentClientHintIdentity } from './browser-client-hints'
 import { readChallengeVerdict } from './browser-challenge'
 import { extractAudioFile, sampleFrames } from './recording-decoder'
@@ -48,10 +51,13 @@ import {
   type BrowserEmptyStateLaunchPayload,
   type BrowserEmptyStateLaunchResult,
   type BrowserInstanceInfo,
+  type BrowserPageContextMenuAction,
+  type BrowserPageContextMenuRequest,
 } from '../shared/types'
 import { BACKGROUND_HEX, DEFAULT_THEME, getBackgroundColor, loadAppTheme, getAllowRemoteEvaluate, loadPreferences, DEFAULT_BROWSER_PROFILE_ID, getBrowserProfiles, getClientConfig, getServerConfig } from '@craft-agent/shared/config'
 import { browserWorkspaceKey } from '@craft-agent/shared/config/client-config'
-import { isBrowserUrl } from '@craft-agent/shared/utils/url-safety'
+import { classifyExternalUrl, isBrowserUrl } from '@craft-agent/shared/utils/url-safety'
+import { expandPath } from '@craft-agent/shared/utils/paths'
 import {
   loadBrowserTabsState,
   saveBrowserTabsState,
@@ -525,17 +531,29 @@ function browserErrorPageHtml(copy: { message: string; url: string; retry: strin
 /**
  * What `navigate` was asked to open.
  *
- * A supported scheme loads as typed. A bare host (domain, IPv4/IPv6, localhost, optional port)
- * gets `http://` — LAN services commonly have no TLS, and plain HTTP is the standard reading
- * of a bare address; a site that only speaks HTTPS answers with its own redirect. Everything
- * else, including an unknown scheme, becomes a search instead of a load that quietly does
- * nothing.
+ * A supported scheme loads as typed. A filesystem path — rooted (`/…`, `C:\…`, `\\server\…`) or
+ * `~` — opens as a `file:` address when it exists; a path that is not there stays a search, so a
+ * page-shaped word (`/settings`) is not mistaken for a local file. A bare host (domain,
+ * IPv4/IPv6, localhost, optional port) gets `http://` — LAN services commonly have no TLS, and
+ * plain HTTP is the standard reading of a bare address; a site that only speaks HTTPS answers
+ * with its own redirect. Everything else, including an unknown scheme, becomes a search instead
+ * of a load that quietly does nothing.
  */
 type AddressTarget = { url: string } | { search: string }
 
 function readAddressTarget(raw: string): AddressTarget {
   const text = raw.trim()
-  if (/^(https?|file|about|craft-local):/i.test(text)) {
+
+  // A path pasted into the address bar is a file, not a query. Only rooted forms and `~` are
+  // considered, and existence decides: the same bar is where somebody types a word to search.
+  if (/^(?:[A-Za-z]:[\\/]|\\\\|\/|~[\\/])/.test(text)) {
+    const expanded = expandPath(text)
+    if (isAbsolute(expanded) && existsSync(expanded)) {
+      return { url: pathToFileURL(expanded).href }
+    }
+  }
+
+  if (/^(https?|file|about|craft-local|view-source):/i.test(text)) {
     return { url: text }
   }
   const looksLikeHost =
@@ -548,6 +566,12 @@ function readAddressTarget(raw: string): AddressTarget {
 
 const searchUrlFor = (query: string): string =>
   `https://duckduckgo.com/?q=${encodeURIComponent(query)}`
+
+/** `view-source:<address>` → the address, or null when this is not one. */
+function viewSourceTargetOf(raw: string): string | null {
+  const text = raw.trim()
+  return /^view-source:/i.test(text) ? text.slice('view-source:'.length).trim() : null
+}
 
 /** Whether two addresses belong to the same site (scheme, host and port). */
 function sameOrigin(a: string, b: string): boolean {
@@ -621,6 +645,15 @@ const TOOLBAR_CHANNELS = {
   RELOAD: 'browser-toolbar:reload',
   STOP: 'browser-toolbar:stop',
   MENU_GEOMETRY: 'browser-toolbar:menu-geometry',
+  /**
+   * A right click inside the page, handed to the chrome to draw as its own menu.
+   *
+   * The page is a native view with no document of ours in it: the click is captured here, and the
+   * chrome is the one surface that can be lifted over the page to show a menu across it.
+   */
+  CONTEXT_MENU: 'browser-toolbar:context-menu',
+  /** What that menu was asked to do. The click's facts stay here; only the verb travels back. */
+  CONTEXT_MENU_ACTION: 'browser-toolbar:context-menu-action',
   /**
    * Render the built-in load-error page into the tab that failed.
    *
@@ -823,8 +856,16 @@ interface BrowserTab {
    * address): the failed address for an error page, `about:newtab` for the new-tab page.
    * `about:newtab` is a legal address in its own right, which is why this is a marker
    * rather than a URL test.
+   *
+   * `'source'` is a `view-source:` tab: the document is the source reader this process serves
+   * (`source-origin.ts`), while the tab keeps saying the `view-source:` address the person
+   * asked for.
    */
-  internalPage?: 'error' | 'newtab'
+  internalPage?: 'error' | 'newtab' | 'source'
+  /** The page a source view was made for — its address without the `view-source:` prefix. */
+  sourceUrl?: string
+  /** The token its document is served under, so a reload replaces it at the same address. */
+  sourceToken?: string
   canGoBack: boolean
   canGoForward: boolean
   /**
@@ -988,6 +1029,19 @@ interface BrowserTab {
 /** The bar's word when the caller brings none — see `armOverlay`'s own default. */
 const DEFAULT_PICK_LABELS: OverlayLabels = {
   add: 'Add to conversation',
+}
+
+/**
+ * The page click a menu was opened for, kept for as long as that menu is up.
+ *
+ * `rawX`/`rawY` are the click in the page's own viewport — what DevTools' inspect needs, which is
+ * the one action that must not use the chrome's translated point.
+ */
+interface PageContextMenuSnapshot extends BrowserPageContextMenuRequest {
+  rawX: number
+  rawY: number
+  /** The tab the click was on, so an action that opens something can sit beside it. */
+  tabId: string
 }
 
 interface BrowserInstance {
@@ -1162,6 +1216,13 @@ interface BrowserInstance {
   toolbarMenuOpen: boolean
   toolbarMenuHeight: number
   toolbarMenuOverlayActive: boolean
+  /**
+   * The right click the chrome is showing a menu for, or null.
+   *
+   * Held here rather than carried through the renderer: the menu's verbs come back by name, and the
+   * address (or picture) they act on is the one this process saw the click name.
+   */
+  contextMenu: PageContextMenuSnapshot | null
   /**
    * Whether the person has folded the rail away.
    *
@@ -2201,6 +2262,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       toolbarMenuOpen: false,
       toolbarMenuHeight: 0,
       toolbarMenuOverlayActive: false,
+      contextMenu: null,
       railCollapsed: false,
       lastContentSize: createdContentSize,
       urlBarFocusToken: 0,
@@ -4082,20 +4144,34 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       .filter((win) => !win.isDestroyed())
   }
 
-  async navigate(id: string, url: string, tabId?: string): Promise<{ url: string; title: string; note?: string }> {
+  async navigate(
+    id: string,
+    url: string,
+    tabId?: string,
+    options?: { trustLocalPaths?: boolean },
+  ): Promise<{ url: string; title: string; note?: string }> {
     const instance = this.requireAliveInstance(id)
     const tab = this.tabOf(instance, tabId)
 
+    // `view-source:` is not a navigation Chromium can perform; it is a document this process
+    // builds (`source-origin.ts`) and shows in the tab. Intercepted before the address is read
+    // either as something Chromium would load or as a search.
+    const sourceTarget = viewSourceTargetOf(url)
+    if (sourceTarget !== null) {
+      return await this.navigateToSource(instance, tab, sourceTarget, options)
+    }
+
     const target = readAddressTarget(url)
     const normalizedUrl = 'search' in target ? searchUrlFor(target.search) : target.url
+    const allowedUrl = await this.allowedNavigationAddress(instance, normalizedUrl, options?.trustLocalPaths === true)
 
     const timeoutMs = 30_000
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null
     try {
-      const loaded = tab.tabView.webContents.loadURL(normalizedUrl)
+      const loaded = tab.tabView.webContents.loadURL(allowedUrl)
       const timeout = new Promise<never>((_, reject) => {
         timeoutHandle = setTimeout(
-          () => reject(new Error(`Navigation to "${normalizedUrl}" timed out after ${timeoutMs / 1000}s`)),
+          () => reject(new Error(`Navigation to "${allowedUrl}" timed out after ${timeoutMs / 1000}s`)),
           timeoutMs,
         )
       })
@@ -4106,11 +4182,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // already on the page we asked for (see `abortedLoad`). An abort of the URL
       // we asked for is a real "did not get there" — and so is anything else.
       const superseded = abortedLoad(error)
-      if (!superseded || superseded.url === normalizedUrl) {
+      if (!superseded || superseded.url === allowedUrl) {
         // The tab's own `did-fail-load` is the better record (it knows Chromium's code);
         // this is the fallback for the failures that never reach it, such as the timeout.
         if (!superseded && !tab.loadError) {
-          tab.loadError = { code: chromiumErrorCode(error), url: tab.currentUrl || normalizedUrl }
+          tab.loadError = { code: chromiumErrorCode(error), url: tab.currentUrl || allowedUrl }
           this.emitStateChange(instance)
           void this.pushToolbarState(instance)
         }
@@ -4137,8 +4213,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       }
       // A load that stopped on a failure of the address we asked for is not a success, even
       // though its `loadURL` promise rejected as "superseded".
-      if (tab.loadError && tab.loadError.url === normalizedUrl) {
-        throw new Error(`${tab.loadError.code} loading '${normalizedUrl}'`)
+      if (tab.loadError && tab.loadError.url === allowedUrl) {
+        throw new Error(`${tab.loadError.code} loading '${allowedUrl}'`)
       }
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle)
@@ -4146,6 +4222,132 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     this.pushToolbarState(instance)
     return { url: tab.currentUrl, title: tab.title }
+  }
+
+  /**
+   * Show a page's source in a tab.
+   *
+   * The address the tab keeps is the `view-source:` one the person asked for; the document
+   * Chromium loads is the inert reader `source-origin.ts` serves. `internalPage: 'source'` is what
+   * tells the tab's own events to leave that address alone (see `did-start-navigation` and
+   * `did-navigate`), so the bar never shows the address this process happens to serve it from.
+   */
+  private async navigateToSource(
+    instance: BrowserInstance,
+    tab: BrowserTab,
+    target: string,
+    options?: { trustLocalPaths?: boolean },
+  ): Promise<{ url: string; title: string; note?: string }> {
+    const address = await this.allowedViewSourceAddress(instance, target, options?.trustLocalPaths === true)
+    const { body, note } = await this.readViewSource(instance, tab, address)
+    const doc = registerSourceDocument(address, body, note)
+
+    // Written before the load, so the bar reads `view-source:…` from the first frame.
+    tab.internalPage = 'source'
+    tab.sourceUrl = address
+    tab.sourceToken = doc.token
+    tab.currentUrl = `view-source:${address}`
+    tab.title = `view-source:${address}`
+    tab.favicon = null
+    tab.loadError = null
+    this.emitStateChange(instance)
+    void this.pushToolbarState(instance)
+    await tab.tabView.webContents.loadURL(doc.url)
+    return { url: tab.currentUrl, title: tab.title, ...(note ? { note } : {}) }
+  }
+
+  /** The address a source view is allowed to read. `file:` goes through the same gate as a load. */
+  private async allowedViewSourceAddress(
+    instance: BrowserInstance,
+    target: string,
+    trusted: boolean,
+  ): Promise<string> {
+    if (/^file:/i.test(target)) return this.allowedNavigationAddress(instance, target, trusted)
+    return target
+  }
+
+  /**
+   * The source behind an address.
+   *
+   * A web address is fetched through the tab's own session, so a page behind its sign-in is the
+   * one the person can already see. A file is read from disk. Everything else — and any failure —
+   * answers with a note instead of an exception: what the person asked for is the source, and
+   * "there isn't one, and why" is still the answer to that.
+   */
+  private async readViewSource(
+    instance: BrowserInstance,
+    tab: BrowserTab,
+    target: string,
+  ): Promise<{ body: string; note?: string }> {
+    try {
+      if (/^https?:/i.test(target) || /^craft-local:/i.test(target)) {
+        const response = await instance.session.fetch(target, {
+          headers: {
+            accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1',
+            'user-agent': tab.tabView.webContents.userAgent,
+          },
+        })
+        const type = (response.headers.get('content-type') ?? '').toLowerCase()
+        const body = await response.text()
+        const readable = type === '' || /^(?:text\/|application\/(?:xhtml\+xml|xml|json|javascript|ecmascript))/.test(type)
+        const status = response.ok ? '' : `The server answered ${response.status}${response.statusText ? ` ${response.statusText}` : ''}.`
+        const note = [status, readable ? '' : `This address is ${type}, not a text document.`].filter(Boolean).join(' ')
+        return { body: readable ? body : '', ...(note ? { note } : {}) }
+      }
+      if (/^file:/i.test(target)) {
+        const bytes = await readFile(fileURLToPath(target))
+        // A NUL is the one signal every text format lacks and every binary has.
+        if (bytes.includes(0)) {
+          return { body: '', note: 'This file is not text; its source cannot be shown.' }
+        }
+        return { body: bytes.toString('utf8') }
+      }
+      return { body: '', note: 'Only http, https and file addresses can be viewed as source.' }
+    } catch (error) {
+      return { body: '', note: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /** Re-read a source view's page and replace its document at the same address. */
+  private async refreshSourceView(instance: BrowserInstance, tab: BrowserTab): Promise<void> {
+    const target = tab.sourceUrl
+    const wc = tab.tabView.webContents
+    if (!target || wc.isDestroyed()) return
+    const { body, note } = await this.readViewSource(instance, tab, target)
+    if (wc.isDestroyed()) return
+    // Same token: this is a reload, not a new history entry.
+    registerSourceDocument(target, body, note, tab.sourceToken)
+    wc.reload()
+  }
+
+  /**
+   * The address a navigation may actually load.
+   *
+   * `file:` is the one scheme that reads this machine's disk, so it is checked like every other
+   * way into a file: inside the allowed directories, and not a sensitive name. The address bar
+   * (a person's own input) and `OPEN_FILE` (a path already checked) are trusted; an agent's
+   * `browser_navigate` is not — otherwise a page it read could point the browser at a key and
+   * screenshot it.
+   */
+  private async allowedNavigationAddress(
+    instance: BrowserInstance,
+    url: string,
+    trusted: boolean,
+  ): Promise<string> {
+    if (trusted || !url.startsWith('file:')) return url
+
+    let filePath: string
+    try {
+      filePath = fileURLToPath(url)
+    } catch {
+      return url // Let Chromium report a malformed address.
+    }
+
+    const safePath = await validateFilePath(
+      filePath,
+      getWorkspaceAllowedDirs(instance.workspaceId ?? null, { sessionManager: this.sessionManager ?? undefined }),
+    )
+    return pathToFileURL(safePath).href
   }
 
   /**
@@ -4205,6 +4407,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (!instance || instance.window.isDestroyed()) return
     const tab = this.tabOf(instance, tabId)
 
+    // A source view is regenerated rather than reloaded: its document is ours, and the bytes it
+    // shows come from the page it names.
+    if (tab.internalPage === 'source' && tab.sourceUrl) {
+      void this.refreshSourceView(instance, tab)
+      return
+    }
+
     const reloadNow = () => {
       // The hook reads files before it answers, so the window or the tab may be gone by now.
       if (instance.window.isDestroyed() || tab.tabView.webContents.isDestroyed()) return
@@ -4231,6 +4440,173 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const instance = this.instances.get(id)
     if (!instance || instance.window.isDestroyed()) return
     activeTab(instance).tabView.webContents.stop()
+  }
+
+  /**
+   * Do what the page's context menu was asked to do.
+   *
+   * The menu's subject is the click this process kept (`instance.contextMenu`), so the renderer
+   * only names a verb and cannot widen it into "open this address instead". Copying takes the
+   * page's own selection through `webContents.copy()` — the browser's copy, plain text and markup
+   * together — and every path puts the menu away, including a failing one: a menu left over the
+   * page would keep the page's input from it.
+   */
+  private runPageContextMenuAction(instance: BrowserInstance, action: BrowserPageContextMenuAction): void {
+    const menu = instance.contextMenu
+    const tab = activeTab(instance)
+    const tabWc = tab.tabView.webContents
+    if (!menu || tabWc.isDestroyed()) return
+
+    // Loaded lazily, like the main window's own clipboard writes: this module is imported by tests
+    // that have no Electron runtime, and only a real copy needs the desktop clipboard.
+    const writeClipboard = (text: string) => {
+      const { clipboard } = require('electron') as typeof import('electron')
+      clipboard.writeText(text)
+    }
+
+    try {
+      switch (action) {
+        case 'copy':
+          tabWc.copy()
+          break
+        case 'cut':
+          tabWc.cut()
+          break
+        case 'paste':
+          tabWc.paste()
+          break
+        case 'copy-link':
+          writeClipboard(menu.linkURL)
+          break
+        case 'copy-image-address':
+          writeClipboard(menu.srcURL)
+          break
+        case 'copy-page-address':
+          writeClipboard(menu.pageURL)
+          break
+        case 'view-source':
+          // A source view has no source of its own to show; the row is drawn disabled, and this
+          // is the same rule on the side that performs it.
+          if (menu.canViewSource) this.openPageSourceInNewTab(instance, menu)
+          break
+        case 'open-link':
+          this.openPageAddress(instance, menu.linkURL, false)
+          break
+        case 'open-link-system':
+          this.openPageAddress(instance, menu.linkURL, true)
+          break
+        case 'open-image':
+          this.openPageAddress(instance, menu.srcURL, false)
+          break
+        case 'copy-image':
+          void this.copyPageImage(instance, menu.srcURL)
+          break
+        case 'back':
+          void this.goBack(instance.id)
+          break
+        case 'forward':
+          void this.goForward(instance.id)
+          break
+        case 'reload':
+          this.reload(instance.id)
+          break
+        case 'inspect':
+          tabWc.inspectElement(menu.rawX, menu.rawY)
+          break
+      }
+    } finally {
+      this.forceCloseToolbarMenu(instance, 'context-menu-action')
+    }
+  }
+
+  /**
+   * Open the source of the page the menu was on, in a tab beside it.
+   *
+   * The click's own record decides the address (`menu.pageURL`), so a row cannot ask for the
+   * source of somewhere else. The tab is made after the source has been read, so it opens on the
+   * document rather than flashing a blank page first.
+   */
+  private openPageSourceInNewTab(instance: BrowserInstance, menu: PageContextMenuSnapshot): void {
+    if (!menu.canViewSource || menu.pageURL.startsWith('view-source:')) return
+    const target = menu.pageURL
+    if (!target) return
+    const sourceTab = tabById(instance, menu.tabId) ?? activeTab(instance)
+
+    void (async () => {
+      const { body, note } = await this.readViewSource(instance, sourceTab, target)
+      if (instance.window.isDestroyed()) return
+      const doc = registerSourceDocument(target, body, note)
+      const tabId = this.createTab(instance.id, {
+        url: doc.url,
+        activate: true,
+        afterTabId: menu.tabId,
+      })
+      const tab = tabById(instance, tabId)
+      if (!tab) return
+      // The tab describes what the person asked for, not the address this process serves it from.
+      tab.internalPage = 'source'
+      tab.sourceUrl = target
+      tab.sourceToken = doc.token
+      tab.currentUrl = `view-source:${target}`
+      tab.title = `view-source:${target}`
+      tab.favicon = null
+      this.emitStateChange(instance)
+      void this.pushToolbarState(instance)
+    })().catch((error) => {
+      mainLog.warn(`[browser-pane] view-source failed id=${instance.id}: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+
+  /**
+   * Open an address the page's menu named.
+   *
+   * A browser address stays in this window, the way a click on the page would; everything else —
+   * and anything asked to go to the system — goes through the same URL-safety classifier the main
+   * window uses, so a page cannot turn a menu into "launch this local executable" on Windows.
+   */
+  private openPageAddress(instance: BrowserInstance, url: string, external: boolean): void {
+    if (!url) return
+    // An in-app open is a navigation, and navigation is where a `file:` address is put through the
+    // workspace's file gate. `file:` is included on purpose: a local page's links and pictures are
+    // `file:` addresses, and refusing them would leave the menu unable to follow its own page.
+    if (!external && (isBrowserUrl(url) || /^file:/i.test(url))) {
+      void this.navigate(instance.id, url).catch(() => undefined)
+      return
+    }
+
+    const classification = classifyExternalUrl(url)
+    if (classification.kind !== 'safe-external') {
+      mainLog.warn(`[browser-pane] page context menu refused url kind=${classification.kind} url=${url}`)
+      return
+    }
+    void shell.openExternal(url).catch((error) => {
+      mainLog.warn(`[browser-pane] failed to open page context url: ${error instanceof Error ? error.message : String(error)}`)
+    })
+  }
+
+  /**
+   * Put a picture from the page on the clipboard.
+   *
+   * Fetched through the window's session, so a picture behind the page's own sign-in is the one the
+   * person can already see. A `data:` picture is its own bytes and needs no request, and a `file:`
+   * picture — a local image, or one on a local page — is read from disk.
+   */
+  private async copyPageImage(instance: BrowserInstance, url: string): Promise<void> {
+    const { clipboard, nativeImage } = require('electron') as typeof import('electron')
+    try {
+      const image = url.startsWith('data:')
+        ? nativeImage.createFromDataURL(url)
+        : url.startsWith('file:')
+          ? nativeImage.createFromPath(fileURLToPath(url))
+          : nativeImage.createFromBuffer(Buffer.from(await (await instance.session.fetch(url)).arrayBuffer()))
+      if (image.isEmpty()) {
+        mainLog.warn(`[browser-pane] context image had no bytes url=${url.slice(0, 120)}`)
+        return
+      }
+      clipboard.writeImage(image)
+    } catch (error) {
+      mainLog.warn(`[browser-pane] failed to copy context image: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   focus(id: string): void {
@@ -7957,7 +8333,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   private forceCloseToolbarMenu(instance: BrowserInstance, reason: string): void {
-    if (!instance.toolbarMenuOpen && instance.toolbarMenuHeight === 0 && !instance.toolbarMenuOverlayActive) {
+    if (
+      !instance.toolbarMenuOpen
+      && instance.toolbarMenuHeight === 0
+      && !instance.toolbarMenuOverlayActive
+      && instance.contextMenu === null
+    ) {
       return
     }
 
@@ -7965,10 +8346,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // answer looks like from the outside — see `TOOLBAR_CHANNELS.MENU_GEOMETRY`.
     mainLog.info(`[browser-pane] toolbar menu closed id=${instance.id} reason=${reason}`)
 
+    const hadContextMenu = instance.contextMenu !== null
     instance.toolbarMenuOpen = false
     instance.toolbarMenuHeight = 0
     instance.toolbarMenuOverlayActive = false
+    instance.contextMenu = null
     this.layoutAllViews(instance)
+
+    // The page's own menu took the keyboard for the chrome; closing it gives the keyboard back to
+    // the page it was opened on. Only that menu does this — the chrome's own menus belong to the
+    // bar, and a window that is not focused has no keyboard to hand over.
+    if (hadContextMenu && instance.window.isFocused()) {
+      this.focusTheTabOnScreen(instance, activeTab(instance), true)
+    }
 
     this.sendToChrome(instance, TOOLBAR_CHANNELS.FORCE_CLOSE_MENU, { reason })
   }
@@ -8371,6 +8761,22 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       mainLog.info(`[browser-pane] toolbar menu opened id=${inst.id} height=${normalizedHeight}`)
       this.layoutAllViews(inst)
     })
+
+    /**
+     * One row of the page's context menu.
+     *
+     * The verb is the whole message: the click's address, picture and selection are this process's
+     * own (`instance.contextMenu`), read by `runPageContextMenuAction`. The menu is put away there,
+     * after the verb ran.
+     */
+    ipcMain.handle(
+      TOOLBAR_CHANNELS.CONTEXT_MENU_ACTION,
+      async (_event, instanceId: string, action: BrowserPageContextMenuAction) => {
+        const inst = findInstance(instanceId)
+        if (!inst) return
+        this.runPageContextMenuAction(inst, action)
+      },
+    )
 
     /**
      * Render the built-in load-error page into the tab that failed.
@@ -10274,8 +10680,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       if (!next) return
       // Our new-tab page is a stand-in for `about:newtab`, not an address.
       if (this.isBrowserEmptyStateUrl(next)) return
-      // A real navigation away from the new-tab page: it is a document now.
+      // Our source reader's own document: the tab's address stays the `view-source:` one.
+      if (resolveSourceOrigin(next) !== null) return
+      // A real navigation away from an internal page: it is a document now.
       if (tab.internalPage === 'newtab') tab.internalPage = undefined
+      if (tab.internalPage === 'source') tab.internalPage = undefined
       if (tab.internalPage === 'error') {
         if (next.startsWith('data:')) return
         tab.internalPage = undefined
@@ -10313,8 +10722,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     tabWc.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame || errorCode === -3) return
       // Our own error page failing to load says nothing new about the failed address; the
-      // new-tab page failing is its own fallback's business, not a page failure.
-      if (tab.internalPage === 'error' || tab.internalPage === 'newtab') return
+      // new-tab page failing is its own fallback's business, and a source reader is a document
+      // this process serves — none of them is a page failure.
+      if (tab.internalPage === 'error' || tab.internalPage === 'newtab' || tab.internalPage === 'source') return
       tab.loadError = {
         code: errorDescription || `ERR_${errorCode}`,
         url: validatedURL || tab.currentUrl,
@@ -10332,7 +10742,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // A stopped navigation leaves the previous document on screen — that is what Stop
       // means. The tab must name what is actually there again rather than the address
       // that was cancelled. A failure keeps its address (the error page is its news).
-      if (tab.internalPage !== 'error' && !tab.loadError) {
+      if (tab.internalPage !== 'error' && tab.internalPage !== 'source' && !tab.loadError) {
         try {
           // Normalized, because `currentUrl` is the tab's *address*: our empty-state
           // document is a `file:` / dev-server document standing in for `about:newtab`,
@@ -10380,11 +10790,82 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       }
     })
 
+    /**
+     * A right click on the page.
+     *
+     * The page has no document of ours, so there is nowhere in it to draw a menu; the click is
+     * reported here, kept as the menu's subject, and handed to the chrome — which is the view the
+     * window can lift over the page (`restackViews`, through the menu-geometry handshake). The
+     * point is translated out of the page's viewport into the chrome document's own coordinates,
+     * because the page sits below the bar and beside the rail.
+     *
+     * Our own pages (the new-tab document and the load-error page) are left alone: they are the
+     * chrome's surfaces, not somebody else's page, and their right click means nothing here.
+     */
+    tabWc.on('context-menu', (event, params) => {
+      if (instance.window.isDestroyed() || tabWc.isDestroyed()) return
+      // A source view is a document of ours with selectable text, so its own menu is useful. The
+      // new-tab and error surfaces are the chrome's, and their right click means nothing here.
+      if (tab.id !== instance.activeTabId) return
+      if (tab.internalPage === 'newtab' || tab.internalPage === 'error') return
+      // A held tab takes no input from a person; the shield already swallows the click.
+      if (tab.heldBy !== null && !tab.overlayDismissedByPerson) return
+      event.preventDefault()
+
+      const page = this.pageAreaBounds(instance)
+      // Only an address that has bytes this process can read is offered as a picture: the network
+      // and `data:` are fetched, and a `file:` picture is the file itself — which is what a person
+      // sees when a local image, or a local HTML page, is opened in this window. `blob:` lives
+      // inside the page's own process and cannot be read from here, so it is not one the menu can
+      // act on.
+      const srcURL = /^(?:https?|file|data):/i.test(params.srcURL ?? '') ? params.srcURL : ''
+      instance.contextMenu = {
+        x: Math.round(page.x + params.x),
+        y: Math.round(page.y + params.y),
+        rawX: params.x,
+        rawY: params.y,
+        tabId: tab.id,
+        // A source view's own address is the served document's; the person's menu says the
+        // address they asked for.
+        pageURL:
+          tab.internalPage === 'source' && tab.sourceUrl
+            ? `view-source:${tab.sourceUrl}`
+            : tab.currentUrl,
+        // A source view is already the source: the row is offered disabled rather than opening
+        // another copy of the page it is looking at.
+        canViewSource:
+          tab.internalPage !== 'source'
+          && /^(?:https?|file):/i.test(tab.currentUrl),
+        linkURL: params.linkURL ?? '',
+        linkText: params.linkText ?? '',
+        srcURL,
+        mediaType: params.mediaType,
+        selectionText: params.selectionText ?? '',
+        isEditable: params.isEditable,
+        canCut: params.editFlags.canCut === true,
+        canCopy: params.editFlags.canCopy === true,
+        canPaste: params.editFlags.canPaste === true,
+        canGoBack: tabWc.canGoBack(),
+        canGoForward: tabWc.canGoForward(),
+        canCopyImage: srcURL !== '',
+        canInspect: !app.isPackaged,
+      }
+      this.sendToChrome(instance, TOOLBAR_CHANNELS.CONTEXT_MENU, instance.contextMenu)
+      // The menu is drawn in the chrome, and the keyboard (Escape, arrow keys) follows the focused
+      // webContents. The page was the focused one until this click; the chrome takes over for as
+      // long as the menu is up, and the page gets it back when the menu goes (`forceCloseToolbarMenu`).
+      if (instance.window.isFocused()) instance.chromeView.webContents.focus()
+    })
+
     // The window's own toolbar listener lives in `setupWindowListeners` — one
     // install per window, not per tab. The overlay's own listener is one too, and is
     // installed where that view is (`loadNativeOverlay`).
 
     tabWc.on('did-navigate', (_event, urlFromEvent) => {
+      // A commit replaces the document under any menu that was open on it; the click's subject is
+      // gone with it, so the menu goes too. Done before the rest of the commit so the page is never
+      // left under a chrome that is still holding it.
+      this.forceCloseToolbarMenu(instance, 'navigation')
       // A commit is a new document, and a new document is born without the compositing the old one
       // had. Measured on a parking window's view: the moment a navigation lands the page is
       // `hidden` again, `capturePage` answers 0×0 and the screencast goes quiet; ordering the
@@ -10396,6 +10877,25 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         this.raiseParkedView(instance, tab)
         mainLog.info(`[browser-pane] raised the parked view after a commit id=${instance.id} tab=${tab.id}`)
       }
+      const url = typeof tabWc.getURL === 'function' ? tabWc.getURL() : (urlFromEvent || tab.currentUrl)
+      // Our source reader's document is served at an address of its own; the tab keeps saying
+      // `view-source:…` (see `navigateToSource`), so this commit must not overwrite it. This also
+      // puts the address back when a back/forward lands on a source view.
+      const sourceTarget = resolveSourceOrigin(url)
+      if (sourceTarget !== null) {
+        tab.internalPage = 'source'
+        tab.sourceUrl = sourceTarget
+        tab.currentUrl = `view-source:${sourceTarget}`
+        tab.title = `view-source:${sourceTarget}`
+        tab.loadError = null
+        tab.canGoBack = tabWc.canGoBack()
+        tab.canGoForward = tabWc.canGoForward()
+        this.inFlightRequestsByWebContentsId.set(tabWc.id, 0)
+        this.lastNetworkActivityByWebContentsId.set(tabWc.id, Date.now())
+        this.emitStateChange(instance)
+        void this.pushToolbarState(instance)
+        return
+      }
       // Our error page is standing in for the failed document: it must not become the
       // tab's address or replace the title/icon that describe the failure.
       if (tab.internalPage === 'error') {
@@ -10405,7 +10905,6 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         void this.pushToolbarState(instance)
         return
       }
-      const url = typeof tabWc.getURL === 'function' ? tabWc.getURL() : (urlFromEvent || tab.currentUrl)
       // Our own new-tab document — or the `about:blank` fallback it degrades to — is the
       // new-tab page. Anything else is a real document.
       const isNewTabDocument =

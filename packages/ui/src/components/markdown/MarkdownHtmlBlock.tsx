@@ -43,6 +43,7 @@ import * as React from 'react'
 import { Globe, Maximize2, Pencil } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { CodeBlock } from './CodeBlock'
+import { describeFileContextMenu, type FileOpenHandler } from './link-target'
 import { HTMLPreviewOverlay } from '../overlay/HTMLPreviewOverlay'
 import { ItemNavigator } from '../overlay/ItemNavigator'
 import { usePlatform } from '../../context/PlatformContext'
@@ -103,9 +104,10 @@ function injectBaseTarget(html: string): string {
 export interface MarkdownHtmlBlockProps {
   code: string
   className?: string
+  onFileClick?: FileOpenHandler
 }
 
-export function MarkdownHtmlBlock({ code, className }: MarkdownHtmlBlockProps) {
+export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtmlBlockProps) {
   const { t } = useTranslation()
   const { onReadFile, onWriteFile, onOpenFileInBrowser } = usePlatform()
 
@@ -199,7 +201,14 @@ export function MarkdownHtmlBlock({ code, className }: MarkdownHtmlBlockProps) {
 
   return (
     <HtmlBlockErrorBoundary fallback={fallback}>
-      <div className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}>
+      <div
+        className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}
+        onContextMenu={(e) => {
+          if (!onFileClick || !activeItem?.src) return
+          e.preventDefault()
+          onFileClick(activeItem.src, describeFileContextMenu(e))
+        }}
+      >
         {/* Header */}
         <div className="px-3 py-2 bg-muted/50 border-b flex items-center gap-2">
           <Globe className="w-3.5 h-3.5 text-muted-foreground/50" />

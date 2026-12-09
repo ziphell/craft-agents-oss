@@ -1,14 +1,18 @@
-import { join } from 'path'
+import { dirname, isAbsolute, join } from 'path'
+import { realpath, stat } from 'node:fs/promises'
 import { homedir } from 'os'
-import { execSync } from 'child_process'
+import { execFile, execSync } from 'child_process'
+import { promisify } from 'util'
+import { pathToFileURL } from 'node:url'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { getGitBashPath, setGitBashPath, clearGitBashPath } from '@craft-agent/shared/config'
-import { classifyExternalUrl, formatBlockedUrlError } from '@craft-agent/shared/utils/url-safety'
+import { classifyExternalUrl, formatBlockedUrlError, isBrowserUrl } from '@craft-agent/shared/utils/url-safety'
 import { isUsableGitBashPath, validateGitBashPath } from '@craft-agent/server-core/services'
 import { validateFilePath, getWorkspaceAllowedDirs, resolveWorkspacePath } from '@craft-agent/server-core/handlers'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from './handler-deps'
 import { applyDefaultZoom } from '../zoom'
+import { registerHtmlOrigin } from '../html-origin'
 import {
   requestClientOpenExternal,
   requestClientOpenPath,
@@ -24,7 +28,12 @@ export const CORE_HANDLED_CHANNELS = [
   RPC_CHANNELS.debug.LOG,
   RPC_CHANNELS.shell.OPEN_URL,
   RPC_CHANNELS.shell.OPEN_FILE,
+  RPC_CHANNELS.shell.OPEN_FILE_IN_SYSTEM_BROWSER,
   RPC_CHANNELS.shell.SHOW_IN_FOLDER,
+  RPC_CHANNELS.shell.COPY_FILE,
+  RPC_CHANNELS.shell.COPY_IMAGE,
+  RPC_CHANNELS.shell.COPY_IMAGE_URL,
+  RPC_CHANNELS.file.GET_HTML_ORIGIN,
   RPC_CHANNELS.releaseNotes.GET,
   RPC_CHANNELS.releaseNotes.GET_LATEST_VERSION,
   RPC_CHANNELS.git.GET_BRANCH,
@@ -66,6 +75,70 @@ export const HANDLED_CHANNELS = [
   ...CORE_HANDLED_CHANNELS,
   ...GUI_HANDLED_CHANNELS,
 ] as const
+
+const execFileAsync = promisify(execFile)
+
+/**
+ * Put a file on the desktop's clipboard, as a file its file manager can paste.
+ *
+ * Each desktop keeps file copies in its own format, and Electron's byte clipboard writes one
+ * format name at a time: macOS reads a `public.file-url`, Linux a URI list. Windows keeps a file
+ * drop list (CF_HDROP) that Electron does not write by name, so the one PowerShell call that puts
+ * that same list on it is used instead.
+ */
+async function copyFileToFileClipboard(filePath: string): Promise<void> {
+  // Loaded here rather than at module top: this module is imported by tests that have no Electron
+  // runtime, and only a real copy needs the desktop clipboard.
+  const { clipboard } = require('electron') as typeof import('electron')
+  const url = pathToFileURL(filePath).toString()
+  if (process.platform === 'darwin') {
+    clipboard.writeBuffer('public.file-url', Buffer.from(url))
+    return
+  }
+  if (process.platform === 'win32') {
+    // `Get-Item -LiteralPath` keeps a name with `[` or a quote intact; piping the item makes
+    // `Set-Clipboard` write the file drop list rather than the name as text.
+    const literal = filePath.replace(/'/g, "''")
+    await execFileAsync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', `Get-Item -LiteralPath '${literal}' | Set-Clipboard`],
+      { windowsHide: true },
+    )
+    return
+  }
+  clipboard.writeBuffer('text/uri-list', Buffer.from(`${url}\r\n`))
+}
+
+/**
+ * Put a picture on the desktop's clipboard, as a bitmap other apps can paste.
+ *
+ * `nativeImage` reads the formats Chromium decodes (PNG, JPEG); an image it cannot read is
+ * reported rather than leaving the clipboard holding nothing.
+ */
+function copyImageToClipboard(filePath: string): void {
+  const { clipboard, nativeImage } = require('electron') as typeof import('electron')
+  const image = nativeImage.createFromPath(filePath)
+  if (image.isEmpty()) throw new Error('This image format cannot be copied')
+  clipboard.writeImage(image)
+}
+
+/**
+ * Put an online picture on the clipboard.
+ *
+ * Fetched here rather than by the renderer: a page's own `fetch` is subject to CORS, and a picture
+ * an `<img>` can draw is still one the page cannot read. `net.fetch` is the app's network stack, so
+ * the proxy settings apply, and only an http(s) address is fetched.
+ */
+async function copyImageUrlToClipboard(url: string): Promise<void> {
+  if (!isBrowserUrl(url)) throw new Error('Only http and https images can be copied')
+  const { clipboard, nativeImage, net } = require('electron') as typeof import('electron')
+  const response = await net.fetch(url)
+  if (!response.ok) throw new Error(`The image could not be downloaded (HTTP ${response.status})`)
+  const buffer = Buffer.from(await response.arrayBuffer())
+  const image = nativeImage.createFromBuffer(buffer)
+  if (image.isEmpty()) throw new Error('This image format cannot be copied')
+  clipboard.writeImage(image)
+}
 
 export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps): void {
   const windowManager = deps.windowManager
@@ -235,10 +308,30 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
     }
   })
 
-  server.handle(RPC_CHANNELS.shell.OPEN_FILE, async (ctx, path: string) => {
+  /**
+   * The path an open may use.
+   *
+   * `trusted` is the person's answer after being told a link points outside the read boundary or
+   * at a sensitive file. The path is still resolved and realpathed — an open must address a real
+   * file — but the policy that refused it is skipped. Only the link menu passes it, and only
+   * after that confirmation.
+   */
+  const openedPath = async (
+    path: string,
+    workspaceId: string | null | undefined,
+    trusted?: boolean,
+  ): Promise<string> => {
+    const resolved = resolveWorkspacePath(path, workspaceId)
+    if (!trusted) {
+      return validateFilePath(resolved, getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+    }
+    return realpath(isAbsolute(resolved) ? resolved : join(process.cwd(), resolved))
+  }
+
+  server.handle(RPC_CHANNELS.shell.OPEN_FILE, async (ctx, path: string, trusted?: boolean) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+      const safePath = await openedPath(path, workspaceId, trusted)
       const result = await requestClientOpenPath(server, ctx.clientId, safePath)
       if (result.error) throw new Error(result.error)
     } catch (error) {
@@ -252,11 +345,109 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+      // "Show in the file manager" opens the folder that holds the item. When the item is no longer
+      // there — a link to a file that has been deleted — that folder is still the honest answer, so
+      // the action keeps working instead of selecting nothing.
+      const info = await stat(safePath).catch(() => null)
+      if (!info) {
+        await requestClientOpenPath(server, ctx.clientId, dirname(safePath))
+        return
+      }
       await requestClientShowInFolder(server, ctx.clientId, safePath)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('showInFolder error:', message)
       throw new Error(`Failed to show in folder: ${message}`)
+    }
+  })
+
+  /**
+   * The file itself on the clipboard, so it can be pasted into a file manager or a mail window.
+   *
+   * The path goes through the same gate as every other way in, and must be something that is
+   * there: a copy of a file that does not exist is not a copy. A remote window's file is on the
+   * hub — the renderer refuses that before asking, since this runs on the local machine.
+   */
+  server.handle(RPC_CHANNELS.shell.COPY_FILE, async (ctx, path: string) => {
+    try {
+      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+      const info = await stat(safePath).catch(() => null)
+      if (!info) throw new Error(`Not found: ${path}`)
+      await copyFileToFileClipboard(safePath)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      deps.platform.logger.error('copyFileToClipboard error:', message)
+      throw new Error(`Failed to copy file: ${message}`)
+    }
+  })
+
+  /**
+   * The picture itself on the clipboard, so it can be pasted into a message or an image editor.
+   * Same gate as every other way in; a path that is not there has nothing to copy.
+   */
+  server.handle(RPC_CHANNELS.shell.COPY_IMAGE, async (ctx, path: string) => {
+    try {
+      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+      const info = await stat(safePath).catch(() => null)
+      if (!info) throw new Error(`Not found: ${path}`)
+      copyImageToClipboard(safePath)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      deps.platform.logger.error('copyImageToClipboard error:', message)
+      throw new Error(`Failed to copy image: ${message}`)
+    }
+  })
+
+  /** An online picture on the clipboard — the same answer as a local one, downloaded first. */
+  server.handle(RPC_CHANNELS.shell.COPY_IMAGE_URL, async (_ctx, url: string) => {
+    try {
+      await copyImageUrlToClipboard(url)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      deps.platform.logger.error('copyImageUrlToClipboard error:', message)
+      throw new Error(`Failed to copy image: ${message}`)
+    }
+  })
+
+  /**
+   * The origin a previewed document's folder is served at.
+   *
+   * A drawn preview has no address of its own, so its relative references resolve against the app
+   * instead of the file's folder. The renderer asks for this before building the frame and writes
+   * it as the document's `<base>`. The folder is the document's own, taken after the same path
+   * check every read uses; a refusal is `null` rather than an error, because a preview can always
+   * fall back to drawing without a base.
+   */
+  server.handle(RPC_CHANNELS.file.GET_HTML_ORIGIN, async (ctx, path: string) => {
+    try {
+      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+      return registerHtmlOrigin(dirname(safePath))
+    } catch (error) {
+      deps.platform.logger.debug('getHtmlOrigin skipped:', error instanceof Error ? error.message : String(error))
+      return null
+    }
+  })
+
+  /**
+   * Open a file or folder as a `file://` page in the person's own browser.
+   *
+   * `OPEN_URL` refuses `file:` on purpose (it is a local-file vector); this is the one path that
+   * is allowed to build one, and only after the same boundary check the file opener uses.
+   */
+  server.handle(RPC_CHANNELS.shell.OPEN_FILE_IN_SYSTEM_BROWSER, async (ctx, path: string, trusted?: boolean) => {
+    try {
+      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const safePath = await openedPath(path, workspaceId, trusted)
+      const openExternal = deps.platform.openExternal
+      if (!openExternal) throw new Error('The system browser opener is unavailable.')
+      await openExternal(pathToFileURL(safePath).toString())
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      deps.platform.logger.error('openFileInSystemBrowser error:', message)
+      throw new Error(`Failed to open file in browser: ${message}`)
     }
   })
 }

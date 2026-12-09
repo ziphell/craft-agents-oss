@@ -81,6 +81,32 @@ describe('resolveMarkdownLinkTarget', () => {
     })
   })
 
+  it('resolves a rooted directory path as a file target, extension or not', () => {
+    expect(resolveMarkdownLinkTarget('/Users/tester/projects/craft')).toEqual({
+      kind: 'file',
+      path: '/Users/tester/projects/craft',
+    })
+    expect(resolveMarkdownLinkTarget('/Users/tester/projects/craft/')).toEqual({
+      kind: 'file',
+      path: '/Users/tester/projects/craft/',
+    })
+  })
+
+  it('resolves home and document-relative paths as file targets', () => {
+    expect(resolveMarkdownLinkTarget('~/projects/craft')).toEqual({
+      kind: 'file',
+      path: '~/projects/craft',
+    })
+    expect(resolveMarkdownLinkTarget('../assets')).toEqual({
+      kind: 'file',
+      path: '../assets',
+    })
+    expect(resolveMarkdownLinkTarget('./docs')).toEqual({
+      kind: 'file',
+      path: './docs',
+    })
+  })
+
   it('resolves https links as url targets', () => {
     expect(resolveMarkdownLinkTarget('https://example.com/image.jpg')).toEqual({
       kind: 'url',

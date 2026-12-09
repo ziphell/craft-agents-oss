@@ -435,6 +435,112 @@ export interface ClientIdentity {
   platform: string;
 }
 
+/**
+ * A right click a preview frame reported, in window viewport pixels.
+ *
+ * The app's React tree never sees a sandboxed frame's events, so main forwards what the click was
+ * on — an address, a picture, or both — for the renderer to open its own menu at that point.
+ */
+export interface BrowserContextMenuRequest {
+  x: number;
+  y: number;
+  linkURL: string;
+  srcURL: string;
+  mediaType: 'none' | 'image' | 'audio' | 'video' | 'canvas' | 'file' | 'plugin';
+  /** A file the click named, when its address was the preview's own served origin. */
+  filePath: string;
+}
+
+/**
+ * A right click on selected text, reported by main.
+ *
+ * The app's own menu answers it: a composer, a message, a document and a sandboxed frame all have
+ * a selection, and only the last of them is somewhere React cannot listen.
+ */
+export interface BrowserTextMenuRequest {
+  x: number;
+  y: number;
+  text: string;
+  editable: boolean;
+  /**
+   * The same selection as markup, when the frame could provide it. Copying offers both, the way
+   * the browser's own copy does, so a paste into a rich editor keeps what the page looked like.
+   * Empty when the frame is gone or the selection has no markup.
+   */
+  html: string;
+}
+
+/**
+ * A right click inside a browser page, as the browser window's chrome document needs it.
+ *
+ * The page is a native view the chrome does not share a document with, so the click is captured in
+ * the main process and handed to the chrome, which draws the menu. `x`/`y` are already the chrome
+ * document's coordinates — the page's own click plus the page's place in the window.
+ */
+export interface BrowserPageContextMenuRequest {
+  x: number;
+  y: number;
+  /** The address of the document the click was in. */
+  pageURL: string;
+  linkURL: string;
+  linkText: string;
+  /** The picture's address — `http(s)` or `data:` only; other schemes have no bytes to copy. */
+  srcURL: string;
+  mediaType: 'none' | 'image' | 'audio' | 'video' | 'canvas' | 'file' | 'plugin';
+  selectionText: string;
+  isEditable: boolean;
+  canCut: boolean;
+  canCopy: boolean;
+  canPaste: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  /** Whether the picture has bytes the main process can put on the clipboard. */
+  canCopyImage: boolean;
+  /**
+   * Whether this page can be shown as source.
+   *
+   * False on a source view itself: the tab is already the source, and a row that reopened it would
+   * only make another copy of the same page.
+   */
+  canViewSource: boolean;
+  /** Developer builds only: inspect the element at the click. */
+  canInspect: boolean;
+}
+
+/**
+ * What the page's context menu can be asked to do.
+ *
+ * Only names travel back: the click's own facts stay in the main process, so a menu item cannot
+ * turn into an instruction to open an address the page never named.
+ */
+export type BrowserPageContextMenuAction =
+  | 'copy'
+  | 'cut'
+  | 'paste'
+  | 'copy-link'
+  | 'open-link'
+  | 'open-link-system'
+  | 'copy-image'
+  | 'copy-image-address'
+  | 'open-image'
+  | 'copy-page-address'
+  | 'view-source'
+  | 'back'
+  | 'forward'
+  | 'reload'
+  | 'inspect';
+
+/**
+ * What a path is, alongside whether it may be read.
+ *
+ * `exists` and `isDirectory` are answered even when the boundary refuses the path: the person is
+ * shown the real path before deciding, and a click still needs to know whether it is a folder.
+ */
+export type PathCheckResult = { exists: boolean; isDirectory: boolean } & (
+  | { ok: true }
+  | { ok: false; reason: 'sensitive' | 'outside' | 'other'; message?: string }
+);
+
 export interface ElectronAPI {
   // Session management
   getSessions(): Promise<Session[]>;
@@ -1053,11 +1159,26 @@ export interface ElectronAPI {
   }>;
   // File operations
   /** Read a UTF-8 file. `maxBytes` reads only the head, for a thumbnail of a large text file. */
-  readFile(path: string, maxBytes?: number): Promise<string>;
+  readFile(path: string, maxBytes?: number, trusted?: boolean): Promise<string>;
   /** Read a file as binary data (Uint8Array) */
-  readFileBinary(path: string): Promise<Uint8Array>;
+  readFileBinary(path: string, trusted?: boolean): Promise<Uint8Array>;
   /** Read a file as a data URL (data:{mime};base64,...) for binary preview (images, PDFs) */
-  readFileDataUrl(path: string): Promise<string>;
+  readFileDataUrl(path: string, trusted?: boolean): Promise<string>;
+  /**
+   * Whether a path is readable: the same boundary the reads use. `sensitive` (a key, `.env`) and
+   * `outside` (not in the allowed folders) are the two answers a person may overrule after being
+   * asked; `other` is a malformed path.
+   *
+   * The same answer carries what the path *is* — whether it exists at all, and whether it is a
+   * folder — because a click has to decide between a preview, a folder, and "not there" before
+   * reading anything.
+   */
+  checkFilePath(path: string): Promise<PathCheckResult>;
+  /**
+   * The origin a document's own folder is served at, for a preview's `<base>`. Null where this
+   * host cannot serve one (the file is on another machine, or there is no file behind the text).
+   */
+  getHtmlOrigin(path: string): Promise<string | null>;
   /** Read an image file as a size-bounded preview data URL for lightweight thumbnail rendering. */
   readFilePreviewDataUrl(path: string, maxSize?: number): Promise<string>;
   /** Write UTF-8 content to a file. Bounded by this workspace's own folders. */
@@ -1160,8 +1281,17 @@ export interface ElectronAPI {
 
   // Shell operations
   openUrl(url: string): Promise<void>;
-  openFile(path: string): Promise<void>;
+  /** `trusted` is the person's confirmation after being told the path is outside the boundary. */
+  openFile(path: string, trusted?: boolean): Promise<void>;
+  /** Open a file or folder as a `file://` page in the person's own browser. */
+  openFileInSystemBrowser(path: string, trusted?: boolean): Promise<void>;
   showInFolder(path: string): Promise<void>;
+  /** Put the file itself on the OS clipboard, as a file the file manager can paste. */
+  copyFileToClipboard(path: string): Promise<void>;
+  /** Put the image itself on the OS clipboard, as a picture other apps can paste. */
+  copyImageToClipboard(path: string): Promise<void>;
+  /** Download an http(s) picture and put it on the OS clipboard. */
+  copyImageUrlToClipboard(url: string): Promise<void>;
 
   // Menu event listeners
   onMenuNewChat(callback: () => void): () => void;
@@ -1329,6 +1459,18 @@ export interface ElectronAPI {
    * window, so main catches it and hands the URL here. The renderer decides where it opens.
    */
   onBrowserOpenLink(callback: (url: string) => void): () => void;
+
+  /**
+   * A right click inside a frame the app's React tree cannot see (a sandboxed preview): main
+   * reports the link or picture under the pointer so the renderer can open its own menu there.
+   */
+  onBrowserContextMenu(callback: (menu: BrowserContextMenuRequest) => void): () => void;
+
+  /**
+   * A right click on selected text, in a face with no menu of its own (the composer) or in a frame
+   * the app's React tree cannot see (a sandboxed preview). The renderer answers with its copy menu.
+   */
+  onBrowserTextMenu(callback: (menu: BrowserTextMenuRequest) => void): () => void;
 
   // Sources
   getSources(workspaceId: string): Promise<LoadedSource[]>;
@@ -1676,6 +1818,7 @@ export interface ElectronAPI {
     openFile(
       path: string,
       sessionId?: string | null,
+      trusted?: boolean,
     ): Promise<BrowserOpenedPage>;
     /**
      * Open a link as a page, in a new tab of the workspace's browser window.

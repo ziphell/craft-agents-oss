@@ -5,7 +5,7 @@
  * - Recursive tree view with expandable folders (matches sidebar styling)
  * - File watcher for auto-refresh when files change
  * - Click to preview in-app, double-click to open
- * - Right-click context menu with "Open" / "Show in {file manager}" actions
+ * - Right-click opens the shared file menu (a folder gets folder actions, not a preview)
  * - Persisted expanded folder state per source
  *
  * The same view renders a project folder's files (`projectFolder`) — the session info panel
@@ -22,13 +22,8 @@ import { useTranslation } from 'react-i18next'
 import { useState, useEffect, useCallback, useRef, memo } from 'react'
 import { useAtomValue } from 'jotai'
 import { AnimatePresence, motion, type Variants } from 'motion/react'
-import { File, Folder, FolderOpen, FileText, Image, FileCode, ChevronRight, ExternalLink } from 'lucide-react'
-import {
-  ContextMenu,
-  ContextMenuTrigger,
-  StyledContextMenuContent,
-  StyledContextMenuItem,
-} from '@/components/ui/styled-context-menu'
+import { File, Folder, FolderOpen, FileText, Image, FileCode, ChevronRight } from 'lucide-react'
+import { describeFileContextMenu } from '@craft-agent/ui'
 import type { SessionFile } from '../../../shared/types'
 import { cn } from '@/lib/utils'
 import * as storage from '@/lib/local-storage'
@@ -269,7 +264,8 @@ interface FileTreeItemProps {
   onToggleExpand: (path: string) => void
   onFileClick: (file: SessionFile) => void
   onFileDoubleClick: (file: SessionFile) => void
-  onRevealInFileManager: (path: string) => void
+  /** Right click: the same file menu every other file surface offers, at the pointer. */
+  onFileContextMenu: (file: SessionFile, event: React.MouseEvent) => void
   /** Whether this machine can reveal these files (false in a remote window — they are the hub's). */
   canRevealLocally: boolean
   /** Whether this item is inside an expanded folder (for stagger animation) */
@@ -290,11 +286,10 @@ function FileTreeItem({
   onToggleExpand,
   onFileClick,
   onFileDoubleClick,
-  onRevealInFileManager,
+  onFileContextMenu,
   canRevealLocally,
   isNested,
 }: FileTreeItemProps) {
-  const { t } = useTranslation()
   const isDirectory = file.type === 'directory'
   const isExpanded = expandedPaths.has(file.path)
   const hasChildren = isDirectory && file.children && file.children.length > 0
@@ -324,6 +319,7 @@ function FileTreeItem({
     <button
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
+      onContextMenu={(event) => onFileContextMenu(file, event)}
       className={cn(
         // Base styles matching LeftSidebar exactly
         // min-w-0 and overflow-hidden required for truncation to work in grid context
@@ -368,34 +364,10 @@ function FileTreeItem({
     </button>
   )
 
-  const fileManagerName = getFileManagerName()
-
   // Inner content: button and expandable children (wrapped in group/section like LeftSidebar)
   const innerContent = (
     <div className="group/section min-w-0">
-      <ContextMenu>
-        <ContextMenuTrigger asChild>
-          {buttonElement}
-        </ContextMenuTrigger>
-        <StyledContextMenuContent>
-          {/* Open — files only (folders just show "Show in file manager") */}
-          {file.type !== 'directory' && (
-            <StyledContextMenuItem onSelect={() => onFileClick(file)}>
-              <ExternalLink className="h-3.5 w-3.5" />
-              {t("chat.openFile")}
-            </StyledContextMenuItem>
-          )}
-          {/* Show in file manager — only where the files are on this machine */}
-          {canRevealLocally && (
-            <StyledContextMenuItem
-              onSelect={() => onRevealInFileManager(file.path)}
-            >
-              <FolderOpen className="h-3.5 w-3.5" />
-              {t("chat.showInFileManager", { fileManager: fileManagerName })}
-            </StyledContextMenuItem>
-          )}
-        </StyledContextMenuContent>
-      </ContextMenu>
+      {buttonElement}
       {/* Expandable children with framer-motion animation - matches LeftSidebar exactly */}
       {hasChildren && (
         <AnimatePresence initial={false}>
@@ -430,7 +402,7 @@ function FileTreeItem({
                         onToggleExpand={onToggleExpand}
                         onFileClick={onFileClick}
                         onFileDoubleClick={onFileDoubleClick}
-                        onRevealInFileManager={onRevealInFileManager}
+                        onFileContextMenu={onFileContextMenu}
                         canRevealLocally={canRevealLocally}
                         isNested={true}
                       />
@@ -574,11 +546,15 @@ export function SessionFilesSection({ sessionId, className, sessionFolderPath, h
   // A remote window's files are on the hub: nothing here can be revealed or opened locally.
   const canRevealLocally = !useAtomValue(windowIsRemoteAtom)
 
-  // Reveal a file/folder in the system file manager
-  const handleRevealInFileManager = useCallback((path: string) => {
-    if (!canRevealLocally) return
-    window.electronAPI.showInFolder(path)
-  }, [canRevealLocally])
+  // Right click opens the same file menu the rest of the app uses, at the pointer. A folder is
+  // named as one: it has no preview, and its file-manager action opens the folder itself.
+  const handleFileContextMenu = useCallback((file: SessionFile, event: React.MouseEvent) => {
+    event.preventDefault()
+    onOpenFile(
+      file.path,
+      describeFileContextMenu(event, file.type === 'directory' ? 'directory' : 'file'),
+    )
+  }, [onOpenFile])
 
   // Toggle folder expanded state
   const handleToggleExpand = useCallback((path: string) => {
@@ -667,7 +643,7 @@ export function SessionFilesSection({ sessionId, className, sessionFolderPath, h
                 onToggleExpand={handleToggleExpand}
                 onFileClick={handleFileClick}
                 onFileDoubleClick={handleFileDoubleClick}
-                onRevealInFileManager={handleRevealInFileManager}
+                onFileContextMenu={handleFileContextMenu}
                 canRevealLocally={canRevealLocally}
               />
             ))}

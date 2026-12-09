@@ -41,6 +41,8 @@ import type { ConfirmDialogSpec, FileDialogSpec, SaveDialogSpec } from '@craft-a
 import type { RpcClient } from '@craft-agent/server-core/transport'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import type { ElectronAPI } from '../shared/types'
+import type { BrowserContextMenuRequest } from '../shared/types'
+import type { BrowserTextMenuRequest } from '../shared/types'
 
 // ---------------------------------------------------------------------------
 // Client interface — common surface for both RoutedClient and WsRpcClient
@@ -927,6 +929,26 @@ ipcRenderer.on('client-mode:target-changed', (_event, payload: RemoteTargetUpdat
   const handler = (_e: any, url: string) => cb(url)
   ipcRenderer.on('browser:open-link', handler)
   return () => { ipcRenderer.removeListener('browser:open-link', handler) }
+}
+
+/**
+ * A right click inside a frame React cannot see — a sandboxed preview's link or picture. Main
+ * reports where it landed and what was under the pointer; the renderer opens its own menu there.
+ */
+;(api as ElectronAPI).onBrowserContextMenu = (cb: (menu: BrowserContextMenuRequest) => void) => {
+  const handler = (_e: any, menu: BrowserContextMenuRequest) => cb(menu)
+  ipcRenderer.on('browser:context-menu', handler)
+  return () => { ipcRenderer.removeListener('browser:context-menu', handler) }
+}
+
+/**
+ * A right click on selected text, in a frame React cannot see — or in a face that has no menu of
+ * its own, such as the composer. Main reports the selection; the renderer shows its own copy menu.
+ */
+;(api as ElectronAPI).onBrowserTextMenu = (cb: (menu: BrowserTextMenuRequest) => void) => {
+  const handler = (_e: any, menu: BrowserTextMenuRequest) => cb(menu)
+  ipcRenderer.on('browser:text-menu', handler)
+  return () => { ipcRenderer.removeListener('browser:text-menu', handler) }
 }
 
 // System warnings — expose env-based flags set during main process startup

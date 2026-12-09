@@ -25,9 +25,16 @@ import { PreviewBlock } from './extensions/PreviewBlock'
 import { LiteralBlock } from './extensions/LiteralBlock'
 import { RichBlockInteractions } from './extensions/RichBlockInteractions'
 import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model'
+import type { EditorView } from '@tiptap/pm/view'
 import { MarkdownFenceViewProvider } from './fence-view-context'
-import { resolveMarkdownLinkTarget } from './link-target'
-import { resolveDocumentPath } from './document-path'
+import {
+  describeFileContextMenu,
+  describeFileLinkClick,
+  resolveMarkdownLinkTarget,
+  type FileLinkClick,
+  type FileOpenHandler,
+} from './link-target'
+import { imageFilePath, resolveDocumentPath } from './document-path'
 import { landMarkdown } from '../editors/markdown-land'
 import { parseDocText, serializeDocText } from '../editors/markdown-envelope'
 import { buildBlockTable, type BlockTable, type BlockBridge } from '../editors/block-table'
@@ -40,13 +47,29 @@ import { cn } from '../../lib/utils'
 import 'katex/dist/katex.min.css'
 import './tiptap-editor.css'
 import './extensions/animated-task-item.css'
-import type { FileOpenHandler } from './link-target'
 
 export type MarkdownEngine = 'legacy' | 'official'
 
 
 function getLegacyMarkdown(editor: { storage: { markdown?: { getMarkdown?: () => string } } }): string {
   return editor.storage.markdown?.getMarkdown?.() ?? ''
+}
+
+/**
+ * The markdown `src` of a picture drawn in the editor.
+ *
+ * The DOM `src` is a data URL once a picture beside the document has been read, so the picture's own
+ * node is asked for the source the file wrote. The DOM attribute is the fallback for an element this
+ * view cannot map to a position.
+ */
+function imageSourceAt(view: EditorView, image: HTMLImageElement): string | null {
+  try {
+    const node = view.state.doc.resolve(view.posAtDOM(image, 0)).nodeAfter
+    if (node?.type.name === 'image' && typeof node.attrs.src === 'string') return node.attrs.src
+  } catch {
+    // Not a position this view can map: the DOM attribute is what is left.
+  }
+  return image.getAttribute('src')
 }
 
 function getOfficialMarkdown(editor: { getMarkdown?: () => string }): string {
@@ -307,7 +330,7 @@ export interface TiptapMarkdownEditorProps {
    * editor, and there is deliberately no fallback: a document that opened a random address
    * because nobody said what a link meant would be worse than a link that does nothing.
    */
-  onUrlClick?: (url: string) => void
+  onUrlClick?: (url: string, click?: FileLinkClick) => void
   onFileClick?: FileOpenHandler
   /**
    * The file this document came from, when it is a real one.
@@ -679,28 +702,102 @@ export function TiptapMarkdownEditor({
         class: 'tiptap-prose outline-none',
       },
       /**
-       * Following a link, without taking the click away from the text.
+       * Following a link in the reading face.
        *
-       * In an editable document a plain click on a link is how the caret gets into it, so that
-       * is what it stays: the link is followed with the modifier every other editor uses, and
-       * only a document nobody can type in follows one on a plain click. The `<a href>` is left
-       * alone by the Link extension (`openOnClick: false`) so this is the only thing that
-       * decides.
+       * While editing, a left click belongs to the document: it places the caret, selects text,
+       * and nothing else — the standard editor behaviour, so typing is never interrupted by a
+       * link. Opening a file from the editing face is the right-click menu's business. Only a
+       * document nobody can type in follows a link on a plain click; the `<a href>` is left alone
+       * by the Link extension (`openOnClick: false`) so this is the only thing that decides.
        */
       handleClick: (view, _pos, event) => {
+        if (view.editable) return false
+
         const anchor = (event.target as HTMLElement | null)?.closest('a')
         const href = anchor?.getAttribute('href')?.trim()
         if (!href) return false
-        if (view.editable && !event.metaKey && !event.ctrlKey) return false
 
         event.preventDefault()
         const target = resolveMarkdownLinkTarget(href)
         if (target.kind === 'file') {
-          // The editing face follows the same rule as the reading one: a link written beside the
-          // document is relative to *that* document, not to the app.
-          onFileClickRef.current?.(resolveDocumentPath(baseDirRef.current, target.path) ?? target.path)
-        } else onUrlClickRef.current?.(target.url)
+          // The reading face resolves a link written beside the document against *that*
+          // document, not against the app.
+          onFileClickRef.current?.(
+            resolveDocumentPath(baseDirRef.current, target.path) ?? target.path,
+            describeFileLinkClick(event),
+          )
+        } else {
+          onUrlClickRef.current?.(target.url, describeFileLinkClick(event))
+        }
         return true
+      },
+      /**
+       * A right click on a link or a picture asks for its menu, on both faces: the reading face has
+       * no native menu to fall back on, and the second button has no caret meaning while editing. A
+       * host that handles neither kind leaves the event alone rather than swallowing it for nothing.
+       */
+      handleDOMEvents: {
+        contextmenu: (view, event) => {
+          if (!(event instanceof MouseEvent)) return false
+          const element = event.target as HTMLElement | null
+          const click = describeFileContextMenu(event)
+
+          // An editable document keeps its own right click. In the text it belongs to the editor —
+          // cut, paste, spelling, the caret — so the reading face's selection menu must not take
+          // it; only a link or a picture is ours here.
+          if (view.editable && !element?.closest('a') && !element?.closest('img')) {
+            event.stopPropagation()
+            return false
+          }
+
+          const anchor = element?.closest('a')
+          const href = anchor?.getAttribute('href')?.trim()
+          if (href) {
+            const target = resolveMarkdownLinkTarget(href)
+            if (target.kind === 'file') {
+              if (!onFileClickRef.current) return false
+              event.preventDefault()
+              onFileClickRef.current(
+                resolveDocumentPath(baseDirRef.current, target.path) ?? target.path,
+                click,
+              )
+              return true
+            }
+            if (!onUrlClickRef.current) return false
+            event.preventDefault()
+            onUrlClickRef.current(target.url, click)
+            return true
+          }
+
+          // A picture drawn in the document is a file too, when it names one. The node is asked, not
+          // the DOM `src`: a picture beside the document is drawn from a data URL.
+          const image = element?.closest('img')
+          if (!image) return false
+          const src = imageSourceAt(view, image)
+          const filePath = imageFilePath(baseDirRef.current, src)
+          if (filePath) {
+            if (!onFileClickRef.current) return false
+            event.preventDefault()
+            onFileClickRef.current(filePath, click)
+            return true
+          }
+          // An online picture is an address: its menu is the URL's, with the picture's own copy.
+          if (typeof src === 'string' && /^https?:\/\//i.test(src.trim())) {
+            if (!onUrlClickRef.current) return false
+            event.preventDefault()
+            onUrlClickRef.current(src.trim(), { ...click, image: true })
+            return true
+          }
+          // A picture the document already holds (`data:`/`blob:`) has no address at all; copying
+          // the bitmap is the whole menu.
+          if (typeof src === 'string' && /^(?:data|blob):/i.test(src.trim())) {
+            if (!onUrlClickRef.current) return false
+            event.preventDefault()
+            onUrlClickRef.current(src.trim(), { ...click, image: true, inline: true })
+            return true
+          }
+          return false
+        },
       },
       handlePaste: (_view, event) => {
         if (!editable) return false

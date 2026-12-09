@@ -35,6 +35,7 @@ import {
 } from '@craft-agent/shared/drawio/types'
 import { cn } from '../../lib/utils'
 import { CodeBlock } from './CodeBlock'
+import { describeFileContextMenu, type FileOpenHandler } from './link-target'
 import { usePlatform } from '../../context/PlatformContext'
 import {
   DrawioOverlay,
@@ -70,12 +71,13 @@ class DrawioBlockErrorBoundary extends React.Component<
 export interface MarkdownDrawioBlockProps {
   code: string
   className?: string
+  onFileClick?: FileOpenHandler
   /** Whether the picture reads the mouse itself — see `InlineDiagram`. Off in the editor's node
    *  views, where a click places the cursor. */
   interactive?: boolean
 }
 
-export function MarkdownDrawioBlock({ code, className, interactive = true }: MarkdownDrawioBlockProps) {
+export function MarkdownDrawioBlock({ code, className, onFileClick, interactive = true }: MarkdownDrawioBlockProps) {
   const { t } = useTranslation()
   const { onReadFile, onWriteFile } = usePlatform()
   const { origin, problem: hostProblem } = useDrawioOrigin()
@@ -200,7 +202,14 @@ export function MarkdownDrawioBlock({ code, className, interactive = true }: Mar
 
   return (
     <DrawioBlockErrorBoundary fallback={fallback}>
-      <div className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}>
+      <div
+        className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}
+        onContextMenu={(e) => {
+          if (!onFileClick || !src) return
+          e.preventDefault()
+          onFileClick(src, describeFileContextMenu(e))
+        }}
+      >
         {/* `relative z-10` because the zoom presets open downwards and the diagram below is a
             positioned box that would otherwise paint over them. */}
         <div className="relative z-10 px-3 py-2 bg-muted/50 border-b flex items-center gap-2">

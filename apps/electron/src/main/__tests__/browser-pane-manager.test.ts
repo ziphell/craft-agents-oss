@@ -6,13 +6,15 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, mock } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { pickCommandTarget, whyTabIsLocked, whyTabIsOutOfReach } from '@craft-agent/server-core/domain'
 import { BACKGROUND_HEX } from '@craft-agent/shared/config'
 import type { BrowserTabSummary, TabBelongsTo } from '@craft-agent/shared/protocol'
 import { PANEL_RADIUS_INNER } from '../../shared/panel-geometry'
+import { resolveSourceOrigin } from '../source-origin'
 
 const createdWindows: any[] = []
 let toolbarLoadFailuresRemaining = 0
@@ -23,6 +25,16 @@ let toolbarLoadFailuresRemaining = 0
 let emptyStateLoadError: Error | null = null
 const mockShellOpenExternal = mock(async () => {})
 const mockIpcMainHandle = mock(() => {})
+/**
+ * The desktop clipboard, as the page's context menu sees it.
+ *
+ * That menu is the one action the manager performs with the browser's own clipboard (a copied
+ * selection is the browser's copy, markup and all), so the calls are what these tests read.
+ */
+const mockClipboardWriteText = mock((_text: string) => {})
+const mockClipboardWriteImage = mock((_image: unknown) => {})
+/** A picture read from disk — the case a local image opened in the browser is. */
+const mockNativeImageFromPath = mock((_path: string) => ({ isEmpty: () => false }))
 
 // Electron assigns every webContents a unique numeric id; the manager keys popup
 // and page lookups on it, so the mock must too.
@@ -508,6 +520,17 @@ mock.module('electron', () => ({
   shell: {
     openExternal: mockShellOpenExternal,
   },
+  clipboard: {
+    writeText: mockClipboardWriteText,
+    writeImage: mockClipboardWriteImage,
+  },
+  // The page's "copy image": a picture is its bytes, and `isEmpty` is the answer that decides
+  // whether anything reaches the clipboard.
+  nativeImage: {
+    createFromDataURL: mock((_url: string) => ({ isEmpty: () => true })),
+    createFromBuffer: mock((_bytes: Buffer) => ({ isEmpty: () => true })),
+    createFromPath: mockNativeImageFromPath,
+  },
   session: {
     // The partition a window asks for is the only thing that says which profile it was built on —
     // one per workspace (`browserPanePartition`) — so it is recorded, not just answered.
@@ -520,6 +543,11 @@ mock.module('electron', () => ({
         // creation (registerLocalOriginHandler), so a fake without `protocol` fails every
         // test in this file — the mock has to model what the code actually uses.
         protocol: { handle: mock(() => {}) },
+        // A source view fetches the page through this session; the body is what the reader shows.
+        fetch: mock(async () => new Response('<html><body>hi</body></html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' },
+        })),
         webRequest: {
           onBeforeRequest: mock((_cb: any) => {}),
           onBeforeSendHeaders: mock((_cb: any) => {}),
@@ -706,6 +734,9 @@ describe('BrowserPaneManager', () => {
     emptyStateLoadError = null
     mockShellOpenExternal.mockClear()
     mockIpcMainHandle.mockClear()
+    mockClipboardWriteText.mockClear()
+    mockClipboardWriteImage.mockClear()
+    mockNativeImageFromPath.mockClear()
     mockScreen.getAllDisplays.mockImplementation(() => [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }])
     mockPlatform.opacityWorks = true
     for (const event of Object.keys(mockScreen._listeners)) delete mockScreen._listeners[event]
@@ -1573,6 +1604,56 @@ describe('BrowserPaneManager', () => {
     expect(tab(instance).tabView.webContents.loadURL).toHaveBeenCalledWith(
       'https://duckduckgo.com/?q=craft%20agents%20browser%20tools'
     )
+  })
+
+  it('navigate opens a filesystem path as a file address', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-nav-file-'))
+    const file = join(dir, 'page.html')
+    writeFileSync(file, '<p>hello</p>')
+    try {
+      manager.createInstance('nav-file')
+      await manager.navigate('nav-file', file)
+      const instance = (manager as any).instances.get('nav-file')
+      expect(tab(instance).tabView.webContents.loadURL).toHaveBeenCalledWith(pathToFileURL(file).href)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('navigate keeps a path that does not exist as a search query', async () => {
+    const missing = join(tmpdir(), `craft-no-such-file-${process.pid}`)
+    manager.createInstance('nav-missing-file')
+    await manager.navigate('nav-missing-file', missing)
+    const instance = (manager as any).instances.get('nav-missing-file')
+    expect(tab(instance).tabView.webContents.loadURL).toHaveBeenCalledWith(
+      `https://duckduckgo.com/?q=${encodeURIComponent(missing)}`
+    )
+  })
+
+  it('navigate refuses a sensitive local file for an untrusted caller', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-nav-secret-'))
+    const secret = join(dir, '.env')
+    writeFileSync(secret, 'TOKEN=1')
+    try {
+      manager.createInstance('nav-secret')
+      await expect(manager.navigate('nav-secret', secret)).rejects.toThrow(/sensitive/i)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('navigate lets the address bar open the same file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-nav-secret-'))
+    const secret = join(dir, '.env')
+    writeFileSync(secret, 'TOKEN=1')
+    try {
+      manager.createInstance('nav-secret-trusted')
+      await manager.navigate('nav-secret-trusted', secret, undefined, { trustLocalPaths: true })
+      const instance = (manager as any).instances.get('nav-secret-trusted')
+      expect(tab(instance).tabView.webContents.loadURL).toHaveBeenCalledWith(pathToFileURL(secret).href)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   /**
@@ -5374,6 +5455,175 @@ describe('BrowserPaneManager', () => {
       expect(asked).toEqual([{ tabId: 'tab-1', instanceId: own.id }])
       expect(asked[0].instanceId).not.toBe(other)
       expect(own.tabs[0]).not.toBe((manager as any).instances.get(other).tabs[0])
+    })
+  })
+
+  /**
+   * The page's own right click.
+   *
+   * The page is a native view with no document of ours in it, so the click is captured by the main
+   * process and handed to the chrome — which the window lifts over the page for as long as one of
+   * its menus is open. These tests pin the two halves that can be checked without a display: where
+   * the click is translated to, and that a row acts on the click this side kept.
+   */
+  describe('the page context menu', () => {
+    /** A right click as Electron reports it, delivered to the manager's own listener. */
+    function pageRightClick(instanceId: string, params: Record<string, unknown>): any {
+      manager.createInstance(instanceId)
+      const instance = (manager as any).instances.get(instanceId)
+      const pageTab = tab(instance)
+      const pageWc = pageTab.tabView.webContents
+      // A real page, not the built-in new-tab document: our own surfaces are deliberately left
+      // to the chrome, so the click has to land on a page somebody else wrote.
+      pageTab.internalPage = undefined
+      pageTab.currentUrl = 'https://example.com/'
+      pageWc._listeners['context-menu'][0](
+        { preventDefault: mock(() => {}) },
+        {
+          x: 10,
+          y: 20,
+          linkURL: '',
+          linkText: '',
+          srcURL: '',
+          mediaType: 'none',
+          selectionText: '',
+          isEditable: false,
+          editFlags: { canCut: false, canCopy: false, canPaste: false },
+          ...params,
+        },
+      )
+      return instance
+    }
+
+    it("hands the click to the chrome at the page's place in the window", () => {
+      const instance = pageRightClick('ctx-menu', {
+        linkURL: 'https://example.com/a',
+        selectionText: 'hello',
+        editFlags: { canCut: false, canCopy: true, canPaste: false },
+      })
+      const area = (manager as any).pageAreaBounds(instance)
+
+      const sent = instance.chromeView.webContents.send.mock.calls.find(
+        ([channel]: unknown[]) => channel === 'browser-toolbar:context-menu',
+      )
+
+      expect(sent?.[1]).toMatchObject({
+        x: area.x + 10,
+        y: area.y + 20,
+        linkURL: 'https://example.com/a',
+        selectionText: 'hello',
+        canCopy: true,
+        canCopyImage: false,
+        canViewSource: true,
+      })
+    })
+
+    it('acts on the click it kept, and puts the menu away after', async () => {
+      manager.registerToolbarIpc()
+      const instance = pageRightClick('ctx-action', { linkURL: 'https://example.com/a' })
+
+      const action = (
+        mockIpcMainHandle.mock.calls as unknown as Array<[string, (...args: any[]) => Promise<void>]>
+      ).find(([name]) => name === 'browser-toolbar:context-menu-action')?.[1]
+      if (!action) throw new Error('Expected browser-toolbar:context-menu-action IPC registration')
+
+      await action({}, 'ctx-action', 'copy-link')
+
+      expect(mockClipboardWriteText).toHaveBeenCalledWith('https://example.com/a')
+      expect(instance.contextMenu).toBeNull()
+      expect(instance.toolbarMenuOverlayActive).toBe(false)
+    })
+
+    it('copies a picture opened from disk, not only one fetched over the network', async () => {
+      manager.registerToolbarIpc()
+      // A real absolute address for this platform: a drive letter on Windows, a rooted path
+      // elsewhere — the one thing `fileURLToPath` requires and a made-up `file:///tmp/…` is not.
+      const photo = pathToFileURL(join(tmpdir(), 'photo.png')).href
+      const instance = pageRightClick('ctx-file-image', { srcURL: photo, mediaType: 'image' })
+      expect(instance.contextMenu?.srcURL).toBe(photo)
+      expect(instance.contextMenu?.canCopyImage).toBe(true)
+
+      const action = (
+        mockIpcMainHandle.mock.calls as unknown as Array<[string, (...args: any[]) => Promise<void>]>
+      ).find(([name]) => name === 'browser-toolbar:context-menu-action')?.[1]
+      if (!action) throw new Error('Expected browser-toolbar:context-menu-action IPC registration')
+
+      await action({}, 'ctx-file-image', 'copy-image')
+
+      // The local picture is read by path — its bytes are on this disk, not behind a URL.
+      expect(mockNativeImageFromPath).toHaveBeenCalledWith(expect.stringMatching(/photo\.png$/))
+      expect(mockClipboardWriteImage).toHaveBeenCalled()
+    })
+
+    it('shows view-source: as a document of this app, while the tab keeps the address asked for', async () => {
+      manager.createInstance('ctx-source-nav')
+      const instance = (manager as any).instances.get('ctx-source-nav')
+
+      const result = await manager.navigate('ctx-source-nav', 'view-source:https://example.com/page')
+
+      const sourceTab = tab(instance)
+      expect(sourceTab.internalPage).toBe('source')
+      expect(sourceTab.currentUrl).toBe('view-source:https://example.com/page')
+      expect(result.url).toBe('view-source:https://example.com/page')
+      // What Chromium actually loads is our reader, at an address of its own…
+      const loaded = sourceTab.tabView.webContents.loadURL.mock.calls.at(-1)?.[0]
+      expect(loaded).toContain('craft-local://source-')
+      // …and that address knows which page it is the source of.
+      expect(resolveSourceOrigin(loaded)).toBe('https://example.com/page')
+    })
+
+    it('opens the page source in a tab beside the page', async () => {
+      manager.registerToolbarIpc()
+      const instance = pageRightClick('ctx-source-tab', {})
+
+      const action = (
+        mockIpcMainHandle.mock.calls as unknown as Array<[string, (...args: any[]) => Promise<void>]>
+      ).find(([name]) => name === 'browser-toolbar:context-menu-action')?.[1]
+      if (!action) throw new Error('Expected browser-toolbar:context-menu-action IPC registration')
+
+      await action({}, 'ctx-source-tab', 'view-source')
+      // Reading the source answers first; the tab is made after it.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(instance.tabs).toHaveLength(2)
+      const sourceTab = instance.tabs[1]
+      expect(sourceTab.internalPage).toBe('source')
+      expect(sourceTab.currentUrl).toBe('view-source:https://example.com/')
+    })
+
+    it('draws the source row disabled on a source view, and does not open another one', async () => {
+      manager.registerToolbarIpc()
+      manager.createInstance('ctx-source-self')
+      const instance = (manager as any).instances.get('ctx-source-self')
+      await manager.navigate('ctx-source-self', 'view-source:https://example.com/self')
+      const sourceTab = tab(instance)
+
+      sourceTab.tabView.webContents._listeners['context-menu'][0](
+        { preventDefault: mock(() => {}) },
+        {
+          x: 10,
+          y: 20,
+          linkURL: '',
+          linkText: '',
+          srcURL: '',
+          mediaType: 'none',
+          selectionText: '',
+          isEditable: false,
+          editFlags: { canCut: false, canCopy: false, canPaste: false },
+        },
+      )
+      expect(instance.contextMenu?.pageURL).toBe('view-source:https://example.com/self')
+      expect(instance.contextMenu?.canViewSource).toBe(false)
+
+      const action = (
+        mockIpcMainHandle.mock.calls as unknown as Array<[string, (...args: any[]) => Promise<void>]>
+      ).find(([name]) => name === 'browser-toolbar:context-menu-action')?.[1]
+      if (!action) throw new Error('Expected browser-toolbar:context-menu-action IPC registration')
+
+      await action({}, 'ctx-source-self', 'view-source')
+      await new Promise((resolve) => setTimeout(resolve, 0))
+
+      expect(instance.tabs).toHaveLength(1)
     })
   })
 })

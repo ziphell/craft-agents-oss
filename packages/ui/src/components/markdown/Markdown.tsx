@@ -11,7 +11,7 @@ import { MarkdownImage } from './MarkdownImage'
 import { fenceBlockType, fenceDrawing } from './fences'
 import { renderFence } from './fence-components'
 import { preprocessLinks } from './linkify'
-import { describeFileLinkClick, resolveMarkdownLinkTarget, type FileOpenHandler } from './link-target'
+import { describeFileContextMenu, describeFileLinkClick, resolveMarkdownLinkTarget, type FileLinkClick, type FileOpenHandler } from './link-target'
 import { resolveDocumentPath } from './document-path'
 import remarkCollapsibleSections from './remarkCollapsibleSections'
 import remarkCallouts from './remarkCallouts'
@@ -76,9 +76,10 @@ export interface MarkdownProps {
    */
   id?: string
   /**
-   * Callback when a URL is clicked
+   * Callback when a URL is clicked. The second argument says which gesture asked (left opens,
+   * right opens a menu at the pointer), so a host can offer both without a modifier key.
    */
-  onUrlClick?: (url: string) => void
+  onUrlClick?: (url: string, click?: FileLinkClick) => void
   /**
    * Callback when a file path is clicked
    */
@@ -217,7 +218,7 @@ function stableHash(input: string): string {
 
 function createComponents(
   mode: RenderMode,
-  onUrlClick?: (url: string) => void,
+  onUrlClick?: (url: string, click?: FileLinkClick) => void,
   onFileClick?: FileOpenHandler,
   collapsibleContext?: CollapsibleContext | null,
   firstMermaidCodeRef?: React.RefObject<string | null>,
@@ -330,35 +331,60 @@ function createComponents(
       const sanitized = trimmedHref ? defaultUrlTransform(trimmedHref) : ''
       const safeHref = sanitized ? sanitized : undefined
 
+      // Some AI outputs include raw HTML anchors with empty href but path text content.
+      // Fallback to the anchor text when href is missing/empty.
+      const fallbackText = React.Children.toArray(children)
+        .map((child) => (typeof child === 'string' ? child : ''))
+        .join('')
+        .trim()
+
+      const target = trimmedHref || fallbackText
+      const resolvedTarget = target ? resolveMarkdownLinkTarget(target) : null
+
+      // A file named beside the document is relative to *that* document, not to the app — the
+      // rule a picture already follows (`document-path.ts`). An absolute path or a `file:` URL
+      // comes back null and is opened exactly as written.
+      const filePath = resolvedTarget?.kind === 'file'
+        ? resolveDocumentPath(baseDir, resolvedTarget.path) ?? resolvedTarget.path
+        : null
+
+      // The visible text is whatever the document wrote; the tooltip says where it actually goes.
+      const tooltip = filePath ?? (resolvedTarget?.kind === 'url' ? resolvedTarget.url : undefined)
+
       const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
         e.preventDefault()
 
-        // Some AI outputs include raw HTML anchors with empty href but path text content.
-        // Fallback to the anchor text when href is missing/empty.
-        const fallbackText = React.Children.toArray(children)
-          .map((child) => (typeof child === 'string' ? child : ''))
-          .join('')
-          .trim()
+        if (filePath && onFileClick) {
+          onFileClick(filePath, describeFileLinkClick(e))
+        } else if (resolvedTarget?.kind === 'url' && onUrlClick) {
+          onUrlClick(resolvedTarget.url, describeFileLinkClick(e))
+        }
+      }
 
-        const target = trimmedHref || fallbackText
-        if (!target) return
-
-        const resolvedTarget = resolveMarkdownLinkTarget(target)
-        if (resolvedTarget.kind === 'file' && onFileClick) {
-          // A file named beside the document is relative to *that* document, not to the app — the
-          // rule a picture already follows (`document-path.ts`). An absolute path or a `file:` URL
-          // comes back null and is opened exactly as written.
-          onFileClick(resolveDocumentPath(baseDir, resolvedTarget.path) ?? resolvedTarget.path, describeFileLinkClick(e))
-        } else if (resolvedTarget.kind === 'url' && onUrlClick) {
-          onUrlClick(resolvedTarget.url)
+      // A right click is the way to a link's menu: the file's menu for a file, the address's menu
+      // for a URL. A host that only knows how to open links ignores the second argument.
+      const handleContextMenu = (e: React.MouseEvent<HTMLAnchorElement>) => {
+        if (filePath && onFileClick) {
+          e.preventDefault()
+          onFileClick(filePath, describeFileContextMenu(e))
+        } else if (resolvedTarget?.kind === 'url' && onUrlClick) {
+          onUrlClick(resolvedTarget.url, describeFileContextMenu(e))
         }
       }
 
       return (
         <a
           href={safeHref}
+          title={tooltip}
           onClick={handleClick}
-          className="text-accent hover:underline cursor-pointer"
+          onContextMenu={handleContextMenu}
+          // A file is not a page: it reads as one object inside the sentence, so it takes the
+          // same rounded chip the conversation's other file references wear.
+          className={
+            filePath
+              ? "inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle bg-background shadow-minimal text-foreground no-underline hover:bg-foreground/5 transition-colors cursor-pointer"
+              : "text-accent hover:underline cursor-pointer"
+          }
         >
           {children}
         </a>
@@ -366,7 +392,9 @@ function createComponents(
     },
     // Pictures: a destination that names a file beside the document is read and shown
     // (`MarkdownImage`); everything else is the plain `<img>` it always was.
-    img: (props) => <MarkdownImage baseDir={baseDir} {...props} />,
+    img: (props) => (
+      <MarkdownImage baseDir={baseDir} onFileClick={onFileClick} onUrlClick={onUrlClick} {...props} />
+    ),
   }
 
   // Terminal mode: minimal formatting

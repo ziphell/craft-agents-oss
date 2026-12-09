@@ -113,7 +113,7 @@ export interface AppShellContextType {
   // File/URL handlers - these can open in tabs or external apps
   onOpenFile: FileOpenHandler
   /** `sessionId` is the conversation the link was clicked in, when the caller knows it. */
-  onOpenUrl: (url: string, sessionId?: string) => void
+  onOpenUrl: (url: string, sessionId?: string, click?: import('@craft-agent/ui').FileLinkClick) => void
 
   // Workspace
   onSelectWorkspace: (id: string, openInNewWindow?: boolean) => void | Promise<void>

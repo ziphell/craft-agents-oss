@@ -26,6 +26,7 @@ import * as React from 'react'
 import { Maximize2 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { CodeBlock } from './CodeBlock'
+import { describeFileContextMenu, type FileOpenHandler } from './link-target'
 import { DataTableOverlay } from '../overlay/DataTableOverlay'
 import { useScrollFade } from './useScrollFade'
 import { TableExportDropdown } from './TableExportDropdown'
@@ -115,9 +116,10 @@ class SpreadsheetErrorBoundary extends React.Component<
 export interface MarkdownSpreadsheetBlockProps {
   code: string
   className?: string
+  onFileClick?: FileOpenHandler
 }
 
-export function MarkdownSpreadsheetBlock({ code, className }: MarkdownSpreadsheetBlockProps) {
+export function MarkdownSpreadsheetBlock({ code, className, onFileClick }: MarkdownSpreadsheetBlockProps) {
   const { t } = useTranslation()
   const { onReadFile } = usePlatform()
 
@@ -275,7 +277,14 @@ export function MarkdownSpreadsheetBlock({ code, className }: MarkdownSpreadshee
 
   return (
     <SpreadsheetErrorBoundary fallback={fallback}>
-      <div className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}>
+      <div
+        className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}
+        onContextMenu={(e) => {
+          if (!onFileClick || !spec?.src) return
+          e.preventDefault()
+          onFileClick(spec.src, describeFileContextMenu(e))
+        }}
+      >
         {/* Expand button */}
         <button
           onClick={() => setIsFullscreen(true)}

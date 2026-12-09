@@ -41,9 +41,11 @@ export { SourceText, type SourceTextProps } from '../editors/SourceText'
 // The document-relative rule a picture or a link follows (`![](logo.png)`), shared with the poster.
 export { documentDir, resolveDocumentPath } from './document-path'
 
-// A click on a file link, for hosts that offer choices next to the link.
+// A click on a file link, for hosts that open files or offer a menu at the pointer.
 export {
   describeFileLinkClick,
+  describeFileContextMenu,
+  resolveMarkdownLinkTarget,
   type FileLinkClick,
   type FileLinkClickEvent,
   type FileOpenHandler,

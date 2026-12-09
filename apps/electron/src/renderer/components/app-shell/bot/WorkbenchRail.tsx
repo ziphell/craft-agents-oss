@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { formatDistanceToNowStrict, type Locale } from 'date-fns'
 import { Square } from 'lucide-react'
 import type { BotTask, BotTaskResult } from '@craft-agent/shared/protocol'
+import { describeFileContextMenu, type FileOpenHandler } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 import { shortTimeLocale } from '@/utils/session'
 
@@ -45,7 +46,7 @@ export interface WorkbenchRailProps {
   /** Open the conversation / task behind a card, in the workspace it belongs to. */
   onOpen: (task: BotTask) => void
   onStop: (task: BotTask) => void
-  onOpenFile: (path: string) => void
+  onOpenFile: FileOpenHandler
   /** Where the work that has aged out of the rail lives: the session list. */
   onOpenArchive: () => void
 }
@@ -139,7 +140,7 @@ function TaskCard({
   result?: BotTaskResult
   onOpen: (task: BotTask) => void
   onStop: (task: BotTask) => void
-  onOpenFile: (path: string) => void
+  onOpenFile: FileOpenHandler
 }) {
   const { t } = useTranslation()
   const isRunning = task.state === 'running'
@@ -223,6 +224,11 @@ function TaskCard({
               onClick={event => {
                 event.stopPropagation()
                 onOpenFile(artifact.path)
+              }}
+              onContextMenu={event => {
+                event.preventDefault()
+                event.stopPropagation()
+                onOpenFile(artifact.path, describeFileContextMenu(event))
               }}
               title={artifact.path}
               className={cn(

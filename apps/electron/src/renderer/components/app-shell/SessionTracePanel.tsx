@@ -17,7 +17,7 @@ import { useTranslation } from 'react-i18next'
 import { useStore } from 'jotai'
 import { ArrowLeft, Check, ChevronDown, ChevronRight, Circle, CircleDot, FileText, RefreshCw, Search, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { groupMessagesByTurn, type TodoItem } from '@craft-agent/ui'
+import { describeFileContextMenu, groupMessagesByTurn, type TodoItem } from '@craft-agent/ui'
 import { parseTraceBody, TraceEntryView } from './trace-entry-view'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -856,6 +856,10 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
                   key={file.path}
                   type="button"
                   onClick={() => onOpenFile(file.path)}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    onOpenFile(file.path, describeFileContextMenu(event))
+                  }}
                   title={file.path}
                   className="flex w-full min-w-0 items-center gap-2 px-3 py-1 text-left text-[13px] transition-colors hover:bg-muted/60"
                 >

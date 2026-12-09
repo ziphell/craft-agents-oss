@@ -126,6 +126,8 @@ export const CHANNEL_MAP = {
   readFileDataUrl: invoke(RPC_CHANNELS.file.READ_DATA_URL),
   readFilePreviewDataUrl: invoke(RPC_CHANNELS.file.READ_PREVIEW_DATA_URL),
   readFileBinary: invoke(RPC_CHANNELS.file.READ_BINARY),
+  checkFilePath: invoke(RPC_CHANNELS.file.CHECK_PATH),
+  getHtmlOrigin: invoke(RPC_CHANNELS.file.GET_HTML_ORIGIN),
   writeFile: invoke(RPC_CHANNELS.file.WRITE),
   writeFileBinary: invoke(RPC_CHANNELS.file.WRITE_BINARY),
   deleteEdit: invoke(RPC_CHANNELS.file.DELETE_EDIT),
@@ -161,7 +163,11 @@ export const CHANNEL_MAP = {
   // Shell operations
   openUrl: invoke(RPC_CHANNELS.shell.OPEN_URL),
   openFile: invoke(RPC_CHANNELS.shell.OPEN_FILE),
+  openFileInSystemBrowser: invoke(RPC_CHANNELS.shell.OPEN_FILE_IN_SYSTEM_BROWSER),
   showInFolder: invoke(RPC_CHANNELS.shell.SHOW_IN_FOLDER),
+  copyFileToClipboard: invoke(RPC_CHANNELS.shell.COPY_FILE),
+  copyImageToClipboard: invoke(RPC_CHANNELS.shell.COPY_IMAGE),
+  copyImageUrlToClipboard: invoke(RPC_CHANNELS.shell.COPY_IMAGE_URL),
 
   // Menu event listeners
   onMenuNewChat: listener(RPC_CHANNELS.menu.NEW_CHAT),

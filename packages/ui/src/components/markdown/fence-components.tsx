@@ -72,7 +72,9 @@ export type FenceRenderer = React.ComponentType<FenceRenderProps>
  */
 const FENCE_COMPONENTS: Record<FenceDrawing, FenceRenderer> = {
   datatable: ({ code, className }) => <MarkdownDatatableBlock code={code} className={className} />,
-  spreadsheet: ({ code, className }) => <MarkdownSpreadsheetBlock code={code} className={className} />,
+  spreadsheet: ({ code, className, ctx }) => (
+    <MarkdownSpreadsheetBlock code={code} className={className} onFileClick={ctx.onFileClick} />
+  ),
   diff: ({ code, className }) => <MarkdownDiffBlock code={code} className={className} />,
   json: ({ code, className }) => <MarkdownJsonBlock code={code} className={className} />,
   latex: ({ code, className }) => <MarkdownLatexBlock code={code} className={className} />,
@@ -93,13 +95,28 @@ const FENCE_COMPONENTS: Record<FenceDrawing, FenceRenderer> = {
     />
   ),
   'drawio-preview': ({ code, className, ctx }) => (
-    <MarkdownDrawioBlock code={code} className={className} interactive={ctx.interactive ?? true} />
+    <MarkdownDrawioBlock
+      code={code}
+      className={className}
+      onFileClick={ctx.onFileClick}
+      interactive={ctx.interactive ?? true}
+    />
   ),
-  'xmind-preview': ({ code, className }) => <MarkdownXmindBlock code={code} className={className} />,
-  'html-preview': ({ code, className }) => <MarkdownHtmlBlock code={code} className={className} />,
-  'office-preview': ({ code, className }) => <MarkdownOfficeBlock code={code} className={className} />,
-  'pdf-preview': ({ code, className }) => <MarkdownPdfBlock code={code} className={className} />,
-  'image-preview': ({ code, className }) => <MarkdownImageBlock code={code} className={className} />,
+  'xmind-preview': ({ code, className, ctx }) => (
+    <MarkdownXmindBlock code={code} className={className} onFileClick={ctx.onFileClick} />
+  ),
+  'html-preview': ({ code, className, ctx }) => (
+    <MarkdownHtmlBlock code={code} className={className} onFileClick={ctx.onFileClick} />
+  ),
+  'office-preview': ({ code, className, ctx }) => (
+    <MarkdownOfficeBlock code={code} className={className} onFileClick={ctx.onFileClick} />
+  ),
+  'pdf-preview': ({ code, className, ctx }) => (
+    <MarkdownPdfBlock code={code} className={className} onFileClick={ctx.onFileClick} />
+  ),
+  'image-preview': ({ code, className, ctx }) => (
+    <MarkdownImageBlock code={code} className={className} onFileClick={ctx.onFileClick} />
+  ),
   'markdown-preview': ({ code, className, ctx }) => (
     <MarkdownDocBlock
       code={code}

@@ -42,7 +42,7 @@ import {
   normalizePreviewItems,
   type MarkdownPreviewItem,
 } from './markdown-preview-helpers'
-import type { FileOpenHandler } from './link-target'
+import { describeFileContextMenu, type FileOpenHandler } from './link-target'
 
 class MarkdownDocBlockErrorBoundary extends React.Component<
   { children: React.ReactNode; fallback: React.ReactNode },
@@ -129,7 +129,17 @@ export function MarkdownDocBlock({ code, className, onUrlClick, onFileClick }: M
 
   return (
     <MarkdownDocBlockErrorBoundary fallback={fallback}>
-      <div className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}>
+      <div
+        className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}
+        onContextMenu={(e) => {
+          // A link inside the document has already answered this right click with its own menu
+          // (the editor's own handler); the block's menu would be about a different file.
+          if (e.defaultPrevented) return
+          if (!onFileClick || !activeItem?.src) return
+          e.preventDefault()
+          onFileClick(activeItem.src, describeFileContextMenu(e))
+        }}
+      >
         <div className="px-3 py-2 bg-muted/50 border-b flex items-center gap-2">
           <FileText className="w-3.5 h-3.5 text-muted-foreground/50" />
           <span className="text-[12px] text-muted-foreground font-medium flex-1">{headerTitle}</span>
