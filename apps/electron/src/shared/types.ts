@@ -447,8 +447,15 @@ export interface BrowserContextMenuRequest {
   linkURL: string;
   srcURL: string;
   mediaType: 'none' | 'image' | 'audio' | 'video' | 'canvas' | 'file' | 'plugin';
-  /** A file the click named, when its address was the preview's own served origin. */
+  /** A picture the click named, when its address was the preview's own served origin. */
   filePath: string;
+  /**
+   * The link the picture sits inside, when its address was the preview's own served origin.
+   *
+   * An image wrapped in `<a href="page.html">` reports both subjects; the menu keeps both, the
+   * way Chrome does, instead of choosing one for the person.
+   */
+  linkFilePath: string;
 }
 
 /**

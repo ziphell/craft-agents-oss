@@ -1241,6 +1241,7 @@
   "linkMenu.confirmSensitive": "This link points to a sensitive file:\n\n{{path}}\n\nOpen it anyway?",
   "linkMenu.copyFile": "Copy file",
   "linkMenu.copyImage": "Copy image",
+  "linkMenu.copyLinkAddress": "Copy link address",
   "linkMenu.openFolder": "Open folder",
   "linkMenu.openInAppBrowser": "Open in app browser",
   "linkMenu.openInDefaultApp": "Open in default app",

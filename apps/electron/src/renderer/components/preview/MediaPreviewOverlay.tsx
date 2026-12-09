@@ -36,7 +36,8 @@ export function MediaPreviewOverlay({
   const handleContextMenu = (event: MouseEvent<HTMLDivElement>) => {
     if (!onFileContextMenu) return
     event.preventDefault()
-    onFileContextMenu(filePath, describeFileContextMenu(event))
+    // The player is already the preview; a left click plays or pauses, it does not open one.
+    onFileContextMenu(filePath, describeFileContextMenu(event, 'file', { preview: false }))
   }
 
   return (

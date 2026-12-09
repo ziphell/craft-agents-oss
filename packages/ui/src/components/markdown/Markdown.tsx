@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import 'katex/dist/katex.min.css'
 import { cn } from '../../lib/utils'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../tooltip'
 import { CodeBlock, InlineCode } from './CodeBlock'
 import { MarkdownImage } from './MarkdownImage'
 import { fenceBlockType, fenceDrawing } from './fences'
@@ -376,22 +377,40 @@ function createComponents(
         }
       }
 
-      return (
+      // A link is a link: a file reference keeps the same purple, underlined-on-hover reading as
+      // a web address. A chip made it look like an object in the sentence, and nobody could tell
+      // it was clickable.
+      const link = (
         <a
           href={safeHref}
-          title={tooltip}
+          // A URL keeps the platform's own tip; a file's path is drawn by the app's tooltip below,
+          // so the two never appear at once.
+          title={filePath ? undefined : tooltip}
           onClick={handleClick}
           onContextMenu={handleContextMenu}
-          // A file is not a page: it reads as one object inside the sentence, so it takes the
-          // same rounded chip the conversation's other file references wear.
+          // A file reads as a filled chip, a URL as a bordered one: both are links, and the fill
+          // vs. the line is enough to tell which kind without a second colour.
           className={
             filePath
-              ? "inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle bg-background shadow-minimal text-foreground no-underline hover:bg-foreground/5 transition-colors cursor-pointer"
-              : "text-accent hover:underline cursor-pointer"
+              ? 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle bg-accent/10 text-accent no-underline hover:bg-accent/15 transition-colors cursor-pointer'
+              : 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle border border-accent/35 text-accent no-underline hover:border-accent/60 hover:underline transition-colors cursor-pointer'
           }
         >
           {children}
         </a>
+      )
+
+      if (!filePath) return link
+
+      return (
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>{link}</TooltipTrigger>
+            <TooltipContent side="top" className="max-w-[420px] break-all">
+              {filePath}
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
       )
     },
     // Pictures: a destination that names a file beside the document is read and shown

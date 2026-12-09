@@ -228,7 +228,11 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
       throw new Error(`Not a file or folder: ${path}`)
     }
 
-    return await openInWindow(ctx, pathToFileURL(filePath).href, sessionId, workspaceId)
+    // A folder is listed at a `file:` address only when the address *is* a folder: the trailing
+    // separator is what says so. Without it Chromium asks for a file that does not exist.
+    const href = pathToFileURL(filePath).href
+    const target = info.isDirectory() && !href.endsWith('/') ? `${href}/` : href
+    return await openInWindow(ctx, target, sessionId, workspaceId)
   })
 
   /**

@@ -101,6 +101,22 @@ export interface FileLinkClick {
    * its menu is "copy the picture" and nothing else.
    */
   inline?: boolean
+  /**
+   * Whether a plain left click at this target opens a preview.
+   *
+   * A menu shown where a left click does something else — an editor's editing face, a file that
+   * is already open in a preview, a page's own link — must not offer "Preview": the row would
+   * promise a gesture the left button does not perform. Absent means the host did not say, which
+   * the menu reads as yes.
+   */
+  preview?: boolean
+  /**
+   * The link the clicked node sits inside, when it is not the node itself — an image wrapped in
+   * `<a>`. Chrome shows both subjects in one menu; this is the second one.
+   */
+  link?:
+    | { kind: 'file'; path: string }
+    | { kind: 'url'; url: string }
 }
 
 /**
@@ -120,10 +136,16 @@ export function describeFileLinkClick(event: FileLinkClickEvent): FileLinkClick 
   return { x: event.clientX, y: event.clientY, button: 'left' }
 }
 
-/** A right click: the host shows the file's menu at the pointer. */
+/**
+ * A right click: the host shows the file's menu at the pointer.
+ *
+ * `preview: false` says a left click here does not preview — the menu then leaves the "Preview"
+ * row out instead of offering something the other button cannot do.
+ */
 export function describeFileContextMenu(
   event: FileLinkClickEvent,
   kind: 'file' | 'directory' = 'file',
+  options?: { preview?: boolean },
 ): FileLinkClick {
-  return { x: event.clientX, y: event.clientY, button: 'right', kind }
+  return { x: event.clientX, y: event.clientY, button: 'right', kind, preview: options?.preview }
 }

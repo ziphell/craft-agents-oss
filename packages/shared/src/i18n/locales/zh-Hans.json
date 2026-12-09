@@ -1241,6 +1241,7 @@
   "linkMenu.confirmSensitive": "这个链接指向敏感文件：\n\n{{path}}\n\n仍要打开吗？",
   "linkMenu.copyFile": "复制文件",
   "linkMenu.copyImage": "复制图片",
+  "linkMenu.copyLinkAddress": "复制链接地址",
   "linkMenu.openFolder": "打开文件夹",
   "linkMenu.openInAppBrowser": "在应用内浏览器打开",
   "linkMenu.openInDefaultApp": "用默认应用打开",

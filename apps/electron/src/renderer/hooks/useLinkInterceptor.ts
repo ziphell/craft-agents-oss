@@ -386,6 +386,10 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
         y,
         directory: verdict?.isDirectory === true || click?.kind === 'directory',
         missing: verdict?.exists === false,
+        // Only a face whose left click previews gets the row; everywhere else the menu would
+        // promise a gesture that button does not perform.
+        preview: click?.preview !== false,
+        link: click?.link,
       })
     })()
   }, [previewFile])
@@ -437,6 +441,7 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
         sessionId,
         image: click?.image === true,
         inline: click?.inline === true,
+        link: click?.link,
       })
       return
     }

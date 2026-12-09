@@ -2407,20 +2407,41 @@ export default function App() {
    */
   useEffect(() => {
     return window.electronAPI.onBrowserContextMenu?.((menu) => {
-      const target = menu.linkURL || (menu.mediaType === 'image' ? menu.srcURL : '')
-      if (!target) return
-      const click: FileLinkClick = { x: menu.x, y: menu.y, button: 'right' }
+      const isImage = menu.mediaType === 'image' && !!menu.srcURL
+      // An image wrapped in a link reports both: the picture is the subject, the link rides along.
+      const secondaryLink = (menu.filePath || isImage)
+        ? menu.linkFilePath
+          ? { kind: 'file' as const, path: menu.linkFilePath }
+          : menu.linkURL
+            ? { kind: 'url' as const, url: menu.linkURL }
+            : undefined
+        : undefined
+      // The subject is resolved below; a link that became a file has its own branch.
+      // A link inside a frame React cannot see is followed by the frame itself on a left click;
+      // it does not preview, so the menu must not offer to.
+      const click: FileLinkClick = {
+        x: menu.x,
+        y: menu.y,
+        button: 'right',
+        preview: false,
+        link: secondaryLink,
+      }
       // A relative reference the preview's own origin served is a file: its own menu, with a
       // preview and a picture copy. Everything else is an address, whose menu is the browser pair.
       if (menu.filePath) {
         handleOpenFile(menu.filePath, click)
         return
       }
+      // A link that resolved to a file has no address to dispatch; its own menu is the answer.
+      if (!menu.linkURL && !isImage) {
+        if (menu.linkFilePath) handleOpenFile(menu.linkFilePath, click)
+        return
+      }
+      const target = isImage ? menu.srcURL : menu.linkURL
       const resolved = resolveMarkdownLinkTarget(target)
       if (resolved.kind === 'file') {
         handleOpenFile(resolved.path, click)
       } else {
-        const isImage = menu.mediaType === 'image' && !!menu.srcURL
         const isInline = /^(?:data|blob):/i.test(resolved.url)
         handleOpenUrl(
           resolved.url,

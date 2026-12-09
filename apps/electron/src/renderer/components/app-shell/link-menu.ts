@@ -16,6 +16,14 @@ export type LinkMenuState =
       directory?: boolean
       /** Nothing is at this path (checked before the menu opens): the open actions are disabled. */
       missing?: boolean
+      /**
+       * Whether a left click here previews. False where the click came from a face that does
+       * something else (an editor's editing state, a file already in a preview, a page's own
+       * link); the menu then has no "Preview" row.
+       */
+      preview?: boolean
+      /** The link this file's picture sits inside, when there is one — Chrome shows both. */
+      link?: FileLinkClick['link']
     }
   | {
       kind: 'url'
@@ -27,6 +35,8 @@ export type LinkMenuState =
       image?: boolean
       /** A picture the page already holds (`data:`/`blob:`): copying is the only action. */
       inline?: boolean
+      /** The link this picture sits inside, when there is one — Chrome shows both. */
+      link?: FileLinkClick['link']
     }
   | {
       kind: 'text'

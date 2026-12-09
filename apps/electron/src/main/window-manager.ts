@@ -459,20 +459,27 @@ export class WindowManager {
       // A data/blob picture has nothing to open and nothing to download, so it is not reported.
       const link = params.linkURL && !isAppOwnAsset(params.linkURL) ? params.linkURL : ''
       // A picture that is displayed can be copied: an address, a file, or the bytes the page holds.
-      const image = params.mediaType === 'image' && /^(https?|file|data|blob):/i.test(params.srcURL) && !isAppOwnAsset(params.srcURL)
+      // `craft-local:` is the served preview's own origin — a relative `<img src>` in a drawn page
+      // comes back on it once the injected `<base>` is applied.
+      const image = params.mediaType === 'image' && /^(https?|file|data|blob|craft-local):/i.test(params.srcURL ?? '') && !isAppOwnAsset(params.srcURL)
         ? params.srcURL
         : ''
-      // A relative reference in a drawn page resolves against the preview's own served origin; the
-      // menu is the app's own, so that address is turned back into the file it names.
-      const filePath = (link && resolveHtmlOriginPath(link)) || (image && resolveHtmlOriginPath(image)) || ''
+      /**
+       * An image wrapped in a link reports both subjects, and both are kept — Chrome shows the
+       * link's actions and the picture's in one menu. The payload separates them: `filePath` is
+       * the picture, `linkFilePath` / `linkURL` are the link it sits inside.
+       */
+      const imagePath = image ? resolveHtmlOriginPath(image) : null
+      const linkPath = link ? resolveHtmlOriginPath(link) : null
       if (fromSubframe && (link || image)) {
         window.webContents.send('browser:context-menu', {
           x: params.x,
           y: params.y,
-          linkURL: filePath ? '' : link,
-          srcURL: filePath ? '' : image,
+          linkURL: linkPath ? '' : link,
+          linkFilePath: linkPath ?? '',
+          srcURL: image && !imagePath ? image : '',
           mediaType: params.mediaType,
-          filePath,
+          filePath: imagePath ?? '',
         })
         return
       }

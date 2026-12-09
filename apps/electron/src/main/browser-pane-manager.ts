@@ -8,7 +8,7 @@
 
 import { isAbsolute, join, parse as parsePath } from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
-import { existsSync, rmSync } from 'fs'
+import { existsSync, rmSync, statSync } from 'fs'
 import { readFile } from 'fs/promises'
 import {
   validateFilePath,
@@ -571,6 +571,23 @@ const searchUrlFor = (query: string): string =>
 function viewSourceTargetOf(raw: string): string | null {
   const text = raw.trim()
   return /^view-source:/i.test(text) ? text.slice('view-source:'.length).trim() : null
+}
+
+/**
+ * A `file:` address that names a folder ends in `/`.
+ *
+ * Chromium decides what a `file:` address is from its shape: the trailing separator is what makes
+ * it a folder (and shows the listing) rather than a missing file. `pathToFileURL` drops it, and so
+ * does a link written without one.
+ */
+function withFolderSlash(url: string): string {
+  if (!url.startsWith('file:') || url.endsWith('/')) return url
+  try {
+    const info = statSync(fileURLToPath(url), { throwIfNoEntry: false })
+    return info?.isDirectory() ? `${url}/` : url
+  } catch {
+    return url
+  }
 }
 
 /** Whether two addresses belong to the same site (scheme, host and port). */
@@ -4163,7 +4180,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     const target = readAddressTarget(url)
     const normalizedUrl = 'search' in target ? searchUrlFor(target.search) : target.url
-    const allowedUrl = await this.allowedNavigationAddress(instance, normalizedUrl, options?.trustLocalPaths === true)
+    const allowedUrl = withFolderSlash(
+      await this.allowedNavigationAddress(instance, normalizedUrl, options?.trustLocalPaths === true),
+    )
 
     const timeoutMs = 30_000
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null
@@ -10747,7 +10766,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
           // Normalized, because `currentUrl` is the tab's *address*: our empty-state
           // document is a `file:` / dev-server document standing in for `about:newtab`,
           // and writing its real URL here is what made a new tab show that path.
-          const normalized = this.normalizeTabState(tabWc.getURL(), tabWc.getTitle())
+          // The address a folder was opened at keeps its trailing separator, even if Chromium's
+          // own canonical URL dropped it — the bar should say which shape the person typed.
+          const normalized = this.normalizeTabState(withFolderSlash(tabWc.getURL()), tabWc.getTitle())
           if (
             normalized.url
             && !normalized.url.startsWith('about:blank')
@@ -10920,7 +10941,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // origin keeps it too — the site's icon is the same — while a cross-origin
       // redirect clears it.
       if (url !== previousUrl && !sameOrigin(previousUrl, url)) tab.favicon = null
-      const normalized = this.normalizeTabState(url, tabWc.getTitle())
+      const normalized = this.normalizeTabState(withFolderSlash(url), tabWc.getTitle())
       // The `about:blank` fallback used when the empty-state document cannot load is
       // still the new-tab page, and it keeps the new-tab address too.
       tab.currentUrl = tab.internalPage === 'newtab' ? 'about:newtab' : normalized.url
@@ -10966,7 +10987,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     tabWc.on('did-navigate-in-page', (_event, urlFromEvent) => {
       const url = typeof tabWc.getURL === 'function' ? tabWc.getURL() : (urlFromEvent || tab.currentUrl)
-      const normalized = this.normalizeTabState(url, tab.title)
+      const normalized = this.normalizeTabState(withFolderSlash(url), tab.title)
       tab.currentUrl = normalized.url
       tab.title = normalized.title
       tab.canGoBack = tabWc.canGoBack()

@@ -379,7 +379,8 @@ export function MarkdownMediaBlock({
         if (!interactive) return
         // A served file and an online address have different menus: the file's (open, reveal, copy)
         // and the address's (open in a browser). A host with neither leaves the click alone.
-        const click = describeFileContextMenu(event)
+        // A player's left click plays or pauses; it does not open a preview.
+        const click = describeFileContextMenu(event, 'file', { preview: false })
         if (remote) {
           // A `data:`/`blob:` source is the page's own bytes: there is no address to open, and a
           // menu offering one would be the only broken action. Leave the click alone.

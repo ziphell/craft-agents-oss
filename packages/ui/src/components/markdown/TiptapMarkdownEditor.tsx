@@ -740,7 +740,9 @@ export function TiptapMarkdownEditor({
         contextmenu: (view, event) => {
           if (!(event instanceof MouseEvent)) return false
           const element = event.target as HTMLElement | null
-          const click = describeFileContextMenu(event)
+          // While editing, a left click belongs to the document and does not open a link; only
+          // the reading face, where a plain click follows it, may offer "Preview".
+          const click = describeFileContextMenu(event, 'file', { preview: !view.editable })
 
           /*
            * A fence the app draws is a block of its own, not a picture in the document.

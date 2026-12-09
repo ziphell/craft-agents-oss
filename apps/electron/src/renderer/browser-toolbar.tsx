@@ -11,7 +11,7 @@ import ReactDOM from 'react-dom/client'
 import { useTranslation, initReactI18next } from 'react-i18next'
 import LanguageDetector from 'i18next-browser-languagedetector'
 import { setupI18n } from '@craft-agent/shared/i18n'
-import { ArrowLeft, ArrowRight, Check, Circle, Code, Copy, ClipboardPaste, Download, ExternalLink, EyeOff, FileAudio, Globe, Image as ImageIcon, Lock, MessageSquare, Minus, MousePointerClick, Plus, RotateCw, Scissors, Square, Video, X, XCircle } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Circle, Code, Copy, ClipboardPaste, Download, EyeOff, FileAudio, Globe, Image as ImageIcon, Lock, MessageSquare, Minus, MousePointerClick, Plus, RotateCw, Scissors, Square, Video, X, XCircle } from 'lucide-react'
 import { BrowserControls, Spinner, useReleaseStaleInteraction } from '@craft-agent/ui'
 import { HeaderIconButton } from '@/components/ui/HeaderIconButton'
 import { PanelLeftRounded } from '@/components/icons/PanelLeftRounded'
@@ -1582,18 +1582,15 @@ function BrowserToolbarApp() {
               {contextMenu.linkURL && (
                 <>
                   <StyledDropdownMenuItem onSelect={() => runContextMenuAction('open-link')}>
-                    <ExternalLink className="h-3.5 w-3.5" />
                     {t('browser.contextMenu.openLinkInApp')}
                   </StyledDropdownMenuItem>
                   {/* The system browser is for a web address; a `file:` link belongs to this window. */}
                   {/^https?:/i.test(contextMenu.linkURL) && (
                     <StyledDropdownMenuItem onSelect={() => runContextMenuAction('open-link-system')}>
-                      <Globe className="h-3.5 w-3.5" />
                       {t('browser.contextMenu.openLinkInSystemBrowser')}
                     </StyledDropdownMenuItem>
                   )}
                   <StyledDropdownMenuItem onSelect={() => runContextMenuAction('copy-link')}>
-                    <Copy className="h-3.5 w-3.5" />
                     {t('browser.contextMenu.copyLinkAddress')}
                   </StyledDropdownMenuItem>
                   {contextMenu.srcURL && <StyledDropdownMenuSeparator />}
@@ -1626,12 +1623,10 @@ function BrowserToolbarApp() {
                       disabled={!contextMenu.canCopyImage}
                       onSelect={() => runContextMenuAction('copy-image')}
                     >
-                      <ImageIcon className="h-3.5 w-3.5" />
                       {t('browser.contextMenu.copyImage')}
                     </StyledDropdownMenuItem>
                   )}
                   <StyledDropdownMenuItem onSelect={() => runContextMenuAction('copy-image-address')}>
-                    <Copy className="h-3.5 w-3.5" />
                     {srcIsPicture
                       ? t('browser.contextMenu.copyImageAddress')
                       : t('browser.contextMenu.copyMediaAddress')}

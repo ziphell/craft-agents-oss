@@ -96,7 +96,9 @@ export function MarkdownImage({ src, alt, baseDir, onFileClick, onUrlClick, node
       src={localPath ? dataUrl ?? undefined : src}
       alt={alt}
       onContextMenu={(event) => {
-        const click = describeFileContextMenu(event)
+        // A picture written in a document has no click of its own: the left button does not
+        // preview it, so the menu does not offer to.
+        const click = describeFileContextMenu(event, 'file', { preview: false })
         if (filePath) {
           if (!onFileClick) return
           event.preventDefault()

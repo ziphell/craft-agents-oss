@@ -167,7 +167,8 @@ export function ImagePreviewOverlay({
         onDoubleClick={onDoubleClick}
         onContextMenu={(event) => {
           if (!shownTarget) return
-          const click = describeFileContextMenu(event)
+          // This window is already the preview: a left click here does not open another one.
+          const click = describeFileContextMenu(event, 'file', { preview: false })
           if (shownIsRemote) {
             if (!onOpenUrl) return
             event.preventDefault()

@@ -11,7 +11,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { AppWindow, ArrowUpRight, Copy, Download, Eye, Files, FolderOpen, Globe, Image as ImageIcon } from 'lucide-react'
+import { AppWindow, ArrowUpRight, Copy, Download, Eye, FolderOpen } from 'lucide-react'
 import { classifyFile } from '@craft-agent/ui'
 import { mediaKindOfFile } from '@craft-agent/shared/media/file-kind'
 import {
@@ -98,7 +98,10 @@ export function LinkActionMenu({
   // are not "previewable" there — but this menu can offer the app's own player, which is what a
   // right click on a media block is asking for.
   const mediaKind = isFile && !isDirectory ? mediaKindOfFile(shown.target) : null
+  // The row exists only where a left click would preview: a face that does something else on the
+  // first button (an editing surface, a file already in a preview) says `preview: false`.
   const canPreview = isFile && !isDirectory
+    && shown.preview !== false
     && (classifyFile(shown.target).canPreview || mediaKind !== null)
   const isImage = isFile && !isDirectory && classifyFile(shown.target).type === 'image'
   // Nothing is at the path: opening it cannot work, but copying the path and opening its folder can.
@@ -111,6 +114,50 @@ export function LinkActionMenu({
       () => toast.error(t('toast.copyFailed')),
     )
   }
+
+  /** The link the clicked image sits inside, when the host reported both subjects. */
+  const secondaryLink = shown.kind !== 'text' ? shown.link : undefined
+
+  const copyAddress = (text: string) => {
+    navigator.clipboard.writeText(text).then(
+      () => toast.success(t('toast.pathCopied')),
+      () => toast.error(t('toast.copyFailed')),
+    )
+  }
+
+  /**
+   * The outer link's rows, when an image was wrapped in one.
+   *
+   * Chrome keeps both subjects in one menu — the link's actions first, the picture's below. A
+   * right click on a thumbnail is no reason to hide where the thumbnail goes.
+   */
+  const linkItems = secondaryLink ? (
+    secondaryLink.kind === 'file' ? (
+      <>
+        <StyledDropdownMenuItem onSelect={() => onOpenFileInAppBrowser(secondaryLink.path)}>
+          {t('linkMenu.openInAppBrowser')}
+        </StyledDropdownMenuItem>
+        <StyledDropdownMenuItem onSelect={() => onOpenFileInSystemBrowser(secondaryLink.path)}>
+          {t('linkMenu.openInSystemBrowser')}
+        </StyledDropdownMenuItem>
+        <StyledDropdownMenuItem onSelect={() => copyAddress(secondaryLink.path)}>
+          {t('common.copyPath')}
+        </StyledDropdownMenuItem>
+      </>
+    ) : (
+      <>
+        <StyledDropdownMenuItem onSelect={() => onOpenUrlInAppBrowser(secondaryLink.url)}>
+          {t('linkMenu.openInAppBrowser')}
+        </StyledDropdownMenuItem>
+        <StyledDropdownMenuItem onSelect={() => onOpenUrlInSystemBrowser(secondaryLink.url)}>
+          {t('linkMenu.openInSystemBrowser')}
+        </StyledDropdownMenuItem>
+        <StyledDropdownMenuItem onSelect={() => copyAddress(secondaryLink.url)}>
+          {t('linkMenu.copyLinkAddress')}
+        </StyledDropdownMenuItem>
+      </>
+    )
+  ) : null
 
   /**
    * Selected text: the one item this menu has, and the whole reason it opened. When the selection
@@ -162,10 +209,12 @@ export function LinkActionMenu({
       >
         {isFile && (
           <>
-            <div className="px-2 pt-1 pb-1.5">
-              <div className="truncate text-label-sm font-medium text-foreground">{name}</div>
-            </div>
-            <StyledDropdownMenuSeparator />
+            {secondaryLink && (
+              <>
+                {linkItems}
+                <StyledDropdownMenuSeparator />
+              </>
+            )}
             {isDirectory ? (
               <>
                 <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileExternal(shown.target)}>
@@ -173,15 +222,12 @@ export function LinkActionMenu({
                   {t('linkMenu.openFolder')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(shown.target)}>
-                  <AppWindow />
                   {t('linkMenu.openInAppBrowser')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInSystemBrowser(shown.target)}>
-                  <Globe />
                   {t('linkMenu.openInSystemBrowser')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem onSelect={copyPath}>
-                  <Copy />
                   {t('common.copyPath')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem onSelect={() => onReveal(shown.target)}>
@@ -218,11 +264,9 @@ export function LinkActionMenu({
                 {isHtml ? (
                   <>
                     <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(shown.target)}>
-                      <AppWindow />
                       {t('linkMenu.openInAppBrowser')}
                     </StyledDropdownMenuItem>
                     <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInSystemBrowser(shown.target)}>
-                      <Globe />
                       {t('linkMenu.openInSystemBrowser')}
                     </StyledDropdownMenuItem>
                   </>
@@ -234,27 +278,22 @@ export function LinkActionMenu({
                       <ArrowUpRight className="ml-auto size-3.5 text-tertiary" />
                     </StyledDropdownMenuItem>
                     <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(shown.target)}>
-                      <AppWindow />
                       {t('linkMenu.openInAppBrowser')}
                     </StyledDropdownMenuItem>
                     <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInSystemBrowser(shown.target)}>
-                      <Globe />
                       {t('linkMenu.openInSystemBrowser')}
                     </StyledDropdownMenuItem>
                   </>
                 )}
                 {isImage && (
                   <StyledDropdownMenuItem disabled={missing} onSelect={() => onCopyImage(shown.target)}>
-                    <ImageIcon />
                     {t('linkMenu.copyImage')}
                   </StyledDropdownMenuItem>
                 )}
                 <StyledDropdownMenuItem disabled={missing} onSelect={() => onCopyFile(shown.target)}>
-                  <Files />
                   {t('linkMenu.copyFile')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem onSelect={copyPath}>
-                  <Copy />
                   {t('common.copyPath')}
                 </StyledDropdownMenuItem>
                 <StyledDropdownMenuItem onSelect={() => onReveal(shown.target)}>
@@ -266,30 +305,34 @@ export function LinkActionMenu({
           </>
         )}
         {shown.kind === 'url' && (
-          shown.inline ? (
-            // A picture the page already holds: there is no address to open, only a bitmap to copy.
-            <StyledDropdownMenuItem onSelect={() => onCopyImageUrl(shown.target)}>
-              <ImageIcon />
-              {t('linkMenu.copyImage')}
-            </StyledDropdownMenuItem>
-          ) : (
-            <>
-              <StyledDropdownMenuItem onSelect={() => onOpenUrlInAppBrowser(shown.target, shown.sessionId)}>
-                <AppWindow />
-                {t('linkMenu.openInAppBrowser')}
+          <>
+            {secondaryLink && (
+              <>
+                {linkItems}
+                <StyledDropdownMenuSeparator />
+              </>
+            )}
+            {shown.inline ? (
+              // A picture the page already holds: there is no address to open, only a bitmap to copy.
+              <StyledDropdownMenuItem onSelect={() => onCopyImageUrl(shown.target)}>
+                {t('linkMenu.copyImage')}
               </StyledDropdownMenuItem>
-              <StyledDropdownMenuItem onSelect={() => onOpenUrlInSystemBrowser(shown.target)}>
-                <Globe />
-                {t('linkMenu.openInSystemBrowser')}
-              </StyledDropdownMenuItem>
-              {shown.image && (
-                <StyledDropdownMenuItem onSelect={() => onCopyImageUrl(shown.target)}>
-                  <ImageIcon />
-                  {t('linkMenu.copyImage')}
+            ) : (
+              <>
+                <StyledDropdownMenuItem onSelect={() => onOpenUrlInAppBrowser(shown.target, shown.sessionId)}>
+                  {t('linkMenu.openInAppBrowser')}
                 </StyledDropdownMenuItem>
-              )}
-            </>
-          )
+                <StyledDropdownMenuItem onSelect={() => onOpenUrlInSystemBrowser(shown.target)}>
+                  {t('linkMenu.openInSystemBrowser')}
+                </StyledDropdownMenuItem>
+                {shown.image && (
+                  <StyledDropdownMenuItem onSelect={() => onCopyImageUrl(shown.target)}>
+                    {t('linkMenu.copyImage')}
+                  </StyledDropdownMenuItem>
+                )}
+              </>
+            )}
+          </>
         )}
         {shown.kind === 'text' && (
           <StyledDropdownMenuItem onSelect={copyText}>

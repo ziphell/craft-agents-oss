@@ -13,7 +13,7 @@
 import { useState, useCallback, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import * as ContextMenu from '@radix-ui/react-context-menu'
-import { AppWindow, Check, Copy, ExternalLink, FolderOpen, Globe, type LucideIcon } from 'lucide-react'
+import { Check, Copy, ExternalLink, FolderOpen, type LucideIcon } from 'lucide-react'
 import { PreviewHeader, PreviewHeaderBadge, type PreviewBadgeVariant } from '../ui/PreviewHeader'
 import {
   DropdownMenu,
@@ -172,18 +172,15 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
       )}
       {onOpenFileInAppBrowser && (
         <StyledDropdownMenuItem onSelect={handleAppBrowser}>
-          <AppWindow />
           {appBrowserLabel}
         </StyledDropdownMenuItem>
       )}
       {onOpenFileInSystemBrowser && (
         <StyledDropdownMenuItem onSelect={handleSystemBrowser}>
-          <Globe />
           {systemBrowserLabel}
         </StyledDropdownMenuItem>
       )}
       <StyledDropdownMenuItem onSelect={handleCopyPath}>
-        <Copy />
         {t('common.copyPath')}
       </StyledDropdownMenuItem>
       {onRevealInFinder && (
@@ -205,18 +202,15 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
       )}
       {onOpenFileInAppBrowser && (
         <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleAppBrowser}>
-          <AppWindow />
           {appBrowserLabel}
         </ContextMenu.Item>
       )}
       {onOpenFileInSystemBrowser && (
         <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleSystemBrowser}>
-          <Globe />
           {systemBrowserLabel}
         </ContextMenu.Item>
       )}
       <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleCopyPath}>
-        <Copy />
         {t('common.copyPath')}
       </ContextMenu.Item>
       {onRevealInFinder && (
@@ -230,11 +224,14 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
 
   const display = displayPath(filePath)
 
-  // Wrap: ContextMenu (right-click) wraps DropdownMenu (left-click) wraps the badge
+  // Wrap: DropdownMenu (left-click) owns the badge, and the ContextMenu trigger wraps the
+  // DropdownMenuTrigger — not the DropdownMenu root. A Radix Root renders no element, so a
+  // trigger cloning it would have nowhere to put its handlers, which is why right-click used to
+  // open nothing at all.
   return (
-    <ContextMenu.Root>
-      <ContextMenu.Trigger asChild>
-        <DropdownMenu>
+    <DropdownMenu>
+      <ContextMenu.Root>
+        <ContextMenu.Trigger asChild>
           <DropdownMenuTrigger asChild>
             {/* Badge that responds to left-click (dropdown) and right-click (context menu) */}
             <button
@@ -249,17 +246,17 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
               <span className="truncate group-hover:underline">{display}</span>
             </button>
           </DropdownMenuTrigger>
-          <StyledDropdownMenuContent sideOffset={6} align="center" style={{ zIndex: 'var(--z-floating-menu, 400)' }}>
-            {dropdownItems}
-          </StyledDropdownMenuContent>
-        </DropdownMenu>
-      </ContextMenu.Trigger>
-      <ContextMenu.Portal>
-        <ContextMenu.Content className={contextMenuContentClasses}>
-          {contextItems}
-        </ContextMenu.Content>
-      </ContextMenu.Portal>
-    </ContextMenu.Root>
+        </ContextMenu.Trigger>
+        <ContextMenu.Portal>
+          <ContextMenu.Content className={contextMenuContentClasses}>
+            {contextItems}
+          </ContextMenu.Content>
+        </ContextMenu.Portal>
+      </ContextMenu.Root>
+      <StyledDropdownMenuContent sideOffset={6} align="center" style={{ zIndex: 'var(--z-floating-menu, 400)' }}>
+        {dropdownItems}
+      </StyledDropdownMenuContent>
+    </DropdownMenu>
   )
 }
 
