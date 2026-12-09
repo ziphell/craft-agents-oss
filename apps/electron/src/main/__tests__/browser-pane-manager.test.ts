@@ -3784,7 +3784,8 @@ describe('BrowserPaneManager', () => {
       second.tabView.webContents.invalidate.mockClear()
 
       manager.activateTab('tabs-repaint-on-return', secondId)
-      expect(second.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
+      // The arriving tab is woken and moved in one pass, and both edges ask for a frame.
+      expect(second.tabView.webContents.invalidate).toHaveBeenCalled()
 
       // It is in the window now, so a window resize lays it out without asking for a frame.
       second.tabView.webContents.invalidate.mockClear()
@@ -3900,6 +3901,53 @@ describe('BrowserPaneManager', () => {
       expect(onScreen.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
       expect(working.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
       expect(idle.tabView.webContents.invalidate).not.toHaveBeenCalled()
+
+      // Unlocking a session is the other way a surface comes back without a display event.
+      onScreen.tabView.webContents.invalidate.mockClear()
+      working.tabView.webContents.invalidate.mockClear()
+
+      mockPowerMonitor._emit('unlock-screen')
+
+      expect(onScreen.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
+      expect(working.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
+    })
+
+    // Waking a page makes it *eligible* to paint, not paint: a tab that lost its frame while it
+    // slept goes back on screen when a conversation takes it, so the wake itself asks for a frame.
+    it('asks for a frame when a sleeping tab is woken', () => {
+      manager.createInstance('tabs-wake-repaint')
+      const instance = (manager as any).instances.get('tabs-wake-repaint')
+      instance.window.show()
+      const behindId = manager.createTab('tabs-wake-repaint', { activate: false })
+      const behind = instance.tabs.find((tab: any) => tab.id === behindId)
+      expect(behind.throttled).toBe(true)
+      behind.tabView.webContents.invalidate.mockClear()
+
+      ;(manager as any).setHeldBy(instance, behind, 'session-a')
+
+      expect(behind.throttled).toBe(false)
+      expect(behind.tabView.webContents.invalidate).toHaveBeenCalled()
+    })
+
+    // A missed show/hide event must not let a sweep throttle the page the person is looking at: the
+    // view is still a child of the window, so it is on screen whatever the flag says.
+    it('keeps a tab that is physically in the window awake even when the window claims to be away', () => {
+      manager.createInstance('tabs-stale-visible')
+      const instance = (manager as any).instances.get('tabs-stale-visible')
+      instance.window.show()
+      const shown = instance.tabs[0]
+      shown.currentUrl = 'https://front.example.com/'
+      // A window shown by the OS does not wake its tab by itself; the sweep does, and it keeps it
+      // awake because the view is a child of the window.
+      ;(manager as any).sweepTabLifecycle(instance)
+      expect(shown.throttled).toBe(false)
+
+      shown.tabView.webContents.setBackgroundThrottling.mockClear()
+      instance.isVisible = false
+      ;(manager as any).sweepTabLifecycle(instance)
+
+      expect(shown.throttled).toBe(false)
+      expect(shown.tabView.webContents.setBackgroundThrottling).not.toHaveBeenCalledWith(true)
     })
 
     it('takes a tab out of the window before the parking window takes it', () => {

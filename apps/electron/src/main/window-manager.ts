@@ -440,28 +440,16 @@ export class WindowManager {
     // exactly as it was; the development menu below stays for it.
     window.webContents.on('context-menu', async (_event, params) => {
       const fromSubframe = params.frame !== null && params.frame !== window.webContents.mainFrame
-      /**
-       * A drawn preview (`srcDoc`) has no base of its own, so Chromium resolves a *relative*
-       * destination against the app's own address — the one thing the click cannot mean. It comes
-       * back as an absolute address on this app's origin; that is reported as nothing rather than
-       * offered as a link to somewhere the author never wrote. A served page has a base, and its
-       * relative references resolve to their own origin, so they are untouched.
-       */
-      const fromDrawnFrame = params.frameURL === 'about:srcdoc'
-      const appOrigin = (() => {
-        try { return new URL(params.pageURL).origin } catch { return null }
-      })()
-      const isAppOwnAsset = (url: string): boolean => {
-        if (!fromDrawnFrame || !appOrigin || appOrigin === 'null' || !/^https?:/i.test(url)) return false
-        try { return new URL(url).origin === appOrigin } catch { return false }
-      }
+      // A frame drawn from text (`srcDoc`) has no address of its own: its relative references
+      // resolve through an injected `<base>` the menu cannot trust to name the
+      // file a right click lands on. Its right click is left alone entirely — no app menu, no
+      // forwarded link, picture or selection.
+      if (params.frameURL === 'about:srcdoc') return
       // What the app's menu can act on: an address, and a picture that is an address of its own.
       // A data/blob picture has nothing to open and nothing to download, so it is not reported.
-      const link = params.linkURL && !isAppOwnAsset(params.linkURL) ? params.linkURL : ''
+      const link = params.linkURL
       // A picture that is displayed can be copied: an address, a file, or the bytes the page holds.
-      // `craft-local:` is the served preview's own origin — a relative `<img src>` in a drawn page
-      // comes back on it once the injected `<base>` is applied.
-      const image = params.mediaType === 'image' && /^(https?|file|data|blob|craft-local):/i.test(params.srcURL ?? '') && !isAppOwnAsset(params.srcURL)
+      const image = params.mediaType === 'image' && /^(https?|file|data|blob|craft-local):/i.test(params.srcURL ?? '')
         ? params.srcURL
         : ''
       /**

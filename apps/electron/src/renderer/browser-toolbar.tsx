@@ -11,7 +11,7 @@ import ReactDOM from 'react-dom/client'
 import { useTranslation, initReactI18next } from 'react-i18next'
 import LanguageDetector from 'i18next-browser-languagedetector'
 import { setupI18n } from '@craft-agent/shared/i18n'
-import { ArrowLeft, ArrowRight, Check, Circle, Code, Copy, ClipboardPaste, Download, EyeOff, FileAudio, Globe, Image as ImageIcon, Lock, MessageSquare, Minus, MousePointerClick, Plus, RotateCw, Scissors, Square, Video, X, XCircle } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, Circle, Code, Copy, ClipboardPaste, Download, EyeOff, Globe, Lock, MessageSquare, Minus, MousePointerClick, Plus, RotateCw, Scissors, Square, X, XCircle } from 'lucide-react'
 import { BrowserControls, Spinner, useReleaseStaleInteraction } from '@craft-agent/ui'
 import { HeaderIconButton } from '@/components/ui/HeaderIconButton'
 import { PanelLeftRounded } from '@/components/icons/PanelLeftRounded'
@@ -34,6 +34,13 @@ import {
   StyledDropdownMenuItem,
   StyledDropdownMenuSeparator,
 } from '@/components/ui/styled-dropdown'
+import {
+  ContextMenu,
+  ContextMenuTrigger,
+  StyledContextMenuContent,
+  StyledContextMenuItem,
+  StyledContextMenuSeparator,
+} from '@/components/ui/styled-context-menu'
 import './index.css'
 
 // This is a standalone entry (browser-toolbar.html) — i18n must be initialized
@@ -177,6 +184,8 @@ declare global {
       reload: () => Promise<void>
       stop: () => Promise<void>
       setMenuGeometry: (open: boolean, height?: number) => Promise<void>
+      /** Cut, copy or paste in the address field, on the host's webContents. */
+      editAction: (action: 'cut' | 'copy' | 'paste') => Promise<void>
       /** A right click on the page, captured by the host and drawn here. */
       onContextMenu: (callback: (menu: BrowserPageContextMenuRequest) => void) => () => void
       /** One row of that menu; the click's subject stays in the main process. */
@@ -197,9 +206,9 @@ declare global {
        */
       pickElement: (labels?: { add: string }) => Promise<void>
       cancelPick: () => Promise<void>
-      /** Switch to one of this window's tabs, close one, add one, unlock one, or acknowledge one. */
+      /** Switch to one of this window's tabs, close one, add one, copy one, unlock one, or acknowledge one. */
       tabAction: (
-        action: 'activate' | 'close' | 'new' | 'release' | 'acknowledge',
+        action: 'activate' | 'close' | 'new' | 'release' | 'acknowledge' | 'duplicate',
         tabId?: string,
         /**
          * For `new` alone: the work the tab is being opened **for**, when a section's
@@ -382,6 +391,8 @@ function TabRail({
   sessionLabels,
   onSelect,
   onClose,
+  onDuplicate,
+  onNewAfter,
   onNewFor,
   onRelease,
 }: {
@@ -389,6 +400,10 @@ function TabRail({
   sessionLabels: Record<string, string>
   onSelect: (tabId: string) => void
   onClose: (tabId: string) => void
+  /** Open the same address on a new tab beside this one, and show it. */
+  onDuplicate: (tabId: string) => void
+  /** Open a new tab right after this one, and show it. */
+  onNewAfter: (tabId: string) => void
   /**
    * One more tab **for this work** — the `+` on a section's header, rather than the rail's
    * own `+` above it. The tab is the work's and joins its section.
@@ -412,6 +427,45 @@ function TabRail({
     /** Held down anywhere on the row — the pill is the same moment the tab answers (the switch is the press). */
     pressed: 'active:bg-foreground/[0.1]',
   }
+
+  /**
+   * The tab menu the rail is showing, and the height the host needs for it.
+   *
+   * The menu hangs wider than the rail, across the page — and the page is a native view above
+   * this chrome. The host raises the chrome over the page for as long as a menu reports itself
+   * open, which is the same handshake the bar's own menus use (`setMenuGeometry`).
+   */
+  const [menuTabId, setMenuTabId] = useState<string | null>(null)
+  const menuContentRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    const api = window.browserToolbar
+    if (!api || menuTabId === null) return
+    // Prime the expansion before the content exists, so the first paint is already over the page.
+    void api.setMenuGeometry(true, 120)
+    const observer = new ResizeObserver(() => {
+      const el = menuContentRef.current
+      if (el) void api.setMenuGeometry(true, Math.ceil(el.getBoundingClientRect().height))
+    })
+    let frame = 0
+    let attempts = 0
+    const attach = () => {
+      const el = menuContentRef.current
+      if (!el) {
+        // The content mounts a beat after the state flips; a menu that missed the measurement
+        // would hang under the page it is meant to be over.
+        if (attempts++ < 2) frame = requestAnimationFrame(attach)
+        return
+      }
+      observer.observe(el)
+      void api.setMenuGeometry(true, Math.ceil(el.getBoundingClientRect().height))
+    }
+    frame = requestAnimationFrame(attach)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+      void api.setMenuGeometry(false, 0)
+    }
+  }, [menuTabId])
 
   /**
    * The tabs, sectioned by whose work they are — a person's, one of the conversations this
@@ -537,10 +591,19 @@ function TabRail({
                 .join('\n')
 
               return (
+                <ContextMenu
+                  key={tab.id}
+                  onOpenChange={(open) => {
+                    // A row that closes late (another row's menu already took the slot) must not
+                    // put the host's geometry away under the menu that is now open.
+                    setMenuTabId((current) => (open ? tab.id : current === tab.id ? null : current))
+                  }}
+                >
+                  <ContextMenuTrigger asChild>
                 <div
                   key={tab.id}
                   className={cn(
-                    'group flex items-center gap-0.5 rounded-[6px] transition-colors',
+                    'group titlebar-no-drag flex items-center gap-0.5 rounded-[6px] transition-colors',
                     // Stepped in past the section's guide, so a row reads as belonging to
                     // the name above it and not to the column. Not when there are no
                     // headers: the only section there is cannot be nested under anything.
@@ -563,9 +626,8 @@ function TabRail({
                       The switch is on the **press**, not on the release: that is what a
                       browser's own tab does — the tab answers the moment it is touched, and a
                       press that ends somewhere else has still chosen it. Primary button only,
-                      so a right-press is left to be whatever it is elsewhere (the rail draws no
-                      menu of its own, and the row's other buttons are siblings, not inside this
-                      one, so neither reaches here).
+                      so a right-press opens the row's own menu (the trigger wraps the whole row,
+                      which is why it also answers on the row's other buttons).
                     */
                     onMouseDown={(event) => {
                       if (event.button === 0) onSelect(tab.id)
@@ -657,6 +719,21 @@ function TabRail({
                     <X className="h-3 w-3" />
                   </button>
                 </div>
+                  </ContextMenuTrigger>
+                  <StyledContextMenuContent ref={menuContentRef}>
+                    <StyledContextMenuItem onSelect={() => onNewAfter(tab.id)}>
+                      {t('browser.newTabAfter')}
+                    </StyledContextMenuItem>
+                    <StyledContextMenuItem onSelect={() => onDuplicate(tab.id)}>
+                      {t('browser.duplicateTab')}
+                    </StyledContextMenuItem>
+                    <StyledContextMenuSeparator />
+                    <StyledContextMenuItem onSelect={() => onClose(tab.id)}>
+                      <X className="h-3.5 w-3.5" />
+                      {t('browser.closeTab')}
+                    </StyledContextMenuItem>
+                  </StyledContextMenuContent>
+                </ContextMenu>
               )
             })}
           </div>
@@ -691,6 +768,17 @@ function BrowserToolbarApp() {
   const menuContentRef = useRef<HTMLDivElement | null>(null)
   const downloadsMenuContentRef = useRef<HTMLDivElement | null>(null)
   const contextMenuContentRef = useRef<HTMLDivElement | null>(null)
+  /**
+   * The address field's own right click, and the field it was on.
+   *
+   * The field is the subject: the menu acts on its selection and caret, so both are read when
+   * the click opens the menu. The menu takes the focus while it is up, so the field is handed
+   * back both before the host runs Chromium's command.
+   */
+  const [addressMenu, setAddressMenu] = useState<{ x: number; y: number } | null>(null)
+  const addressMenuContentRef = useRef<HTMLDivElement | null>(null)
+  const addressFieldRef = useRef<HTMLInputElement | null>(null)
+  const addressSelectionRef = useRef<{ start: number; end: number } | null>(null)
   /**
    * Whether this opening of the window menu has already been answered.
    *
@@ -773,6 +861,7 @@ function BrowserToolbarApp() {
       setWindowMenuOpen(false)
       setDownloadsMenuOpen(false)
       setContextMenu(null)
+      setAddressMenu(null)
     })
   }, [api])
 
@@ -790,6 +879,7 @@ function BrowserToolbarApp() {
       setWindowMenuOpen(false)
       setDownloadsMenuOpen(false)
       setContextMenu(menu)
+      setAddressMenu(null)
     })
   }, [api])
 
@@ -809,7 +899,7 @@ function BrowserToolbarApp() {
     // menu the force-close it was just told to open. After that the full-window tap
     // catcher is up over the bar, so every further click on the button is swallowed by it
     // and only ever puts the invisible menu away — the button stops working for good.
-    if (!windowMenuOpen && !downloadsMenuOpen && !contextMenu) {
+    if (!windowMenuOpen && !downloadsMenuOpen && !contextMenu && !addressMenu) {
       void api.setMenuGeometry(false, 0)
       return
     }
@@ -818,7 +908,13 @@ function BrowserToolbarApp() {
     void api.setMenuGeometry(true, 120)
 
     const content = () =>
-      contextMenu ? contextMenuContentRef.current : windowMenuOpen ? menuContentRef.current : downloadsMenuContentRef.current
+      addressMenu
+        ? addressMenuContentRef.current
+        : contextMenu
+          ? contextMenuContentRef.current
+          : windowMenuOpen
+            ? menuContentRef.current
+            : downloadsMenuContentRef.current
 
     const sendGeometry = () => {
       const el = content()
@@ -850,7 +946,7 @@ function BrowserToolbarApp() {
       observer.disconnect()
       void api.setMenuGeometry(false, 0)
     }
-  }, [api, windowMenuOpen, downloadsMenuOpen, contextMenu])
+  }, [api, windowMenuOpen, downloadsMenuOpen, contextMenu, addressMenu])
 
   /**
    * How long the recording has been running, counted from when it started.
@@ -1049,6 +1145,46 @@ function BrowserToolbarApp() {
   const closeContextMenu = useCallback(() => setContextMenu(null), [])
 
   /**
+   * A right click in the address field.
+   *
+   * The field's selection is read now: once the menu is up the field loses the focus, and the
+   * command has to act on the caret the person right-clicked rather than on the menu.
+   */
+  const openAddressMenu = useCallback((event: React.MouseEvent<HTMLInputElement>) => {
+    event.preventDefault()
+    const field = event.currentTarget
+    addressFieldRef.current = field
+    addressSelectionRef.current = { start: field.selectionStart ?? 0, end: field.selectionEnd ?? 0 }
+    setWindowMenuOpen(false)
+    setDownloadsMenuOpen(false)
+    setContextMenu(null)
+    setAddressMenu({ x: event.clientX, y: event.clientY })
+  }, [])
+
+  const closeAddressMenu = useCallback(() => setAddressMenu(null), [])
+
+  /**
+   * Hand one editing command to the host, with the field focused and its caret back first.
+   *
+   * `webContents.cut/copy/paste` act on whatever is focused inside the chrome, and a menu item
+   * has that focus while the menu is up — so the field is restored before the command leaves.
+   */
+  const runAddressMenuAction = useCallback((action: 'cut' | 'copy' | 'paste') => {
+    const field = addressFieldRef.current
+    const selection = addressSelectionRef.current
+    setAddressMenu(null)
+    if (!field) return
+    // Radix gave the focus to the menu; hand the field back. The field's own focus handler
+    // selects all of the address on a `setTimeout(0)`, so the caret is restored — and the
+    // command sent — one turn later, after that selection would otherwise replace it.
+    field.focus()
+    setTimeout(() => {
+      if (selection) field.setSelectionRange(selection.start, selection.end)
+      void window.browserToolbar?.editAction(action)
+    }, 0)
+  }, [])
+
+  /**
    * One row of the page's menu.
    *
    * The verb is all that leaves this document: the click's address, picture and selection are the
@@ -1170,8 +1306,26 @@ function BrowserToolbarApp() {
     void api?.tabAction('close', tabId)
   }, [api])
 
+  /**
+   * Open a copy of one tab: the same address on a new tab beside it, and on screen.
+   *
+   * The address is the host's to read (it includes `view-source:` and `file:` pages); the
+   * verb is all that leaves here, like the rail's other tab actions.
+   */
+  const handleDuplicateTab = useCallback((tabId: string) => {
+    void api?.tabAction('duplicate', tabId)
+  }, [api])
+
   const handleNewTab = useCallback(() => {
     void api?.tabAction('new')
+  }, [api])
+
+  /**
+   * A new tab right after one row — the rail's own `+`, anchored to the tab the person
+   * right-clicked so the new row lands where they are looking rather than at the column's end.
+   */
+  const handleNewTabAfter = useCallback((tabId: string) => {
+    void api?.tabAction('new', tabId)
   }, [api])
 
   /**
@@ -1228,6 +1382,9 @@ function BrowserToolbarApp() {
   const srcIsVideo = contextMenu?.mediaType === 'video'
   const srcIsAudio = contextMenu?.mediaType === 'audio'
   const srcIsPicture = !srcIsVideo && !srcIsAudio
+  /** The address field's selection when its menu opened: cut and copy need one. */
+  const addressSelection = addressSelectionRef.current
+  const canCutOrCopy = !!addressSelection && addressSelection.start !== addressSelection.end
 
   return (
     <div className="fixed inset-0 flex flex-col">
@@ -1299,6 +1456,7 @@ function BrowserToolbarApp() {
         onGoForward={handleGoForward}
         onReload={handleReload}
         onStop={handleStop}
+        onAddressContextMenu={openAddressMenu}
         focusAddressBarToken={state.urlBarFocusToken}
         trailingContent={(
           <div className="ml-2 flex items-center gap-1.5 titlebar-no-drag">
@@ -1523,6 +1681,55 @@ function BrowserToolbarApp() {
         </div>
 
         {/*
+          The address field's own right click.
+
+          The field is inside this document, so the click reaches React and the menu is the app's
+          own, like every other one here. The geometry effect lifts the chrome while it hangs down
+          over the page; the catcher below puts it away.
+        */}
+        {addressMenu && (
+          <DropdownMenu open onOpenChange={(open) => { if (!open) closeAddressMenu() }}>
+            <DropdownMenuTrigger asChild>
+              {/* The anchor: a zero-size box at the pointer that opened the menu */}
+              <span
+                aria-hidden
+                className="pointer-events-none fixed"
+                style={{ left: addressMenu.x, top: addressMenu.y, width: 0, height: 0 }}
+              />
+            </DropdownMenuTrigger>
+            <StyledDropdownMenuContent
+              ref={addressMenuContentRef}
+              align="start"
+              sideOffset={2}
+              collisionPadding={8}
+              className="titlebar-no-drag z-[110]"
+              // The field gets the focus back in `runAddressMenuAction`; Radix must not take it
+              // to this zero-size anchor afterwards.
+              onCloseAutoFocus={(event) => event.preventDefault()}
+            >
+              <StyledDropdownMenuItem
+                disabled={!canCutOrCopy}
+                onSelect={() => runAddressMenuAction('cut')}
+              >
+                <Scissors className="h-3.5 w-3.5" />
+                {t('menu.cut')}
+              </StyledDropdownMenuItem>
+              <StyledDropdownMenuItem
+                disabled={!canCutOrCopy}
+                onSelect={() => runAddressMenuAction('copy')}
+              >
+                <Copy className="h-3.5 w-3.5" />
+                {t('menu.copy')}
+              </StyledDropdownMenuItem>
+              <StyledDropdownMenuItem onSelect={() => runAddressMenuAction('paste')}>
+                <ClipboardPaste className="h-3.5 w-3.5" />
+                {t('menu.paste')}
+              </StyledDropdownMenuItem>
+            </StyledDropdownMenuContent>
+          </DropdownMenu>
+        )}
+
+        {/*
           The page's own right click.
 
           The page is a native view under this document, so the click is captured in the host and
@@ -1605,11 +1812,6 @@ function BrowserToolbarApp() {
                   {/^(https?|file):/i.test(contextMenu.srcURL) && contextMenu.srcURL !== contextMenu.pageURL && (
                     <StyledDropdownMenuItem onSelect={() => runContextMenuAction('open-image')}>
                       {srcIsVideo
-                        ? <Video className="h-3.5 w-3.5" />
-                        : srcIsAudio
-                          ? <FileAudio className="h-3.5 w-3.5" />
-                          : <ImageIcon className="h-3.5 w-3.5" />}
-                      {srcIsVideo
                         ? t('browser.contextMenu.openVideoInApp')
                         : srcIsAudio
                           ? t('browser.contextMenu.openAudioInApp')
@@ -1655,6 +1857,9 @@ function BrowserToolbarApp() {
                     {t('common.reload')}
                   </StyledDropdownMenuItem>
                   <StyledDropdownMenuSeparator />
+                  <StyledDropdownMenuItem onSelect={() => runContextMenuAction('open-page-system')}>
+                    {t('browser.contextMenu.openPageInSystemBrowser')}
+                  </StyledDropdownMenuItem>
                   <StyledDropdownMenuItem onSelect={() => runContextMenuAction('copy-page-address')}>
                     <Copy className="h-3.5 w-3.5" />
                     {t('browser.contextMenu.copyPageAddress')}
@@ -1688,7 +1893,7 @@ function BrowserToolbarApp() {
           dismissal can be unreliable if events fall into app-region: drag zones.
           One catcher for every menu: either way the tap means "put it away".
         */}
-        {(windowMenuOpen || downloadsMenuOpen || contextMenu) && (
+        {(windowMenuOpen || downloadsMenuOpen || contextMenu || addressMenu) && (
           <div
             className="fixed inset-0 z-[90] titlebar-no-drag bg-black/[0.0039215686]"
             onPointerDown={(event) => {
@@ -1696,6 +1901,7 @@ function BrowserToolbarApp() {
               setWindowMenuOpen(false)
               setDownloadsMenuOpen(false)
               setContextMenu(null)
+              setAddressMenu(null)
             }}
             // The chrome takes the wheel while it is over the page, so a wheel that leaves the menu
             // is the person saying "not this" — the menu goes, and the page keeps its scroll once
@@ -1704,6 +1910,7 @@ function BrowserToolbarApp() {
               setWindowMenuOpen(false)
               setDownloadsMenuOpen(false)
               setContextMenu(null)
+              setAddressMenu(null)
             }}
           />
         )}
@@ -1720,6 +1927,8 @@ function BrowserToolbarApp() {
               sessionLabels={state.sessionLabels ?? {}}
               onSelect={handleSelectTab}
               onClose={handleCloseTab}
+              onDuplicate={handleDuplicateTab}
+              onNewAfter={handleNewTabAfter}
               onNewFor={handleNewTabForWork}
               onRelease={handleReleaseLock}
             />

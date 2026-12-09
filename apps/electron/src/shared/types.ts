@@ -531,6 +531,7 @@ export type BrowserPageContextMenuAction =
   | 'copy-image-address'
   | 'open-image'
   | 'copy-page-address'
+  | 'open-page-system'
   | 'view-source'
   | 'back'
   | 'forward'

@@ -400,14 +400,16 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
 
   /**
    * Selected text, in a frame React cannot see or one where nothing else claims the button: the
-   * app's own menu, with copy. Empty or whitespace-only selection is not a menu.
+   * app's own menu, with copy — and cut/paste when the click was in an editable field, which is
+   * why an empty selection is still a menu there.
    *
    * `html` is the same selection as markup: a paste into a rich editor then keeps the formatting
    * the page had, which is what the browser's own copy puts on the clipboard.
    */
   const openTextMenu = useCallback(
     (text: string, x: number, y: number, options?: { editable?: boolean; html?: string }) => {
-      if (!text.trim()) return
+      // An editable field opens its menu with nothing selected too: paste is about the caret.
+      if (!text.trim() && !options?.editable) return
       setLinkMenu({ kind: 'text', text, x, y, editable: options?.editable, html: options?.html })
     },
     [],

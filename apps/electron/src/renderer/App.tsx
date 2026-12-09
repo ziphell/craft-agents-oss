@@ -157,7 +157,7 @@ function summarizeIds(ids: Iterable<string>, limit = SESSION_REFRESH_LOG_ID_LIMI
 }
 
 /** What a right click has selected — a text field's own range, or the document's selection. */
-function selectionTextOf(event: React.MouseEvent): string {
+function selectionTextOf(event: { target: EventTarget | null }): string {
   const target = event.target as HTMLElement | null
   if (target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement) {
     const { selectionStart, selectionEnd, value } = target
@@ -180,6 +180,50 @@ function selectionHtmlOf(target: HTMLElement | null): string | undefined {
     container.appendChild(selection.getRangeAt(index).cloneContents())
   }
   return container.innerHTML || undefined
+}
+
+/** Where the caret/selection of an editable field was when its menu opened. */
+type EditableSelection =
+  | { kind: 'field'; start: number; end: number }
+  | { kind: 'range'; range: Range }
+
+/** The editable field a right click landed in, or null for ordinary document text. */
+function editableFieldOf(target: HTMLElement | null): HTMLElement | null {
+  const field = target?.closest('input, textarea, [contenteditable]')
+  if (!(field instanceof HTMLElement)) return null
+  if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) return field
+  return field.isContentEditable ? field : null
+}
+
+function editableSelectionOf(field: HTMLElement): EditableSelection | null {
+  if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+    if (field.selectionStart === null || field.selectionEnd === null) return null
+    return { kind: 'field', start: field.selectionStart, end: field.selectionEnd }
+  }
+  const selection = window.getSelection()
+  if (!selection || selection.rangeCount === 0) return null
+  return { kind: 'range', range: selection.getRangeAt(0).cloneRange() }
+}
+
+/**
+ * Hand the field back the focus and caret the menu took.
+ *
+ * The command that follows (`cut`/`copy`/`paste`) acts on the focused element, so it has to be
+ * the field — and on the selection the person right-clicked, not the menu's.
+ */
+function restoreEditableSelection(field: HTMLElement, saved: EditableSelection | null): void {
+  field.focus({ preventScroll: true })
+  if (!saved) return
+  if (saved.kind === 'field') {
+    if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+      field.setSelectionRange(saved.start, saved.end)
+    }
+    return
+  }
+  const selection = window.getSelection()
+  if (!selection) return
+  selection.removeAllRanges()
+  selection.addRange(saved.range)
 }
 
 function workspaceDistribution(sessions: Iterable<{ workspaceId?: string }>): Record<string, number> {
@@ -2456,29 +2500,78 @@ export default function App() {
   const openTextMenu = linkInterceptor.openTextMenu
 
   /**
-   * A right click on selected text, wherever it was selected — the composer, a message, a
-   * document, a preview frame. Main reports the selection because a sandboxed frame's events
-   * never reach React; the menu is the app's own, with copy.
+   * A right click on selected text in a frame React cannot see.
+   *
+   * Main reports the selection because a sandboxed frame's events never reach React; the menu is
+   * the app's own, with copy. Editing inside such a frame stays with the platform — there is no
+   * field in this document for a cut/paste row to act on.
    */
   useEffect(() => {
     return window.electronAPI.onBrowserTextMenu?.((menu) => {
-      openTextMenu(menu.text, menu.x, menu.y, { editable: menu.editable, html: menu.html })
+      openTextMenu(menu.text, menu.x, menu.y, { html: menu.html })
     })
   }, [openTextMenu])
 
   /**
-   * Selected text in the app's own document: the composer, a message, a document. Links and
-   * pictures have already answered the click with their own menu, and the Tiptap editor stops the
-   * event where editing needs the platform's — what is left is a plain selection.
+   * A right click in the app's own document.
+   *
+   * An editable field — the composer's rich text, a dialog's input — answers with cut, copy and
+   * paste, and opens its menu even with nothing selected: paste is about the caret. Everywhere
+   * else links and pictures have already answered the click with their own menu, and the Tiptap
+   * editor stops the event where editing needs the platform's — what is left is a plain selection.
    */
-  const handleRootContextMenu = useCallback((event: React.MouseEvent) => {
-    if (event.defaultPrevented) return
-    const target = event.target as HTMLElement | null
-    if (target?.closest('a, img, [role="menu"], [data-radix-popper-content-wrapper]')) return
-    const text = selectionTextOf(event)
-    if (!text.trim()) return
-    event.preventDefault()
-    openTextMenu(text, event.clientX, event.clientY, { html: selectionHtmlOf(target) })
+  const editableFieldRef = useRef<HTMLElement | null>(null)
+  const editableSelectionRef = useRef<EditableSelection | null>(null)
+
+  /**
+   * Run one editing command in the field the menu was opened on.
+   *
+   * The menu has the focus while it is up, so the field and its caret are handed back first —
+   * `webContents.cut/copy/paste` act on whatever is focused, and a paste has to land where the
+   * person right-clicked rather than on the row they chose.
+   */
+  const runEditableAction = useCallback((action: 'cut' | 'copy' | 'paste') => {
+    const field = editableFieldRef.current
+    if (!field) return
+    restoreEditableSelection(field, editableSelectionRef.current)
+    const api = window.electronAPI
+    if (action === 'cut') void api?.menuCut?.()
+    else if (action === 'copy') void api?.menuCopy?.()
+    else void api?.menuPaste?.()
+  }, [])
+
+  /**
+   * A right click anywhere in the app's own document.
+   *
+   * Listened for on the document rather than on the app's root: dialogs, popovers and menus render
+   * through portals into `document.body`, outside that root, and a search or rename field there
+   * still needs the same menu. A surface with its own menu — a link, a picture, a file row, the
+   * Tiptap editor — has already answered (it prevented the default or stopped the event), so this
+   * never competes with it.
+   */
+  useEffect(() => {
+    const onContextMenu = (event: MouseEvent) => {
+      if (event.defaultPrevented) return
+      const target = event.target as HTMLElement | null
+      if (target?.closest('a, img, [role="menu"], [data-radix-popper-content-wrapper]')) return
+      const field = editableFieldOf(target)
+      if (field) {
+        event.preventDefault()
+        editableFieldRef.current = field
+        editableSelectionRef.current = editableSelectionOf(field)
+        openTextMenu(selectionTextOf(event), event.clientX, event.clientY, {
+          editable: true,
+          html: selectionHtmlOf(target),
+        })
+        return
+      }
+      const text = selectionTextOf(event)
+      if (!text.trim()) return
+      event.preventDefault()
+      openTextMenu(text, event.clientX, event.clientY, { html: selectionHtmlOf(target) })
+    }
+    document.addEventListener('contextmenu', onContextMenu)
+    return () => document.removeEventListener('contextmenu', onContextMenu)
   }, [openTextMenu])
 
   const handleOpenSettings = useCallback(() => {
@@ -3003,7 +3096,6 @@ export default function App() {
           <div
             className="h-full flex flex-col text-foreground"
             style={{ paddingTop: 'var(--topbar-height)' }}
-            onContextMenu={handleRootContextMenu}
           >
             {showTransportConnectionBanner && connectionState && (
               <TransportConnectionBanner
@@ -3047,7 +3139,7 @@ export default function App() {
               running. Before this boundary an exception in an overlay replaced the whole window with
               "please restart", which named neither the file nor the reason. */}
           {linkInterceptor.previewState && (
-            <div className="contents" onContextMenu={handleRootContextMenu}>
+            <div className="contents">
             <PreviewErrorBoundary key={linkInterceptor.previewState.filePath} onClose={linkInterceptor.closePreview}>
             <FilePreviewRenderer
               state={linkInterceptor.previewState}
@@ -3079,6 +3171,7 @@ export default function App() {
             onOpenFileInSystemBrowser={openFileInSystemBrowser}
             onOpenUrlInAppBrowser={openUrlInAppBrowser}
             onOpenUrlInSystemBrowser={openUrlInSystemBrowser}
+            onEditAction={runEditableAction}
           />
         </NavigationProvider>
         </TooltipProvider>

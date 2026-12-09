@@ -11,7 +11,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { AppWindow, ArrowUpRight, Copy, Download, Eye, FolderOpen } from 'lucide-react'
+import { ArrowUpRight, ClipboardPaste, Copy, Download, Eye, FolderOpen, Scissors } from 'lucide-react'
 import { classifyFile } from '@craft-agent/ui'
 import { mediaKindOfFile } from '@craft-agent/shared/media/file-kind'
 import {
@@ -50,6 +50,8 @@ export interface LinkActionMenuProps {
   onOpenUrlInSystemBrowser: (url: string) => void
   /** Download an online picture and put it on the OS clipboard */
   onCopyImageUrl: (url: string) => void
+  /** Cut, copy or paste in the editable field the menu was opened on */
+  onEditAction?: (action: 'cut' | 'copy' | 'paste') => void
 }
 
 export function LinkActionMenu({
@@ -66,6 +68,7 @@ export function LinkActionMenu({
   onOpenUrlInAppBrowser,
   onOpenUrlInSystemBrowser,
   onCopyImageUrl,
+  onEditAction,
 }: LinkActionMenuProps) {
   const { t } = useTranslation()
 
@@ -273,7 +276,6 @@ export function LinkActionMenu({
                 ) : (
                   <>
                     <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileExternal(shown.target)}>
-                      <AppWindow />
                       {t('linkMenu.openInDefaultApp')}
                       <ArrowUpRight className="ml-auto size-3.5 text-tertiary" />
                     </StyledDropdownMenuItem>
@@ -335,10 +337,33 @@ export function LinkActionMenu({
           </>
         )}
         {shown.kind === 'text' && (
-          <StyledDropdownMenuItem onSelect={copyText}>
-            <Copy />
-            {t('common.copy')}
-          </StyledDropdownMenuItem>
+          shown.editable ? (
+            <>
+              <StyledDropdownMenuItem
+                disabled={!shown.text.trim()}
+                onSelect={() => onEditAction?.('cut')}
+              >
+                <Scissors />
+                {t('menu.cut')}
+              </StyledDropdownMenuItem>
+              <StyledDropdownMenuItem
+                disabled={!shown.text.trim()}
+                onSelect={() => onEditAction?.('copy')}
+              >
+                <Copy />
+                {t('common.copy')}
+              </StyledDropdownMenuItem>
+              <StyledDropdownMenuItem onSelect={() => onEditAction?.('paste')}>
+                <ClipboardPaste />
+                {t('menu.paste')}
+              </StyledDropdownMenuItem>
+            </>
+          ) : (
+            <StyledDropdownMenuItem onSelect={copyText}>
+              <Copy />
+              {t('common.copy')}
+            </StyledDropdownMenuItem>
+          )
         )}
       </StyledDropdownMenuContent>
     </DropdownMenu>

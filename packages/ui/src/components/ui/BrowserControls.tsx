@@ -66,6 +66,13 @@ export interface BrowserControlsProps {
   onStop?: () => void
   /** Controlled URL input change */
   onUrlChange?: (url: string) => void
+  /**
+   * A right click in the address field.
+   *
+   * The bar has no menu of its own: the surface that owns the window decides what a right
+   * click there offers (the app's own menu, in the browser toolbar).
+   */
+  onAddressContextMenu?: (event: React.MouseEvent<HTMLInputElement>) => void
   /** Compact layout variant */
   compact?: boolean
   /** Content rendered before navigation buttons */
@@ -173,6 +180,7 @@ export function BrowserControls({
   onReload,
   onStop,
   onUrlChange,
+  onAddressContextMenu,
   compact = false,
   leadingContent,
   trailingContent,
@@ -291,6 +299,7 @@ export function BrowserControls({
           onFocus={handleFocus}
           onBlur={handleBlur}
           onKeyDown={handleKeyDown}
+          onContextMenu={onAddressContextMenu}
           placeholder={t('browser.urlPlaceholder')}
           className={cn(
             'w-full rounded-[8px] bg-transparent px-3 pl-8 text-[13px] text-foreground/70 outline-none transition-all',

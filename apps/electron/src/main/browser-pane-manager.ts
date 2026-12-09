@@ -663,6 +663,13 @@ const TOOLBAR_CHANNELS = {
   STOP: 'browser-toolbar:stop',
   MENU_GEOMETRY: 'browser-toolbar:menu-geometry',
   /**
+   * Cut, copy or paste in the chrome's own editable field (the address input).
+   *
+   * The verb is all that travels: the chrome is a document of ours, but the editing command
+   * belongs to its webContents, and only this side can run Chromium's own.
+   */
+  EDIT_ACTION: 'browser-toolbar:edit-action',
+  /**
    * A right click inside the page, handed to the chrome to draw as its own menu.
    *
    * The page is a native view with no document of ours in it: the click is captured here, and the
@@ -2921,6 +2928,35 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   /**
+   * Open a copy of one tab beside it, on screen.
+   *
+   * The copy is the address the tab is on now — a browser's "Duplicate" reloads the page on a
+   * new tab rather than copying its history. A new-tab page has no address to copy, so its copy
+   * is simply another new tab. The new tab is inserted after the one it copies and joins its
+   * section, so it lands where the person right-clicked rather than in their own section; it
+   * takes the display, which is what they asked for by choosing the row.
+   */
+  duplicateTab(instanceId: string, tabId: string): void {
+    const instance = this.requireAliveInstance(instanceId)
+    const tab = tabById(instance, tabId)
+    if (!tab) return
+    const address = tab.internalPage === 'newtab' ? '' : tab.currentUrl
+    if (!address || /^about:(?:newtab|blank)$/i.test(address)) {
+      this.createTab(instanceId, { activate: true, afterTabId: tabId, belongsTo: tab.belongsTo })
+      return
+    }
+    const copyId = this.createTab(instanceId, {
+      address,
+      activate: true,
+      afterTabId: tabId,
+      belongsTo: tab.belongsTo,
+    })
+    // `navigate` does the loading: it keeps the `file:` folder rule and turns a source view into
+    // a source view again, rather than asking Chromium for a `view-source:` address it cannot load.
+    void this.navigate(instanceId, address, copyId).catch(() => undefined)
+  }
+
+  /**
    * Which tab takes over when one closes.
    *
    * Its **own section's** neighbour first: a section is what the rail draws (and
@@ -4503,19 +4539,24 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         case 'copy-page-address':
           writeClipboard(menu.pageURL)
           break
+        case 'open-page-system':
+          // A source view's address is `view-source:<page>`; the system browser is asked for the
+          // page itself, not for a scheme it cannot load.
+          this.openPageAddress(instance, viewSourceTargetOf(menu.pageURL) ?? menu.pageURL, true)
+          break
         case 'view-source':
           // A source view has no source of its own to show; the row is drawn disabled, and this
           // is the same rule on the side that performs it.
           if (menu.canViewSource) this.openPageSourceInNewTab(instance, menu)
           break
         case 'open-link':
-          this.openPageAddress(instance, menu.linkURL, false)
+          this.openPageAddress(instance, menu.linkURL, false, menu.tabId)
           break
         case 'open-link-system':
           this.openPageAddress(instance, menu.linkURL, true)
           break
         case 'open-image':
-          this.openPageAddress(instance, menu.srcURL, false)
+          this.openPageAddress(instance, menu.srcURL, false, menu.tabId)
           break
         case 'copy-image':
           void this.copyPageImage(instance, menu.srcURL)
@@ -4579,17 +4620,31 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   /**
    * Open an address the page's menu named.
    *
-   * A browser address stays in this window, the way a click on the page would; everything else —
-   * and anything asked to go to the system — goes through the same URL-safety classifier the main
-   * window uses, so a page cannot turn a menu into "launch this local executable" on Windows.
+   * A browser address stays in this window, in a **new tab beside the one the menu was opened
+   * on**, and comes to the front — the same thing "open link in a new tab" means in a browser.
+   * Everything else — and anything asked to go to the system — goes through the same URL-safety
+   * classifier the main window uses, so a page cannot turn a menu into "launch this local
+   * executable" on Windows.
    */
-  private openPageAddress(instance: BrowserInstance, url: string, external: boolean): void {
+  private openPageAddress(
+    instance: BrowserInstance,
+    url: string,
+    external: boolean,
+    fromTabId?: string,
+  ): void {
     if (!url) return
     // An in-app open is a navigation, and navigation is where a `file:` address is put through the
     // workspace's file gate. `file:` is included on purpose: a local page's links and pictures are
     // `file:` addresses, and refusing them would leave the menu unable to follow its own page.
     if (!external && (isBrowserUrl(url) || /^file:/i.test(url))) {
-      void this.navigate(instance.id, url).catch(() => undefined)
+      // The address is written into the tab as it is made, so it reads as a page from the first
+      // paint; `navigate` below does the loading and keeps the folder-slash and `file:` rules.
+      const tabId = this.createTab(instance.id, {
+        address: url,
+        activate: true,
+        ...(fromTabId ? { afterTabId: fromTabId } : {}),
+      })
+      void this.navigate(instance.id, url, tabId).catch(() => undefined)
       return
     }
 
@@ -7769,12 +7824,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   /**
-   * Ask the live tabs for a frame when the machine wakes.
+   * Ask the live tabs for a frame when the machine wakes, or the session is unlocked.
    *
    * A wake rebuilds surfaces without any display event when the topology did not change — and so
    * does a monitor power-cycled under a window. A still page has no reason to paint, so both leave
-   * the backdrop showing until something asks. `resume` is the one signal they share; the window's
-   * own `focus` is the other, for the monitor half (`setupWindowListeners`).
+   * the backdrop showing until something asks. `resume` and `unlock-screen` are the two signals a
+   * session gives; the window's own `focus` is the third, for the monitor half
+   * (`setupWindowListeners`).
    *
    * Registered with the first browser window, and dropped with the last one (`destroyAll`).
    */
@@ -7787,11 +7843,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       }
     }
     powerMonitor.on('resume', this.powerWatcher)
+    powerMonitor.on('unlock-screen', this.powerWatcher)
   }
 
   private stopWatchingPower(): void {
     if (!this.powerWatcher) return
     powerMonitor.removeListener('resume', this.powerWatcher)
+    powerMonitor.removeListener('unlock-screen', this.powerWatcher)
     this.powerWatcher = null
   }
 
@@ -8043,6 +8101,17 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (tab.id === instance.activeTabId && instance.isVisible && this.tabHome(instance, tab) === 'window') {
       return true
     }
+    // The tab the window is **on**, and whose view is physically in it, is on screen whatever the
+    // flags say: a missed show/hide event must not let a sweep throttle the page the person is
+    // looking at — that is one way a tab goes grey while nobody is touching it. A tab that has
+    // stopped being the active one is not rescued: it is about to be parked (`layoutAllViews`).
+    if (
+      tab.id === instance.activeTabId &&
+      !instance.window.isDestroyed() &&
+      instance.window.contentView.children.includes(tab.tabView)
+    ) {
+      return true
+    }
     return this.tabIsBeingWorkedOn(instance, tab)
   }
 
@@ -8064,6 +8133,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     tab.throttled = throttled
     try {
       wc.setBackgroundThrottling(throttled)
+      // Waking makes the page *eligible* to paint; it does not give it a reason to. A page that lost
+      // its frame while it slept (or was covered) would otherwise stay on the view's backdrop, so
+      // every wake asks for one frame — whatever made it sleep in the first place.
+      if (!throttled) wc.invalidate()
       mainLog.debug(`[browser-pane] tab ${throttled ? 'sleeps' : 'wakes'} tab=${tab.id}`)
     } catch (error) {
       mainLog.debug(`[browser-pane] tab throttling ignored tab=${tab.id}: ${String(error)}`)
@@ -8737,6 +8810,25 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       if (inst) this.stop(inst.id)
     })
 
+    /**
+     * One editing command in the chrome's own field.
+     *
+     * The renderer has already put the address input's focus and caret back, so Chromium's
+     * command lands where the person right-clicked rather than on the menu that took the focus.
+     */
+    ipcMain.handle(
+      TOOLBAR_CHANNELS.EDIT_ACTION,
+      async (_event, instanceId: string, action: 'cut' | 'copy' | 'paste') => {
+        const inst = findInstance(instanceId)
+        if (!inst) return
+        const chromeWc = inst.chromeView.webContents
+        if (chromeWc.isDestroyed()) return
+        if (action === 'cut') chromeWc.cut()
+        else if (action === 'copy') chromeWc.copy()
+        else if (action === 'paste') chromeWc.paste()
+      },
+    )
+
     ipcMain.handle(TOOLBAR_CHANNELS.MENU_GEOMETRY, async (_event, instanceId: string, open: boolean, height?: number) => {
       const inst = findInstance(instanceId)
       if (!inst) return
@@ -8906,7 +8998,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     /**
      * The window's own tabs, managed from the strip it draws.
      *
-     * One channel for all four actions rather than four channels: they are one
+     * One channel for all of these actions rather than one channel each: they are one
      * sentence — "do this to this window's tabs" — sent by a renderer that holds
      * the buttons side by side, and an action that names its target cannot mean
      * anything else. Only `new` carries anything beyond its target, and only when
@@ -8918,7 +9010,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       async (
         _event,
         instanceId: string,
-        action: 'activate' | 'close' | 'new' | 'release' | 'acknowledge',
+        action: 'activate' | 'close' | 'new' | 'release' | 'acknowledge' | 'duplicate',
         tabId?: string,
         work?: TabBelongsTo | null,
       ) => {
@@ -8939,6 +9031,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
         if (action === 'close') {
           if (tabId) this.closeTab(inst.id, tabId)
+          return
+        }
+
+        if (action === 'duplicate') {
+          if (tabId) this.duplicateTab(inst.id, tabId)
           return
         }
 
@@ -8971,8 +9068,14 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         // Appended like any other, which is what puts it **last in that work's section**:
         // sections are drawn where their first tab is and collect their own tabs wherever
         // they sit in the window's list.
+        //
+        // With a `tabId`, the tab is the rail's "new tab after this one": it goes right
+        // after that row and joins its section, so the row the person right-clicked is
+        // still where they left it.
+        const anchor = tabId ? tabById(inst, tabId) : null
         this.createTab(inst.id, {
           activate: true,
+          ...(anchor ? { afterTabId: anchor.id, belongsTo: anchor.belongsTo } : {}),
           ...(work ? { belongsTo: work, openedByPerson: true } : {}),
         })
       },

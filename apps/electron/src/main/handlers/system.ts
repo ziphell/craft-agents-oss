@@ -30,9 +30,6 @@ export const CORE_HANDLED_CHANNELS = [
   RPC_CHANNELS.shell.OPEN_FILE,
   RPC_CHANNELS.shell.OPEN_FILE_IN_SYSTEM_BROWSER,
   RPC_CHANNELS.shell.SHOW_IN_FOLDER,
-  RPC_CHANNELS.shell.COPY_FILE,
-  RPC_CHANNELS.shell.COPY_IMAGE,
-  RPC_CHANNELS.shell.COPY_IMAGE_URL,
   RPC_CHANNELS.file.GET_HTML_ORIGIN,
   RPC_CHANNELS.releaseNotes.GET,
   RPC_CHANNELS.releaseNotes.GET_LATEST_VERSION,
@@ -43,6 +40,9 @@ export const CORE_HANDLED_CHANNELS = [
 ] as const
 
 export const GUI_HANDLED_CHANNELS = [
+  RPC_CHANNELS.shell.COPY_FILE,
+  RPC_CHANNELS.shell.COPY_IMAGE,
+  RPC_CHANNELS.shell.COPY_IMAGE_URL,
   RPC_CHANNELS.update.CHECK,
   RPC_CHANNELS.update.GET_INFO,
   RPC_CHANNELS.update.INSTALL,
@@ -362,56 +362,6 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
   })
 
   /**
-   * The file itself on the clipboard, so it can be pasted into a file manager or a mail window.
-   *
-   * The path goes through the same gate as every other way in, and must be something that is
-   * there: a copy of a file that does not exist is not a copy. A remote window's file is on the
-   * hub — the renderer refuses that before asking, since this runs on the local machine.
-   */
-  server.handle(RPC_CHANNELS.shell.COPY_FILE, async (ctx, path: string) => {
-    try {
-      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
-      const info = await stat(safePath).catch(() => null)
-      if (!info) throw new Error(`Not found: ${path}`)
-      await copyFileToFileClipboard(safePath)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger.error('copyFileToClipboard error:', message)
-      throw new Error(`Failed to copy file: ${message}`)
-    }
-  })
-
-  /**
-   * The picture itself on the clipboard, so it can be pasted into a message or an image editor.
-   * Same gate as every other way in; a path that is not there has nothing to copy.
-   */
-  server.handle(RPC_CHANNELS.shell.COPY_IMAGE, async (ctx, path: string) => {
-    try {
-      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
-      const info = await stat(safePath).catch(() => null)
-      if (!info) throw new Error(`Not found: ${path}`)
-      copyImageToClipboard(safePath)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger.error('copyImageToClipboard error:', message)
-      throw new Error(`Failed to copy image: ${message}`)
-    }
-  })
-
-  /** An online picture on the clipboard — the same answer as a local one, downloaded first. */
-  server.handle(RPC_CHANNELS.shell.COPY_IMAGE_URL, async (_ctx, url: string) => {
-    try {
-      await copyImageUrlToClipboard(url)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger.error('copyImageUrlToClipboard error:', message)
-      throw new Error(`Failed to copy image: ${message}`)
-    }
-  })
-
-  /**
    * The origin a previewed document's folder is served at.
    *
    * A drawn preview has no address of its own, so its relative references resolve against the app
@@ -455,6 +405,56 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
 export function registerSystemGuiHandlers(server: RpcServer, deps: HandlerDeps): void {
   const { sessionManager } = deps
   const windowManager = deps.windowManager
+
+  /**
+   * The file itself on the clipboard, so it can be pasted into a file manager or a mail window.
+   *
+   * The path goes through the same gate as every other way in, and must be something that is
+   * there: a copy of a file that does not exist is not a copy. A remote window's file is on the
+   * hub — the renderer refuses that before asking, since this runs on the local machine.
+   */
+  server.handle(RPC_CHANNELS.shell.COPY_FILE, async (ctx, path: string) => {
+    try {
+      const workspaceId = ctx.workspaceId ?? windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager }))
+      const info = await stat(safePath).catch(() => null)
+      if (!info) throw new Error(`Not found: ${path}`)
+      await copyFileToFileClipboard(safePath)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      deps.platform.logger.error('copyFileToClipboard error:', message)
+      throw new Error(`Failed to copy file: ${message}`)
+    }
+  })
+
+  /**
+   * The picture itself on the clipboard, so it can be pasted into a message or an image editor.
+   * Same gate as every other way in; a path that is not there has nothing to copy.
+   */
+  server.handle(RPC_CHANNELS.shell.COPY_IMAGE, async (ctx, path: string) => {
+    try {
+      const workspaceId = ctx.workspaceId ?? windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager }))
+      const info = await stat(safePath).catch(() => null)
+      if (!info) throw new Error(`Not found: ${path}`)
+      copyImageToClipboard(safePath)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      deps.platform.logger.error('copyImageToClipboard error:', message)
+      throw new Error(`Failed to copy image: ${message}`)
+    }
+  })
+
+  /** An online picture on the clipboard — the same answer as a local one, downloaded first. */
+  server.handle(RPC_CHANNELS.shell.COPY_IMAGE_URL, async (_ctx, url: string) => {
+    try {
+      await copyImageUrlToClipboard(url)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      deps.platform.logger.error('copyImageUrlToClipboard error:', message)
+      throw new Error(`Failed to copy image: ${message}`)
+    }
+  })
 
   // Auto-update handlers
   server.handle(RPC_CHANNELS.update.CHECK, async () => {

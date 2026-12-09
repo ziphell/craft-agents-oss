@@ -17,6 +17,7 @@ const CHANNELS = {
   RELOAD: 'browser-toolbar:reload',
   STOP: 'browser-toolbar:stop',
   MENU_GEOMETRY: 'browser-toolbar:menu-geometry',
+  EDIT_ACTION: 'browser-toolbar:edit-action',
   CONTEXT_MENU: 'browser-toolbar:context-menu',
   CONTEXT_MENU_ACTION: 'browser-toolbar:context-menu-action',
   SHOW_ERROR_PAGE: 'browser-toolbar:show-error-page',
@@ -68,6 +69,14 @@ contextBridge.exposeInMainWorld('browserToolbar', {
   reload: () => ipcRenderer.invoke(CHANNELS.RELOAD, instanceId),
   stop: () => ipcRenderer.invoke(CHANNELS.STOP, instanceId),
   setMenuGeometry: (open: boolean, height = 0) => ipcRenderer.invoke(CHANNELS.MENU_GEOMETRY, instanceId, open, height),
+  /**
+   * Cut, copy or paste in the address field the chrome just showed a menu for.
+   *
+   * The editing command belongs to the webContents, not to the menu: the renderer puts the
+   * field's focus and caret back before asking, and the host runs Chromium's own command.
+   */
+  editAction: (action: 'cut' | 'copy' | 'paste') =>
+    ipcRenderer.invoke(CHANNELS.EDIT_ACTION, instanceId, action),
   /**
    * A right click on the page, captured in the main process and drawn here.
    *
@@ -125,16 +134,16 @@ contextBridge.exposeInMainWorld('browserToolbar', {
   cancelPick: () => ipcRenderer.invoke(CHANNELS.CANCEL_PICK, instanceId),
   /**
    * Manage this window's own tabs from the rail: switch to one, close one, add one,
-   * take a locked tab back (`release`), or say one has been seen (`acknowledge` drops
-   * the "driven, not working here" dot). The host owns what a tab is, so nothing
-   * about it travels back here except through `onStateUpdate`.
+   * copy one (`duplicate`), take a locked tab back (`release`), or say one has been seen
+   * (`acknowledge` drops the "driven, not working here" dot). The host owns what a tab is,
+   * so nothing about it travels back here except through `onStateUpdate`.
    *
    * `work` belongs to `new` alone, and only when the tab is being opened **for** a piece
    * of work rather than as one more of the person's own: the `+` on a section header,
    * which asks for a tab in that conversation's section.
    */
   tabAction: (
-    action: 'activate' | 'close' | 'new' | 'release' | 'acknowledge',
+    action: 'activate' | 'close' | 'new' | 'release' | 'acknowledge' | 'duplicate',
     tabId?: string,
     work?: TabBelongsTo | null,
   ) => ipcRenderer.invoke(CHANNELS.TABS, instanceId, action, tabId, work),
