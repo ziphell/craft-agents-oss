@@ -6,15 +6,13 @@
  * what it can decode; a container it cannot still shows the player and its error instead of
  * silently sending the person to another window.
  *
- * Right-clicking the player asks for the **file's** menu — the same one a file link in a message
- * opens — because the surface itself has no menu in a packaged app (Electron draws none by
- * default), and "Open", "Reveal" and "Copy path" are what a person reaches for there.
+ * The player keeps the platform's own right click. This window is a look at the clip, not a
+ * document the app's file menu acts on — and the file's own actions are on the badge above it.
  */
 
-import type { MouseEvent } from 'react'
 import { FileAudio, Video } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { PreviewOverlay, describeFileContextMenu, type FileLinkClick } from '@craft-agent/ui'
+import { PreviewOverlay } from '@craft-agent/ui'
 import { mediaUrl } from '@/lib/media-url'
 
 export function MediaPreviewOverlay({
@@ -22,23 +20,13 @@ export function MediaPreviewOverlay({
   onClose,
   filePath,
   kind,
-  onFileContextMenu,
 }: {
   isOpen: boolean
   onClose: () => void
   filePath: string
   kind: 'video' | 'audio'
-  /** The app's file menu, at the pointer. Absent leaves the right click alone. */
-  onFileContextMenu?: (path: string, click?: FileLinkClick) => void
 }) {
   const { t } = useTranslation()
-
-  const handleContextMenu = (event: MouseEvent<HTMLDivElement>) => {
-    if (!onFileContextMenu) return
-    event.preventDefault()
-    // The player is already the preview; a left click plays or pauses, it does not open one.
-    onFileContextMenu(filePath, describeFileContextMenu(event, 'file', { preview: false }))
-  }
 
   return (
     <PreviewOverlay
@@ -52,10 +40,7 @@ export function MediaPreviewOverlay({
       filePath={filePath}
     >
       {kind === 'video' ? (
-        <div
-          className="flex min-h-full items-center justify-center p-4"
-          onContextMenu={handleContextMenu}
-        >
+        <div className="flex min-h-full items-center justify-center p-4">
           {/*
             Always a fresh element, and always from the beginning: this window is a look at the
             file, not a place in it. The conversation's block keeps its own place per block; a
@@ -72,10 +57,7 @@ export function MediaPreviewOverlay({
           />
         </div>
       ) : (
-        <div
-          className="flex min-h-full flex-col items-center justify-center gap-6 p-8"
-          onContextMenu={handleContextMenu}
-        >
+        <div className="flex min-h-full flex-col items-center justify-center gap-6 p-8">
           <FileAudio className="h-12 w-12 text-muted-foreground/30" />
           <audio key={filePath} src={mediaUrl(filePath)} controls controlsList="nodownload noremoteplayback" className="w-full max-w-lg" />
         </div>

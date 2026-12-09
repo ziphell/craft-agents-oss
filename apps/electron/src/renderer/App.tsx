@@ -3313,7 +3313,6 @@ function FilePreviewRenderer({
           onClose={onClose}
           filePath={state.filePath}
           kind={state.type}
-          onFileContextMenu={onOpenFile}
         />
       )
     case 'reel':
