@@ -389,8 +389,8 @@ function createComponents(
           // vs. the line is enough to tell which kind without a second colour.
           className={
             filePath
-              ? 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle bg-accent/10 text-accent no-underline hover:bg-accent/15 transition-colors cursor-pointer'
-              : 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle border border-border text-blue-600 dark:text-blue-400 no-underline hover:underline transition-colors cursor-pointer'
+              ? 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle bg-accent/5 text-accent no-underline hover:bg-accent/10 transition-colors cursor-pointer'
+              : 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle border border-border text-blue-700 dark:text-blue-500 no-underline hover:underline transition-colors cursor-pointer'
           }
         >
           {children}
