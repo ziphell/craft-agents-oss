@@ -28,9 +28,7 @@ export const CORE_HANDLED_CHANNELS = [
   RPC_CHANNELS.debug.LOG,
   RPC_CHANNELS.shell.OPEN_URL,
   RPC_CHANNELS.shell.OPEN_FILE,
-  RPC_CHANNELS.shell.OPEN_FILE_IN_SYSTEM_BROWSER,
   RPC_CHANNELS.shell.SHOW_IN_FOLDER,
-  RPC_CHANNELS.file.GET_HTML_ORIGIN,
   RPC_CHANNELS.releaseNotes.GET,
   RPC_CHANNELS.releaseNotes.GET_LATEST_VERSION,
   RPC_CHANNELS.git.GET_BRANCH,
@@ -43,6 +41,11 @@ export const GUI_HANDLED_CHANNELS = [
   RPC_CHANNELS.shell.COPY_FILE,
   RPC_CHANNELS.shell.COPY_IMAGE,
   RPC_CHANNELS.shell.COPY_IMAGE_URL,
+  // Desktop-only: the system browser and the origin a drawn preview resolves against. Both are
+  // LOCAL_ONLY channels, so they are answered here by the GUI profile — the server that owns
+  // this machine's Electron — not by the core profile a hub runs.
+  RPC_CHANNELS.shell.OPEN_FILE_IN_SYSTEM_BROWSER,
+  RPC_CHANNELS.file.GET_HTML_ORIGIN,
   RPC_CHANNELS.update.CHECK,
   RPC_CHANNELS.update.GET_INFO,
   RPC_CHANNELS.update.INSTALL,
@@ -138,6 +141,27 @@ async function copyImageUrlToClipboard(url: string): Promise<void> {
   const image = nativeImage.createFromBuffer(buffer)
   if (image.isEmpty()) throw new Error('This image format cannot be copied')
   clipboard.writeImage(image)
+}
+
+/**
+ * The path an open may use.
+ *
+ * `trusted` is the person's answer after being told a link points outside the read boundary or
+ * at a sensitive file. The path is still resolved and realpathed — an open must address a real
+ * file — but the policy that refused it is skipped. Only the link menu passes it, and only
+ * after that confirmation.
+ */
+async function openedPath(
+  deps: HandlerDeps,
+  path: string,
+  workspaceId: string | null | undefined,
+  trusted?: boolean,
+): Promise<string> {
+  const resolved = resolveWorkspacePath(path, workspaceId)
+  if (!trusted) {
+    return validateFilePath(resolved, getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+  }
+  return realpath(isAbsolute(resolved) ? resolved : join(process.cwd(), resolved))
 }
 
 export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps): void {
@@ -308,30 +332,10 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
     }
   })
 
-  /**
-   * The path an open may use.
-   *
-   * `trusted` is the person's answer after being told a link points outside the read boundary or
-   * at a sensitive file. The path is still resolved and realpathed — an open must address a real
-   * file — but the policy that refused it is skipped. Only the link menu passes it, and only
-   * after that confirmation.
-   */
-  const openedPath = async (
-    path: string,
-    workspaceId: string | null | undefined,
-    trusted?: boolean,
-  ): Promise<string> => {
-    const resolved = resolveWorkspacePath(path, workspaceId)
-    if (!trusted) {
-      return validateFilePath(resolved, getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
-    }
-    return realpath(isAbsolute(resolved) ? resolved : join(process.cwd(), resolved))
-  }
-
   server.handle(RPC_CHANNELS.shell.OPEN_FILE, async (ctx, path: string, trusted?: boolean) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await openedPath(path, workspaceId, trusted)
+      const safePath = await openedPath(deps, path, workspaceId, trusted)
       const result = await requestClientOpenPath(server, ctx.clientId, safePath)
       if (result.error) throw new Error(result.error)
     } catch (error) {
@@ -358,46 +362,6 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('showInFolder error:', message)
       throw new Error(`Failed to show in folder: ${message}`)
-    }
-  })
-
-  /**
-   * The origin a previewed document's folder is served at.
-   *
-   * A drawn preview has no address of its own, so its relative references resolve against the app
-   * instead of the file's folder. The renderer asks for this before building the frame and writes
-   * it as the document's `<base>`. The folder is the document's own, taken after the same path
-   * check every read uses; a refusal is `null` rather than an error, because a preview can always
-   * fall back to drawing without a base.
-   */
-  server.handle(RPC_CHANNELS.file.GET_HTML_ORIGIN, async (ctx, path: string) => {
-    try {
-      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
-      return registerHtmlOrigin(dirname(safePath))
-    } catch (error) {
-      deps.platform.logger.debug('getHtmlOrigin skipped:', error instanceof Error ? error.message : String(error))
-      return null
-    }
-  })
-
-  /**
-   * Open a file or folder as a `file://` page in the person's own browser.
-   *
-   * `OPEN_URL` refuses `file:` on purpose (it is a local-file vector); this is the one path that
-   * is allowed to build one, and only after the same boundary check the file opener uses.
-   */
-  server.handle(RPC_CHANNELS.shell.OPEN_FILE_IN_SYSTEM_BROWSER, async (ctx, path: string, trusted?: boolean) => {
-    try {
-      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
-      const safePath = await openedPath(path, workspaceId, trusted)
-      const openExternal = deps.platform.openExternal
-      if (!openExternal) throw new Error('The system browser opener is unavailable.')
-      await openExternal(pathToFileURL(safePath).toString())
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error'
-      deps.platform.logger.error('openFileInSystemBrowser error:', message)
-      throw new Error(`Failed to open file in browser: ${message}`)
     }
   })
 }
@@ -629,6 +593,46 @@ export function registerSystemGuiHandlers(server: RpcServer, deps: HandlerDeps):
   server.handle(RPC_CHANNELS.window.GET_MAXIMIZED_STATE, async (ctx) => {
     if (!windowManager) return false
     return windowManager.getWindowByWebContentsId(ctx.webContentsId!)?.isMaximized() ?? false
+  })
+
+  /**
+   * The origin a previewed document's folder is served at.
+   *
+   * A drawn preview has no address of its own, so its relative references resolve against the app
+   * instead of the file's folder. The renderer asks for this before building the frame and writes
+   * it as the document's `<base>`. The folder is the document's own, taken after the same path
+   * check every read uses; a refusal is `null` rather than an error, because a preview can always
+   * fall back to drawing without a base.
+   */
+  server.handle(RPC_CHANNELS.file.GET_HTML_ORIGIN, async (ctx, path: string) => {
+    try {
+      const workspaceId = ctx.workspaceId ?? windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager }))
+      return registerHtmlOrigin(dirname(safePath))
+    } catch (error) {
+      deps.platform.logger.debug('getHtmlOrigin skipped:', error instanceof Error ? error.message : String(error))
+      return null
+    }
+  })
+
+  /**
+   * Open a file or folder as a `file://` page in the person's own browser.
+   *
+   * `OPEN_URL` refuses `file:` on purpose (it is a local-file vector); this is the one path that
+   * is allowed to build one, and only after the same boundary check the file opener uses.
+   */
+  server.handle(RPC_CHANNELS.shell.OPEN_FILE_IN_SYSTEM_BROWSER, async (ctx, path: string, trusted?: boolean) => {
+    try {
+      const workspaceId = ctx.workspaceId ?? windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const safePath = await openedPath(deps, path, workspaceId, trusted)
+      const openExternal = deps.platform.openExternal
+      if (!openExternal) throw new Error('The system browser opener is unavailable.')
+      await openExternal(pathToFileURL(safePath).toString())
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      deps.platform.logger.error('openFileInSystemBrowser error:', message)
+      throw new Error(`Failed to open file in browser: ${message}`)
+    }
   })
 }
 
