@@ -1620,6 +1620,35 @@ describe('BrowserPaneManager', () => {
     }
   })
 
+  /**
+   * An audio or video file is a **media document**: Chromium paints its player and then rejects
+   * the `loadURL` promise with `ERR_FAILED`, with no `did-fail-load` behind it. Reported as a
+   * failure, a page that was already on screen said it could not be loaded — and a non-ASCII
+   * file name made that look like an escaping bug.
+   */
+  it('treats a painted media document as loaded although loadURL rejects', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-nav-media-'))
+    const clip = join(dir, '19-purecpu-GGUF-Q4-中文.wav')
+    writeFileSync(clip, 'RIFF')
+    try {
+      manager.createInstance('nav-media')
+      const instance = (manager as any).instances.get('nav-media')
+      const href = pathToFileURL(clip).href
+      const target = tab(instance)
+      target.currentUrl = href
+      target.tabView.webContents.loadURL = mock(async () => {
+        throw new Error(`ERR_FAILED (-2) loading '${href}'`)
+      })
+
+      await expect(
+        manager.navigate('nav-media', clip, undefined, { trustLocalPaths: true }),
+      ).resolves.toMatchObject({ url: href })
+      expect(target.loadError).toBeNull()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('navigate keeps a path that does not exist as a search query', async () => {
     const missing = join(tmpdir(), `craft-no-such-file-${process.pid}`)
     manager.createInstance('nav-missing-file')

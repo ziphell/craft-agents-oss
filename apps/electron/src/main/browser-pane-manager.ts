@@ -6,7 +6,7 @@
  * shared session/cookie partition and CDP automation support.
  */
 
-import { isAbsolute, join, parse as parsePath } from 'path'
+import { extname, isAbsolute, join, parse as parsePath } from 'path'
 import { fileURLToPath, pathToFileURL } from 'url'
 import { existsSync, rmSync, statSync } from 'fs'
 import { readFile } from 'fs/promises'
@@ -448,6 +448,27 @@ function abortedLoad(error: unknown): { url: string | null } | null {
 function chromiumErrorCode(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error ?? '')
   return /\b(ERR_[A-Z0-9_]+)\b/.exec(message)?.[1] ?? 'ERR_FAILED'
+}
+
+/** Extensions Chromium turns into a *media document* instead of a page. */
+const MEDIA_DOCUMENT_EXTENSIONS = new Set([
+  '.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac',
+  '.mp4', '.m4v', '.mov', '.webm', '.mkv', '.ogv',
+])
+
+/**
+ * Whether this address names a local audio or video file.
+ *
+ * Only `file:` is asked: a remote address's extension is unreliable, and this answers one
+ * Chromium quirk rather than classifying media.
+ */
+function isMediaDocumentAddress(url: string): boolean {
+  if (!url.startsWith('file:')) return false
+  try {
+    return MEDIA_DOCUMENT_EXTENSIONS.has(extname(fileURLToPath(url)).toLowerCase())
+  } catch {
+    return false
+  }
 }
 
 /** A token inside the error page's own URL, so the host can tell what is on screen. */
@@ -4232,44 +4253,59 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       })
       await Promise.race([loaded, timeout])
     } catch (error) {
-      // A *previous* load's abort is not this navigation failing: Electron hands
-      // the abort to whichever `loadURL` promise is current, so the window is
-      // already on the page we asked for (see `abortedLoad`). An abort of the URL
-      // we asked for is a real "did not get there" — and so is anything else.
-      const superseded = abortedLoad(error)
-      if (!superseded || superseded.url === allowedUrl) {
-        // The tab's own `did-fail-load` is the better record (it knows Chromium's code);
-        // this is the fallback for the failures that never reach it, such as the timeout.
-        if (!superseded && !tab.loadError) {
-          tab.loadError = { code: chromiumErrorCode(error), url: tab.currentUrl || allowedUrl }
-          this.emitStateChange(instance)
-          void this.pushToolbarState(instance)
+      // An audio or video file is a **media document**: Chromium paints its own player, then
+      // rejects the `loadURL` promise with `ERR_FAILED` — `dom-ready` has already fired and no
+      // `did-fail-load` follows. Reading that as a failure put an error over a player that was
+      // on screen, and a non-ASCII name only made it look like an escaping bug. The address and
+      // the absence of a failure event are both checked, so a timeout on the same file still
+      // reports failure.
+      const message = error instanceof Error ? error.message : ''
+      const mediaDocumentLoaded =
+        !/timed out/i.test(message)
+        && chromiumErrorCode(error) === 'ERR_FAILED'
+        && isMediaDocumentAddress(allowedUrl)
+        && !tab.loadError
+        && tab.currentUrl === allowedUrl
+      if (!mediaDocumentLoaded) {
+        // A *previous* load's abort is not this navigation failing: Electron hands
+        // the abort to whichever `loadURL` promise is current, so the window is
+        // already on the page we asked for (see `abortedLoad`). An abort of the URL
+        // we asked for is a real "did not get there" — and so is anything else.
+        const superseded = abortedLoad(error)
+        if (!superseded || superseded.url === allowedUrl) {
+          // The tab's own `did-fail-load` is the better record (it knows Chromium's code);
+          // this is the fallback for the failures that never reach it, such as the timeout.
+          if (!superseded && !tab.loadError) {
+            tab.loadError = { code: chromiumErrorCode(error), url: tab.currentUrl || allowedUrl }
+            this.emitStateChange(instance)
+            void this.pushToolbarState(instance)
+          }
+          throw error
         }
-        throw error
-      }
-      mainLog.info(
-        `[browser-pane] navigation superseded a pending load id=${id} aborted=${superseded.url ?? 'unknown'}`,
-      )
+        mainLog.info(
+          `[browser-pane] navigation superseded a pending load id=${id} aborted=${superseded.url ?? 'unknown'}`,
+        )
 
-      // The abort belonged to the load this one replaced, so **ours** is the one in flight.
-      // Answering here and now — which is what this used to do — returns the *previous* address
-      // in a few milliseconds, and a caller cannot tell that apart from a command that did
-      // nothing at all (the report that named it: "navigation does nothing the first time, 4ms,
-      // the address does not move"). So wait for the load that survived.
-      const settled = await this.waitForTabSettled(tab, timeoutMs)
-      if (!settled) {
-        return {
-          url: tab.currentUrl,
-          title: tab.title,
-          note:
-            `The page was still loading when this answered (${timeoutMs / 1000}s); ` +
-            `the address above is where the tab is going, not necessarily what it shows yet.`,
+        // The abort belonged to the load this one replaced, so **ours** is the one in flight.
+        // Answering here and now — which is what this used to do — returns the *previous* address
+        // in a few milliseconds, and a caller cannot tell that apart from a command that did
+        // nothing at all (the report that named it: "navigation does nothing the first time, 4ms,
+        // the address does not move"). So wait for the load that survived.
+        const settled = await this.waitForTabSettled(tab, timeoutMs)
+        if (!settled) {
+          return {
+            url: tab.currentUrl,
+            title: tab.title,
+            note:
+              `The page was still loading when this answered (${timeoutMs / 1000}s); ` +
+              `the address above is where the tab is going, not necessarily what it shows yet.`,
+          }
         }
-      }
-      // A load that stopped on a failure of the address we asked for is not a success, even
-      // though its `loadURL` promise rejected as "superseded".
-      if (tab.loadError && tab.loadError.url === allowedUrl) {
-        throw new Error(`${tab.loadError.code} loading '${allowedUrl}'`)
+        // A load that stopped on a failure of the address we asked for is not a success, even
+        // though its `loadURL` promise rejected as "superseded".
+        if (tab.loadError && tab.loadError.url === allowedUrl) {
+          throw new Error(`${tab.loadError.code} loading '${allowedUrl}'`)
+        }
       }
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle)
