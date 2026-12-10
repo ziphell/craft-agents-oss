@@ -3,7 +3,7 @@
 import { loadShellEnv } from './shell-env'
 loadShellEnv()
 
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, nativeTheme, net, screen, session, shell } from 'electron'
 import { createHash, randomUUID } from 'crypto'
 import { hostname, homedir } from 'os'
 import { writeFile } from 'node:fs/promises'
@@ -96,9 +96,10 @@ import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { initModelRefreshService, getModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
 import { setSearchPlatform, setImageProcessor } from '@craft-agent/server-core/services'
 import { createApplicationMenu } from './menu'
-import { WindowManager } from './window-manager'
+import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WindowManager } from './window-manager'
 import { serveMediaRequest } from './media-host'
 import { loadWindowState, saveWindowState } from './window-state'
+import { boundsFitOnSomeDisplay, fitBoundsToWorkAreas, type Rect } from './window-bounds'
 import { syncHubConnections, stopHubConnections, getHubConnectionClient, getHubConnectionStatus, type HubClientIdentity } from './hub-connection'
 import type { RemoteWindowTarget } from '../shared/types'
 import { getWorkspaces, getWorkspaceByNameOrId, loadStoredConfig, addWorkspace, saveConfig, resolveConversationBrowserProfileId, getRemoteConnections, getRemoteConnection, saveRemoteConnection, removeRemoteConnection, rememberRemoteWorkspace, migrateLegacyRemoteWorkspaces, getClientConfig, getDeviceId, HUB_ROOT_BASE, getComputerUseEnabled, getAndroidUseEnabled } from '@craft-agent/shared/config'
@@ -776,6 +777,66 @@ function openLocalWindow(): void {
   if (workspaceId) windowManager.createWindow({ workspaceId })
 }
 
+/** The work areas of the displays that exist right now — what a window has to fit inside. */
+function currentWorkAreas(): Rect[] {
+  return screen.getAllDisplays().map((display) => display.workArea)
+}
+
+/**
+ * Fit a remembered window rectangle to the displays that are here now.
+ *
+ * The saved rectangle was written in the DIP space of the display it was on, and that space does
+ * not survive a monitor going away, an RDP session opening with different screens, or a screen
+ * picking another scale factor — the window comes back larger than the screen, or half of it past
+ * the edge where it cannot be reached. Restoring it as-is is what the person sees as "the window
+ * does not fill the screen and hangs off it".
+ */
+function fittedBounds(saved: Rect): Rect {
+  const areas = currentWorkAreas()
+  const fitted = fitBoundsToWorkAreas(saved, areas, screen.getPrimaryDisplay().workArea, {
+    width: MIN_WINDOW_WIDTH,
+    height: MIN_WINDOW_HEIGHT,
+  })
+  if (
+    fitted.x !== saved.x ||
+    fitted.y !== saved.y ||
+    fitted.width !== saved.width ||
+    fitted.height !== saved.height
+  ) {
+    mainLog.warn(
+      `[window-bounds] saved ${saved.x},${saved.y} ${saved.width}x${saved.height} does not fit ` +
+        `the displays here; using ${fitted.x},${fitted.y} ${fitted.width}x${fitted.height}`,
+    )
+  }
+  return fitted
+}
+
+/**
+ * Bring every window that no longer fits a display back onto one.
+ *
+ * A display can go away while the app runs — a monitor unplugged, a remote session with fewer
+ * screens — leaving its windows where nothing can reach them. Only the windows that fit nowhere are
+ * touched: a window the person placed, even one deliberately hanging a little over an edge, is
+ * theirs (`boundsFitOnSomeDisplay`).
+ */
+function refitWindowsOnDisplays(): void {
+  if (!windowManager) return
+  const areas = currentWorkAreas()
+  const primary = screen.getPrimaryDisplay().workArea
+  for (const managed of windowManager.getAllWindows()) {
+    const win = managed.window
+    if (win.isDestroyed() || win.isMinimized()) continue
+    const bounds = win.getBounds()
+    if (boundsFitOnSomeDisplay(bounds, areas)) continue
+    const fitted = fitBoundsToWorkAreas(bounds, areas, primary)
+    mainLog.warn(
+      `[window-bounds] a window at ${bounds.x},${bounds.y} ${bounds.width}x${bounds.height} fits ` +
+        `no display; moving it to ${fitted.x},${fitted.y} ${fitted.width}x${fitted.height}`,
+    )
+    win.setBounds(fitted)
+  }
+}
+
 // Helper to create initial windows on startup
 async function createInitialWindows(): Promise<void> {
   if (!windowManager) return
@@ -836,7 +897,10 @@ async function createInitialWindows(): Promise<void> {
         focused: saved.focused,
         restoreUrl: saved.url,
       })
-      win.setBounds(saved.bounds)
+      // Back where it was — as far as that place still exists. A saved rectangle from another
+      // display's DIP space is fitted to the screens here instead of restored as-is
+      // (`fittedBounds`), or the window comes back larger than the screen and half off it.
+      win.setBounds(fittedBounds(saved.bounds))
     }
     return
   }
@@ -960,6 +1024,12 @@ app.whenReady().then(async () => {
   try {
     // Initialize window manager
     windowManager = new WindowManager()
+    // The screens can change under the app — a monitor unplugged, an RDP session opened with fewer
+    // displays, a display's resolution changed — and a window that was on the one that went is left
+    // where nothing can reach it. Registered once, for the app's life; only windows that fit no
+    // display are moved (`refitWindowsOnDisplays`).
+    screen.on('display-removed', refitWindowsOnDisplays)
+    screen.on('display-metrics-changed', refitWindowsOnDisplays)
     // The player is local (like drawio's editor); the media belongs to the window's workspace.
     // A remote window's bytes are proxied from its hub, with the hub credential held here.
     configureRemoteMediaTargets((webContentsId) => windowManager?.getRemoteForWindow(webContentsId) ?? null)

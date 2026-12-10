@@ -1,4 +1,4 @@
-import { BrowserWindow, shell, nativeTheme, Menu, app } from 'electron'
+import { BrowserWindow, shell, nativeTheme, Menu, app, screen } from 'electron'
 import { windowLog } from './logger'
 import { resolveHtmlOriginPath } from './html-origin'
 import { join, resolve, sep } from 'path'
@@ -23,6 +23,15 @@ const VITE_DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL
  * that is where they stayed for the rest of the session.
  */
 const MAC_TRAFFIC_LIGHT_POSITION = { x: 18, y: 16 }
+/**
+ * The smallest a workspace window may be — the floor `setBounds` itself enforces.
+ *
+ * Exported because restoring a saved rectangle has to respect it too: a rectangle smaller than this
+ * is grown by the window, and a grow from a clamped corner pushes the window back past the display
+ * edge (`fitBoundsToWorkAreas`, index.ts).
+ */
+export const MIN_WINDOW_WIDTH = 800
+export const MIN_WINDOW_HEIGHT = 600
 
 /**
  * The selection as markup, read from the frame that holds it.
@@ -340,8 +349,17 @@ export class WindowManager {
     }
 
     // Use smaller window size for focused mode (single session view)
-    const windowWidth = focused ? 900 : 1400
-    const windowHeight = focused ? 700 : 900
+    //
+    // A default larger than the screen is not a size: it is a window whose edges are past the
+    // display (the same reason a restored one is fitted, `index.ts`). Capped to the primary work
+    // area, and put in the middle of it only when the cap actually changed something — where the OS
+    // would place a window that fits is not ours to decide.
+    const primaryArea = screen.getPrimaryDisplay().workArea
+    const wantedWidth = focused ? 900 : 1400
+    const wantedHeight = focused ? 700 : 900
+    const windowWidth = Math.min(wantedWidth, primaryArea.width)
+    const windowHeight = Math.min(wantedHeight, primaryArea.height)
+    const shrunk = windowWidth < wantedWidth || windowHeight < wantedHeight
 
     // Platform-specific window options
     const isMac = process.platform === 'darwin'
@@ -351,8 +369,12 @@ export class WindowManager {
     const window = new BrowserWindow({
       width: windowWidth,
       height: windowHeight,
-      minWidth: 800,
-      minHeight: 600,
+      ...(shrunk && {
+        x: primaryArea.x + Math.round((primaryArea.width - windowWidth) / 2),
+        y: primaryArea.y + Math.round((primaryArea.height - windowHeight) / 2),
+      }),
+      minWidth: MIN_WINDOW_WIDTH,
+      minHeight: MIN_WINDOW_HEIGHT,
       show: false, // Don't show until ready-to-show event (faster perceived startup)
       title: '',
       icon: iconExists ? iconPath : undefined,
