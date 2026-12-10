@@ -4297,15 +4297,23 @@ export class SessionManager implements ISessionManager {
 
       // Re-map embedded paths: source messages were loaded with expandSessionPath(sourceDir),
       // so they contain absolute paths to the *source* session directory. When saved to the
-      // branch session, makeSessionPathPortable uses the *branch* dir — which won't match.
+      // branch session, makeSessionMessagePortable uses the *branch* dir — which won't match.
       // Fix: replace source dir paths with branch dir paths so tokenization works on save.
-      const sourceDir = normalizePath(getSessionStoragePath(workspaceRootPath, validatedBranch.sourceSessionId))
-      const branchDir = normalizePath(getSessionStoragePath(workspaceRootPath, storedSession.id))
+      // Both spellings are replaced: messages keep the separator the source wrote, so a native
+      // Windows path appears JSON-escaped in the line and a forward-slash one does not.
+      const sourceDir = getSessionStoragePath(workspaceRootPath, validatedBranch.sourceSessionId)
+      const branchDir = getSessionStoragePath(workspaceRootPath, storedSession.id)
       if (sourceDir !== branchDir) {
+        const sourceEscaped = sourceDir.replaceAll('\\', '\\\\')
+        const branchEscaped = branchDir.replaceAll('\\', '\\\\')
+        const sourceNormalized = normalizePath(sourceDir)
+        const branchNormalized = normalizePath(branchDir)
         branchedStored.messages = sourceMessages.map(m => {
           const json = JSON.stringify(m)
-          if (!json.includes(sourceDir)) return m
-          return JSON.parse(json.replaceAll(sourceDir, branchDir)) as StoredMessage
+          const remapped = json
+            .split(sourceEscaped).join(branchEscaped)
+            .split(sourceNormalized).join(branchNormalized)
+          return remapped === json ? m : JSON.parse(remapped) as StoredMessage
         })
       } else {
         branchedStored.messages = sourceMessages

@@ -3,7 +3,7 @@ import { dirname } from 'path'
 import type { StoredSession, SessionHeader } from './types.js'
 import { getSessionFilePath, ensureSessionsDir, ensureSessionDir } from './storage.js'
 import { toPortablePath } from '../utils/paths.js'
-import { createSessionHeader, makeSessionPathPortable, readSessionHeader } from './jsonl.js'
+import { createSessionHeader, makeSessionMessagePortable, makeSessionHeaderPortable, readSessionHeader } from './jsonl.js'
 import { debug } from '../utils/debug.js'
 
 interface PendingWrite {
@@ -139,8 +139,8 @@ class SessionPersistenceQueue {
       // Use original absolute sessionDir (before toPortablePath) for path replacement
       const sessionDir = dirname(filePath)
       const lines = [
-        makeSessionPathPortable(JSON.stringify(header), sessionDir),
-        ...persistableMessages.map(m => makeSessionPathPortable(JSON.stringify(m), sessionDir)),
+        JSON.stringify(makeSessionHeaderPortable(header, sessionDir)),
+        ...persistableMessages.map(m => JSON.stringify(makeSessionMessagePortable(m, sessionDir))),
       ]
 
       // Atomic write: write to .tmp then rename over the real file.

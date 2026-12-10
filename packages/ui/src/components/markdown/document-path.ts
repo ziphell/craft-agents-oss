@@ -21,7 +21,7 @@
  * for.
  */
 
-import { resolveMarkdownLinkTarget } from './link-target'
+import { decodeFilePath, resolveMarkdownLinkTarget } from './link-target'
 
 /** The folder a file lives in, spelled the way the file's own path is spelled. */
 export function documentDir(filePath: string): string {
@@ -77,6 +77,9 @@ export function imageFilePath(baseDir: string | undefined, src: string | null | 
     const target = resolveMarkdownLinkTarget(trimmed)
     return target.kind === 'file' ? target.path : null
   }
-  if (/^(?:\/|~[\\/]|[A-Za-z]:[\\/]|\\\\)/.test(trimmed)) return trimmed
+  // Markdown delivers a destination percent-encoded, so a Windows path written with backslashes
+  // arrives as `C:%5CUsers…` — the same path, spelled the way a URI is.
+  const decoded = decodeFilePath(trimmed)
+  if (/^(?:\/|~[\\/]|[A-Za-z]:[\\/]|\\\\)/.test(decoded)) return decoded
   return null
 }

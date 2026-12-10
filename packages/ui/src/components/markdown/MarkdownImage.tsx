@@ -1,9 +1,10 @@
 /**
  * MarkdownImage - the `<img>` a document's pictures are drawn with.
  *
- * A plain `<img>` for everything a browser fetches on its own. For a destination that names
- * a file beside the document, the file is read through the platform and shown as a data URL
- * — the document's folder is what makes that possible (`document-path.ts`).
+ * A plain `<img>` for everything a browser fetches on its own. For a destination that names a
+ * file — beside the document, or spelled out as an absolute path — the file is read through the
+ * platform and shown as a data URL. A path is a fact about the machine, not an address, so it is
+ * never handed to the browser, which would either strip it or fetch it from its own origin.
  *
  * The picture is only ever an `<img>`, and that is the point: an SVG shown this way is drawn
  * in the browser's static image mode, so nothing inside it runs and nothing inside it is
@@ -14,7 +15,7 @@
 import * as React from 'react'
 import { isPublicHttpsUrl } from '@craft-agent/shared/utils/url-safety'
 import { usePlatform } from '../../context/PlatformContext'
-import { imageFilePath, resolveDocumentPath } from './document-path'
+import { imageFilePath } from './document-path'
 import { describeFileContextMenu, type FileLinkClick, type FileOpenHandler } from './link-target'
 
 export interface MarkdownImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
@@ -51,14 +52,16 @@ function isBlockedAddress(src: string | null | undefined): boolean {
 
 export function MarkdownImage({ src, alt, baseDir, onFileClick, onUrlClick, node, ...props }: MarkdownImageProps) {
   const { onReadFileDataUrl } = usePlatform()
-  const localPath = resolveDocumentPath(baseDir, src)
+  // A destination that names a file is read through the platform — relative to the document,
+  // or absolute as written. A URL a browser fetches has no file and keeps its address.
+  const filePath = imageFilePath(baseDir, src)
   const [dataUrl, setDataUrl] = React.useState<string | null>(null)
 
   React.useEffect(() => {
-    if (!localPath || !onReadFileDataUrl) return
+    if (!filePath || !onReadFileDataUrl) return
     let cancelled = false
     setDataUrl(null)
-    onReadFileDataUrl(localPath)
+    onReadFileDataUrl(filePath)
       .then((url) => {
         if (!cancelled) setDataUrl(url)
       })
@@ -70,7 +73,7 @@ export function MarkdownImage({ src, alt, baseDir, onFileClick, onUrlClick, node
     return () => {
       cancelled = true
     }
-  }, [localPath, onReadFileDataUrl])
+  }, [filePath, onReadFileDataUrl])
 
   // A picture that names the person's own machine or network is not requested when the message
   // is drawn. It keeps its words: dropping it silently would read as a broken document.
@@ -89,11 +92,10 @@ export function MarkdownImage({ src, alt, baseDir, onFileClick, onUrlClick, node
   // A relative destination is never handed to the browser: it would be requested from the
   // renderer's origin, which is not where the document is. Until the file has been read there
   // is nothing to put in `src`.
-  const filePath = imageFilePath(baseDir, src)
   return (
     <img
       {...props}
-      src={localPath ? dataUrl ?? undefined : src}
+      src={filePath ? dataUrl ?? undefined : src}
       alt={alt}
       onContextMenu={(event) => {
         // A picture written in a document has no click of its own: the left button does not

@@ -107,6 +107,22 @@ function expandHome(p: string): string {
 }
 
 /**
+ * A path as a Windows shell spells it, turned into the Windows path it names.
+ *
+ * Git Bash (MSYS), Cygwin and WSL write a drive as `/c/…`, `/cygdrive/c/…` or `/mnt/c/…`. Windows
+ * itself reads a leading `/` as "the root of the current drive", so without this the path becomes
+ * `\c\Users\…` — a file outside every allowed folder, for a path the person can plainly see on
+ * disk. Only a **single-letter** first segment is a drive: `/c/…` is one, `/code/…` is a folder.
+ */
+function translateShellPath(p: string): string {
+  if (process.platform !== 'win32' || !p.startsWith('/')) return p
+  const match = /^\/(?:cygdrive\/|mnt\/)?([A-Za-z])(?=\/|$)/.exec(p)
+  if (!match) return p
+  const rest = p.slice(match[0].length).replaceAll('/', '\\')
+  return `${match[1].toUpperCase()}:\\${rest.replace(/^\\/, '')}`
+}
+
+/**
  * The absolute path a workspace-relative path names.
  *
  * A file link can reach the host written the way a message wrote it — relative to the folder the
@@ -114,11 +130,12 @@ function expandHome(p: string): string {
  * it first (a document's own `baseDir`); this is the host's fallback for the ones that arrive
  * without, and it resolves against the workspace root.
  *
- * An absolute path is returned unchanged, and so is a relative one on a host with no workspace to
+ * A Windows shell's spelling of a drive (`/c/…`) is the same path and is translated first. An
+ * absolute path is returned unchanged, and so is a relative one on a host with no workspace to
  * resolve it against — the caller's own boundary check still decides what may be opened.
  */
 export function resolveWorkspacePath(filePath: string, workspaceId?: string | null): string {
-  const expanded = expandHome(filePath)
+  const expanded = expandHome(translateShellPath(filePath))
   if (isAbsolute(expanded) || !workspaceId) return expanded
 
   const workspace = getWorkspaceByNameOrId(workspaceId)

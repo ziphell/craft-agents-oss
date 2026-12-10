@@ -14,7 +14,7 @@ function normalizeFileUrlPath(path: string): string {
  * real on-disk path. No-op when there's no '%'; falls back to the raw string if
  * the value isn't valid percent-encoding (#944).
  */
-function decodeFilePath(path: string): string {
+export function decodeFilePath(path: string): string {
   if (!path.includes('%')) return path
   try {
     return decodeURIComponent(path)

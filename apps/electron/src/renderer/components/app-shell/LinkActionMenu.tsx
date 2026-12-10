@@ -124,7 +124,10 @@ export function LinkActionMenu({
 
   const copyPath = () => {
     if (isText) return
-    navigator.clipboard.writeText(shown.target).then(
+    // A file copies the path the host would open, not the spelling the message used: a Git Bash
+    // `/c/…`, a `~`, or a relative name is useful to nobody once it is pasted somewhere else.
+    const target = shown.kind === 'file' ? shown.resolvedPath ?? shown.target : shown.target
+    navigator.clipboard.writeText(target).then(
       () => toast.success(t('toast.pathCopied')),
       () => toast.error(t('toast.copyFailed')),
     )

@@ -86,27 +86,83 @@ interface CodeRange {
 }
 
 /**
+ * Indented code: a run of lines indented four spaces (or one tab) that follows a blank line or
+ * the start of the text.
+ *
+ * CommonMark's full rule also depends on list context, which a preprocessor cannot see. This is
+ * deliberately the conservative half: such a run is treated as code, so a path in it stays
+ * literal — which is what a code block is for.
+ */
+function findIndentedCodeRanges(text: string): CodeRange[] {
+  const ranges: CodeRange[] = []
+  let start: number | null = null
+  let offset = 0
+  let afterBlank = true
+
+  for (const line of text.split('\n')) {
+    const indented = /^(?: {4}|\t)/.test(line)
+    const blank = line.trim() === ''
+
+    if (indented) {
+      if (start === null && afterBlank) start = offset
+    } else if (start !== null && !blank) {
+      ranges.push({ start, end: offset })
+      start = null
+    }
+
+    afterBlank = blank
+    offset += line.length + 1
+  }
+
+  if (start !== null) ranges.push({ start, end: text.length })
+  return ranges
+}
+
+/**
+ * A raw `<tag …>` in the text.
+ *
+ * Raw HTML is not rendered (no `rehype-raw`), so a tag is ordinary text — but it is the text the
+ * message wrote. Turning a path inside an attribute into a markdown link would rewrite it, so
+ * link detection leaves the tag alone. Backslash protection still applies: as text, markdown
+ * unescapes a backslash the same way it does anywhere else.
+ */
+function findRawHtmlTagRanges(text: string): CodeRange[] {
+  const ranges: CodeRange[] = []
+  const tagRegex = /<\/?[A-Za-z][^<>]*>/g
+  let match
+  while ((match = tagRegex.exec(text)) !== null) {
+    ranges.push({ start: match.index, end: match.index + match[0].length })
+  }
+  return ranges
+}
+
+/**
  * Find all code block and inline code ranges in text
  * These ranges should be excluded from link detection
  */
 function findCodeRanges(text: string): CodeRange[] {
   const ranges: CodeRange[] = []
 
-  // Find fenced code blocks (```...```)
+  // Find fenced code blocks (```...``` and ~~~...~~~)
   const fencedRegex = /```[\s\S]*?```/g
+  const tildeFencedRegex = /~~~[\s\S]*?~~~/g
   let match
   while ((match = fencedRegex.exec(text)) !== null) {
     ranges.push({ start: match.index, end: match.index + match[0].length })
   }
+  while ((match = tildeFencedRegex.exec(text)) !== null) {
+    ranges.push({ start: match.index, end: match.index + match[0].length })
+  }
+
+  ranges.push(...findIndentedCodeRanges(text))
 
   // Find inline code (`...`)
-  // But skip escaped backticks and code inside fenced blocks
+  // But skip escaped backticks and code inside a fence
   const inlineRegex = /(?<!`)`(?!`)([^`\n]+)`(?!`)/g
   while ((match = inlineRegex.exec(text)) !== null) {
     const pos = match.index
-    // Check if this is inside a fenced block
-    const insideFenced = ranges.some(r => pos >= r.start && pos < r.end)
-    if (!insideFenced) {
+    // Check if this is inside a fence
+    if (!isInsideCode(pos, ranges)) {
       ranges.push({ start: pos, end: pos + match[0].length })
     }
   }
@@ -459,6 +515,7 @@ export function preprocessLinks(text: string): string {
 
   const codeRanges = findCodeRanges(text)
   const markdownLinkRanges = findMarkdownLinkRanges(text)
+  const rawHtmlRanges = findRawHtmlTagRanges(text)
   const links = detectLinks(text)
 
   if (links.length === 0) return protectWindowsPathsInText(text)
@@ -470,6 +527,10 @@ export function preprocessLinks(text: string): string {
   for (const link of links) {
     // Skip if inside code block
     if (isInsideCode(link.start, codeRanges)) continue
+
+    // Skip if inside a raw HTML tag: the tag is text the message wrote, and a link inside an
+    // attribute would rewrite it (a path or address there is not a markdown destination).
+    if (isInsideCode(link.start, rawHtmlRanges)) continue
 
     // Skip if inside an existing markdown link (text or href portion)
     if (isInsideMarkdownLink(link.start, markdownLinkRanges)) continue

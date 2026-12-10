@@ -22,31 +22,76 @@ import { pickSessionFields } from './utils.ts';
 
 const SESSION_PATH_TOKEN = '{{SESSION_PATH}}';
 
+/** A path spelled the way it appears inside a JSON string. */
+function jsonEscaped(path: string): string {
+  return path.replaceAll('\\', '\\\\');
+}
+
 /**
- * Replace absolute session directory paths with a portable token.
- * Applied after JSON.stringify so paths embedded anywhere in message content
- * (datatable src, planPath, attachment storedPath, etc.) are made portable.
+ * The token form of a path the app itself wrote into this session's folder.
+ *
+ * Only the folder prefix is replaced; the rest of the path keeps the spelling it already had, so
+ * expanding the token gives back the same string. A sibling folder that merely starts with the
+ * same characters is not this folder and is left alone.
  */
-export function makeSessionPathPortable(jsonLine: string, sessionDir: string): string {
-  if (!sessionDir) return jsonLine;
-  const normalized = normalizePath(sessionDir);
-  let result = jsonLine.replaceAll(normalized, SESSION_PATH_TOKEN);
-  // On Windows, also replace JSON-escaped backslash paths
-  // (JSON.stringify escapes \ to \\, so C:\foo becomes C:\\foo in JSON strings)
-  if (sessionDir !== normalized) {
-    const jsonEscaped = sessionDir.replaceAll('\\', '\\\\');
-    result = result.replaceAll(jsonEscaped, SESSION_PATH_TOKEN);
+function tokenizeSessionPath(value: string | undefined, sessionDir: string): string | undefined {
+  if (!value) return value;
+  for (const prefix of [sessionDir, normalizePath(sessionDir)]) {
+    if (!value.startsWith(prefix)) continue;
+    const rest = value.slice(prefix.length);
+    if (rest === '' || rest[0] === '\\' || rest[0] === '/') {
+      return SESSION_PATH_TOKEN + rest;
+    }
   }
-  return result;
+  return value;
+}
+
+/**
+ * Make the app's own path fields in a message portable.
+ *
+ * Message text (`content`, `toolResult`, …) is the record of what was said and is stored as
+ * written. Rewriting it would put a path in the file that neither the model wrote nor the disk
+ * has — and on Windows, mixing a normalized prefix with the written remainder produces a path
+ * that exists nowhere. The fields here are pointers the app created itself, so the session
+ * folder is the one thing that may be swapped for a token.
+ */
+export function makeSessionMessagePortable<T extends StoredMessage>(message: T, sessionDir: string): T {
+  if (!message.attachments?.length) return message;
+  return {
+    ...message,
+    attachments: message.attachments.map(attachment => ({
+      ...attachment,
+      storedPath: tokenizeSessionPath(attachment.storedPath, sessionDir) ?? attachment.storedPath,
+      thumbnailPath: tokenizeSessionPath(attachment.thumbnailPath, sessionDir),
+      markdownPath: tokenizeSessionPath(attachment.markdownPath, sessionDir),
+    })),
+  } as T;
+}
+
+/** Same for the header: the plan file is the one path of its that lives in the session folder. */
+export function makeSessionHeaderPortable<T extends SessionHeader>(header: T, sessionDir: string): T {
+  const pending = header.pendingPlanExecution;
+  if (!pending?.planPath) return header;
+  return {
+    ...header,
+    pendingPlanExecution: {
+      ...pending,
+      planPath: tokenizeSessionPath(pending.planPath, sessionDir) ?? pending.planPath,
+    },
+  } as T;
 }
 
 /**
  * Expand the portable session path token back to an absolute path.
  * Applied before JSON.parse so all path references resolve correctly at runtime.
+ *
+ * The token stands for the folder, so it is expanded to that folder spelled the way the folder
+ * is spelled here — never normalized. A normalized prefix beside a written-out remainder is a
+ * path nobody wrote, and on Windows not one the disk has.
  */
 export function expandSessionPath(jsonLine: string, sessionDir: string): string {
   if (!jsonLine.includes(SESSION_PATH_TOKEN)) return jsonLine;
-  return jsonLine.replaceAll(SESSION_PATH_TOKEN, normalizePath(sessionDir));
+  return jsonLine.replaceAll(SESSION_PATH_TOKEN, jsonEscaped(sessionDir));
 }
 
 function normalizePermissionMode(value: unknown): PermissionMode | undefined {
@@ -163,8 +208,8 @@ export function writeSessionJsonl(sessionFile: string, session: StoredSession): 
   const sessionDir = dirname(sessionFile);
 
   const lines = [
-    makeSessionPathPortable(JSON.stringify(header), sessionDir),
-    ...session.messages.map(m => makeSessionPathPortable(JSON.stringify(m), sessionDir)),
+    JSON.stringify(makeSessionHeaderPortable(header, sessionDir)),
+    ...session.messages.map(m => JSON.stringify(makeSessionMessagePortable(m, sessionDir))),
   ];
 
   const tmpFile = sessionFile + '.tmp';

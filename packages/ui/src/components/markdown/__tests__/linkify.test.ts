@@ -275,6 +275,47 @@ describe('preprocessLinks', () => {
       const input = 'Run `curl https://example.com` to test'
       expect(preprocessLinks(input)).toBe(input)
     })
+
+    it('skips a Windows path in a ~~~ fence, and leaves its backslashes alone', () => {
+      const input = '~~~\nC:\\Users\\Ryan\\a.md\n~~~'
+      expect(preprocessLinks(input)).toBe(input)
+    })
+
+    it('skips a Windows path in an indented code block', () => {
+      const input = 'text\n\n    C:\\Users\\Ryan\\a.md'
+      expect(preprocessLinks(input)).toBe(input)
+    })
+
+    it('does not read an indented continuation line as code', () => {
+      // No blank line before it: CommonMark reads this as the same paragraph, so it is prose.
+      const input = 'see\n    C:\\Users\\Ryan\\a.md'
+      expect(preprocessLinks(input)).toContain('](')
+    })
+  })
+})
+
+// ============================================================================
+// preprocessLinks — raw HTML tag text
+// ============================================================================
+
+describe('a raw HTML tag is text, and keeps its own spelling', () => {
+  it('does not linkify a path inside an attribute', () => {
+    const path = String.raw`C:\Users\Ryan\a.png`
+    const doubled = path.replace(/\\/g, '\\\\')
+    const input = `see <img src="${path}"> here`
+
+    // No `[label](url)` inside the attribute; the backslashes are still protected as text.
+    expect(preprocessLinks(input)).toBe(`see <img src="${doubled}"> here`)
+  })
+
+  it('does not linkify an address inside an attribute', () => {
+    const input = 'see <img src="https://example.com/a.png"> here'
+    expect(preprocessLinks(input)).toBe(input)
+  })
+
+  it('still linkifies a path beside the tag', () => {
+    const processed = preprocessLinks('see <img src="x.png"> and C:\\Users\\Ryan\\a.md here')
+    expect(processed).toContain('](')
   })
 })
 

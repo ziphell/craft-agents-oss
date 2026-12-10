@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { documentDir, resolveDocumentPath } from '../document-path'
+import { documentDir, imageFilePath, resolveDocumentPath } from '../document-path'
 
 describe('documentDir', () => {
   it('drops the last segment of a unix path', () => {
@@ -74,5 +74,40 @@ describe('resolveDocumentPath', () => {
   it('has no answer for a destination that is not there', () => {
     expect(resolveDocumentPath('/w/projects/checkout', undefined)).toBeNull()
     expect(resolveDocumentPath('/w/projects/checkout', '')).toBeNull()
+  })
+})
+
+describe('imageFilePath', () => {
+  it('reads a picture named beside the document', () => {
+    expect(imageFilePath('/w/projects/checkout', 'shots/cart.png')).toBe(
+      '/w/projects/checkout/shots/cart.png',
+    )
+  })
+
+  // An absolute path names the file itself — the document's folder has no say in it.
+  it('takes an absolute path as it is written', () => {
+    expect(imageFilePath('/w/projects/checkout', 'C:\\Users\\Ryan\\a.png')).toBe('C:\\Users\\Ryan\\a.png')
+    expect(imageFilePath('/w/projects/checkout', 'C:/Users/Ryan/a.png')).toBe('C:/Users/Ryan/a.png')
+    expect(imageFilePath('/w/projects/checkout', '\\\\server\\share\\a.png')).toBe('\\\\server\\share\\a.png')
+    expect(imageFilePath(undefined, '/w/other/a.png')).toBe('/w/other/a.png')
+  })
+
+  it('turns a file: URL into the path it names', () => {
+    expect(imageFilePath('/w/projects/checkout', 'file:///C:/Users/Ryan/a.png')).toBe('C:/Users/Ryan/a.png')
+  })
+
+  // Markdown hands a destination over percent-encoded, so a written backslash path arrives as a
+  // URI-spelled one; reading the file needs the path, not the URI.
+  it('decodes the percent-encoded form a destination arrives in', () => {
+    expect(imageFilePath('/w/projects/checkout', 'C:%5CUsers%5CRyan%5Ca.png')).toBe('C:\\Users\\Ryan\\a.png')
+  })
+
+  it('has no file for what the browser fetches itself', () => {
+    expect(imageFilePath('/w/projects/checkout', 'https://example.com/a.png')).toBeNull()
+    expect(imageFilePath('/w/projects/checkout', 'data:image/png;base64,AAAA')).toBeNull()
+  })
+
+  it('has no file for a relative name with no folder to be relative to', () => {
+    expect(imageFilePath(undefined, 'shots/cart.png')).toBeNull()
   })
 })

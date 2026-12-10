@@ -134,6 +134,21 @@ describe('markdownUrlTransform', () => {
     expect(markdownUrlTransform('javascript:alert(1)', 'src', imageNode as never)).toBe('')
   })
 
+  // A drive letter reads as a scheme to the default transform, which would hand the component an
+  // empty source. A source that names a file is the component's business, not the sanitizer's.
+  it('keeps a file path as an image source so the picture can be read', () => {
+    const imageNode = { tagName: 'img' }
+    expect(markdownUrlTransform('C:\\Users\\Ryan\\a.png', 'src', imageNode as never)).toBe('C:\\Users\\Ryan\\a.png')
+    expect(markdownUrlTransform('C:/Users/Ryan/a.png', 'src', imageNode as never)).toBe('C:/Users/Ryan/a.png')
+    expect(markdownUrlTransform('shots/cart.png', 'src', imageNode as never)).toBe('shots/cart.png')
+  })
+
+  it('keeps stripping an image source that is neither a path nor a safe address', () => {
+    const imageNode = { tagName: 'img' }
+    expect(markdownUrlTransform('data:image/png;base64,AAAA', 'src', imageNode as never)).toBe('')
+    expect(markdownUrlTransform('javascript:alert(1)', 'src', imageNode as never)).toBe('')
+  })
+
   it('keeps safe anchor hrefs unchanged', () => {
     const anchorNode = { tagName: 'a' }
     expect(markdownUrlTransform('https://example.com', 'href', anchorNode as never)).toBe('https://example.com')
@@ -169,6 +184,30 @@ describe('ReactMarkdown anchor rendering with markdownUrlTransform', () => {
   it('keeps safe web links in the DOM href for normal browser affordances', () => {
     const html = render('[site](https://example.com/path)')
     expect(html).toContain('href="https://example.com/path"')
+  })
+})
+
+describe('ReactMarkdown image rendering with markdownUrlTransform', () => {
+  function render(markdown: string): string {
+    return renderToStaticMarkup(React.createElement(ReactMarkdown, {
+      urlTransform: markdownUrlTransform,
+      components: {
+        // The real component reads the file through the platform; this only checks what it is
+        // handed, which is the part the transform decides.
+        img: ({ node: _node, ...props }) => React.createElement('img', props),
+      },
+      children: markdown,
+    }))
+  }
+
+  it('hands an absolute Windows image path to the image component', () => {
+    // Markdown percent-encodes a destination, so the component sees the URI-spelled path; it
+    // decodes it before reading the file (`imageFilePath`).
+    expect(render('![x](C:\\Users\\Ryan\\a.png)')).toContain('src="C:%5CUsers%5CRyan%5Ca.png"')
+  })
+
+  it('never hands a dangerous image source to the browser', () => {
+    expect(render('![x](javascript:alert(1))')).not.toContain('src="javascript:')
   })
 })
 

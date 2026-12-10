@@ -543,8 +543,11 @@ export type BrowserPageContextMenuAction =
  *
  * `exists` and `isDirectory` are answered even when the boundary refuses the path: the person is
  * shown the real path before deciding, and a click still needs to know whether it is a folder.
+ *
+ * `path` is the path the host will actually use — what a Windows shell's `/c/…`, a relative name,
+ * or a `~` resolved to. Copying a path must copy this, not the spelling the message used.
  */
-export type PathCheckResult = { exists: boolean; isDirectory: boolean } & (
+export type PathCheckResult = { exists: boolean; isDirectory: boolean; path?: string } & (
   | { ok: true }
   | { ok: false; reason: 'sensitive' | 'outside' | 'other'; message?: string }
 );

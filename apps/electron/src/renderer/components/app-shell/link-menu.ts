@@ -10,6 +10,12 @@ export type LinkMenuState =
   | {
       kind: 'file'
       target: string
+      /**
+       * The path the host will open — the target after its own interpretation (a Windows shell's
+       * `/c/…`, a `~`, a relative name). Copying a path copies this one, so what is pasted is
+       * what the menu's open actions would use.
+       */
+      resolvedPath?: string
       x: number
       y: number
       /** A folder from a tree: it has no preview, and its file-manager action opens it. */

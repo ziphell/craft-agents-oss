@@ -319,12 +319,12 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
         resolved,
         getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }),
       )
-      return { ok: true as const, ...shape }
+      return { ok: true as const, ...shape, path: resolved }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
-      if (/sensitive/i.test(message)) return { ok: false as const, reason: 'sensitive' as const, ...shape }
-      if (/outside allowed/i.test(message)) return { ok: false as const, reason: 'outside' as const, ...shape }
-      return { ok: false as const, reason: 'other' as const, message, ...shape }
+      if (/sensitive/i.test(message)) return { ok: false as const, reason: 'sensitive' as const, ...shape, path: resolved }
+      if (/outside allowed/i.test(message)) return { ok: false as const, reason: 'outside' as const, ...shape, path: resolved }
+      return { ok: false as const, reason: 'other' as const, message, ...shape, path: resolved }
     }
   })
 

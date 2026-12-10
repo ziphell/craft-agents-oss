@@ -2112,11 +2112,15 @@ export default function App() {
       // Let the action itself report a path it cannot resolve.
       return true
     }
+    // The probe also says what the host resolved the path to; that is the path being confirmed,
+    // and the one a later action will probe (and must not ask about again).
+    const resolved = verdict.path ?? path
+    if (resolved !== path && isPathConfirmed(resolved)) return true
     if (verdict.ok || verdict.reason === 'other') return true
     const confirmed = window.confirm(
-      t(verdict.reason === 'sensitive' ? 'linkMenu.confirmSensitive' : 'linkMenu.confirmOutside', { path }),
+      t(verdict.reason === 'sensitive' ? 'linkMenu.confirmSensitive' : 'linkMenu.confirmOutside', { path: resolved }),
     )
-    if (confirmed) markPathConfirmed(path)
+    if (confirmed) markPathConfirmed(resolved)
     return confirmed
   }, [t])
 

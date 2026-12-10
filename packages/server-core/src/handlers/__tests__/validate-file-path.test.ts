@@ -117,3 +117,21 @@ describe('resolveWorkspacePath', () => {
     expect(resolveWorkspacePath('docs/plan.md', 'no-such-workspace')).toBe('docs/plan.md')
   })
 })
+
+// Windows only: on other hosts `/c/…` is an ordinary rooted folder.
+const windowsOnly = process.platform === 'win32' ? it : it.skip
+
+describe('resolveWorkspacePath — a Windows shell path', () => {
+  windowsOnly('turns a Git Bash drive path into the path it names', () => {
+    expect(resolveWorkspacePath('/c/Users/Ryan/docs/a.md')).toBe('C:\\Users\\Ryan\\docs\\a.md')
+  })
+
+  windowsOnly('turns the Cygwin and WSL spellings the same way', () => {
+    expect(resolveWorkspacePath('/cygdrive/d/work/a.md')).toBe('D:\\work\\a.md')
+    expect(resolveWorkspacePath('/mnt/e/work/a.md')).toBe('E:\\work\\a.md')
+  })
+
+  windowsOnly('leaves a longer first segment alone — it is a folder, not a drive', () => {
+    expect(resolveWorkspacePath('/code/src/a.md')).toBe('/code/src/a.md')
+  })
+})

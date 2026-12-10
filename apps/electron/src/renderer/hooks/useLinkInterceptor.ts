@@ -266,38 +266,43 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
       // An unanswered probe leaves the decision to the read/open below, which reports failures.
     }
 
+    // The path the host will actually use: a Windows shell's `/c/…`, a `~`, or a relative name is
+    // resolved at this boundary once, and everything below — preview, open, confirm, the path the
+    // overlay copies — is that path, not the spelling the message happened to use.
+    const filePath = verdict?.path ?? path
+
     if (verdict && !verdict.exists) {
-      optionsRef.current.onPathMissing(path)
+      optionsRef.current.onPathMissing(filePath)
       return
     }
 
     // A folder is opened, not previewed: there is nothing to read, and the system's own answer for
     // a folder is the file manager. The open carries its own boundary confirmation.
     if (verdict?.isDirectory) {
-      optionsRef.current.openFileExternal(path)
+      optionsRef.current.openFileExternal(filePath)
       return
     }
 
     // Reading past the boundary is the person's decision, asked once; the same answer is remembered
     // and shared with every other way of opening the file.
-    if (verdict && !verdict.ok && verdict.reason !== 'other' && !isPathConfirmed(path)) {
-      const confirmed = await optionsRef.current.confirmPreview(path, verdict.reason)
+    if (verdict && !verdict.ok && verdict.reason !== 'other' && !isPathConfirmed(filePath)) {
+      const confirmed = await optionsRef.current.confirmPreview(filePath, verdict.reason)
       if (!confirmed) return
-      markPathConfirmed(path)
+      markPathConfirmed(filePath)
     }
-    const trusted = isPathConfirmed(path)
+    const trusted = isPathConfirmed(filePath)
 
-    const media = mediaKindOfFile(path)
+    const media = mediaKindOfFile(filePath)
     if (media) {
-      setPreviewState({ type: media, filePath: path })
+      setPreviewState({ type: media, filePath })
       return
     }
 
-    const classification = classifyFile(path)
+    const classification = classifyFile(filePath)
 
     if (!classification.canPreview || !classification.type) {
       // No preview available — open in default external app
-      optionsRef.current.openFileExternal(path)
+      optionsRef.current.openFileExternal(filePath)
       return
     }
 
@@ -305,30 +310,30 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
 
     // For image/pdf: set state immediately — the overlay handles its own async loading
     if (type === 'image' || type === 'pdf') {
-      setPreviewState({ type, filePath: path })
+      setPreviewState({ type, filePath })
       return
     }
 
     // A cut is a timeline, not text: the editor loads and saves the document itself.
     if (type === 'reel') {
-      setPreviewState({ type: 'reel', filePath: path })
+      setPreviewState({ type: 'reel', filePath })
       return
     }
 
     // A workbook is a zip the editor reads itself; there is no text to carry into the window.
     if (type === 'xmind') {
-      setPreviewState({ type: 'xmind', filePath: path })
+      setPreviewState({ type: 'xmind', filePath })
       return
     }
 
     // For office documents: same, for the same reason — the editor loads its own bytes.
     if (type === 'office') {
-      const app = officeAppFor(path)
+      const app = officeAppFor(filePath)
       if (!app) {
-        optionsRef.current.openFileExternal(path)
+        optionsRef.current.openFileExternal(filePath)
         return
       }
-      setPreviewState({ type: 'office', filePath: path, app })
+      setPreviewState({ type: 'office', filePath, app })
       return
     }
 
@@ -343,12 +348,12 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     // For text-based files: read content first, then show overlay with content ready.
     // Local filesystem reads are near-instant — no loading state needed.
     try {
-      const content = await optionsRef.current.readFile(path, trusted)
-      const state = buildInitialTextState(type, path)
+      const content = await optionsRef.current.readFile(filePath, trusted)
+      const state = buildInitialTextState(type, filePath)
       setPreviewState({ ...state, content } as FilePreviewState)
     } catch (err) {
       const errorMsg = err instanceof Error ? err.message : 'Failed to read file'
-      const state = buildInitialTextState(type, path)
+      const state = buildInitialTextState(type, filePath)
       setPreviewState({ ...state, content: '', error: errorMsg } as FilePreviewState)
     }
   }, []) // Stable: uses optionsRef
@@ -384,6 +389,9 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
         // Left as the host gave it: the host that knows the session resolves a relative link
         // against the conversation's folder first. A server-side fallback would only guess.
         target: path,
+        // What the host resolved it to, when it answered: the path the open actions use, and
+        // therefore the one "Copy path" has to hand over.
+        resolvedPath: verdict?.path,
         x,
         y,
         directory: verdict?.isDirectory === true || click?.kind === 'directory',
