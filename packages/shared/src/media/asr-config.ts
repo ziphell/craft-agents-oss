@@ -42,17 +42,6 @@ export const ASR_CLOUD_PROVIDERS = [
     model: '',
   },
   {
-    id: 'openai',
-    name: 'OpenAI 兼容',
-    docs: 'https://platform.openai.com/docs/api-reference/audio/createTranscription',
-    // A server on this machine that speaks OpenAI's transcription API (CrispASR and the like);
-    // the person may point this at vLLM or a relay instead.
-    baseUrl: 'http://127.0.0.1:8080',
-    submitPath: '/v1/audio/transcriptions',
-    auth: { header: 'Authorization', prefix: 'Bearer ' },
-    model: 'whisper-1',
-  },
-  {
     id: 'bailian',
     name: '阿里云百炼（Qwen-Audio-ASR）',
     docs: 'https://docs.bailian.console.aliyun.com/zh/model-studio/non-realtime-speech-recognition-user-guide',
@@ -62,6 +51,17 @@ export const ASR_CLOUD_PROVIDERS = [
     submitPath: '/api/v1/services/aigc/multimodal-generation/generation',
     auth: { header: 'Authorization', prefix: 'Bearer ' },
     model: 'qwen-audio-3.1-asr-flash',
+  },
+  {
+    id: 'openai',
+    name: 'OpenAI 兼容',
+    docs: 'https://platform.openai.com/docs/api-reference/audio/createTranscription',
+    // A server on this machine that speaks OpenAI's transcription API (CrispASR and the like);
+    // the person may point this at vLLM or a relay instead.
+    baseUrl: 'http://127.0.0.1:8080',
+    submitPath: '/v1/audio/transcriptions',
+    auth: { header: 'Authorization', prefix: 'Bearer ' },
+    model: 'whisper-1',
   },
 ] as const
 
