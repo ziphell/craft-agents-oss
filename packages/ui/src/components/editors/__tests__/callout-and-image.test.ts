@@ -305,6 +305,50 @@ describe('a picture beside the document', () => {
   })
 })
 
+describe('a picture named outright', () => {
+  const dataUrl = 'data:image/png;base64,AAAA'
+
+  async function readOf(markdown: string, baseDir: string | undefined) {
+    const editor = open()
+    editor.commands.setContent(markdown, { contentType: 'markdown' } as never)
+    const read: string[] = []
+    resolveDocumentPictures(editor, baseDir, async (path) => {
+      read.push(path)
+      return dataUrl
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    return { read, src: editor.view.dom.querySelector('img')?.getAttribute('src') }
+  }
+
+  it('reads an absolute Windows path as it is written', async () => {
+    const { read, src } = await readOf('![图](C:\\Users\\Ryan\\a.png)\n', 'C:/docs')
+    expect(read).toEqual(['C:\\Users\\Ryan\\a.png'])
+    expect(src).toBe(dataUrl)
+  })
+
+  it('reads a Git Bash drive path, leaving the translation to the host', async () => {
+    expect((await readOf('![图](/c/Users/Ryan/a.png)\n', 'C:/docs')).read).toEqual(['/c/Users/Ryan/a.png'])
+  })
+
+  it('decodes the percent-encoded form a destination arrives in', async () => {
+    expect((await readOf('![图](C:%5CUsers%5CRyan%5Ca.png)\n', 'C:/docs')).read).toEqual([
+      'C:\\Users\\Ryan\\a.png',
+    ])
+  })
+
+  it('turns a file: URL into the path it names', async () => {
+    expect((await readOf('![图](file:///C:/Users/Ryan/a.png)\n', 'C:/docs')).read).toEqual([
+      'C:/Users/Ryan/a.png',
+    ])
+  })
+
+  it('needs no folder for an absolute path', async () => {
+    expect((await readOf('![图](C:\\Users\\Ryan\\a.png)\n', undefined)).read).toEqual([
+      'C:\\Users\\Ryan\\a.png',
+    ])
+  })
+})
+
 describe('the document these two share', () => {
   it('is still one node per file block, callouts and pictures included', () => {
     const source = '> [!tip]\n> 提示。\n\n![图](pics/a.png)\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n'

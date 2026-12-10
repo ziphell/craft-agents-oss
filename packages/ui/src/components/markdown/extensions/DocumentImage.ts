@@ -1,5 +1,5 @@
 /**
- * A picture that names a file beside the document.
+ * A picture that names a file — beside the document, or an absolute path as written.
  *
  * The reading face has always drawn these (`MarkdownImage`): a relative `src` is resolved against the document's own
  * folder and the file is read through the platform, because the renderer's origin is not where the document is. The
@@ -22,7 +22,7 @@ import Image from '@tiptap/extension-image'
 import { mergeAttributes } from '@tiptap/core'
 import type { Editor } from '@tiptap/core'
 import { isPublicHttpsUrl } from '@craft-agent/shared/utils/url-safety'
-import { resolveDocumentPath } from '../document-path'
+import { imageFilePath } from '../document-path'
 
 /** Where each editor has already asked for a file, so one picture is not read twice per render. */
 const asked = new WeakMap<object, Set<string>>()
@@ -56,7 +56,7 @@ export const DocumentImage = Image.extend({
 })
 
 /**
- * Read every picture the document holds beside itself, and draw it.
+ * Read every picture the document names as a file — beside itself, or an absolute path — and draw it.
  *
  * `baseDir` is the document's folder; `readFile` is the host's read (a data URL back). Called when a document is
  * built and again whenever the text outside the editor changes — the two moments a picture can appear.
@@ -70,7 +70,7 @@ export function resolveDocumentPictures(
   baseDir: string | undefined,
   readFile: ((path: string) => Promise<string>) | undefined,
 ): void {
-  if (!baseDir || !readFile || editor.isDestroyed) return
+  if (!readFile || editor.isDestroyed) return
 
   let seen = asked.get(editor)
   if (!seen) {
@@ -83,7 +83,7 @@ export function resolveDocumentPictures(
     if (node.type.name !== 'image') return
     const src = typeof node.attrs.src === 'string' ? node.attrs.src : ''
     if (!src || node.attrs.previewSrc) return
-    const local = resolveDocumentPath(baseDir, src)
+    const local = imageFilePath(baseDir, src)
     if (!local || seen!.has(local)) return
     seen!.add(local)
     pending.push({ src, local })
