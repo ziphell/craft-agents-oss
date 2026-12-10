@@ -10,12 +10,31 @@
  * and reports "no entities found" is the failure mode this whole layer exists to prevent.
  */
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 const REQUIRED = ['model_int8.onnx', 'tokenizer.json'] as const;
 
 const isModelDir = (dir: string | undefined): dir is string =>
   Boolean(dir) && REQUIRED.every((file) => existsSync(join(dir as string, file)));
+
+/**
+ * The checkout's model directory, found by walking up from the app root / cwd.
+ *
+ * `import.meta.dir` is Bun-only and is an empty object in the Electron main's CJS bundle,
+ * which made esbuild warn on every build. Walking up is runtime-neutral: it works in the
+ * packaged app, a dev checkout, and `bun test` without bundler support.
+ */
+function findCheckoutModelDir(): string | undefined {
+  let dir = process.env.CRAFT_APP_ROOT?.trim() || process.cwd();
+  for (let level = 0; level < 6; level++) {
+    const candidate = join(dir, 'research', 'pii-masking', 'models', 'electra-kd');
+    if (existsSync(candidate)) return candidate;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return undefined;
+}
 
 /** Candidate directories, most specific first. Exported for tests and for diagnostics. */
 export function piiModelCandidates(explicit?: string): string[] {
@@ -23,16 +42,7 @@ export function piiModelCandidates(explicit?: string): string[] {
   const resources = (process as { resourcesPath?: string }).resourcesPath ?? '';
   const roots = [resources, resources ? `${resources}/app` : ''].filter(Boolean);
   const packaged = roots.map((root) => `${root}/resources/pii-models/electra-kd`);
-  // The checkout, relative to this file: packages/shared/src/masking → repo root.
-  // `import.meta.dir` is Bun-only; the Electron main bundle is CJS, where `import.meta` is an
-  // empty object. Fall back to the app root the host already advertises instead of throwing.
-  const hereDir = (import.meta as { dir?: string }).dir;
-  const appRoot = process.env.CRAFT_APP_ROOT?.trim();
-  const checkout = hereDir
-    ? join(hereDir, '..', '..', '..', '..', 'research', 'pii-masking', 'models', 'electra-kd')
-    : appRoot
-      ? join(appRoot, 'research', 'pii-masking', 'models', 'electra-kd')
-      : '';
+  const checkout = findCheckoutModelDir() ?? '';
   return [explicit, override, ...packaged, checkout].filter((p): p is string => Boolean(p));
 }
 
