@@ -1,0 +1,40 @@
+{
+  "electron": "45.7.0",
+  "chrome": "156.0.8078.129",
+  "results": [
+    {
+      "scenario": "window-hidden",
+      "action": "win.hide() only — no stop, no move",
+      "loadURL": "resolved",
+      "rejection": null
+    },
+    {
+      "scenario": "load-stopped",
+      "action": "webContents.stop() — what hide() does before hiding",
+      "loadURL": "rejected",
+      "rejection": {
+        "message": " (-3) loading 'http://127.0.0.1:3915/'",
+        "errno": -3,
+        "code": "",
+        "url": "http://127.0.0.1:3915/"
+      }
+    },
+    {
+      "scenario": "view-parked",
+      "action": "the view moved to another window — what parking does",
+      "loadURL": "resolved",
+      "rejection": null
+    },
+    {
+      "scenario": "page-closed",
+      "action": "webContents.close() — what closing the last tab, or the window entirely, does",
+      "loadURL": "rejected",
+      "rejection": {
+        "message": "ERR_FAILED (-2) loading 'http://127.0.0.1:3915/'",
+        "errno": -2,
+        "code": "ERR_FAILED",
+        "url": "http://127.0.0.1:3915/"
+      }
+    }
+  ]
+}

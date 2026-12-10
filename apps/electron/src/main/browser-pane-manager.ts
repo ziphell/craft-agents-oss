@@ -871,6 +871,16 @@ interface BrowserTab {
    */
   documentLoading: boolean
   /**
+   * Whether this process itself ended the load in flight — the person closed the window on it, or
+   * its view went to the parking window, or its page was closed with the tab.
+   *
+   * Chromium reports that as the address failing (`ERR_FAILED` when the page is closed or moved,
+   * `ERR_ABORTED` when the load is stopped outright). Nothing about the address is wrong: the
+   * window it was loading for is gone, so `navigate` answers where the tab is instead of failing
+   * the call.
+   */
+  loadInterruptedByTeardown: boolean
+  /**
    * Why the page failed to load, or `null` while none has.
    *
    * Kept on the tab because it is that tab's answer to "what is on screen": a failed page
@@ -1919,6 +1929,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       favicon: null,
       isLoading: false,
       documentLoading: false,
+      loadInterruptedByTeardown: false,
       loadError: null,
       crashed: null,
       canGoBack: false,
@@ -3059,6 +3070,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
 
     try {
+      // A page closed with its tab a load in flight was closed by us: Chromium hands the pending
+      // `loadURL` `ERR_FAILED`, which is this close and not the address (`navigate` reads this).
+      tab.loadInterruptedByTeardown = true
       const contents = tab.tabView.webContents
       if (!contents.isDestroyed()) contents.close()
     } catch (error) {
@@ -4237,6 +4251,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       .filter((win) => !win.isDestroyed())
   }
 
+  /**
+   * Whether the load that just failed was ended by this process tearing its window down — the
+   * person closed the window on a page that was still arriving.
+   *
+   * Read once per failure, and cleared as it is read: the flag describes one interrupted load,
+   * not the tab's state.
+   */
+  private navigationInterrupted(tab: BrowserTab): boolean {
+    if (!tab.loadInterruptedByTeardown) return false
+    tab.loadInterruptedByTeardown = false
+    return true
+  }
+
   async navigate(
     id: string,
     url: string,
@@ -4245,6 +4272,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   ): Promise<{ url: string; title: string; note?: string }> {
     const instance = this.requireAliveInstance(id)
     const tab = this.tabOf(instance, tabId)
+    // This navigation's failure is its own: an interruption left over from an earlier load (a
+    // reload, say) must not swallow a real one here.
+    tab.loadInterruptedByTeardown = false
 
     // `view-source:` is not a navigation Chromium can perform; it is a document this process
     // builds (`source-origin.ts`) and shows in the tab. Intercepted before the address is read
@@ -4262,6 +4292,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     const timeoutMs = 30_000
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null
+    // A page here loads for a window somebody is looking at. If that window is taken away under
+    // the load (the person closed it), that is the reason the load ended — not the address. An
+    // agent's window is born hidden and stays that way, so this is false there and its genuine
+    // failures are still reported.
+    const windowWasUp = instance.isVisible
     try {
       const loaded = tab.tabView.webContents.loadURL(allowedUrl)
       const timeout = new Promise<never>((_, reject) => {
@@ -4272,6 +4307,20 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       })
       await Promise.race([loaded, timeout])
     } catch (error) {
+      // The window went away under a page that was still arriving: our own stop/park ended the
+      // load, and Chromium hands that to `loadURL` as a failure of the address. The person closed
+      // the window — answer where the tab is rather than reporting a browser that could not open.
+      if (this.navigationInterrupted(tab)) {
+        mainLog.info(`[browser-pane] navigation ended with its window id=${id} tab=${tab.id} url=${tab.currentUrl}`)
+        return { url: tab.currentUrl, title: tab.title }
+      }
+      // The same answer for the races the move cannot flag (a close that lands before the load
+      // reports it is loading): the window that was up when this navigation started is not up
+      // any more, so nobody asked for a verdict about the page.
+      if (windowWasUp && (!instance.isVisible || instance.window.isDestroyed())) {
+        mainLog.info(`[browser-pane] navigation ended with its window id=${id} tab=${tab.id} url=${tab.currentUrl}`)
+        return { url: tab.currentUrl, title: tab.title }
+      }
       // An audio or video file is a **media document**: Chromium paints its own player, then
       // rejects the `loadURL` promise with `ERR_FAILED` — `dom-ready` has already fired and no
       // `did-fail-load` follows. Reading that as a failure put an error over a player that was
@@ -4362,7 +4411,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     tab.loadError = null
     this.emitStateChange(instance)
     void this.pushToolbarState(instance)
-    await tab.tabView.webContents.loadURL(doc.url)
+    try {
+      await tab.tabView.webContents.loadURL(doc.url)
+    } catch (error) {
+      // Same as an ordinary navigation: a window closed on the reader is not a failure of it.
+      if (!this.navigationInterrupted(tab)) throw error
+    }
     return { url: tab.currentUrl, title: tab.title, ...(note ? { note } : {}) }
   }
 
@@ -4834,6 +4888,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // BrowserView is still loading can trigger a Chromium compositor assertion
     // and kill the main process.
     if (activeTab(instance).isLoading) {
+      // The stop is ours, and the person asked for it: the abort it hands the pending
+      // `loadURL` is not an address that failed (`navigate` reads this).
+      activeTab(instance).loadInterruptedByTeardown = true
       try {
         const tabWc = activeTab(instance).tabView.webContents
         if (!tabWc.isDestroyed()) tabWc.stop()
@@ -7587,6 +7644,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     for (const tab of instance.tabs) {
       step(`closing tab ${tab.id}`, () => {
         this.clearInPageThemeTimer(tab)
+        // A page closed with its window was closed by us: the pending `loadURL` gets `ERR_FAILED`
+        // for it, which is this teardown and not the address (`navigate` reads this).
+        tab.loadInterruptedByTeardown = true
         // `webContents` is gone from a view whose page has already been closed, not just destroyed:
         // measured, `view.webContents` is `undefined` after `close()` — so a tab that was closed before
         // its window is not an error here, it is a tab with nothing left to close.
@@ -8467,6 +8527,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    */
   private moveTabView(instance: BrowserInstance, tab: BrowserTab, to: BrowserWindow): void {
     if (to.isDestroyed()) return
+    // A move takes the view out of a window, and a load in flight can end with it: Chromium
+    // reports the page as `ERR_FAILED` (measured on Electron 45; `spike/park-during-load.ts`).
+    // That is the person's window going away, not the address — say so, so `navigate` answers
+    // instead of reporting "could not open the browser".
+    if (tab.isLoading || tab.documentLoading) tab.loadInterruptedByTeardown = true
     for (const from of [instance.window, instance.parkingWindow]) {
       if (!from || from === to || from.isDestroyed()) continue
       try {

@@ -1756,6 +1756,96 @@ describe('BrowserPaneManager', () => {
     await expect(manager.navigate('nav-broken', 'https://nope.invalid')).rejects.toThrow('ERR_NAME_NOT_RESOLVED')
   })
 
+  /**
+   * Closing the window on a page that is still arriving ends the load, and Chromium hands the
+   * `loadURL` promise that ending as a failure of the address (`ERR_FAILED`). Nobody asked for a
+   * verdict on a page whose window is gone — reporting one put "Failed to create browser window"
+   * over a window the person had just closed themselves.
+   */
+  it('answers instead of failing when the window is closed on a loading page', async () => {
+    manager.createInstance('nav-window-closed')
+    const instance = (manager as any).instances.get('nav-window-closed')
+    instance.isVisible = true
+    const target = tab(instance)
+    target.currentUrl = 'https://example.com'
+    target.title = 'Example'
+
+    let rejectLoad!: (error: unknown) => void
+    target.tabView.webContents.loadURL = mock(() => new Promise((_resolve, reject) => {
+      rejectLoad = reject
+    }))
+
+    const navigating = manager.navigate('nav-window-closed', 'https://example.com')
+    await Bun.sleep(10)
+    // What `hide()` does before the pending load's abort reaches it.
+    instance.isVisible = false
+    rejectLoad(Object.assign(new Error("ERR_FAILED (-2) loading 'https://example.com'"), {
+      errno: -2,
+      code: 'ERR_FAILED',
+      url: 'https://example.com',
+    }))
+
+    await expect(navigating).resolves.toMatchObject({ url: 'https://example.com', title: 'Example' })
+  })
+
+  /**
+   * The other shape of the same close: the tab's view is moved to the parking window while the
+   * page is still arriving, which ends the load with `ERR_FAILED` (measured on Electron 45).
+   */
+  it('answers instead of failing when its tab is parked while it loads', async () => {
+    manager.createInstance('nav-parked-loading')
+    const instance = (manager as any).instances.get('nav-parked-loading')
+    const target = tab(instance)
+    target.currentUrl = 'https://example.com'
+    target.title = 'Example'
+    target.tabView.webContents.loadURL = mock(async () => {
+      // What `moveTabView` records when the view leaves the window mid-load.
+      target.loadInterruptedByTeardown = true
+      throw Object.assign(new Error("ERR_FAILED (-2) loading 'https://example.com'"), {
+        errno: -2,
+        code: 'ERR_FAILED',
+        url: 'https://example.com',
+      })
+    })
+
+    await expect(manager.navigate('nav-parked-loading', 'https://example.com')).resolves.toMatchObject({
+      url: 'https://example.com',
+      title: 'Example',
+    })
+    expect(target.loadInterruptedByTeardown).toBe(false)
+  })
+
+  /**
+   * Closing the tab (or the window entirely) closes its page, which Chromium reports to the pending
+   * `loadURL` as `ERR_FAILED` — the code the report saw. It is the close, not the address.
+   */
+  it('answers instead of failing when its tab is closed while it loads', async () => {
+    manager.createInstance('nav-tab-closed')
+    const instance = (manager as any).instances.get('nav-tab-closed')
+    const target = tab(instance)
+    target.currentUrl = 'https://example.com'
+    target.title = 'Example'
+
+    let rejectLoad!: (error: unknown) => void
+    target.tabView.webContents.loadURL = mock(() => new Promise((_resolve, reject) => {
+      rejectLoad = reject
+    }))
+    // What `detachTab` / `finalizeDestroyedInstance` do to the page when the tab goes away.
+    target.tabView.webContents.close = mock(() => {
+      rejectLoad(Object.assign(new Error("ERR_FAILED (-2) loading 'https://example.com'"), {
+        errno: -2,
+        code: 'ERR_FAILED',
+        url: 'https://example.com',
+      }))
+    })
+
+    const navigating = manager.navigate('nav-tab-closed', 'https://example.com')
+    await Bun.sleep(10)
+    manager.closeTab('nav-tab-closed', target.id)
+
+    await expect(navigating).resolves.toMatchObject({ url: 'https://example.com', title: 'Example' })
+  })
+
   it('clears navigation timeout timer on success', async () => {
     manager.createInstance('nav-timeout')
 
