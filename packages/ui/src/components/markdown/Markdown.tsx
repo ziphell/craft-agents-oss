@@ -375,20 +375,17 @@ function createComponents(
         }
       }
 
-      // A link is a link: a file reference keeps the same purple, underlined-on-hover reading as
-      // a web address. A chip made it look like an object in the sentence, and nobody could tell
-      // it was clickable.
+      // A file reads as a filled chip; a web address stays plain text — blue, underlined on
+      // hover — so it sits in the sentence like a link rather than an object in a box.
       const link = (
         <a
           href={safeHref}
           onClick={handleClick}
           onContextMenu={handleContextMenu}
-          // A file reads as a filled chip, a URL as a bordered one: both are links, and the fill
-          // vs. the line is enough to tell which kind without a second colour.
           className={
             filePath
               ? 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle bg-accent/5 text-accent no-underline hover:bg-accent/10 transition-colors cursor-pointer'
-              : 'inline-flex max-w-full items-center mx-0.5 rounded-[5px] px-1.5 py-[1px] align-middle border border-border text-blue-700 dark:text-blue-500 no-underline hover:underline transition-colors cursor-pointer'
+              : 'text-blue-700 dark:text-blue-500 hover:underline cursor-pointer'
           }
         >
           {children}
