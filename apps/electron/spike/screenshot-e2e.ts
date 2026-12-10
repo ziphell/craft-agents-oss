@@ -40,9 +40,17 @@
  *
  * Build + run (from the repo root):
  *   bunx esbuild apps/electron/spike/screenshot-e2e.ts --bundle --platform=node --format=cjs \
- *     --external:electron --external:@anthropic-ai/claude-agent-sdk \
+ *     --external:electron --external:@anthropic-ai/claude-agent-sdk --external:koffi \
+ *     --external:@trycua/cua-driver --external:onnxruntime-node --external:@anush008/tokenizers \
+ *     --alias:node-fetch=./apps/electron/src/main/shims/node-fetch.cjs \
+ *     --alias:abort-controller=./apps/electron/src/main/shims/abort-controller.cjs \
  *     --outfile=apps/electron/spike/screenshot-e2e.cjs
- *   node_modules/electron/dist/electron.exe apps/electron/spike/screenshot-e2e.cjs
+ *   node_modules/.bin/electron.exe apps/electron/spike/screenshot-e2e.cjs
+ *
+ * The externals are the app's own (`apps/electron/package.json` build:main): the manager reaches
+ * koffi for the Windows taskbar flag, and a bundle without them fails on the native `.node` file.
+ * On Windows the `electron` bin shim forwards the script's output; the raw `electron.exe` prints
+ * nothing to this console.
  */
 import { app, BrowserWindow, WebContentsView, nativeImage, screen, webContents } from 'electron'
 import { execFileSync } from 'node:child_process'
@@ -1009,8 +1017,9 @@ app.whenReady().then(async () => {
         theWindowItselfIsFocused: instance.window.isFocused(),
       }
       focus.chromeViews = {
-        toolbar: await look('toolbar', instance.toolbarView.webContents),
-        rail: await look('rail', instance.railView.webContents),
+        // One document draws the rail and the bar now (`chromeView`); the `toolbarView`/`railView`
+        // pair this read before the merge no longer exists.
+        chrome: await look('chrome', instance.chromeView.webContents),
         overlay: instance.nativeOverlayReady ? await look('overlay', instance.nativeOverlayView.webContents) : 'not ready',
       }
 
@@ -1083,11 +1092,10 @@ app.whenReady().then(async () => {
       const onScreenTab = tabOf(onScreenId)
       const behindTab = tabOf(behindId)
 
-      const keys: Record<string, number> = { windowItself: 0, toolbar: 0, rail: 0, onScreen: 0, behind: 0 }
+      const keys: Record<string, number> = { windowItself: 0, chrome: 0, onScreen: 0, behind: 0 }
       const listen = (label: string, wc: any) => wc.on('before-input-event', () => { keys[label] = (keys[label] ?? 0) + 1 })
       listen('windowItself', instance.window.webContents)
-      listen('toolbar', instance.toolbarView.webContents)
-      listen('rail', instance.railView.webContents)
+      listen('chrome', instance.chromeView.webContents)
       listen('onScreen', onScreenTab.tabView.webContents)
       listen('behind', behindTab.tabView.webContents)
 
@@ -1466,13 +1474,21 @@ app.whenReady().then(async () => {
       }
       if (instance.parkingWindow) {
         const parking = instance.parkingWindow
-        const whereItWasPut = { at: parking.getPosition(), onADisplay: showsOnADisplay(parking) }
+        // "Invisible" has two answers, and the design accepts either: off every display on a platform
+        // that cannot make a window transparent, or inside the work area with `opacity: 0` on one that
+        // can (`parkingWindowFor`). A window on a display at alpha 0 is not on the person's screen.
+        const whereItWasPut = {
+          at: parking.getPosition(),
+          onADisplay: showsOnADisplay(parking),
+          opacity: parking.getOpacity(),
+        }
         parking.setPosition(0, 0)
         await sleep(600)
         frozen.theParkingWindowMovedOntoADisplay = {
           whereItWasPut,
           afterTheMove: parking.getPosition(),
           backOffEveryDisplay: !showsOnADisplay(parking),
+          backToBeingInvisible: !showsOnADisplay(parking) || parking.getOpacity() === 0,
           stillShowingTheParkedTab: parking.contentView.children.includes(tabOf(agentTab).tabView),
           theParkedTabStillHasItsViewport: (await sizeOf(agentWc)).innerWidth,
         }
@@ -1547,13 +1563,14 @@ app.whenReady().then(async () => {
 
       console.log('SPIKE_STEP frozen viewport ' + JSON.stringify(frozen, null, 1))
 
-      // Asserted, because a parking window on a display is a window appearing on the person's screen
-      // for no reason they can see — the thing the parking window exists to never do.
+      // Asserted, because a parking window the person can see is a window appearing on their screen
+      // for no reason they can see — the thing the parking window exists to never do. Invisible is
+      // either answer: off every display, or on one at `opacity: 0`.
       const parkedOnADisplay = frozen.theParkingWindowMovedOntoADisplay as any
-      if (parkedOnADisplay.whereItWasPut.onADisplay) {
+      if (parkedOnADisplay.whereItWasPut.onADisplay && parkedOnADisplay.whereItWasPut.opacity !== 0) {
         failures.push('the parking window was put on a display in the first place')
       }
-      if (parkedOnADisplay.backOffEveryDisplay !== true) {
+      if (parkedOnADisplay.backOffEveryDisplay !== true && parkedOnADisplay.backToBeingInvisible !== true) {
         failures.push('a parking window that the desktop moved onto a display stayed there')
       }
       if (parkedOnADisplay.theParkedTabStillHasItsViewport === 0) {
@@ -1600,13 +1617,12 @@ app.whenReady().then(async () => {
       const behindTab = instance.tabs.find((tab: any) => tab.id === behind)
       const parking = instance.parkingWindow
       // Every renderer this window owns, by identity: the page on screen, the page parked in the
-      // parking window, and the three surfaces of the chrome. Which of them is still running after a
-      // terminate is the whole question.
+      // parking window, and the chrome (rail and bar in one document now). Which of them is still
+      // running after a terminate is the whole question.
       const tracked: Record<string, number> = {
         thePageOnScreen: instance.tabs[0].tabView.webContents.id,
         theParkedPage: behindTab.tabView.webContents.id,
-        theToolbar: instance.toolbarView.webContents.id,
-        theRail: instance.railView.webContents.id,
+        theChrome: instance.chromeView.webContents.id,
         theOverlay: instance.nativeOverlayView.webContents.id,
       }
       const listed = () => new Set(webContents.getAllWebContents().map((each) => each.id))

@@ -1,0 +1,55 @@
+{
+  "electron": "45.7.0",
+  "chromium": "156.0.8078.129",
+  "platform": "win32",
+  "rows": [
+    {
+      "state": "never-shown",
+      "windowVisible": false,
+      "windowMinimized": false,
+      "capturePage": "capturePage failed: UnknownVizError",
+      "cdp": "cdp did not answer in 3000ms",
+      "framesIn500ms": 31,
+      "visibility": [
+        "hidden",
+        true
+      ]
+    },
+    {
+      "state": "shown",
+      "windowVisible": true,
+      "windowMinimized": false,
+      "capturePage": "1350x930",
+      "cdp": "5694 bytes",
+      "framesIn500ms": 31,
+      "visibility": [
+        "visible",
+        false
+      ]
+    },
+    {
+      "state": "hidden-after-show",
+      "windowVisible": false,
+      "windowMinimized": false,
+      "capturePage": "capturePage did not answer in 3000ms",
+      "cdp": "cdp did not answer in 3000ms",
+      "framesIn500ms": 0,
+      "visibility": [
+        "visible",
+        false
+      ]
+    },
+    {
+      "state": "minimized",
+      "windowVisible": false,
+      "windowMinimized": true,
+      "capturePage": "1350x930",
+      "cdp": "cdp did not answer in 3000ms",
+      "framesIn500ms": 30,
+      "visibility": [
+        "hidden",
+        true
+      ]
+    }
+  ]
+}
