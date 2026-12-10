@@ -5,7 +5,9 @@
  * (same pattern as the pages action audit log). A record holds what is needed to
  * replay and audit the decision — question keys/types, pinned and reported model,
  * probabilities, latency, usage, failure kind — and NEVER the state text: only its
- * sha256 and byte count. Failure messages are recorded WITHOUT provider text
+ * sha256 and byte count. The masked state that was actually sent is kept in the session's
+ * trace (`kind: 'decision'`), joined to this line by the record's `id`. Failure messages are
+ * recorded WITHOUT provider text
  * (`DecisionError.detail`), because a validating gateway may echo the state in
  * its error body. Caller-supplied `meta` is redacted by key name.
  *

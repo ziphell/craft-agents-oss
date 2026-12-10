@@ -142,17 +142,17 @@ export interface TaskRunnerDeps {
 }
 
 /** Runs one decision request for a task run; `null` = unavailable. Must not throw (the runner also guards). */
-export type TaskDecisionFn = (request: DecisionRequest, context: { slug: string; runId: string }) => Promise<DecisionResult | null>;
+export type TaskDecisionFn = (request: DecisionRequest, context: { slug: string; runId: string; sessionId?: string }) => Promise<DecisionResult | null>;
 
 /** Picks the nodes a FAIL reason implicates; `null` = unavailable or none. Must not throw (the runner also guards). */
 export type RepairScopeFn = (
   reason: string,
   nodes: Array<{ id: string; description: string }>,
-  context: { slug: string; runId: string },
+  context: { slug: string; runId: string; sessionId?: string },
 ) => Promise<string[] | null>;
 
 /** Reads how a child node's final turn ended; `null` = unavailable or unsure. Must not throw (the runner also guards). */
-export type NodeOutcomeFn = ((finalText: string, context: { slug: string; runId: string; nodeId: string }) => Promise<'finished' | 'needs_input' | 'blocked' | null>) & {
+export type NodeOutcomeFn = ((finalText: string, context: { slug: string; runId: string; nodeId: string; sessionId?: string }) => Promise<'finished' | 'needs_input' | 'blocked' | null>) & {
   /** Synchronous gate: when false the node completes without the async check, as before. */
   isActive?: () => boolean;
 };
@@ -742,7 +742,7 @@ class ActiveRun {
   private async finishNodeAfterOutcomeCheck(nodeId: string, sessionId: string, text: string): Promise<void> {
     let outcome: 'finished' | 'needs_input' | 'blocked' | null = null;
     try {
-      outcome = await this.deps.classifyNodeOutcome!(text, { slug: this.slug, runId: this.runId, nodeId });
+      outcome = await this.deps.classifyNodeOutcome!(text, { slug: this.slug, runId: this.runId, nodeId, sessionId });
     } catch {
       outcome = null;
     }
@@ -976,7 +976,7 @@ class ActiveRun {
   private async classifyUnparsedVerdict(text: string): Promise<void> {
     const nodeIds = this.spec.nodes.map((n) => n.id);
     const outcome = await classifyVerdictWithDecision(text, nodeIds, (request) =>
-      this.deps.decide!(request, { slug: this.slug, runId: this.runId }),
+      this.deps.decide!(request, { slug: this.slug, runId: this.runId, sessionId: this.opts.orchestratorSessionId }),
     );
     if (this.runStatus !== 'verifying') return;
     try {
@@ -1052,7 +1052,7 @@ class ActiveRun {
     let nodes: string[] | null = null;
     try {
       const candidates = this.spec.nodes.map((n) => ({ id: n.id, description: `${n.title ?? n.id}: ${n.prompt ?? ''}`.trim() }));
-      nodes = await this.deps.pickRepairNodes!(reason, candidates, { slug: this.slug, runId: this.runId });
+      nodes = await this.deps.pickRepairNodes!(reason, candidates, { slug: this.slug, runId: this.runId, sessionId: this.opts.orchestratorSessionId });
     } catch {
       nodes = null;
     }

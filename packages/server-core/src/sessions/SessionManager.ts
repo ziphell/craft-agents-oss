@@ -114,6 +114,7 @@ import { buildTweaksToolCallbacks } from '../tweaks/tool-callbacks'
 import { buildMcpSourceToolCallbacks } from '../sources/mcp-source-tool-callbacks'
 import { requestDirtyDocumentFlush, requestOfficeEdit } from '../handlers/rpc/office'
 import { buildDecisionToolCallbacks } from '../decisions/tool-callbacks'
+import { setDecisionEgressResolver, type DecisionEgressContext, type DecisionOutgoing } from '../decisions/egress'
 import { buildServersFromSources as buildServersFromSourcesShared } from '../sources/build-servers'
 import { ConfigWatcher, type ConfigWatcherCallbacks } from '@craft-agent/shared/config'
 import { getValidClaudeOAuthToken } from '@craft-agent/shared/auth'
@@ -3082,6 +3083,13 @@ export class SessionManager implements ISessionManager {
     setLargeResultFilter(buildLargeResultFilter({ log: (line) => sessionLog.info(line) }))
     // Guarded mode behaves as Ask while its risk check cannot run (decision layer or feature off).
     setGuardedModeActiveResolver(() => isDecisionFeatureActive('guardedMode'))
+    // Decision calls (Jev) are outbound: the request is masked under the session's switch, and
+    // each call is recorded in that session's trace. Resolving lazily keeps a settings change
+    // from needing a restart, and an unknown session fails closed instead of sending unmasked.
+    setDecisionEgressResolver(async (sessionId) => {
+      const managed = this.sessions.get(sessionId)
+      return managed ? this.decisionEgressFor(managed) : undefined
+    })
 
     try {
       // Backfill missing `models` arrays on existing LLM connections
@@ -3295,6 +3303,35 @@ export class SessionManager implements ISessionManager {
       settings,
     )
     return { settings, runtime }
+  }
+
+  /**
+   * What a decision call may send from this session, and where that call is recorded.
+   *
+   * The decision layer is outbound like any model call, so masking comes first and trace second.
+   * A masking runtime that will not open makes this throw: the caller then skips the decision
+   * (behave as before) instead of sending the request unmasked.
+   */
+  private async decisionEgressFor(managed: ManagedSession): Promise<DecisionEgressContext> {
+    const { settings, runtime } = await this.maskingContextFor(managed)
+    return {
+      sessionId: managed.id,
+      traceDir: join(getSessionStoragePath(managed.workspace.rootPath, managed.id), 'llm'),
+      ...(settings.enabled && runtime
+        ? {
+            maskRequest: async (request: DecisionOutgoing) => {
+              // State and question text both leave, so both are masked. Decision keys are
+              // feature-specific (`message`, `command`, `goal`, …), so every string is a
+              // detection target rather than "known values only". Background advice never
+              // blocks a turn: a field that cannot be masked becomes a visible marker.
+              const result = await runtime.mask(request, { onFailure: 'redact', unknownKeys: 'full' })
+              return result.ok
+                ? { ok: true as const, request: result.masked.payload }
+                : { ok: false as const, message: result.failure.message }
+            },
+          }
+        : {}),
+    }
   }
 
   /**

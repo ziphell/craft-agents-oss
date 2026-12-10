@@ -7,7 +7,7 @@
 
 export interface TraceEntryLike {
   id: string
-  kind: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
+  kind: 'request' | 'response' | 'tool' | 'egress' | 'compaction' | 'decision'
   ts: string
   model?: string
   bytes: number

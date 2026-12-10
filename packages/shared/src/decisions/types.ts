@@ -11,7 +11,9 @@
  *    prompt into an allow because of a decision answer.
  * 2. Fail closed: any failure, timeout or low confidence yields the behaviour
  *    the app had before the decision layer existed.
- * 3. State is never logged. Records carry a sha256 digest and a byte count.
+ * 3. Records never carry the state. `decisions.jsonl` holds a sha256 digest and a byte
+ *    count; the masked state that was actually sent lives in the session trace (kind
+ *    `decision`), linked by the record id. Masking runs before the state leaves.
  * 4. The model id is pinned per provider; the model the server reports is
  *    recorded on every call.
  * 5. Every call writes a decision record (see records.ts).

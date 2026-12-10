@@ -14,7 +14,8 @@ export type TaskVerdictDeciderDeps = DecisionPointDeps
 
 export function buildTaskVerdictDecider(deps: TaskVerdictDeciderDeps = {}): TaskDecisionFn {
   return async (request, context) => {
-    const decide = await openDecisionPoint({ ...deps, feature: 'taskVerdicts', record: 'task_verdict' })
+    // `sessionId` is what lets the call be masked under that session's switch and traced there.
+    const decide = await openDecisionPoint({ ...deps, feature: 'taskVerdicts', record: 'task_verdict', sessionId: context.sessionId })
     if (!decide) return null
     return decide(request, { slug: context.slug, runId: context.runId, questions: Object.keys(request.questions).length })
   }

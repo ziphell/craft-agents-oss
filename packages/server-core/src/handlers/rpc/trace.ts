@@ -59,8 +59,8 @@ export function registerTraceHandlers(server: RpcServer, deps: HandlerDeps): voi
       request: {
         sessionId: string
         limit?: number
-        kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
-        origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction'
+        kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction' | 'decision'
+        origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction' | 'decision'
       },
     ) => {
       const dir = traceDir(deps, request.sessionId)
@@ -104,6 +104,8 @@ export function registerTraceHandlers(server: RpcServer, deps: HandlerDeps): voi
         compactionTrigger: entry.compactionTrigger,
         tokensBefore: entry.tokensBefore,
         tokensAfter: entry.tokensAfter,
+        decisionFeature: entry.decisionFeature,
+        decisionId: entry.decisionId,
         preview: elideBytes((entry.addedText ?? '').slice(0, 400)).replace(/\s+/g, ' '),
       }))
       return { ok: true, entries, total, summary }

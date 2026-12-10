@@ -1069,18 +1069,18 @@ export interface ElectronAPI {
   traceList(request: {
     sessionId: string
     limit?: number
-    kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
-    origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction'
+    kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction' | 'decision'
+    origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction' | 'decision'
   }): Promise<{
     ok: boolean
     entries?: Array<{
       id: string
       for?: string
-      kind: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
+      kind: 'request' | 'response' | 'tool' | 'egress' | 'compaction' | 'decision'
       ts: string
       model?: string
       backend?: string
-      origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction'
+      origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction' | 'decision'
       parentRequestId?: string
       /** On a drill-down opened inside a tool call: the model's `tool_use` id. */
       parentToolUseId?: string
@@ -1105,6 +1105,9 @@ export interface ElectronAPI {
       compactionTrigger?: 'manual' | 'auto'
       tokensBefore?: number
       tokensAfter?: number
+      /** On a decision entry: which host feature asked, and the decisions.jsonl record it produced. */
+      decisionFeature?: string
+      decisionId?: string
       preview: string
     }>
     /** Entries matching the filter, before the page cap. */
@@ -1123,7 +1126,7 @@ export interface ElectronAPI {
   traceEntry(request: { sessionId: string; id: string }): Promise<{
     ok: boolean
     id?: string
-    kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
+    kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction' | 'decision'
     ts?: string
     text?: string
     message?: string

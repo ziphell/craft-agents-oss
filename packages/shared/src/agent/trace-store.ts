@@ -74,7 +74,7 @@ export interface TraceStoreOptions {
  * background job (`subagent` is a Claude Task run). `parentRequestId` / `parentToolUseId` point at
  * the span or tool call they belong to.
  */
-export type TraceOrigin = 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction';
+export type TraceOrigin = 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction' | 'decision';
 
 /**
  * Identity fields a span may carry when it is not simply "this conversation, main agent".
@@ -138,11 +138,15 @@ export interface TraceMeta extends TraceSpanIdentity {
   tokensAfter?: number;
   /** On a `spawn_session` tool entry: the conversation it created (cross-session link). */
   childSessionId?: string;
+  /** On a decision entry: which host feature asked (`adaptive_thinking`, `decide_tool`, …). */
+  decisionFeature?: string;
+  /** On a decision entry: the `decisions.jsonl` record it produced, so the two ledgers join. */
+  decisionId?: string;
 }
 
 export interface TraceEntry extends TraceMeta {
-  /** `request` (default), `response`, a `tool` execution, a tool's `egress`, or a compaction boundary. */
-  kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction';
+  /** `request` (default), `response`, a `tool` execution, a tool's `egress`, a compaction boundary, or one decision call. */
+  kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction' | 'decision';
   /** On a response: the `id` of the request it answers. */
   for?: string;
   /** On a response: how the stream ended, and what it cost. */
@@ -562,7 +566,7 @@ export function appendResponse(
  * next model request, which a stopped conversation never makes.
  */
 async function appendToolNow(
-  kind: 'tool' | 'egress' | 'compaction',
+  kind: 'tool' | 'egress' | 'compaction' | 'decision',
   idPrefix: string,
   requestId: string | undefined,
   body: Buffer,
@@ -634,6 +638,25 @@ export function appendCompaction(
   options: TraceStoreOptions,
 ): Promise<TraceEntry | undefined> {
   return enqueueWrite(options.dir, () => appendToolNow('compaction', 'c', requestId, body, meta, options));
+}
+
+/**
+ * Queue one decision-model call.
+ *
+ * A decision call is its own span: the agent never sees it, it has no request chain to join, and
+ * it must never become the base of the next request (a decision body shares no prefix with a
+ * model payload). One entry holds both sides — the masked state and questions that were sent,
+ * and the typed answers that came back — so a reader does not have to correlate two files. The
+ * model/usage/outcome bookkeeping still lives in `decisions.jsonl`; `decisionId` links the two.
+ */
+export function appendDecision(
+  body: Buffer,
+  meta: TraceMeta,
+  options: TraceStoreOptions,
+): Promise<TraceEntry | undefined> {
+  // The decision writer is not on the agent's trace hook, so it reads the one switch itself.
+  const enabled = options.enabled ?? process.env.CRAFT_TRACE_REQUESTS !== '0';
+  return enqueueWrite(options.dir, () => appendToolNow('decision', 'd', undefined, body, meta, { ...options, enabled }));
 }
 
 export interface TraceReadResult {

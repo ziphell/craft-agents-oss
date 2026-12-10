@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildDecisionToolCallbacks } from './tool-callbacks'
+import { flushTraceWrites, listTrace, readTrace } from '@craft-agent/shared/agent'
 import {
   DecisionError,
   DecisionRecorder,
@@ -148,5 +149,61 @@ describe('decision tool callbacks', () => {
     expect(result.error.kind).toBe('invalid_request')
     expect(called).toBe(false)
     expect(new DecisionError('timeout', 'x').kind).toBe('timeout')
+  })
+
+  it('masks the state before it leaves and traces the masked call', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-decide-'))
+    try {
+      const traceDir = join(dir, 'llm')
+      let sent: Record<string, unknown> | undefined
+      const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+        sent = JSON.parse(String(init?.body)) as Record<string, unknown>
+        return new Response(JSON.stringify({
+          model: 'jev-1.13.0',
+          answers: { topic: { type: 'choice', choice: 'billing', confidence: 0.9, probabilities: { billing: 0.95, shipping: 0.05 } } },
+          usage: { input_tokens: 4, output_tokens: 1 },
+        }), { status: 200 })
+      }) as unknown as typeof fetch
+      const callbacks = buildDecisionToolCallbacks({
+        sessionId: 'sess-1',
+        resolveClient: async () => resolutionWith(fetchImpl),
+        recorder: new DecisionRecorder({ path: join(dir, 'decisions.jsonl') }),
+        egress: {
+          sessionId: 'sess-1',
+          traceDir,
+          maskRequest: async (request) => ({ ok: true, request: { ...request, state: '⟦PER-1⟧ needs a refund' } }),
+        },
+      })
+
+      const result = await callbacks.decide({ state: '张伟 needs a refund', questions: QUESTIONS })
+      expect(result.ok).toBe(true)
+      expect(sent?.state).toBe('⟦PER-1⟧ needs a refund')
+
+      await flushTraceWrites()
+      const { entries } = await listTrace(traceDir, {})
+      const decision = entries.find((entry) => entry.kind === 'decision')!
+      expect(decision.decisionFeature).toBe('decide_tool')
+      expect(decision.decisionId).toBeTruthy()
+      const [read] = await readTrace(traceDir, { id: decision.id })
+      const body = JSON.parse(read!.body.toString('utf8')) as Record<string, unknown>
+      expect(body.state).toBe('⟦PER-1⟧ needs a refund')
+      expect(body.answers).toBeTruthy()
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses to call the provider when the state cannot be masked', async () => {
+    let called = false
+    const fetchImpl = (async () => { called = true; return new Response('{}') }) as unknown as typeof fetch
+    const callbacks = buildDecisionToolCallbacks({
+      sessionId: 's',
+      resolveClient: async () => resolutionWith(fetchImpl),
+      recorder: new DecisionRecorder({ path: join(mkdtempSync(join(tmpdir(), 'craft-decide-')), 'd.jsonl') }),
+      egress: { sessionId: 's', maskRequest: async () => ({ ok: false, message: 'no masker' }) },
+    })
+    const result = await callbacks.decide({ state: '张伟', questions: QUESTIONS })
+    expect(result).toEqual({ ok: false, error: { kind: 'unavailable', message: 'no masker' } })
+    expect(called).toBe(false)
   })
 })

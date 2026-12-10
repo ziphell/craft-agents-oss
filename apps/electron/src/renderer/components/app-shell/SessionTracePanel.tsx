@@ -36,11 +36,11 @@ import {
 interface Entry {
   id: string
   for?: string
-  kind: 'request' | 'response' | 'tool' | 'egress' | 'compaction'
+  kind: 'request' | 'response' | 'tool' | 'egress' | 'compaction' | 'decision'
   ts: string
   model?: string
   backend?: string
-  origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction'
+  origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction' | 'decision'
   parentRequestId?: string
   /** On a drill-down opened inside a tool call: the model's `tool_use` id. */
   parentToolUseId?: string
@@ -68,6 +68,9 @@ interface Entry {
   compactionTrigger?: 'manual' | 'auto'
   tokensBefore?: number
   tokensAfter?: number
+  /** On a decision entry: which host feature asked, and the decisions.jsonl record it produced. */
+  decisionFeature?: string
+  decisionId?: string
   preview: string
 }
 
@@ -77,11 +80,12 @@ const KIND_STYLES: Record<Entry['kind'], string> = {
   tool: 'bg-amber-500/15 text-amber-600',
   egress: 'bg-violet-500/15 text-violet-600',
   compaction: 'bg-sky-500/15 text-sky-600',
+  decision: 'bg-teal-500/15 text-teal-600',
 }
 
-const KINDS: Array<Entry['kind']> = ['request', 'response', 'tool', 'egress', 'compaction']
+const KINDS: Array<Entry['kind']> = ['request', 'response', 'tool', 'egress', 'compaction', 'decision']
 const ORIGINS: Array<NonNullable<Entry['origin']>> = [
-  'main', 'call_llm', 'mini', 'understand', 'ask_model', 'asr', 'tts', 'subagent', 'compaction',
+  'main', 'call_llm', 'mini', 'understand', 'ask_model', 'asr', 'tts', 'subagent', 'compaction', 'decision',
 ]
 /** One page of rows; "load more" grows this, as a log table's page size does. */
 const PAGE_SIZE = 200
@@ -684,6 +688,8 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
                   {current.toolUseId && <span className="font-mono">{current.toolUseId}</span>}
                   {current.egressTarget && <span>egress:{current.egressTarget}</span>}
                   {current.compactionTrigger && <span>compaction:{current.compactionTrigger}</span>}
+                  {current.decisionFeature && <span>decision:{current.decisionFeature}</span>}
+                  {current.decisionId && <span className="font-mono">{current.decisionId}</span>}
                   {current.tokensBefore !== undefined && <span>tokens:{current.tokensBefore}</span>}
                   {current.tokensAfter !== undefined && <span>tokens→{current.tokensAfter}</span>}
                   {current.origin && <span>origin:{current.origin}</span>}
@@ -1020,7 +1026,9 @@ export function SessionTracePanel({ sessionId }: { sessionId: string }) {
                                 ? ` (${entry.tokensBefore ?? '?'} → ${entry.tokensAfter ?? '?'} tokens)`
                                 : ''
                             }`
-                          : entry.addedText?.trim() || entry.preview || entry.model || entry.id}
+                          : entry.kind === 'decision'
+                            ? `${entry.decisionFeature ?? 'decision'}${entry.model ? ` · ${entry.model}` : ''}`
+                            : entry.addedText?.trim() || entry.preview || entry.model || entry.id}
                   </div>
                   <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
                     {entry.placeholders && (

@@ -49,6 +49,7 @@ trace 是一棵用 id 连起来的 span 树，不是单条“请求”：
 - `compaction`：一次上下文压缩的边界。压缩请求属于 provider，两边都拿不到完整的内部请求；能如实记录的是触发方式（manual/auto）与前后 token，Pi 还暴露摘要正文，Claude SDK 不暴露。`origin` 固定为 `compaction`：自动压缩挂在当轮请求下，手动压缩是一次独立操作，作为自己的根 span 存在（LangSmith 的 root run）。
 - `mini` / `ask_model` / `asr`：摘要、标题、understand 的最终问答、语音识别这些会话内的模型调用，以 `origin` 的下钻出现；`asr` 覆盖本地与云端两条路径。一次工具调用若会发起多个模型调用（`understand_tool` → ASR → 回答），先由 `traceDrillDownStart` 开一个包装 span（`origin=understand`），内层调用带 `parentRequestId` 挂在它下面，收尾用 `traceDrillDownEnd`；包装 span 自己带 `parentToolUseId`（即该调用的 `tool_use` id），面板通过工具条目的 `toolUseId` 把它挂到 `tool` 下面。`asr_tool` 的单次识别同理，直接以 `parentToolUseId` 挂在它的工具条目下。
 - `subagent`：Claude 的 Task / Agent 子代理运行。`SubagentStart` 开一个 `origin=subagent` 的 span，以 Task 工具条目的 `toolUseId` 为父（`parentToolUseId`）；开启 `forwardSubagentText` 后，带 `parent_tool_use_id` 的子代理回答写入该 span，子代理内部的工具调用与外发条目也带 `agentId` 并挂在它下面。子代理的 provider 请求本身不暴露，span 的 request 是合成占位（agent 类型 + id），回答取 `last_assistant_message`。
+- `decision`：决策层调用（`decide` 工具与宿主侧的 adaptive thinking、task verdict、semantic labels、guarded mode 等）。一次调用一条 `kind: 'decision'`，自己就是根 span，不挂某一轮；body 同时存掩码后的 state、questions 与类型化回答（§4.3）。
 - 跨会话：`spawn_session` 的子会话是独立 session，自带一份 trace；父 trace 的 `spawn_session` 工具条目带 `childSessionId`，子会话说所有条目带 `sessionId` / `parentSessionId`，两边独立但可互跳。
 - PII/掩码：`placeholders`、工具两侧字段、`MaskingError` / withheld 结果；这些是“中间过程”的证据，而不是事后重扫。
 
@@ -69,6 +70,7 @@ sessions/<id>/llm/
     t_1c9e77aa.zst          # 工具执行体：{ input, maskedInput?, result, modelResult? }
     e_9a3c1b2d.zst          # 工具外发体：{ target, tool, input, maskedInput? }
     c_7f2a90de.zst          # 压缩边界体：{ trigger, tokensBefore?, tokensAfter?, summary?, detail? }
+    d_4b8e1f02.zst          # 决策调用体：{ feature, provider, model, decisionId, state(掩码后), questions, answers?, usage?, latencyMs?, error? }
 ```
 
 body 一律 **zstd** 压缩；低于压缩阈值的片段原样存，读取时用 zstd 的 magic 区分。
@@ -206,6 +208,18 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 
 一轮之内的工具调用仍挂在同一个 request id 下；这里的"上一轮"指上一次用户输入，不是同一次模型调用。
 
+### 4.3 决策调用（Jev）
+
+决策层（`decide` 工具，以及宿主侧的 adaptive thinking、task verdict、semantic labels、guarded mode、risk badges 等）同样是出站模型调用，所以同样留痕，只是形状不同：
+
+- `kind: 'decision'`，`id` 以 `d_` 开头，`origin: 'decision'`。body 一次装下两侧：`{ feature, provider, model, decisionId, state, questions, answers?, usage?, latencyMs?, error? }`。
+- `state` 与 `questions` 都是**掩码之后**真正发给 provider 的那份。开关打开时，整个请求先经会话的 masking runtime（`unknownKeys: 'full'`：决策 state 的键是各 feature 自己的 `message` / `command` / `goal`…，而 `instructions` / `criteria` 里也会带任务描述和 agent 写的文字，不能只掩 state）；掩不掉就**不发**，该决策点退回旧行为，绝不发原文。
+- 回答是类型化的 `choice` / `score` / `noul`（选项键与概率），没有自由文本，原样存。
+- **不参与前缀链**：决策 body 与模型 payload 没有公共前缀，若混进链会让下一轮请求退化为整份。它按工具条目的方式链外写入，因此按天剪枝仍然安全。
+- **永远是自己的根 span**，不挂某一轮：宿主侧的决策发生在轮次之外（turn start、label、verdict），`decide` 工具那条已在 `tool`/`egress` 条目里，本身不需要父子关系。
+- `decisionId` 指向 `decisions.jsonl` 中的同一行。trace 是 payload 快照，账本是指标与归因（model / usage / outcome / follow-up），两者用 id 对齐，不再互相复制。
+- 掩码开且宿主给不出 masker（会话未知、runtime 打不开）时 fail closed：不调 provider，不写 trace。没有 session 的决策点（设置页的常量健康探测）不写。
+
 ---
 
 ## 5. 生命周期
@@ -272,7 +286,7 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 - **不做合规审计**。没有单独的审计账本（已移除，见 §1.2）；要外发的证明从索引行聚合，body 不外发。
 - **不做加密**。trace 与 `session.jsonl` 同级敏感，都靠"本机 + 随会话删除"；给它单独加密只会制造一个"以为安全了"的错觉。要加密的话，应该连会话一起做。
 - **不做跨会话聚合**。按天、按会话聚合索引行（`rg`/jq 即可）是使用方式，不是本模块的职责。
-- **不并入决策层调用**。`decide`、task verdicts、semantic labels、guarded mode 在宿主侧直接调模型，已有自己的 `decisions.jsonl`（sha256 + 字节数，不含正文）；把两份账合并只会制造第二个真相。会话 trace 的边界是 agent 进程发起的模型调用。
+- **不把决策账本并进 trace**。`decide`、task verdicts、semantic labels、guarded mode 的**指标**（model、usage、outcome/follow-up）仍只写在 `decisions.jsonl`（sha256 + 字节数，不含正文）；trace 只保存这次调用的 **payload 快照**（掩码后的 state + 类型化回答），两边用 `decisionId` 关联。合并成一份账只会制造第二个真相。
 - **模型请求不做"脱敏后再存"**。请求体存的就是模型看到的那份（已掩码）；再掩一次会让"模型到底看到什么"变得不可知。工具条目是明确的例外：它同时存真值与掩码值，因为要同时回答"执行成功"与"掩码生效"。
 
 ---
@@ -292,6 +306,7 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 | `pi-agent.ts` `mask_tool_result_request` | 子进程带上 `toolCallId`；主进程在掩码前缓存原始返回 |
 | `pi-agent.ts` `tool_result` | 写 `traceTool`：`input` / `maskedInput` / `result` / `modelResult`；`abort` / `forceAbort` 写 `interrupted` |
 | 两个后端 | 主轮失败/停止/截断：`traceTurnFailure` 写 `error` / `truncated` 的 response 并带 `ms`；压缩：`traceCompaction` 写 `kind: 'compaction'` 边界；多调用工具：`traceDrillDownStart` / `traceDrillDownEnd` 包一层，内层下钻带 `parentRequestId` |
+| 决策层（宿主 + `decide` 工具） | `maskDecisionState`（掩码开关打开时）→ `SystemOneClient.decide` → `traceDecisionCall`：一条 `kind: 'decision'`，带掩码后的 state、questions、类型化 answers 与 `decisionId` |
 
 请求 id 先生成、写入延后；回答会等对应请求写完再落盘，保证 `request → response → tool` 的顺序。
 
@@ -311,7 +326,8 @@ agent 循环每轮重发同一份前缀，所以请求体是**追加序列**。�
 | 子代理（Claude Task） | ✅ `SubagentStart` / `Stop` 开收 `origin=subagent` span；`forwardSubagentText` 把子代理回答写进该 span，工具/外发条目带 `agentId` 并挂在它下面；provider 内部请求不可见，request 为合成占位 |
 | 跨会话链接 | ✅ 每条条目带 `sessionId` / `parentSessionId`；`spawn_session` 工具条目从结果里读取 `childSessionId`，两份 trace 独立但可互跳 |
 | 压缩 | ✅ `kind: 'compaction'`、`origin=compaction`：trigger + 前后 token；自动压缩挂当轮，手动压缩是独立根 span；Pi 另有摘要正文，Claude SDK 只有边界 |
-| 会话内模型调用边界 | ✅ agent 进程内的 `call_llm` / mini / understand / ASR；决策层（`decide`、task verdicts、semantic labels、guarded mode）留在自己的 `decisions.jsonl`，不并入会话 trace |
+| 会话内模型调用边界 | ✅ agent 进程内的 `call_llm` / mini / understand / ASR；决策层的调用以 `kind: 'decision'` 记录掩码后的 payload，指标仍留在 `decisions.jsonl`，用 `decisionId` 对齐 |
+| 决策层出站（Jev） | ✅ 所有决策点共用 `resolveDecisionEgress`：掩码开后请求（state + questions）先过会话 masker（`full` 检测），掩不掉就 fail closed；`decide` 工具与宿主侧的点都写 trace，无 session 的常量探测除外 |
 | PII / 掩码过程 | ✅ `placeholders` + 工具两侧字段 + refused/withheld；不做事后重扫 |
 | 工具执行 | ✅ `kind: 'tool'`，`tool_result` / `interrupted` |
 | 工具请求/结果双份 | ✅ `input` / `maskedInput` / `result` / `modelResult`，同一 `toolUseId` 对应 |

@@ -5,13 +5,15 @@
  * semantic labels, turn outcomes, ...) goes through `openDecisionPoint`:
  *
  *   1. resolve a client: Settings switch → the feature's toggle → key → endpoint;
- *   2. decide under the user's background deadline (`decisionLayer.deadlineMs`)
- *      unless the request sets its own, and under at least `DECISION_COLD_DEADLINE_MS`
- *      when the provider has not answered for `DECISION_COLD_AFTER_MS` (a cold start);
- *   3. record every call (feature tag, question keys, answers, state hash, never
- *      the state itself);
- *   4. return `null` on any failure so the caller keeps its pre-decision behaviour;
- *   5. `recordDecisionOutcome(result, ...)` then records what the point did with the
+ *   2. mask the request (state and question text) when the session's masking switch is on —
+ *      a refusal means "behave as before", never "send it anyway";
+ *   3. decide under the user's background deadline (`decisionLayer.deadlineMs`) unless the
+ *      request sets its own, and under at least `DECISION_COLD_DEADLINE_MS` when the provider
+ *      has not answered for `DECISION_COLD_AFTER_MS` (a cold start);
+ *   4. record every call (feature tag, question keys, answers, request hash in decisions.jsonl)
+ *      and write the masked request + answers to the session's trace, joined by the record id;
+ *   5. return `null` on any failure so the caller keeps its pre-decision behaviour;
+ *   6. `recordDecisionOutcome(result, ...)` then records what the point did with the
  *      answer (an outcome line joined to the decision by id), so usage can be judged
  *      without re-deriving thresholds from the code; `recordDecisionFollowUp` adds what
  *      turned out later (was the suggested source used?), which is what tunes a threshold.
@@ -34,6 +36,12 @@ import {
   type DecisionResult,
   type ResolveDecisionClientOptions,
 } from '@craft-agent/shared/decisions'
+import {
+  maskDecisionRequest,
+  resolveDecisionEgress,
+  traceDecisionCall,
+  type DecisionEgressContext,
+} from './egress'
 
 /** Ask a resolved decision point. `null` means no answer: behave as before. `signal` cancels the call. */
 export type DecisionPointFn = (request: DecisionRequest, meta?: Record<string, unknown>, signal?: AbortSignal) => Promise<DecisionResult | null>
@@ -45,6 +53,8 @@ export interface DecisionPointDeps {
   recorder?: DecisionRecorder
   /** Clock for the cold-start check, in ms. */
   now?: () => number
+  /** Test seam: where this point may send, instead of the host's per-session resolver. */
+  egress?: DecisionEgressContext
 }
 
 export interface DecisionPointOptions extends DecisionPointDeps {
@@ -95,25 +105,68 @@ export async function openDecisionPoint(options: DecisionPointOptions): Promise<
   const { client, provider, endpoint, settings } = resolution.value
   const recorder = options.recorder ?? getDecisionRecorder()
   const now = options.now ?? Date.now
+  let egress: DecisionEgressContext | undefined
+  try {
+    egress = options.egress ?? (await resolveDecisionEgress(options.sessionId))
+  } catch (error) {
+    options.log?.(`${tag} egress unavailable: ${errorMessage(error)}`)
+    return null
+  }
+  if (egress?.blocked) {
+    options.log?.(`${tag} skipped: no session to check masking against`)
+    return null
+  }
   return async (request, meta, signal) => {
     const startedAt = performance.now()
     const lastAnswer = lastAnsweredAt.get(provider)
     const coldStart = lastAnswer === undefined || now() - lastAnswer >= DECISION_COLD_AFTER_MS
-    const base = { feature: options.record, provider, model: endpoint.model, questions: request.questions, sessionId: options.sessionId, meta, coldStart }
+    // The request leaves the process: with masking on it must be masked first — state and
+    // question text alike. A refusal means "behave as before", never "send it anyway".
+    const masked = await maskDecisionRequest(egress, { state: request.state, questions: request.questions }, options.log)
+    if (!masked.ok) {
+      options.log?.(`${tag} not sent: ${masked.message}`)
+      return null
+    }
+    const outgoing = { ...request, state: masked.request.state, questions: masked.request.questions }
+    const base = { feature: options.record, provider, model: endpoint.model, questions: outgoing.questions, sessionId: options.sessionId, meta, coldStart }
+    let result: DecisionResult
     try {
       const requested = request.deadlineMs ?? settings.deadlineMs
       const deadlineMs = Math.min(coldStart ? Math.max(requested, DECISION_COLD_DEADLINE_MS) : requested, options.maxDeadlineMs ?? Number.POSITIVE_INFINITY)
-      const result = await client.decide({ ...request, deadlineMs }, signal)
-      lastAnsweredAt.set(provider, now())
-      const record = buildDecisionRecord({ ...base, result })
-      void recorder.append(record)
-      recordHandles.set(result, { record, recorder })
-      return result
+      result = await client.decide({ ...outgoing, deadlineMs }, signal)
     } catch (error) {
-      void recorder.record({ ...base, error, latencyMs: Math.round(performance.now() - startedAt) })
+      const latencyMs = Math.round(performance.now() - startedAt)
+      const failure = buildDecisionRecord({ ...base, error, latencyMs })
+      void recorder.append(failure)
+      traceDecisionCall(egress, {
+        feature: options.record,
+        provider,
+        model: endpoint.model,
+        state: outgoing.state,
+        questions: outgoing.questions,
+        latencyMs,
+        ...(failure.id ? { decisionId: failure.id } : {}),
+        ...(failure.error ? { error: failure.error } : {}),
+      })
       options.log?.(`${tag} failed: ${errorMessage(error)}`)
       return null
     }
+    lastAnsweredAt.set(provider, now())
+    const record = buildDecisionRecord({ ...base, result })
+    void recorder.append(record)
+    recordHandles.set(result, { record, recorder })
+    traceDecisionCall(egress, {
+      feature: options.record,
+      provider,
+      model: endpoint.model,
+      state: outgoing.state,
+      questions: outgoing.questions,
+      answers: result.answers,
+      usage: result.usage,
+      latencyMs: result.latencyMs,
+      ...(record.id ? { decisionId: record.id } : {}),
+    })
+    return result
   }
 }
 

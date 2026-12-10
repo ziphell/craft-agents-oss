@@ -109,7 +109,7 @@ export class MaskingRuntime {
    */
   async mask<T>(
     payload: T,
-    options: { onFailure?: 'refuse' | 'redact' } = {},
+    options: { onFailure?: 'refuse' | 'redact'; unknownKeys?: 'known' | 'full' } = {},
   ): Promise<MaskPayloadResult<T>> {
     const result = await maskPayload(payload, {
       ...this.layers(),
@@ -119,6 +119,7 @@ export class MaskingRuntime {
       // known-value replacement could mangle a description over a coincidental word. `name`
       // and schema are never touched either, which keeps the tool callable.
       descriptions: 'skip',
+      ...(options.unknownKeys ? { unknownKeys: options.unknownKeys } : {}),
       ...(options.onFailure ? { onFailure: options.onFailure } : {}),
     });
     if (result.ok) await this.commit(result.masked.map);
