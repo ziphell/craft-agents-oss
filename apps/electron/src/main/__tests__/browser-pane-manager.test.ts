@@ -2821,6 +2821,26 @@ describe('BrowserPaneManager', () => {
     expect(parking.getBounds().x).toBe(400)
   })
 
+  // Re-showing a layered window (or re-applying its mouse flags) can drop the alpha on Windows, and
+  // then the cover is a full-size grey rectangle over the page it was parked behind. Every show path
+  // says "transparent" again.
+  it('says the parking window is transparent again after it is shown, and after a restore', () => {
+    manager.createInstance('parking-opacity-again')
+    const instance = (manager as any).instances.get('parking-opacity-again')
+    instance.tabs[0].currentUrl = 'https://front.example.com/'
+    manager.createTab('parking-opacity-again', { url: 'https://behind.example.com/', activate: false })
+    const parking = instance.parkingWindow
+    expect(parking).toBeTruthy()
+    parking.setOpacity.mockClear()
+
+    parking._emit('show')
+    expect(parking.setOpacity).toHaveBeenCalledWith(0)
+
+    parking.setOpacity.mockClear()
+    parking.minimize()
+    expect(parking.setOpacity).toHaveBeenCalledWith(0)
+  })
+
   /**
    * A tab that is not on screen keeps the viewport it has, because it is not in the person's window
    * at all: it lives in the parking window, so what an agent measured there — the page's layout, its

@@ -2712,10 +2712,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // captured or streamed it stays awake, and the same predicate says so.
     const leaving = activeTab(instance)
     instance.activeTabId = tab.id
-    if (leaving.id !== tab.id) this.applyTabLifecycle(instance, leaving)
     this.keepTabLive(tab)
     this.forceCloseToolbarMenu(instance, 'tab-switch')
     this.layoutAllViews(instance)
+    // Parked first, judged second: while its view was still a child of the window it counted as on
+    // screen (the structural rule in `tabMustStayLive`) and could not sleep. It is in the parking
+    // stack now, so it sleeps in the same tick it left — unless it is held, captured or streamed.
+    if (leaving.id !== tab.id) this.applyTabLifecycle(instance, leaving)
     this.updateNativeOverlayState(instance)
     this.emitStateChange(instance)
     this.pushToolbarState(instance)
@@ -7784,7 +7787,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // taking clicks: the cover is a full-size view, so a missed pass-through would swallow the
     // person's mouse over its whole rectangle. The window-level flag is the only pass-through a
     // `WebContentsView` has.
-    parking.on('show', () => parking.setIgnoreMouseEvents(true))
+    parking.on('show', () => {
+      parking.setIgnoreMouseEvents(true)
+      // Showing a layered window — or re-applying its mouse flags — can drop the alpha on Windows.
+      // Re-assert it: the cover is a full-size opaque view, so a parking window that came back
+      // opaque is a grey rectangle over the page it was parked behind.
+      if (!this.parkingOffDisplay.has(parking)) this.reassertParkingOpacity(parking)
+    })
     if (!transparent) this.keepOffEveryDisplay(parking)
     this.watchDisplays()
     // Where it *is*, not where it was asked to go: the desktop caps that on Windows, and the log is
@@ -7824,9 +7833,22 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       // Windows, `show` drops `setIgnoreMouseEvents`, and a parking window that takes clicks is the
       // one failure this window cannot have.
       window.setIgnoreMouseEvents(true)
+      // Nor is it being invisible again for the eye: the same re-show / mouse-flag pass can drop a
+      // layered window's alpha, and then the cover is a grey window on the desktop (see
+      // `reassertParkingOpacity`).
+      if (!this.parkingOffDisplay.has(window)) this.reassertParkingOpacity(window)
       window.moveTop()
     }
     this.keepParkingWhereItBelongs(window)
+  }
+
+  /** Say "transparent" again, for a parking window that was shown or re-flagged since it was. */
+  private reassertParkingOpacity(window: BrowserWindow): void {
+    try {
+      window.setOpacity(0)
+    } catch (error) {
+      mainLog.debug(`[browser-pane] parking opacity re-assert ignored: ${String(error)}`)
+    }
   }
 
   /**
@@ -8048,7 +8070,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // inferred from the window reporting no size, which only Windows does while minimized and which
     // would have made this rule platform-shaped by accident.
     if (instance.window.isDestroyed() || instance.window.isMinimized()) return 'parking'
-    if (instance.isVisible) return 'window'
+    // The window's own answer, not the cached flag: a missed `show`/`hide` must not make the
+    // layout park the page the person is looking at (that is a grey page area), and the window is
+    // the only thing that knows whether it is on screen. The flag stays for the hidden-capture
+    // question below, which is about a window that has been shown and is now away.
+    if (instance.isVisible || instance.window.isVisible()) return 'window'
     // Hidden — and the two ways of being hidden are not the same state. A window that has never been
     // on a display is composited nowhere: a capture of it answers at once with "no surface", whatever
     // the platform says about hidden windows (`capture-methods.cjs` — `never-shown` errors
@@ -8142,6 +8168,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // The backstop for the cover's order too: a raise or a park that happened without an event
     // reaching this layer is corrected on the same pass that corrects throttling.
     this.settleParkingCover(instance)
+    // …and the page the window is on must *have* a frame, not merely be allowed to paint. Whatever
+    // drops that frame while nobody touches it — a compositor that evicted it, a window that was
+    // occluded for a moment — one ask on this pass puts it back instead of leaving the tab grey
+    // until someone switches away and back.
+    this.repaintShownTab(instance)
   }
 
   /**
@@ -8159,18 +8190,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * report `visible` for no reason.
    */
   private tabMustStayLive(instance: BrowserInstance, tab: BrowserTab): boolean {
-    if (tab.id === instance.activeTabId && instance.isVisible && this.tabHome(instance, tab) === 'window') {
-      return true
-    }
-    // The tab the window is **on**, and whose view is physically in it, is on screen whatever the
-    // flags say: a missed show/hide event must not let a sweep throttle the page the person is
-    // looking at — that is one way a tab goes grey while nobody is touching it. A tab that has
-    // stopped being the active one is not rescued: it is about to be parked (`layoutAllViews`).
-    if (
-      tab.id === instance.activeTabId &&
-      !instance.window.isDestroyed() &&
-      instance.window.contentView.children.includes(tab.tabView)
-    ) {
+    // The structural rule: a view that is a child of the window is on screen, and throttling it is
+    // the grey page. It does not consult `activeTabId`, `isVisible` or `tabHome` — those are
+    // bookkeeping, and a missed event in any of them used to park or throttle the page the person
+    // was looking at. A tab that stops being shown is moved out first (`activateTab` parks it before
+    // judging it), so this does not keep a hidden tab awake.
+    if (!instance.window.isDestroyed() && instance.window.contentView.children.includes(tab.tabView)) {
       return true
     }
     return this.tabIsBeingWorkedOn(instance, tab)
@@ -8178,7 +8203,18 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   /** Apply the predicate to one tab now — for the events where the answer visibly changes. */
   private applyTabLifecycle(instance: BrowserInstance, tab: BrowserTab): void {
-    this.setTabThrottled(tab, !this.tabMustStayLive(instance, tab))
+    const live = this.tabMustStayLive(instance, tab)
+    if (!live && tab.id === instance.activeTabId) {
+      // Throttling the tab the window is on is exactly the shape of a page that goes grey while the
+      // person is looking at it. It should be impossible (two independent reasons keep it live), so
+      // it is said out loud when it happens — the record is how this is diagnosed.
+      mainLog.warn(
+        `[browser-pane] throttling the tab the window is on instance=${instance.id} tab=${tab.id} ` +
+          `isVisible=${instance.isVisible} home=${this.tabHome(instance, tab)} ` +
+          `inWindow=${instance.window.isDestroyed() ? 'destroyed' : instance.window.contentView.children.includes(tab.tabView)}`,
+      )
+    }
+    this.setTabThrottled(tab, !live)
   }
 
   /** This tab is needed now; the same predicate puts it back to sleep when the reason goes away. */
