@@ -57,9 +57,13 @@ const MARKDOWN_EXTENSIONS = new Set(['md', 'mdx'])
 /** JSON files — rendered in JSONPreviewOverlay or code viewer */
 const JSON_EXTENSIONS = new Set(['json', 'jsonc', 'json5'])
 
-/** Plain text files — rendered as plaintext in code viewer */
+/**
+ * Plain text files — rendered as plaintext in code viewer.
+ * Subtitles (.srt/.vtt) are text here too: cue syntax is storage, and nothing draws it.
+ */
 const TEXT_EXTENSIONS = new Set([
   'txt', 'log', 'csv', 'tsv',
+  'srt', 'vtt',
   'cfg', 'ini', 'conf',
   'env', 'env.local', 'env.development', 'env.production',
   'gitignore', 'gitattributes', 'editorconfig',

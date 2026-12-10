@@ -31,6 +31,11 @@ describe('classifyFile', () => {
     expect(classifyFile('reels/预告.reel')).toEqual({ type: 'reel', canPreview: true })
   })
 
+  it('shows subtitles as text, since nothing draws cue syntax', () => {
+    expect(classifyFile('assets/访谈.srt')).toEqual({ type: 'text', canPreview: true })
+    expect(classifyFile('assets/访谈.vtt')).toEqual({ type: 'text', canPreview: true })
+  })
+
   it('has nothing of its own for an extension it does not know', () => {
     expect(classifyFile('archive.zip')).toEqual({ type: null, canPreview: false })
     expect(classifyFile('README')).toEqual({ type: null, canPreview: false })
