@@ -10,6 +10,7 @@ import { classifyExternalUrl, formatBlockedUrlError, isBrowserUrl } from '@craft
 import { isUsableGitBashPath, validateGitBashPath } from '@craft-agent/server-core/services'
 import { validateFilePath, getWorkspaceAllowedDirs, resolveWorkspacePath } from '@craft-agent/server-core/handlers'
 import type { RpcServer } from '@craft-agent/server-core/transport'
+import type { NativeImage } from 'electron'
 import type { HandlerDeps } from './handler-deps'
 import { applyDefaultZoom } from '../zoom'
 import { registerHtmlOrigin } from '../html-origin'
@@ -92,10 +93,16 @@ const execFileAsync = promisify(execFile)
 async function copyFileToFileClipboard(filePath: string): Promise<void> {
   // Loaded here rather than at module top: this module is imported by tests that have no Electron
   // runtime, and only a real copy needs the desktop clipboard.
-  const { clipboard } = require('electron') as typeof import('electron')
+  const { clipboard, ClipboardItem } = require('electron') as typeof import('electron')
   const url = pathToFileURL(filePath).toString()
   if (process.platform === 'darwin') {
-    clipboard.writeBuffer('public.file-url', Buffer.from(url))
+    // macOS's pasted file is its own pasteboard format, not a standard MIME type — Electron 45
+    // exposes raw platform formats under its `osclipboard` name, with the bytes as the payload.
+    await clipboard.write([
+      new ClipboardItem({
+        'electron application/osclipboard;format="public.file-url"': new Blob([url]),
+      }),
+    ])
     return
   }
   if (process.platform === 'win32') {
@@ -109,7 +116,21 @@ async function copyFileToFileClipboard(filePath: string): Promise<void> {
     )
     return
   }
-  clipboard.writeBuffer('text/uri-list', Buffer.from(`${url}\r\n`))
+  await clipboard.write([new ClipboardItem({ 'text/uri-list': `${url}\r\n` })])
+}
+
+/**
+ * Put a picture on the desktop's clipboard, as a PNG other apps can paste.
+ *
+ * Electron 45's clipboard is the W3C one: a write is a list of `ClipboardItem`s whose payloads are
+ * `Blob`s, and the promise resolves once the data is on the clipboard.
+ */
+async function writeImageToClipboard(image: NativeImage): Promise<void> {
+  const { clipboard, ClipboardItem } = require('electron') as typeof import('electron')
+  const png = image.toPNG()
+  await clipboard.write([
+    new ClipboardItem({ 'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }) }),
+  ])
 }
 
 /**
@@ -118,11 +139,11 @@ async function copyFileToFileClipboard(filePath: string): Promise<void> {
  * `nativeImage` reads the formats Chromium decodes (PNG, JPEG); an image it cannot read is
  * reported rather than leaving the clipboard holding nothing.
  */
-function copyImageToClipboard(filePath: string): void {
-  const { clipboard, nativeImage } = require('electron') as typeof import('electron')
+async function copyImageToClipboard(filePath: string): Promise<void> {
+  const { nativeImage } = require('electron') as typeof import('electron')
   const image = nativeImage.createFromPath(filePath)
   if (image.isEmpty()) throw new Error('This image format cannot be copied')
-  clipboard.writeImage(image)
+  await writeImageToClipboard(image)
 }
 
 /**
@@ -134,13 +155,13 @@ function copyImageToClipboard(filePath: string): void {
  */
 async function copyImageUrlToClipboard(url: string): Promise<void> {
   if (!isBrowserUrl(url)) throw new Error('Only http and https images can be copied')
-  const { clipboard, nativeImage, net } = require('electron') as typeof import('electron')
+  const { nativeImage, net } = require('electron') as typeof import('electron')
   const response = await net.fetch(url)
   if (!response.ok) throw new Error(`The image could not be downloaded (HTTP ${response.status})`)
   const buffer = Buffer.from(await response.arrayBuffer())
   const image = nativeImage.createFromBuffer(buffer)
   if (image.isEmpty()) throw new Error('This image format cannot be copied')
-  clipboard.writeImage(image)
+  await writeImageToClipboard(image)
 }
 
 /**
@@ -401,7 +422,7 @@ export function registerSystemGuiHandlers(server: RpcServer, deps: HandlerDeps):
       const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager }))
       const info = await stat(safePath).catch(() => null)
       if (!info) throw new Error(`Not found: ${path}`)
-      copyImageToClipboard(safePath)
+      await copyImageToClipboard(safePath)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('copyImageToClipboard error:', message)

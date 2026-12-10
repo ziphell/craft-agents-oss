@@ -1790,10 +1790,16 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   /**
    * Whether a window that is not on screen can still be captured where it is.
    *
-   * Not on Windows, where it was measured: a hidden window has no surface, and every path either
-   * refuses or stops answering (`apps/electron/spike/capture-methods.cjs`), so a shot of a hidden
-   * window goes straight to the parked view instead of paying the bound for an answer that is not
-   * coming. On macOS Electron does answer for a hidden window — one that has **been on a display**
+   * Not on Windows, measured twice — Electron 39.2.7 and again on 45.7.0 / Chromium 156
+   * (`spike/capture-methods.cjs`, `spike/hidden-capture-probe.ts`): a **hidden** window never
+   * answers. `capturePage` does not settle for `hidden-after-show` at all (3s bound), Chromium's
+   * `Page.captureScreenshot` does not either, and a window that was never shown fails at once with
+   * `UnknownVizError`. A **minimized** window is a different state and does answer on Windows (the
+   * 45 run: 1350×930) — this constant is named for *hidden* windows for that reason, and a
+   * minimized one's tab is still parked (`tabHome`), because its viewport does not follow
+   * `setBounds` there.
+   *
+   * On macOS Electron does answer for a hidden window — one that has **been on a display**
    * (`hasBeenShown`; a window that was never shown answers nothing on any platform, which is why the
    * parking window is shown at all, so that is a different question from this one) — and that half
    * was measured too rather than taken from the docs: a window that was shown and then hidden answers
@@ -4565,7 +4571,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // that have no Electron runtime, and only a real copy needs the desktop clipboard.
     const writeClipboard = (text: string) => {
       const { clipboard } = require('electron') as typeof import('electron')
-      clipboard.writeText(text)
+      // Electron 45's clipboard is the W3C one and answers a promise; a copy that fails is still
+      // just a copy that did not happen, so it is reported rather than thrown into the menu.
+      void clipboard.writeText(text).catch((error) => {
+        mainLog.warn(`[browser-pane] copy to clipboard failed: ${error instanceof Error ? error.message : String(error)}`)
+      })
     }
 
     try {
@@ -4740,7 +4750,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * picture — a local image, or one on a local page — is read from disk.
    */
   private async copyPageImage(instance: BrowserInstance, url: string): Promise<void> {
-    const { clipboard, nativeImage } = require('electron') as typeof import('electron')
+    const { clipboard, ClipboardItem, nativeImage } = require('electron') as typeof import('electron')
     try {
       const image = url.startsWith('data:')
         ? nativeImage.createFromDataURL(url)
@@ -4751,7 +4761,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
         mainLog.warn(`[browser-pane] context image had no bytes url=${url.slice(0, 120)}`)
         return
       }
-      clipboard.writeImage(image)
+      // The W3C clipboard takes the picture's bytes as a Blob, not a NativeImage (Electron 45).
+      const png = image.toPNG()
+      await clipboard.write([
+        new ClipboardItem({ 'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }) }),
+      ])
     } catch (error) {
       mainLog.warn(`[browser-pane] failed to copy context image: ${error instanceof Error ? error.message : String(error)}`)
     }

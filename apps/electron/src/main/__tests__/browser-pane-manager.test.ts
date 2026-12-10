@@ -31,10 +31,13 @@ const mockIpcMainHandle = mock(() => {})
  * That menu is the one action the manager performs with the browser's own clipboard (a copied
  * selection is the browser's copy, markup and all), so the calls are what these tests read.
  */
-const mockClipboardWriteText = mock((_text: string) => {})
-const mockClipboardWriteImage = mock((_image: unknown) => {})
+const mockClipboardWriteText = mock(async (_text: string) => {})
+const mockClipboardWrite = mock(async (_items: unknown[]) => {})
 /** A picture read from disk — the case a local image opened in the browser is. */
-const mockNativeImageFromPath = mock((_path: string) => ({ isEmpty: () => false }))
+const mockNativeImageFromPath = mock((_path: string) => ({
+  isEmpty: () => false,
+  toPNG: () => Buffer.from('fake-png'),
+}))
 
 // Electron assigns every webContents a unique numeric id; the manager keys popup
 // and page lookups on it, so the mock must too.
@@ -530,7 +533,14 @@ mock.module('electron', () => ({
   },
   clipboard: {
     writeText: mockClipboardWriteText,
-    writeImage: mockClipboardWriteImage,
+    write: mockClipboardWrite,
+  },
+  // Electron 45's clipboard is the W3C one: a write is a list of items keyed by MIME type.
+  ClipboardItem: class MockClipboardItem {
+    items: Record<string, unknown>
+    constructor(items: Record<string, unknown>) {
+      this.items = items
+    }
   },
   // The page's "copy image": a picture is its bytes, and `isEmpty` is the answer that decides
   // whether anything reaches the clipboard.
@@ -743,7 +753,7 @@ describe('BrowserPaneManager', () => {
     mockShellOpenExternal.mockClear()
     mockIpcMainHandle.mockClear()
     mockClipboardWriteText.mockClear()
-    mockClipboardWriteImage.mockClear()
+    mockClipboardWrite.mockClear()
     mockNativeImageFromPath.mockClear()
     mockScreen.getAllDisplays.mockImplementation(() => [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }])
     mockPlatform.opacityWorks = true
@@ -5719,7 +5729,9 @@ describe('BrowserPaneManager', () => {
 
       // The local picture is read by path — its bytes are on this disk, not behind a URL.
       expect(mockNativeImageFromPath).toHaveBeenCalledWith(expect.stringMatching(/photo\.png$/))
-      expect(mockClipboardWriteImage).toHaveBeenCalled()
+      expect(mockClipboardWrite).toHaveBeenCalled()
+      const written = mockClipboardWrite.mock.calls.at(-1)?.[0] as Array<{ items: Record<string, unknown> }>
+      expect(Object.keys(written[0]?.items ?? {})).toContain('image/png')
     })
 
     it('opens the local page itself in the system browser, not refusing its file: address', async () => {
