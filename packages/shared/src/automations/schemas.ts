@@ -75,7 +75,7 @@ export const ScriptActionSchema = z.object({
     }
   }),
   args: z.array(z.string()).optional(),
-  runtime: z.enum(['bun', 'node', 'python3']).optional(),
+  runtime: z.enum(['node', 'python3']).optional(),
   timeoutMs: z.number().int().positive().optional(),
 });
 

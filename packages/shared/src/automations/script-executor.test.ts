@@ -29,7 +29,7 @@ describe('script-executor', () => {
   });
 
   function action(overrides: Partial<ScriptAction> & Pick<ScriptAction, 'script'>): ScriptAction {
-    return { type: 'script', runtime: 'bun', ...overrides };
+    return { type: 'script', runtime: 'node', ...overrides };
   }
 
   function ctx(env: Record<string, string> = {}) {
@@ -118,9 +118,9 @@ describe('script-executor', () => {
     });
 
     it('kills scripts that exceed their timeout', async () => {
-      writeFileSync(join(workspaceDir, 'hang.ts'), 'await new Promise(() => {})');
+      writeFileSync(join(workspaceDir, 'hang.mjs'), 'setInterval(() => {}, 1000)');
       const result = await executeScriptAction(
-        action({ script: 'hang.ts', timeoutMs: 1_000 }),
+        action({ script: 'hang.mjs', timeoutMs: 1_000 }),
         ctx(),
       );
       expect(result.success).toBe(false);
@@ -130,12 +130,12 @@ describe('script-executor', () => {
     }, 15_000);
 
     it('kills a running script when the abort signal fires', async () => {
-      writeFileSync(join(workspaceDir, 'hang.ts'), 'await new Promise(() => {})');
+      writeFileSync(join(workspaceDir, 'hang.mjs'), 'setInterval(() => {}, 1000)');
       const controller = new AbortController();
       setTimeout(() => controller.abort(), 200);
       const result = await executeScriptAction(
         // Long timeout so the abort — not the timeout — is what ends the run.
-        action({ script: 'hang.ts', timeoutMs: 30_000 }),
+        action({ script: 'hang.mjs', timeoutMs: 30_000 }),
         { workspaceRootPath: workspaceDir, env: {}, signal: controller.signal },
       );
       expect(result.success).toBe(false);
@@ -145,9 +145,9 @@ describe('script-executor', () => {
     }, 15_000);
 
     it('aborts immediately when handed an already-aborted signal', async () => {
-      writeFileSync(join(workspaceDir, 'hang.ts'), 'await new Promise(() => {})');
+      writeFileSync(join(workspaceDir, 'hang.mjs'), 'setInterval(() => {}, 1000)');
       const result = await executeScriptAction(
-        action({ script: 'hang.ts', timeoutMs: 30_000 }),
+        action({ script: 'hang.mjs', timeoutMs: 30_000 }),
         { workspaceRootPath: workspaceDir, env: {}, signal: AbortSignal.abort() },
       );
       expect(result.success).toBe(false);

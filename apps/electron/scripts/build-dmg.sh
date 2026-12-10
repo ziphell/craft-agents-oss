@@ -94,15 +94,7 @@ echo "Installing dependencies..."
 cd "$ROOT_DIR"
 bun install
 
-# 3. Stage the bundled Bun runtime into vendor/bun.
-#    Shared step (scripts/fetch-bun.ts -> scripts/build/common.ts downloadBun):
-#    pinned version + SHA256 verification live in ONE place, so this release
-#    script and the npm `electron:dist:mac` path cannot drift apart.
-echo "Staging bundled Bun for darwin-${ARCH}..."
-cd "$ROOT_DIR"
-bun run scripts/fetch-bun.ts darwin "$ARCH"
-
-# 3b. Fetch the vendored drawio webapp.
+# 3. Fetch the vendored drawio webapp.
 #     It is gitignored and produced only by this script, so it has to exist on
 #     disk before `electron:build` copies resources/ -> dist/resources/: without
 #     it the packaged app ships with no diagram editor. A failed fetch exits

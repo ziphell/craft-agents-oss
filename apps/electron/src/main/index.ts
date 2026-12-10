@@ -221,9 +221,9 @@ if (isDebugMode) {
   setPerfEnabled(true)
 }
 
-// Bundle CLI tools: the wrappers in `resources/bin` and the Bun they run on.
-// They are available to all agent Bash sessions via PATH prepend, and they need nothing but Bun —
-// the document tooling is Bun/JS end to end (`bun run build:cli-tools`).
+// Bundle CLI tools: the wrappers in `resources/bin` and the runtime they use.
+// They are available to all agent Bash sessions via PATH prepend. A packaged app runs them on
+// its own Electron binary as Node; a checkout uses `bun` on PATH (`bun run build:cli-tools`).
 {
   // In packaged app: resources are at process.resourcesPath/app/resources/
   // In dev: resources are at __dirname/../resources/ (sibling of dist/).
@@ -252,11 +252,11 @@ if (isDebugMode) {
   process.env.CRAFT_RESOURCES_BASE = resourcesBase
   process.env.CRAFT_APP_ROOT = app.isPackaged ? app.getAppPath() : process.cwd()
 
-  // Bun runtime (packaged builds should prefer bundled runtime over PATH)
-  const bunBinary = join(resourcesBase, 'vendor', 'bun', process.platform === 'win32' ? 'bun.exe' : 'bun')
-  if (existsSync(bunBinary)) {
-    process.env.CRAFT_BUN = bunBinary
-  }
+  // The JavaScript runtime for the bundled tools and wrapper scripts: this same binary as Node.
+  // Set in dev too — Electron reports `isPackaged: true` for a directory launch, and keeping the
+  // wrappers on the same runtime as `runCliTool` is what makes dev match the packaged app.
+  process.env.CRAFT_JS_RUNTIME = process.execPath
+  process.env.CRAFT_JS_RUNTIME_ELECTRON = '1'
 
   // The tools the agent runs. A packaged build ships built bundles; a checkout runs the sources,
   // which is why the directory is advertised rather than assumed.
@@ -304,7 +304,7 @@ if (isDebugMode) {
   }
 
   if (isDebugMode) {
-    mainLog.info('CLI tools configured:', { binDir, cliToolsDir, scriptsDir, bun: process.env.CRAFT_BUN ?? 'from PATH' })
+    mainLog.info('CLI tools configured:', { binDir, cliToolsDir, scriptsDir, runtime: process.env.CRAFT_JS_RUNTIME ?? 'from PATH' })
   }
 }
 

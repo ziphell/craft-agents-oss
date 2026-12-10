@@ -1,9 +1,15 @@
 #!/bin/sh
-# asr-tool — see apps/electron/resources/cli-tools/asr-tool.ts. Bun, so no Python and no uv on any host.
-BUN="${CRAFT_BUN:-bun}"
+# asr-tool — see apps/electron/resources/cli-tools/asr-tool.ts. The packaged app runs it on its
+# own Electron binary as Node; a dev checkout keeps using Bun.
 DIR="${CRAFT_CLI_TOOLS:-$(dirname "$0")/../cli-tools/dist}"
 if [ ! -f "$DIR/asr-tool.mjs" ]; then
   echo "asr-tool: not built (run: bun run build:cli-tools)" >&2
   exit 2
 fi
-exec "$BUN" run "$DIR/asr-tool.mjs" "$@"
+if [ -n "$CRAFT_JS_RUNTIME" ]; then
+  if [ "$CRAFT_JS_RUNTIME_ELECTRON" = "1" ]; then
+    ELECTRON_RUN_AS_NODE=1 exec "$CRAFT_JS_RUNTIME" "$DIR/asr-tool.mjs" "$@"
+  fi
+  exec "$CRAFT_JS_RUNTIME" "$DIR/asr-tool.mjs" "$@"
+fi
+exec "${CRAFT_BUN:-bun}" run "$DIR/asr-tool.mjs" "$@"

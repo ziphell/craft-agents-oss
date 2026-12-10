@@ -79,15 +79,7 @@ echo "Installing dependencies..."
 cd "$ROOT_DIR"
 bun install
 
-# 3. Stage the bundled Bun runtime into vendor/bun.
-#    Shared, cached step (scripts/fetch-bun.ts -> scripts/build/common.ts):
-#    pinned version + checksum verification live in ONE place and are reused
-#    offline, so this script and every other dist path cannot drift apart.
-echo "Staging bundled Bun for linux-${ARCH}..."
-cd "$ROOT_DIR"
-bun run scripts/fetch-bun.ts linux "$ARCH"
-
-# 3b. Fetch the vendored drawio webapp.
+# 3. Fetch the vendored drawio webapp.
 #     gitignored and produced only by this script; it must be on disk before
 #     `electron:build` copies resources/ -> dist/resources/, or the packaged app
 #     ships without the diagram editor. A failed fetch exits non-zero, which

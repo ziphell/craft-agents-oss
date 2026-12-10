@@ -134,22 +134,7 @@ try {
     Pop-Location
 }
 
-# 3. Stage the bundled Bun runtime into vendor\bun.
-#    Shared, cached step (scripts/fetch-bun.ts -> scripts/build/common.ts):
-#    pinned version + checksum verification live in ONE place and are reused
-#    offline. fetch-bun retries the copy to ride out transient Windows file
-#    locks (Defender / a previous build holding bun.exe).
-Write-Host "Staging bundled Bun for win32 x64..."
-Push-Location $RootDir
-try {
-    bun run scripts/fetch-bun.ts win32 x64
-    if ($LASTEXITCODE -ne 0) { throw "fetch-bun failed with exit code $LASTEXITCODE" }
-    Write-Host "Bun staged to: $ElectronDir\vendor\bun\bun.exe" -ForegroundColor Green
-} finally {
-    Pop-Location
-}
-
-# 3b. Fetch the vendored drawio webapp.
+# 3. Fetch the vendored drawio webapp.
 #     gitignored and produced only by this script; it must be on disk before
 #     copy-assets.ts copies resources\ -> dist\resources\, or the packaged app
 #     ships without the diagram editor. A failed fetch exits non-zero, which
@@ -389,69 +374,11 @@ try {
     Pop-Location
 }
 
-# Copy the Pi agent server subprocess to resources/
-# Required by electron-builder.yml (resources/pi-agent-server/**/*)
-Write-Host "  Copying Pi subprocess..."
-$SubprocessServers = @(
-    @{ Name = "pi-agent-server";    Source = "$RootDir\packages\pi-agent-server\dist\index.js" }
-)
-foreach ($server in $SubprocessServers) {
-    $DestDir = "$ElectronDir\resources\$($server.Name)"
-    if (Test-Path $server.Source) {
-        New-Item -ItemType Directory -Force -Path $DestDir | Out-Null
-        Copy-Item $server.Source "$DestDir\index.js"
-        Write-Host "    Copied $($server.Name)/index.js" -ForegroundColor Green
-        # The bundle resolves its image-processing wasm from a path beside index.js
-        # (see scripts/build/photon-wasm.ts). Without it next to the staged copy,
-        # every image attachment is dropped on any machine that did not build it.
-        $WasmSource = Join-Path (Split-Path $server.Source -Parent) "photon_rs_bg.wasm"
-        if (Test-Path $WasmSource) {
-            Copy-Item $WasmSource "$DestDir\photon_rs_bg.wasm"
-            Write-Host "    Copied $($server.Name)/photon_rs_bg.wasm" -ForegroundColor Green
-        } else {
-            Write-Host "    WARNING: photon_rs_bg.wasm not found at $WasmSource" -ForegroundColor Yellow
-        }
-    } else {
-        Write-Host "    WARNING: $($server.Name) build not found at $($server.Source)" -ForegroundColor Yellow
-    }
-}
+# The Pi subprocess (node-target bundle + photon wasm) is already staged by
+# `electron:build:main` → stagePiSubprocess; copying it again here is redundant.
 
 # 7. Package with electron-builder
 Write-Host "Packaging app with electron-builder..."
-
-# Debug: Show bun.exe file info
-Write-Host ""
-Write-Host "=== Debug: bun.exe File Info ===" -ForegroundColor Magenta
-$BunExe = "$ElectronDir\vendor\bun\bun.exe"
-if (Test-Path $BunExe) {
-    $fileInfo = Get-Item $BunExe
-    Write-Host "Path: $($fileInfo.FullName)"
-    Write-Host "Size: $([math]::Round($fileInfo.Length / 1MB, 2)) MB"
-    Write-Host "Created: $($fileInfo.CreationTime)"
-    Write-Host "Modified: $($fileInfo.LastWriteTime)"
-    Write-Host "Attributes: $($fileInfo.Attributes)"
-
-    # Check Zone.Identifier (Mark of the Web)
-    $zoneFile = "$BunExe`:Zone.Identifier"
-    if (Test-Path $zoneFile -ErrorAction SilentlyContinue) {
-        Write-Host "Zone.Identifier: EXISTS (file may be blocked)" -ForegroundColor Yellow
-    } else {
-        Write-Host "Zone.Identifier: None (file is unblocked)"
-    }
-
-    # Check file hash
-    $hash = (Get-FileHash $BunExe -Algorithm SHA256).Hash
-    Write-Host "SHA256: $hash"
-} else {
-    Write-Host "ERROR: bun.exe not found at $BunExe" -ForegroundColor Red
-}
-
-# Debug: List vendor directory contents
-Write-Host ""
-Write-Host "=== Debug: vendor/bun Directory ===" -ForegroundColor Magenta
-Get-ChildItem "$ElectronDir\vendor\bun" -ErrorAction SilentlyContinue | ForEach-Object {
-    Write-Host "  $($_.Name) - $($_.Length) bytes"
-}
 
 # Debug: Check for processes that might have files open
 Write-Host ""
@@ -467,33 +394,6 @@ if ($relevantProcesses) {
     Write-Host "  No relevant processes found"
 }
 Write-Host ""
-
-# NOTE: bun.exe is now copied via extraResources in electron-builder.yml
-# This avoids EBUSY errors from the npm node module collector.
-# See electron-builder.yml for details.
-
-# Verify bun.exe is accessible (not locked by another process)
-Write-Host "  Verifying $BunExe is accessible..."
-$retryCount = 0
-$maxRetries = 6
-while ($retryCount -lt $maxRetries) {
-    try {
-        # Try to open the file exclusively to verify no other process has it locked
-        $stream = [System.IO.File]::Open($BunExe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
-        $stream.Close()
-        $stream.Dispose()
-        Write-Host "  File is accessible" -ForegroundColor Green
-        break
-    } catch {
-        $retryCount++
-        if ($retryCount -ge $maxRetries) {
-            Write-Host "  WARNING: File may be locked after $maxRetries attempts, proceeding anyway..." -ForegroundColor Yellow
-        } else {
-            Write-Host "  File locked, waiting 5 seconds (attempt $retryCount/$maxRetries)..." -ForegroundColor Yellow
-            Start-Sleep -Seconds 5
-        }
-    }
-}
 
 # Force garbage collection to release any managed file handles
 [System.GC]::Collect()

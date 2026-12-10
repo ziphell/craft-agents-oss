@@ -2,7 +2,7 @@
  * Script Action Executor
  *
  * Executes `script` automation actions: argv spawn of a workspace-local
- * script through resolveScriptRuntime (bun/node/python3) — never a shell.
+ * script through resolveScriptRuntime (node/python3) — never a shell.
  *
  * Guarantees (locked design):
  * - Script path is workspace-relative and must resolve inside the workspace
@@ -99,10 +99,12 @@ export async function executeScriptAction(
   // --- Runtime resolution (env override → bundled → PATH in dev) ---
   let command: string;
   let argsPrefix: string[];
+  let runtimeEnv: NodeJS.ProcessEnv = {};
   try {
     const runtime = resolveScriptRuntime(action.runtime ?? 'node');
     command = runtime.command;
     argsPrefix = runtime.argsPrefix;
+    runtimeEnv = runtime.env;
   } catch (e) {
     return blockedResult(action, e instanceof Error ? e.message : 'Script runtime unavailable');
   }
@@ -115,7 +117,7 @@ export async function executeScriptAction(
   const result = await new Promise<ScriptActionResult>((resolvePromise) => {
     const child = spawn(command, spawnArgs, {
       cwd: ctx.workspaceRootPath,
-      env: ctx.env,
+      env: { ...ctx.env, ...runtimeEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 

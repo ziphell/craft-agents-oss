@@ -27,7 +27,9 @@ const INTERCEPTOR_MODULES = [
 ];
 const SESSION_TOOLS_CORE_DIR = join(ROOT_DIR, "packages/session-tools-core");
 const PI_AGENT_SERVER_DIR = join(ROOT_DIR, "packages/pi-agent-server");
-const PI_AGENT_SERVER_OUTPUT = join(PI_AGENT_SERVER_DIR, "dist/index.js");
+// Distinct from the server's `dist/index.js` (bun target): the two artifacts are not
+// interchangeable, and a checkout may build either one at any time.
+const PI_AGENT_SERVER_OUTPUT = join(PI_AGENT_SERVER_DIR, "dist/index.electron.js");
 /**
  * Where the packager reads the subprocess from.
  *
@@ -195,19 +197,20 @@ async function buildPiAgentServer(): Promise<void> {
     mkdirSync(distDir, { recursive: true });
   }
 
-  // Use --target=bun --format=esm because the Pi SDK (@earendil-works/pi-coding-agent)
-  // is ESM-only. --target=node --format=cjs leaves ESM deps as external require()
-  // calls that fail at runtime since there are no node_modules relative to dist/.
+  // Use --target=node --format=esm because this subprocess is executed by the app's own
+  // Electron binary as Node (`ELECTRON_RUN_AS_NODE`), and the Pi SDK
+  // (@earendil-works/pi-coding-agent) is ESM-only. A `--target=bun` artifact emits
+  // `import.meta.require`, which is a function only under Bun and throws under Node.
   const proc = spawn({
     cmd: [
       "bun", "build",
       join(PI_AGENT_SERVER_DIR, "src/index.ts"),
       "--outfile", PI_AGENT_SERVER_OUTPUT,
-      "--target", "bun",
+      "--target", "node",
       "--format", "esm",
       "--external", "koffi",
       // Electron-provided / Electron-main-only modules. This subprocess runs on
-      // bun and every caller already treats them as absent (`try { … } catch {}`),
+      // Electron's Node and every caller already treats them as absent (`try { … } catch {}`),
       // so bundling them can only add weight — and a build-machine path: the
       // bundler inlines their `__dirname`, which is how the photon wasm ended up
       // unfindable off the build machine (scripts/build/photon-wasm.ts).

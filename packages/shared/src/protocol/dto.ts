@@ -1363,7 +1363,7 @@ export type TestAutomationAction =
       type: "script";
       script: string;
       args?: string[];
-      runtime?: "bun" | "node" | "python3";
+      runtime?: "node" | "python3";
       timeoutMs?: number;
       page?: string;
     };

@@ -6,5 +6,5 @@
  * layers. This file stays as the server's entry point, so every existing import is unchanged.
  */
 
-export { bunBinary, cliToolsDir, runCliTool } from '@craft-agent/shared/utils/cli-tool'
+export { cliToolsDir, runCliTool } from '@craft-agent/shared/utils/cli-tool'
 export type { CliRun } from '@craft-agent/shared/utils/cli-tool'

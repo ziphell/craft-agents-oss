@@ -100,7 +100,7 @@ export interface WebhookAction {
 }
 
 /** Runtime a script action executes under (resolved via resolveScriptRuntime) */
-export type ScriptActionRuntime = 'bun' | 'node' | 'python3';
+export type ScriptActionRuntime = 'node' | 'python3';
 
 /**
  * A script action — spawns a workspace-local script via argv (never a shell).

@@ -682,6 +682,9 @@ function copyWorkspacePackages(config: ServerBuildConfig): void {
     const distDir = join(src, 'dist');
     if (existsSync(distDir)) {
       cpSync(distDir, join(dest, 'dist'), { recursive: true });
+      // The Electron-only node-target Pi bundle shares this directory; a Bun host runs
+      // index.js, and shipping both would add ~35 MB nobody here loads.
+      rmSync(join(dest, 'dist', 'index.electron.js'), { force: true });
     }
   }
 }

@@ -724,13 +724,14 @@ export function buildSubprocessServers(config: BuildConfig): void {
 
   console.log('Building Pi agent server...');
 
-  // Pi agent server uses --target=bun --format=esm because its Pi SDK deps are ESM-only.
-  // --target=node --format=cjs leaves ESM deps as external require() calls that fail at runtime.
+  // The standalone server runs on Bun, so its Pi subprocess is built with --target=bun
+  // --format=esm (the Pi SDK deps are ESM-only). The desktop builds the same source with
+  // --target=node (scripts/electron-build-main.ts) because it runs on Electron's Node; the
+  // two artifacts are not interchangeable.
   // koffi is marked external because it's a native N-API module — bun can't inline .node binaries
   // and inlining its JS breaks the native binary resolution paths.
-  // electron / electron-log are Electron-main-only: this subprocess runs on bun and every caller
-  // treats them as absent, so bundling them can only inline a build-machine __dirname. It must
-  // match the flags in electron-build-main.ts and packages/pi-agent-server's own build script.
+  // electron / electron-log are Electron-main-only: every caller treats them as absent, so
+  // bundling them can only inline a build-machine __dirname.
   // Optional: skip if package directory is missing (e.g., not synced to OSS).
   if (existsSync(join(piDir, 'src'))) {
     mkdirSync(join(piDir, 'dist'), { recursive: true });

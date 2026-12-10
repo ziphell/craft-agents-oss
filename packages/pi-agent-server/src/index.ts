@@ -2255,6 +2255,11 @@ async function processMessage(msg: InboundMessage): Promise<void> {
 }
 
 function main(): void {
+  // Electron already entered Node mode before this file ran; keeping the flag in the
+  // environment would leak it to every child the agent spawns (bash commands, user scripts),
+  // where launching the app would silently start a second Node process instead. Spawns that
+  // need it add it back explicitly (see resolve-script-runtime.ts / cli-tool.ts).
+  delete process.env.ELECTRON_RUN_AS_NODE;
   debugLog('Pi agent server starting');
 
   const rl = createInterface({ input: process.stdin });

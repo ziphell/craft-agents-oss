@@ -5,7 +5,7 @@
  * - Packaged server path resolution with dist/resources/ fallback
  * - Ripgrep path resolution with system rg fallback
  */
-import { describe, it, expect, afterEach } from 'bun:test';
+import { describe, it, expect, afterEach, beforeEach } from 'bun:test';
 import { mkdirSync, writeFileSync, rmSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -289,5 +289,51 @@ describe('resolveInterceptorBundlePath dev-mode source preference', () => {
     };
     const paths = resolveBackendRuntimePaths(hostRuntime);
     expect(paths.interceptorBundlePath).toBe(overridePath);
+  });
+});
+
+describe('Electron is its own Node runtime', () => {
+  const tmpBase = join(tmpdir(), `electron-runtime-resolver-test-${Date.now()}`);
+
+  beforeEach(() => {
+    Object.defineProperty(process.versions, 'electron', { value: '45.0.0', configurable: true });
+  });
+
+  afterEach(() => {
+    delete (process.versions as Record<string, string | undefined>).electron;
+    try { rmSync(tmpBase, { recursive: true, force: true }); } catch {}
+  });
+
+  it('uses process.execPath even when a vendored bun is present', () => {
+    const appRoot = join(tmpBase, 'app');
+    const bunDir = join(appRoot, 'vendor', 'bun');
+    mkdirSync(bunDir, { recursive: true });
+    writeFileSync(join(bunDir, process.platform === 'win32' ? 'bun.exe' : 'bun'), '// stub');
+
+    const paths = resolveBackendRuntimePaths({
+      appRootPath: appRoot,
+      resourcesPath: appRoot,
+      isPackaged: true,
+    });
+
+    expect(paths.nodeRuntimePath).toBe(process.execPath);
+    expect(paths.bundledRuntimePath).toBeUndefined();
+  });
+
+  it('prefers the electron-target Pi bundle in a dev checkout', () => {
+    const appRoot = join(tmpBase, 'monorepo', 'apps', 'electron');
+    const distDir = join(tmpBase, 'monorepo', 'packages', 'pi-agent-server', 'dist');
+    mkdirSync(appRoot, { recursive: true });
+    mkdirSync(distDir, { recursive: true });
+    writeFileSync(join(distDir, 'index.js'), '// bun target\n');
+    writeFileSync(join(distDir, 'index.electron.js'), '// node target\n');
+
+    const paths = resolveBackendRuntimePaths({
+      appRootPath: appRoot,
+      resourcesPath: appRoot,
+      isPackaged: false,
+    });
+
+    expect(paths.piServerPath).toBe(join(distDir, 'index.electron.js'));
   });
 });

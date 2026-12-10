@@ -1,7 +1,7 @@
 /**
  * Transform Data Handler
  *
- * Transforms data files using Python/Node/Bun scripts for
+ * Transforms data files using Python/Node scripts for
  * datatable/spreadsheet/html-preview blocks.
  *
  * Runs scripts in an isolated subprocess with sensitive env vars stripped.
@@ -19,7 +19,7 @@ import { isPathWithinDirectory, isPathWithinDirectoryForCreation } from '../runt
 import { resolveScriptRuntime } from '../runtime/resolve-script-runtime.ts';
 
 export interface TransformDataArgs {
-  language: 'python3' | 'node' | 'bun';
+  language: 'python3' | 'node';
   script: string;
   inputFiles: string[];
   outputFile: string;
@@ -93,11 +93,15 @@ export async function handleTransformData(
     const cmd = runtime.command;
     const spawnArgs = [...runtime.argsPrefix, tempScript, ...resolvedInputs, resolvedOutput];
 
-    // Strip sensitive env vars + redirect runtime cache/temp paths to session data dir
-    const env = createScriptRuntimeEnv({
-      language: args.language,
-      dataDir,
-    });
+    // Strip sensitive env vars + redirect runtime cache/temp paths to session data dir.
+    // The runtime's own env (Electron-as-Node) is merged on top.
+    const env = {
+      ...createScriptRuntimeEnv({
+        language: args.language,
+        dataDir,
+      }),
+      ...runtime.env,
+    };
 
     // Spawn subprocess with manual timeout that escalates to SIGKILL.
     // We can't rely on spawn()'s built-in `timeout` option because it only sends

@@ -8,7 +8,8 @@
  * - **`scripts/` is not packed.** It holds the Python reference implementations of the command-line
  *   tools (`markitdown`, `img-tool`, `ical-tool` were once Python behind `uv`). They stay in the
  *   repository because they are the clearest statement of what each command means, and they are
- *   deliberately not part of a build: a host runs the Bun bundles in `cli-tools/dist`.
+ *   deliberately not part of a build: a host runs the bundles in `cli-tools/dist` on its own
+ *   Electron binary as Node.
  * - **`cli-tools` is not copied here.** `bun run build:cli-tools` writes
  *   `resources/cli-tools/dist`, which electron-builder ships through its own
  *   `files: resources/cli-tools/**` entry. Copying it into `dist/resources` as well packed the
@@ -19,8 +20,8 @@
  *   the 12.3 MB model twice.
  * - **`bin/<platform>-<arch>/` is packed.** It holds `uv`, the Python **script runtime** — for
  *   scripts the person writes (`transform_data`, `script_sandbox`, an automation), never for the
- *   agent's tools. That is why only `scripts/` is excluded: the tools are Bun, Python is a
- *   capability, and the two reasons are not the same reason.
+ *   agent's tools. That is why only `scripts/` is excluded: the tools are JavaScript on Electron's
+ *   Node, Python is a capability, and the two reasons are not the same reason.
  */
 
 import { cpSync, existsSync, readdirSync, rmSync } from 'node:fs'

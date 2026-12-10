@@ -58,19 +58,22 @@ function resolveUpwards(base: string, relativePath: string, maxLevels = 4): stri
   return undefined;
 }
 
+/**
+ * Bun, for hosts that are not Electron (a headless Bun server).
+ *
+ * Electron bypasses this entirely — see {@link resolveBackendRuntimePaths}.
+ */
 function resolveBundledRuntimePath(hostRuntime: BackendHostRuntimeContext): string | undefined {
   const bunBinary = process.platform === 'win32' ? 'bun.exe' : 'bun';
 
-  // Electron main pre-resolves the bundled bun (packaged: resources/vendor/bun,
-  // dev: apps/electron/vendor/bun) into CRAFT_BUN. Prefer it so the dev flow
-  // doesn't depend on a system bun install matching the bun-built bundle.
+  // Explicit override first — a headless-server operator, or a developer testing Bun.
   const envBun = process.env.CRAFT_BUN;
   if (envBun && existsSync(envBun)) return envBun;
 
-  // Bundled layouts:
-  // - resourcesPath/vendor/bun/<bin>        packaged extraResources
-  // - CRAFT_RESOURCES_BASE/vendor/bun/<bin> dev (apps/electron) or packaged app dir
-  // - appRootPath/vendor/bun/<bin>          generic app-root layout
+  // Bundled layouts of the standalone server package:
+  // - resourcesPath/vendor/bun/<bin>
+  // - CRAFT_RESOURCES_BASE/vendor/bun/<bin>
+  // - appRootPath/vendor/bun/<bin>
   for (const base of [
     hostRuntime.resourcesPath,
     process.env.CRAFT_RESOURCES_BASE,
@@ -217,6 +220,15 @@ function resolveServerPath(hostRuntime: BackendHostRuntimeContext, serverName: s
       join(hostRuntime.appRootPath, 'dist', 'resources', serverName, 'index.js'),
     ]);
   }
+  // A desktop dev checkout builds the Electron artifact separately from the headless
+  // server's bun-target bundle; they share a directory but not a file.
+  if (typeof process.versions?.electron === 'string') {
+    const electronBundle = resolveUpwards(
+      hostRuntime.appRootPath,
+      join('packages', serverName, 'dist', 'index.electron.js'),
+    );
+    if (electronBundle) return electronBundle;
+  }
   return resolveUpwards(
     hostRuntime.appRootPath,
     join('packages', serverName, 'dist', 'index.js'),
@@ -259,13 +271,18 @@ function resolveRipgrepPath(hostRuntime: BackendHostRuntimeContext): string | un
 }
 
 export function resolveBackendRuntimePaths(hostRuntime: BackendHostRuntimeContext): ResolvedBackendRuntimePaths {
-  const bundledRuntimePath = hostRuntime.nodeRuntimePath || resolveBundledRuntimePath(hostRuntime);
+  // Electron is its own Node runtime: the app's own binary with `ELECTRON_RUN_AS_NODE=1`
+  // (added by the Pi spawner). It is always the matching architecture, so a Bundled Bun — or a
+  // stale `vendor/bun` left in a dev checkout — must not win here.
+  const isElectron = typeof process.versions?.electron === 'string';
+  const bundledRuntimePath = hostRuntime.nodeRuntimePath
+    || (isElectron ? undefined : resolveBundledRuntimePath(hostRuntime));
 
   return {
     claudeCliPath: resolveClaudeBinaryPath(hostRuntime),
     interceptorBundlePath: resolveInterceptorBundlePath(hostRuntime),
     piServerPath: resolveServerPath(hostRuntime, 'pi-agent-server'),
-    nodeRuntimePath: hostRuntime.nodeRuntimePath || bundledRuntimePath || process.execPath,
+    nodeRuntimePath: hostRuntime.nodeRuntimePath || (isElectron ? process.execPath : bundledRuntimePath) || process.execPath,
     bundledRuntimePath,
   };
 }

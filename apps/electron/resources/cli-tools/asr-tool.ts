@@ -68,7 +68,7 @@ interface Answer {
  */
 function useStagedVad(): void {
   if (process.env.CRAFT_SHERPA_VAD_MODEL?.trim()) return
-  const staged = join(import.meta.dir, 'models', 'silero_vad.onnx')
+  const staged = join(import.meta.dirname, 'models', 'silero_vad.onnx')
   if (existsSync(staged)) process.env.CRAFT_SHERPA_VAD_MODEL = staged
 }
 

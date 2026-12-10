@@ -79,7 +79,7 @@ export interface OcrAnswer {
 
 /** Where the models are: beside the bundle, unless the caller points somewhere else. */
 function modelsDir(): string {
-  return process.env.CRAFT_OCR_MODELS_DIR?.trim() || join(import.meta.dir, 'models', 'ocr')
+  return process.env.CRAFT_OCR_MODELS_DIR?.trim() || join(import.meta.dirname, 'models', 'ocr')
 }
 
 const missingModels = (dir: string): never => {

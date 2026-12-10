@@ -4,7 +4,8 @@
  * These are the tools that used to be Python behind `uv` (`resources/scripts/*.py`, kept in the
  * repository as the reference for what each command means). They keep their names, so the agent's
  * instructions and the permission rules are unchanged — what changed is that a host needs nothing
- * but the Bun it already has.
+ * but the JavaScript runtime it already has: the app's own Electron binary as Node on the desktop,
+ * Bun on the headless server.
  *
  * One file per tool, because a script that resolves `node_modules` at run time cannot be shipped
  * into an app whose `node_modules` is not shipped. Bundling inlines everything except the native
@@ -308,7 +309,7 @@ for (const tool of TOOLS) {
       'bun',
       'build',
       entry,
-      '--target=bun',
+      '--target=node',
       '--format=esm',
       `--outfile=${join(OUT, `${tool.name}.mjs`)}`,
       ...(tool.external ?? []).flatMap((name) => ['--external', name]),

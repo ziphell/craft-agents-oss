@@ -2,11 +2,13 @@ import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { isAbsolute, join, resolve } from 'node:path';
 
-export type ScriptRuntimeLanguage = 'python3' | 'node' | 'bun';
+export type ScriptRuntimeLanguage = 'python3' | 'node';
 
 export interface ResolvedScriptRuntime {
   command: string;
   argsPrefix: string[];
+  /** Extra environment for the child (e.g. `ELECTRON_RUN_AS_NODE`). */
+  env: NodeJS.ProcessEnv;
   source: 'env' | 'bundled' | 'path';
 }
 
@@ -167,8 +169,8 @@ function validatePackagedEnvRuntime(command: string, label: string): string {
 /**
  * Bun, from the environment's override, the build's staged copy, or PATH (dev only).
  *
- * Also the fallback for `node`: Bun runs Node code, and the desktop ships Bun rather than Node,
- * so a script that asks for `node` has a working runtime there either way.
+ * Kept only as the fallback for `node` on a Bun host (the headless server). The desktop app
+ * runs its own Electron binary as Node instead; see {@link resolveScriptRuntime}.
  */
 function resolveBunRuntime(
   ctx: ResolveScriptRuntimeContext | undefined,
@@ -178,23 +180,23 @@ function resolveBunRuntime(
     const cmd = isPackaged
       ? validatePackagedEnvRuntime(process.env.CRAFT_BUN, 'Bun')
       : process.env.CRAFT_BUN;
-    return { command: cmd, argsPrefix: [], source: 'env' };
+    return { command: cmd, argsPrefix: [], env: {}, source: 'env' };
   }
 
   const bundledBun = resolveBundledBun(ctx);
   if (bundledBun) {
-    return { command: bundledBun, argsPrefix: [], source: 'bundled' };
+    return { command: bundledBun, argsPrefix: [], env: {}, source: 'bundled' };
   }
 
   if (!isPackaged) {
     const selfBun = currentBunExecutable();
     if (selfBun) {
-      return { command: selfBun, argsPrefix: [], source: 'path' };
+      return { command: selfBun, argsPrefix: [], env: {}, source: 'path' };
     }
 
     const bunPath = resolveBinaryOnPath('bun');
     if (bunPath) {
-      return { command: bunPath, argsPrefix: [], source: 'path' };
+      return { command: bunPath, argsPrefix: [], env: {}, source: 'path' };
     }
   }
 
@@ -205,9 +207,11 @@ function resolveBunRuntime(
  * Resolve runtime command and fixed argument prefix for script execution tools.
  *
  * Resolution order:
- * - env override (CRAFT_UV / CRAFT_NODE / CRAFT_BUN)
+ * - env override (CRAFT_UV / CRAFT_NODE)
+ * - Electron's own binary as Node (desktop)
  * - bundled binary path (when available)
  * - PATH fallback (dev only)
+ * - Bun host fallback for `node` (headless server)
  */
 export function resolveScriptRuntime(
   language: ScriptRuntimeLanguage,
@@ -224,6 +228,7 @@ export function resolveScriptRuntime(
       return {
         command: cmd,
         argsPrefix: ['run', '--python', '3.12'],
+        env: {},
         source: 'env',
       };
     }
@@ -233,6 +238,7 @@ export function resolveScriptRuntime(
       return {
         command: bundledUv,
         argsPrefix: ['run', '--python', '3.12'],
+        env: {},
         source: 'bundled',
       };
     }
@@ -243,6 +249,7 @@ export function resolveScriptRuntime(
         return {
           command: uvPath,
           argsPrefix: ['run', '--python', '3.12'],
+          env: {},
           source: 'path',
         };
       }
@@ -260,23 +267,34 @@ export function resolveScriptRuntime(
       const cmd = isPackaged
         ? validatePackagedEnvRuntime(process.env.CRAFT_NODE, 'Node')
         : process.env.CRAFT_NODE;
-      return { command: cmd, argsPrefix: [], source: 'env' };
+      return { command: cmd, argsPrefix: [], env: {}, source: 'env' };
+    }
+
+    // The desktop app is Electron: it already ships a Node (`process.execPath`), and running
+    // that binary with `ELECTRON_RUN_AS_NODE` is what makes it a script runner rather than a
+    // second copy of the app. Preferred over any Bun an old checkout may still have on disk.
+    if (typeof process.versions?.electron === 'string') {
+      return {
+        command: process.execPath,
+        argsPrefix: [],
+        env: { ELECTRON_RUN_AS_NODE: '1' },
+        source: 'bundled',
+      };
     }
 
     const bundledNode = resolveBundledNode(ctx);
     if (bundledNode) {
-      return { command: bundledNode, argsPrefix: [], source: 'bundled' };
+      return { command: bundledNode, argsPrefix: [], env: {}, source: 'bundled' };
     }
 
     if (!isPackaged) {
       const nodePath = resolveBinaryOnPath('node');
       if (nodePath) {
-        return { command: nodePath, argsPrefix: [], source: 'path' };
+        return { command: nodePath, argsPrefix: [], env: {}, source: 'path' };
       }
     }
 
-    // No Node: fall back to Bun, which executes Node code. This is the desktop layout — the app
-    // ships Bun, not a second Node.
+    // No Node: fall back to Bun, which executes Node code. This is the headless-server layout.
     const bunFallback = resolveBunRuntime(ctx, isPackaged);
     if (bunFallback) return bunFallback;
 
@@ -287,15 +305,5 @@ export function resolveScriptRuntime(
     );
   }
 
-  const bun = resolveBunRuntime(ctx, isPackaged);
-  if (bun) return bun;
-
-  // `bun` is a promise about the API surface, not just "some JS runtime": scripts may use
-  // `Bun.file`, `Bun.spawn` or `bun:sqlite`. Running them on a non-Bun runtime would turn that
-  // promise into a runtime crash, so a missing Bun is an error.
-  throw new Error(
-    isPackaged
-      ? 'Bun runtime unavailable in packaged app: bun was not found in env or bundled resources.'
-      : 'Bun runtime unavailable: configure CRAFT_BUN or install bun on PATH.'
-  );
+  throw new Error(`Unsupported script runtime: ${language as string}`);
 }

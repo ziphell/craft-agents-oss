@@ -28,7 +28,8 @@ const MAIN_PROCESS_ALIAS: Record<string, string> = {
 // Subprocess server paths
 // Pi agent server path (subprocess for Pi SDK sessions)
 const PI_AGENT_SERVER_DIR = join(ROOT_DIR, "packages/pi-agent-server");
-const PI_AGENT_SERVER_OUTPUT = join(PI_AGENT_SERVER_DIR, "dist/index.js");
+// Distinct from the server's dist/index.js (bun target) — see electron-build-main.ts.
+const PI_AGENT_SERVER_OUTPUT = join(PI_AGENT_SERVER_DIR, "dist/index.electron.js");
 
 // Platform-specific binary paths (bun creates .exe on Windows, no extension on Unix)
 const IS_WINDOWS = process.platform === "win32";
@@ -196,26 +197,6 @@ function copyResources(): void {
   }
 }
 
-// Stage the bundled Bun runtime for the host. `vendor/bun` is shared with the
-// dist scripts, which stage x64 last for universal macOS builds — without this
-// a dev run after `electron:dist:mac` picks up the x86_64 binary and Pi fails
-// with an architecture mismatch. Runs the canonical script so the version and
-// cache stay in sync with the packaged build.
-async function ensureBundledBunForCurrentPlatform(): Promise<void> {
-  console.log("🥟 Ensuring bundled Bun for current platform...");
-  const proc = spawn({
-    cmd: ["bun", "run", "scripts/fetch-bun.ts"],
-    cwd: ROOT_DIR,
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  const exitCode = await proc.exited;
-  if (exitCode !== 0) {
-    console.error("❌ Bundled Bun staging failed");
-    process.exit(1);
-  }
-}
-
 // Build the WhatsApp worker bundle (dist/worker.cjs). Runs the canonical
 // `scripts/build-wa-worker.ts` as a subprocess so the dev path stays in
 // sync with the packaged/CI build. Cheap (~70ms) so we always rebuild.
@@ -241,7 +222,7 @@ async function buildSubprocessServers(): Promise<void> {
   const piDistDir = join(PI_AGENT_SERVER_DIR, "dist");
   if (!existsSync(piDistDir)) mkdirSync(piDistDir, { recursive: true });
 
-  // Build Pi agent server with bun (not esbuild) because its Pi SDK deps are ESM-only.
+  // Build Pi agent server with Bun's bundler (not esbuild) because its Pi SDK deps are ESM-only.
   // esbuild with packages:external leaves them as require() calls which fail at runtime.
   // Optional: skip if package directory is missing (e.g., not synced to OSS).
   if (existsSync(join(PI_AGENT_SERVER_DIR, "src"))) {
@@ -335,10 +316,11 @@ async function runEsbuild(
   }
 }
 
-// Build Pi agent server using bun instead of esbuild.
+// Build Pi agent server for Electron's Node.
 // The Pi SDK (@earendil-works/pi-coding-agent) is ESM-only, and esbuild with
 // packages:external leaves ESM imports as require() calls that fail at runtime.
-// Bun's bundler handles ESM→ESM bundling correctly.
+// Bun's bundler handles ESM→ESM bundling correctly; the target must be node because
+// the subprocess runs under Electron's binary with ELECTRON_RUN_AS_NODE.
 async function buildPiAgentServer(): Promise<{ success: boolean; error?: string }> {
   try {
     const proc = spawn({
@@ -348,9 +330,11 @@ async function buildPiAgentServer(): Promise<{ success: boolean; error?: string 
         "bun",
         "build",
         "src/index.ts",
-        "--outdir=dist",
-        "--target=bun",
+        "--outfile=dist/index.electron.js",
+        "--target=node",
         "--format=esm",
+        "--external",
+        "koffi",
         "--external",
         "electron",
         "--external",
@@ -450,7 +434,6 @@ async function main(): Promise<void> {
   }
 
   await ensureBundledUvForCurrentPlatform();
-  await ensureBundledBunForCurrentPlatform();
 
   copyResources();
 

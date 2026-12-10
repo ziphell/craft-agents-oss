@@ -11,7 +11,7 @@ import { resolveScriptRuntime } from '../runtime/resolve-script-runtime.ts';
 import { createScriptRuntimeEnv } from '../runtime/sandbox-env.ts';
 
 export interface ScriptSandboxArgs {
-  language: 'python3' | 'node' | 'bun';
+  language: 'python3' | 'node';
   script: string;
   inputFiles?: string[];
   stdin?: string;
@@ -117,10 +117,13 @@ export async function handleScriptSandbox(
       );
     }
 
-    const env = createScriptRuntimeEnv({
-      language: args.language,
-      dataDir,
-    });
+    const env = {
+      ...createScriptRuntimeEnv({
+        language: args.language,
+        dataDir,
+      }),
+      ...runtime.env,
+    };
 
     const startedAt = Date.now();
     const result = await new Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean }>((resolvePromise, reject) => {

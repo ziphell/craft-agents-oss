@@ -187,14 +187,14 @@ export const UpdatePreferencesSchema = z.object({
 });
 
 export const TransformDataSchema = z.object({
-  language: z.enum(['python3', 'node', 'bun']).describe('Script runtime to use'),
+  language: z.enum(['python3', 'node']).describe('Script runtime to use'),
   script: z.string().describe('Transform script source code. Receives input file paths as command-line args (sys.argv[1:] or process.argv.slice(2)), last arg is the output file path.'),
   inputFiles: z.array(z.string()).describe('Input file paths relative to session dir (e.g., "long_responses/stripe_txns.txt")'),
   outputFile: z.string().describe('Output file name relative to session data/ dir (e.g., "transactions.json")'),
 });
 
 export const ScriptSandboxSchema = z.object({
-  language: z.enum(['python3', 'node', 'bun']).describe('Script runtime to use'),
+  language: z.enum(['python3', 'node']).describe('Script runtime to use'),
   script: z.string().describe('Inline script source to execute in a sandboxed subprocess.'),
   inputFiles: z.array(z.string()).optional().describe('Optional input file paths relative to the session directory.'),
   stdin: z.string().optional().describe('Optional stdin payload passed to the script process.'),
@@ -630,7 +630,7 @@ Use this tool when you need to transform large datasets (20+ rows) into structur
 **Script conventions:**
 - Input file paths are passed as command-line arguments (last arg = output file path)
 - Python: \`sys.argv[1:-1]\` = input files, \`sys.argv[-1]\` = output path
-- Node/Bun: \`process.argv.slice(2, -1)\` = input files, \`process.argv.at(-1)\` = output path
+- Node: \`process.argv.slice(2, -1)\` = input files, \`process.argv.at(-1)\` = output path
 - For datatable/spreadsheet: output must be valid JSON: \`{"title": "...", "columns": [...], "rows": [...]}\`
 - For html-preview: output is an HTML file (any valid HTML)
 
@@ -638,7 +638,7 @@ Use this tool when you need to transform large datasets (20+ rows) into structur
 
   script_sandbox: `Run quick inline diagnostics in a sandboxed subprocess with network isolation.
 
-Use this for short Python/Node/Bun snippets when strict Explore-mode Bash parsing blocks inline diagnostics.
+Use this for short Python/Node snippets when strict Explore-mode Bash parsing blocks inline diagnostics.
 
 **Behavior:**
 - Executes script source from \`script\` in a temporary file

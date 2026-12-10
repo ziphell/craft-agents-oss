@@ -86,7 +86,7 @@ The `transform_data` tool is the primary way to extract and write HTML files. It
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `language` | `"python3"` \| `"node"` \| `"bun"` | Script runtime |
+| `language` | `"python3"` \| `"node"` | Script runtime |
 | `script` | string | Transform script source code |
 | `inputFiles` | string[] | Input file paths relative to session dir |
 | `outputFile` | string | Output file name ending in `.html` (written to session `data/` dir) |

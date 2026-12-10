@@ -1,7 +1,7 @@
 /**
  * Running one of the bundled command-line tools from a session.
  *
- * The tools are Bun bundles in `resources/cli-tools/dist`; a caller runs one in a child process
+ * The tools are bundles in `resources/cli-tools/dist`; a caller runs one in a child process
  * rather than importing it, because decoding audio is CPU-bound and synchronous and would stop the
  * conversation that asked. The lookup order matches the server's own runner: an explicit
  * `CRAFT_CLI_TOOLS`, then the app's bundled assets, then the dev layouts.
@@ -66,7 +66,7 @@ export function runBundledCliTool(
     const runtime = cliRuntime()
     const child = spawn(runtime.command, [...runtime.argsPrefix, file, ...args], {
       cwd: options.cwd,
-      env: process.env,
+      env: { ...process.env, ...runtime.env },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let stdout = ''

@@ -94,7 +94,7 @@ Use the `transform_data` tool + `"src"` field when:
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `language` | `"python3"` \| `"node"` \| `"bun"` | Script runtime |
+| `language` | `"python3"` \| `"node"` | Script runtime |
 | `script` | string | Transform script source code |
 | `inputFiles` | string[] | Input file paths relative to session dir |
 | `outputFile` | string | Output file name (written to session `data/` dir) |
@@ -110,7 +110,7 @@ Use the `transform_data` tool + `"src"` field when:
 - Input file paths are passed as positional command-line arguments
 - The **last argument** is always the output file path
 - Python: `sys.argv[1:-1]` = input files, `sys.argv[-1]` = output path
-- Node/Bun: `process.argv.slice(2, -1)` = input files, `process.argv.at(-1)` = output path
+- Node: `process.argv.slice(2, -1)` = input files, `process.argv.at(-1)` = output path
 
 ### Output JSON Schema
 

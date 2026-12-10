@@ -1,7 +1,7 @@
 /**
  * Running one of the bundled command-line tools from a host process.
  *
- * The tools are Bun bundles in `resources/cli-tools/dist`; only their native packages sit beside
+ * The tools are bundles in `resources/cli-tools/dist`; only their native packages sit beside
  * them. A caller that wants one runs it in a child process rather than importing it: the work these
  * tools do (decoding audio, reading OCR, re-encoding a phone photo) is CPU-bound and synchronous,
  * and doing it in a conversation's process would stop every other conversation for as long as it
@@ -26,33 +26,37 @@ export function cliToolsDir(): string | null {
 /**
  * The runtime that runs a bundle, and the arguments it needs before the file.
  *
- * A desktop build sets `CRAFT_BUN` to the Bun it ships; a headless server *is* Bun, so its own
- * executable is the answer. Anything else falls back to `bun` on PATH, which is what a developer
- * machine has. `argsPrefix` exists because Bun takes `run <file>` while a plain JS runner does not.
+ * The desktop app runs its Electron binary as Node (`ELECTRON_RUN_AS_NODE`), so the tools ship
+ * without a separate runtime. A headless server *is* Bun, so its own executable is the answer.
+ * `CRAFT_BUN` remains an explicit developer override; `argsPrefix` exists because Bun takes
+ * `run <file>` while Node does not.
  */
 export interface CliRuntime {
   command: string
   argsPrefix: string[]
+  /** Extra environment for the child (e.g. `ELECTRON_RUN_AS_NODE`). */
+  env: NodeJS.ProcessEnv
 }
 
 export function cliRuntime(): CliRuntime {
   const configured = process.env.CRAFT_BUN?.trim()
-  if (configured) return { command: configured, argsPrefix: ['run'] }
+  if (configured) return { command: configured, argsPrefix: ['run'], env: {} }
+
+  // Electron ships a Node and is already in the installation. The flag is what makes
+  // `process.execPath` run a script instead of starting a second copy of the app.
+  if (typeof process.versions?.electron === 'string') {
+    return {
+      command: process.execPath,
+      argsPrefix: [],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+    }
+  }
 
   const self = basename(process.execPath).toLowerCase()
-  if (self.startsWith('bun')) return { command: process.execPath, argsPrefix: ['run'] }
+  if (self.startsWith('bun')) return { command: process.execPath, argsPrefix: ['run'], env: {} }
+  if (self.startsWith('node')) return { command: process.execPath, argsPrefix: [], env: {} }
 
-  return { command: 'bun', argsPrefix: ['run'] }
-}
-
-/**
- * The program that runs a bundle, without its arguments.
- *
- * Kept for callers that only need the path; prefer {@link cliRuntime}, which also carries the
- * `run` prefix Bun needs.
- */
-export function bunBinary(): string {
-  return cliRuntime().command
+  return { command: 'bun', argsPrefix: ['run'], env: {} }
 }
 
 export interface CliRun {
@@ -86,9 +90,11 @@ export function runCliTool(
   }
 
   const timeoutMs = options.timeoutMs ?? 30 * 60 * 1000
+  const runtime = cliRuntime()
   return new Promise((resolve) => {
-    const child = spawn(bunBinary(), ['run', file, ...args], {
+    const child = spawn(runtime.command, [...runtime.argsPrefix, file, ...args], {
       cwd: options.cwd,
+      env: { ...process.env, ...runtime.env },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     })

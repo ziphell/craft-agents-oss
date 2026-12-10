@@ -33,7 +33,7 @@ export interface LayoutAnswer {
 }
 
 function modelsDir(): string {
-  return process.env.CRAFT_LAYOUT_MODELS_DIR?.trim() || join(import.meta.dir, 'models', 'layout')
+  return process.env.CRAFT_LAYOUT_MODELS_DIR?.trim() || join(import.meta.dirname, 'models', 'layout')
 }
 
 function missingModel(dir: string): never {

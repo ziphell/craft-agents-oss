@@ -24,7 +24,15 @@ export function piiModelCandidates(explicit?: string): string[] {
   const roots = [resources, resources ? `${resources}/app` : ''].filter(Boolean);
   const packaged = roots.map((root) => `${root}/resources/pii-models/electra-kd`);
   // The checkout, relative to this file: packages/shared/src/masking → repo root.
-  const checkout = join(import.meta.dir, '..', '..', '..', '..', 'research', 'pii-masking', 'models', 'electra-kd');
+  // `import.meta.dir` is Bun-only; the Electron main bundle is CJS, where `import.meta` is an
+  // empty object. Fall back to the app root the host already advertises instead of throwing.
+  const hereDir = (import.meta as { dir?: string }).dir;
+  const appRoot = process.env.CRAFT_APP_ROOT?.trim();
+  const checkout = hereDir
+    ? join(hereDir, '..', '..', '..', '..', 'research', 'pii-masking', 'models', 'electra-kd')
+    : appRoot
+      ? join(appRoot, 'research', 'pii-masking', 'models', 'electra-kd')
+      : '';
   return [explicit, override, ...packaged, checkout].filter((p): p is string => Boolean(p));
 }
 
