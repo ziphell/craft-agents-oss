@@ -64,6 +64,7 @@ import {
   type SavedBrowserTab,
   type SavedBrowserWindowTabs,
 } from './browser-tabs-state'
+import { boundsFitOnSomeDisplay, fitBoundsToWorkAreas } from './window-bounds'
 import { CodedError, RPC_CHANNELS, describeWork, sameWork, tabSectionOf } from '@craft-agent/shared/protocol'
 import type { PickedElement, PickedElementOrigin, BrowserToolbarAction, BrowserTabSummary, TabBelongsTo, BrowserLoadError, BrowserStreamFrame, BrowserStreamInput, BrowserCaretRect, BrowserStreamStartResult } from '@craft-agent/shared/protocol'
 import { PAGE_PANEL_RING, resolvePagePanelRing, resolvePagePanelShadow } from '../shared/browser-live-fx'
@@ -2182,13 +2183,22 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // before the window has reported a size of its own still starts at a real viewport.
     const panelInset = this.pagePanelInsets(false)
     const rememberedSize = restored?.contentSize
-    const createdContentSize =
+    const wantedContentSize =
       rememberedSize && rememberedSize.width > 0 && rememberedSize.height > 0
         ? { width: rememberedSize.width, height: rememberedSize.height }
         : {
             width: DEFAULT_VIEWPORT_WIDTH + TAB_RAIL_WIDTH + panelInset.left + panelInset.right,
             height: DEFAULT_WINDOW_HEIGHT,
           }
+    // A remembered size belongs to the display it was read on: after a scale change, or a remote
+    // session that comes back with fewer screens, it can be larger than the display here — and a
+    // window larger than the screen is one with its far edge unreachable. The size is ours (the
+    // position is Electron's, on purpose), so it is capped to the display the window is born on.
+    const workArea = screen.getPrimaryDisplay().workArea
+    const createdContentSize = {
+      width: Math.min(wantedContentSize.width, workArea.width),
+      height: Math.min(wantedContentSize.height, workArea.height),
+    }
     const window = new BrowserWindow({
       width: createdContentSize.width,
       height: createdContentSize.height,
@@ -7378,17 +7388,6 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // that tab is the held one, or a menu of ours is open above it. Switching to another tab
     // therefore hands the keyboard and mouse straight back.
     const shieldActive = locked || menuActive
-    /**
-     * Whether the overlay ends up *above* the page — the one question the mask's fill answers.
-     *
-     * Stated from `restackViews`, which is what decides the order, rather than guessed here: a
-     * held tab raises the overlay (the agent's frame and shield have to be over the page), and an
-     * open menu of ours takes the top for the chrome, which puts the overlay back *under* the page
-     * even while the tab is held. The two used to disagree — the fill followed "a menu is up" and
-     * went clear, which is exactly when the overlay is under the page and the fill is what covers
-     * the notches the page's cut corners leave in this document.
-     */
-    const overlayOverPage = locked && !(instance.toolbarMenuOpen || menuActive)
 
     const overlay = instance.nativeOverlayView
 
@@ -7417,6 +7416,23 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // Which layer is over which — the overlay over the page while this tab is held, and under it
     // otherwise — is `restackViews`'s one job, so nothing here has its own idea of it.
     this.restackViews(instance)
+
+    /**
+     * Whether the overlay ended up *above* the page — the one question the mask's fill answers.
+     *
+     * Read from the tree after the restack, not guessed from the state that asked for it. While
+     * the page is above, the fill is the panel's surface sitting under it (and covering the notches
+     * the page's cut corners leave in this document); while the overlay is above — a held tab, or a
+     * restack that did not land — a fill would be a half-tint *over* the page, which is exactly the
+     * grey page area. Stating this from the tree means a wrong order shows the page rather than
+     * dimming it, and the sweep repairs the order itself (`ensureShownTabOnTop`).
+     */
+    // `contentView.children` is typed as `View[]`, and a legacy `BrowserView` is not one of those in
+    // the typings even though it is a child of this tree at runtime — the order is read by identity.
+    const children: readonly unknown[] = instance.window.contentView.children
+    const overlayIndex = children.indexOf(overlay)
+    const pageIndex = children.indexOf(activeTab(instance).tabView)
+    const overlayOverPage = overlayIndex !== -1 && pageIndex !== -1 && overlayIndex > pageIndex
 
     // Resolved on every update rather than baked into the document, because both follow the
     // OS/app theme and the window outlives a theme switch.
@@ -7887,6 +7903,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
           this.keepShowing(parking)
         }
         if (instance.window.isDestroyed()) continue
+        // A scale change does not move the window in physical pixels, so the same window that was
+        // centered on the screen yesterday can end up with half of itself past the edge when the
+        // DIP space shrinks under it. Put it back on a display before asking it for a frame.
+        this.refitWindowOnDisplays(instance)
         this.reassertPageCornerRadii(instance)
         // New metrics: every live surface was rebuilt underneath it (see `repaintLiveTabs`).
         this.repaintLiveTabs(instance)
@@ -7904,6 +7924,30 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     screen.removeListener('display-removed', this.displayWatcher)
     screen.removeListener('display-metrics-changed', this.displayWatcher)
     this.displayWatcher = null
+  }
+
+  /**
+   * A browser window that fits no display after the screens changed is one whose far edge — or all
+   * of it — is past the last pixel.
+   *
+   * Measured on this machine: the window was centered while the screen reported 1920 DIPs across,
+   * the same screen then came back at 225% (a 1102-DIP work area), and the window was left at x 545
+   * with its right half off the screen. Only a window that fits **nowhere** is moved: one the person
+   * placed on a display that still exists is theirs, even with an edge over the side.
+   */
+  private refitWindowOnDisplays(instance: BrowserInstance): void {
+    const win = instance.window
+    if (win.isDestroyed() || win.isMinimized() || !win.isVisible()) return
+    const areas = screen.getAllDisplays().map((display) => display.workArea ?? display.bounds)
+    const bounds = win.getBounds()
+    if (boundsFitOnSomeDisplay(bounds, areas)) return
+    const fitted = fitBoundsToWorkAreas(bounds, areas, screen.getPrimaryDisplay().workArea)
+    mainLog.warn(
+      `[browser-pane] window at ${bounds.x},${bounds.y} ${bounds.width}x${bounds.height} fits no ` +
+        `display; moving it to ${fitted.x},${fitted.y} ${fitted.width}x${fitted.height}`,
+    )
+    win.setBounds(fitted)
+    this.layoutAllViews(instance)
   }
 
   /**
@@ -8168,6 +8212,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // The backstop for the cover's order too: a raise or a park that happened without an event
     // reaching this layer is corrected on the same pass that corrects throttling.
     this.settleParkingCover(instance)
+    // …and the backstop for the window's own view tree. A page that is out of the window it is
+    // showing in is a grey page area — the overlay's surface over the window's background — and no
+    // amount of waking or repainting can bring it back; only putting it in the window does.
+    this.ensureShownTabOnTop(instance)
     // …and the page the window is on must *have* a frame, not merely be allowed to paint. Whatever
     // drops that frame while nobody touches it — a compositor that evicted it, a window that was
     // occluded for a moment — one ask on this pass puts it back instead of leaving the tab grey
@@ -8498,6 +8546,46 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const page = tab.tabView.webContents
     if (!page || page.isDestroyed()) return
     page.invalidate()
+  }
+
+  /**
+   * Put the tab the window is on back where the window can show it, when it is not there.
+   *
+   * The window itself is the fact, not any of the flags: a window the OS is showing holds its tab,
+   * and a tab that is missing from that window is the grey page area (the overlay paints its
+   * surface over the window's background, and nothing else is in the page's place). The events that
+   * move a tab in and out are where this is normally done (`layoutTabView`), so this only ever acts
+   * on a state that already went wrong — a lost event, or a predicate that disagreed with the tree
+   * for a moment — and says so in the log, because how it got there is the thing worth knowing.
+   *
+   * The order is repaired in the same pass: an overlay left above the page (a hold that ended, a
+   * menu that closed) would otherwise dim it with the panel's half-tint, which is the same grey
+   * from the other side.
+   */
+  private ensureShownTabOnTop(instance: BrowserInstance): void {
+    const win = instance.window
+    if (win.isDestroyed() || win.isMinimized() || !win.isVisible()) return
+    const shown = activeTab(instance)
+    // A held tab and an open menu of ours are the two states in which the overlay *belongs* over
+    // the page; every other state has the page on top of it (`restackViews`).
+    const held = shown.heldBy !== null && !shown.overlayDismissedByPerson
+    if (held || instance.toolbarMenuOpen || instance.toolbarMenuOverlayActive) return
+    const children: readonly unknown[] = win.contentView.children
+    const pageIndex = children.indexOf(shown.tabView)
+    const overlayIndex = children.indexOf(instance.nativeOverlayView)
+    const pageIsOnTop = pageIndex !== -1 && (overlayIndex === -1 || pageIndex > overlayIndex)
+    if (pageIsOnTop) return
+    mainLog.warn(
+      `[browser-pane] shown tab was not on top of the window instance=${instance.id} tab=${shown.id} ` +
+        `inWindow=${pageIndex !== -1} overlayAbove=${overlayIndex !== -1 && overlayIndex > pageIndex} ` +
+        `home=${this.tabHome(instance, shown)} isVisible=${instance.isVisible} winVisible=${win.isVisible()}`,
+    )
+    if (!this.windowHasSize(instance)) return
+    this.moveTabView(instance, shown, win)
+    shown.tabView.setBounds(this.pageAreaBounds(instance))
+    this.restackViews(instance)
+    this.updateNativeOverlayState(instance)
+    this.repaintShownTab(instance)
   }
 
   /**

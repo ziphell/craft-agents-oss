@@ -350,6 +350,14 @@ function createMockWindow(opts?: { x?: number; y?: number; width?: number; heigh
     // The window's place, for a parking window that has to stay off every display whatever the
     // person does to their screens (`keepOffEveryDisplay`), and its taskbar flag.
     getBounds: mock(() => ({ x: winX, y: winY, width: contentWidth, height: contentHeight })),
+    // The window being moved/resized by the app itself — the display change re-fit does this
+    // (`refitWindowOnDisplays`), so the mock keeps where it was put.
+    setBounds: mock((next: { x: number; y: number; width: number; height: number }) => {
+      winX = next.x
+      winY = next.y
+      contentWidth = next.width
+      contentHeight = next.height
+    }),
     getPosition: mock((): [number, number] => [winX, winY]),
     // Moving a window is something the desktop can do too, and the manager hears about it: the real
     // one fires `move` for both, which is why this does.
@@ -3295,6 +3303,9 @@ describe('BrowserPaneManager', () => {
       manager.createInstance('ac-menu')
       manager.registerToolbarIpc()
       const instance = (manager as any).instances.get('ac-menu')
+      // On screen, which is the state the fill is about: in a hidden window the page is parked (the
+      // window holds no page), and no order between the two is visible to anybody.
+      instance.window.show()
       await settle()
 
       const menuGeometry = (
@@ -3887,6 +3898,27 @@ describe('BrowserPaneManager', () => {
       expect(onScreen.tabView.setBorderRadius).toHaveBeenCalled()
     })
 
+    // A scale change does not move a window in physical pixels, so a window that was centered when
+    // the screen reported a wider DIP space comes back with part of itself past the edge. The
+    // display watcher puts a window that fits nowhere back onto a display.
+    it('brings a browser window that fits no display back onto one when the metrics change', () => {
+      manager.createInstance('tabs-window-refit')
+      const instance = (manager as any).instances.get('tabs-window-refit')
+      instance.window.show()
+      mockScreen.getAllDisplays.mockImplementation(() => [
+        {
+          bounds: { x: 0, y: 0, width: 1440, height: 960 },
+          workArea: { x: 0, y: 0, width: 1440, height: 960 },
+        },
+      ])
+      // Where it sat while the screen was wider: most of it is past the right edge now.
+      instance.window.setBounds({ x: 900, y: 60, width: 1100, height: 800 })
+
+      mockScreen._emit('display-metrics-changed')
+
+      expect(instance.window.getBounds()).toEqual({ x: 340, y: 60, width: 1100, height: 800 })
+    })
+
     // The parking window's views are rebuilt by the same metric change, and the tabs above its
     // cover are what a viewer's stream or a recording reads. The live ones are asked too; a hidden
     // tab is not — nothing reads it, and a shot raises it and waits for a frame itself.
@@ -3997,6 +4029,44 @@ describe('BrowserPaneManager', () => {
 
       expect(shown.throttled).toBe(false)
       expect(shown.tabView.webContents.setBackgroundThrottling).not.toHaveBeenCalledWith(true)
+    })
+
+    // The grey page area is not always throttling: a window that is on screen and does not hold the
+    // tab it is on shows the overlay's surface over its own background, and waking the page cannot
+    // fix that. The sweep is the backstop for the view tree itself.
+    it('puts the tab the window is on back in the window when it is missing from it', () => {
+      manager.createInstance('tabs-shown-repair')
+      const instance = (manager as any).instances.get('tabs-shown-repair')
+      instance.window.show()
+      const shown = instance.tabs[0]
+      shown.currentUrl = 'https://front.example.com/'
+      // The state a lost event leaves: the window is up, its tab is out of it.
+      instance.window.contentView.removeChildView(shown.tabView)
+      expect(instance.window.contentView.children).not.toContain(shown.tabView)
+
+      ;(manager as any).sweepTabLifecycle(instance)
+
+      expect(instance.window.contentView.children).toContain(shown.tabView)
+      // Above the overlay, which is what the fill's question is decided from.
+      expect(instance.window.contentView.children.at(-1)).toBe(shown.tabView)
+    })
+
+    // The other shape of the same grey: the page is in the window but a restack left the overlay
+    // over it, so the panel's half-tint covers it.
+    it('puts the tab the window is on back over the overlay when a restack left it under', () => {
+      manager.createInstance('tabs-shown-under')
+      const instance = (manager as any).instances.get('tabs-shown-under')
+      instance.window.show()
+      const shown = instance.tabs[0]
+      shown.currentUrl = 'https://front.example.com/'
+      instance.window.setTopBrowserView(instance.nativeOverlayView)
+      const before = instance.window.contentView.children
+      expect(before.indexOf(instance.nativeOverlayView)).toBeGreaterThan(before.indexOf(shown.tabView))
+
+      ;(manager as any).sweepTabLifecycle(instance)
+
+      const after = instance.window.contentView.children
+      expect(after.indexOf(shown.tabView)).toBeGreaterThan(after.indexOf(instance.nativeOverlayView))
     })
 
     it('takes a tab out of the window before the parking window takes it', () => {
