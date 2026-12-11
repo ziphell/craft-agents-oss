@@ -31,7 +31,8 @@ import {
   type ToolResult,
   type AuthRequest,
 } from '@craft-agent/session-tools-core';
-import { createLLMTool, type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
+import { createLLMTool } from './llm-tool.claude.ts';
+import type { LLMQueryRequest, LLMQueryResult } from './llm-tool.ts';
 import { createSpawnSessionTool, type SpawnSessionFn } from './spawn-session-tool.ts';
 import { createBrowserTools } from './browser-tools.ts';
 import { createComputerTools } from './computer-tools.ts';
@@ -91,6 +92,12 @@ import { setReelTranscriber } from '../reel/transcribe-host.ts';
 import { setReelSynthesizer } from '../reel/synth-host.ts';
 import { synthesizeSpeech } from '../media/tts.ts';
 import { parseSrt } from '../reel/srt.ts';
+import { setSessionToolsInvalidator } from '../config/storage.ts';
+
+// storage.ts is imported by every backend, so it must not import this module to
+// reach the cache invalidator (that would pull the Claude SDK into Pi's bundle).
+// Registering the callback here keeps settings writes invalidating these caches.
+setSessionToolsInvalidator(invalidateAllSessionToolsCaches);
 
 /**
  * Speech → cues for `reel_tool subtitles --auto`.

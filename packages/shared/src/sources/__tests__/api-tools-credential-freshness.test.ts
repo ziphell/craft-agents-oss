@@ -16,7 +16,7 @@
  */
 
 import { describe, test, expect } from 'bun:test';
-import { createApiTool } from '../api-tools.ts';
+import { createApiTool } from '../api-server.claude.ts';
 import type { ApiConfig } from '../types.ts';
 
 interface MinimalTool {

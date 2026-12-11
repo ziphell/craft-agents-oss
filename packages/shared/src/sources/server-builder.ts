@@ -14,7 +14,8 @@
 import type { LoadedSource, ApiConfig } from './types.ts';
 import { isMultiHeaderCredential, type ApiCredential } from './credential-manager.ts';
 import { isSourceUsable } from './storage.ts';
-import { createApiServer, type SummarizeCallback, type MaskTextCallback } from './api-tools.ts';
+import { createApiServer } from './api-server.claude.ts';
+import type { SummarizeCallback, MaskTextCallback } from './api-tools.ts';
 import { createEmailServer } from './email/tools.ts';
 import { resolveEndpoints } from './email/presets.ts';
 import type { EmailAccountConfig } from './email/types.ts';

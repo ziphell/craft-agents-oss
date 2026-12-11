@@ -42,6 +42,22 @@ import {
 // Re-export CONFIG_DIR for convenience (centralized in paths.ts)
 export { CONFIG_DIR } from './paths.ts';
 
+/**
+ * Session-tool cache invalidator, injected by the Claude tool layer.
+ *
+ * Every backend imports this module (Pi included). Importing
+ * `../agent/session-scoped-tools.ts` from here — even via a dynamic import with a
+ * literal specifier — makes the bundler pull in that module, the Claude SDK and
+ * the mail dependencies it transitively imports. The callback keeps those out of
+ * backends that never build session tools.
+ */
+let sessionToolsInvalidator: (() => void) | undefined;
+
+/** Register the session-tool cache invalidator; called once by session-scoped-tools. */
+export function setSessionToolsInvalidator(fn: () => void): void {
+  sessionToolsInvalidator = fn;
+}
+
 // Re-export base types from core (single source of truth)
 export type {
   WorkspaceInfo,
@@ -607,8 +623,13 @@ export function setBrowserToolEnabled(enabled: boolean): void {
   saveConfig(config);
 
   // Clear session tool caches so all sessions pick up the change immediately.
-  // Lazy import to avoid circular dependency (storage ← session-scoped-tools ← storage).
-  import('../agent/session-scoped-tools.ts').then(m => m.invalidateAllSessionToolsCaches()).catch(() => {});
+  // The invalidator is injected by session-scoped-tools, so this module never
+  // imports the Claude SDK into backends that do not build those tools.
+  try {
+    sessionToolsInvalidator?.();
+  } catch {
+    // Best-effort: cache invalidation must not break a settings write.
+  }
 }
 
 /**
@@ -745,7 +766,12 @@ export function setAndroidUseEnabled(enabled: boolean): void {
   config.androidUseEnabled = enabled;
   saveConfig(config);
 
-  import('../agent/session-scoped-tools.ts').then(m => m.invalidateAllSessionToolsCaches()).catch(() => {});
+  // Cache invalidation is injected by session-scoped-tools (see the note above).
+  try {
+    sessionToolsInvalidator?.();
+  } catch {
+    // Best-effort: cache invalidation must not break a settings write.
+  }
 }
 
 export function setComputerUseEnabled(enabled: boolean): void {
@@ -754,7 +780,12 @@ export function setComputerUseEnabled(enabled: boolean): void {
   config.computerUseEnabled = enabled;
   saveConfig(config);
 
-  import('../agent/session-scoped-tools.ts').then(m => m.invalidateAllSessionToolsCaches()).catch(() => {});
+  // Cache invalidation is injected by session-scoped-tools (see the note above).
+  try {
+    sessionToolsInvalidator?.();
+  } catch {
+    // Best-effort: cache invalidation must not break a settings write.
+  }
 }
 
 /**
