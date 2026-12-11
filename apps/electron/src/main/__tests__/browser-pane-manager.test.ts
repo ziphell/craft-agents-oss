@@ -3697,14 +3697,16 @@ describe('BrowserPaneManager', () => {
     // The backdrop belongs to the *view*: `webContents.setBackgroundColor` does not exist,
     // so calling it there was a silent no-op and a tab whose page paints nothing was a hole
     // onto whichever tab is stacked under it (every tab is laid out at the same bounds).
-    // What fills that hole is the **browser's** canvas — white — not the app's own surface:
-    // the app's colours belong outside the page's rectangle (the gutter, `#mask`).
+    // Before a document exists the view is on the **app's** surface; the commit then hands over
+    // to the page's own answer — the browser's canvas, white, not the app's colours (which belong
+    // outside the page's rectangle: the gutter, `#mask`).
     it('gives each tab a backdrop of its own', () => {
       manager.createInstance('tabs-backdrop')
       const instance = (manager as any).instances.get('tabs-backdrop')
       const first = instance.tabs[0]
 
-      expect(first.tabView.setBackgroundColor).toHaveBeenCalledWith('#ffffff')
+      // No document yet: the app's surface, so a newly shown tab is not a white rectangle.
+      expect(first.tabView.setBackgroundColor).toHaveBeenCalledWith(BACKGROUND_HEX.light)
       // The overlay is the window's and is transparent: what it paints — the gutter's surface —
       // is its document's business, not the view's backdrop.
       expect(instance.nativeOverlayView.setBackgroundColor).toHaveBeenCalledWith('#00000000')
@@ -3712,7 +3714,11 @@ describe('BrowserPaneManager', () => {
       const secondId = manager.createTab('tabs-backdrop', { url: 'https://second.example.com/' })
       const second = instance.tabs.find((tab: any) => tab.id === secondId)
 
-      expect(second.tabView.setBackgroundColor).toHaveBeenCalledWith('#ffffff')
+      // Sent somewhere, not committed: still the app's surface while it loads.
+      expect(second.tabView.setBackgroundColor.mock.calls.at(-1)).toEqual([BACKGROUND_HEX.light])
+      // The commit is what says the page exists, and a page leaves the canvas to the browser.
+      second.tabView.webContents._emit('did-navigate', 'https://second.example.com/')
+      expect(second.tabView.setBackgroundColor.mock.calls.at(-1)).toEqual(['#ffffff'])
     })
 
     // A document that paints nothing is a light page whichever theme the app wears, and the
@@ -3720,9 +3726,9 @@ describe('BrowserPaneManager', () => {
     // (no `theme-color`, `html`/`body` transparent, no full-width bar): backing it with the
     // app's own surface put `#080a10` behind the page's black text in dark mode and the whole
     // page read as black-on-black — a page that looks broken, not a page that is dark.
-    // A **page** — one given an address — not the new-tab page, which is our own document and
-    // paints the app's surface (see the test below).
-    it('backs a page with the browser canvas in dark mode too', () => {
+    // That is the answer for a **committed** page; before the commit the view stays on the dark
+    // surface, so the address loading is not a white flash either.
+    it('backs a committed page with the browser canvas in dark mode too', () => {
       mockNativeTheme.shouldUseDarkColors = true
       try {
         manager.createInstance('tabs-backdrop-dark')
@@ -3732,10 +3738,10 @@ describe('BrowserPaneManager', () => {
         const pageId = manager.createTab('tabs-backdrop-dark', { url: 'https://dark.example.com/' })
         const page = instance.tabs.find((tab: any) => tab.id === pageId)
 
-        expect(page.tabView.setBackgroundColor).toHaveBeenCalledWith('#ffffff')
-        // The app's dark surface is the one thing it must *not* be: it is what painted the
-        // page black.
-        expect(page.tabView.setBackgroundColor).not.toHaveBeenCalledWith(BACKGROUND_HEX.dark)
+        expect(page.tabView.setBackgroundColor.mock.calls.at(-1)).toEqual([BACKGROUND_HEX.dark])
+
+        page.tabView.webContents._emit('did-navigate', 'https://dark.example.com/')
+        expect(page.tabView.setBackgroundColor.mock.calls.at(-1)).toEqual(['#ffffff'])
       } finally {
         mockNativeTheme.shouldUseDarkColors = false
       }
@@ -3757,6 +3763,26 @@ describe('BrowserPaneManager', () => {
       } finally {
         mockNativeTheme.shouldUseDarkColors = false
       }
+    })
+
+    // A tab made **at** an address is loaded by `navigate` in the same breath (a duplicated tab, a
+    // link opened in a new one). Painting our own empty state first only to have that navigation
+    // abort it is a flash of the wrong document between the new view and the page it was made for —
+    // the grey cover a duplicated tab showed for an instant.
+    it('does not paint an empty state for a tab that is already being sent somewhere', () => {
+      manager.createInstance('tabs-address-flash')
+      const instance = (manager as any).instances.get('tabs-address-flash')
+      instance.tabs[0].currentUrl = 'https://source.example.com/'
+
+      const copyId = manager.createTab('tabs-address-flash', {
+        address: 'https://copy.example.com/',
+        activate: true,
+      })
+      const copy = instance.tabs.find((tab: any) => tab.id === copyId)
+
+      expect(copy.tabView.webContents.loadFile).not.toHaveBeenCalled()
+      // …and it waits for its page on the app's surface, not on a white canvas.
+      expect(copy.tabView.setBackgroundColor.mock.calls.at(-1)).toEqual([BACKGROUND_HEX.light])
     })
 
     // A window is created holding one blank tab. A caller that says it wants **a** tab to use

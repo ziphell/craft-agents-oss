@@ -2655,9 +2655,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
     if (options?.url) {
       this.loadTab(instance, tab, options.url)
-    } else {
-      // A tab nobody gave an address to still has to show something: see
-      // `startEmptyStateLoad` for why "nothing" is not one of the things it can show.
+    } else if (!options?.address) {
+      // A tab nobody gave an address to still has to show something: see `startEmptyStateLoad` for
+      // why "nothing" is not one of the things it can show. A caller that named an `address` loads
+      // it itself (`navigate`) — painting our own document for a frame only to have that navigation
+      // abort it is a flash between the new view and the page it was made for.
       this.startEmptyStateLoad(instance, tab)
     }
 
@@ -2685,9 +2687,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
 
   /** Send a tab somewhere without waiting: a tab is opened before it is read. */
   private loadTab(instance: BrowserInstance, tab: BrowserTab, url: string): void {
-    // A page is about to be here, so the backdrop behind its own paint is the browser's canvas —
-    // set as the load begins, before any frame can show the tab's previous backdrop (`tabBackdropFor`).
-    tab.tabView.setBackgroundColor(this.tabBackdropFor(tab))
+    // The document is not here yet, so the page cannot say what colour it is: the view stays on the
+    // app's surface until the commit hands over to the document's own answer (`did-navigate`,
+    // `tabBackdropFor`). A white canvas here was the flash a tab showed for as long as its address
+    // took to load.
+    tab.tabView.setBackgroundColor(getBackgroundColor(nativeTheme.shouldUseDarkColors))
     void tab.tabView.webContents.loadURL(url).catch((error) => {
       mainLog.warn(`[browser-pane] new tab failed to load id=${instance.id} tab=${tab.id}: ${String(error)}`)
     })
@@ -8558,7 +8562,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   /**
-   * The colour behind a tab's document — what shows until it paints, and wherever it is transparent.
+   * The colour behind a tab's **committed** document — wherever the page is transparent.
+   *
+   * Read at the commit (`did-navigate`); before a document exists the view is on the app's surface
+   * instead, because there is no page yet to say it is light (a white rectangle there is the flash
+   * a new tab showed while its address loaded).
    *
    * The browser's own canvas — white — for a **page**: a page that leaves its background to the
    * browser is a light page whatever theme the app is wearing, so the canvas is the right guess for
@@ -10951,15 +10959,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       tabWc.setUserAgent(sanitizedUa)
     }
 
-    // The view's own backdrop, so a document that paints nothing — a page with no
-    // background of its own — is not a hole: what sits under a tab's view is the window's overlay
-    // and the tabs stacked below it, and neither is what this page is meant to look like. What
-    // replaces them is the browser's own canvas (`PAGE_VIEW_BACKDROP`), **not** the app's surface:
-    // the app's colours belong outside the page's rectangle, and a page that leaves the canvas to
-    // the browser is a light page whatever theme the app is wearing. This is only the value a view
-    // *starts* with — every load re-sets it from the document being loaded, because the new-tab page
-    // paints the app's surface and not the canvas (`tabBackdropFor`).
-    tab.tabView.setBackgroundColor(PAGE_VIEW_BACKDROP)
+    // The view's own backdrop, before any document exists. It is the **app's surface**, not the
+    // browser's white canvas: a tab that is being put on screen has no page to be light yet, and a
+    // white rectangle there is a full-page flash on a dark app — the "grey cover" a duplicated tab
+    // showed for the frames between its view arriving and its first document painting. Once a
+    // document commits, the page's own answer takes over (`tabBackdropFor`, `did-navigate`): a page
+    // that leaves the canvas to the browser is white, and our new-tab page is this surface again.
+    tab.tabView.setBackgroundColor(getBackgroundColor(nativeTheme.shouldUseDarkColors))
     this.applyPageCornerRadius(tab)
 
     // A tab is **born at the window's current page area** — a viewport has to exist from the first
@@ -11250,6 +11256,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // installed where that view is (`loadNativeOverlay`).
 
     tabWc.on('did-navigate', (_event, urlFromEvent) => {
+      // The document has committed, so the page's own answer is what belongs behind it from here:
+      // the browser's white canvas for a page that paints nothing, or the app's surface for our
+      // new-tab page (`tabBackdropFor`).
+      tab.tabView.setBackgroundColor(this.tabBackdropFor(tab))
       // A commit replaces the document under any menu that was open on it; the click's subject is
       // gone with it, so the menu goes too. Done before the rest of the commit so the page is never
       // left under a chrome that is still holding it.
