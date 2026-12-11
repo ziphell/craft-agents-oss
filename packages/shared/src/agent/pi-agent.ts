@@ -88,6 +88,8 @@ import type { McpClientPool } from '../mcp/mcp-pool.ts';
 // Path utilities
 import { join } from 'path';
 import { homedir } from 'os';
+import { mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { CONFIG_DIR } from '../config/paths.ts';
 
 // Session storage (plans folder path)
 import { getSessionDataPath, getSessionPath, getSessionPlansPath } from '../sessions/storage.ts';
@@ -106,6 +108,63 @@ import { filterSessionToolDefsForSurface, getToolSurfaceState } from './tool-sur
 
 /** How long a document that would not save is left alone before it is asked again. */
 const FLUSH_RETRY_MS = 30_000;
+
+/**
+ * Where V8 caches the compiled Pi bundle.
+ *
+ * The bundle inlines ~35 MB of modules and parsing it is most of the subprocess's startup
+ * (~1.3 s measured). Pointing Node at a compile cache turns repeat starts into a disk read
+ * (~450 ms faster); Electron's Node honours the same variable, so the desktop gets it too.
+ * Best effort: a read-only home means no cache, never a failed spawn.
+ */
+let piCompileCacheDir: string | null | undefined;
+/** Exported for tests and diagnostics; the spawn path is the only production caller. */
+export function resolvePiCompileCacheDir(): string | null {
+  if (piCompileCacheDir !== undefined) return piCompileCacheDir;
+  try {
+    const dir = join(CONFIG_DIR, 'cache', 'pi-v8');
+    mkdirSync(dir, { recursive: true });
+    pruneCompileCache(dir);
+    piCompileCacheDir = dir;
+  } catch {
+    piCompileCacheDir = null;
+  }
+  return piCompileCacheDir;
+}
+
+/** Roughly nine bundle versions; one is ~3.6 MB. */
+const PI_COMPILE_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Keep the cache bounded.
+ *
+ * Node never evicts from a compile cache, and every bundle (each app update, each build) adds a
+ * few megabytes of entries. Keeping the newest files under a cap stops an install that upgrades
+ * often from growing without limit. A file still mapped by a running child is left alone: the
+ * failure to unlink it is expected and ignored.
+ */
+function pruneCompileCache(dir: string): void {
+  let entries: Array<{ path: string; mtimeMs: number; size: number }>;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => {
+        const path = join(dir, entry.name);
+        const info = statSync(path);
+        return { path, mtimeMs: info.mtimeMs, size: info.size };
+      });
+  } catch {
+    return;
+  }
+
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  let kept = 0;
+  for (const entry of entries) {
+    kept += entry.size;
+    if (kept <= PI_COMPILE_CACHE_MAX_BYTES) continue;
+    try { unlinkSync(entry.path) } catch { /* in use, or already gone */ }
+  }
+}
 import type { RtkContext } from './core/rtk-rewrite.ts';
 
 // Workspace slug extraction for skill qualification
@@ -817,6 +876,7 @@ export class PiAgent extends BaseAgent {
     }
 
     // Spawn the subprocess
+    const compileCache = resolvePiCompileCacheDir();
     const child = spawn(nodePath, args, {
       cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -826,6 +886,8 @@ export class PiAgent extends BaseAgent {
         ...getProxyEnvVars(),
         ...this.config.envOverrides,
         ...awsEnv,
+        // Parsing the bundle dominates startup; let Node reuse what it compiled last time.
+        ...(compileCache ? { NODE_COMPILE_CACHE: compileCache } : {}),
         // Pass session dir for cross-process toolMetadataStore
         ...(sessionDir ? { CRAFT_SESSION_DIR: sessionDir } : {}),
         // Propagate debug mode

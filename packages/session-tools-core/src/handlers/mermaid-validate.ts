@@ -8,9 +8,19 @@
 
 import type { SessionToolContext } from '../context.ts';
 import type { ToolResult } from '../types.ts';
-import { renderMermaidSVG } from 'beautiful-mermaid';
 import { isMindmapSource, parseMindmap } from '@craft-agent/core/mermaid/mindmap';
 import { normalizeMermaidSource } from '../validation.ts';
+
+/**
+ * The renderer imports `elkjs` (a ~3 MB bundled ELK build) at module scope, and this tool is
+ * only reached when the agent validates a diagram. Loading it on first use keeps that out of
+ * every session's startup: the Pi subprocess otherwise pays ~100 ms for it on every spawn,
+ * whether or not a diagram is ever written.
+ */
+let rendererPromise: Promise<typeof import('beautiful-mermaid')> | null = null;
+function mermaidRenderer(): Promise<typeof import('beautiful-mermaid')> {
+  return (rendererPromise ??= import('beautiful-mermaid'));
+}
 
 export interface MermaidValidateArgs {
   code: string;
@@ -41,7 +51,10 @@ export async function handleMermaidValidate(
     // renderMermaidSVG throws if syntax/layout is invalid. Use the renderer path
     // rather than parseMermaid(), which only understands flowchart/state syntax.
     if (isMindmapSource(normalized)) parseMindmap(normalized);
-    else renderMermaidSVG(normalized);
+    else {
+      const { renderMermaidSVG } = await mermaidRenderer();
+      renderMermaidSVG(normalized);
+    }
 
     return {
       content: [{
