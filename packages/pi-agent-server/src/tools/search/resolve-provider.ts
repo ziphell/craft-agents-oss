@@ -16,6 +16,7 @@ import { ResponsesApiSearchProvider } from './providers/openai.ts';
 import { ChatGPTBackendSearchProvider, extractChatGptAccountId } from './providers/chatgpt.ts';
 import { GoogleSearchProvider } from './providers/google.ts';
 import { DeepSeekSearchProvider } from './providers/deepseek.ts';
+import { DeepSeekToolsSearchProvider } from './providers/deepseek-tools.ts';
 import { DDGSearchProvider } from './providers/ddg.ts';
 
 export type SearchProviderCredential =
@@ -26,6 +27,22 @@ export type SearchProviderCredential =
 export interface SearchProviderAuthConfig {
   provider?: string;
   credential?: SearchProviderCredential;
+}
+
+/**
+ * Whether the active connection is DeepSeek — by its auth provider label, or by
+ * the endpoint it points at. The second test matters: a DeepSeek connection
+ * configured through the OpenAI-compatible path carries `provider: 'openai'`
+ * and would otherwise be mistaken for OpenAI (and sent to api.openai.com).
+ */
+function isDeepSeekConnection(provider: string | undefined, baseUrl: string | undefined): boolean {
+  if (provider === 'deepseek') return true;
+  if (!baseUrl) return false;
+  try {
+    return /(^|\.)api\.deepseek\.com$/i.test(new URL(baseUrl).hostname);
+  } catch {
+    return false;
+  }
 }
 
 function getApiKey(piAuth?: SearchProviderAuthConfig): string | undefined {
@@ -59,12 +76,16 @@ function getOpenAiCodexAccessToken(piAuth?: SearchProviderAuthConfig): string | 
  *   falls back to DuckDuckGo; `duckduckgo` and `deepseek` name a service explicitly.
  * @param deepSeekSearchKey Key stored for the explicit DeepSeek choice. When absent, search
  *   stays on the free DuckDuckGo rather than failing.
+ * @param baseUrl Endpoint of the active connection. Needed to recognize a DeepSeek
+ *   connection that is declared as an OpenAI-compatible one (`pi_compat` + `openai`
+ *   credential, `baseUrl: https://api.deepseek.com`) — the label alone says `openai`.
  */
 export function resolveSearchProvider(
   piAuth?: SearchProviderAuthConfig,
   activeModel?: string,
   preferred: WebSearchProviderPreference = 'auto',
   deepSeekSearchKey?: string,
+  baseUrl?: string,
 ): WebSearchProvider {
   const provider = piAuth?.provider;
   const apiKey = getApiKey(piAuth);
@@ -113,18 +134,28 @@ export function resolveSearchProvider(
   const deepSeekSearch = (key: string | undefined): WebSearchProvider | undefined =>
     key ? new DeepSeekSearchProvider(key) : undefined;
 
+  // DeepSeek → standalone retrieval endpoint (fast; billed per request)
+  const deepSeekToolsSearch = (key: string | undefined): WebSearchProvider | undefined =>
+    key ? new DeepSeekToolsSearchProvider(key) : undefined;
+
   if (preferred === 'duckduckgo') {
     return new DDGSearchProvider();
   }
 
   if (preferred === 'deepseek') {
-    // Without a stored key the choice cannot run; stay on the free service.
-    return deepSeekSearch(deepSeekSearchKey) ?? new DDGSearchProvider();
+    // An explicit choice means "use DeepSeek's search", so it goes to the
+    // retrieval endpoint: ~0.4 s against several seconds for a model round-trip.
+    // The free server-tool route stays on `auto`, which promises nothing more
+    // than "whatever the connection already includes".
+    return deepSeekToolsSearch(deepSeekSearchKey) ?? new DDGSearchProvider();
   }
 
   // `auto` — follow the active connection's own search.
-  if (provider === 'deepseek' && apiKey) {
-    return new DeepSeekSearchProvider(apiKey);
+  // A DeepSeek connection may be declared either as its own auth provider or as
+  // an OpenAI-compatible endpoint pointing at api.deepseek.com; both are DeepSeek.
+  if (isDeepSeekConnection(provider, baseUrl)) {
+    const key = apiKey ?? deepSeekSearchKey;
+    return deepSeekSearch(key) ?? new DDGSearchProvider();
   }
 
   // Vercel AI Gateway is currently not wired to provider-native search routing.

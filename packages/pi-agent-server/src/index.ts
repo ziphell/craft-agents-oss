@@ -820,6 +820,7 @@ async function createSession(): Promise<AgentSession> {
       activeSearchModel(),
       getWebSearchProvider(),
       deepSeekKey,
+      initConfig?.baseUrl,
     );
     lastResolvedSearchProvider = provider;
     return provider;

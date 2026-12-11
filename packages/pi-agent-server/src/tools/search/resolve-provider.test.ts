@@ -3,6 +3,8 @@ import { resolveSearchProvider } from './resolve-provider.ts';
 import { ResponsesApiSearchProvider } from './providers/openai.ts';
 import { ChatGPTBackendSearchProvider } from './providers/chatgpt.ts';
 import { GoogleSearchProvider } from './providers/google.ts';
+import { DeepSeekSearchProvider } from './providers/deepseek.ts';
+import { DeepSeekToolsSearchProvider } from './providers/deepseek-tools.ts';
 import { DDGSearchProvider } from './providers/ddg.ts';
 
 /** Build a minimal JWT with a chatgpt_account_id claim. */
@@ -162,5 +164,65 @@ describe('resolveSearchProvider', () => {
     });
 
     expect(provider).toBeInstanceOf(DDGSearchProvider);
+  });
+
+  // --- DeepSeek: explicit choice vs `auto` ---
+
+  it('uses the retrieval endpoint when DeepSeek is chosen explicitly', () => {
+    const provider = resolveSearchProvider(
+      { provider: 'openai', credential: { type: 'api_key', key: 'sk-ds' } },
+      'deepseek-flash',
+      'deepseek',
+      'sk-ds-stored',
+    );
+
+    expect(provider).toBeInstanceOf(DeepSeekToolsSearchProvider);
+    expect(provider.name).toBe('DeepSeek');
+  });
+
+  it('falls back to DDG when DeepSeek is chosen explicitly without a stored key', () => {
+    const provider = resolveSearchProvider(
+      { provider: 'openai', credential: { type: 'api_key', key: 'sk-ds' } },
+      'deepseek-flash',
+      'deepseek',
+      undefined,
+    );
+
+    expect(provider).toBeInstanceOf(DDGSearchProvider);
+  });
+
+  it('uses the free server tool for auto on a deepseek-labelled connection', () => {
+    const provider = resolveSearchProvider(
+      { provider: 'deepseek', credential: { type: 'api_key', key: 'sk-ds' } },
+      'deepseek-flash',
+      'auto',
+    );
+
+    expect(provider).toBeInstanceOf(DeepSeekSearchProvider);
+  });
+
+  it('recognizes a DeepSeek connection declared as OpenAI-compatible by its baseUrl', () => {
+    // The shape a `pi_compat` + `openai` connection takes on this machine.
+    const provider = resolveSearchProvider(
+      { provider: 'openai', credential: { type: 'api_key', key: 'sk-ds' } },
+      'deepseek-flash',
+      'auto',
+      undefined,
+      'https://api.deepseek.com',
+    );
+
+    expect(provider).toBeInstanceOf(DeepSeekSearchProvider);
+  });
+
+  it('does not treat another OpenAI-compatible endpoint as DeepSeek', () => {
+    const provider = resolveSearchProvider(
+      { provider: 'openai', credential: { type: 'api_key', key: 'sk-test' } },
+      'gpt-4o',
+      'auto',
+      undefined,
+      'https://api.example.com/v1',
+    );
+
+    expect(provider).toBeInstanceOf(ResponsesApiSearchProvider);
   });
 });
