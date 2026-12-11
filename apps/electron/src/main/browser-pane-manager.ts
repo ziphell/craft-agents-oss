@@ -5850,10 +5850,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private keepParkingInWorkArea(window: BrowserWindow): void {
     if (window.isDestroyed()) return
     if (this.overlapsADisplay(window.getBounds())) return
-    // The display its browser window is on, when that is still known — the parking window's
-    // place is that window's place (`parkingAreaFor`).
-    const owner = Array.from(this.instances.values()).find((instance) => instance.parkingWindow === window)
-    const area = owner ? this.parkingAreaFor(owner) : screen.getPrimaryDisplay().workArea
+    const area = screen.getPrimaryDisplay().workArea
     window.setPosition(area.x, area.y)
     mainLog.warn('[browser-pane] a screen change left the parking window outside every display; put it back in the work area')
   }
@@ -7889,10 +7886,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
 
     // On a display, at the top-left of the work area: where a window nobody has moved it would be.
-    // The display is the browser window's own — the parking window is invisible, so *where* only
-    // matters to the page inside it, and a page renders at the scale factor of the display it is
-    // on (`parkingAreaFor`).
-    const area = this.parkingAreaFor(instance)
+    // The primary one, always: the window is invisible, so its place is nobody's — one fixed spot
+    // is easier to reason about than one that follows another window's screen.
+    const area = screen.getPrimaryDisplay().workArea
     const parking = new BrowserWindow({
       x: area.x,
       y: area.y,
@@ -8038,45 +8034,6 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   /**
-   * The display a browser window's parked views belong on: the browser window's own.
-   *
-   * Nothing about the parking window is the person's — it is transparent, never focused, never in
-   * the taskbar — so its place is chosen for the **pages** inside it: a view renders at the scale
-   * factor of the display its window is on, and a tab parked on a display other than the browser's
-   * is rescaled on the way in and again on the way back (a reflow per park and restore, and stills
-   * taken at a scale the browser window never uses). Same display, same scale, no work.
-   */
-  private parkingAreaFor(instance: BrowserInstance): Rectangle {
-    const win = instance.window
-    // A destroyed window reports nothing; a minimized one reports where Windows parked it, which
-    // is not a place — its normal bounds are.
-    if (win.isDestroyed()) return screen.getPrimaryDisplay().workArea
-    return screen.getDisplayMatching(win.isMinimized() ? win.getNormalBounds() : win.getBounds()).workArea
-  }
-
-  /**
-   * Keep the parking window on the display its browser window is on, when that window lands on
-   * another one.
-   *
-   * Only while the browser window is **on screen**: hiding or minimizing it does not change what
-   * the parking window holds, so nothing about it should be disturbed — and a move is not free,
-   * it rescales the pages inside it to the new display.
-   *
-   * Only a transparent parking window is moved: one that has to stay off every display is held
-   * there by `keepOffEveryDisplay`, and moving it would put it in the person's way.
-   */
-  private keepParkingOnItsWindowScreen(instance: BrowserInstance): void {
-    const parking = instance.parkingWindow
-    const win = instance.window
-    if (!parking || parking.isDestroyed() || win.isDestroyed()) return
-    if (win.isMinimized() || !win.isVisible()) return
-    if (this.parkingOffDisplay.has(parking)) return
-    const home = screen.getDisplayMatching(win.getBounds())
-    if (screen.getDisplayMatching(parking.getBounds()).id === home.id) return
-    parking.setPosition(home.workArea.x, home.workArea.y)
-  }
-
-  /**
    * Watch the displays, because both answers to "invisible" are relations to them: a window held off
    * every display can have one plugged in beside it, and a transparent one can be left outside every
    * display by a screen going away. Either way the answer is the same — stay shown, and stay where the
@@ -8099,9 +8056,6 @@ export class BrowserPaneManager implements IBrowserPaneManager {
           // Whatever the change did to the coordinates, the answer is the same: it stays off every
           // display, and it stays *shown* — it is what makes the views inside it real.
           this.keepShowing(parking)
-          // …and a transparent one follows its browser window onto whatever display that is on
-          // now, so the pages inside it keep rendering at the browser window's scale.
-          this.keepParkingOnItsWindowScreen(instance)
         }
         if (instance.window.isDestroyed()) continue
         // New metrics: every live surface was rebuilt underneath it (see `repaintLiveTabs`).
@@ -10923,9 +10877,6 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // DIP space and a display change does not alter that size; a size change re-asserts it through
     // `layoutAllViews`.
     instance.window.on('moved', () => {
-      // The parking window belongs on the display the browser window is on, for the scale the
-      // pages inside it are rendered at (`parkingAreaFor`).
-      this.keepParkingOnItsWindowScreen(instance)
       this.repaintShownTab(instance)
     })
 

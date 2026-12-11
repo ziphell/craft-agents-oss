@@ -3055,70 +3055,24 @@ describe('BrowserPaneManager', () => {
     expect(parking.getBounds().x).toBe(400)
   })
 
-  // The parking window is invisible, so its display is chosen for the pages inside it: a view
-  // renders at the scale factor of the display its window is on, and parking a tab on another
-  // display than the browser's would rescale it in and back out again.
-  it('parks a tab on the display its browser window is on', () => {
+  // The parking window is invisible and nobody's, so it has one fixed spot — the primary display's
+  // work area — whatever display its browser window is on, and it stays there when that window moves.
+  it('parks a tab on the primary display whatever display its browser window is on', () => {
     const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
     const second = { x: 1920, y: 0, width: 1280, height: 720 }
     mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, bounds: laptop }, { id: 2, bounds: second }])
 
     manager.createInstance('parking-second-display', { anchorBounds: { x: 2000, y: 100, width: 1000, height: 600 } })
     const instance = (manager as any).instances.get('parking-second-display')
+    instance.window.show()
     instance.tabs[0].currentUrl = 'https://front.example.com/'
     manager.createTab('parking-second-display', { url: 'https://behind.example.com/', activate: false })
-
-    expect(instance.parkingWindow).toBeTruthy()
-    expect(instance.parkingWindow.getBounds()).toMatchObject({ x: second.x, y: second.y })
-  })
-
-  // …and it moves with the browser window when that one lands on another display.
-  it('moves the parking window with its browser window to another display', () => {
-    const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
-    const second = { x: 1920, y: 0, width: 1280, height: 720 }
-    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, bounds: laptop }, { id: 2, bounds: second }])
-
-    manager.createInstance('parking-follows')
-    const instance = (manager as any).instances.get('parking-follows')
-    // The person is looking at the window — that is when its display can change.
-    instance.window.show()
-    instance.tabs[0].currentUrl = 'https://front.example.com/'
-    manager.createTab('parking-follows', { url: 'https://behind.example.com/', activate: false })
     const parking = instance.parkingWindow
     expect(parking.getBounds()).toMatchObject({ x: laptop.x, y: laptop.y })
 
     instance.window.setPosition(2000, 100)
     instance.window._emit('moved')
 
-    expect(parking.getBounds()).toMatchObject({ x: second.x, y: second.y })
-  })
-
-  // While the browser window is away — hidden or minimized — the parking window is left where it
-  // is: nothing it holds changed, and a move would rescale the pages inside it for nothing.
-  it('leaves the parking window alone while its browser window is hidden or minimized', () => {
-    const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
-    const second = { x: 1920, y: 0, width: 1280, height: 720 }
-    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, bounds: laptop }, { id: 2, bounds: second }])
-
-    manager.createInstance('parking-away')
-    const instance = (manager as any).instances.get('parking-away')
-    instance.tabs[0].currentUrl = 'https://front.example.com/'
-    manager.createTab('parking-away', { url: 'https://behind.example.com/', activate: false })
-    const parking = instance.parkingWindow
-    expect(parking.getBounds()).toMatchObject({ x: laptop.x, y: laptop.y })
-
-    // Hidden, and reported on the other display as a hidden window can be.
-    instance.window.hide()
-    instance.window.setPosition(2000, 100)
-    mockScreen._emit('display-metrics-changed')
-    instance.window._emit('moved')
-    expect(parking.getBounds()).toMatchObject({ x: laptop.x, y: laptop.y })
-
-    // Minimized, too.
-    instance.window.show()
-    instance.window.minimize()
-    instance.window.setPosition(2000, 100)
-    instance.window._emit('moved')
     expect(parking.getBounds()).toMatchObject({ x: laptop.x, y: laptop.y })
   })
 
