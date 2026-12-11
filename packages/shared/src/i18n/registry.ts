@@ -2,15 +2,16 @@
  * Canonical locale registry — single source of truth for all supported locales.
  *
  * To add a new locale:
- * 1. Create the locale JSON file in ./locales/
- * 2. Import the messages and date-fns locale below
- * 3. Add one entry to LOCALE_REGISTRY
+ * 1. Add the code to ./locale-codes.ts
+ * 2. Create the locale JSON file in ./locales/
+ * 3. Import the messages and date-fns locale below
+ * 4. Add one entry to LOCALE_REGISTRY
  *
- * Everything else (SUPPORTED_LANGUAGE_CODES, LANGUAGES, i18n resources,
- * date locale lookup) is derived automatically. No other file needs to change.
+ * Everything else (i18n resources, date locale lookup) is derived automatically.
  */
 
 import type { Locale } from "date-fns";
+import type { LanguageCode } from "./locale-codes";
 
 // ─── Translation resources ───────────────────────────────────────────────────
 import enMessages from "./locales/en.json";
@@ -35,6 +36,6 @@ export const LOCALE_REGISTRY = {
     messages: zhHansMessages,
     dateLocale: zhCN,
   },
-} satisfies Record<string, LocaleEntry>;
+} satisfies Record<LanguageCode, LocaleEntry>;
 
-export type LanguageCode = keyof typeof LOCALE_REGISTRY;
+export type { LanguageCode };

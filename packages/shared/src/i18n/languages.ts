@@ -1,21 +1,18 @@
-import { LOCALE_REGISTRY, type LanguageCode } from "./registry";
+import {
+  SUPPORTED_LANGUAGE_CODES,
+  LANGUAGE_NAMES,
+  type LanguageCode,
+} from "./locale-codes";
 
-export type { LanguageCode } from "./registry";
+export type { LanguageCode } from "./locale-codes";
+export { SUPPORTED_LANGUAGE_CODES };
 
 export interface LanguageConfig {
   nativeName: string;
 }
 
-/** All supported language codes, derived from the locale registry. */
-export const SUPPORTED_LANGUAGE_CODES: readonly LanguageCode[] = Object.keys(
-  LOCALE_REGISTRY,
-) as LanguageCode[];
-
-/** Language display metadata, derived from the locale registry. */
+/** Language display metadata. */
 export const LANGUAGES: Record<LanguageCode, LanguageConfig> =
   Object.fromEntries(
-    Object.entries(LOCALE_REGISTRY).map(([code, entry]) => [
-      code,
-      { nativeName: entry.nativeName },
-    ]),
+    SUPPORTED_LANGUAGE_CODES.map((code) => [code, { nativeName: LANGUAGE_NAMES[code] }]),
   ) as Record<LanguageCode, LanguageConfig>;
