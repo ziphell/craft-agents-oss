@@ -59,8 +59,37 @@ const mockScreen = (() => {
      * the whole display — the menu bar and the dock are not what these tests are about.
      */
     getPrimaryDisplay: mock(() => {
-      const bounds = mockScreen.getAllDisplays()[0].bounds
-      return { id: 1, bounds, workArea: bounds, scaleFactor: 1 }
+      const display = mockScreen.getAllDisplays()[0]
+      return { id: (display as any).id ?? 1, bounds: display.bounds, workArea: display.bounds, scaleFactor: 1 }
+    }),
+    /**
+     * The display a rectangle belongs to — the one it shares the most area with, the way the real
+     * `screen` answers. The tests' displays carry only bounds, so the work area is the display.
+     */
+    getDisplayMatching: mock((rect: { x: number; y: number; width: number; height: number }) => {
+      const displays = mockScreen.getAllDisplays()
+      let best = displays[0]
+      let bestIndex = 0
+      let bestArea = -1
+      for (const [index, display] of displays.entries()) {
+        const width = Math.max(
+          0,
+          Math.min(rect.x + rect.width, display.bounds.x + display.bounds.width) - Math.max(rect.x, display.bounds.x),
+        )
+        const height = Math.max(
+          0,
+          Math.min(rect.y + rect.height, display.bounds.y + display.bounds.height) - Math.max(rect.y, display.bounds.y),
+        )
+        const area = width * height
+        if (area > bestArea) {
+          bestArea = area
+          best = display
+          bestIndex = index
+        }
+      }
+      // A display's id is the first one's 1 and then its place in the list, the way the real ids
+      // identify a display across calls; a test may name its own.
+      return { id: (best as any).id ?? bestIndex + 1, bounds: best.bounds, workArea: best.bounds, scaleFactor: 1 }
     }),
     on: mock((event: string, listener: Function) => {
       ;(listeners[event] ??= []).push(listener)
@@ -353,8 +382,10 @@ function createMockWindow(opts?: { x?: number; y?: number; width?: number; heigh
     // The window's place, for a parking window that has to stay off every display whatever the
     // person does to their screens (`keepOffEveryDisplay`), and its taskbar flag.
     getBounds: mock(() => ({ x: winX, y: winY, width: contentWidth, height: contentHeight })),
-    // The window being moved/resized by the app itself — the display change re-fit does this
-    // (`refitWindowOnDisplays`), so the mock keeps where it was put.
+    // The place a window returns to when it is un-maximized or restored — the one a hidden window
+    // is remembered by (a maximized window's own bounds are the screen's).
+    getNormalBounds: mock(() => ({ x: winX, y: winY, width: contentWidth, height: contentHeight })),
+    // Where the window was put — by a test, or by a restore fitted to the displays here.
     setBounds: mock((next: { x: number; y: number; width: number; height: number }) => {
       winX = next.x
       winY = next.y
@@ -815,6 +846,101 @@ describe('BrowserPaneManager', () => {
     expect(list).toHaveLength(1)
     expect(list[0].id).toBe('test-1')
     expect(list[0].agentControlActive).toBe(false)
+  })
+
+  // A workspace window on the second display asks for a browser: the browser belongs on that
+  // display, not on whichever one the OS would pick (the primary), which is where it used to go.
+  it('opens a browser window centred on the display of the window that asked', () => {
+    const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
+    const second = { x: 1920, y: 0, width: 1280, height: 720 }
+    mockScreen.getAllDisplays.mockImplementation(() => [{ bounds: laptop }, { bounds: second }])
+
+    manager.createInstance('anchored', { anchorBounds: { x: 2000, y: 100, width: 1000, height: 600 } })
+    const instance = (manager as any).instances.get('anchored')
+    const bounds = instance.window.getBounds()
+
+    // On the asker's display, centred in it, and no larger than it — a window taller than the
+    // screen is one whose bottom edge nobody can reach.
+    expect(bounds.width).toBeLessThanOrEqual(second.width)
+    expect(bounds.height).toBeLessThanOrEqual(second.height)
+    expect(bounds.x).toBe(Math.round(second.x + (second.width - bounds.width) / 2))
+    expect(bounds.y).toBe(Math.round(second.y + (second.height - bounds.height) / 2))
+  })
+
+  // Nothing asked (the CLI, a harness with no window behind it): the position stays the OS's own
+  // placement, which is the corner a window somebody will move and snap should start from.
+  it('leaves the placement to the system when no window asked', () => {
+    manager.createInstance('unanchored')
+    const instance = (manager as any).instances.get('unanchored')
+    expect(instance.window._options).not.toHaveProperty('x')
+    expect(instance.window._options).not.toHaveProperty('y')
+  })
+
+  // Hiding is stepping away from a window, not throwing its place away: it is shown again where it
+  // was hidden — the OS can have put the hidden window somewhere else in between.
+  it('shows a hidden window back where it was hidden, on the same display', () => {
+    const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
+    const second = { x: 1920, y: 0, width: 1280, height: 720 }
+    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, bounds: laptop }, { id: 2, bounds: second }])
+
+    manager.createInstance('hidden-place', { anchorBounds: { x: 2000, y: 100, width: 1000, height: 600 } })
+    const instance = (manager as any).instances.get('hidden-place')
+    finishLoadingTheBar(instance)
+    const place = instance.window.getBounds()
+
+    manager.hide('hidden-place')
+    instance.window.setPosition(0, 0)
+
+    manager.focus('hidden-place')
+
+    expect(instance.window.getBounds()).toEqual(place)
+  })
+
+  // …and a display that went away is not a place to force the window onto: it stays where the
+  // system put it, which is on a display that does exist.
+  it('leaves a hidden window where the system put it when its display is gone', () => {
+    const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
+    const second = { x: 1920, y: 0, width: 1280, height: 720 }
+    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, bounds: laptop }, { id: 2, bounds: second }])
+
+    manager.createInstance('hidden-gone', { anchorBounds: { x: 2000, y: 100, width: 1000, height: 600 } })
+    const instance = (manager as any).instances.get('hidden-gone')
+    finishLoadingTheBar(instance)
+
+    manager.hide('hidden-gone')
+    instance.window.setPosition(40, 40)
+    // The second screen is unplugged while the window is away.
+    mockScreen.getAllDisplays.mockImplementation(() => [{ bounds: laptop }])
+
+    manager.focus('hidden-gone')
+
+    expect(instance.window.getBounds()).toMatchObject({ x: 40, y: 40 })
+  })
+
+  // A window hidden while it filled the screen comes back filled: the screen was its place.
+  it('shows a hidden maximized window maximized again', () => {
+    manager.createInstance('hidden-maximized')
+    const instance = (manager as any).instances.get('hidden-maximized')
+    finishLoadingTheBar(instance)
+    instance.window.maximize()
+
+    manager.hide('hidden-maximized')
+    manager.focus('hidden-maximized')
+
+    expect(instance.window.isMaximized()).toBe(true)
+  })
+
+  // Minimized is not a state to come back to — the person asked to see the window.
+  it('shows a hidden minimized window restored, not minimized', () => {
+    manager.createInstance('hidden-minimized')
+    const instance = (manager as any).instances.get('hidden-minimized')
+    finishLoadingTheBar(instance)
+    instance.window.minimize()
+
+    manager.hide('hidden-minimized')
+    manager.focus('hidden-minimized')
+
+    expect(instance.window.isMinimized()).toBe(false)
   })
 
   it('is idempotent when explicit ID already exists', () => {
@@ -2929,6 +3055,73 @@ describe('BrowserPaneManager', () => {
     expect(parking.getBounds().x).toBe(400)
   })
 
+  // The parking window is invisible, so its display is chosen for the pages inside it: a view
+  // renders at the scale factor of the display its window is on, and parking a tab on another
+  // display than the browser's would rescale it in and back out again.
+  it('parks a tab on the display its browser window is on', () => {
+    const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
+    const second = { x: 1920, y: 0, width: 1280, height: 720 }
+    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, bounds: laptop }, { id: 2, bounds: second }])
+
+    manager.createInstance('parking-second-display', { anchorBounds: { x: 2000, y: 100, width: 1000, height: 600 } })
+    const instance = (manager as any).instances.get('parking-second-display')
+    instance.tabs[0].currentUrl = 'https://front.example.com/'
+    manager.createTab('parking-second-display', { url: 'https://behind.example.com/', activate: false })
+
+    expect(instance.parkingWindow).toBeTruthy()
+    expect(instance.parkingWindow.getBounds()).toMatchObject({ x: second.x, y: second.y })
+  })
+
+  // …and it moves with the browser window when that one lands on another display.
+  it('moves the parking window with its browser window to another display', () => {
+    const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
+    const second = { x: 1920, y: 0, width: 1280, height: 720 }
+    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, bounds: laptop }, { id: 2, bounds: second }])
+
+    manager.createInstance('parking-follows')
+    const instance = (manager as any).instances.get('parking-follows')
+    // The person is looking at the window — that is when its display can change.
+    instance.window.show()
+    instance.tabs[0].currentUrl = 'https://front.example.com/'
+    manager.createTab('parking-follows', { url: 'https://behind.example.com/', activate: false })
+    const parking = instance.parkingWindow
+    expect(parking.getBounds()).toMatchObject({ x: laptop.x, y: laptop.y })
+
+    instance.window.setPosition(2000, 100)
+    instance.window._emit('moved')
+
+    expect(parking.getBounds()).toMatchObject({ x: second.x, y: second.y })
+  })
+
+  // While the browser window is away — hidden or minimized — the parking window is left where it
+  // is: nothing it holds changed, and a move would rescale the pages inside it for nothing.
+  it('leaves the parking window alone while its browser window is hidden or minimized', () => {
+    const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
+    const second = { x: 1920, y: 0, width: 1280, height: 720 }
+    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, bounds: laptop }, { id: 2, bounds: second }])
+
+    manager.createInstance('parking-away')
+    const instance = (manager as any).instances.get('parking-away')
+    instance.tabs[0].currentUrl = 'https://front.example.com/'
+    manager.createTab('parking-away', { url: 'https://behind.example.com/', activate: false })
+    const parking = instance.parkingWindow
+    expect(parking.getBounds()).toMatchObject({ x: laptop.x, y: laptop.y })
+
+    // Hidden, and reported on the other display as a hidden window can be.
+    instance.window.hide()
+    instance.window.setPosition(2000, 100)
+    mockScreen._emit('display-metrics-changed')
+    instance.window._emit('moved')
+    expect(parking.getBounds()).toMatchObject({ x: laptop.x, y: laptop.y })
+
+    // Minimized, too.
+    instance.window.show()
+    instance.window.minimize()
+    instance.window.setPosition(2000, 100)
+    instance.window._emit('moved')
+    expect(parking.getBounds()).toMatchObject({ x: laptop.x, y: laptop.y })
+  })
+
   // Re-showing a layered window (or re-applying its mouse flags) can drop the alpha on Windows, and
   // then the cover is a full-size grey rectangle over the page it was parked behind. Every show path
   // says "transparent" again.
@@ -4002,9 +4195,8 @@ describe('BrowserPaneManager', () => {
 
     // One display can change its scale too, and that neither moves the window nor, on Windows,
     // necessarily resizes it (DIPs stay put) — so neither `moved` nor `resize` would ask the page
-    // for a frame. The display watcher does it, after saying the cut corner again for the new
-    // metrics; only the tab on screen is asked, because a parked one gets its frame when it comes
-    // forward.
+    // for a frame. The display watcher does it; only the tab on screen is asked, because a parked
+    // one gets its frame when it comes forward.
     it('asks the tab on screen for a frame when the display scale changes', () => {
       manager.createInstance('tabs-repaint-on-scale')
       const instance = (manager as any).instances.get('tabs-repaint-on-scale')
@@ -4015,34 +4207,11 @@ describe('BrowserPaneManager', () => {
       const behind = instance.tabs.find((tab: any) => tab.id === behindId)
       onScreen.tabView.webContents.invalidate.mockClear()
       behind.tabView.webContents.invalidate.mockClear()
-      onScreen.tabView.setBorderRadius.mockClear()
 
       mockScreen._emit('display-metrics-changed')
 
       expect(onScreen.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
       expect(behind.tabView.webContents.invalidate).not.toHaveBeenCalled()
-      expect(onScreen.tabView.setBorderRadius).toHaveBeenCalled()
-    })
-
-    // A scale change does not move a window in physical pixels, so a window that was centered when
-    // the screen reported a wider DIP space comes back with part of itself past the edge. The
-    // display watcher puts a window that fits nowhere back onto a display.
-    it('brings a browser window that fits no display back onto one when the metrics change', () => {
-      manager.createInstance('tabs-window-refit')
-      const instance = (manager as any).instances.get('tabs-window-refit')
-      instance.window.show()
-      mockScreen.getAllDisplays.mockImplementation(() => [
-        {
-          bounds: { x: 0, y: 0, width: 1440, height: 960 },
-          workArea: { x: 0, y: 0, width: 1440, height: 960 },
-        },
-      ])
-      // Where it sat while the screen was wider: most of it is past the right edge now.
-      instance.window.setBounds({ x: 900, y: 60, width: 1100, height: 800 })
-
-      mockScreen._emit('display-metrics-changed')
-
-      expect(instance.window.getBounds()).toEqual({ x: 340, y: 60, width: 1100, height: 800 })
     })
 
     // The parking window's views are rebuilt by the same metric change, and the tabs above its
@@ -4497,16 +4666,18 @@ describe('BrowserPaneManager', () => {
         .toBeGreaterThan(instance.window.contentView.children.indexOf(instance.nativeOverlayView))
     })
 
-    it('says the page corner radius again when the window lands on another display', () => {
-      manager.createInstance('tabs-moved')
-      const instance = (manager as any).instances.get('tabs-moved')
+    it('says the page corner radius again when the window is resized', () => {
+      manager.createInstance('tabs-resized-radius')
+      const instance = (manager as any).instances.get('tabs-resized-radius')
+      instance.window.show()
       const view = instance.tabs[0].tabView
       const before = view.setBorderRadius.mock.calls.length
 
-      // The cut is built against the display the window is on, and it does not survive arriving
-      // on a different one: the corner comes back square, which lets the page's own paint (white,
-      // on many sites) show where the panel's rounded surface and its line are.
-      instance.window._emit('moved')
+      // The cut is built against the view's size, and a resized view is rebuilt: saying it once
+      // when the tab is made would leave a square corner after the first resize. A change of
+      // display or scale factor leaves the DIP size alone, so only a size change says it again.
+      instance.window.setContentSize(1010, 900)
+      instance.window._emit('resize')
 
       expect(view.setBorderRadius.mock.calls.length).toBeGreaterThan(before)
       expect(view.setBorderRadius.mock.calls.at(-1)).toEqual([10])

@@ -7,7 +7,6 @@
 import { describe, it, expect } from 'bun:test'
 import {
   bestWorkAreaFor,
-  boundsFitOnSomeDisplay,
   fitBoundsToWorkAreas,
   intersectionArea,
 } from '../window-bounds'
@@ -85,15 +84,6 @@ describe('window bounds', () => {
       { width: 800, height: 600 },
     )
     expect(fitted).toEqual({ x: 302, y: 227, width: 800, height: 600 })
-  })
-
-  it('says whether a window fits somewhere, which is what a runtime change asks', () => {
-    expect(boundsFitOnSomeDisplay({ x: 1200, y: 40, width: 800, height: 600 }, [LAPTOP, SECOND])).toBe(true)
-    expect(boundsFitOnSomeDisplay({ x: 1200, y: 40, width: 800, height: 600 }, [LAPTOP])).toBe(false)
-    // A window hanging over an edge fits nowhere, even though most of it is on a display.
-    expect(boundsFitOnSomeDisplay({ x: 700, y: 500, width: 900, height: 600 }, [LAPTOP])).toBe(false)
-    // Larger than every display.
-    expect(boundsFitOnSomeDisplay({ x: 0, y: 0, width: 2000, height: 1000 }, [LAPTOP, SECOND])).toBe(false)
   })
 
   it('measures how much two rectangles share', () => {

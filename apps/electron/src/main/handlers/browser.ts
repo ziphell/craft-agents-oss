@@ -59,6 +59,27 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
    */
   const workspaceOf = (ctx: { workspaceId?: string | null }): string | null => ctx.workspaceId ?? null
 
+  /**
+   * Where the window that asked for this browser is, when this machine has that window.
+   *
+   * A browser is opened *from* somewhere: a click in a workspace window, or a conversation's tool
+   * running in one. Its first window belongs on that window's display, not on whichever display
+   * the OS would pick — a workspace window on the second screen used to get its browser on the
+   * first one.
+   *
+   * A thin client's `webContentsId` is an id in *its own* process (the same rule as
+   * `window.GET_WORKSPACE`), so only a local client's id may be read as a window here; anything
+   * else leaves the placement to the OS.
+   */
+  const anchorBoundsOf = (ctx: { clientId?: string; webContentsId?: number | null }) => {
+    if (typeof ctx.webContentsId !== 'number') return undefined
+    if (ctx.clientId && !(server.isLocalClient?.(ctx.clientId) ?? true)) return undefined
+    const opener = windowManager?.getWindowByWebContentsId(ctx.webContentsId)
+    if (!opener || opener.isDestroyed()) return undefined
+    // A minimised window reports the corner it was parked at, not the place it occupies.
+    return opener.isMinimized() ? opener.getNormalBounds() : opener.getBounds()
+  }
+
   // A viewer is told when its stream ends for a reason of its own — the tab or window went away.
   browserPaneManager.setViewStreamEndedHandler((clientId, streamId, reason) => {
     pushTyped(server, RPC_CHANNELS.browserPane.STREAM_ENDED, { to: 'client', clientId }, streamId, reason)
@@ -82,7 +103,7 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
    *   overlay did) still has only its birth tab, and the browser side takes that one.
    */
   const windowWithTab = (
-    ctx: { workspaceId?: string | null; webContentsId?: number | null },
+    ctx: { clientId?: string; workspaceId?: string | null; webContentsId?: number | null },
     input?: BrowserPaneCreateOptions,
     openAt?: string,
   ): string => {
@@ -91,6 +112,8 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     // ctx.workspaceId is null (no workspace context — e.g. CLI / agent
     // harness), the window stays globally visible (legacy behavior).
     const workspaceId = workspaceOf(ctx)
+    // The screen comes from the window that asked, when there is one (see `anchorBoundsOf`).
+    const anchorBounds = anchorBoundsOf(ctx)
 
     // A window the caller pinned by id, as opposed to the workspace's own window.
     const pinnedWindowId = input?.id && !input?.bindToSessionId ? input.id : null
@@ -100,11 +123,13 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
           show: input?.show,
           workspaceId,
           ...(input?.profileId ? { profileId: input.profileId } : {}),
+          ...(anchorBounds ? { anchorBounds } : {}),
         })
       : browserPaneManager.createForSession(input?.bindToSessionId ?? null, {
           show: input?.show ?? false,
           workspaceId,
           ...(input?.profileId ? { profileId: input.profileId } : {}),
+          ...(anchorBounds ? { anchorBounds } : {}),
         })
 
     if (input?.newTab) {

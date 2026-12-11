@@ -17,7 +17,7 @@ import {
   type RenderedDrawioFile,
   type ISessionManager,
 } from '@craft-agent/server-core/handlers'
-import { BrowserView, BrowserWindow, WebContentsView, app, ipcMain, nativeTheme, powerMonitor, screen, session, shell, type Session as ElectronSession } from 'electron'
+import { BrowserView, BrowserWindow, WebContentsView, app, ipcMain, nativeTheme, powerMonitor, screen, session, shell, type Rectangle, type Session as ElectronSession } from 'electron'
 import { mainLog } from './logger'
 import { preventTaskbarPinning } from './windows-prevent-pinning'
 import type { WindowManager } from './window-manager'
@@ -64,7 +64,6 @@ import {
   type SavedBrowserTab,
   type SavedBrowserWindowTabs,
 } from './browser-tabs-state'
-import { boundsFitOnSomeDisplay, fitBoundsToWorkAreas } from './window-bounds'
 import { CodedError, RPC_CHANNELS, describeWork, sameWork, tabSectionOf } from '@craft-agent/shared/protocol'
 import type { PickedElement, PickedElementOrigin, BrowserToolbarAction, BrowserTabSummary, TabBelongsTo, BrowserLoadError, BrowserStreamFrame, BrowserStreamInput, BrowserCaretRect, BrowserStreamStartResult } from '@craft-agent/shared/protocol'
 import { PAGE_PANEL_RING, resolvePagePanelRing, resolvePagePanelShadow } from '../shared/browser-live-fx'
@@ -1267,6 +1266,19 @@ interface BrowserInstance {
    */
   hasBeenShown: boolean
   isHiding: boolean
+  /**
+   * Where the window was, and how it was, when it was last hidden.
+   *
+   * A hidden window is one the person put somewhere and stepped away from; bringing it back
+   * belongs on the same display, where they left it — not wherever the OS would put a new one.
+   * Cleared on the next show, and ignored when that display is no longer attached (then the OS's
+   * own placement is the honest answer).
+   *
+   * `maximized` travels with it because a maximized window's place *is* the screen: it comes back
+   * maximized. `bounds` are the **normal** bounds read at `hide` — the place an un-maximized window
+   * occupies, and the place a maximize is anchored to.
+   */
+  hiddenPlace: { displayId: number; bounds: Rectangle; maximized: boolean } | null
   keepAliveOnWindowClose: boolean
   toolbarReady: boolean
   toolbarMenuOpen: boolean
@@ -1393,6 +1405,15 @@ interface CreateBrowserInstanceOptions {
    * this workspace works in", and only a conversation that picked a profile names one.
    */
   profileId?: string
+  /**
+   * Where the window that asked for this one sits, when a window did (a person's click in a
+   * workspace window, or a conversation's tool running from one).
+   *
+   * A browser asked for from a window on the second display belongs on that display — the OS's
+   * own choice is the primary one, which is why it used to open "somewhere else". Absent (the
+   * CLI, a request with no window behind it) means the placement stays the OS's call.
+   */
+  anchorBounds?: { x: number; y: number; width: number; height: number }
 }
 
 export interface BrowserScreenshotOptions {
@@ -2190,14 +2211,15 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const winMaterial = getWindowsBackgroundMaterial()
     const hasGlassBackdrop = process.platform === 'darwin' || Boolean(winMaterial)
 
-    // Where it opens is left to Electron on purpose (the person's call): a window is something
-    // they move, snap and maximise, and a position computed from a work area we read once would
-    // fight that — and on a small display it can put the window's top edge off the screen.
+    // Where it opens is the screen's question only when a window asked: the one that window is on,
+    // centred in its work area. Without an asker (the CLI, an agent with no window behind it) the
+    // position stays Electron's call — a window is something the person places, moves and snaps.
     //
-    // The size is ours: the one this window had last time when there is one to come back to, and
-    // otherwise the size it opens around — a page `DEFAULT_VIEWPORT_WIDTH` wide, plus the rail beside
-    // it and the panel's gutter. It is also the first thing `lastContentSize` holds, so a tab born
-    // before the window has reported a size of its own still starts at a real viewport.
+    // The size is ours either way: the one this window had last time when there is one to come
+    // back to, and otherwise the size it opens around — a page `DEFAULT_VIEWPORT_WIDTH` wide, plus
+    // the rail beside it and the panel's gutter. It is also the first thing `lastContentSize`
+    // holds, so a tab born before the window has reported a size of its own still starts at a real
+    // viewport.
     const panelInset = this.pagePanelInsets(false)
     const rememberedSize = restored?.contentSize
     const wantedContentSize =
@@ -2210,13 +2232,22 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // A remembered size belongs to the display it was read on: after a scale change, or a remote
     // session that comes back with fewer screens, it can be larger than the display here — and a
     // window larger than the screen is one with its far edge unreachable. The size is ours (the
-    // position is Electron's, on purpose), so it is capped to the display the window is born on.
-    const workArea = screen.getPrimaryDisplay().workArea
+    // position is the OS's unless a window asked, on purpose), so it is capped to the display the
+    // window is born on: the asker's, or the primary one when nothing asked.
+    const anchor = options?.anchorBounds
+    const homeArea = (anchor ? screen.getDisplayMatching(anchor) : screen.getPrimaryDisplay()).workArea
     const createdContentSize = {
-      width: Math.min(wantedContentSize.width, workArea.width),
-      height: Math.min(wantedContentSize.height, workArea.height),
+      width: Math.min(wantedContentSize.width, homeArea.width),
+      height: Math.min(wantedContentSize.height, homeArea.height),
     }
+    const placement = anchor
+      ? {
+          x: Math.round(homeArea.x + (homeArea.width - createdContentSize.width) / 2),
+          y: Math.round(homeArea.y + (homeArea.height - createdContentSize.height) / 2),
+        }
+      : {}
     const window = new BrowserWindow({
+      ...placement,
       width: createdContentSize.width,
       height: createdContentSize.height,
       minWidth: 700,
@@ -2329,6 +2360,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       isVisible: false,
       hasBeenShown: false,
       isHiding: false,
+      hiddenPlace: null,
       keepAliveOnWindowClose: true,
       toolbarReady: false,
       toolbarMenuOpen: false,
@@ -4847,6 +4879,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
 
     if (win.isMinimized()) win.restore()
+    this.showWhereItWasHidden(instance)
     win.show()
     win.focus()
 
@@ -4864,6 +4897,32 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // request may have come from another machine (a remote window opening its browser), whose
     // window would otherwise appear in the hub's list without being the one it shows.
     this.interactedCallback?.(instance.id)
+  }
+
+  /**
+   * Put the window back where it was, and how it was, when it was hidden.
+   *
+   * Hiding does not move a window, but the time between the hide and the show can: the person
+   * re-arranges the desk, a screen is unplugged, and a window shown again is placed from whatever
+   * is attached then (on Windows, off the primary display). The place is remembered at `hide` and
+   * re-applied here, and only when that display is still there — with it gone, the OS's own
+   * placement is the honest answer, and only the window's own state (maximized) still applies.
+   *
+   * A minimized window is not a state to come back to: it is restored before this runs (`focus`),
+   * so what is re-applied here is "where it was, and whether it filled the screen".
+   */
+  private showWhereItWasHidden(instance: BrowserInstance): void {
+    const place = instance.hiddenPlace
+    instance.hiddenPlace = null
+    if (!place) return
+    const win = instance.window
+    // Normal bounds first: a maximize is anchored to the window's place, and on Windows setting
+    // bounds on a maximized window is not the way to move it.
+    if (win.isMaximized()) win.unmaximize()
+    if (screen.getAllDisplays().some((display) => display.id === place.displayId)) {
+      win.setBounds(place.bounds)
+    }
+    if (place.maximized) win.maximize()
   }
 
   hide(id: string): void {
@@ -4901,6 +4960,18 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       } catch (error) {
         mainLog.warn(`[browser-pane] failed to stop page load before hide id=${id}: ${(error as Error)?.message ?? error}`)
       }
+    }
+
+    // Where it is now, and on which display — read before the window goes away, because the
+    // display is part of the place: a window shown again belongs where it was hidden, on the
+    // screen it was hidden on, as long as that screen is still attached (see `showWhereItWasHidden`).
+    // The normal bounds, because a maximized window's are the screen's and a minimized one's are
+    // wherever Windows parks it — neither is the place to come back to.
+    const normalBounds = win.getNormalBounds()
+    instance.hiddenPlace = {
+      displayId: screen.getDisplayMatching(normalBounds).id,
+      bounds: normalBounds,
+      maximized: win.isMaximized(),
     }
 
     win.hide()
@@ -5779,7 +5850,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   private keepParkingInWorkArea(window: BrowserWindow): void {
     if (window.isDestroyed()) return
     if (this.overlapsADisplay(window.getBounds())) return
-    const area = screen.getPrimaryDisplay().workArea
+    // The display its browser window is on, when that is still known — the parking window's
+    // place is that window's place (`parkingAreaFor`).
+    const owner = Array.from(this.instances.values()).find((instance) => instance.parkingWindow === window)
+    const area = owner ? this.parkingAreaFor(owner) : screen.getPrimaryDisplay().workArea
     window.setPosition(area.x, area.y)
     mainLog.warn('[browser-pane] a screen change left the parking window outside every display; put it back in the work area')
   }
@@ -6693,7 +6767,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    */
   createForSession(
     sessionId: string | null,
-    options?: { show?: boolean; workspaceId?: string | null; profileId?: string },
+    options?: { show?: boolean; workspaceId?: string | null; profileId?: string; anchorBounds?: { x: number; y: number; width: number; height: number } },
   ): string {
     const workspaceId = options?.workspaceId ?? null
     // A workspace holds one window per profile, so which window a conversation gets is decided by
@@ -6715,6 +6789,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       sessionId,
       // Already resolved above: the window is created for exactly the profile this call landed on.
       profileId,
+      // Only a window that does not exist yet is placed; a window already up keeps where the
+      // person put it.
+      ...(options?.anchorBounds ? { anchorBounds: options.anchorBounds } : {}),
     })
     mainLog.info(`[browser-pane] Window created instance=${id} workspace=${workspaceId ?? 'none'} profile=${profileId} askedBy=${sessionId ?? 'a person'}`)
     return id
@@ -7812,7 +7889,10 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     }
 
     // On a display, at the top-left of the work area: where a window nobody has moved it would be.
-    const area = screen.getPrimaryDisplay().workArea
+    // The display is the browser window's own — the parking window is invisible, so *where* only
+    // matters to the page inside it, and a page renders at the scale factor of the display it is
+    // on (`parkingAreaFor`).
+    const area = this.parkingAreaFor(instance)
     const parking = new BrowserWindow({
       x: area.x,
       y: area.y,
@@ -7958,15 +8038,55 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   }
 
   /**
+   * The display a browser window's parked views belong on: the browser window's own.
+   *
+   * Nothing about the parking window is the person's — it is transparent, never focused, never in
+   * the taskbar — so its place is chosen for the **pages** inside it: a view renders at the scale
+   * factor of the display its window is on, and a tab parked on a display other than the browser's
+   * is rescaled on the way in and again on the way back (a reflow per park and restore, and stills
+   * taken at a scale the browser window never uses). Same display, same scale, no work.
+   */
+  private parkingAreaFor(instance: BrowserInstance): Rectangle {
+    const win = instance.window
+    // A destroyed window reports nothing; a minimized one reports where Windows parked it, which
+    // is not a place — its normal bounds are.
+    if (win.isDestroyed()) return screen.getPrimaryDisplay().workArea
+    return screen.getDisplayMatching(win.isMinimized() ? win.getNormalBounds() : win.getBounds()).workArea
+  }
+
+  /**
+   * Keep the parking window on the display its browser window is on, when that window lands on
+   * another one.
+   *
+   * Only while the browser window is **on screen**: hiding or minimizing it does not change what
+   * the parking window holds, so nothing about it should be disturbed — and a move is not free,
+   * it rescales the pages inside it to the new display.
+   *
+   * Only a transparent parking window is moved: one that has to stay off every display is held
+   * there by `keepOffEveryDisplay`, and moving it would put it in the person's way.
+   */
+  private keepParkingOnItsWindowScreen(instance: BrowserInstance): void {
+    const parking = instance.parkingWindow
+    const win = instance.window
+    if (!parking || parking.isDestroyed() || win.isDestroyed()) return
+    if (win.isMinimized() || !win.isVisible()) return
+    if (this.parkingOffDisplay.has(parking)) return
+    const home = screen.getDisplayMatching(win.getBounds())
+    if (screen.getDisplayMatching(parking.getBounds()).id === home.id) return
+    parking.setPosition(home.workArea.x, home.workArea.y)
+  }
+
+  /**
    * Watch the displays, because both answers to "invisible" are relations to them: a window held off
    * every display can have one plugged in beside it, and a transparent one can be left outside every
    * display by a screen going away. Either way the answer is the same — stay shown, and stay where the
    * window's own mode wants it (`keepShowing`).
    *
-   * A display change is also a **surface** change for every page: the metrics are new, so the cut
-   * corner is built again, and the tab on screen is asked for one frame. That is the same ask as
-   * `moved` — a scale change does not move the window, and on Windows it need not resize it either
-   * (DIPs stay put), so nothing else would tell the page to paint and it would show its backdrop.
+   * A display change is also a **surface** change for every page: the metrics are new, so the tab
+   * on screen is asked for one frame. That is the same ask as `moved` — a scale change does not
+   * move the window, and on Windows it need not resize it either (DIPs stay put), so nothing else
+   * would tell the page to paint and it would show its backdrop. The cut corner needs nothing here:
+   * it is a path in the view's DIP space, and only a size change rebuilds it (`layoutAllViews`).
    *
    * Registered with the first browser window, and dropped with the last one (`stop`/`destroyAll`).
    */
@@ -7979,13 +8099,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
           // Whatever the change did to the coordinates, the answer is the same: it stays off every
           // display, and it stays *shown* — it is what makes the views inside it real.
           this.keepShowing(parking)
+          // …and a transparent one follows its browser window onto whatever display that is on
+          // now, so the pages inside it keep rendering at the browser window's scale.
+          this.keepParkingOnItsWindowScreen(instance)
         }
         if (instance.window.isDestroyed()) continue
-        // A scale change does not move the window in physical pixels, so the same window that was
-        // centered on the screen yesterday can end up with half of itself past the edge when the
-        // DIP space shrinks under it. Put it back on a display before asking it for a frame.
-        this.refitWindowOnDisplays(instance)
-        this.reassertPageCornerRadii(instance)
         // New metrics: every live surface was rebuilt underneath it (see `repaintLiveTabs`).
         this.repaintLiveTabs(instance)
       }
@@ -8002,30 +8120,6 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     screen.removeListener('display-removed', this.displayWatcher)
     screen.removeListener('display-metrics-changed', this.displayWatcher)
     this.displayWatcher = null
-  }
-
-  /**
-   * A browser window that fits no display after the screens changed is one whose far edge — or all
-   * of it — is past the last pixel.
-   *
-   * Measured on this machine: the window was centered while the screen reported 1920 DIPs across,
-   * the same screen then came back at 225% (a 1102-DIP work area), and the window was left at x 545
-   * with its right half off the screen. Only a window that fits **nowhere** is moved: one the person
-   * placed on a display that still exists is theirs, even with an edge over the side.
-   */
-  private refitWindowOnDisplays(instance: BrowserInstance): void {
-    const win = instance.window
-    if (win.isDestroyed() || win.isMinimized() || !win.isVisible()) return
-    const areas = screen.getAllDisplays().map((display) => display.workArea ?? display.bounds)
-    const bounds = win.getBounds()
-    if (boundsFitOnSomeDisplay(bounds, areas)) return
-    const fitted = fitBoundsToWorkAreas(bounds, areas, screen.getPrimaryDisplay().workArea)
-    mainLog.warn(
-      `[browser-pane] window at ${bounds.x},${bounds.y} ${bounds.width}x${bounds.height} fits no ` +
-        `display; moving it to ${fitted.x},${fitted.y} ${fitted.width}x${fitted.height}`,
-    )
-    win.setBounds(fitted)
-    this.layoutAllViews(instance)
   }
 
   /**
@@ -8597,15 +8691,15 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    * Say the page's corner radius again, for every tab.
    *
    * Setting it once at tab creation is not enough: the radius is a native property of the view
-   * whose cut is built against the window's current display metrics, and that cut does not
-   * survive the window arriving on a different display (moved between monitors, or a display
-   * whose scale factor changed) — the corner comes back square. A square corner is not just a
-   * cosmetic difference: it lets the page's own paint reach the shape the panel's line follows,
-   * so the line's arcs are covered at the four corners, and a page that paints white shows
-   * there — which is exactly what is seen in dark mode.
+   * whose cut is built against the view's current size, and a view that is resized is rebuilt —
+   * the corner comes back square. A square corner is not just a cosmetic difference: it lets the
+   * page's own paint reach the shape the panel's line follows, so the line's arcs are covered at
+   * the four corners, and a page that paints white shows there — which is exactly what is seen in
+   * dark mode.
    *
-   * Saying it again costs a call and rebuilds the cut, so this is re-asserted from `moved` and
-   * from every relayout (which the window's `resize` goes through) rather than tracked.
+   * Only size changes rebuild the cut, so this is called from `layoutAllViews` (which the window's
+   * `resize` goes through) and nowhere else: a change of display or scale factor leaves the DIP
+   * size alone, so it leaves the cut alone too.
    */
   private reassertPageCornerRadii(instance: BrowserInstance): void {
     for (const tab of instance.tabs) {
@@ -10023,6 +10117,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (instance.window.isDestroyed()) return
     if (instance.pendingShowToken !== tokenAtReady) return
 
+    this.showWhereItWasHidden(instance)
     instance.window.show()
     instance.window.focus()
     instance.isVisible = true
@@ -10822,13 +10917,15 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     instance.window.on('restore', releaseChromePointer)
     instance.window.on('show', releaseChromePointer)
 
-    // Arriving on another display: the page's cut corner does not come with it, so it is said
-    // again here (`reassertPageCornerRadii`). Only `moved` — `move` fires throughout a drag and
-    // the radius only needs rebuilding once the window has landed.
+    // Arriving on another display: the page's own frame does not come with it — landing on a
+    // display with another scale factor rebuilds the surface, and a still page has nothing to draw
+    // for it (see `repaintShownTab`). The cut corner needs nothing here: it is a path in the view's
+    // DIP space and a display change does not alter that size; a size change re-asserts it through
+    // `layoutAllViews`.
     instance.window.on('moved', () => {
-      this.reassertPageCornerRadii(instance)
-      // …and the page's own frame does not come with it either: landing on a display with another
-      // scale factor rebuilds the surface (see `repaintShownTab`).
+      // The parking window belongs on the display the browser window is on, for the scale the
+      // pages inside it are rendered at (`parkingAreaFor`).
+      this.keepParkingOnItsWindowScreen(instance)
       this.repaintShownTab(instance)
     })
 

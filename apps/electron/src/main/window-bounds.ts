@@ -46,18 +46,6 @@ export function bestWorkAreaFor(bounds: Rect, workAreas: readonly Rect[], fallba
   return best
 }
 
-/** Whether a rectangle is wholly inside one of the displays — the case a fit leaves alone. */
-export function boundsFitOnSomeDisplay(bounds: Rect, workAreas: readonly Rect[]): boolean {
-  if (!isUsable(bounds)) return false
-  return workAreas.some(
-    (area) =>
-      bounds.x >= area.x &&
-      bounds.y >= area.y &&
-      bounds.x + bounds.width <= area.x + area.width &&
-      bounds.y + bounds.height <= area.y + area.height,
-  )
-}
-
 /**
  * The bounds a window may be given: no bigger than the display it belongs to, and wholly inside it.
  *
@@ -105,15 +93,4 @@ function fitSize(size: number, available: number, floor = 1): number {
 function clamp(value: number, min: number, max: number): number {
   if (max < min) return min
   return Math.min(Math.max(value, min), max)
-}
-
-function isUsable(bounds: Rect): boolean {
-  return (
-    Number.isFinite(bounds.x) &&
-    Number.isFinite(bounds.y) &&
-    Number.isFinite(bounds.width) &&
-    Number.isFinite(bounds.height) &&
-    bounds.width > 0 &&
-    bounds.height > 0
-  )
 }

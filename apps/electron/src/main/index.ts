@@ -99,7 +99,7 @@ import { createApplicationMenu } from './menu'
 import { MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WindowManager } from './window-manager'
 import { serveMediaRequest } from './media-host'
 import { loadWindowState, saveWindowState } from './window-state'
-import { boundsFitOnSomeDisplay, fitBoundsToWorkAreas, type Rect } from './window-bounds'
+import { fitBoundsToWorkAreas, type Rect } from './window-bounds'
 import { syncHubConnections, stopHubConnections, getHubConnectionClient, getHubConnectionStatus, type HubClientIdentity } from './hub-connection'
 import type { RemoteWindowTarget } from '../shared/types'
 import { getWorkspaces, getWorkspaceByNameOrId, loadStoredConfig, addWorkspace, saveConfig, resolveConversationBrowserProfileId, getRemoteConnections, getRemoteConnection, saveRemoteConnection, removeRemoteConnection, rememberRemoteWorkspace, migrateLegacyRemoteWorkspaces, getClientConfig, getDeviceId, HUB_ROOT_BASE, getComputerUseEnabled, getAndroidUseEnabled } from '@craft-agent/shared/config'
@@ -811,32 +811,6 @@ function fittedBounds(saved: Rect): Rect {
   return fitted
 }
 
-/**
- * Bring every window that no longer fits a display back onto one.
- *
- * A display can go away while the app runs — a monitor unplugged, a remote session with fewer
- * screens — leaving its windows where nothing can reach them. Only the windows that fit nowhere are
- * touched: a window the person placed, even one deliberately hanging a little over an edge, is
- * theirs (`boundsFitOnSomeDisplay`).
- */
-function refitWindowsOnDisplays(): void {
-  if (!windowManager) return
-  const areas = currentWorkAreas()
-  const primary = screen.getPrimaryDisplay().workArea
-  for (const managed of windowManager.getAllWindows()) {
-    const win = managed.window
-    if (win.isDestroyed() || win.isMinimized()) continue
-    const bounds = win.getBounds()
-    if (boundsFitOnSomeDisplay(bounds, areas)) continue
-    const fitted = fitBoundsToWorkAreas(bounds, areas, primary)
-    mainLog.warn(
-      `[window-bounds] a window at ${bounds.x},${bounds.y} ${bounds.width}x${bounds.height} fits ` +
-        `no display; moving it to ${fitted.x},${fitted.y} ${fitted.width}x${fitted.height}`,
-    )
-    win.setBounds(fitted)
-  }
-}
-
 // Helper to create initial windows on startup
 async function createInitialWindows(): Promise<void> {
   if (!windowManager) return
@@ -1024,12 +998,6 @@ app.whenReady().then(async () => {
   try {
     // Initialize window manager
     windowManager = new WindowManager()
-    // The screens can change under the app — a monitor unplugged, an RDP session opened with fewer
-    // displays, a display's resolution changed — and a window that was on the one that went is left
-    // where nothing can reach it. Registered once, for the app's life; only windows that fit no
-    // display are moved (`refitWindowsOnDisplays`).
-    screen.on('display-removed', refitWindowsOnDisplays)
-    screen.on('display-metrics-changed', refitWindowsOnDisplays)
     // The player is local (like drawio's editor); the media belongs to the window's workspace.
     // A remote window's bytes are proxied from its hub, with the hub credential held here.
     configureRemoteMediaTargets((webContentsId) => windowManager?.getRemoteForWindow(webContentsId) ?? null)
