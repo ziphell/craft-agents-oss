@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
-import { hasInlinedPhotonDirname, hasWorkerResize, PHOTON_WASM_FILENAME } from '../../../scripts/build/photon-wasm.ts';
+import { RESIZE_WORKER_FILENAME } from '../../../scripts/build/pi-subprocess.ts';
 
 /**
  * The image pipeline, against the BUILT bundle, from a directory outside the repo.
@@ -33,6 +33,10 @@ const packageDir = dirname(import.meta.dir);
 const distDir = join(packageDir, 'dist');
 const bundlePath = join(distDir, 'index.js');
 const RUN_TIMEOUT_MS = 30_000;
+/** Where the build scripts stage the externalized image codec, relative to the bundle. */
+const PHOTON_PACKAGE_REL = join('node_modules', '@silvia-odwyer', 'photon-node');
+const PHOTON_SOURCE = join(packageDir, '..', '..', PHOTON_PACKAGE_REL);
+const PHOTON_WASM_FILENAME = 'photon_rs_bg.wasm';
 
 let scratchDir: string;
 /** The bundle as it travels: copied out of the build tree, so anything missing
@@ -51,7 +55,12 @@ beforeAll(() => {
   // The bundle is ESM; module type comes from the nearest package.json, and the scratch
   // directory has none. Production stages the same file beside the bundle.
   writeFileSync(join(shippedDir, 'package.json'), `${JSON.stringify({ type: 'module' }, null, 2)}\n`);
-  copyFileSync(join(distDir, PHOTON_WASM_FILENAME), join(shippedDir, PHOTON_WASM_FILENAME));
+  copyFileSync(join(distDir, RESIZE_WORKER_FILENAME), join(shippedDir, RESIZE_WORKER_FILENAME));
+  // The codec is external; it travels as a package so its own `__dirname` is real.
+  cpSync(PHOTON_SOURCE, join(shippedDir, PHOTON_PACKAGE_REL), { recursive: true, force: true });
+  // The resize worker the SDK spawns relative to the bundle. Its absence does not fail a
+  // resize — it silently moves the work onto the event loop — so it travels here too.
+  copyFileSync(join(distDir, RESIZE_WORKER_FILENAME), join(shippedDir, RESIZE_WORKER_FILENAME));
   mkdirSync(join(scratchDir, 'work', 'plans'), { recursive: true });
 });
 
@@ -223,16 +232,25 @@ async function driveUntilRequest(): Promise<{ status: number; requestBody: strin
 }
 
 describe('pi-agent-server bundle: images', () => {
-  it('ships the photon wasm beside the bundle, with no build-machine path', () => {
-    expect(existsSync(join(shippedDir, PHOTON_WASM_FILENAME))).toBe(true);
-    expect(hasInlinedPhotonDirname(readFileSync(join(shippedDir, 'index.js'), 'utf8'))).toBe(false);
+  it('ships the image codec as a package beside the bundle, with no build-machine path', () => {
+    // Externalized rather than inlined: the package carries its wasm and reads it through a real
+    // `__dirname`, so no absolute install path is baked into either bundle.
+    const codecDir = join(shippedDir, PHOTON_PACKAGE_REL);
+    expect(existsSync(join(codecDir, 'package.json'))).toBe(true);
+    expect(existsSync(join(codecDir, PHOTON_WASM_FILENAME))).toBe(true);
+
+    for (const file of ['index.js', RESIZE_WORKER_FILENAME]) {
+      const source = readFileSync(join(shippedDir, file), 'utf8');
+      expect(source).toContain('@silvia-odwyer/photon-node');
+      expect(source).not.toMatch(/node_modules[\\/]@silvia-odwyer[\\/]photon-node/);
+    }
   });
 
-  it('resizes images in-process instead of spawning a worker that cannot load', () => {
-    // The SDK's worker entrypoints are never shipped beside the bundle, and a
-    // Worker that cannot load leaks a thread and segfaults Bun on Windows —
-    // which takes the whole subprocess down mid-turn.
-    expect(hasWorkerResize(readFileSync(join(shippedDir, 'index.js'), 'utf8'))).toBe(false);
+  it('ships the resize worker beside the bundle', () => {
+    // Image work stays on a worker thread only if this entry is here and can find the codec;
+    // otherwise the SDK falls back to resizing on the session's event loop.
+    expect(existsSync(join(shippedDir, RESIZE_WORKER_FILENAME))).toBe(true);
+    expect(readFileSync(join(shippedDir, 'index.js'), 'utf8')).toContain('image-resize-worker.js');
   });
 
   it('sends image bytes to the model instead of the omission placeholder', async () => {

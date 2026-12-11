@@ -324,17 +324,16 @@ function assembleResources(config: ServerBuildConfig): void {
  * `runtime-resolver.ts` derives two locations from the app root, and both have
  * to exist:
  *
- *   resources/pi-agent-server/index.js  (+ the photon wasm beside it)
+ *   resources/pi-agent-server/index.js  (+ worker, package.json, node_modules/@silvia-odwyer)
  *   dist/interceptor.cjs
  *
- * Without the first pair the server cannot run Pi sessions at all (and would
+ * Without the first group the server cannot run Pi sessions at all (and would
  * drop every image if it could); without the interceptor the subprocess still
  * starts but silently loses tool-metadata injection and API error capture.
  *
- * The bundle comes from {@link buildMcpServers}, which already repaired the
- * inlined wasm path — {@link stagePiSubprocess} only moves it, with the wasm,
- * into place. Both halves live in scripts/build/pi-subprocess.ts, the same
- * module the Electron build stages through.
+ * `buildSubprocessServers` produces the bundle; {@link stagePiSubprocess} moves it together
+ * with everything it resolves at runtime. Both live in scripts/build/pi-subprocess.ts, the
+ * same module the Electron build stages through.
  */
 function stagePiRuntime(config: ServerBuildConfig): void {
   const { rootDir, outputDir } = config;
@@ -346,7 +345,7 @@ function stagePiRuntime(config: ServerBuildConfig): void {
   }
 
   stagePiSubprocess({ bundle, destDir: join(outputDir, 'resources', PI_SERVER_DIRNAME) });
-  console.log(`  Pi subprocess staged (resources/${PI_SERVER_DIRNAME}/index.js + photon wasm)`);
+  console.log(`  Pi subprocess staged (resources/${PI_SERVER_DIRNAME}/ + worker + image codec)`);
 
   buildInterceptorBundle({ rootDir, outfile: join(outputDir, 'dist', 'interceptor.cjs') });
   console.log('  Interceptor bundle staged (dist/interceptor.cjs)');
@@ -731,7 +730,13 @@ function copyWorkspacePackages(config: ServerBuildConfig): void {
     // Copy dist/ directory if present (built artifacts like the WhatsApp worker or pi-agent-server)
     const distDir = join(src, 'dist');
     if (existsSync(distDir)) {
-      cpSync(distDir, join(dest, 'dist'), { recursive: true });
+      cpSync(distDir, join(dest, 'dist'), {
+        recursive: true,
+        // `bun build --minify` also emits the native `sherpa-onnx-*.node` it would otherwise
+        // inline. The Pi subprocess never loads it — speech runs through the hub's own tool
+        // bundles — so shipping it would be a megabyte of dead weight.
+        filter: (entry) => !/sherpa-onnx-[^/\\]+\.node$/.test(entry),
+      });
       // A parallel Electron build in the same checkout writes a second, identically-targeted
       // bundle to this directory; staging both would add ~35 MB nobody here loads.
       rmSync(join(dest, 'dist', 'index.electron.js'), { force: true });

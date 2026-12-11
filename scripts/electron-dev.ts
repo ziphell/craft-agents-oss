@@ -4,11 +4,11 @@
  */
 
 import { spawn, type Subprocess } from "bun";
-import { existsSync, rmSync, cpSync, readFileSync, statSync, mkdirSync } from "fs";
+import { existsSync, rmSync, cpSync, readFileSync, statSync, mkdirSync, copyFileSync } from "fs";
 import { join, basename } from "path";
 import * as esbuild from "esbuild";
 import { downloadUv, type Platform, type Arch } from "./build/common";
-import { preparePhotonWasm, reportPhotonWasm } from "./build/photon-wasm";
+import { buildPiResizeWorker, RESIZE_WORKER_FILENAME } from "./build/pi-subprocess";
 
 const ROOT_DIR = join(import.meta.dir, "..");
 const ELECTRON_DIR = join(ROOT_DIR, "apps/electron");
@@ -330,15 +330,19 @@ async function buildPiAgentServer(): Promise<{ success: boolean; error?: string 
         "bun",
         "build",
         "src/index.ts",
-        "--outfile=dist/index.electron.js",
+        "--outdir=dist",
         "--target=node",
         "--format=esm",
+        "--minify",
+        "--keep-names",
         "--external",
         "koffi",
         "--external",
         "electron",
         "--external",
         "electron-log",
+        "--external",
+        "@silvia-odwyer/photon-node",
       ],
       cwd: PI_AGENT_SERVER_DIR,
       stdout: "pipe",
@@ -349,9 +353,15 @@ async function buildPiAgentServer(): Promise<{ success: boolean; error?: string 
     if (exitCode !== 0) {
       return { success: false, error: stderr };
     }
-    // Dev resolves this bundle straight from dist/, so it needs the same repair
-    // and the same neighbouring wasm as the packaged copy.
-    reportPhotonWasm(preparePhotonWasm(PI_AGENT_SERVER_OUTPUT));
+    // `--outdir` (not `--outfile`) because minification makes the bundler emit a native asset;
+    // the entry is copied to the name the dev resolver looks for.
+    copyFileSync(
+      join(PI_AGENT_SERVER_DIR, "dist", "index.js"),
+      join(PI_AGENT_SERVER_DIR, "dist", "index.electron.js"),
+    );
+    // Dev resolves this bundle straight from dist/, where the repo's own node_modules supplies
+    // the externalized image codec — no staging needed, only the worker beside it.
+    buildPiResizeWorker({ outfile: join(PI_AGENT_SERVER_DIR, "dist", RESIZE_WORKER_FILENAME) });
     return { success: true };
   } catch (err) {
     return { success: false, error: String(err) };

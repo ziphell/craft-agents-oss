@@ -177,9 +177,24 @@ RUN node node_modules/playwright-core/cli.js install chromium-headless-shell && 
 
 # Build the Pi agent server. ESM, not CJS: the Pi SDK is ESM-only and reads
 # `import.meta.url` while it initializes, which esbuild empties in a CJS bundle
-# (same flags as scripts/build/common.ts).
+# (same flags as scripts/build/common.ts). The image codec is external, so it reads its wasm
+# from a real package directory instead of a build-machine path baked into the bundle.
 RUN bun build packages/pi-agent-server/src/index.ts \
-      --outfile packages/pi-agent-server/dist/index.js --target node --format esm
+      --outdir packages/pi-agent-server/dist --target node --format esm --minify --keep-names \
+      --external @silvia-odwyer/photon-node
+
+# The SDK's resize worker, staged beside the bundle. Without it every image is resized on the
+# session's event loop (~2 s for a 4 MB JPEG).
+RUN bun scripts/build/pi-subprocess.ts worker packages/pi-agent-server/dist/image-resize-worker.js
+
+# The externalized codec, resolved from the bundle's own node_modules. Written by the build
+# scripts as well (`stagePiSubprocess`); the image builds the tree directly, so it stages here.
+RUN mkdir -p packages/pi-agent-server/dist/node_modules/@silvia-odwyer && \
+    cp -R node_modules/@silvia-odwyer/photon-node packages/pi-agent-server/dist/node_modules/@silvia-odwyer/
+
+# `bun build --minify` emits the native sherpa asset it would otherwise inline. The Pi
+# subprocess never loads it (speech runs through the hub's own tool bundles), so drop it.
+RUN rm -f packages/pi-agent-server/dist/sherpa-onnx-*.node
 
 # Build the WhatsApp worker bundle (CJS, Node target — Bun cannot run it).
 RUN bun run scripts/build-wa-worker.ts

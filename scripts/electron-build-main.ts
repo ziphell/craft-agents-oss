@@ -201,21 +201,29 @@ async function buildPiAgentServer(): Promise<void> {
   // Electron binary as Node (`ELECTRON_RUN_AS_NODE`), and the Pi SDK
   // (@earendil-works/pi-coding-agent) is ESM-only. A `--target=bun` artifact emits
   // `import.meta.require`, which is a function only under Bun and throws under Node.
+  //
+  // `--outdir` rather than `--outfile`: minification makes the bundler emit the native
+  // `sherpa-onnx-*.node` it inlines otherwise, and an artifact cannot be written next to an
+  // `--outfile` target. The bundle is copied to `index.electron.js` afterwards.
   const proc = spawn({
     cmd: [
       "bun", "build",
       join(PI_AGENT_SERVER_DIR, "src/index.ts"),
-      "--outfile", PI_AGENT_SERVER_OUTPUT,
+      "--outdir", join(PI_AGENT_SERVER_DIR, "dist"),
       "--target", "node",
       "--format", "esm",
+      "--minify",
+      "--keep-names",
       "--external", "koffi",
       // Electron-provided / Electron-main-only modules. This subprocess runs on
       // Electron's Node and every caller already treats them as absent (`try { … } catch {}`),
-      // so bundling them can only add weight — and a build-machine path: the
-      // bundler inlines their `__dirname`, which is how the photon wasm ended up
-      // unfindable off the build machine (scripts/build/photon-wasm.ts).
+      // so bundling them can only add weight — and a build-machine path, because the bundler
+      // inlines their `__dirname`.
       "--external", "electron",
       "--external", "electron-log",
+      // The image codec reads its wasm relative to its own directory; it is staged beside the
+      // bundle as a real package instead (scripts/build/pi-subprocess.ts).
+      "--external", "@silvia-odwyer/photon-node",
     ],
     cwd: ROOT_DIR,
     stdout: "inherit",
@@ -230,6 +238,7 @@ async function buildPiAgentServer(): Promise<void> {
   }
 
   // Verify output exists
+  copyFileSync(join(PI_AGENT_SERVER_DIR, "dist", "index.js"), PI_AGENT_SERVER_OUTPUT);
   if (!existsSync(PI_AGENT_SERVER_OUTPUT)) {
     console.error("❌ Pi agent server output not found at", PI_AGENT_SERVER_OUTPUT);
     process.exit(1);
