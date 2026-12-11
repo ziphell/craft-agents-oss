@@ -75,27 +75,28 @@ describe('resolveScriptRuntime', () => {
     }
   });
 
-  it('falls back to Bun for node when no Node is available', () => {
+  it('finds the bundled node at vendor/node/bin in a packaged app', () => {
     const prevNode = process.env.CRAFT_NODE;
-    const prevBun = process.env.CRAFT_BUN;
     const prevBase = process.env.CRAFT_RESOURCES_BASE;
     const prevRoot = process.env.CRAFT_APP_ROOT;
     delete process.env.CRAFT_NODE;
-    process.env.CRAFT_BUN = process.execPath;
     delete process.env.CRAFT_RESOURCES_BASE;
     delete process.env.CRAFT_APP_ROOT;
 
+    const base = mkdtempSync(join(tmpdir(), 'runtime-resolver-'));
+    const nodePath = join(base, 'vendor', 'node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node');
+    mkdirSync(join(base, 'vendor', 'node', 'bin'), { recursive: true });
+    writeFileSync(nodePath, '');
+
     try {
-      const resolved = resolveScriptRuntime('node', { isPackaged: true });
-      expect(resolved.command).toBe(process.execPath);
+      const resolved = resolveScriptRuntime('node', { isPackaged: true, resourcesBasePath: base });
+      expect(resolved.command).toBe(nodePath);
       expect(resolved.argsPrefix).toEqual([]);
       expect(resolved.env).toEqual({});
-      expect(resolved.source).toBe('env');
+      expect(resolved.source).toBe('bundled');
     } finally {
       if (prevNode === undefined) delete process.env.CRAFT_NODE;
       else process.env.CRAFT_NODE = prevNode;
-      if (prevBun === undefined) delete process.env.CRAFT_BUN;
-      else process.env.CRAFT_BUN = prevBun;
       if (prevBase === undefined) delete process.env.CRAFT_RESOURCES_BASE;
       else process.env.CRAFT_RESOURCES_BASE = prevBase;
       if (prevRoot === undefined) delete process.env.CRAFT_APP_ROOT;
@@ -103,25 +104,21 @@ describe('resolveScriptRuntime', () => {
     }
   });
 
-  it('rejects node in packaged mode when neither Node nor Bun is available', () => {
+  it('rejects node in packaged mode when no Node is available', () => {
     const prevNode = process.env.CRAFT_NODE;
-    const prevBun = process.env.CRAFT_BUN;
     const prevBase = process.env.CRAFT_RESOURCES_BASE;
     const prevRoot = process.env.CRAFT_APP_ROOT;
     delete process.env.CRAFT_NODE;
-    delete process.env.CRAFT_BUN;
     delete process.env.CRAFT_RESOURCES_BASE;
     delete process.env.CRAFT_APP_ROOT;
 
     try {
       expect(() => resolveScriptRuntime('node', { isPackaged: true })).toThrow(
-        'No JavaScript runtime'
+        'Node runtime unavailable'
       );
     } finally {
       if (prevNode === undefined) delete process.env.CRAFT_NODE;
       else process.env.CRAFT_NODE = prevNode;
-      if (prevBun === undefined) delete process.env.CRAFT_BUN;
-      else process.env.CRAFT_BUN = prevBun;
       if (prevBase === undefined) delete process.env.CRAFT_RESOURCES_BASE;
       else process.env.CRAFT_RESOURCES_BASE = prevBase;
       if (prevRoot === undefined) delete process.env.CRAFT_APP_ROOT;

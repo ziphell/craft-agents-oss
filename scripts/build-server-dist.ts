@@ -453,8 +453,13 @@ for (const page of ['reel-export-page.js', 'reel-snapshot-page.js', 'reel-audio-
 }
 cpSync(PLAYWRIGHT_CACHE, join(OUT, 'resources', 'playwright'), { recursive: true })
 mkdirSync(join(OUT, 'vendor', 'node', 'bin'), { recursive: true })
-cpSync(nodePath, join(OUT, 'vendor', 'node', 'bin', 'node'))
-chmodSync(join(OUT, 'vendor', 'node', 'bin', 'node'), 0o755)
+// server:build already staged the pinned Node; the host's binary is only a fallback, so the
+// tarball does not silently ship a different major depending on which machine packaged it.
+const stagedNode = join(OUT, 'vendor', 'node', 'bin', 'node')
+if (!existsSync(stagedNode)) {
+  cpSync(nodePath, stagedNode)
+  chmodSync(stagedNode, 0o755)
+}
 
 // License files travel with the artifact, the way the installers carry them.
 for (const file of ['LICENSE', 'NOTICE']) {

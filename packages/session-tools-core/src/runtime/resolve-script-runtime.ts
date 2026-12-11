@@ -60,20 +60,6 @@ function firstExistingPath(candidates: string[]): string | null {
   return null;
 }
 
-/**
- * Absolute path of the Bun executable running this process, when there is one.
- *
- * On Windows, PATH commonly exposes only `bun`/`bun.cmd` shims, which an argv
- * spawn (no shell) cannot execute — it fails with ENOENT. When the host is
- * itself Bun (`bun run`, `bun test`), our own executable is the reliable answer.
- */
-function currentBunExecutable(): string | null {
-  const bunVersion = (process.versions as Record<string, string | undefined>).bun;
-  if (!bunVersion) return null;
-  const execPath = process.execPath;
-  return execPath && existsSync(execPath) ? execPath : null;
-}
-
 function getPlatformRuntimeDir(): string {
   return `${process.platform}-${process.arch}`;
 }
@@ -123,25 +109,21 @@ function resolveBundledUv(ctx?: ResolveScriptRuntimeContext): string | null {
   ]);
 }
 
+/**
+ * Absolute path of a bundled Node under one of the known roots.
+ *
+ * The distribution stages `vendor/node/bin/node`; the flat form is the older layout.
+ */
 function resolveBundledNode(ctx?: ResolveScriptRuntimeContext): string | null {
   const binary = process.platform === 'win32' ? 'node.exe' : 'node';
   const resourcesBase = resolveResourcesBase(ctx);
   const appRoot = resolveAppRoot(ctx);
 
   return firstExistingPath([
+    resourcesBase ? join(resourcesBase, 'vendor', 'node', 'bin', binary) : '',
+    appRoot ? join(appRoot, 'vendor', 'node', 'bin', binary) : '',
     resourcesBase ? join(resourcesBase, 'vendor', 'node', binary) : '',
     appRoot ? join(appRoot, 'vendor', 'node', binary) : '',
-  ]);
-}
-
-function resolveBundledBun(ctx?: ResolveScriptRuntimeContext): string | null {
-  const binary = process.platform === 'win32' ? 'bun.exe' : 'bun';
-  const resourcesBase = resolveResourcesBase(ctx);
-  const appRoot = resolveAppRoot(ctx);
-
-  return firstExistingPath([
-    resourcesBase ? join(resourcesBase, 'vendor', 'bun', binary) : '',
-    appRoot ? join(appRoot, 'vendor', 'bun', binary) : '',
   ]);
 }
 
@@ -167,43 +149,6 @@ function validatePackagedEnvRuntime(command: string, label: string): string {
 }
 
 /**
- * Bun, from the environment's override, the build's staged copy, or PATH (dev only).
- *
- * Kept only as the fallback for `node` on a Bun host (the headless server). The desktop app
- * runs its own Electron binary as Node instead; see {@link resolveScriptRuntime}.
- */
-function resolveBunRuntime(
-  ctx: ResolveScriptRuntimeContext | undefined,
-  isPackaged: boolean,
-): ResolvedScriptRuntime | null {
-  if (process.env.CRAFT_BUN) {
-    const cmd = isPackaged
-      ? validatePackagedEnvRuntime(process.env.CRAFT_BUN, 'Bun')
-      : process.env.CRAFT_BUN;
-    return { command: cmd, argsPrefix: [], env: {}, source: 'env' };
-  }
-
-  const bundledBun = resolveBundledBun(ctx);
-  if (bundledBun) {
-    return { command: bundledBun, argsPrefix: [], env: {}, source: 'bundled' };
-  }
-
-  if (!isPackaged) {
-    const selfBun = currentBunExecutable();
-    if (selfBun) {
-      return { command: selfBun, argsPrefix: [], env: {}, source: 'path' };
-    }
-
-    const bunPath = resolveBinaryOnPath('bun');
-    if (bunPath) {
-      return { command: bunPath, argsPrefix: [], env: {}, source: 'path' };
-    }
-  }
-
-  return null;
-}
-
-/**
  * Resolve runtime command and fixed argument prefix for script execution tools.
  *
  * Resolution order:
@@ -211,7 +156,9 @@ function resolveBunRuntime(
  * - Electron's own binary as Node (desktop)
  * - bundled binary path (when available)
  * - PATH fallback (dev only)
- * - Bun host fallback for `node` (headless server)
+ *
+ * There is no Bun fallback: the bundles these tools run are built with `--target node`, and a
+ * Node-target bundle does not run on Bun.
  */
 export function resolveScriptRuntime(
   language: ScriptRuntimeLanguage,
@@ -272,7 +219,7 @@ export function resolveScriptRuntime(
 
     // The desktop app is Electron: it already ships a Node (`process.execPath`), and running
     // that binary with `ELECTRON_RUN_AS_NODE` is what makes it a script runner rather than a
-    // second copy of the app. Preferred over any Bun an old checkout may still have on disk.
+    // second copy of the app.
     if (typeof process.versions?.electron === 'string') {
       return {
         command: process.execPath,
@@ -294,14 +241,10 @@ export function resolveScriptRuntime(
       }
     }
 
-    // No Node: fall back to Bun, which executes Node code. This is the headless-server layout.
-    const bunFallback = resolveBunRuntime(ctx, isPackaged);
-    if (bunFallback) return bunFallback;
-
     throw new Error(
       isPackaged
-        ? 'No JavaScript runtime in packaged app: neither Node nor Bun was found in env or bundled resources.'
-        : 'No JavaScript runtime: configure CRAFT_NODE or CRAFT_BUN, or install node or bun on PATH.'
+        ? 'Node runtime unavailable in packaged app: node was not found in env or bundled resources.'
+        : 'Node runtime unavailable: configure CRAFT_NODE or install node on PATH.'
     );
   }
 

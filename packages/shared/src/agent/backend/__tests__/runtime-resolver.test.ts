@@ -13,14 +13,14 @@ import { resolveBackendRuntimePaths } from '../internal/runtime-resolver.ts';
 import { resolveBackendHostTooling } from '../factory.ts';
 import type { BackendHostRuntimeContext } from '../types.ts';
 
-describe('resolveBundledRuntimePath (pi-agent-server bun runtime)', () => {
-  const tmpBase = join(tmpdir(), `bun-runtime-resolver-test-${Date.now()}`);
+describe('resolveBundledNodePath (pi-agent-server runtime)', () => {
+  const tmpBase = join(tmpdir(), `node-runtime-resolver-test-${Date.now()}`);
 
   afterEach(() => {
     try { rmSync(tmpBase, { recursive: true, force: true }); } catch {}
   });
 
-  const envKeys = ['CRAFT_BUN', 'CRAFT_RESOURCES_BASE'] as const;
+  const envKeys = ['CRAFT_NODE', 'CRAFT_RESOURCES_BASE'] as const;
   function withEnv(env: Partial<Record<(typeof envKeys)[number], string>>, fn: () => void): void {
     const prev = new Map<(typeof envKeys)[number], string | undefined>();
     for (const key of envKeys) prev.set(key, process.env[key]);
@@ -37,28 +37,28 @@ describe('resolveBundledRuntimePath (pi-agent-server bun runtime)', () => {
     }
   }
 
-  it('prefers CRAFT_BUN when it points to an existing bun binary', () => {
-    const bunBinary = process.platform === 'win32' ? 'bun.exe' : 'bun';
-    const bunPath = join(tmpBase, bunBinary);
+  it('prefers CRAFT_NODE when it points to an existing node binary', () => {
+    const nodeBinary = process.platform === 'win32' ? 'node.exe' : 'node';
+    const nodePath = join(tmpBase, nodeBinary);
     mkdirSync(tmpBase, { recursive: true });
-    writeFileSync(bunPath, '// stub');
+    writeFileSync(nodePath, '// stub');
 
-    withEnv({ CRAFT_BUN: bunPath }, () => {
+    withEnv({ CRAFT_NODE: nodePath }, () => {
       const paths = resolveBackendRuntimePaths({
         appRootPath: tmpBase,
         resourcesPath: tmpBase,
         isPackaged: true,
       });
-      expect(paths.nodeRuntimePath).toBe(bunPath);
+      expect(paths.nodeRuntimePath).toBe(nodePath);
     });
   });
 
-  it('finds the dev-layout vendored bun under CRAFT_RESOURCES_BASE/vendor/bun', () => {
-    const bunBinary = process.platform === 'win32' ? 'bun.exe' : 'bun';
+  it('finds the vendored node under CRAFT_RESOURCES_BASE/vendor/node/bin', () => {
+    const nodeBinary = process.platform === 'win32' ? 'node.exe' : 'node';
     const resourcesBase = join(tmpBase, 'apps', 'electron');
-    const bunPath = join(resourcesBase, 'vendor', 'bun', bunBinary);
-    mkdirSync(join(resourcesBase, 'vendor', 'bun'), { recursive: true });
-    writeFileSync(bunPath, '// stub');
+    const nodePath = join(resourcesBase, 'vendor', 'node', 'bin', nodeBinary);
+    mkdirSync(join(resourcesBase, 'vendor', 'node', 'bin'), { recursive: true });
+    writeFileSync(nodePath, '// stub');
 
     withEnv({ CRAFT_RESOURCES_BASE: resourcesBase }, () => {
       const paths = resolveBackendRuntimePaths({
@@ -66,7 +66,7 @@ describe('resolveBundledRuntimePath (pi-agent-server bun runtime)', () => {
         resourcesPath: tmpBase,
         isPackaged: false,
       });
-      expect(paths.nodeRuntimePath).toBe(bunPath);
+      expect(paths.nodeRuntimePath).toBe(nodePath);
     });
   });
 });
@@ -304,11 +304,11 @@ describe('Electron is its own Node runtime', () => {
     try { rmSync(tmpBase, { recursive: true, force: true }); } catch {}
   });
 
-  it('uses process.execPath even when a vendored bun is present', () => {
+  it('uses process.execPath even when a vendored node is present', () => {
     const appRoot = join(tmpBase, 'app');
-    const bunDir = join(appRoot, 'vendor', 'bun');
-    mkdirSync(bunDir, { recursive: true });
-    writeFileSync(join(bunDir, process.platform === 'win32' ? 'bun.exe' : 'bun'), '// stub');
+    const nodeBinDir = join(appRoot, 'vendor', 'node', 'bin');
+    mkdirSync(nodeBinDir, { recursive: true });
+    writeFileSync(join(nodeBinDir, process.platform === 'win32' ? 'node.exe' : 'node'), '// stub');
 
     const paths = resolveBackendRuntimePaths({
       appRootPath: appRoot,
@@ -325,7 +325,7 @@ describe('Electron is its own Node runtime', () => {
     const distDir = join(tmpBase, 'monorepo', 'packages', 'pi-agent-server', 'dist');
     mkdirSync(appRoot, { recursive: true });
     mkdirSync(distDir, { recursive: true });
-    writeFileSync(join(distDir, 'index.js'), '// bun target\n');
+    writeFileSync(join(distDir, 'index.js'), '// headless bundle\n');
     writeFileSync(join(distDir, 'index.electron.js'), '// node target\n');
 
     const paths = resolveBackendRuntimePaths({

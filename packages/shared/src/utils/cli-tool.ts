@@ -13,7 +13,7 @@
 
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { getBundledAssetsDir } from './paths'
 
 /** Where the tool bundles live: the environment's answer first, then the app's own resources. */
@@ -26,10 +26,9 @@ export function cliToolsDir(): string | null {
 /**
  * The runtime that runs a bundle, and the arguments it needs before the file.
  *
- * The desktop app runs its Electron binary as Node (`ELECTRON_RUN_AS_NODE`), so the tools ship
- * without a separate runtime. A headless server *is* Bun, so its own executable is the answer.
- * `CRAFT_BUN` remains an explicit developer override; `argsPrefix` exists because Bun takes
- * `run <file>` while Node does not.
+ * Node, always: the bundles are built with `--target=node`, and a Node-target bundle does not
+ * run on Bun. The desktop runs its Electron binary as Node (`ELECTRON_RUN_AS_NODE`), so no
+ * separate runtime ships there; a hub carries one under `vendor/node`.
  */
 export interface CliRuntime {
   command: string
@@ -38,9 +37,22 @@ export interface CliRuntime {
   env: NodeJS.ProcessEnv
 }
 
+/** The Node the distribution staged, if this install has one. */
+function bundledNode(): string | null {
+  const binary = process.platform === 'win32' ? 'node.exe' : 'node';
+  for (const base of [process.env.CRAFT_APP_ROOT, process.env.CRAFT_RESOURCES_BASE]) {
+    if (!base) continue;
+    for (const relative of [join('vendor', 'node', 'bin', binary), join('vendor', 'node', binary)]) {
+      const candidate = join(base, relative);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
 export function cliRuntime(): CliRuntime {
-  const configured = process.env.CRAFT_BUN?.trim()
-  if (configured) return { command: configured, argsPrefix: ['run'], env: {} }
+  const configured = process.env.CRAFT_NODE?.trim()
+  if (configured) return { command: configured, argsPrefix: [], env: {} }
 
   // Electron ships a Node and is already in the installation. The flag is what makes
   // `process.execPath` run a script instead of starting a second copy of the app.
@@ -49,14 +61,14 @@ export function cliRuntime(): CliRuntime {
       command: process.execPath,
       argsPrefix: [],
       env: { ELECTRON_RUN_AS_NODE: '1' },
-    }
+    };
   }
 
-  const self = basename(process.execPath).toLowerCase()
-  if (self.startsWith('bun')) return { command: process.execPath, argsPrefix: ['run'], env: {} }
-  if (self.startsWith('node')) return { command: process.execPath, argsPrefix: [], env: {} }
+  const bundled = bundledNode();
+  if (bundled) return { command: bundled, argsPrefix: [], env: {} };
 
-  return { command: 'bun', argsPrefix: ['run'], env: {} }
+  // Dev checkouts have no vendor/node; the launcher puts the bundled one on PATH when packaged.
+  return { command: 'node', argsPrefix: [], env: {} };
 }
 
 export interface CliRun {

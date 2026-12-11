@@ -59,57 +59,60 @@ function resolveUpwards(base: string, relativePath: string, maxLevels = 4): stri
 }
 
 /**
- * Bun, for hosts that are not Electron (a headless Bun server).
+ * Node, for hosts that are not Electron (a headless hub).
+ *
+ * Every child process the hub spawns is Node: the Pi subprocess, the command-line tool
+ * bundles, and a person's own scripts. The Pi bundle is built with `--target node`, and a
+ * Node-target bundle does not run on Bun (its inlined undici touches Bun's webidl), so the
+ * runtime chosen here must be Node too.
  *
  * Electron bypasses this entirely — see {@link resolveBackendRuntimePaths}.
  */
-function resolveBundledRuntimePath(hostRuntime: BackendHostRuntimeContext): string | undefined {
-  const bunBinary = process.platform === 'win32' ? 'bun.exe' : 'bun';
+function resolveBundledNodePath(hostRuntime: BackendHostRuntimeContext): string | undefined {
+  const nodeBinary = process.platform === 'win32' ? 'node.exe' : 'node';
 
-  // Explicit override first — a headless-server operator, or a developer testing Bun.
-  const envBun = process.env.CRAFT_BUN;
-  if (envBun && existsSync(envBun)) return envBun;
+  // Explicit override first — a hub operator pointing at an interpreter of their own.
+  const envNode = process.env.CRAFT_NODE;
+  if (envNode && existsSync(envNode)) return envNode;
 
-  // Bundled layouts of the standalone server package:
-  // - resourcesPath/vendor/bun/<bin>
-  // - CRAFT_RESOURCES_BASE/vendor/bun/<bin>
-  // - appRootPath/vendor/bun/<bin>
+  // Bundled layouts of the standalone server package. `vendor/node/bin/node` is what
+  // scripts/build-server.ts stages; the flat form is the older layout.
   for (const base of [
     hostRuntime.resourcesPath,
     process.env.CRAFT_RESOURCES_BASE,
     hostRuntime.appRootPath,
   ]) {
     if (!base) continue;
-    const bunPath = join(base, 'vendor', 'bun', bunBinary);
-    if (existsSync(bunPath)) return bunPath;
+    for (const relative of [join('vendor', 'node', 'bin', nodeBinary), join('vendor', 'node', nodeBinary)]) {
+      const candidate = join(base, relative);
+      if (existsSync(candidate)) return candidate;
+    }
   }
 
-  // Non-packaged (headless server, dev mode): fall back to system bun via PATH.
-  // Packaged apps must ship their own bundled bun — never resolve from PATH
+  // Non-packaged (headless server, dev mode): fall back to system node via PATH.
+  // Packaged apps must ship their own bundled runtime — never resolve from PATH
   // to avoid picking up an incompatible system install.
   if (!hostRuntime.isPackaged) {
-    const systemBun = resolveSystemBunPath();
-    if (systemBun) return systemBun;
+    return resolveSystemNodePath();
   }
   return undefined;
 }
 
 /**
- * Resolve the system bun executable via PATH. Windows `where` may return
- * multiple candidates (e.g. an extensionless shim plus a `.cmd`), so treat
- * the output as a line list and prefer a real `.exe`, then a `.cmd`/`.bat`
- * shim, skipping anything that doesn't exist on disk.
+ * Resolve the system node executable via PATH. Windows `where` may return multiple candidates
+ * (e.g. an extensionless shim plus a `.cmd`), so treat the output as a line list and prefer a
+ * real `.exe`, then a `.cmd`/`.bat` shim, skipping anything that doesn't exist on disk.
  */
-function resolveSystemBunPath(): string | undefined {
+function resolveSystemNodePath(): string | undefined {
   const whichCmd = process.platform === 'win32' ? 'where' : 'which';
   let candidates: string[];
   try {
-    candidates = execFileSync(whichCmd, ['bun'], { encoding: 'utf-8' })
+    candidates = execFileSync(whichCmd, ['node'], { encoding: 'utf-8' })
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
   } catch {
-    return undefined; // bun not found on PATH
+    return undefined; // node not found on PATH
   }
 
   if (process.platform === 'win32') {
@@ -272,11 +275,11 @@ function resolveRipgrepPath(hostRuntime: BackendHostRuntimeContext): string | un
 
 export function resolveBackendRuntimePaths(hostRuntime: BackendHostRuntimeContext): ResolvedBackendRuntimePaths {
   // Electron is its own Node runtime: the app's own binary with `ELECTRON_RUN_AS_NODE=1`
-  // (added by the Pi spawner). It is always the matching architecture, so a Bundled Bun — or a
-  // stale `vendor/bun` left in a dev checkout — must not win here.
+  // (added by the Pi spawner). It is always the matching architecture, so a bundled Node in a
+  // dev checkout must not win here.
   const isElectron = typeof process.versions?.electron === 'string';
   const bundledRuntimePath = hostRuntime.nodeRuntimePath
-    || (isElectron ? undefined : resolveBundledRuntimePath(hostRuntime));
+    || (isElectron ? undefined : resolveBundledNodePath(hostRuntime));
 
   return {
     claudeCliPath: resolveClaudeBinaryPath(hostRuntime),

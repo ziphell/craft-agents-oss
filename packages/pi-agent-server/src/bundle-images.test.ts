@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
@@ -48,6 +48,9 @@ beforeAll(() => {
   shippedDir = join(scratchDir, 'shipped');
   mkdirSync(shippedDir, { recursive: true });
   copyFileSync(bundlePath, join(shippedDir, 'index.js'));
+  // The bundle is ESM; module type comes from the nearest package.json, and the scratch
+  // directory has none. Production stages the same file beside the bundle.
+  writeFileSync(join(shippedDir, 'package.json'), `${JSON.stringify({ type: 'module' }, null, 2)}\n`);
   copyFileSync(join(distDir, PHOTON_WASM_FILENAME), join(shippedDir, PHOTON_WASM_FILENAME));
   mkdirSync(join(scratchDir, 'work', 'plans'), { recursive: true });
 });
@@ -155,7 +158,7 @@ async function driveUntilRequest(): Promise<{ status: number; requestBody: strin
     },
   });
 
-  const child = spawn(process.execPath, [join(shippedDir, 'index.js')], {
+  const child = spawn('node', [join(shippedDir, 'index.js')], {
     cwd: workDir,
     env: createEnvironment(),
     stdio: ['pipe', 'pipe', 'pipe'],

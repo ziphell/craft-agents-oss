@@ -285,6 +285,115 @@ export async function downloadUv(config: BuildConfig): Promise<void> {
 }
 
 /**
+ * Node.js version to ship with the standalone server.
+ *
+ * Pinned rather than read from the build host: these scripts run under Bun, where
+ * `process.versions.node` reports Bun's own compatibility number (24.x today) — not a version
+ * anyone can download. The major matches the Node installed by `Dockerfile.server`, so the two
+ * distributions agree.
+ * Update this when upgrading Node. Check latest at: https://nodejs.org/dist
+ */
+export const NODE_VERSION = '22.23.1';
+
+/**
+ * Get the Node.js release archive name for a platform/arch combination.
+ *
+ * Node names Windows `win`, and ships `.zip` there instead of `.tar.gz`.
+ */
+export function getNodeDownloadName(platform: Platform, arch: Arch, version: string): string {
+  const platformMap: Record<Platform, string> = { darwin: 'darwin', linux: 'linux', win32: 'win' };
+  const ext = platform === 'win32' ? 'zip' : 'tar.gz';
+  return `node-v${version}-${platformMap[platform]}-${arch}.${ext}`;
+}
+
+/**
+ * Download and verify a Node.js runtime, installed to `vendor/node/<platform-arch>/node(.exe)`.
+ *
+ * Cross-builds need the target's archive; the host's own binary is the wrong platform, and that
+ * only shows up on the deployed machine as "Exec format error".
+ */
+export async function downloadNode(config: BuildConfig): Promise<void> {
+  const { platform, arch, electronDir } = config;
+  const nodeDownload = getNodeDownloadName(platform, arch, NODE_VERSION);
+  const nodeBinary = platform === 'win32' ? 'node.exe' : 'node';
+  const targetDir = join(electronDir, 'vendor', 'node', getPlatformKey(platform, arch));
+  const targetPath = join(targetDir, nodeBinary);
+
+  // Skip when already provisioned
+  if (existsSync(targetPath)) {
+    console.log(`Node already present at ${targetPath}`);
+    return;
+  }
+
+  console.log(`Downloading Node ${NODE_VERSION} for ${platform}-${arch}...`);
+
+  mkdirSync(targetDir, { recursive: true });
+  const tempDir = join(electronDir, '.node-download-temp');
+  rmSync(tempDir, { recursive: true, force: true });
+  mkdirSync(tempDir, { recursive: true });
+
+  try {
+    const baseUrl = `https://nodejs.org/dist/v${NODE_VERSION}`;
+    const assetUrl = `${baseUrl}/${nodeDownload}`;
+    const checksumUrl = `${baseUrl}/SHASUMS256.txt`;
+
+    const assetPath = join(tempDir, nodeDownload);
+    const checksumPath = join(tempDir, 'SHASUMS256.txt');
+
+    console.log(`  Downloading ${assetUrl}...`);
+    await $`curl -fsSL --retry 3 --retry-delay 2 -o ${assetPath} ${assetUrl}`;
+
+    console.log('  Downloading checksums...');
+    await $`curl -fsSL --retry 3 --retry-delay 2 -o ${checksumPath} ${checksumUrl}`;
+
+    console.log('  Verifying checksum...');
+    const checksumContent = await Bun.file(checksumPath).text();
+    // SHASUMS256.txt lines are `<hash>  <filename>`.
+    const expectedHash = checksumContent
+      .split('\n')
+      .find((line) => line.trim().endsWith(nodeDownload))
+      ?.trim()
+      .split(/\s+/)[0];
+
+    if (!expectedHash) {
+      throw new Error(`Checksum not found for ${nodeDownload}`);
+    }
+    if (!(await verifySha256(assetPath, expectedHash))) {
+      throw new Error('Node checksum verification failed');
+    }
+    console.log('  Checksum verified ✓');
+
+    const extractDir = join(tempDir, 'extract');
+    mkdirSync(extractDir, { recursive: true });
+
+    if (nodeDownload.endsWith('.zip')) {
+      await $`powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath '${assetPath}' -DestinationPath '${extractDir}' -Force"`;
+    } else {
+      await $`tar -xzf ${assetPath} -C ${extractDir}`;
+    }
+
+    // The archive has one root directory: `bin/node` on Unix, `node.exe` at the root on Windows.
+    const archiveRoot = nodeDownload.replace(/\.(tar\.gz|zip)$/, '');
+    const extracted = platform === 'win32'
+      ? join(extractDir, archiveRoot, nodeBinary)
+      : join(extractDir, archiveRoot, 'bin', nodeBinary);
+
+    if (!existsSync(extracted)) {
+      throw new Error(`Unable to locate ${nodeBinary} in extracted archive at ${extracted}`);
+    }
+
+    copyFileSync(extracted, targetPath);
+    if (platform !== 'win32') {
+      await $`chmod +x ${targetPath}`.quiet();
+    }
+
+    console.log(`  Node installed to ${targetPath} ✓`);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Where staged adb lives under `resources/bin`.
  *
  * macOS carries one universal binary, so its directory is just `darwin`; the Windows and Linux
@@ -724,10 +833,11 @@ export function buildSubprocessServers(config: BuildConfig): void {
 
   console.log('Building Pi agent server...');
 
-  // The standalone server runs on Bun, so its Pi subprocess is built with --target=bun
-  // --format=esm (the Pi SDK deps are ESM-only). The desktop builds the same source with
-  // --target=node (scripts/electron-build-main.ts) because it runs on Electron's Node; the
-  // two artifacts are not interchangeable.
+  // Both hosts run the Pi subprocess on Node — the desktop on Electron's Node, the hub on its
+  // bundled one — so this is one artifact, not two. `--format=esm` is required, not stylistic:
+  // the Pi SDK is ESM-only and reads `import.meta.url` while it initializes
+  // (`pi-coding-agent/dist/config.js`), which esbuild empties in a CJS bundle
+  // ("import.meta is not available with the cjs output format").
   // koffi is marked external because it's a native N-API module — bun can't inline .node binaries
   // and inlining its JS breaks the native binary resolution paths.
   // electron / electron-log are Electron-main-only: every caller treats them as absent, so
@@ -736,7 +846,7 @@ export function buildSubprocessServers(config: BuildConfig): void {
   if (existsSync(join(piDir, 'src'))) {
     mkdirSync(join(piDir, 'dist'), { recursive: true });
     execSync(
-      `bun build ${join(piDir, 'src', 'index.ts')} --outdir ${join(piDir, 'dist')} --target bun --format esm --external koffi --external electron --external electron-log`,
+      `bun build ${join(piDir, 'src', 'index.ts')} --outdir ${join(piDir, 'dist')} --target node --format esm --external koffi --external electron --external electron-log`,
       { cwd: rootDir, stdio: 'inherit', shell: true }
     );
     if (!existsSync(piOut)) {

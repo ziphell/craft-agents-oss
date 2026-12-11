@@ -80,6 +80,13 @@ RUN groupadd -r craftagents && \
 
 WORKDIR /app
 
+# The tarball ships Node at vendor/node/bin/node, and every runtime resolver (Pi spawn, cli-tools,
+# a person's scripts) looks there before falling back to PATH. Mirror that layout here so the image
+# takes the same branch as the tarball instead of depending on PATH. The target is the distro Node
+# installed above — one runtime, one path shape.
+RUN mkdir -p /app/vendor/node/bin && \
+    ln -sf "$(command -v node)" /app/vendor/node/bin/node
+
 # Copy dependency manifests first for layer caching.
 # `bunfig.toml` MUST be in the WORKDIR before `bun install` runs — it sets
 # `linker = "hoisted"`, which is required for the WebUI / renderer build
@@ -168,9 +175,11 @@ RUN node node_modules/playwright-core/cli.js install chromium-headless-shell && 
     cp /app/packages/render-host/dist/reel-*.js /app/resources/render-host/ && \
     chmod +x /app/resources/render-host/craft-headless-export
 
-# Build the Pi agent server (bundled CJS — required by runtime-resolver.ts)
+# Build the Pi agent server. ESM, not CJS: the Pi SDK is ESM-only and reads
+# `import.meta.url` while it initializes, which esbuild empties in a CJS bundle
+# (same flags as scripts/build/common.ts).
 RUN bun build packages/pi-agent-server/src/index.ts \
-      --outfile packages/pi-agent-server/dist/index.js --target node --format cjs
+      --outfile packages/pi-agent-server/dist/index.js --target node --format esm
 
 # Build the WhatsApp worker bundle (CJS, Node target — Bun cannot run it).
 RUN bun run scripts/build-wa-worker.ts
@@ -200,13 +209,15 @@ ENV CRAFT_WEBUI_DIR=/app/apps/webui/dist
 # apps/electron/resources — same layout as the tarball from scripts/build-server.ts.
 ENV CRAFT_BUNDLED_ASSETS_ROOT=/app
 ENV CRAFT_RESOURCES_PATH=/app/resources
+# Same app root the tarball's launcher exports; the resolvers derive vendor/node and resources
+# from it.
+ENV CRAFT_APP_ROOT=/app
 # Command-line tools (img/asr/ical bundles) and their models, staged above.
 ENV CRAFT_CLI_TOOLS=/app/resources/cli-tools/dist
-# WhatsApp worker — Bun cannot run the CJS worker, so we point the adapter at
-# system `node` (installed above). This now matches the path packages/server
-# derives from CRAFT_BUNDLED_ASSETS_ROOT, and stays explicit so it is visible here.
+# WhatsApp worker — Bun cannot run the CJS worker, so we point the adapter at the same Node the
+# other child processes use (the shim created above).
 ENV CRAFT_MESSAGING_WA_WORKER=/app/packages/messaging-whatsapp-worker/dist/worker.cjs
-ENV CRAFT_MESSAGING_NODE_BIN=node
+ENV CRAFT_MESSAGING_NODE_BIN=/app/vendor/node/bin/node
 
 EXPOSE 9100
 

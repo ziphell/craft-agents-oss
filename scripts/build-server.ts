@@ -52,8 +52,10 @@ import {
   type BuildConfig,
   BUN_VERSION,
   UV_VERSION,
+  NODE_VERSION,
   downloadBun,
   downloadUv,
+  downloadNode,
   buildSubprocessServers,
   getPlatformKey,
 } from './build/common';
@@ -448,6 +450,54 @@ async function downloadBunForServer(config: ServerBuildConfig): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Node runtime — the runtime every child process uses
+//
+// The hub itself still runs on Bun. Node travels with it because the Pi bundle is built with
+// `--target node`, and a Node-target bundle does not run on Bun (its inlined undici trips over
+// Bun's webidl); the command-line tools and a person's own scripts are spawned as Node
+// processes for the same reason.
+// ---------------------------------------------------------------------------
+
+async function stageNodeForServer(config: ServerBuildConfig): Promise<void> {
+  const { platform, arch, outputDir, skipDownload } = config;
+  const destDir = join(outputDir, 'vendor', 'node', 'bin');
+  const dest = join(destDir, 'node');
+
+  if (skipDownload && existsSync(dest)) {
+    console.log('  Node already present, skipping download');
+    return;
+  }
+
+  // There is no cached Node to borrow from the Electron build — the desktop runs on its own
+  // Electron binary — so a cross-arch build downloads the target's archive: the host binary is
+  // the wrong platform, and that mistake only surfaces on the deployed machine as "Exec format
+  // error".
+  const cached = join(config.electronDir, 'vendor', 'node', getPlatformKey(platform, arch), 'node');
+
+  if (!existsSync(cached)) {
+    const buildConfig: BuildConfig = {
+      platform,
+      arch,
+      upload: false,
+      uploadLatest: false,
+      uploadScript: false,
+      rootDir: config.rootDir,
+      electronDir: config.electronDir,
+    };
+    await downloadNode(buildConfig);
+  }
+
+  if (!existsSync(cached)) {
+    throw new Error(`Node binary not found after download at ${cached}`);
+  }
+
+  mkdirSync(destDir, { recursive: true });
+  copyFileSync(cached, dest);
+  await $`chmod +x ${dest}`.quiet();
+  console.log(`  Node runtime installed (${(lstatSync(dest).size / 1024 / 1024).toFixed(1)} MB)`);
+}
+
+// ---------------------------------------------------------------------------
 // Production node_modules
 // ---------------------------------------------------------------------------
 
@@ -682,8 +732,8 @@ function copyWorkspacePackages(config: ServerBuildConfig): void {
     const distDir = join(src, 'dist');
     if (existsSync(distDir)) {
       cpSync(distDir, join(dest, 'dist'), { recursive: true });
-      // The Electron-only node-target Pi bundle shares this directory; a Bun host runs
-      // index.js, and shipping both would add ~35 MB nobody here loads.
+      // A parallel Electron build in the same checkout writes a second, identically-targeted
+      // bundle to this directory; staging both would add ~35 MB nobody here loads.
       rmSync(join(dest, 'dist', 'index.electron.js'), { force: true });
     }
   }
@@ -779,8 +829,8 @@ export CRAFT_CLI_TOOLS="$ROOT/resources/cli-tools/dist"
 # The Python script runtime, for scripts a person writes.
 export CRAFT_UV="$ROOT/resources/bin/uv"
 
-# Prepend resource bin to PATH (makes doc tool wrappers available)
-export PATH="$ROOT/resources/bin:$ROOT/vendor/bun:$PATH"
+# Prepend the bundled runtimes and resource bin to PATH (doc tool wrappers, child processes)
+export PATH="$ROOT/vendor/node/bin:$ROOT/resources/bin:$ROOT/vendor/bun:$PATH"
 
 # Use bundled Bun runtime
 exec "$ROOT/vendor/bun/bun" run "$ROOT/packages/server/src/index.ts" "$@"
@@ -807,6 +857,7 @@ echo ""
 # Make binaries executable
 chmod +x "$DIR/bin/craft-server" "$DIR/start.sh"
 [ -f "$DIR/vendor/bun/bun" ] && chmod +x "$DIR/vendor/bun/bun"
+[ -f "$DIR/vendor/node/bin/node" ] && chmod +x "$DIR/vendor/node/bin/node"
 
 # Make doc tool wrappers executable
 [ -f "$DIR/resources/bin/uv" ] && chmod +x "$DIR/resources/bin/uv"
@@ -912,7 +963,7 @@ WORKDIR /app
 COPY . .
 
 # Make binaries executable
-RUN chmod +x bin/craft-server vendor/bun/bun resources/bin/uv && \\
+RUN chmod +x bin/craft-server vendor/bun/bun vendor/node/bin/node resources/bin/uv && \\
     for f in resources/bin/*; do [ -f "$f" ] && chmod +x "$f"; done
 
 ENV CRAFT_IS_PACKAGED=true
@@ -923,7 +974,7 @@ ENV CRAFT_CLI_TOOLS=/app/resources/cli-tools/dist
 ENV CRAFT_UV=/app/resources/bin/uv
 ENV CRAFT_RPC_HOST=0.0.0.0
 ENV CRAFT_RPC_PORT=9100
-ENV PATH="/app/resources/bin:/app/vendor/bun:\${PATH}"
+ENV PATH="/app/vendor/node/bin:/app/resources/bin:/app/vendor/bun:\${PATH}"
 
 EXPOSE 9100
 
@@ -1037,9 +1088,10 @@ async function main(): Promise<void> {
     return;
   }
 
-  // Step 2: Download Bun runtime
-  console.log(`\n[2/8] Downloading Bun ${BUN_VERSION}...`);
+  // Step 2: Download the runtimes — Bun for this process, Node for everything it spawns
+  console.log(`\n[2/8] Downloading Bun ${BUN_VERSION} and Node ${NODE_VERSION}...`);
   await downloadBunForServer(config);
+  await stageNodeForServer(config);
 
   // Step 3: Download uv
   console.log(`\n[3/8] Downloading uv ${UV_VERSION}...`);

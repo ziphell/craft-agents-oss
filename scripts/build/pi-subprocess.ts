@@ -5,14 +5,19 @@
  * `resolveBackendRuntimePaths` (runtime-resolver.ts) derives everything the
  * spawned `pi-agent-server` is handed from the app root, and no host ever
  * overrides `interceptorBundlePath` — so when the app is packaged there are
- * exactly three files, at exactly these paths:
+ * exactly four files, at exactly these paths:
  *
  *   <appRoot>/resources/pi-agent-server/index.js        — the bundle
+ *   <appRoot>/resources/pi-agent-server/package.json    — `{"type":"module"}` for that bundle
  *   <appRoot>/resources/pi-agent-server/photon_rs_bg.wasm — read by that bundle
  *   <appRoot>/dist/interceptor.cjs                      — the `--require` preload
  *
  * They have to travel together, and each failure is silent:
  *
+ *   - the bundle is ESM, and `index.js` outside a `type: module` scope is read as CJS by
+ *     Node builds that do not sniff module syntax. The desktop is saved by the app root's own
+ *     `"type": "module"`, but the hub's distribution root has no such field — so the
+ *     package.json is written here for both.
  *   - a bundle without its wasm replaces every image attachment with
  *     "[Image omitted: could not be resized below the inline image size limit.]"
  *     (the wasm half lives in ./photon-wasm.ts);
@@ -31,7 +36,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { PHOTON_WASM_FILENAME, preparePhotonWasm } from './photon-wasm';
 
@@ -93,6 +98,10 @@ export function stagePiSubprocess(opts: { bundle: string; destDir: string }): { 
 
   mkdirSync(destDir, { recursive: true });
   copyFileSync(bundle, join(destDir, 'index.js'));
+  // `index.js` is ESM, and module type comes from the nearest package.json. Node 22.12+ sniffs
+  // the syntax, but older runtimes (and `--no-experimental-detect-module`) read a `.js` as CJS
+  // and fail on the first `import` — so state it instead of relying on inference.
+  writeFileSync(join(destDir, 'package.json'), `${JSON.stringify({ type: 'module' }, null, 2)}\n`);
   copyFileSync(wasm, join(destDir, PHOTON_WASM_FILENAME));
 
   return { wasm: join(destDir, PHOTON_WASM_FILENAME) };

@@ -24,7 +24,7 @@ import { dirname, join } from 'node:path';
 
 const packageDir = dirname(import.meta.dir);
 const bundlePath = join(packageDir, 'dist', 'index.js');
-const blockNetworkPreloadPath = join(import.meta.dir, 'test-fixtures', 'block-network.ts');
+const blockNetworkPreloadPath = join(import.meta.dir, 'test-fixtures', 'block-network.cjs');
 const RUN_TIMEOUT_MS = 30_000;
 
 let scratchDir: string;
@@ -58,7 +58,7 @@ function createOfflineEnvironment(): NodeJS.ProcessEnv {
     TMP: scratchDir,
   };
 
-  // Keep only variables required to launch Bun on each supported platform.
+  // Keep only variables required to launch Node on each supported platform.
   for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'COMSPEC', 'PATHEXT'] as const) {
     if (process.env[key]) env[key] = process.env[key];
   }
@@ -68,7 +68,9 @@ function createOfflineEnvironment(): NodeJS.ProcessEnv {
 /** Spawn the bundle, send JSONL messages, and collect output until `done` matches or timeout. */
 function driveBundle(messages: object[], done: (output: string) => boolean): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--preload', blockNetworkPreloadPath, bundlePath], {
+    // The bundle is built with `--target node`; a Node-target bundle does not run on Bun
+    // (its inlined undici trips over Bun's webidl), and the hub spawns it with Node too.
+    const child = spawn('node', ['--require', blockNetworkPreloadPath, bundlePath], {
       cwd: scratchDir,
       env: createOfflineEnvironment(),
       stdio: ['pipe', 'pipe', 'pipe'],
