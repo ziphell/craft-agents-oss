@@ -1941,6 +1941,20 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       },
     })
 
+    /**
+     * The page owns its keyboard, the way a page in a browser does.
+     *
+     * The application menu's editing roles (copy, cut, paste, select-all, undo, redo) carry
+     * accelerators, and a menu accelerator is answered in the browser process — the document
+     * never sees the key. That is right for the app's own inputs and wrong for somebody
+     * else's page: a page that binds ⌘C or Ctrl+C would be deaf to it, and so would every
+     * canvas or editor that handles its own shortcuts. This is a macOS fix (Windows/Linux
+     * run with no application menu at all — `menu.ts`), set on every platform because "the
+     * page gets the key" is the same fact everywhere. The few keys the **window** keeps are
+     * taken by name in `attachTab`'s `before-input-event` (`handleWindowKey`).
+     */
+    tabView.webContents.setIgnoreMenuShortcuts(true)
+
     return {
       id,
       tabView,
@@ -2854,6 +2868,83 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     instance.urlBarFocusToken += 1
     this.pushToolbarState(instance)
     instance.chromeView.webContents.focus()
+  }
+
+  /**
+   * The keys the **window** keeps, out of everything the page would otherwise get.
+   *
+   * A browser's keyboard belongs to the document, so this is deliberately short: a new tab,
+   * closing one, the address bar, a reload, the tools. Every other key — the page's own
+   * ⌘C, ⌘F, ⌘A, an editor's bindings — is left alone and arrives as it would in Chrome.
+   * A **list** rather than a rule, because the rules are both wrong: "everything with a
+   * modifier" takes the page's editing keys, and "nothing" leaves a window with no way to
+   * make a tab or reach its address bar.
+   *
+   * Called from `before-input-event`, the one place a key can be read before the page sees
+   * it. `true` means this window took it and wrote nothing to the document; the caller only
+   * needs that to know whether the key is still the page's. `event.preventDefault()` comes
+   * first in every branch: closing a tab tears its page down, and the event must be answered
+   * before the thing that owns it is gone.
+   */
+  private handleWindowKey(
+    event: Electron.Event,
+    instance: BrowserInstance,
+    tab: BrowserTab,
+    input: Electron.Input,
+  ): boolean {
+    if (input.type !== 'keyDown' || input.isAutoRepeat) return false
+
+    const take = (action: () => void): boolean => {
+      event.preventDefault()
+      action()
+      return true
+    }
+
+    // Cmd on macOS, Ctrl everywhere else — the same split the rest of the app uses.
+    const isMac = process.platform === 'darwin'
+    const mod = isMac ? input.meta : input.control
+    const key = (input.key || '').toLowerCase()
+
+    /**
+     * macOS, where these four are the application menu's own: a page told to ignore menu
+     * shortcuts (`buildTab`) keeps ⌘C, and it keeps ⌘Q, ⌘H and ⌘M with it — a window the app
+     * cannot be quit or minimized from is not a trade worth making, so the menu's keys are
+     * taken back here, by hand.
+     */
+    if (isMac && input.meta && !input.control) {
+      if (input.alt) {
+        return key === 'i' && !input.shift ? take(() => this.toggleTabDevTools(instance)) : false
+      }
+      if (input.shift) return false
+      if (key === 'q') return take(() => app.quit())
+      if (key === 'h') return take(() => app.hide())
+      if (key === 'm') return take(() => instance.window.minimize())
+    }
+
+    if (!mod) {
+      if (input.key === 'F5') return take(() => this.reload(instance.id, tab.id))
+      if (input.key === 'F12') return take(() => this.toggleTabDevTools(instance))
+      return false
+    }
+    // Alt is somebody else's modifier here: on Windows Ctrl+Alt is AltGr, which is typing.
+    if (input.alt) return false
+
+    if (input.shift) {
+      return key === 'i' ? take(() => this.toggleTabDevTools(instance)) : false
+    }
+
+    switch (key) {
+      case 't':
+        return take(() => this.createTab(instance.id, { activate: true }))
+      case 'w':
+        return take(() => this.closeTab(instance.id, tab.id))
+      case 'l':
+        return take(() => this.focusAddressBar(instance, true))
+      case 'r':
+        return take(() => this.reload(instance.id, tab.id))
+      default:
+        return false
+    }
   }
 
   /**
@@ -11221,12 +11312,18 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       void this.extractThemeColor(instance, tab)
     })
 
-    // A locked tab takes no input from a person. The shield already swallows the mouse;
-    // this is the keyboard half — typing into a tab a conversation is driving is the
-    // same interruption by another route. Read live rather than captured, so the lock
-    // follows the lease: the tab stops refusing input when its turn ends or the overlay
-    // goes, and a tab the person switched to is never covered by a lock on another.
-    tabWc.on('before-input-event', (event) => {
+    // The window's own keys first (`handleWindowKey`): they act on the window, not on the
+    // document, so a tab somebody is driving does not lock the person out of a new tab or
+    // out of quitting.
+    //
+    // Everything they do not name is the page's — and on a locked tab the page gets nothing.
+    // The shield already swallows the mouse; this is the keyboard half — typing into a tab a
+    // conversation is driving is the same interruption by another route. Read live rather
+    // than captured, so the lock follows the lease: the tab stops refusing input when its
+    // turn ends or the overlay goes, and a tab the person switched to is never covered by a
+    // lock on another.
+    tabWc.on('before-input-event', (event, input) => {
+      if (this.handleWindowKey(event, instance, tab, input)) return
       if (tab.heldBy !== null && !tab.overlayDismissedByPerson) {
         event.preventDefault()
       }

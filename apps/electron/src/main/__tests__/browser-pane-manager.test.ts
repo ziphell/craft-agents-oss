@@ -193,6 +193,9 @@ function createMockWebContents() {
       closed = true
     }),
     isDestroyed: mock(() => closed),
+    // The page owns its keyboard: menu accelerators (⌘C and the rest) must not take it
+    // first (`buildTab`). Recorded nowhere — it is a setting, not an event.
+    setIgnoreMenuShortcuts: mock((_ignore: boolean) => {}),
     setBackgroundThrottling: mock((_allowed: boolean) => {}),
     capturePage: mock(async () => {
       const img = {
@@ -5245,6 +5248,79 @@ describe('BrowserPaneManager', () => {
       expect(instance.tabs).toHaveLength(2)
       expect(instance.tabs[1].belongsTo).toBeNull()
       expect(instance.activeTabId).toBe(instance.tabs[1].id)
+    })
+  })
+
+  /**
+   * The window's own keys, and only those.
+   *
+   * A browser's keyboard belongs to the page, so the only keys this window may take are the
+   * few it acts on (`handleWindowKey`); everything else has to arrive at the page untouched.
+   * What these tests read is that decision — the page is a native view here, so there is no
+   * keystroke to look for on the other side.
+   */
+  describe("the window's own keys", () => {
+    /** A keypress as Electron reports it, delivered to a tab's own `before-input-event`. */
+    function pressKey(
+      instanceId: string,
+      key: string,
+      options: { mod?: boolean; shift?: boolean; tabIndex?: number } = {},
+    ): { instance: any; event: { preventDefault: any } } {
+      const instance = (manager as any).instances.get(instanceId)
+      const pageWc = instance.tabs[options.tabIndex ?? 0].tabView.webContents
+      const event = { preventDefault: mock(() => {}) }
+      const mod = options.mod === true
+      pageWc._listeners['before-input-event'][0](event, {
+        type: 'keyDown',
+        key,
+        // The window reads the platform's own modifier: Cmd on macOS, Ctrl everywhere else.
+        control: process.platform === 'darwin' ? false : mod,
+        meta: process.platform === 'darwin' ? mod : false,
+        shift: options.shift === true,
+        alt: false,
+        isAutoRepeat: false,
+      })
+      return { instance, event }
+    }
+
+    it('leaves a key the page binds to the page', () => {
+      manager.createInstance('keys-page')
+      // Ctrl/Cmd+C is the page's, not the bar's: this is the whole point of
+      // `setIgnoreMenuShortcuts` plus a short allowlist.
+      const { event } = pressKey('keys-page', 'c', { mod: true })
+      expect(event.preventDefault).not.toHaveBeenCalled()
+    })
+
+    it('opens a tab on the platform key', () => {
+      manager.createInstance('keys-new')
+      const { instance, event } = pressKey('keys-new', 't', { mod: true })
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(instance.tabs).toHaveLength(2)
+    })
+
+    it('closes the tab it was pressed in, and the window with its last tab', () => {
+      manager.createInstance('keys-close')
+      const secondId = manager.createTab('keys-close', { activate: false })
+      const { event } = pressKey('keys-close', 'w', { mod: true })
+      expect(event.preventDefault).toHaveBeenCalled()
+      expect(manager.listTabs('keys-close').map((candidate) => candidate.id)).toEqual([secondId])
+
+      // The last tab going is the window going, the same as the strip's `×`.
+      pressKey('keys-close', 'w', { mod: true })
+      expect(manager.listInstances()).toHaveLength(0)
+    })
+
+    it('gives a held tab’s page nothing, and still acts on the window’s own keys', () => {
+      manager.createInstance('keys-held')
+      const instance = (manager as any).instances.get('keys-held')
+      instance.tabs[0].heldBy = 'session-abc'
+
+      // What the page binds is still refused while a conversation holds the tab.
+      expect(pressKey('keys-held', 'c', { mod: true }).event.preventDefault).toHaveBeenCalled()
+
+      // A window key is the window's, not the page's: the hold does not take it away.
+      expect(pressKey('keys-held', 't', { mod: true }).event.preventDefault).toHaveBeenCalled()
+      expect(instance.tabs).toHaveLength(2)
     })
   })
 
