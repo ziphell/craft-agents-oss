@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { extractArtifacts, outFlags, splitCommand } from '../extract'
+import { extractArtifacts, outFlags, shellOutputs, splitCommand } from '../extract'
 import { formatOfPath, normalizeArtifactPath, placeOfPath, titleOfPath } from '../paths'
 import { createCreationsCache, refreshCreations } from '../scan'
 
@@ -28,6 +28,38 @@ describe('outFlags', () => {
     expect(outFlags(['apply', 'a.docx', '--out', 'b.docx'])).toEqual(['b.docx'])
     expect(outFlags(['render', 'a.docx', '--out=x.png'])).toEqual(['x.png'])
     expect(outFlags(['render', 'a.docx', '--out', '--page', '2'])).toEqual([])
+  })
+})
+
+describe('shellOutputs', () => {
+  it('reads a destination flag in every spelling', () => {
+    expect(shellOutputs(splitCommand('node gen.js --out report.html'))).toEqual([
+      { raw: 'report.html', directory: false },
+    ])
+    expect(shellOutputs(splitCommand('tool --output=x.md'))).toEqual([{ raw: 'x.md', directory: false }])
+    expect(shellOutputs(splitCommand('tool -o "C:\\My Docs\\a b.pdf"'))).toEqual([
+      { raw: 'C:\\My Docs\\a b.pdf', directory: false },
+    ])
+  })
+
+  it('marks a folder flag so its contents are read rather than the folder itself', () => {
+    expect(shellOutputs(splitCommand('bun build ./src --outdir dist'))).toEqual([
+      { raw: 'dist', directory: true },
+    ])
+  })
+
+  it('reads a redirection, and not a stream', () => {
+    expect(shellOutputs(splitCommand('node gen.js > out/report.md'))).toEqual([
+      { raw: 'out/report.md', directory: false },
+    ])
+    expect(shellOutputs(splitCommand('cmd 2> err.log'))).toEqual([{ raw: 'err.log', directory: false }])
+    // `2>&1` is a stream: the `&1` is not a file, and the same command's `> out.md` is.
+    expect(shellOutputs(splitCommand('cmd > out.md 2>&1'))).toEqual([{ raw: 'out.md', directory: false }])
+  })
+
+  it('says nothing about a copy’s input or a command with no destination', () => {
+    expect(shellOutputs(splitCommand('cp a.md b.md'))).toEqual([])
+    expect(shellOutputs(splitCommand('git status --short'))).toEqual([])
   })
 })
 
@@ -74,12 +106,26 @@ describe('extractArtifacts', () => {
     })
   })
 
+  it('reads a build’s folder as the works inside it, not as the work', () => {
+    expect(extractArtifacts('Bash', { command: 'bun build ./src/index.tsx --outdir dist' })).toEqual([
+      { raw: 'dist', role: 'created', explicit: true, tool: 'Bash', directory: true },
+    ])
+  })
+
+  it('reads a shell redirection as the file it wrote', () => {
+    expect(extractArtifacts('Bash', { command: 'node gen.js > out/report.md' })[0]).toMatchObject({
+      raw: 'out/report.md',
+      role: 'created',
+      explicit: true,
+    })
+  })
+
   it('resolves transform_data output against the session data folder', () => {
     expect(extractArtifacts('transform_data', { outputFile: 'rows.json' })[0]?.raw).toBe('data/rows.json')
   })
 
   it('says nothing about a tool it does not know', () => {
-    expect(extractArtifacts('Bash', { command: 'echo hi > out.md' })).toEqual([])
+    expect(extractArtifacts('read_file', { path: 'C:\\a\\b.md' })).toEqual([])
     expect(extractArtifacts('Write', { content: 'no path here' })).toEqual([])
   })
 })
@@ -233,6 +279,66 @@ describe('refreshCreations', () => {
     }
   })
 
+  it('finds a work a script wrote into the session’s own output folder', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'creations-data-'))
+    try {
+      const sessionDir = join(root, 'sessions', 's1')
+      mkdirSync(join(sessionDir, 'data', 'site'), { recursive: true })
+      mkdirSync(join(sessionDir, 'downloads'), { recursive: true })
+      // Nobody named this file: it came out of a script. `data/` is the session's output folder,
+      // so the folder is the evidence and a text format counts.
+      writeFileSync(join(sessionDir, 'data', 'site', 'index.html'), '<!doctype html>\n')
+      // The same format in `downloads/` was brought in, not made — a capture, and not a work.
+      writeFileSync(join(sessionDir, 'downloads', 'page.html'), '<!doctype html>\n')
+      writeFileSync(join(sessionDir, 'session.jsonl'), `${JSON.stringify({ id: 's1', name: '站' })}\n`)
+
+      const snapshot = await refreshCreations(root, createCreationsCache())
+      expect(snapshot.creations.map((creation) => creation.title)).toEqual(['index.html'])
+      expect(snapshot.creations[0]!.last).toMatchObject({ tool: 'disk', role: 'created' })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('reads the works a build named, and nothing for a destination that is not there', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'creations-build-'))
+    try {
+      const sessionDir = join(root, 'sessions', 's1')
+      mkdirSync(join(sessionDir, 'data'), { recursive: true })
+      mkdirSync(join(root, 'dist'), { recursive: true })
+      writeFileSync(join(root, 'dist', 'index.html'), '<!doctype html>\n')
+      writeFileSync(join(root, 'dist', 'app.js'), 'console.log(1)\n')
+      writeFileSync(
+        join(sessionDir, 'session.jsonl'),
+        [
+          JSON.stringify({ id: 's1', name: 'build', workingDirectory: root }),
+          JSON.stringify({
+            id: 'm1',
+            type: 'tool',
+            timestamp: 10,
+            toolName: 'Bash',
+            toolInput: { command: 'bun build ./src --outdir dist' },
+          }),
+          JSON.stringify({
+            id: 'm2',
+            type: 'tool',
+            timestamp: 11,
+            toolName: 'Bash',
+            toolInput: { command: 'node gen.js > out/never-written.md' },
+          }),
+        ].join('\n') + '\n',
+      )
+
+      const snapshot = await refreshCreations(root, createCreationsCache())
+      // The folder the build named is read once — `dist/index.html` is the work, `dist/app.js` is
+      // not a format a work can have, and the redirection that wrote nothing is not a card.
+      expect(snapshot.creations.map((creation) => creation.title)).toEqual(['index.html'])
+      expect(snapshot.creations[0]!.last).toMatchObject({ tool: 'Bash', role: 'created' })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('re-parses only the session that changed', async () => {
     const root = buildWorkspace()
     try {
@@ -332,12 +438,16 @@ describe('refreshCreations', () => {
     try {
       const sessionDir = join(root, 'sessions', 's9')
       mkdirSync(join(sessionDir, 'data'), { recursive: true })
+      mkdirSync(join(sessionDir, 'downloads'), { recursive: true })
       mkdirSync(join(root, 'projects', 'p9'), { recursive: true })
       // Made by a command line, so no tool call names it.
       writeFileSync(join(sessionDir, 'data', 'report.docx'), 'x', 'utf8')
       writeFileSync(join(root, 'projects', 'p9', 'book.xlsx'), 'x', 'utf8')
-      // Text is the transcript's job: a markdown file nobody wrote is a copy, not a work.
+      // `data/` is the session's own output folder, so even a text file there is something it
+      // made — the folder is the evidence and the extension is not.
       writeFileSync(join(sessionDir, 'data', 'scraped.md'), 'x', 'utf8')
+      // `downloads/` is the opposite: this page was brought in, and a capture is not a work.
+      writeFileSync(join(sessionDir, 'downloads', 'page.html'), '<!doctype html>', 'utf8')
       writeFileSync(
         join(sessionDir, 'session.jsonl'),
         JSON.stringify({ id: 's9', name: '测试会话', workingDirectory: root }) + '\n',
@@ -346,7 +456,7 @@ describe('refreshCreations', () => {
 
       const snapshot = await refreshCreations(root, createCreationsCache())
       const titles = snapshot.creations.map((creation) => creation.title).sort()
-      expect(titles).toEqual(['book.xlsx', 'report.docx'])
+      expect(titles).toEqual(['book.xlsx', 'report.docx', 'scraped.md'])
 
       const docx = snapshot.creations.find((creation) => creation.title === 'report.docx')!
       expect(docx.last).toMatchObject({ tool: 'disk', sessionId: 's9', sessionName: '测试会话', messageId: '' })
@@ -355,7 +465,8 @@ describe('refreshCreations', () => {
       expect(xlsx.place).toBe('project')
       expect(xlsx.projectSlug).toBe('p9')
       expect(xlsx.last.sessionId).toBe('')
-      expect(snapshot.stats.discovered).toBe(2)
+      // Two engine-written files plus the text one in `data/`; the capture in `downloads/` is not.
+      expect(snapshot.stats.discovered).toBe(3)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

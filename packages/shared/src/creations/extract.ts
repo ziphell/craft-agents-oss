@@ -3,9 +3,10 @@
  *
  * **A whitelist, not a heuristic.** A generic "any string that looks like a path" rule reads the
  * `--to pdf` of a conversion as a file called `pdf`, and an `old_string` in an edit as a document.
- * Every entry below is here because a real tool names a real output; a tool that is not named is
- * a tool whose writes this library cannot attribute (a `Bash` heredoc, most obviously), and it is
- * better to show nothing than to guess.
+ * Every entry below is here because a real tool names a real output. A **shell** command is read
+ * the same way — `--out`, `--outdir`, a redirection — because those arguments only ever hold a
+ * destination; what stays unread is the body of a heredoc or of a script it runs, which can write
+ * anything and would be a guess.
  *
  * Two roles, and the difference matters downstream:
  *
@@ -25,6 +26,13 @@ export interface ArtifactHit {
   /** The argument named an output rather than a document that was operated on. */
   explicit: boolean
   tool: string
+  /**
+   * The path is a folder the command filled (`bun build --outdir dist`), not a file.
+   *
+   * What it holds is the work, and reading it is one `readdir` of a folder a tool just named — not
+   * a scan of the tree.
+   */
+  directory?: boolean
 }
 
 /** Tools whose `file_path` is the file they wrote. */
@@ -108,6 +116,61 @@ export function firstPositional(tokens: string[]): string | null {
   return null
 }
 
+/** The long spellings of `--out`: every one of them only ever holds a file. */
+const OUTPUT_FLAGS = new Set(['--out', '-o', '--output', '--out-file', '--outfile', '-O'])
+
+/** Flags whose value is a **folder** a command fills — `bun build --outdir dist`. */
+const OUTPUT_DIR_FLAGS = new Set(['--outdir', '--out-dir', '--out-directory'])
+
+/** `>` / `>>` on their own (with or without a stream number): the target is the next token. */
+const REDIRECT_ALONE = /^[12]?>>?$/
+/** `>file` / `>>file` / `2>file`: the target is the rest of the token. */
+const REDIRECT_ATTACHED = /^[12]?>>?(.+)$/
+
+/**
+ * Where a shell command says it writes.
+ *
+ * Three forms, and only these: a destination flag, a destination flagged as a folder, and a
+ * redirection. Deliberately not read: a positional argument (the *input* of `cp a.md b.md` is a
+ * coin toss), and anything after `&&`/`|` (a different command's problem).
+ */
+export function shellOutputs(tokens: string[]): Array<{ raw: string; directory: boolean }> {
+  const out: Array<{ raw: string; directory: boolean }> = []
+  const add = (raw: string, directory: boolean) => {
+    const value = raw.trim()
+    // `&1` is a stream, `-` a stdin/stdout placeholder: neither is a file on disk.
+    if (!value || value.startsWith('&') || value.startsWith('-')) return
+    out.push({ raw: value, directory })
+  }
+
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!
+
+    // `--out=x`, `-o=x`, `--outdir=dist`
+    const equals = /^(--?[A-Za-z-]+)=(.*)$/.exec(token)
+    if (equals) {
+      const [, flag, value] = equals
+      if (OUTPUT_DIR_FLAGS.has(flag!)) add(value!, true)
+      else if (OUTPUT_FLAGS.has(flag!)) add(value!, false)
+      continue
+    }
+
+    if (OUTPUT_FLAGS.has(token) || OUTPUT_DIR_FLAGS.has(token)) {
+      add(tokens[i + 1] ?? '', OUTPUT_DIR_FLAGS.has(token))
+      continue
+    }
+
+    if (REDIRECT_ALONE.test(token)) {
+      add(tokens[i + 1] ?? '', false)
+      continue
+    }
+    const attached = REDIRECT_ATTACHED.exec(token)
+    if (attached) add(attached[1]!, false)
+  }
+
+  return out
+}
+
 /**
  * `office_tool`'s verbs that change their argument in place.
  *
@@ -127,6 +190,24 @@ export function extractArtifacts(toolName: string, input: unknown): ArtifactHit[
     const path = args.file_path ?? args.path ?? args.filename
     if (typeof path === 'string' && path.trim()) {
       hits.push({ raw: path, role: filePathRole, explicit: false, tool: toolName })
+    }
+    return hits
+  }
+
+  // A shell command names its destinations the way the app's own tools do. This is the half of a
+  // command that is knowable — a build's `--outdir`, a script's `> report.md` — and it is what makes
+  // an engine's output visible when nothing else named it.
+  if (toolName === 'Bash' || toolName === 'bash') {
+    const tokens = splitCommand(args.command ?? args.args)
+    if (!tokens.length) return hits
+    for (const output of shellOutputs(tokens)) {
+      hits.push({
+        raw: output.raw,
+        role: 'created',
+        explicit: true,
+        tool: toolName,
+        ...(output.directory ? { directory: true } : {}),
+      })
     }
     return hits
   }

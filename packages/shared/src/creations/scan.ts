@@ -19,10 +19,11 @@
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
 import { join, relative, isAbsolute, resolve, sep } from 'node:path'
-import { extractArtifacts } from './extract'
+import { extractArtifacts, type ArtifactHit } from './extract'
 import {
+  WORK_FORMATS,
   formatOfPath,
   isBookkeepingPath,
   isWorkFormat,
@@ -133,6 +134,8 @@ async function parseSession(
   const file = join(sessionDir, 'session.jsonl')
   const hits: SessionHit[] = []
   const seen = new Set<string>()
+  /** Folders already read this parse: a build loop naming `dist` fifty times is fifty hits, one read. */
+  const readFolders = new Set<string>()
   let header: SessionHeader | null = null
   let toolRecords = 0
 
@@ -174,20 +177,23 @@ async function parseSession(
     if (!record.toolName || !record.toolInput) continue
 
     const context = { workspaceRootPath, sessionDir, cwd }
-    for (const hit of extractArtifacts(record.toolName, record.toolInput)) {
-      const path = normalizeArtifactPath(hit.raw, context)
-      if (!path) continue
+
+    /**
+     * One resolved path as a hit — the single place the filters and the de-duplication live, so a
+     * file named directly and a file found inside a named folder go through the same rules.
+     */
+    const recordHit = (path: string, hit: ArtifactHit) => {
       const format = formatOfPath(path)
-      if (!format) continue
+      if (!format) return
       // Documents are works. A picture, clip or recording is one only when a tool **named it as an
       // output**: `Write` of a png is a copied file, while `media_tool generate --out`, a drawio
       // export or a converted image is something produced. Data files stay out either way.
-      if (!isWorkFormat(format)) continue
+      if (!isWorkFormat(format)) return
       // The app's own scratchpad is not something the agent made for a person.
-      if (isBookkeepingPath(path, workspaceRootPath)) continue
+      if (isBookkeepingPath(path, workspaceRootPath)) return
       // One tool call naming the same path twice (an `--out` and a `--to`) is one event.
       const key = `${hit.tool}|${record.id ?? ''}|${path}`
-      if (seen.has(key)) continue
+      if (seen.has(key)) return
       seen.add(key)
       const place = placeOfPath(path, workspaceRootPath)
       hits.push({
@@ -207,6 +213,21 @@ async function parseSession(
         turnId: record.turnId ?? null,
         at: record.timestamp ?? 0,
       })
+    }
+
+    for (const hit of extractArtifacts(record.toolName, record.toolInput)) {
+      const named = normalizeArtifactPath(hit.raw, context)
+      if (!named) continue
+      if (hit.directory) {
+        // `--outdir dist` names a folder, so the works are what it holds. Once per parse, and one
+        // level — the depth discovery reads — of a folder a command just named.
+        if (!readFolders.has(named)) {
+          readFolders.add(named)
+          for (const file of await worksIn(named)) recordHit(file, hit)
+        }
+        continue
+      }
+      recordHit(named, hit)
     }
   }
 
@@ -247,9 +268,6 @@ function newest(origins: CreationOrigin[]): CreationOrigin {
   return last
 }
 
-/** Folders a session writes into — the ones a person would look in, not its whole tree. */
-const SESSION_OUTPUT_DIRS = ['data', 'plans', 'downloads', 'long_responses', 'attachments']
-
 /**
  * Exported email HTML is written by an in-process MCP tool, not `Write`/`Edit`,
  * so the transcript never names it. It is the one text format discovery has to
@@ -274,6 +292,24 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.craft', 'dist', 'build', '.
  * binaries; the transcript keeps the text.
  */
 const DISCOVERY_FORMATS: ReadonlySet<CreationFormat> = new Set<CreationFormat>(['docx', 'xlsx', 'pptx', 'pdf'])
+
+/**
+ * What each of a session's folders means — which is what decides how much discovery trusts it.
+ *
+ * **The folder is the evidence, not the extension.** `data/` and `plans/` are the session's own
+ * output folders: what is in them was produced here, so every format a work can have counts — a
+ * script's `index.html` or a heredoc's `report.md` would otherwise be invisible, because no tool
+ * call names it and the extension is not an engine's. `downloads/` and `attachments/` are the
+ * opposite: things brought *in*, where a text file is a capture (a saved page, a pasted note) and
+ * only the formats an engine writes are worth listing.
+ */
+const SESSION_FOLDERS: ReadonlyArray<{ dir: string; formats: ReadonlySet<CreationFormat> }> = [
+  { dir: 'data', formats: WORK_FORMATS },
+  { dir: 'plans', formats: WORK_FORMATS },
+  { dir: 'downloads', formats: DISCOVERY_FORMATS },
+  { dir: 'attachments', formats: DISCOVERY_FORMATS },
+  { dir: 'long_responses', formats: DISCOVERY_FORMATS },
+]
 
 /** Everything a directory holds that could be a work, one level down. */
 function documentsIn(
@@ -300,6 +336,30 @@ function documentsIn(
     const format = formatOfPath(full)
     if (format && formats.has(format)) out.push(full)
   }
+}
+
+/**
+ * The works directly inside a folder a tool named — one read, no recursion.
+ *
+ * Async on purpose. This runs while a transcript is being parsed, and a **synchronous** read of a
+ * folder somebody pointed a command at (`--outdir .`) would hold the event loop for the length of
+ * that directory. One level is also the whole contract: a folder named as an output holds the
+ * outputs, and a tree underneath it is not something to go looking through.
+ */
+async function worksIn(dir: string): Promise<string[]> {
+  let entries: Array<{ name: string; isFile(): boolean }>
+  try {
+    entries = (await readdir(dir, { withFileTypes: true })) as unknown as typeof entries
+  } catch {
+    return []
+  }
+  const out: string[] = []
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const format = formatOfPath(entry.name)
+    if (format && isWorkFormat(format)) out.push(join(dir, entry.name))
+  }
+  return out
 }
 
 /**
@@ -330,7 +390,9 @@ function discoverDocuments(
     sessionIds = []
   }
   for (const sessionId of sessionIds) {
-    for (const dir of SESSION_OUTPUT_DIRS) documentsIn(join(sessionsRoot, sessionId, dir), found, 1)
+    for (const folder of SESSION_FOLDERS) {
+      documentsIn(join(sessionsRoot, sessionId, folder.dir), found, 1, folder.formats)
+    }
     // emails/<mailbox>-<hash>-<uid>/message.html
     documentsIn(join(sessionsRoot, sessionId, 'emails'), found, 2, EMAIL_FORMATS)
   }
