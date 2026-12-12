@@ -23,6 +23,7 @@ import { preventTaskbarPinning } from './windows-prevent-pinning'
 import type { WindowManager } from './window-manager'
 import { BrowserCDP, type AccessibilitySnapshot, type ElementGeometry, type OverlayLabels } from './browser-cdp'
 import { registerLocalOriginHandler } from './local-origin-router'
+import { forgetEditableFrame, rememberEditableFrame, runEditCommand } from './editable-frame'
 import { registerSourceDocument, resolveSourceOrigin } from './source-origin'
 import { applyLowEntropyClientHints, currentClientHintIdentity } from './browser-client-hints'
 import { clampOversizedWindow } from './window-bounds'
@@ -4772,13 +4773,13 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     try {
       switch (action) {
         case 'copy':
-          tabWc.copy()
+          void runEditCommand(tabWc, 'copy')
           break
         case 'cut':
-          tabWc.cut()
+          void runEditCommand(tabWc, 'cut')
           break
         case 'paste':
-          tabWc.paste()
+          void runEditCommand(tabWc, 'paste')
           break
         case 'copy-link':
           writeClipboard(menu.linkURL)
@@ -11399,6 +11400,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       event.preventDefault()
 
       const page = this.pageAreaBounds(instance)
+      // A menu action is run against the page's *focused* frame, and the menu itself takes the
+      // focus into the chrome (`chromeView.webContents.focus()` below). The frame the click landed
+      // in is remembered so the command can be put back there — inside an iframe just as in the
+      // page itself.
+      if (params.isEditable && params.frame) rememberEditableFrame(tabWc, params.frame)
+      else forgetEditableFrame(tabWc)
       // Only an address that has bytes this process can read is offered as a picture: the network
       // and `data:` are fetched, and a `file:` picture is the file itself — which is what a person
       // sees when a local image, or a local HTML page, is opened in this window. `blob:` lives

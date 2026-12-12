@@ -2509,15 +2509,15 @@ export default function App() {
   const openTextMenu = linkInterceptor.openTextMenu
 
   /**
-   * A right click on selected text in a frame React cannot see.
+   * A right click on text in a frame React cannot see — a preview, an editor's own document.
    *
-   * Main reports the selection because a sandboxed frame's events never reach React; the menu is
-   * the app's own, with copy. Editing inside such a frame stays with the platform — there is no
-   * field in this document for a cut/paste row to act on.
+   * Main reports it because a sandboxed frame's events never reach React. On an editable element
+   * the menu offers cut, copy and paste: the frame's field is not this document's, so the command
+   * is put back there by main (`editable-frame.ts`) rather than by restoring a selection here.
    */
   useEffect(() => {
     return window.electronAPI.onBrowserTextMenu?.((menu) => {
-      openTextMenu(menu.text, menu.x, menu.y, { html: menu.html })
+      openTextMenu(menu.text, menu.x, menu.y, { html: menu.html, editable: menu.editable, inFrame: true })
     })
   }, [openTextMenu])
 
@@ -2539,17 +2539,24 @@ export default function App() {
    *
    * The menu has the focus while it is up, so the field and its caret are handed back first —
    * `webContents.cut/copy/paste` act on whatever is focused, and a paste has to land where the
-   * person right-clicked rather than on the row they chose.
+   * person right-clicked rather than on the row they chose. A field inside a preview frame is not
+   * in this document, so that hand-back is the main process's job there (`editable-frame.ts`).
    */
   const runEditableAction = useCallback((action: 'cut' | 'copy' | 'paste') => {
-    const field = editableFieldRef.current
-    if (!field) return
-    restoreEditableSelection(field, editableSelectionRef.current)
+    // A menu opened inside a preview frame has no field in *this* document: main focuses that
+    // frame's own element before the command, so there is nothing to hand back here — and
+    // restoring a stale field would send the command to the wrong document altogether.
+    const inFrame = linkInterceptor.linkMenu?.kind === 'text' && linkInterceptor.linkMenu.inFrame === true
+    if (!inFrame) {
+      const field = editableFieldRef.current
+      if (!field) return
+      restoreEditableSelection(field, editableSelectionRef.current)
+    }
     const api = window.electronAPI
     if (action === 'cut') void api?.menuCut?.()
     else if (action === 'copy') void api?.menuCopy?.()
     else void api?.menuPaste?.()
-  }, [])
+  }, [linkInterceptor.linkMenu])
 
   /**
    * A right click anywhere in the app's own document.

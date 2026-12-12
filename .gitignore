@@ -119,6 +119,7 @@ apps/electron/spike/html-preview-probe.cjs
 apps/electron/spike/csp-probe.cjs
 apps/electron/spike/html-theme-probe.cjs
 apps/electron/spike/file-frame-probe.cjs
+apps/electron/spike/frame-edit-probe.cjs
 packages/render-host/.test/
 
 # Fixtures a test writes and deletes (`build-call-llm-request.test.ts`). Tracked by accident long

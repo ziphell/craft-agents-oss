@@ -50,6 +50,13 @@ export type LinkMenuState =
       x: number
       y: number
       editable?: boolean
+      /**
+       * The click was inside a preview frame, not this document.
+       *
+       * There is no field here to restore a selection into: the command has to be put back where
+       * the click was by the main process (see `editable-frame.ts`), so the menu must not try.
+       */
+      inFrame?: boolean
       /** The same selection as the document's own markup, when the frame could give it. */
       html?: string
     }

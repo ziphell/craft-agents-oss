@@ -14,6 +14,7 @@ import type { NativeImage } from 'electron'
 import type { HandlerDeps } from './handler-deps'
 import { applyDefaultZoom } from '../zoom'
 import { registerHtmlOrigin } from '../html-origin'
+import { runEditCommand } from '../editable-frame'
 import {
   requestClientOpenExternal,
   requestClientOpenPath,
@@ -546,19 +547,19 @@ export function registerSystemGuiHandlers(server: RpcServer, deps: HandlerDeps):
   server.handle(RPC_CHANNELS.menu.CUT, async (ctx) => {
     if (!windowManager) return
     const win = windowManager.getWindowByWebContentsId(ctx.webContentsId!)
-    win?.webContents.cut()
+    if (win) await runEditCommand(win.webContents, 'cut')
   })
 
   server.handle(RPC_CHANNELS.menu.COPY, async (ctx) => {
     if (!windowManager) return
     const win = windowManager.getWindowByWebContentsId(ctx.webContentsId!)
-    win?.webContents.copy()
+    if (win) await runEditCommand(win.webContents, 'copy')
   })
 
   server.handle(RPC_CHANNELS.menu.PASTE, async (ctx) => {
     if (!windowManager) return
     const win = windowManager.getWindowByWebContentsId(ctx.webContentsId!)
-    win?.webContents.paste()
+    if (win) await runEditCommand(win.webContents, 'paste')
   })
 
   server.handle(RPC_CHANNELS.menu.SELECT_ALL, async (ctx) => {

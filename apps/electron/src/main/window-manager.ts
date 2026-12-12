@@ -1,6 +1,7 @@
 import { BrowserWindow, shell, nativeTheme, Menu, app, screen } from 'electron'
 import { windowLog } from './logger'
 import { resolveHtmlOriginPath } from './html-origin'
+import { forgetEditableFrame, rememberEditableFrame } from './editable-frame'
 import { join, resolve, sep } from 'path'
 import { existsSync } from 'fs'
 import { fileURLToPath } from 'url'
@@ -466,7 +467,13 @@ export class WindowManager {
       // A frame drawn from text (`srcDoc`) has no address of its own: its relative references
       // resolve through an injected `<base>` the menu cannot trust, so a link or a picture
       // there is **not** forwarded — its file menu could describe a different file. Its
-      // selection is not an address and is forwarded: copying the text is the same act as anywhere.
+      // selection is not an address and is forwarded. A field is the same story: a caret is not a path.
+      const editable = fromSubframe && params.isEditable
+      // The command is sent to the *focused* frame, and opening our own menu moves focus into this
+      // document — so this frame is remembered and focused again just before the command runs.
+      // back where the click was. Any other right click forgets it, so the app's own field is used.
+      if (editable && params.frame) rememberEditableFrame(window.webContents, params.frame)
+      else forgetEditableFrame(window.webContents)
       const drawn = params.frameURL === 'about:srcdoc'
       // What the app's menu can act on: an address, and a picture that is an address of its own.
       // A data/blob picture has nothing to open and nothing to download, so it is not reported.
@@ -498,7 +505,10 @@ export class WindowManager {
       // Selected text in a frame React cannot see — a preview, an editor's own document. The app's
       // own document is React's: its root handler draws the same menu, and the Tiptap editor keeps
       // its own right click where editing needs the platform's.
-      if (fromSubframe && params.selectionText.trim() && (drawn || (!link && !image && !params.linkText && !params.srcURL))) {
+      //
+      // A field with nothing selected opens it too: on an editable element the menu is about the
+      // caret, which is how cut and paste are reachable at all.
+      if (fromSubframe && (params.selectionText.trim() || editable) && (drawn || (!link && !image && !params.linkText && !params.srcURL))) {
         // The markup is read from the frame itself, and it may not answer: the page can be gone by
         // the time the script runs, or simply be slow. The menu is opened either way, and a copy
         // with only the text is exactly what a plain selection gives.
