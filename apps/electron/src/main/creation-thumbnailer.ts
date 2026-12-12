@@ -45,7 +45,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, unlinkSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { previewFileNameOf, previewFolderOf } from '@craft-agent/shared/html-preview'
 import {
   DIAGRAM_CANVAS_HEIGHT,
   DIAGRAM_CANVAS_WIDTH,
@@ -64,6 +64,7 @@ import { captureSurface } from './capture-surface'
 import { captureWebPage } from './capture-web-page'
 import { captureMarkdownPoster } from './markdown-poster'
 import { captureOfficePage } from './office-page-capture'
+import { registerHtmlOrigin } from './html-origin'
 import { renderPagePng } from '@craft-agent/office-host'
 import { renderDrawio } from './drawio-render'
 import { renderXmindPoster } from './xmind-render'
@@ -194,10 +195,17 @@ async function captureSource(input: CreationThumbInput): Promise<Buffer | null> 
       return Buffer.from(png)
     }
 
-    case 'web-page':
-      // The file itself, which is also the address its preview frames — so the card is that page
-      // photographed: its stylesheets resolved against its folder, its scripts run.
-      return captureDocument(pathToFileURL(input.path).href, undefined, true)
+    case 'web-page': {
+      // The page on the origin its folder is served at — the same address the reading face loads,
+      // so the card is the page a person would see. `file:` resolved its stylesheets too, but it
+      // has no response headers: a module script or a `fetch` was refused there, and a page built
+      // by either photographed as a skeleton. The origin also has storage, which is what a page
+      // that saves anything needs (`html-origin.ts`).
+      const folder = previewFolderOf(input.path)
+      const name = previewFileNameOf(input.path)
+      if (!folder || !name) return null
+      return captureDocument(`${registerHtmlOrigin(folder)}/${encodeURIComponent(name)}`, undefined, true)
+    }
 
     case 'markdown':
       // The app's **reading face**, at the card's width — not a second markdown dialect in main. See

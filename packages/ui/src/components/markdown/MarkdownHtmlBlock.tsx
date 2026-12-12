@@ -23,11 +23,12 @@
  * Flash prevention: All cached items are rendered as hidden iframes (display:none/block).
  * Switching tabs toggles CSS visibility — no re-parse, no flash.
  *
- * Security: the page is handed to the frame as **text** (`srcDoc`) and runs with scripts, in an
- * opaque origin — no `allow-same-origin`, so nothing it does can reach the app, its storage or its
- * parent. That pair is the one rule: a frame with *both* tokens would be no sandbox at all. What
- * text costs is a relative reference (its base is the app's own address, not the file's folder);
- * "open in browser" is the way to see the page with those resolved.
+ * Security: the page is loaded from its own folder at an origin of its own (the desktop's
+ * `craft-local://html-…`, the hub's `/api/html/…`) when the host serves one, and runs with scripts,
+ * in an opaque origin — no `allow-same-origin`, so nothing it does can reach the app, its storage
+ * or its parent. That pair is the one rule: a frame with *both* tokens would be no sandbox at all.
+ * A host that serves nothing gets the page as text (`srcDoc`) with a `<base>` pointing at the
+ * folder, which is the same document with nowhere of its own to resolve against.
  *
  * The block does not edit. Its pencil opens the overlay on the visual editor, the same
  * way the diagram block's does — and that editor's frame has a different sandbox on
@@ -47,7 +48,7 @@ import { describeFileContextMenu, type FileOpenHandler } from './link-target'
 import { HTMLPreviewOverlay } from '../overlay/HTMLPreviewOverlay'
 import { ItemNavigator } from '../overlay/ItemNavigator'
 import { usePlatform } from '../../context/PlatformContext'
-import { SERVED_PAGE_SANDBOX } from '@craft-agent/shared/html-preview'
+import { SERVED_PAGE_SANDBOX, previewFileNameOf } from '@craft-agent/shared/html-preview'
 import { useTranslation } from 'react-i18next'
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -83,20 +84,30 @@ class HtmlBlockErrorBoundary extends React.Component<
 // ── HTML preprocessing ───────────────────────────────────────────────────────
 
 /**
- * Inject `<base target="_top">` into HTML so link clicks navigate the top frame
- * instead of the iframe. Combined with `allow-top-navigation-by-user-activation`
- * in the sandbox, this lets Electron's `will-navigate` handler intercept the
- * navigation and open the URL in the system browser.
+ * Give the drawn page the two things a frame made from text does not have.
+ *
+ * - `target="_top"` on its base, so a link click reaches the top frame, where Electron's
+ *   `will-navigate` handler intercepts it and opens the URL in the browser rather than trapping the
+ *   person inside a 400px box.
+ * - `href`, when the host can serve the page's folder. A `srcDoc` document's base is the app's own
+ *   address, so `pics/a.png` would resolve against the app instead of the file's folder; this is
+ *   what makes a relative reference mean what the file says. `null` (a host that serves nothing, or
+ *   a path it refused) leaves them resolving against the app, which is the old behaviour.
+ *
+ * A document that declares a base of its own keeps it: the author said where their references are.
  */
-function injectBaseTarget(html: string): string {
+function injectBase(html: string, href: string | null): string {
   if (/<base\s/i.test(html)) return html
+  const base = href
+    ? `<base href="${href.replace(/&/g, '&amp;').replace(/"/g, '&quot;')}" target="_top">`
+    : '<base target="_top">'
   if (/<head[^>]*>/i.test(html)) {
-    return html.replace(/(<head[^>]*>)/i, '$1<base target="_top">')
+    return html.replace(/(<head[^>]*>)/i, (_match, head: string) => `${head}${base}`)
   }
   if (/<html[^>]*>/i.test(html)) {
-    return html.replace(/(<html[^>]*>)/i, '$1<head><base target="_top"></head>')
+    return html.replace(/(<html[^>]*>)/i, (_match, open: string) => `${open}<head>${base}</head>`)
   }
-  return `<head><base target="_top"></head>${html}`
+  return `<head>${base}</head>${html}`
 }
 
 // ── Main component ───────────────────────────────────────────────────────────
@@ -109,7 +120,7 @@ export interface MarkdownHtmlBlockProps {
 
 export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtmlBlockProps) {
   const { t } = useTranslation()
-  const { onReadFile, onWriteFile, onOpenFileInBrowser } = usePlatform()
+  const { onReadFile, onWriteFile, onOpenFileInBrowser, onGetHtmlOrigin } = usePlatform()
 
   // Parse the JSON spec — supports single src or items array
   const spec = React.useMemo<HtmlPreviewSpec | null>(() => {
@@ -141,11 +152,40 @@ export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtml
 
   // Content cache: src path → loaded HTML string
   const [contentCache, setContentCache] = React.useState<Record<string, string>>({})
+  /**
+   * The address each item's folder is served at, which is what its `<base>` points at.
+   *
+   * Asked once per item: the address is derived from the directory, so the same folder always
+   * answers the same string — and `null` (a host that serves nothing, or a path it refused) is an
+   * answer too, not a reason to ask again on every render.
+   */
+  const [bases, setBases] = React.useState<Record<string, string | null>>({})
+  /** What has already been asked for, so a re-render cannot ask twice while the answer is in flight. */
+  const asked = React.useRef(new Set<string>())
   const [loading, setLoading] = React.useState(false)
   const [error, setError] = React.useState<string | null>(null)
 
   const activeItem = items[activeIndex]
   const activeHtml = activeItem ? contentCache[activeItem.src] : undefined
+
+  React.useEffect(() => {
+    if (!onGetHtmlOrigin) return
+    // Every item, not only the one on screen: the others are already mounted as hidden frames
+    // (switching tabs must not re-parse), and a base that arrives after the first switch would be
+    // a page that draws once without its styles.
+    const missing = items
+      .map((item) => item.src)
+      .filter((src) => src && bases[src] === undefined && !asked.current.has(src))
+    for (const src of missing) {
+      asked.current.add(src)
+      const settle = (origin: string | null) => {
+        asked.current.delete(src)
+        // Whichever answer arrives first wins; a duplicate ask cannot overwrite it with the other.
+        setBases((prev) => (prev[src] === undefined ? { ...prev, [src]: origin } : prev))
+      }
+      onGetHtmlOrigin(src).then(settle, () => settle(null))
+    }
+  }, [items, onGetHtmlOrigin, bases])
 
   // Load active item's content when it changes
   React.useEffect(() => {
@@ -166,14 +206,32 @@ export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtml
       .finally(() => setLoading(false))
   }, [activeItem?.src, onReadFile, contentCache])
 
-  // Preprocess all cached HTML (inject base target for links)
+  // Preprocess all cached HTML (inject the base: where its references point, and where a link goes)
   const processedCache = React.useMemo(() => {
     const result: Record<string, string> = {}
     for (const [src, html] of Object.entries(contentCache)) {
-      result[src] = injectBaseTarget(html)
+      const base = bases[src]
+      result[src] = injectBase(html, base ? `${base}/` : null)
     }
     return result
-  }, [contentCache])
+  }, [contentCache, bases])
+
+  /**
+   * The file's own address, when this host serves its folder.
+   *
+   * A frame loaded from it *is* the page: its stylesheets, module scripts and `fetch` resolve the
+   * way they do in a browser, and a right click inside it maps back to the file. Without one (a
+   * host that serves nothing) the block draws the text it read — the base above is that fallback's
+   * only help.
+   */
+  const addressOf = React.useCallback(
+    (path: string): string | null => {
+      const base = bases[path]
+      const name = previewFileNameOf(path)
+      return base && name ? `${base}/${encodeURIComponent(name)}` : null
+    },
+    [bases],
+  )
 
   const hasCachedContent = Object.keys(contentCache).length > 0
   const hasMultiple = items.length > 1
@@ -258,15 +316,19 @@ export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtml
         <div className="relative max-h-[400px] overflow-hidden">
           {/* Render all cached items as hidden iframes — prevents flash on tab switch */}
           {items.map((item, i) => {
+            const address = addressOf(item.src)
             const processed = processedCache[item.src]
-            if (!processed) return null
+            if (!address && !processed) return null
             return (
               <iframe
                 key={item.src}
-                srcDoc={processed}
-                /* The page as it is: its own scripts and links work, and it cannot reach the app —
-                   no `allow-same-origin`, so the frame is an opaque origin. The full-screen reader
-                   hands the same document to the editor instead; this card only ever reads it. */
+                /* An address when the host serves the folder: the page as itself, loaded by the
+                   only thing that can name it. `srcDoc` is the fallback for a host that serves
+                   nothing — the same document, with a `<base>` pointing at the folder if one exists. */
+                {...(address ? { src: address } : { srcDoc: processed })}
+                /* Its own scripts and links work, and it cannot reach the app — no
+                   `allow-same-origin`, so the frame is an opaque origin. The full-screen reader
+                   hands the same page to the editor instead; this card only ever reads it. */
                 sandbox={SERVED_PAGE_SANDBOX}
                 title={item.label || spec.title || t('preview.htmlPreview')}
                 className="w-full border-0 bg-white"
@@ -278,13 +340,14 @@ export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtml
             )
           })}
 
-          {/* Loading state for uncached active item */}
-          {!activeHtml && loading && (
+          {/* Loading state for uncached active item — the drawn frame needs its text; a served one
+              does not, and says so by loading itself. */}
+          {!addressOf(activeItem?.src ?? '') && !activeHtml && loading && (
             <div className="py-8 text-center text-muted-foreground text-[13px]">{t('common.loading')}</div>
           )}
 
           {/* Error state for uncached active item */}
-          {!activeHtml && !loading && error && (
+          {!addressOf(activeItem?.src ?? '') && !activeHtml && !loading && error && (
             <div className="py-6 text-center text-destructive/70 text-[13px]">{error}</div>
           )}
 

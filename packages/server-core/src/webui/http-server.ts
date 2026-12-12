@@ -28,6 +28,7 @@ import { DRAWIO_ROUTE_BASE, serveDrawioRoute } from './drawio'
 import { XMIND_ROUTE_BASE, serveXmindRoute } from './xmind'
 import { OFFICE_ROUTE_BASE, serveOfficeRoute } from './office'
 import { serveMediaRoute } from './media'
+import { defaultPreviewRoot, serveHtmlRoute, HTML_ROUTE_BASE } from './html'
 import { findExport } from '../services/export-store'
 import { generateCallbackPage } from '@craft-agent/shared/auth'
 import type { PlatformServices } from '../runtime/platform'
@@ -572,6 +573,19 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       if (!authorized) return Response.json({ error: 'Unauthorized' }, { status: 401 })
       const mediaResponse = await serveMediaRoute(req, path)
       if (mediaResponse) return mediaResponse
+    }
+
+    // ── A previewed page's folder: the `<base>` a drawn page has nowhere else to point ──
+    // Same authorisation as media, and for the same caller: a browser tab has a session cookie, a
+    // native client has a hub credential. The document itself is still drawn from text, so this is
+    // only ever asked for subresources — and it is the hub's answer to the desktop's
+    // `craft-local://html-…` (see `html.ts`).
+    if (path.startsWith(`${HTML_ROUTE_BASE}/`)) {
+      const authorized = !!await validateSession(req.headers.get('cookie'), sessionKey)
+        || !!await authorizeBearer?.(req.headers.get('authorization'))
+      if (!authorized) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+      const htmlResponse = await serveHtmlRoute(req, path, { root: defaultPreviewRoot() })
+      if (htmlResponse) return htmlResponse
     }
 
     // ── Everything below requires a valid session cookie ──

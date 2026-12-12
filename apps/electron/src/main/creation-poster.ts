@@ -188,7 +188,7 @@ export type PosterSource =
   | { kind: 'pdfium' }
   /** The app's own markdown renderer, set on a page. */
   | { kind: 'markdown' }
-  /** An html file, drawn in a hidden window with the page's own scripts off. */
+  /** An html file, photographed from the address its folder is served at — its own scripts on. */
   | { kind: 'web-page' }
   /** drawio's engine document — the same one a `drawio_tool` render uses. */
   | { kind: 'drawio-engine' }

@@ -18,6 +18,14 @@
  * editor knows about the document arrives as a message, and every change is applied
  * to the *source* — the frame's DOM already looks right, while the file is what has
  * to stay right, and only the changed span is written.
+ *
+ * **Two frames, one file.** Reading is the file itself at the address its folder is served
+ * at (`onGetHtmlOrigin`), so a relative stylesheet, a module script and `fetch` behave as they
+ * do in a browser. Editing needs the probe, and a probe only exists inside a document this
+ * process builds — so the editor draws the file from the text it already holds. The consequence
+ * is stated where it is felt: switching between the two mounts the other frame, which is a
+ * reload of the page (its scroll is not carried across). A host that serves nothing has only
+ * the drawn document, and its two faces stay one frame switched by a message.
  */
 
 import * as React from 'react'
@@ -36,6 +44,7 @@ import {
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { digestOf } from '../../lib/digest'
+import { previewFileNameOf } from '@craft-agent/shared/html-preview'
 import { usePlatform } from '../../context/PlatformContext'
 import { useFileWriter } from '../editors/useFileWriter'
 import { registerTextEditTarget, type TextEditResult } from '../editors/text-edits'
@@ -129,12 +138,11 @@ export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, o
   const [frame, setFrame] = React.useState<{ html: string; key: number } | null>(null)
 
   /**
-   * The base the frame is built with: the origin the file's own folder is served at.
+   * The origin the file's own folder is served at, with the trailing slash a base needs.
    *
    * `undefined` while the host is being asked — the first build waits for the answer, so a relative
    * reference is never resolved against the app even once. `null` means this host serves nothing
-   * (the Web UI, a file that lives on another machine) and the document is drawn without a base,
-   * as it was before.
+   * (a file that lives on another machine) and the document is drawn without a base, as before.
    */
   const [baseHref, setBaseHref] = React.useState<string | null | undefined>(undefined)
   React.useEffect(() => {
@@ -155,6 +163,36 @@ export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, o
       cancelled = true
     }
   }, [src, onGetHtmlOrigin])
+
+  /**
+   * The file itself, at that origin — what the reading face navigates to.
+   *
+   * Not every host answers (`baseHref === null`), and a frame has nothing to show before it does:
+   * both fall back to the drawn document, which is what every reading face was.
+   */
+  const address = React.useMemo(() => {
+    const name = previewFileNameOf(src)
+    return baseHref && name ? `${baseHref}${encodeURIComponent(name)}` : null
+  }, [baseHref, src])
+
+  /**
+   * Whether that address is an origin of its own, rather than the app's.
+   *
+   * It decides one thing: whether the reading frame may keep its origin. A previewed file that
+   * shares the app's origin (a hub serves `/api/html/…` on the app's own address) must stay opaque,
+   * because `allow-same-origin` there would hand it the app's storage, cookies and DOM. A
+   * `craft-local://` label is not the app's origin, so the frame may have its own — which is what
+   * lets the page use `history.pushState` for client-side routing, and its own storage, while still
+   * being unable to reach the app.
+   */
+  const ownOrigin = React.useMemo(() => {
+    if (!address) return false
+    try {
+      return new URL(address).origin !== window.location.origin
+    } catch {
+      return false
+    }
+  }, [address])
 
   const [selPath, setSelPath] = React.useState('')
   const [selTag, setSelTag] = React.useState('')
@@ -290,12 +328,12 @@ export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, o
   )
 
   /**
-   * Reading and editing are the same document — the switch is a message, not a reload.
+   * Within one document, the two faces are a message rather than a reload.
    *
-   * A rebuilt frame is a white rectangle for one paint (which is what the person would see between
-   * pressing the pencil and the page coming back), and it is a different document, so the place
-   * they had scrolled to would have to be re-measured and re-applied. Neither is necessary: the
-   * probe is already in the page, and it starts or stops intercepting when told.
+   * The probe starts or stops intercepting when told, so a drawn document can be read and then
+   * edited without a repaint. A host that serves the file changes what is on screen, though — the
+   * reading face is that file at its own address and carries no probe — so this message is only
+   * heard by the drawn frame, and switching between the two faces mounts the other one.
    */
   const modeRef = React.useRef(mode)
   React.useEffect(() => {
@@ -309,6 +347,40 @@ export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, o
     if (mode !== 'inspect' || !ready) return
     postToFrame('inspect')
   }, [mode, ready, postToFrame])
+
+  /**
+   * On the way back from editing, the page *is* the file — so what is owed has to be on disk before
+   * the frame asks for it. `flush` is that write; the generation is what mounts the frame after it,
+   * and holding the frame back until then is what keeps the reader from being handed the version
+   * before their last edit.
+   */
+  const [servedGeneration, setServedGeneration] = React.useState(0)
+  const previousModeRef = React.useRef(mode)
+  const leavingEditor = previousModeRef.current === 'inspect' && mode !== 'inspect'
+  React.useEffect(() => {
+    previousModeRef.current = mode
+  }, [mode])
+  React.useEffect(() => {
+    if (!leavingEditor) return
+    void flush().finally(() => setServedGeneration((count) => count + 1))
+  }, [leavingEditor, flush])
+
+  /**
+   * Which document is on screen, as one string: the drawn one keyed by its rebuild, or the served
+   * file keyed by its address.
+   *
+   * The readiness handshake belongs to whichever frame is mounted — the probe announces itself
+   * once per document. Switching faces mounts a different frame, so the previous answer must not
+   * stand: without this, going back to editing would post `inspect` at a document that has not
+   * booted yet, and the page would come up readable but not editable.
+   */
+  const frameIdentity = mode === 'inspect' || !address
+    ? `drawn:${frame?.key ?? 0}`
+    : `served:${address}:${reloadToken}:${servedGeneration}`
+  React.useEffect(() => {
+    readyRef.current = false
+    setReady(false)
+  }, [frameIdentity])
 
   const applySnapshot = React.useCallback(
     async (next: string) => {
@@ -679,21 +751,43 @@ export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, o
   const canRedo = history.redo > 0
 
   return (
-    /* The page's box, and nothing else: the editor draws the same document in the same frame the
-       preview drew, at the same size, so opening it moves nothing. The controls are inside this box
-       rather than above it — they come and go with the selection, and a row that appeared would
-       take a strip of the page with it every time somebody clicked an element. */
+    /* The page's box, and nothing else: whichever face is on screen fills it at the same size, so
+       switching between reading and editing moves nothing around the page. The controls are inside
+       this box rather than above it — they come and go with the selection, and a row that appeared
+       would take a strip of the page with it every time somebody clicked an element. */
     <div ref={boxRef} className="relative flex-1 min-h-0 rounded-[12px] overflow-hidden bg-white shadow-minimal">
-      {frame && (
+      {mode !== 'inspect' && address && !leavingEditor ? (
+        /* The file itself, at the address its folder is served at. Its own server answers, so a
+           relative stylesheet, a module script and `fetch` all mean what the file says — none of
+           which a document drawn from text can promise. Reading only: editing needs the probe, and
+           the probe only exists inside the drawn document below.
+
+           `allow-same-origin` only where that address is an origin of its own (`ownOrigin`): a page
+           that shares this app's origin would otherwise be this app. Top navigation, popups and
+           downloads stay off — a previewed page is read, and those three are how one leaves. */
         <iframe
-          key={frame.key}
-          ref={iframeRef}
-          sandbox="allow-scripts allow-forms"
-          srcDoc={frame.html}
-          onLoad={handleFrameLoad}
+          key={`served:${address}:${reloadToken}:${servedGeneration}`}
+          sandbox={
+            ownOrigin
+              ? 'allow-scripts allow-same-origin allow-forms'
+              : 'allow-scripts allow-forms'
+          }
+          src={address}
           title={src}
           className="absolute inset-0 h-full w-full border-0"
         />
+      ) : (
+        frame && (
+          <iframe
+            key={`drawn:${frame.key}`}
+            ref={iframeRef}
+            sandbox="allow-scripts allow-forms"
+            srcDoc={frame.html}
+            onLoad={handleFrameLoad}
+            title={src}
+            className="absolute inset-0 h-full w-full border-0"
+          />
+        )
       )}
 
       {/* Reading the page: the frame, and nothing over it. No status chip, no save word, no

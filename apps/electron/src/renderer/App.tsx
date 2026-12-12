@@ -40,6 +40,11 @@ import { getSessionsToRefreshAfterStaleReconnect } from './lib/reconnect-recover
 import { formatSessionLoadFailure, shouldTreatSessionLoadFailureAsTransportFallback } from './lib/session-load'
 import { extractWorkspaceSlugFromPath } from '@craft-agent/shared/utils/workspace-slug'
 import { DEFAULT_THINKING_LEVEL } from '@craft-agent/shared/agent/thinking-levels'
+import {
+  HTML_PREVIEW_ROUTE_BASE,
+  encodePreviewFolder,
+  previewFolderOf,
+} from '@craft-agent/shared/html-preview'
 import { initRendererPerf } from './lib/perf'
 import {
   initializeSessionsAtom,
@@ -2874,8 +2879,17 @@ export default function App() {
     onReadFileDataUrl: (path: string) => window.electronAPI.readFileDataUrl(path, isPathConfirmed(path)),
     // Read file as binary Uint8Array (used by PDF preview blocks)
     onReadFileBinary: (path: string) => window.electronAPI.readFileBinary(path, isPathConfirmed(path)),
-    // The origin a preview's folder is served at, for the document's `<base>` (relative references)
-    onGetHtmlOrigin: (path: string) => window.electronAPI.getHtmlOrigin(path),
+    // The origin a preview's folder is served at, for the document's `<base>` (relative references).
+    // The desktop's main process hands out a `craft-local://` label; a browser tab has no such
+    // scheme, so the hub serves the same folder on its own origin (`/api/html/…`) and that address
+    // is the base — the arrangement `/drawio` and `/office` already use here.
+    onGetHtmlOrigin: isWebUI
+      ? async (path: string) => {
+          const folder = previewFolderOf(path)
+          if (!folder) return null
+          return `${window.location.origin}${HTML_PREVIEW_ROUTE_BASE}/${encodePreviewFolder(folder)}`
+        }
+      : (path: string) => window.electronAPI.getHtmlOrigin(path),
     // Write file contents as UTF-8 string (a file the person is editing in place)
     onWriteFile: (path: string, content: string) => window.electronAPI.writeFile(path, content),
     // Write bytes (the office editors hand back a docx/xlsx/pptx, which is an archive, not text)

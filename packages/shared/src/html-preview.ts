@@ -29,3 +29,53 @@ export const SERVED_PAGE_SANDBOX = 'allow-scripts allow-forms allow-top-navigati
  * abuse it with — the pair is what the old preview always was.
  */
 export const DRAWN_PAGE_SANDBOX = 'allow-same-origin allow-top-navigation-by-user-activation'
+
+/**
+ * Where a hub serves a previewed page's folder, on its own origin: `/api/html/<folder>/<relative>`.
+ *
+ * The desktop has an origin of its own for this (`craft-local://html-…`); a browser tab has none, so
+ * the hub answers the same question with a path prefix — the arrangement `/drawio/`, `/xmind/` and
+ * `/office/` already use. Shared rather than written twice so the address a renderer builds and the
+ * route a hub answers cannot drift.
+ */
+export const HTML_PREVIEW_ROUTE_BASE = '/api/html'
+
+/**
+ * The folder a previewed file lives in, as the file names it.
+ *
+ * Splitting the path here rather than resolving it: the renderer only has the string the fence gave
+ * it, and the hub re-derives (and fences) the real path on its side. Both separators, because a
+ * path from a Windows session runs through this same code on any client.
+ */
+export function previewFolderOf(path: string): string | null {
+  const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  if (cut <= 0) return null
+  const folder = path.slice(0, cut)
+  return folder || null
+}
+
+/**
+ * The file's own name — the last segment of the path it was given as.
+ *
+ * The other half of `previewFolderOf`: together they are "the file, on the origin its folder is
+ * served at", which is what a frame navigates to and what a poster photographs.
+ */
+export function previewFileNameOf(path: string): string | null {
+  const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'))
+  const name = path.slice(cut + 1)
+  return name || null
+}
+
+/**
+ * A folder as one URL segment.
+ *
+ * Base64url rather than percent-encoding: a folder is an absolute path (`C:\…`, `/…`), and its
+ * separators and drive colon would otherwise have to survive both URL parsing and the route's own
+ * splitting. One opaque segment cannot be mistaken for a path, and nothing downstream has to agree
+ * about which characters are legal in a directory name.
+ */
+export function encodePreviewFolder(folder: string): string {
+  let binary = ''
+  for (const byte of new TextEncoder().encode(folder)) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}

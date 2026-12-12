@@ -128,7 +128,8 @@ import { writeOfficePagePng } from './office-page-capture'
 import { writeWebPageShot } from './capture-web-page'
 import { writeMarkdownShot } from './markdown-poster'
 import { installPosterBridge } from './poster-bridge'
-import { pathToFileURL } from 'node:url'
+import { registerHtmlOrigin } from './html-origin'
+import { previewFileNameOf, previewFolderOf } from '@craft-agent/shared/html-preview'
 import { createCreationThumbnailer } from './creation-thumbnailer'
 import { creationVersionDir } from './creation-versions'
 import { creationIndexDir } from './creation-index'
@@ -610,10 +611,16 @@ setXmindRender(async ({ bytes, sheet }) => {
 installPosterBridge()
 
 // A page, not a document: `html_tool shot` draws the file itself, with its scripts running, so what
-// the tool shows is what a person opening it sees.
-setOfficeWebShot(async ({ path, width, height, outDir }) =>
-  writeWebPageShot(pathToFileURL(path).href, outDir, { width, height }, 'page'),
-)
+// the tool shows is what a person opening it sees. The address is the one the preview reads
+// (`html-origin.ts`) rather than a `file:` one — same page, but a module script or a `fetch` is
+// served instead of refused, so the picture is the page and not its skeleton.
+setOfficeWebShot(async ({ path, width, height, outDir }) => {
+  const folder = previewFolderOf(path)
+  const name = previewFileNameOf(path)
+  if (!folder || !name) return []
+  const url = `${registerHtmlOrigin(folder)}/${encodeURIComponent(name)}`
+  return writeWebPageShot(url, outDir, { width, height }, 'page')
+})
 // A markdown file, drawn by the app's own renderer: the same window a poster uses, at the size
 // the caller asked for. A host with no renderer leaves this unset and `shot` says so.
 setOfficeMarkdownShot(async ({ path, width, height, outDir }) =>

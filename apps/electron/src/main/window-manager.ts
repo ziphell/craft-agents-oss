@@ -464,15 +464,15 @@ export class WindowManager {
     window.webContents.on('context-menu', async (_event, params) => {
       const fromSubframe = params.frame !== null && params.frame !== window.webContents.mainFrame
       // A frame drawn from text (`srcDoc`) has no address of its own: its relative references
-      // resolve through an injected `<base>` the menu cannot trust to name the
-      // file a right click lands on. Its right click is left alone entirely — no app menu, no
-      // forwarded link, picture or selection.
-      if (params.frameURL === 'about:srcdoc') return
+      // resolve through an injected `<base>` the menu cannot trust, so a link or a picture
+      // there is **not** forwarded — its file menu could describe a different file. Its
+      // selection is not an address and is forwarded: copying the text is the same act as anywhere.
+      const drawn = params.frameURL === 'about:srcdoc'
       // What the app's menu can act on: an address, and a picture that is an address of its own.
       // A data/blob picture has nothing to open and nothing to download, so it is not reported.
-      const link = params.linkURL
+      const link = drawn ? '' : params.linkURL
       // A picture that is displayed can be copied: an address, a file, or the bytes the page holds.
-      const image = params.mediaType === 'image' && /^(https?|file|data|blob|craft-local):/i.test(params.srcURL ?? '')
+      const image = !drawn && params.mediaType === 'image' && /^(https?|file|data|blob|craft-local):/i.test(params.srcURL ?? '')
         ? params.srcURL
         : ''
       /**
@@ -498,7 +498,7 @@ export class WindowManager {
       // Selected text in a frame React cannot see — a preview, an editor's own document. The app's
       // own document is React's: its root handler draws the same menu, and the Tiptap editor keeps
       // its own right click where editing needs the platform's.
-      if (fromSubframe && !link && !image && !params.linkText && !params.srcURL && params.selectionText.trim()) {
+      if (fromSubframe && params.selectionText.trim() && (drawn || (!link && !image && !params.linkText && !params.srcURL))) {
         // The markup is read from the frame itself, and it may not answer: the page can be gone by
         // the time the script runs, or simply be slow. The menu is opened either way, and a copy
         // with only the text is exactly what a plain selection gives.

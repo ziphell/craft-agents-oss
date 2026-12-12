@@ -3,20 +3,19 @@
  *
  * Uses PreviewOverlay as the base for consistent modal/fullscreen behavior.
  *
- * **Two frames, and which one you get is the host's answer.** Where the host serves pages
- * (`onGetHtmlOrigin` — the desktop app serves the page's own folder at a `craft-local://` label),
- * the frame is loaded by `src` from an opaque origin with its scripts allowed: a real page, whose
- * relative images and stylesheets resolve, and which still cannot reach the app. Where it cannot
- * (the Web UI, a window whose files are on another machine), the file's text goes into a `srcDoc`
- * frame — the document *drawn*, with no address, so neither a script nor a relative reference has
- * anywhere to go. `onOpenInBrowser` (the header button) remains the way to the same file in a
- * browser, as a tab at an address of its own.
+ * **A file is a page; a string is drawn.** When there is a file behind what is on screen, the
+ * reading face is that file at the address its folder is served at (`HtmlDesignEditor` —
+ * `craft-local://` on the desktop, the hub's `/api/html/…` in a browser tab): a real page, whose
+ * relative stylesheets, module scripts and `fetch` all mean what the file says, and which still
+ * cannot reach the app. Only text with no file behind it (`html`), and a host that serves nothing,
+ * fall back to a `srcDoc` frame — the document *drawn*, with no address of its own.
+ * `onOpenInBrowser` (the header button) remains the way to the same file in a browser, as a tab at
+ * an address of its own.
  *
- * Links: `injectBaseTarget` sets `target="_top"` in the drawn frame, and the served document is
- * sent with a `<base target="_top">` already in it (`packages/shared/src/html-preview.ts`), so a
- * click reaches the top frame, where the app's navigation policy answers it. In the drawn frame a
- * relative link still resolves against the app's own address — the known rough edge of drawing
- * HTML instead of serving it, and one the served frame does not have.
+ * Links: `injectBaseTarget` sets `target="_top"` in the drawn frame, so a click reaches the top
+ * frame, where the app's navigation policy answers it. A drawn frame's relative link still resolves
+ * against the app's own address — the known rough edge of drawing HTML instead of serving it, and
+ * one the served frame does not have.
  *
  * Supports multiple items with arrow navigation in the header.
  *
