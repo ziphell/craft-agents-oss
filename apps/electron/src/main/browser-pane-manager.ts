@@ -25,6 +25,7 @@ import { BrowserCDP, type AccessibilitySnapshot, type ElementGeometry, type Over
 import { registerLocalOriginHandler } from './local-origin-router'
 import { registerSourceDocument, resolveSourceOrigin } from './source-origin'
 import { applyLowEntropyClientHints, currentClientHintIdentity } from './browser-client-hints'
+import { clampOversizedWindow } from './window-bounds'
 import { readChallengeVerdict } from './browser-challenge'
 import { extractAudioFile, sampleFrames } from './recording-decoder'
 import * as drawioRender from './drawio-render'
@@ -99,6 +100,15 @@ const DEFAULT_VIEWPORT_WIDTH = 1100
  * the window is created at this height, so that is the viewport such a tab starts at.
  */
 const DEFAULT_WINDOW_HEIGHT = 900
+/**
+ * The smallest a browser window may be — the floor the window itself enforces at creation.
+ *
+ * Named because two places have to agree on it: the window is made with it, and a window that a
+ * move left larger than every display is clamped with it (`clampOversizedWindow`), so the clamp
+ * cannot place a window the OS then grows back past the edge.
+ */
+const BROWSER_WINDOW_MIN_WIDTH = 700
+const BROWSER_WINDOW_MIN_HEIGHT = 500
 const MAX_CONSOLE_LOG_ENTRIES = 500
 const MAX_NETWORK_LOG_ENTRIES = 500
 const MAX_DOWNLOAD_LOG_ENTRIES = 200
@@ -2264,8 +2274,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       ...placement,
       width: createdContentSize.width,
       height: createdContentSize.height,
-      minWidth: 700,
-      minHeight: 500,
+      minWidth: BROWSER_WINDOW_MIN_WIDTH,
+      minHeight: BROWSER_WINDOW_MIN_HEIGHT,
       // Its own name and icon, not the app's: this window is the browser, and it
       // is told apart from the workspace windows by both (taskbar, window switcher).
       title: BROWSER_WINDOW_TITLE,
@@ -5016,6 +5026,39 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (place.maximized) win.maximize()
   }
 
+  /**
+   * Answer the one shape of move that cannot be meant: a window bigger than the desktop itself.
+   *
+   * Crossing the boundary between two displays that scale differently is where the desktop rescales
+   * a window, and the rescaling can compound across a drag — the window ends up bigger than every
+   * display together, with no edge left on screen to grab. Spanning displays is not that: it is the
+   * desktop's own behaviour, so only the impossible size is answered (`clampOversizedWindow`), and
+   * the axis that was right is kept.
+   *
+   * Once, when the drag is over (`moved`): the system owns the move while the hand is down, and
+   * resizing inside its loop is the window jumping under the hand. Letting go is when the shape has
+   * settled, and the one repair an ordinary drag never triggers — it costs a comparison.
+   */
+  private fitOversizedWindow(instance: BrowserInstance): void {
+    const win = instance.window
+    if (win.isDestroyed() || win.isMaximized() || win.isFullScreen()) return
+    const before = win.getBounds()
+    const clamped = clampOversizedWindow(
+      before,
+      screen.getAllDisplays().map((display) => display.workArea),
+      { width: BROWSER_WINDOW_MIN_WIDTH, height: BROWSER_WINDOW_MIN_HEIGHT },
+    )
+    if (!clamped) return
+    mainLog.warn(
+      `[browser-pane] a move left the window at ${before.width}x${before.height}, larger than the ` +
+        `desktop; using ${clamped.x},${clamped.y} ${clamped.width}x${clamped.height} id=${instance.id}`,
+    )
+    win.setBounds(clamped)
+    // The page is placed from the window's size, so the new one is laid out before the frame is
+    // asked for — the same order a `resize` goes through.
+    this.layoutAllViews(instance)
+  }
+
   hide(id: string): void {
     const instance = this.instances.get(id)
     if (!instance) return
@@ -7617,9 +7660,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     const page = activeTab(instance)
     const heldBy = page.heldBy
     const menuActive = !!instance.toolbarMenuOverlayActive
-    // The lock is the tab's, so the accent, the dim and the shield all answer to this one
-    // question, and all three belong to the tab on screen alone. A person may have dismissed
-    // their half of it: the claim stays, the overlay they see goes.
+    // The lock is the tab's, so the accent ring and the shield both answer to this one question,
+    // and both belong to the tab on screen alone. A person may have dismissed their half of it:
+    // the claim stays, the overlay they see goes.
     const locked = heldBy !== null && !page.overlayDismissedByPerson
     // What is being done is named by whoever is at the wheel on the tab on screen — the state
     // is read off that tab, so there is no other conversation it could be reporting.
@@ -7738,7 +7781,6 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       lock.style.display = locked ? 'block' : 'none';
       lock.style.borderColor = ${JSON.stringify(accent)};
       lock.style.boxShadow = ${JSON.stringify(lockedGlow)};
-      lock.style.background = 'rgba(2, 6, 23, 0.03)';
 
       if (locked) {
         chip.textContent = ${JSON.stringify(label)};
@@ -10967,7 +11009,12 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // for it (see `repaintShownTab`). The cut corner needs nothing here: it is a path in the view's
     // DIP space and a display change does not alter that size; a size change re-asserts it through
     // `layoutAllViews`.
+    //
+    // The end of a move is also where a window the boundary grew past every screen is answered
+    // (`clampOversizedWindow`) — before anything is laid out from that size — which an ordinary
+    // drag never needs.
     instance.window.on('moved', () => {
+      this.fitOversizedWindow(instance)
       this.repaintShownTab(instance)
     })
 

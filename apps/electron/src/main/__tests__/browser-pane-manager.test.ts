@@ -52,7 +52,7 @@ let nextMockWebContentsId = 1
 const mockScreen = (() => {
   const listeners: Record<string, Function[]> = {}
   return {
-    getAllDisplays: mock(() => [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }]),
+    getAllDisplays: mock(() => [displayOf({ x: 0, y: 0, width: 1920, height: 1080 })]),
     /**
      * The display a parking window that hides behind `opacity: 0` is put on. Read off
      * `getAllDisplays` so a test that changes the screens changes this too, with the work area being
@@ -103,6 +103,17 @@ const mockScreen = (() => {
     _listeners: listeners,
   }
 })()
+
+/**
+ * A display as the manager reads it.
+ *
+ * The manager fits windows into **work areas** (`clampOversizedWindow`), and the real `Display`
+ * always carries one; these fixtures are rectangles, so the work area is the whole display.
+ */
+const displayOf = (bounds: { x: number; y: number; width: number; height: number }) => ({
+  bounds,
+  workArea: bounds,
+})
 
 /** The power monitor, as the manager sees it: a system wake is the event it hears. */
 const mockPowerMonitor = (() => {
@@ -357,6 +368,7 @@ function createMockWindow(opts?: { x?: number; y?: number; width?: number; heigh
     // Maximize/restore, the other caption verb the bar asks for: the state is the
     // window's, and the events are what the manager pushes it back on.
     isMaximized: mock(() => maximized),
+    isFullScreen: mock(() => false),
     maximize: mock(() => {
       maximized = true
       win._emit('maximize')
@@ -789,7 +801,7 @@ describe('BrowserPaneManager', () => {
     mockClipboardWriteText.mockClear()
     mockClipboardWrite.mockClear()
     mockNativeImageFromPath.mockClear()
-    mockScreen.getAllDisplays.mockImplementation(() => [{ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }])
+    mockScreen.getAllDisplays.mockImplementation(() => [displayOf({ x: 0, y: 0, width: 1920, height: 1080 })])
     mockPlatform.opacityWorks = true
     for (const event of Object.keys(mockScreen._listeners)) delete mockScreen._listeners[event]
     for (const event of Object.keys(mockPowerMonitor._listeners)) delete mockPowerMonitor._listeners[event]
@@ -856,7 +868,7 @@ describe('BrowserPaneManager', () => {
   it('opens a browser window centred on the display of the window that asked', () => {
     const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
     const second = { x: 1920, y: 0, width: 1280, height: 720 }
-    mockScreen.getAllDisplays.mockImplementation(() => [{ bounds: laptop }, { bounds: second }])
+    mockScreen.getAllDisplays.mockImplementation(() => [displayOf(laptop), displayOf(second)])
 
     manager.createInstance('anchored', { anchorBounds: { x: 2000, y: 100, width: 1000, height: 600 } })
     const instance = (manager as any).instances.get('anchored')
@@ -884,7 +896,7 @@ describe('BrowserPaneManager', () => {
   it('shows a hidden window back where it was hidden, on the same display', () => {
     const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
     const second = { x: 1920, y: 0, width: 1280, height: 720 }
-    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, bounds: laptop }, { id: 2, bounds: second }])
+    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, ...displayOf(laptop) }, { id: 2, ...displayOf(second) }])
 
     manager.createInstance('hidden-place', { anchorBounds: { x: 2000, y: 100, width: 1000, height: 600 } })
     const instance = (manager as any).instances.get('hidden-place')
@@ -904,7 +916,7 @@ describe('BrowserPaneManager', () => {
   it('leaves a hidden window where the system put it when its display is gone', () => {
     const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
     const second = { x: 1920, y: 0, width: 1280, height: 720 }
-    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, bounds: laptop }, { id: 2, bounds: second }])
+    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, ...displayOf(laptop) }, { id: 2, ...displayOf(second) }])
 
     manager.createInstance('hidden-gone', { anchorBounds: { x: 2000, y: 100, width: 1000, height: 600 } })
     const instance = (manager as any).instances.get('hidden-gone')
@@ -913,7 +925,7 @@ describe('BrowserPaneManager', () => {
     manager.hide('hidden-gone')
     instance.window.setPosition(40, 40)
     // The second screen is unplugged while the window is away.
-    mockScreen.getAllDisplays.mockImplementation(() => [{ bounds: laptop }])
+    mockScreen.getAllDisplays.mockImplementation(() => [displayOf(laptop)])
 
     manager.focus('hidden-gone')
 
@@ -2905,8 +2917,8 @@ describe('BrowserPaneManager', () => {
     // every display does bring it back, because "outside" is a state the page can read.
     const whereItWas = parking.getBounds()
     mockScreen.getAllDisplays.mockImplementation(() => [
-      { bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
-      { bounds: { x: 0, y: 1080, width: 1920, height: 1080 } },
+      displayOf({ x: 0, y: 0, width: 1920, height: 1080 }),
+      displayOf({ x: 0, y: 1080, width: 1920, height: 1080 }),
     ])
     mockScreen._emit('display-added')
     expect(parking.getBounds()).toEqual(whereItWas)
@@ -2973,8 +2985,8 @@ describe('BrowserPaneManager', () => {
     // manager hears about it. (Windows and macOS both leave the window where it is and let the new
     // display cover it.)
     mockScreen.getAllDisplays.mockImplementation(() => [
-      { bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
-      { bounds: { x: 0, y: 1080, width: 1920, height: 1080 } },
+      displayOf({ x: 0, y: 0, width: 1920, height: 1080 }),
+      displayOf({ x: 0, y: 1080, width: 1920, height: 1080 }),
     ])
     const whereItWasWhenTheScreenArrived = parking.getBounds()
     mockScreen._emit('display-added')
@@ -2998,7 +3010,7 @@ describe('BrowserPaneManager', () => {
    * after a screen was unplugged.
    */
   it('puts a window nobody may see just past the edge, and on one axis only', () => {
-    mockScreen.getAllDisplays.mockImplementation(() => [{ bounds: { x: 0, y: 0, width: 1440, height: 960 } }])
+    mockScreen.getAllDisplays.mockImplementation(() => [displayOf({ x: 0, y: 0, width: 1440, height: 960 })])
 
     const spot = (manager as any).offscreenSpot({ width: 900, height: 640 })
 
@@ -3016,8 +3028,8 @@ describe('BrowserPaneManager', () => {
    */
   it('prefers the side a screen is least likely to arrive on', () => {
     mockScreen.getAllDisplays.mockImplementation(() => [
-      { bounds: { x: 0, y: 0, width: 1440, height: 900 } },
-      { bounds: { x: 1440, y: -200, width: 1080, height: 1920 } },
+      displayOf({ x: 0, y: 0, width: 1440, height: 900 }),
+      displayOf({ x: 1440, y: -200, width: 1080, height: 1920 }),
     ])
 
     const spot = (manager as any).offscreenSpot({ width: 900, height: 640 })
@@ -3063,7 +3075,7 @@ describe('BrowserPaneManager', () => {
   it('parks a tab on the primary display whatever display its browser window is on', () => {
     const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
     const second = { x: 1920, y: 0, width: 1280, height: 720 }
-    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, bounds: laptop }, { id: 2, bounds: second }])
+    mockScreen.getAllDisplays.mockImplementation(() => [{ id: 1, ...displayOf(laptop) }, { id: 2, ...displayOf(second) }])
 
     manager.createInstance('parking-second-display', { anchorBounds: { x: 2000, y: 100, width: 1000, height: 600 } })
     const instance = (manager as any).instances.get('parking-second-display')
@@ -4148,6 +4160,50 @@ describe('BrowserPaneManager', () => {
 
       expect(onScreen.tabView.webContents.invalidate).toHaveBeenCalledTimes(1)
       expect(behind.tabView.webContents.invalidate).not.toHaveBeenCalled()
+    })
+
+    // Crossing the boundary between two displays that scale differently is where the desktop
+    // rescales the window, and the rescaling can compound until no edge of the window is on screen
+    // any more. The repair happens once, when the drag is over.
+    it('fits a window a move left bigger than the whole desktop', () => {
+      manager.createInstance('tabs-clamp-oversized')
+      const instance = (manager as any).instances.get('tabs-clamp-oversized')
+      instance.window.setBounds({ x: 40, y: 40, width: 3840, height: 2160 })
+
+      instance.window._emit('moved')
+
+      // One display of 1920×1080 in the mock, and the corner is kept where it can be.
+      expect(instance.window.getBounds()).toEqual({ x: 0, y: 0, width: 1920, height: 1080 })
+    })
+
+    // Spanning displays is the desktop's own behaviour and a drag across a boundary means it: a
+    // window wider than either screen is left exactly where the person put it.
+    it('leaves a window spanning two displays where the person put it', () => {
+      const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
+      const second = { x: 1920, y: 0, width: 1920, height: 1080 }
+      mockScreen.getAllDisplays.mockImplementation(() => [displayOf(laptop), displayOf(second)])
+      manager.createInstance('tabs-clamp-spanning')
+      const instance = (manager as any).instances.get('tabs-clamp-spanning')
+      instance.window.setBounds({ x: 900, y: 100, width: 3000, height: 900 })
+      instance.window.setBounds.mockClear()
+
+      instance.window._emit('moved')
+
+      expect(instance.window.setBounds).not.toHaveBeenCalled()
+      expect(instance.window.getBounds()).toEqual({ x: 900, y: 100, width: 3000, height: 900 })
+    })
+
+    // …and a window that fits is left alone too: only a size the desktop cannot hold is repaired.
+    it('leaves a window that fits a display where the person put it', () => {
+      manager.createInstance('tabs-clamp-fitting')
+      const instance = (manager as any).instances.get('tabs-clamp-fitting')
+      instance.window.setBounds({ x: 100, y: 60, width: 1100, height: 700 })
+      instance.window.setBounds.mockClear()
+
+      instance.window._emit('moved')
+
+      expect(instance.window.setBounds).not.toHaveBeenCalled()
+      expect(instance.window.getBounds()).toEqual({ x: 100, y: 60, width: 1100, height: 700 })
     })
 
     // One display can change its scale too, and that neither moves the window nor, on Windows,

@@ -90,6 +90,47 @@ function fitSize(size: number, available: number, floor = 1): number {
   return Math.min(Math.max(least, Math.round(size)), most)
 }
 
+/**
+ * The bounds a window may keep after a move, or `null` when its own are fine.
+ *
+ * A window is free to **span displays**: that is the desktop's own behaviour, and a person dragging
+ * one across a boundary means it. So this is not a fit to one screen — the only shape a move cannot
+ * mean is a window bigger than the **desktop itself**, every display together. That is what a
+ * scale-factor change can compound into when a window crosses the boundary between two displays
+ * that scale differently: the desktop rescales it once per crossing, the size multiplies, and the
+ * window ends up with no edge left on screen to grab.
+ *
+ * Such a window is capped to the desktop — each axis on its own, so a width that was right is kept
+ * — and pulled back inside it. Everything else is returned as `null`, so the caller writes nothing:
+ * an ordinary drag, across screens or not, costs one comparison.
+ */
+export function clampOversizedWindow(
+  bounds: Rect,
+  workAreas: readonly Rect[],
+  minimum?: { width: number; height: number },
+): Rect | null {
+  if (workAreas.length === 0) return null
+  const desk = desktopArea(workAreas)
+  if (bounds.width <= desk.width && bounds.height <= desk.height) return null
+  const width = fitSize(bounds.width, desk.width, minimum?.width)
+  const height = fitSize(bounds.height, desk.height, minimum?.height)
+  return {
+    x: clamp(Math.round(bounds.x), desk.x, desk.x + desk.width - width),
+    y: clamp(Math.round(bounds.y), desk.y, desk.y + desk.height - height),
+    width,
+    height,
+  }
+}
+
+/** The rectangle every display together covers — the desktop a window may occupy. */
+function desktopArea(workAreas: readonly Rect[]): Rect {
+  const left = Math.min(...workAreas.map((area) => area.x))
+  const top = Math.min(...workAreas.map((area) => area.y))
+  const right = Math.max(...workAreas.map((area) => area.x + area.width))
+  const bottom = Math.max(...workAreas.map((area) => area.y + area.height))
+  return { x: left, y: top, width: right - left, height: bottom - top }
+}
+
 function clamp(value: number, min: number, max: number): number {
   if (max < min) return min
   return Math.min(Math.max(value, min), max)

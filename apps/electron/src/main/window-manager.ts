@@ -10,6 +10,7 @@ import { RPC_CHANNELS, type WindowCloseRequestSource, type RemoteWindowTarget } 
 import { routes } from '../shared/routes'
 import { getWindowsBackgroundMaterial } from './window-material'
 import { applyDefaultZoom } from './zoom'
+import { clampOversizedWindow } from './window-bounds'
 import type { SavedWindow } from './window-state'
 
 // Vite dev server URL for hot reload
@@ -720,6 +721,35 @@ export class WindowManager {
     }
     window.on('maximize', pushMaximized)
     window.on('unmaximize', pushMaximized)
+
+    /**
+     * One shape of move cannot be meant: a window bigger than the desktop itself.
+     *
+     * Crossing the boundary between two displays that scale differently is where the desktop
+     * rescales the window, and the rescaling can compound: the window comes out bigger than every
+     * display together, with no edge left on screen to grab. Spanning displays is not that — it is
+     * the desktop's own behaviour and a drag across a boundary means it — so only the impossible
+     * size is answered (`clampOversizedWindow`), and it keeps the axis that was right.
+     *
+     * Once, at the end of the move. Fighting the system's own move loop half-way through a drag is
+     * the window jumping under the hand; letting go is when the shape is settled and worth repairing.
+     */
+    const fitOversizedWindow = () => {
+      if (window.isDestroyed() || window.isMaximized() || window.isFullScreen()) return
+      const before = window.getBounds()
+      const clamped = clampOversizedWindow(
+        before,
+        screen.getAllDisplays().map((display) => display.workArea),
+        { width: MIN_WINDOW_WIDTH, height: MIN_WINDOW_HEIGHT },
+      )
+      if (!clamped) return
+      windowLog.warn(
+        `[window-bounds] a move left the window at ${before.width}x${before.height}, larger than the ` +
+          `desktop; using ${clamped.x},${clamped.y} ${clamped.width}x${clamped.height}`,
+      )
+      window.setBounds(clamped)
+    }
+    window.on('moved', fitOversizedWindow)
 
     // Detect Cmd/Ctrl+W before close events so renderer can distinguish close source.
     // Intent is short-lived to avoid stale classification.
