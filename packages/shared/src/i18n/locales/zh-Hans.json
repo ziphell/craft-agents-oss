@@ -492,6 +492,7 @@
   "chat.replyingToAssistant": "正在回复更早的一个回答",
   "chat.replyingToYourself": "正在回复你的消息",
   "chat.rewindBlockedByCompaction": "这部分对话已被压缩成摘要，不能再编辑。请改用从这里分支。",
+  "chat.rewindBlockedByProcessing": "回复正在生成，完成后方可编辑或删除。",
   "chat.saveAndResend": "保存并重发",
   "chat.scrollToBottom": "回到最新消息",
   "chat.scrollUpForEarlier": "向上滚动查看更早的消息 (还有 {{count}} 条)",

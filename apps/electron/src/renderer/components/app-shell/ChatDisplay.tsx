@@ -2584,6 +2584,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                     if (turn.type === 'user') {
                       // The question being edited, when this is the one.
                       const editing = editingMessage && editingMessage.id === turn.message.id ? editingMessage : null
+                      // A question still waiting to be sent has no actions yet; one already
+                      // sent keeps them, disabled while a reply is running. The row they
+                      // live in stays mounted either way — see below.
+                      const questionIsSent = !turn.message.isPending && !turn.message.isQueued
                       return (
                         <div
                           key={turnKey}
@@ -2637,28 +2641,30 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                                 onJumpToMessage={jumpToMessage}
                               />
 
-                              {/* A question can only be changed while nothing is running: the
-                                  server refuses a rewind mid-turn anyway, and offering the
-                                  buttons then would just invite an error toast.
-
-                                  The actions sit right-aligned under the bubble. The bubble is
+                              {/* The actions sit right-aligned under the bubble. The bubble is
                                   right-aligned, so its right edge — and this row's — is where the
                                   person already is; anchored left they were a screen away from a
-                                  one-line question. The row is in the flow, so its height is
-                                  reserved and the pointer passing over never moves the transcript,
-                                  and nothing is drawn on top of the bubble's own text. Compact
-                                  layouts show it always: a touch screen has no pointer. */}
-                              {!session?.isProcessing && !turn.message.isPending && !turn.message.isQueued && (
-                                <div
-                                  className={cn(
-                                    "mt-1 flex h-7 items-center justify-end gap-2 transition-opacity",
-                                    compactMode
-                                      ? "opacity-100"
-                                      : "pointer-events-none opacity-0 group-hover/user:pointer-events-auto group-hover/user:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
-                                  )}
-                                >
+                                  one-line question. The row is in the flow and stays mounted even
+                                  when there is nothing to show, so neither a hover nor a turn
+                                  starting or finishing changes the transcript's height — a reader
+                                  parked in the history above never gets pushed around. Compact
+                                  layouts show it always: a touch screen has no pointer.
+
+                                  While a reply is running the server refuses a rewind, so editing
+                                  and deleting stay visible but disabled — vanishing buttons make
+                                  people wonder where they went. */}
+                              <div
+                                className={cn(
+                                  "mt-1 flex h-7 items-center justify-end gap-2 transition-opacity",
+                                  compactMode
+                                    ? "opacity-100"
+                                    : "pointer-events-none opacity-0 group-hover/user:pointer-events-auto group-hover/user:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100",
+                                )}
+                              >
+                                {questionIsSent && (
                                   <UserQuestionActions
                                     blocked={compactedMessageIds.has(turn.message.id)}
+                                    processing={!!session?.isProcessing}
                                     onEdit={() => handleStartEdit(turn.message)}
                                     onCopy={() => { void copyQuestion(turn.message.content) }}
                                     onDelete={() => setPendingDelete({
@@ -2666,8 +2672,8 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
                                       count: countMessagesFrom(session, turn.message.id),
                                     })}
                                   />
-                                </div>
-                              )}
+                                )}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -3231,36 +3237,44 @@ function countMessagesFrom(session: Session | null, messageId: string): number {
  * Edit / delete for one of the person's own questions, revealed on hover.
  *
  * `blocked` is a compaction: the model holds that part of the conversation as a summary, so there
- * is no turn to rewind to. The buttons stay visible and disabled — hiding them would leave the
- * person wondering why their last question can be edited but the one above cannot.
+ * is no turn to rewind to. `processing` is a reply in flight: the server refuses a rewind
+ * mid-turn. Either way the buttons stay visible and disabled — hiding them would leave the
+ * person wondering where they went. Copy is local and never disabled.
  */
 function UserQuestionActions({
   onEdit,
   onCopy,
   onDelete,
   blocked = false,
+  processing = false,
 }: {
   onEdit: () => void
   onCopy: () => void
   onDelete: () => void
   blocked?: boolean
+  processing?: boolean
 }) {
   const { t } = useTranslation()
-  const blockedTitle = blocked ? t('chat.rewindBlockedByCompaction') : undefined
-  const actionClass = (danger = false) => cn(
+  const locked = blocked || processing
+  const lockedTitle = blocked
+    ? t('chat.rewindBlockedByCompaction')
+    : processing
+      ? t('chat.rewindBlockedByProcessing')
+      : undefined
+  const actionClass = (danger = false, disabled = false) => cn(
     'rounded-md p-1.5 text-muted-foreground/70 transition-colors',
     danger ? 'hover:bg-destructive/10 hover:text-destructive' : 'hover:bg-foreground/5 hover:text-foreground',
-    blocked && 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-muted-foreground/70',
+    disabled && 'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-muted-foreground/70',
   )
   return (
     <>
       <button
         type="button"
         onClick={onEdit}
-        disabled={blocked}
+        disabled={locked}
         aria-label={t('chat.editMessage')}
-        title={blockedTitle ?? t('chat.editMessage')}
-        className={actionClass()}
+        title={locked ? lockedTitle : t('chat.editMessage')}
+        className={actionClass(false, locked)}
       >
         <Pencil className="size-4" />
       </button>
@@ -3276,10 +3290,10 @@ function UserQuestionActions({
       <button
         type="button"
         onClick={onDelete}
-        disabled={blocked}
+        disabled={locked}
         aria-label={t('chat.deleteMessage')}
-        title={blockedTitle ?? t('chat.deleteMessage')}
-        className={actionClass(true)}
+        title={locked ? lockedTitle : t('chat.deleteMessage')}
+        className={actionClass(true, locked)}
       >
         <Trash2 className="size-4" />
       </button>

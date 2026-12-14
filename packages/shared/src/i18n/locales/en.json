@@ -492,6 +492,7 @@
   "chat.replyingToAssistant": "Replying to an earlier answer",
   "chat.replyingToYourself": "Replying to your message",
   "chat.rewindBlockedByCompaction": "This part of the conversation was compacted into a summary, so it can no longer be edited. Branch from here instead.",
+  "chat.rewindBlockedByProcessing": "A reply is in progress. Editing and deleting will be available when it finishes.",
   "chat.saveAndResend": "Save & resend",
   "chat.scrollToBottom": "Jump to the latest message",
   "chat.scrollUpForEarlier": "Scroll up for earlier messages ({{count}} more)",
