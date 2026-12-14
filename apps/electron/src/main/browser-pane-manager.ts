@@ -26,7 +26,6 @@ import { registerLocalOriginHandler } from './local-origin-router'
 import { forgetEditableFrame, rememberEditableFrame, runEditCommand } from './editable-frame'
 import { registerSourceDocument, resolveSourceOrigin } from './source-origin'
 import { applyLowEntropyClientHints, currentClientHintIdentity } from './browser-client-hints'
-import { clampOversizedWindow } from './window-bounds'
 import { readChallengeVerdict } from './browser-challenge'
 import { extractAudioFile, sampleFrames } from './recording-decoder'
 import * as drawioRender from './drawio-render'
@@ -101,13 +100,7 @@ const DEFAULT_VIEWPORT_WIDTH = 1100
  * the window is created at this height, so that is the viewport such a tab starts at.
  */
 const DEFAULT_WINDOW_HEIGHT = 900
-/**
- * The smallest a browser window may be — the floor the window itself enforces at creation.
- *
- * Named because two places have to agree on it: the window is made with it, and a window that a
- * move left larger than every display is clamped with it (`clampOversizedWindow`), so the clamp
- * cannot place a window the OS then grows back past the edge.
- */
+/** The smallest a browser window may be — the floor the window itself enforces at creation. */
 const BROWSER_WINDOW_MIN_WIDTH = 700
 const BROWSER_WINDOW_MIN_HEIGHT = 500
 const MAX_CONSOLE_LOG_ENTRIES = 500
@@ -5025,39 +5018,6 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       win.setBounds(place.bounds)
     }
     if (place.maximized) win.maximize()
-  }
-
-  /**
-   * Answer the one shape of move that cannot be meant: a window bigger than the desktop itself.
-   *
-   * Crossing the boundary between two displays that scale differently is where the desktop rescales
-   * a window, and the rescaling can compound across a drag — the window ends up bigger than every
-   * display together, with no edge left on screen to grab. Spanning displays is not that: it is the
-   * desktop's own behaviour, so only the impossible size is answered (`clampOversizedWindow`), and
-   * the axis that was right is kept.
-   *
-   * Once, when the drag is over (`moved`): the system owns the move while the hand is down, and
-   * resizing inside its loop is the window jumping under the hand. Letting go is when the shape has
-   * settled, and the one repair an ordinary drag never triggers — it costs a comparison.
-   */
-  private fitOversizedWindow(instance: BrowserInstance): void {
-    const win = instance.window
-    if (win.isDestroyed() || win.isMaximized() || win.isFullScreen()) return
-    const before = win.getBounds()
-    const clamped = clampOversizedWindow(
-      before,
-      screen.getAllDisplays().map((display) => display.workArea),
-      { width: BROWSER_WINDOW_MIN_WIDTH, height: BROWSER_WINDOW_MIN_HEIGHT },
-    )
-    if (!clamped) return
-    mainLog.warn(
-      `[browser-pane] a move left the window at ${before.width}x${before.height}, larger than the ` +
-        `desktop; using ${clamped.x},${clamped.y} ${clamped.width}x${clamped.height} id=${instance.id}`,
-    )
-    win.setBounds(clamped)
-    // The page is placed from the window's size, so the new one is laid out before the frame is
-    // asked for — the same order a `resize` goes through.
-    this.layoutAllViews(instance)
   }
 
   hide(id: string): void {
@@ -11009,13 +10969,8 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // display with another scale factor rebuilds the surface, and a still page has nothing to draw
     // for it (see `repaintShownTab`). The cut corner needs nothing here: it is a path in the view's
     // DIP space and a display change does not alter that size; a size change re-asserts it through
-    // `layoutAllViews`.
-    //
-    // The end of a move is also where a window the boundary grew past every screen is answered
-    // (`clampOversizedWindow`) — before anything is laid out from that size — which an ordinary
-    // drag never needs.
+    // `layoutAllViews`. A window the crossing grew past every screen is left to the system too.
     instance.window.on('moved', () => {
-      this.fitOversizedWindow(instance)
       this.repaintShownTab(instance)
     })
 

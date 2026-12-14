@@ -107,8 +107,8 @@ const mockScreen = (() => {
 /**
  * A display as the manager reads it.
  *
- * The manager fits windows into **work areas** (`clampOversizedWindow`), and the real `Display`
- * always carries one; these fixtures are rectangles, so the work area is the whole display.
+ * The manager reads **work areas** off the displays, and the real `Display` always carries one;
+ * these fixtures are rectangles, so the work area is the whole display.
  */
 const displayOf = (bounds: { x: number; y: number; width: number; height: number }) => ({
   bounds,
@@ -4164,47 +4164,9 @@ describe('BrowserPaneManager', () => {
 
     // Crossing the boundary between two displays that scale differently is where the desktop
     // rescales the window, and the rescaling can compound until no edge of the window is on screen
-    // any more. The repair happens once, when the drag is over.
-    it('fits a window a move left bigger than the whole desktop', () => {
-      manager.createInstance('tabs-clamp-oversized')
-      const instance = (manager as any).instances.get('tabs-clamp-oversized')
-      instance.window.setBounds({ x: 40, y: 40, width: 3840, height: 2160 })
-
-      instance.window._emit('moved')
-
-      // One display of 1920×1080 in the mock, and the corner is kept where it can be.
-      expect(instance.window.getBounds()).toEqual({ x: 0, y: 0, width: 1920, height: 1080 })
-    })
-
-    // Spanning displays is the desktop's own behaviour and a drag across a boundary means it: a
-    // window wider than either screen is left exactly where the person put it.
-    it('leaves a window spanning two displays where the person put it', () => {
-      const laptop = { x: 0, y: 0, width: 1920, height: 1080 }
-      const second = { x: 1920, y: 0, width: 1920, height: 1080 }
-      mockScreen.getAllDisplays.mockImplementation(() => [displayOf(laptop), displayOf(second)])
-      manager.createInstance('tabs-clamp-spanning')
-      const instance = (manager as any).instances.get('tabs-clamp-spanning')
-      instance.window.setBounds({ x: 900, y: 100, width: 3000, height: 900 })
-      instance.window.setBounds.mockClear()
-
-      instance.window._emit('moved')
-
-      expect(instance.window.setBounds).not.toHaveBeenCalled()
-      expect(instance.window.getBounds()).toEqual({ x: 900, y: 100, width: 3000, height: 900 })
-    })
-
-    // …and a window that fits is left alone too: only a size the desktop cannot hold is repaired.
-    it('leaves a window that fits a display where the person put it', () => {
-      manager.createInstance('tabs-clamp-fitting')
-      const instance = (manager as any).instances.get('tabs-clamp-fitting')
-      instance.window.setBounds({ x: 100, y: 60, width: 1100, height: 700 })
-      instance.window.setBounds.mockClear()
-
-      instance.window._emit('moved')
-
-      expect(instance.window.setBounds).not.toHaveBeenCalled()
-      expect(instance.window.getBounds()).toEqual({ x: 100, y: 60, width: 1100, height: 700 })
-    })
+    // any more. That is the system's call, not ours: a move only asks the tab on screen for a frame
+    // (`asks the tab on screen for a frame when the window lands on another display`), whatever
+    // size the crossing left the window at.
 
     // One display can change its scale too, and that neither moves the window nor, on Windows,
     // necessarily resizes it (DIPs stay put) — so neither `moved` nor `resize` would ask the page

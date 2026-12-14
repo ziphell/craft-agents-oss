@@ -7,7 +7,6 @@
 import { describe, it, expect } from 'bun:test'
 import {
   bestWorkAreaFor,
-  clampOversizedWindow,
   fitBoundsToWorkAreas,
   intersectionArea,
 } from '../window-bounds'
@@ -90,45 +89,5 @@ describe('window bounds', () => {
   it('measures how much two rectangles share', () => {
     expect(intersectionArea({ x: 0, y: 0, width: 100, height: 100 }, { x: 50, y: 50, width: 100, height: 100 })).toBe(2500)
     expect(intersectionArea({ x: 0, y: 0, width: 100, height: 100 }, { x: 200, y: 0, width: 100, height: 100 })).toBe(0)
-  })
-
-  /**
-   * The clamp a **move** goes through, which is not a fit: spanning displays is the desktop's own
-   * behaviour and a person doing it means it, so only the shape no move can mean is answered.
-   */
-  describe('clamping a window after a move', () => {
-    const LEFT = { x: 0, y: 0, width: 1920, height: 1080 }
-    const RIGHT = { x: 1920, y: 0, width: 1920, height: 1080 }
-
-    it('answers for a window bigger than the whole desktop', () => {
-      // What crossing the boundary between two displays of different scale can compound into: a
-      // window with no edge left on any screen.
-      const clamped = clampOversizedWindow({ x: 100, y: 50, width: 5800, height: 3200 }, [LEFT, RIGHT])
-      // Capped to the desktop on both axes; the corner moves only as far as that cap requires.
-      expect(clamped).toEqual({ x: 0, y: 0, width: 3840, height: 1080 })
-    })
-
-    it('keeps the axis that was right, so a window spanning two screens stays spanning them', () => {
-      // Wide enough for both screens, too tall for any: only the height is repaired.
-      const clamped = clampOversizedWindow({ x: 0, y: 40, width: 3000, height: 2000 }, [LEFT, RIGHT])
-      expect(clamped).toEqual({ x: 0, y: 0, width: 3000, height: 1080 })
-    })
-
-    it('leaves a window spanning two displays alone', () => {
-      // Wider than either screen, which is exactly what a drag across a boundary produces.
-      const spanning = { x: 900, y: 100, width: 3000, height: 900 }
-      expect(clampOversizedWindow(spanning, [LEFT, RIGHT])).toBeNull()
-    })
-
-    it('leaves a window that fits its display exactly alone', () => {
-      const fits = { x: 0, y: 0, width: LAPTOP.width, height: LAPTOP.height }
-      expect(clampOversizedWindow(fits, [LAPTOP])).toBeNull()
-    })
-
-    it('does nothing when no display is reported at all', () => {
-      // Nothing to fit against: the OS's answer is the only one there is, and writing a rectangle
-      // against a screen that does not exist is how a window ends up nowhere.
-      expect(clampOversizedWindow({ x: 5000, y: 5000, width: 4000, height: 3000 }, [])).toBeNull()
-    })
   })
 })
