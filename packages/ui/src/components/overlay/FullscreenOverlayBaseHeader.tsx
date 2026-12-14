@@ -69,13 +69,8 @@ export interface FullscreenOverlayBaseHeaderProps {
  * Full path is available via tooltip.
  */
 function displayPath(filePath: string): string {
-  const parts = filePath.split('/')
+  const parts = filePath.split(/[\\/]/)
   const name = parts.pop() || filePath
-  // Show parent dir + filename if available (e.g. "src/App.tsx")
-  if (parts.length > 0) {
-    const parent = parts.pop()
-    return `${parent}/${name}`
-  }
   return name
 }
 
