@@ -62,13 +62,13 @@ One command per call (`args.command` may be an array, run in order, stopping at 
 
 | command | notes |
 | --- | --- |
-| `windows` | what the driver can see, with `w<id>` refs. On macOS, menu-bar strips and system overlays are filtered out. `--exclude-self` leaves this app's windows out |
+| `windows` | what the driver can see, with `w<id>` refs. On macOS, menu-bar strips and system overlays are filtered out. `--exclude-self` leaves this app's windows out. Its `bounds` are the driver's own (physical pixels on scaled Windows displays) — do not use them as a coordinate base |
 | `snapshot [--window <id>] [--query <text>]` | the accessibility tree as `w<window>:<index>` refs, with `role`, label, value and advertised `actions` (`press`, `show_menu`, `raise` on macOS). `--exclude-self` affects the default-window choice. `--query` keeps only the nodes whose text matches — one element instead of the tree, which is how "did the value I just typed land?" gets an answer |
 | `screenshot [--window <id>] [--out <dir\|file>]` | an image of the window (or the active one). **macOS needs Screen Recording**. `--exclude-self` affects the default-window choice. `--out` writes it there and the reply names the file **instead of** carrying the image |
 | `click <ref>` | prefer this: delivered through accessibility, pointer untouched |
 | `invoke <ref> [action]` | the element's default action, or one of `select` / `show_menu` / `double_click` / `raise`. There is **no** general "perform this accessibility action" call in the driver: `show_menu` becomes `right_click`, `raise` becomes `bring_to_front`, `set_value` and `scroll` have their own commands, and anything else is refused by name |
 | `set-value <ref> <text>` | replace a field's value |
-| `click-at <x> <y>` | pixel rung — real input, pointer moves. Coordinates are window-local; `--exclude-self` picks a non-Craft window, and refuses when there is none |
+| `click-at <x> <y>` | pixel rung — real input, pointer moves. Coordinates are pixels of the window screenshot (origin at its top-left; see Coordinates below); `--exclude-self` picks a non-Craft window, and refuses when there is none |
 | `type <text>` / `key <combo>` / `scroll <dir> [n]` | real input. On macOS write `key cmd+...`, `key option+...` |
 | `launch <app>` | start or focus an application |
 | `stop` | give the desktop back now |
@@ -102,18 +102,40 @@ format. A relative path counts from the conversation's own folder and `~/…` is
 where the command runs (this app for `computer_tool`); for `device_tool` with a remote device, the
 path it answers is a path on that device.
 
-### Coordinates are logical window units
+### Coordinates: the screenshot image is the ruler
 
-`click-at <x> <y>` takes **pixels of the screenshot image**, with the origin at the window's
-top-left. The manager captures window screenshots at the window's **logical size**, so on a Retina
-display 1 image pixel is 1 point — not 2. That makes the number read off a screenshot the same
-number used by `snapshot`'s `frame`s and `windows`' `bounds` (those are screen-absolute, so subtract
-the window origin). The driver reverses the Retina backing scale itself; there is no 2× arithmetic
-in a command.
+`click-at <x> <y>` takes **pixels of the window screenshot**, with the origin at the **top-left of
+the PNG returned for that window** (not the window frame, not the desktop).
 
-A very large window (long edge above the driver's own image cap, 1568 px) is still downscaled. The
-reply then says `image scale <n> px per window unit`; multiply a window-unit coordinate by that
-scale before passing it to `click-at`.
+The driver underneath has two coordinate spaces. They are both valid; they just must not be mixed:
+
+| space | source image | origin | unit | used by |
+| --- | --- | --- | --- | --- |
+| **window space** | `get_window_state` PNG / `computer_tool "screenshot"` | top-left of that PNG | pixels of that PNG (after any downscale) | window-scoped `click` / `drag` / `type_text` / `scroll`; `computer_tool "click-at"`, `type <text> --window`, `scroll --window` |
+| **desktop space** | `get_desktop_state` PNG | top-left of the primary display | 1× logical pixels, never downscaled (e.g. 1440×960) | desktop-scoped driver calls; not exposed by `computer_tool` today |
+
+Rules:
+
+- **A coordinate belongs to the image it was read from.** Window-PNG pixels never go into a
+  desktop-scoped call; desktop-PNG pixels never go into a window-scoped one.
+- **Do not convert between the spaces with `windows` bounds.** On Windows with display scaling
+  those bounds are physical screen pixels: measured on a 225%-scaled RDP session, a logical
+  1102×778 window reported `2480×1752` (2.25×); after the session went to 200%, a logical 1440×912
+  window reported `2880×1824` (2×). They are neither logical nor screenshot pixels. To act in
+  screen space, take a fresh desktop capture (1× logical, no downscale) and read positions from
+  that image.
+- **Window screenshots can be larger than the logical window.** On Windows the `get_window_state`
+  PNG for the Craft window carried an 11 px opaque uniform strip on its left and top (logical
+  1440×912 → PNG 1451×923), matching the desktop screenshot at a −11 px offset. Element `frame`s
+  stay in window-logical space, not PNG pixels. Always use the returned PNG's own `width`/`height`
+  (the reply's `Screenshot WxH`) as the coordinate bounds for `click-at`; never derive them from
+  `windows` bounds or the logical window size.
+- A very large window (long edge above the driver's own image cap, default
+  `max_image_dimension` 1568 px) is still downscaled: the reply says `image scale <n> px per
+  window unit`, and coordinates are pixels of that downscaled PNG.
+- Re-observe after any change (new turn, window moved or resized, zoom, scroll, navigation).
+- Prefer element refs (`click <ref>`, `invoke <ref>`) to pixel math whenever the tree holds the
+  control; `click-at` is the pixel rung for canvas / custom-drawn surfaces with no tree.
 
 ### Multiple displays
 

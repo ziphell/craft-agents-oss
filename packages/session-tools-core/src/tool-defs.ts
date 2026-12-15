@@ -855,6 +855,13 @@ Examples:
 by the token that snapshot printed, and fall back to coordinates only where no tree exists
 (one command per call — string or array input, no batching).
 
+Coordinates: click-at x,y are pixels of the window screenshot PNG, origin at its
+top-left. Use the returned screenshot's own width×height as the coordinate range;
+the bounds in \`windows\` are the driver's own (physical pixels on scaled Windows
+displays) and must not be used for coordinate arithmetic. Re-screenshot after any
+change. Element refs (click <ref>, invoke <ref>) replace pixel math when the tree
+has the control.
+
 Read **docs/computer-use.md** before the first call: command table, token rules, and the sessions
 that refuse input (locked, remote). \`status\` answers what this session can do before you plan.
 
