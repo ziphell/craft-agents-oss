@@ -84,7 +84,7 @@
     "ws": "^8.19.0"
   },
   "optionalDependencies": {
-    "@trycua/cua-driver": "0.28.1"
+    "@trycua/cua-driver": "0.76.2"
   },
   "devDependencies": {
     "@types/ws": "^8.18.1"

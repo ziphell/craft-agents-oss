@@ -166,11 +166,15 @@ interface TokenOwner {
   label: string
 }
 
-/** What the desktop pane calls: capture one 1× logical frame and dispatch desktop-scoped input. */
+/** What the desktop pane calls: native desktop capture and desktop-scoped input. */
 export interface DesktopPaneFns {
-  /** One base64 image of the primary display (PNG), at 1× logical pixels. */
+  /**
+   * One base64 image of the primary display (PNG), exactly as the driver returns it — 0.76's
+   * desktop capture is in physical pixels on scaled displays; the desktop pane normalises it to
+   * the display's 1× logical size and maps viewer input back to these native pixels.
+   */
   capture(): Promise<{ data: string; mimeType: string }>
-  /** Run one viewer input event through the driver's desktop scope. Coordinates are logical px. */
+  /** Run one input event through the driver's desktop scope, in the capture's native pixels. */
   dispatch(event: DesktopStreamInput): Promise<void>
   /** Give the desktop back (ends this pane's lease). */
   release(): Promise<void>
@@ -306,6 +310,9 @@ export class ComputerUseManager {
     return {
       capture: async () => {
         captureGuard()
+        // Return the driver's capture as-is (native pixels; 0.76 reports physical pixels).
+        // The desktop pane normalises a physical capture to the display's 1× logical size before
+        // encoding and scales input back; this layer only talks to the driver.
         const call = await tool(driver, 'get_desktop_state', {})
         const image = call.images[0]
         const data = image?.dataBase64 ?? image?.data
@@ -735,6 +742,10 @@ export class ComputerUseManager {
           windowId: toWindowId(window.windowId),
           includeAccessibilityTree: true,
           includeScreenshot: false,
+          // 0.76 defaults to the compact Markdown tree and a 1 s walk budget; Craft's command
+          // layer consumes the structured elements and its prompt was tuned on the longer walk.
+          treeFormat: 'elements',
+          timeoutMs: 4000,
           ...(capped ? { maxElements: MAX_ELEMENTS } : {}),
           ...(args?.query ? { query: args.query } : {}),
         })) as RawWindowState
@@ -1042,7 +1053,7 @@ export class ComputerUseManager {
           try {
             // "launch" in the command language means start *or focus*; the driver's launch is
             // deliberately background-only.
-            await tool(driver, 'bring_to_front', { pid, window_id: String(window.windowId) })
+            await tool(driver, 'bring_to_front', { pid, window_id: Number(window.windowId) })
           } catch (error) {
             this.log('computer-use: launch could not front the window', { error: errorText(error) })
           }
@@ -1092,8 +1103,10 @@ function toWindowId(value: string): bigint {
 }
 
 /** `{ pid, window_id }` — how a tool names the window it acts on. */
-function scopeOf(window: RawWindow): { pid: number; window_id: string } {
-  return { pid: window.pid, window_id: String(window.windowId) }
+function scopeOf(window: RawWindow): { pid: number; window_id: number } {
+  // 0.76's tool schema types window_id as an integer; a string is refused as "missing".
+  // HWND / CGWindowID values are 32-bit, so a JS number carries them exactly.
+  return { pid: window.pid, window_id: Number(window.windowId) }
 }
 
 /**

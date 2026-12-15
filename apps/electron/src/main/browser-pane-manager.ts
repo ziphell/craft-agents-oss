@@ -3821,9 +3821,9 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     if (instance && this.tabHome(instance, tab) === 'parking') this.raiseParkedView(instance, tab)
     await tab.cdp.startScreencast({
       quality: 60,
-      // Cap at the source: a viewer is looking at a pane, not a poster.
-      maxWidth: 1600,
-      maxHeight: 1600,
+      // No source-side maxWidth/maxHeight: the stream is the viewport at its native CSS size.
+      // The viewer fits the picture to its pane with CSS, so shrinking here only loses detail
+      // (and the coordinate base is the viewport's CSS pixels either way).
       // Capture lost its session (a detach out from under us): every viewer has to hear it,
       // otherwise each sits on its last frame forever.
       onEnd: (reason) => this.finishViewCapture(key, reason || 'capture-ended'),

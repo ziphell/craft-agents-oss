@@ -107,32 +107,36 @@ path it answers is a path on that device.
 `click-at <x> <y>` takes **pixels of the window screenshot**, with the origin at the **top-left of
 the PNG returned for that window** (not the window frame, not the desktop).
 
+Driver 0.76 (contract 0.9.0) works in **physical pixels** on Windows: `get_screen_size` reports the
+display in physical pixels plus its scale factor (e.g. 2880×1920 @ 2x), and `windows` bounds are
+physical screen pixels (`GetWindowRect`). A window screenshot is the DWM visible frame with a 1 px
+inset per side (a 2880×1824 window returns 2878×1822 before the 1568 px cap), so it is close to —
+but not identical to — `bounds`. Use the returned PNG's own `width`/`height` (the reply's
+`Screenshot WxH`) as the coordinate bounds for `click-at`.
+
 The driver underneath has two coordinate spaces. They are both valid; they just must not be mixed:
 
 | space | source image | origin | unit | used by |
 | --- | --- | --- | --- | --- |
 | **window space** | `get_window_state` PNG / `computer_tool "screenshot"` | top-left of that PNG | pixels of that PNG (after any downscale) | window-scoped `click` / `drag` / `type_text` / `scroll`; `computer_tool "click-at"`, `type <text> --window`, `scroll --window` |
-| **desktop space** | `get_desktop_state` PNG | top-left of the primary display | 1× logical pixels, never downscaled (e.g. 1440×960) | desktop-scoped driver calls; not exposed by `computer_tool` today |
+| **desktop space** | `get_desktop_state` PNG | top-left of the primary display | physical pixels on Windows (the driver's desktop capture; the desktop pane normalises it to the display's 1× logical size and maps viewer input back) | desktop-scoped driver calls; not exposed by `computer_tool` today |
 
 Rules:
 
 - **A coordinate belongs to the image it was read from.** Window-PNG pixels never go into a
   desktop-scoped call; desktop-PNG pixels never go into a window-scoped one.
-- **Do not convert between the spaces with `windows` bounds.** On Windows with display scaling
-  those bounds are physical screen pixels: measured on a 225%-scaled RDP session, a logical
-  1102×778 window reported `2480×1752` (2.25×); after the session went to 200%, a logical 1440×912
-  window reported `2880×1824` (2×). They are neither logical nor screenshot pixels. To act in
-  screen space, take a fresh desktop capture (1× logical, no downscale) and read positions from
-  that image.
-- **Window screenshots can be larger than the logical window.** On Windows the `get_window_state`
-  PNG for the Craft window carried an 11 px opaque uniform strip on its left and top (logical
-  1440×912 → PNG 1451×923), matching the desktop screenshot at a −11 px offset. Element `frame`s
-  stay in window-logical space, not PNG pixels. Always use the returned PNG's own `width`/`height`
-  (the reply's `Screenshot WxH`) as the coordinate bounds for `click-at`; never derive them from
-  `windows` bounds or the logical window size.
-- A very large window (long edge above the driver's own image cap, default
-  `max_image_dimension` 1568 px) is still downscaled: the reply says `image scale <n> px per
-  window unit`, and coordinates are pixels of that downscaled PNG.
+- **Do not convert between the spaces with `windows` bounds.** On scaled displays those bounds are
+  physical screen pixels (`GetWindowRect`), not screenshot pixels. To act in screen space, take a
+  fresh desktop capture and read positions from that image.
+- **Window pixel actions need a fresh screenshot.** 0.76 refuses a window-scope pixel click with
+  `screenshot_context_missing` when no current snapshot of that window contains a screenshot — run
+  `screenshot` first (the model already reads its coordinates from that image).
+- Element `frame` is in screen (physical) coordinates; the driver's newer `screenshot_frame` field
+  is in screenshot pixels. `computer_tool` does not take coordinates from `frame` — read them off
+  the PNG.
+- A very large window (long edge above `max_image_dimension`, default 1568 px) is downscaled: the
+  reply says `image scale <n> px per window unit`, and coordinates are pixels of that downscaled
+  PNG.
 - Re-observe after any change (new turn, window moved or resized, zoom, scroll, navigation).
 - Prefer element refs (`click <ref>`, `invoke <ref>`) to pixel math whenever the tree holds the
   control; `click-at` is the pixel rung for canvas / custom-drawn surfaces with no tree.
@@ -140,10 +144,9 @@ Rules:
 ### Multiple displays
 
 Window enumeration, snapshots and screenshots cover **every display**. Each capture is per window
-and at that window's logical size, so a Retina laptop screen and a 1× external monitor coexist: the
-driver reverses each window's backing scale, and `image scale` reports the rare downscale. A window
-on a display left of or above the primary has negative `bounds`, which changes nothing —
-`click-at` is window-local.
+in physical pixels (each window's own DPI scale applied), so a Retina laptop screen and a 1×
+external monitor coexist; `image scale` reports the rare downscale. A window on a display left of
+or above the primary has negative `bounds`, which changes nothing — `click-at` is window-local.
 
 Choosing the **default** window asks the OS which application is frontmost (`list_apps.active`) and
 then takes that application's frontmost window. Raw `zIndex` is global to WindowServer and can point
@@ -153,7 +156,7 @@ driver cannot report an active app.
 The "desktop is being driven" pill is placed on the display under the pointer when the lease starts
 — the display the person is most likely looking at. It does not follow the agent to a second display
 mid-session; the driver's own agent cursor is the in-context hint there. Desktop-wide capture
-(`get_desktop_state`) is primary-display only in driver 0.28.1, but `screenshot` is per-window, so
+(`get_desktop_state`) is primary-display only in driver 0.76, but `screenshot` is per-window, so
 that limitation does not affect it.
 
 ## Trust model

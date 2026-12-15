@@ -51,6 +51,8 @@ function harness(options: {
   integrity?: (pid: number) => ProcessIntegrity
   desktop?: () => InputDesktopState
   onCall?: (name: string) => void
+  /** Return a result to override the default reply for one tool call. */
+  tool?: (name: string, args: Record<string, unknown>) => unknown
 } = {}) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = []
   const reads: Array<Record<string, unknown>> = []
@@ -85,8 +87,13 @@ function harness(options: {
       }
     },
     callTool: async (name: string, argsJson: string) => {
-      calls.push({ name, args: JSON.parse(argsJson) })
+      const args = JSON.parse(argsJson)
+      calls.push({ name, args })
       options.onCall?.(name)
+      if (options.tool) {
+        const override = options.tool(name, args)
+        if (override !== undefined) return override
+      }
       if (name === 'get_cursor_position') {
         return { text: '1,2', images: [], structuredJson: null, isError: false, degraded: false, rawJson: '' }
       }
@@ -174,7 +181,8 @@ describe('computer-use manager > invoke', () => {
     expect(Object.keys(call!.args)).not.toContain('action')
     expect(call!.args.element_token).toBe('s00000001:1')
     expect(call!.args.pid).toBe(100)
-    expect(call!.args.window_id).toBe('42')
+    // 0.76's tool schema types window_id as an integer (a string is refused as missing).
+    expect(call!.args.window_id).toBe(42)
   })
 
   it('maps the default and `select` onto a click', async () => {
@@ -208,6 +216,17 @@ describe('computer-use manager > invoke', () => {
 })
 
 describe('computer-use manager > snapshot', () => {
+  it('asks the 0.76 driver for structured elements with the longer walk budget', async () => {
+    const harnessed = harness()
+    const fns = await paneFor(harnessed)
+    await fns.snapshot({ windowId: '42' })
+    const read = harnessed.reads.find((entry) => entry.includeAccessibilityTree === true)
+    // 0.76 defaults to the compact Markdown tree and a 1 s walk budget; Craft's command layer
+    // consumes elements, and its prompt was tuned on the longer walk.
+    expect(read?.treeFormat).toBe('elements')
+    expect(read?.timeoutMs).toBe(4000)
+  })
+
   it('clips a label that is a whole document', async () => {
     const long = 'x'.repeat(900)
     const harnessed = harness({
@@ -430,5 +449,41 @@ describe('windows-desktop-state > integrity ladder', () => {
     expect(isHigherIntegrity(medium, high)).toBe(false)
     expect(isHigherIntegrity(medium, medium)).toBe(false)
     expect(isHigherIntegrity({ kind: 'unknown', error: 'x' }, medium)).toBe(false)
+  })
+})
+
+
+describe('computer-use manager > desktop pane', () => {
+  it('hands the native capture and raw logical input to the pane, which owns scaling', async () => {
+    const sharp = (await import('sharp')).default
+    const png = await sharp({ create: { width: 1102, height: 827, channels: 3, background: { r: 0, g: 0, b: 0 } } }).png().toBuffer()
+    const b64 = png.toString('base64')
+    const harnessed = harness({
+      tool: (name) => {
+        if (name === 'get_desktop_state') {
+          return {
+            text: 'desktop screenshot 1102x827 px',
+            images: [{ dataBase64: b64, mimeType: 'image/png' }],
+            structuredJson: '{}',
+            isError: false,
+            degraded: false,
+            rawJson: '',
+          }
+        }
+        return undefined
+      },
+    })
+    const pane = await harnessed.manager.desktopPaneFor('pane-client')
+
+    const frame = await pane.capture()
+    expect(frame.data).toBe(b64)
+    const captureCall = harnessed.calls.find((entry) => entry.name === 'get_desktop_state')
+    // No driver-side cap: the pane downscales physical captures to the display's 1× logical size.
+    expect(captureCall?.args).toEqual({})
+
+    await pane.dispatch({ type: 'click', x: 100, y: 100 })
+    const click = harnessed.calls.find((entry) => entry.name === 'click')
+    expect(click?.args).toMatchObject({ scope: 'desktop', x: 100, y: 100 })
+    await pane.release()
   })
 })
