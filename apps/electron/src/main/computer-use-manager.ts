@@ -1603,6 +1603,25 @@ function sleep(ms: number): Promise<void> {
 export async function loadDefaultCuaDriver(
   log: ComputerUseManagerOptions['log'] = () => {},
 ): Promise<any | null> {
+  // The native driver does not belong in the main process on any platform: its calls reach the
+  // OS window server / accessibility stack and can block (an RDP disconnect, an unresponsive
+  // target app), which would freeze the whole Electron app. Under Electron it therefore runs in
+  // its own utility process, where a hung call is timed out and killed. Utility processes keep
+  // the app's TCC attribution (no `disclaim`), so macOS grants still follow the application.
+  if ((process.versions as Record<string, string | undefined>).electron) {
+    try {
+      const electron: any = await import('electron')
+      if (typeof electron?.utilityProcess?.fork === 'function') {
+        const { createProcessDriver } = await import('./computer-use-process-driver')
+        log('computer-use: driver runs in its own process')
+        return createProcessDriver({ log })
+      }
+    } catch (error) {
+      log('computer-use: isolated driver unavailable, keeping it in this process', {
+        error: String(error),
+      })
+    }
+  }
   try {
     const sdk: any = await import('@trycua/cua-driver')
     const driver = await sdk.CuaDriver.create({})

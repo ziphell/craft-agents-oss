@@ -286,6 +286,8 @@ const MAIN_BUNDLE_EXTERNALS = [
   "electron",
   "@anthropic-ai/claude-agent-sdk",
   "koffi",
+  // Desktop driver (`computer_tool`): native-backed, optional, resolved from node_modules at run time.
+  "@trycua/cua-driver",
   "onnxruntime-node",
   "@anush008/tokenizers",
 ];
@@ -467,14 +469,16 @@ async function main(): Promise<void> {
   const mainCjsPath = join(DIST_DIR, "main.cjs");
   const preloadCjsPath = join(DIST_DIR, "bootstrap-preload.cjs");
   const toolbarPreloadCjsPath = join(DIST_DIR, "browser-toolbar-preload.cjs");
+  const driverWorkerCjsPath = join(DIST_DIR, "computer-use-worker.cjs");
 
   // Remove old build files to ensure fresh build
   if (existsSync(mainCjsPath)) rmSync(mainCjsPath);
   if (existsSync(preloadCjsPath)) rmSync(preloadCjsPath);
   if (existsSync(toolbarPreloadCjsPath)) rmSync(toolbarPreloadCjsPath);
+  if (existsSync(driverWorkerCjsPath)) rmSync(driverWorkerCjsPath);
 
-  // Build main and preload entries in parallel
-  const [mainResult, preloadResult, toolbarPreloadResult] = await Promise.all([
+  // Build main, preload and desktop-driver worker entries in parallel
+  const [mainResult, preloadResult, toolbarPreloadResult, driverWorkerResult] = await Promise.all([
     runEsbuild(
       "apps/electron/src/main/index.ts",
       "apps/electron/dist/main.cjs",
@@ -488,6 +492,10 @@ async function main(): Promise<void> {
     runEsbuild(
       "apps/electron/src/preload/browser-toolbar.ts",
       "apps/electron/dist/browser-toolbar-preload.cjs"
+    ),
+    runEsbuild(
+      "apps/electron/src/main/computer-use-worker.ts",
+      "apps/electron/dist/computer-use-worker.cjs"
     ),
   ]);
 
@@ -506,25 +514,32 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  if (!driverWorkerResult.success) {
+    console.error("❌ Desktop driver worker build failed:", driverWorkerResult.error);
+    process.exit(1);
+  }
+
   // Wait for files to stabilize (filesystem flush)
   console.log("⏳ Waiting for build files to stabilize...");
-  const [mainStable, preloadStable, toolbarPreloadStable] = await Promise.all([
+  const [mainStable, preloadStable, toolbarPreloadStable, driverWorkerStable] = await Promise.all([
     waitForFileStable(mainCjsPath),
     waitForFileStable(preloadCjsPath),
     waitForFileStable(toolbarPreloadCjsPath),
+    waitForFileStable(driverWorkerCjsPath),
   ]);
 
-  if (!mainStable || !preloadStable || !toolbarPreloadStable) {
+  if (!mainStable || !preloadStable || !toolbarPreloadStable || !driverWorkerStable) {
     console.error("❌ Build files did not stabilize");
     process.exit(1);
   }
 
   // Verify the built files are valid JavaScript
   console.log("🔍 Verifying build output...");
-  const [mainValid, preloadValid, toolbarPreloadValid] = await Promise.all([
+  const [mainValid, preloadValid, toolbarPreloadValid, driverWorkerValid] = await Promise.all([
     verifyJsFile(mainCjsPath),
     verifyJsFile(preloadCjsPath),
     verifyJsFile(toolbarPreloadCjsPath),
+    verifyJsFile(driverWorkerCjsPath),
   ]);
 
   if (!mainValid.valid) {
@@ -539,6 +554,11 @@ async function main(): Promise<void> {
 
   if (!toolbarPreloadValid.valid) {
     console.error("❌ browser-toolbar-preload.cjs is invalid:", toolbarPreloadValid.error);
+    process.exit(1);
+  }
+
+  if (!driverWorkerValid.valid) {
+    console.error("❌ computer-use-worker.cjs is invalid:", driverWorkerValid.error);
     process.exit(1);
   }
 
@@ -606,6 +626,20 @@ async function main(): Promise<void> {
   await toolbarPreloadContext.watch();
   esbuildContexts.push(toolbarPreloadContext);
   console.log("👀 Watching browser toolbar preload...");
+
+  // 4b. Desktop driver worker watcher (utility process, Windows)
+  const driverWorkerContext = await esbuild.context({
+    entryPoints: [join(ROOT_DIR, "apps/electron/src/main/computer-use-worker.ts")],
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    outfile: join(ROOT_DIR, "apps/electron/dist/computer-use-worker.cjs"),
+    external: ["electron", "@trycua/cua-driver"],
+    logLevel: "info",
+  });
+  await driverWorkerContext.watch();
+  esbuildContexts.push(driverWorkerContext);
+  console.log("👀 Watching desktop driver worker...");
 
   // 5. Start Electron (build already verified)
   console.log("🚀 Starting Electron...\n");

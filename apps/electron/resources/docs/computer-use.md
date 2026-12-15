@@ -223,6 +223,14 @@ its platform payload and the `@ubjs` N-API bridge — `esbuild` keeps the packag
 native `.node`/`.dylib` are loaded from a real directory, not from a bundle. A build machine without
 the package skips the copy, and that artifact does not advertise `computer`.
 
+The driver never runs in the app's main process. Under Electron it runs in a **utility process of
+its own** on every platform: its native calls reach the OS window server / accessibility stack
+(UIA, GDI, AX) and can block — an RDP session that is disconnected, a target app that stopped
+responding, a locked desktop — and in the main process that would freeze the whole app. Each call
+has a 15 s timeout; a hung process is killed and the next call starts a fresh one with the
+session's lease re-applied. (Utility processes keep the app's TCC attribution, so macOS grants
+still follow the application.)
+
 Platform notes:
 
 - **Windows** — UI Automation, with an MSAA fallback for legacy Win32 apps. No user consent dialog.
@@ -232,8 +240,8 @@ Platform notes:
 
 ### macOS: the host asks, the driver never does
 
-The driver runs **inside this process**, so the grants belong to this application. In embedded mode
-it deliberately does not prompt:
+The driver runs under this application (a utility process of the app, not a disclaimed one), so the
+grants belong to this application. In embedded mode it deliberately does not prompt:
 
 > Embedded mode: status reflects the HOST app's TCC grant. If a permission is missing, the host must
 > request it — the driver will not prompt.
@@ -273,6 +281,8 @@ layout shifts.
 | `packages/session-tools-core/src/tool-defs.ts` | schema (the model's view) |
 | `packages/server-core/src/sessions/SessionManager.ts` | capability bits, session-scoped fns |
 | `apps/electron/src/main/computer-use-manager.ts` | lease, driver resolution, normalization |
+| `apps/electron/src/main/computer-use-process-driver.ts` | host-side proxy for the driver's utility process (timeout, kill, restart) |
+| `apps/electron/src/main/computer-use-worker.ts` | the utility process that actually calls the driver |
 | `apps/electron/src/main/computer-use-permissions.ts` | macOS TCC grants and the one place that asks for them |
 
 ## Verified against a live driver (Windows, 0.28.1 / contract 0.8.0)

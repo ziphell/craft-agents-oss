@@ -44,6 +44,8 @@ const PI_AGENT_SERVER_STAGED = join(ROOT_DIR, "apps/electron/resources/pi-agent-
 const WA_WORKER_DIR = join(ROOT_DIR, "packages/messaging-whatsapp-worker");
 const WA_WORKER_SOURCE = join(WA_WORKER_DIR, "src/worker.ts");
 const WA_WORKER_OUTPUT = join(WA_WORKER_DIR, "dist/worker.cjs");
+const COMPUTER_USE_WORKER_SOURCE = join(ROOT_DIR, "apps/electron/src/main/computer-use-worker.ts");
+const COMPUTER_USE_WORKER_OUTPUT = join(DIST_DIR, "computer-use-worker.cjs");
 
 // Load .env file if it exists
 function loadEnvFile(): void {
@@ -308,6 +310,49 @@ async function buildWhatsAppWorker(): Promise<void> {
   console.log("✅ WhatsApp worker built successfully");
 }
 
+// Build the desktop driver's utility process. The native driver is loaded at run time from
+// app/node_modules (an OS call that blocks — an RDP disconnect, an unresponsive target — must not
+// freeze the main process); see apps/electron/src/main/computer-use-process-driver.ts.
+async function buildComputerUseWorker(): Promise<void> {
+  if (!existsSync(COMPUTER_USE_WORKER_SOURCE)) {
+    console.log("⏭️  Desktop driver worker skipped (source not found)");
+    return;
+  }
+
+  console.log("🖥️  Building desktop driver worker...");
+
+  const proc = spawn({
+    cmd: [
+      "bun", "run", "esbuild",
+      COMPUTER_USE_WORKER_SOURCE,
+      "--bundle",
+      "--platform=node",
+      "--format=cjs",
+      "--target=node20",
+      `--outfile=${COMPUTER_USE_WORKER_OUTPUT}`,
+      "--external:electron",
+      // Native-backed package: resolved from app/node_modules beside the bundle at run time.
+      "--external:@trycua/cua-driver",
+    ],
+    cwd: ROOT_DIR,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+
+  const exitCode = await proc.exited;
+  if (exitCode !== 0) {
+    console.error("❌ Desktop driver worker build failed with exit code", exitCode);
+    process.exit(exitCode);
+  }
+
+  if (!existsSync(COMPUTER_USE_WORKER_OUTPUT)) {
+    console.error("❌ Desktop driver worker output not found at", COMPUTER_USE_WORKER_OUTPUT);
+    process.exit(1);
+  }
+
+  console.log("✅ Desktop driver worker built successfully");
+}
+
 async function main(): Promise<void> {
   loadEnvFile();
 
@@ -327,6 +372,9 @@ async function main(): Promise<void> {
 
   // Build WhatsApp worker (Baileys subprocess — optional package)
   await buildWhatsAppWorker();
+
+  // Build desktop driver worker (utility process — optional package at run time)
+  await buildComputerUseWorker();
 
   const buildDefines = getBuildDefines();
 
@@ -358,6 +406,9 @@ async function main(): Promise<void> {
       // loads the .node at runtime rather than esbuild bundling it; the packaged
       // app ships it via the win extraResources entry in electron-builder.yml.
       "--external:koffi",
+      // Desktop driver (`computer_tool`): native-backed and optional, loaded at run time from
+      // app/node_modules (electron-builder extraResources), never bundled into main.cjs.
+      "--external:@trycua/cua-driver",
       // sharp draws masking overlays and is the hub's image processor (`platform-headless`), both
       // reached by **dynamic** imports. The package has no `app/node_modules`; the installer
       // excludes it and `resources/cli-tools` carries the copy that `masking/sharp-runtime.ts`
