@@ -117,6 +117,7 @@ import { setPowerShellValidatorRoot } from '@craft-agent/shared/agent'
 import { handleDeepLink } from './deep-link'
 import { BrowserPaneManager } from './browser-pane-manager'
 import { ComputerUseManager, loadDefaultCuaDriver, setComputerUseAdvertised } from './computer-use-manager'
+import { desktopPaneManager } from './desktop-pane-manager'
 import { createDesktopControlIndicator, type DesktopControlIndicator } from './desktop-control-indicator'
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
 import { registerPrivilegedSchemes, registerThumbnailHandler } from './thumbnail-protocol'
@@ -1066,6 +1067,8 @@ app.whenReady().then(async () => {
         else desktopControlIndicator?.hide()
       },
     })
+    // The desktop pane (the viewer opened from the top bar) borrows the same driver and lease.
+    desktopPaneManager.setComputerUse(() => computerUseManager)
     // Desktop control is opt-in. While it is off, do not even resolve the native driver: nothing
     // to advertise, and no permission prompt can come from a path nobody asked for.
     if (getComputerUseEnabled()) {
@@ -2557,6 +2560,7 @@ async function performQuitCleanup(): Promise<void> {
   try {
     await releaseAndroidSessions()
     await androidPaneManager.stopAll()
+    await desktopPaneManager.stopAll()
     await stopAdbServer()
   } catch (err) {
     mainLog.error('[android] shutdown failed:', err)

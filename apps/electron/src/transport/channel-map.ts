@@ -536,6 +536,13 @@ export const CHANNEL_MAP = {
     RPC_CHANNELS.androidPane.DEVICES_CHANGED,
   ),
   "androidPane.onStateChanged": listener(RPC_CHANNELS.androidPane.STATE_CHANGED),
+  // Desktop pane: this machine's desktop, watched as a pane (same rules as the phone stream).
+  "desktopPane.streamStart": invoke(RPC_CHANNELS.desktopPane.STREAM_START),
+  "desktopPane.streamStop": invoke(RPC_CHANNELS.desktopPane.STREAM_STOP),
+  "desktopPane.streamInput": invoke(RPC_CHANNELS.desktopPane.STREAM_INPUT),
+  "desktopPane.onStreamFrame": listener(RPC_CHANNELS.desktopPane.STREAM_FRAME),
+  "desktopPane.onStreamEnded": listener(RPC_CHANNELS.desktopPane.STREAM_ENDED),
+  "desktopPane.onStreamState": listener(RPC_CHANNELS.desktopPane.STREAM_STATE),
   "browserPane.emptyStateLaunch": invoke(RPC_CHANNELS.browserPane.LAUNCH),
   "browserPane.onStateChanged": listener(
     RPC_CHANNELS.browserPane.STATE_CHANGED,

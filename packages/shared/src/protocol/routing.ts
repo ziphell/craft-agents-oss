@@ -158,6 +158,16 @@ export const LOCAL_ONLY_CHANNELS = new Set<string>([
   // window's calls land on this machine's server and a remote window's on its hub — see the
   // REMOTE_ELIGIBLE block. The client only renders frames and sends input back.
 
+  // desktopPane IS here: it is this machine's own screen — the top-bar entry opens the desktop
+  // in front of the person, whatever workspace the window is looking at. A hub's desktop is a
+  // different machine and is not this door.
+  RPC_CHANNELS.desktopPane.STREAM_START,
+  RPC_CHANNELS.desktopPane.STREAM_STOP,
+  RPC_CHANNELS.desktopPane.STREAM_INPUT,
+  RPC_CHANNELS.desktopPane.STREAM_FRAME,
+  RPC_CHANNELS.desktopPane.STREAM_ENDED,
+  RPC_CHANNELS.desktopPane.STREAM_STATE,
+
   // drawio — the app's own bundled editor, at an origin this machine hands out. The editor is a
   // client UI asset: a remote window loads its own copy, like a webview bundle.
   RPC_CHANNELS.drawio.GET_ORIGIN,

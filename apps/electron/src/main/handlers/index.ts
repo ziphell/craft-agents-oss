@@ -8,6 +8,7 @@ import { registerSystemGuiHandlers } from './system'
 import { registerWorkspaceGuiHandlers } from './workspace'
 import { registerBrowserHandlers } from './browser'
 import { registerAndroidHandlers } from './android'
+import { registerDesktopHandlers } from './desktop'
 import { registerSettingsGuiHandlers } from './settings'
 
 export function registerGuiRpcHandlers(server: RpcServer, deps: HandlerDeps): void {
@@ -15,6 +16,7 @@ export function registerGuiRpcHandlers(server: RpcServer, deps: HandlerDeps): vo
   registerWorkspaceGuiHandlers(server, deps)
   registerBrowserHandlers(server, deps)
   registerAndroidHandlers(server, deps)
+  registerDesktopHandlers(server, deps)
   registerSettingsGuiHandlers(server, deps)
 }
 

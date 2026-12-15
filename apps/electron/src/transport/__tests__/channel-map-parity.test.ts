@@ -11,6 +11,7 @@ type FunctionKeys<T> = {
 type BrowserPaneKeys = `browserPane.${FunctionKeys<ElectronAPI['browserPane']>}`
 type BrowserProfileKeys = `browserProfiles.${FunctionKeys<ElectronAPI['browserProfiles']>}`
 type AndroidPaneKeys = `androidPane.${FunctionKeys<ElectronAPI['androidPane']>}`
+type DesktopPaneKeys = `desktopPane.${FunctionKeys<ElectronAPI['desktopPane']>}`
 
 // Methods excluded from CHANNEL_MAP because they are implemented directly in the preload
 // (no IPC round-trip to the main process). Each reads local state or orchestrates client-side.
@@ -63,6 +64,7 @@ type ApiToChannelMapKeys = Exclude<
 > | BrowserPaneKeys
   | BrowserProfileKeys
   | AndroidPaneKeys
+  | DesktopPaneKeys
 type ChannelMapKeys = keyof typeof CHANNEL_MAP & string
 
 type AssertNever<T extends never> = true

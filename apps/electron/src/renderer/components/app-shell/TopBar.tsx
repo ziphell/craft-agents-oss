@@ -26,6 +26,7 @@ import {
 import type { SettingsMenuItem } from "../../../shared/menu-schema"
 import { BrowserTabStrip } from "../browser/BrowserTabStrip"
 import { AndroidTopBarControl } from "../device/AndroidTopBarControl"
+import { DesktopTopBarControl } from "../desktop/DesktopTopBarControl"
 import { windowIsRemoteAtom } from "@/atoms/window-mode"
 import type { Workspace } from "../../../shared/types"
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher"
@@ -67,6 +68,8 @@ interface TopBarProps {
   onAddBrowserPanel: (profileId?: string) => void
   /** Open the phone attached to this machine, as a pane. */
   onOpenAndroidPane: () => void
+  /** Open this machine's desktop, as a pane. */
+  onOpenDesktopPane: () => void
   /** Hand one of a browser window's tabs to a conversation, as a composer chip. */
   onAddTabToConversation?: (tab: TabRef) => void
   /** When true, hides controls that don't apply in compact/mobile layout */
@@ -97,6 +100,7 @@ export function TopBar({
   onAddSessionPanel,
   onAddBrowserPanel,
   onOpenAndroidPane,
+  onOpenDesktopPane,
   onAddTabToConversation,
   isCompact,
 }: TopBarProps) {
@@ -261,6 +265,10 @@ export function TopBar({
             viewerOnly={usesServerBrowser}
           />
         </div>
+
+        {/* This machine's desktop, watched as a pane — to the left of the phone. Shown in the
+            webui too: the browser client streams the host's desktop through the WS server. */}
+        <DesktopTopBarControl onOpenPane={onOpenDesktopPane} />
 
         {/* The phone attached to this machine. Choosing which one this conversation drives is a
             conversation-level act, so it lives in this menu beside the browser one. */}

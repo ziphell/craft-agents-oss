@@ -698,6 +698,23 @@ export const RPC_CHANNELS = {
     OPEN_TEXT_SETUP: "android-pane:open-text-setup",
     SETUP_HELPER: "android-pane:setup-helper",
   },
+  /**
+   * This machine's desktop, watched as a pane.
+   *
+   * Same shape as `androidPane`'s stream: a viewer subscribes with `stream-start`, sends input on
+   * `stream-input`, and JPEG frames arrive on `stream-frame` for **that one client** — somebody's
+   * screen is not a broadcast. Frames are never buffered (`EPHEMERAL_CHANNELS`).
+   */
+  desktopPane: {
+    STREAM_START: "desktop-pane:stream-start",
+    STREAM_STOP: "desktop-pane:stream-stop",
+    STREAM_INPUT: "desktop-pane:stream-input",
+    STREAM_FRAME: "desktop-pane:stream-frame",
+    /** The stream ended on its own — the driver failed, or the desktop was taken away. */
+    STREAM_ENDED: "desktop-pane:stream-ended",
+    /** The stream is recovering from a driver restart (or back to live). */
+    STREAM_STATE: "desktop-pane:stream-state",
+  },
   automations: {
     GET: "automations:get",
     TEST: "automations:test",

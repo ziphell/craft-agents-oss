@@ -23,6 +23,13 @@ const EXPECTED_LOCAL_ONLY = [
   'badge:setIcon',
   'debug:log',
   'deeplink:navigate',
+  // This machine's own desktop pane (the top-bar entry) — never a hub's screen.
+  'desktop-pane:stream-ended',
+  'desktop-pane:stream-frame',
+  'desktop-pane:stream-input',
+  'desktop-pane:stream-start',
+  'desktop-pane:stream-state',
+  'desktop-pane:stream-stop',
   'dialog:openFolder',
   'drawio:getOrigin',
   'file:getHtmlOrigin',

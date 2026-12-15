@@ -47,6 +47,8 @@ const EPHEMERAL_CHANNELS = new Set<string>([
   // A phone frame has the same shape of problem: replaying a burst of stale screens to a
   // reconnecting viewer costs megabytes and shows them a picture nobody can act on.
   RPC_CHANNELS.androidPane.STREAM_FRAME,
+  // A desktop frame is the same kind of live view — a stale screen replay is pure waste.
+  RPC_CHANNELS.desktopPane.STREAM_FRAME,
 ])
 
 interface BufferedEvent {
@@ -61,6 +63,8 @@ interface ClientConnection {
   ws: WebSocket
   workspaceId: string | null
   webContentsId: number | null
+  /** Peer address of this socket; lets a handler tell a same-machine client from a remote one. */
+  remoteAddress: string | null
   capabilities: Set<string>
   /** Identity advertised on handshake — shown in the server's client list. */
   name: string
@@ -507,7 +511,7 @@ export class WsRpcServer implements RpcServer {
       }
 
       this.wss.on('connection', (ws, req) => {
-        this.onConnection(ws, req.headers.cookie ?? null)
+        this.onConnection(ws, req.headers.cookie ?? null, req.socket.remoteAddress ?? null)
       })
     })
   }
@@ -546,7 +550,11 @@ export class WsRpcServer implements RpcServer {
   // Connection handling
   // -------------------------------------------------------------------------
 
-  private onConnection(ws: WebSocket, upgradeRequestCookie: string | null): void {
+  private onConnection(
+    ws: WebSocket,
+    upgradeRequestCookie: string | null,
+    remoteAddress: string | null = null,
+  ): void {
     // Reject if at capacity
     if (this.maxClients > 0 && this.clients.size >= this.maxClients) {
       transportLog.warn('Connection rejected: at capacity', {
@@ -812,6 +820,7 @@ export class WsRpcServer implements RpcServer {
           ws,
           workspaceId: envelope.workspaceId ?? null,
           webContentsId: envelope.webContentsId ?? null,
+          remoteAddress,
           capabilities: new Set(envelope.clientCapabilities ?? []),
           name: envelope.clientInfo?.name?.trim() || 'Unknown client',
           deviceId: envelope.clientInfo?.deviceId?.trim() || null,
@@ -936,6 +945,7 @@ export class WsRpcServer implements RpcServer {
       clientId: client.id,
       workspaceId: client.workspaceId,
       webContentsId: client.webContentsId,
+      remoteAddress: client.remoteAddress,
     }
 
     try {

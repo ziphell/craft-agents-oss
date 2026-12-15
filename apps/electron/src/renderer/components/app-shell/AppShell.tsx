@@ -85,6 +85,7 @@ import { botWorkbenchOpenAtom } from "@/atoms/bot-workbench"
 import { traceDockOpenAtom } from "@/atoms/trace-dock"
 import { RemoteBrowserPanel } from "../browser/RemoteBrowserPanel"
 import { RemoteAndroidPanel } from "../device/RemoteAndroidPanel"
+import { RemoteDesktopPanel } from "../desktop/RemoteDesktopPanel"
 import { CompactSessionListFilter } from "./CompactSessionListFilter"
 import type { ChatDisplayHandle } from "./ChatDisplay"
 import { LeftSidebar } from "./LeftSidebar"
@@ -103,6 +104,7 @@ import type { Session, Workspace, FileAttachment, PermissionRequest, LoadedSourc
 import { sessionMetaMapAtom, sendToWorkspaceAtom, type SessionMeta } from "@/atoms/sessions"
 import { filterInstancesForWorkspace, openBrowserViewAtom } from "@/atoms/browser-pane"
 import { openAndroidViewAtom } from "@/atoms/android-pane"
+import { openDesktopViewAtom } from "@/atoms/desktop-pane"
 import { DEFAULT_BROWSER_PROFILE_ID } from "@/atoms/browser-profiles"
 import { windowIsRemoteAtom, windowServerScopeAtom } from "@/atoms/window-mode"
 import { sourcesAtom } from "@/atoms/sources"
@@ -654,6 +656,7 @@ function AppShellContent({
   const usesServerBrowser = isRemoteWindow || isWebUI
   const openBrowserView = useSetAtom(openBrowserViewAtom)
   const openAndroidView = useSetAtom(openAndroidViewAtom)
+  const openDesktopView = useSetAtom(openDesktopViewAtom)
 
   // Navigate the focused panel to a session.
   // If the session is already open in another panel, focus that panel instead.
@@ -2733,6 +2736,7 @@ function AppShellContent({
           onAddSessionPanel={() => handleNewChat(true)}
           onAddBrowserPanel={(profileId) => { void handleOpenBrowser(profileId) }}
           onOpenAndroidPane={() => openAndroidView()}
+          onOpenDesktopPane={() => openDesktopView()}
           onAddTabToConversation={handleAddTabToConversation}
           isCompact={isAutoCompact}
         />
@@ -2742,6 +2746,9 @@ function AppShellContent({
 
         {/* The phone attached to this machine, as a pane. */}
         <RemoteAndroidPanel />
+
+        {/* This machine's desktop, as a pane (the top bar entry beside the phone). */}
+        <RemoteDesktopPanel />
 
       {/* === OUTER LAYOUT: Unified Panel Stack | Right Sidebar === */}
       <div

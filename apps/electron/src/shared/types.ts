@@ -366,6 +366,10 @@ import type {
   AndroidStreamInput,
   AndroidStreamStartRequest,
   AndroidStreamStartResult,
+  DesktopStreamFrame,
+  DesktopStreamInput,
+  DesktopStreamStateEvent,
+  DesktopStreamStartResult,
   BrowserToolbarAction,
   DeepLinkNavigation,
   TestAutomationPayload,
@@ -1975,6 +1979,26 @@ export interface ElectronAPI {
     onDevicesChanged(
       callback: (event: AndroidDevicesChanged) => void,
     ): () => void;
+  };
+
+  /**
+   * This machine's desktop, watched as a pane (the entry in the top bar beside the phone).
+   *
+   * Frames are JPEG of the primary display at 1× logical pixels and go only to the client that
+   * asked; input events are in those same pixels. Same subscription rules as the phone pane.
+   */
+  desktopPane: {
+    streamStart(): Promise<DesktopStreamStartResult>;
+    streamStop(streamId: string): Promise<void>;
+    streamInput(streamId: string, events: DesktopStreamInput[]): Promise<void>;
+    /** Frames for the stream this client started. Returns cleanup. */
+    onStreamFrame(callback: (frame: DesktopStreamFrame) => void): () => void;
+    /** The stream ended without being asked — capture died, or the lease moved. */
+    onStreamEnded(
+      callback: (streamId: string, reason: string) => void,
+    ): () => void;
+    /** The stream is recovering from a driver crash (reconnecting), or back to live. */
+    onStreamState(callback: (event: DesktopStreamStateEvent) => void): () => void;
   };
 
   // LLM Connections (provider configurations)

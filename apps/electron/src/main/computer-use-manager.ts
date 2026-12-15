@@ -37,6 +37,7 @@ import type {
   ComputerTarget,
   ComputerWindowInfo,
 } from '@craft-agent/shared/agent'
+import type { DesktopStreamInput } from '@craft-agent/shared/protocol'
 import { getComputerUseEnabled } from '@craft-agent/shared/config'
 import {
   hasMacComputerPermissions,
@@ -165,6 +166,16 @@ interface TokenOwner {
   label: string
 }
 
+/** What the desktop pane calls: capture one 1× logical frame and dispatch desktop-scoped input. */
+export interface DesktopPaneFns {
+  /** One base64 image of the primary display (PNG), at 1× logical pixels. */
+  capture(): Promise<{ data: string; mimeType: string }>
+  /** Run one viewer input event through the driver's desktop scope. Coordinates are logical px. */
+  dispatch(event: DesktopStreamInput): Promise<void>
+  /** Give the desktop back (ends this pane's lease). */
+  release(): Promise<void>
+}
+
 export class ComputerUseManager {
   private readonly log: NonNullable<ComputerUseManagerOptions['log']>
   private readonly leaseMs: number
@@ -258,6 +269,111 @@ export class ComputerUseManager {
       }
     }
     return this.buildFns(driver, sessionId, injected)
+  }
+
+  /**
+   * The desktop pane's primitives: a 1× logical desktop capture and desktop-scoped input.
+   *
+   * Watching is passive: capture does not take the desktop lease, so several panes (local and
+   * remote) can watch at once and a pane can watch while an agent session is driving the desktop.
+   * Input still needs the one lease (`pane:<client>`): the first event takes it when it is free,
+   * and while another session holds the desktop input answers with the ordinary busy error.
+   * Input names the desktop scope explicitly: coordinates are 1× logical screen pixels, the same
+   * space the captured frame is in.
+   */
+  async desktopPaneFor(clientId: string): Promise<DesktopPaneFns> {
+    if (!getComputerUseEnabled()) {
+      throw new Error('Desktop control is turned off in Settings → Tools → Desktop control.')
+    }
+    const driver = await this.ensureDriver()
+    if (!driver) throw new Error('This build has no desktop driver, so the desktop pane is unavailable.')
+    const sessionId = `pane:${clientId}`
+
+    /** Watching only: never takes or renews the desktop lease. */
+    const captureGuard = () => {
+      if (this.disposed) throw new Error('This application is shutting down.')
+      const desktop = this.secureDesktop()
+      if (desktop.secure) throw secureDesktopRefusal(desktop)
+    }
+
+    /** Driving: needs the lease; takes it on the first input when nobody else holds it. */
+    const controlGuard = async () => {
+      if (this.disposed) throw new Error('This application is shutting down.')
+      if (this.leaseSession !== sessionId) await this.takeLease(sessionId, driver)
+      this.assertLease(sessionId)
+    }
+
+    return {
+      capture: async () => {
+        captureGuard()
+        const call = await tool(driver, 'get_desktop_state', {})
+        const image = call.images[0]
+        const data = image?.dataBase64 ?? image?.data
+        if (!data) throw new Error('The driver returned no desktop screenshot data.')
+        const mimeType = image?.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/png'
+        return { data, mimeType }
+      },
+      dispatch: async (event) => {
+        await controlGuard()
+        switch (event.type) {
+          case 'mouse':
+            await tool(driver, 'move_cursor', { scope: 'desktop', x: event.x, y: event.y })
+            return
+          case 'click':
+            await tool(driver, 'click', {
+              scope: 'desktop',
+              x: event.x,
+              y: event.y,
+              ...(event.button ? { button: event.button } : {}),
+              ...(event.count && event.count > 1 ? { count: event.count } : {}),
+            })
+            return
+          case 'drag':
+            await tool(driver, 'drag', {
+              scope: 'desktop',
+              from_x: event.fromX,
+              from_y: event.fromY,
+              to_x: event.toX,
+              to_y: event.toY,
+              ...(event.button ? { button: event.button } : {}),
+              ...(event.durationMs != null ? { duration_ms: Math.round(event.durationMs) } : {}),
+            })
+            return
+          case 'scroll':
+            await tool(driver, 'scroll', {
+              scope: 'desktop',
+              x: event.x,
+              y: event.y,
+              direction: event.direction,
+              ...(event.amount != null ? { amount: Math.max(1, Math.round(event.amount)) } : {}),
+            })
+            return
+          case 'key':
+            await tool(driver, 'press_key', {
+              scope: 'desktop',
+              key: event.key,
+              ...(event.modifiers?.length ? { modifiers: event.modifiers } : {}),
+            })
+            return
+          case 'text': {
+            // Chunked and without inter-character delay: the driver proxy kills a call after
+            // 15 s, and the default 30 ms per character would trip that on a long paste.
+            for (let offset = 0; offset < event.text.length; offset += 256) {
+              await controlGuard()
+              await tool(driver, 'type_text', {
+                scope: 'desktop',
+                text: event.text.slice(offset, offset + 256),
+                delay_ms: 0,
+              })
+            }
+            return
+          }
+        }
+      },
+      release: async () => {
+        await this.release(sessionId)
+      },
+    }
   }
 
   /** Give the desktop back early. Safe to call when nothing is held. */
@@ -480,7 +596,10 @@ export class ComputerUseManager {
     let activePid: number | null = null
 
     const listWindows = async (): Promise<RawWindow[]> => {
-      const answer = await driver.listWindows({})
+      const answer = await withSessionRetry(
+        driver,
+        () => driver.listWindows({}) as { windows?: RawWindow[] },
+      )
       const windows: RawWindow[] = Array.isArray(answer?.windows) ? answer.windows : []
       this.windowIndex.clear()
       for (const window of windows) this.windowIndex.set(String(window.windowId), window)
@@ -611,14 +730,14 @@ export class ComputerUseManager {
         // A query read mints a **new** snapshot, so the previous tokens are gone; `snapshotOf`
         // forgets them too, rather than letting a stale one reach the driver.
         const capped = !args?.query
-        const state = await driver.getWindowState({
+        const state = await withSessionRetry(driver, () => driver.getWindowState({
           pid: window.pid,
           windowId: toWindowId(window.windowId),
           includeAccessibilityTree: true,
           includeScreenshot: false,
           ...(capped ? { maxElements: MAX_ELEMENTS } : {}),
           ...(args?.query ? { query: args.query } : {}),
-        }) as RawWindowState
+        })) as RawWindowState
         return snapshotOf(window, state, args?.query, capped)
       },
 
@@ -756,13 +875,13 @@ export class ComputerUseManager {
           const logicalEdge = window.bounds
             ? Math.max(1, Math.ceil(Math.max(window.bounds.width, window.bounds.height)))
             : 1600
-          state = await driver.getWindowState({
+          state = await withSessionRetry(driver, () => driver.getWindowState({
             pid: window.pid,
             windowId: toWindowId(window.windowId),
             includeAccessibilityTree: false,
             includeScreenshot: true,
             maxDimension: logicalEdge,
-          }) as RawWindowState
+          })) as RawWindowState
         } catch (error) {
           throw screenshotFailure(error)
         }
@@ -902,7 +1021,10 @@ export class ComputerUseManager {
             const waiting = this.secureDesktop()
             if (waiting.secure) throw uacWaitRefusal(name, waiting)
             await sleep(150)
-            const listed = await driver.listWindows({})
+            const listed = await withSessionRetry(
+              driver,
+              () => driver.listWindows({}) as { windows?: RawWindow[] },
+            )
             window = chooseWindow(
               (listed?.windows ?? []).filter((w: RawWindow) => Number(w.pid) === pid),
             )
@@ -1014,7 +1136,14 @@ async function tool<T = Record<string, any>>(
   args: Record<string, unknown>,
 ): Promise<DriverCall<T>> {
   // `callTool(name, argumentsJson)` — two positional strings; the second is JSON, not an object.
-  const result: any = await driver.callTool(name, JSON.stringify(args))
+  let result: any = await driver.callTool(name, JSON.stringify(args))
+  // The driver's implicit session ends after five minutes of inactivity; tool calls that name no
+  // session then answer "this session has ended; call start_session explicitly to reuse its
+  // label". Revive the implicit session with `startSession({})` and retry once.
+  if (result && typeof result === 'object' && result.isError && isSessionEnded(toolErrorText(result))) {
+    await reviveImplicitSession(driver)
+    result = await driver.callTool(name, JSON.stringify(args))
+  }
   const text = typeof result?.text === 'string' ? result.text : ''
   // A tool that acted on nothing still answers, with `isError` set. Reporting that as success is
   // how "Sent ctrl+a" once meant "did nothing": the caller must hear it as a failure.
@@ -1029,6 +1158,31 @@ async function tool<T = Record<string, any>>(
     degraded: Boolean(result?.degraded),
     action: actionReport(data, result?.action),
     ...(typeof result?.errorCode === 'string' ? { errorCode: result.errorCode } : {}),
+  }
+}
+
+/** Whether the driver is refusing a call because the session it rides has ended. */
+function isSessionEnded(text: string): boolean {
+  return /this session has ended|start_session explicitly/i.test(text)
+}
+
+/** Restart the driver's implicit session (the one sessionless calls ride) after it expired. */
+async function reviveImplicitSession(driver: any): Promise<void> {
+  try {
+    await driver.startSession?.({})
+  } catch {
+    // Best effort — the caller retries and reports the real answer.
+  }
+}
+
+/** Typed driver readers throw instead of answering a ToolResult; same revival rule. */
+async function withSessionRetry<T>(driver: any, run: () => Promise<T> | T): Promise<T> {
+  try {
+    return await run()
+  } catch (error) {
+    if (!isSessionEnded(errorText(error))) throw error
+    await reviveImplicitSession(driver)
+    return await run()
   }
 }
 

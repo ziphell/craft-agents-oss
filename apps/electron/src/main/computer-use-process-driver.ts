@@ -177,15 +177,17 @@ export function createProcessDriver(options: ProcessDriverOptions = {}): any {
     isAvailable: () => call('isAvailable', []),
     metadata: () => call('metadata', []),
     startSession: async (input?: { session?: string }) => {
-      const session = input?.session ?? null
+      // A label is a desktop lease to replay after a restart; `startSession({})` (the implicit
+      // session) carries none and must not overwrite the lease this proxy is holding.
+      const session = typeof input?.session === 'string' && input.session ? input.session : null
       if (child) {
         const result = await call('startSession', [input ?? {}])
-        activeSession = session
+        if (session) activeSession = session
         return result
       }
       // No process yet: record the lease first so the fresh process starts with it instead of
       // receiving two startSession calls.
-      activeSession = session
+      if (session) activeSession = session
       await ensureChild()
       return {}
     },

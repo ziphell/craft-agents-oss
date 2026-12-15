@@ -2539,3 +2539,67 @@ export interface BotTaskResult {
   /** What that session wrote, newest first. Empty when it wrote nothing a person would open. */
   artifacts?: BotArtifact[];
 }
+
+// ---------------------------------------------------------------------------
+// Desktop pane — this machine's screen, watched as a pane
+// ---------------------------------------------------------------------------
+
+/**
+ * One frame of the desktop pane: a JPEG of the primary display.
+ *
+ * Coordinates are 1× logical desktop pixels — `width`/`height` are exactly what a pointer event
+ * maps into; there is no scaling between the picture and the input space.
+ */
+export interface DesktopStreamFrame {
+  streamId: string;
+  /** Base64 JPEG — decode to a bitmap and draw it, or prefix with `data:image/jpeg;base64,`. */
+  data: string;
+  /** Logical desktop pixels — the coordinate space every input takes. */
+  width: number;
+  height: number;
+  /** When the frame was captured (ms since epoch). */
+  atMs: number;
+}
+
+export interface DesktopStreamStartResult {
+  streamId: string;
+  /** Logical screen size in pixels (1× — the capture is not downscaled). */
+  width: number;
+  height: number;
+}
+
+/** The stream's recovery state after a driver restart, sent only to the watching client. */
+export interface DesktopStreamStateEvent {
+  streamId: string;
+  state: "live" | "reconnecting";
+  /** The driver error that caused the reconnect (diagnostic; the pane shows its own copy). */
+  message?: string;
+}
+
+/**
+ * One input event from a desktop viewer, in 1× logical desktop pixels.
+ *
+ * Each is turned into a cua-driver desktop-scoped call by the main process; a drag is proposed as
+ * one gesture (the driver interpolates the path) rather than separate press/move/release calls.
+ */
+export type DesktopStreamInput =
+  | { type: "mouse"; action: "move"; x: number; y: number }
+  | { type: "click"; x: number; y: number; button?: "left" | "right" | "middle"; count?: number }
+  | {
+      type: "drag";
+      fromX: number;
+      fromY: number;
+      toX: number;
+      toY: number;
+      button?: "left" | "right" | "middle";
+      durationMs?: number;
+    }
+  | {
+      type: "scroll";
+      x: number;
+      y: number;
+      direction: "up" | "down" | "left" | "right";
+      amount?: number;
+    }
+  | { type: "key"; key: string; modifiers?: string[] }
+  | { type: "text"; text: string };

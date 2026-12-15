@@ -17,6 +17,8 @@ import type {
   BrowserInstanceInfo,
   BrowserStreamFrame,
   AndroidStreamFrame,
+  DesktopStreamFrame,
+  DesktopStreamStateEvent,
   AndroidPaneStatus,
   AndroidControlChanged,
   AndroidPhoneStateChanged,
@@ -92,6 +94,12 @@ export interface BroadcastEventMap {
   [RPC_CHANNELS.androidPane.DEVICES_CHANGED]: [event: AndroidDevicesChanged]
   /** Device presence and who is driving it, for a pane that is open without a stream. */
   [RPC_CHANNELS.androidPane.STATUS]: [status: AndroidPaneStatus]
+
+  // Desktop pane events (frames to the one client watching)
+  [RPC_CHANNELS.desktopPane.STREAM_FRAME]: [frame: DesktopStreamFrame]
+  /** The watched desktop stream ended on its own. */
+  [RPC_CHANNELS.desktopPane.STREAM_ENDED]: [streamId: string, reason: string]
+  [RPC_CHANNELS.desktopPane.STREAM_STATE]: [event: DesktopStreamStateEvent]
 
   // Navigation events (per-window)
   [RPC_CHANNELS.notification.NAVIGATE]: [data: { workspaceId: string; sessionId: string }]
