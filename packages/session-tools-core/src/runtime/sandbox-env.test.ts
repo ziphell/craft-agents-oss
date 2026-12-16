@@ -30,46 +30,31 @@ describe('sandbox-env', () => {
     }
   });
 
-  it('sets python/uv cache and temp dirs inside data directory', () => {
+  it('sets temp and bytecode cache dirs inside the data directory', () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'sandbox-env-python-'));
     createdDirs.push(dataDir);
 
     const env = createScriptRuntimeEnv({
-      language: 'python3',
       dataDir,
     }, {
       SAFE_VAR: 'ok',
       OPENAI_API_KEY: 'secret',
+      PYTHONHOME: '/elsewhere',
     });
 
     expect(env.SAFE_VAR).toBe('ok');
     expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env.PYTHONHOME).toBeUndefined();
+    expect(env.PYTHONNOUSERSITE).toBe('1');
+    expect(env.PYTHONUTF8).toBe('1');
+    expect(env.PYTHONIOENCODING).toBe('utf-8');
 
     expect(env.TMPDIR).toBe(join(dataDir, '.tmp'));
     expect(env.TMP).toBe(join(dataDir, '.tmp'));
     expect(env.TEMP).toBe(join(dataDir, '.tmp'));
-    expect(env.UV_CACHE_DIR).toBe(join(dataDir, '.uv-cache'));
-    expect(env.XDG_CACHE_HOME).toBe(join(dataDir, '.cache'));
     expect(env.PYTHONPYCACHEPREFIX).toBe(join(dataDir, '.pycache'));
 
     expect(existsSync(env.TMPDIR!)).toBe(true);
-    expect(existsSync(env.UV_CACHE_DIR!)).toBe(true);
-    expect(existsSync(env.XDG_CACHE_HOME!)).toBe(true);
     expect(existsSync(env.PYTHONPYCACHEPREFIX!)).toBe(true);
-  });
-
-  it('does not add python-specific cache vars for node runtime', () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'sandbox-env-node-'));
-    createdDirs.push(dataDir);
-
-    const env = createScriptRuntimeEnv({
-      language: 'node',
-      dataDir,
-    });
-
-    expect(env.TMPDIR).toBe(join(dataDir, '.tmp'));
-    expect(env.UV_CACHE_DIR).toBeUndefined();
-    expect(env.XDG_CACHE_HOME).toBeUndefined();
-    expect(env.PYTHONPYCACHEPREFIX).toBeUndefined();
   });
 });

@@ -122,14 +122,14 @@ node -e 'const m=require("module");const r=m.createRequire(process.argv[1]);cons
 
 - `scripts/stage-sharp-binaries.ts darwin <arch...>`：用 `npm pack` 拉取缺失的 `@img/sharp-darwin-<arch>` 与 `@img/sharp-libvips-darwin-<arch>`。bun 只安装 host 架构的 optional dep，所以 arm64 机器上直接打 x64 包会带上 arm64 的 sharp，运行期报 `Could not load the sharp module using the darwin-x64 runtime`。
 - 按目标架构重建 `cli-tools`：`bun run scripts/build-cli-tools.ts --platform=darwin --arch=<arch>`。`cli-tools` 里带着 `sharp` 与 `onnxruntime-node`，现在只复制**目标架构**的 `@img/sharp-*`，两个架构的 DMG 各自可加载。
-- `build-dmg.sh` 还会补齐 OCR/VAD 模型、uv、adb —— 这些是 gitignored 产物，缺了会让 `validate-assets --strict` 失败。
+- `build-dmg.sh` 还会补齐 OCR/VAD 模型、Python、adb —— 这些是 gitignored 产物，缺了会让 `validate-assets --strict` 失败。
 
 二者差异：
 
 | | `bun electron:dist:mac` | `build-dmg.sh` |
 | --- | --- | --- |
 | 架构 | arm64 + x64 各一份 | 单架构（显式传参） |
-| SDK/bun staging | stage SDK binary + 目标 arch 的 sharp `@img`；按 arch 重建 cli-tools | 同左，另加下载 bun、模型 / uv / adb |
+| SDK/bun staging | stage SDK binary + 目标 arch 的 sharp `@img`；按 arch 重建 cli-tools | 同左，另加下载 bun、模型 / Python / adb |
 | 签名 / 公证 / 上传 | 无 | 有（`--upload`） |
 | 适用 | 本地快速出包 / 验证 | 正式发布 |
 

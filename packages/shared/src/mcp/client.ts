@@ -6,6 +6,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { getChildEnv } from '../config/env-snapshot.ts';
+import { createMcpTransportFetch } from './proxy-fetch.ts';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import type {
@@ -69,6 +71,20 @@ const BLOCKED_ENV_VARS = [
 ];
 
 /**
+ * Environment for a spawned stdio MCP server: the snapshot child env without
+ * Craft/app credentials, plus the server's explicitly configured env overrides.
+ */
+export function buildStdioMcpEnv(configEnv?: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(getChildEnv())) {
+    if (value !== undefined && !BLOCKED_ENV_VARS.includes(key)) {
+      env[key] = value;
+    }
+  }
+  return { ...env, ...configEnv };
+}
+
+/**
  * Per-request options for PoolClient calls.
  * Forwarded to the MCP SDK's RequestOptions so aborts become protocol-level
  * cancellation notifications instead of orphaned in-flight requests.
@@ -129,18 +145,11 @@ export class CraftMcpClient implements PoolClient {
 
     // Create transport based on config type
     if (config.transport === 'stdio') {
-      // Stdio transport for local MCP servers - merge with process env,
-      // but filter out sensitive credentials to prevent leaking secrets to subprocesses
-      const processEnv: Record<string, string> = {};
-      for (const [key, value] of Object.entries(process.env)) {
-        if (value !== undefined && !BLOCKED_ENV_VARS.includes(key)) {
-          processEnv[key] = value;
-        }
-      }
+      // Stdio transport for local MCP servers — snapshot env minus sensitive credentials
       this.transport = new StdioClientTransport({
         command: config.command,
         args: config.args,
-        env: { ...processEnv, ...config.env },
+        env: buildStdioMcpEnv(config.env),
       });
     } else {
       // HTTP transport for remote MCP servers
@@ -150,6 +159,7 @@ export class CraftMcpClient implements PoolClient {
           requestInit: {
             headers: config.headers,
           },
+          fetch: createMcpTransportFetch(),
         }
       );
     }

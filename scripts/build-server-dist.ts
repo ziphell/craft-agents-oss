@@ -239,6 +239,12 @@ if (existsSync(join(RES, 'xmind', 'simpleMindMap.esm.min.js'))) {
   await build('xmind', ['bun', 'run', 'electron:fetch:xmind'])
 }
 
+if (existsSync(join(RES, 'python', 'linux-x64', 'bin', 'python3'))) {
+  console.log('  ✓ python (linux-x64)')
+} else {
+  await build('python', ['bun', 'run', 'scripts/fetch-python.ts', 'linux', 'x64'])
+}
+
 if (existsSync(join(RES, 'office', 'docs', 'index.html'))) {
   console.log('  ✓ office editors')
 } else {
@@ -337,6 +343,7 @@ requirePaths(ROOT, [
   ['apps/electron/resources/office-native/xlsx-sidecar', 'xlsx sidecar'],
   ['apps/electron/resources/cli-tools/dist/img-tool.mjs', 'command-line tools'],
   ['apps/electron/resources/models/silero_vad.onnx', 'ASR VAD model'],
+  ['apps/electron/resources/python/linux-x64/bin/python3', 'Python runtime'],
 ])
 if (expectedRevision) {
   requirePaths(PLAYWRIGHT_CACHE, [[`chromium_headless_shell-${expectedRevision}`, 'Chromium']])
@@ -503,6 +510,7 @@ requirePaths(OUT, [
   ['resources/office-native/xlsx-sidecar', 'xlsx sidecar'],
   ['resources/cli-tools/dist/img-tool.mjs', 'command-line tools'],
   ['resources/models/silero_vad.onnx', 'ASR VAD model'],
+  ['resources/python/linux-x64/bin/python3', 'Python runtime'],
   ['node_modules/@craft-agent/office-host', 'office-host package'],
   ['packages/messaging-whatsapp-worker/dist/worker.cjs', 'WhatsApp worker'],
 ])

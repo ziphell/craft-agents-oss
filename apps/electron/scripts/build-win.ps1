@@ -1,7 +1,7 @@
 # Build script for Windows NSIS installer
 #
 # One command, from a fresh clone to `win-unpacked` / the NSIS installer: it fetches every asset
-# the package needs that the OSS export does not carry (uv, adb, the bundle tools, the OCR and VAD
+# the package needs that the OSS export does not carry (python, adb, the bundle tools, the OCR and VAD
 # models, the WhatsApp worker) and then packages. Nothing has to be placed by hand.
 #
 # Usage:
@@ -307,22 +307,22 @@ try {
 #
 # All of these are gitignored build products, so a fresh clone has none of them and every one of
 # them fails silently in a different way:
-#  - uv          -> transform_data and script_sandbox refuse to run ("no Python runtime")
+#  - python      -> transform_data and script_sandbox refuse to run ("no Python runtime")
 #  - adb         -> the Android pane cannot reach a phone
 #  - cli-tools   -> img-tool / asr-tool / ical-tool / silk-tool missing: no OCR, no speech, no images
 #  - ocr models  -> "Read text" on a picture cannot work
 #  - sherpa vad  -> local speech-to-text cannot run
 #  - wa-worker   -> the WhatsApp channel is dead in the packaged app (electron-builder drops a
 #                   missing extraResources source without a word)
-# `electron:validate-strict` (below) fails on uv, adb and the three tools, so a skipped step cannot
+# `electron:validate-strict` (below) fails on python, adb and the three tools, so a skipped step cannot
 # quietly ship a broken package — but it can only fail *after* ten minutes of building, which is
 # why they are fetched here, first.
 Write-Host "  Fetching assets the OSS export does not carry..."
 Push-Location $RootDir
 try {
-    Write-Host "    uv (Python scripts)..."
-    bun run scripts/fetch-uv.ts win32 x64
-    if ($LASTEXITCODE -ne 0) { throw "fetch-uv failed with exit code $LASTEXITCODE" }
+    Write-Host "    python (Python scripts)..."
+    bun run scripts/fetch-python.ts win32 x64
+    if ($LASTEXITCODE -ne 0) { throw "fetch-python failed with exit code $LASTEXITCODE" }
 
     Write-Host "    adb (Android pane)..."
     bun run scripts/fetch-adb.ts win32

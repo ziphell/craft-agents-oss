@@ -10,6 +10,7 @@ import type { AutomationEvent, AutomationMatcher, PromptReferences, AgentEvent, 
 import { matchesCron } from './cron-matcher.ts';
 
 import { evaluateConditions } from './conditions.ts';
+import { getSnapshotProxyEnv } from '../config/env-snapshot.ts';
 
 // ============================================================================
 // String Utilities
@@ -334,7 +335,7 @@ export function buildWebhookEnv(event: AutomationEvent, payload: BaseEventPayloa
 /**
  * Env vars that are not CRAFT_* but that script runtimes cannot function
  * without. Paths and OS plumbing only — never credentials.
- * - HOME/USERPROFILE: bun/uv cache + python interpreter installs
+ * - HOME/USERPROFILE: runtime caches + Python environment lookups
  * - SYSTEMROOT/WINDIR/SYSTEMDRIVE/COMSPEC/PATHEXT/TEMP/TMP: Windows can't
  *   spawn or do DNS/socket work without these
  */
@@ -352,7 +353,7 @@ export interface ScriptEnvOptions {
  *
  * Unlike buildEnvFromPayload (prompt actions), process.env is NOT spread —
  * a script's env is exactly:
- * - every CRAFT_* var from process.env (runtime hints like CRAFT_JS_RUNTIME/CRAFT_NODE/CRAFT_UV,
+ * - every CRAFT_* var from process.env (runtime hints like CRAFT_JS_RUNTIME/CRAFT_NODE/CRAFT_PYTHON,
  *   user-defined CRAFT_* secrets, CRAFT_CONFIG_DIR, ...)
  * - CRAFT_* event context (same base as webhooks; no shell sanitization —
  *   values are argv/env payloads, never interpreted by a shell)
@@ -380,6 +381,16 @@ function applyWorkspaceEnv(env: Record<string, string>, options: ScriptEnvOption
 }
 
 /**
+ * Scripts make network calls too; hand them the same proxy overlay the shells and
+ * agent subprocesses get (PATH stays out of the allowlist by design).
+ */
+function applyProxyEnv(env: Record<string, string>): void {
+  for (const [key, value] of Object.entries(getSnapshotProxyEnv())) {
+    env[key] = value;
+  }
+}
+
+/**
  * Event-independent script env: the CRAFT_*-only base without any automation
  * event context. Used by callers that run a script outside the automations
  * pipeline (e.g. a page action a user triggers by hand) — there is no event to
@@ -387,10 +398,23 @@ function applyWorkspaceEnv(env: Record<string, string>, options: ScriptEnvOption
  *
  * See buildScriptEnv for the full contract; this is that minus buildBaseEventEnv.
  */
+/**
+ * The bundled interpreter must not pick up a host PYTHONHOME or the user's
+ * site-packages (~/.local) over the app venv's packages.
+ */
+function applyPythonEnvHygiene(env: Record<string, string>): void {
+  delete env.PYTHONHOME;
+  env.PYTHONNOUSERSITE = '1';
+  env.PYTHONUTF8 = '1';
+  env.PYTHONIOENCODING = 'utf-8';
+}
+
 export function buildBaseScriptEnv(options: ScriptEnvOptions): Record<string, string> {
   const env: Record<string, string> = {};
   applyPlatformAndCraftEnv(env);
   applyWorkspaceEnv(env, options);
+  applyProxyEnv(env);
+  applyPythonEnvHygiene(env);
   return env;
 }
 
@@ -409,6 +433,8 @@ export function buildScriptEnv(
   // Workspace context is applied last so an event payload can never clobber
   // CRAFT_WORKSPACE_PATH (unchanged ordering).
   applyWorkspaceEnv(env, options);
+  applyProxyEnv(env);
+  applyPythonEnvHygiene(env);
 
   return env;
 }

@@ -7,7 +7,7 @@ import { spawn, type Subprocess } from "bun";
 import { existsSync, rmSync, cpSync, readFileSync, statSync, mkdirSync, copyFileSync } from "fs";
 import { join, basename } from "path";
 import * as esbuild from "esbuild";
-import { downloadUv, type Platform, type Arch } from "./build/common";
+import { downloadPython, type Platform, type Arch } from "./build/common";
 import { buildPiResizeWorker, RESIZE_WORKER_FILENAME } from "./build/pi-subprocess";
 
 const ROOT_DIR = join(import.meta.dir, "..");
@@ -41,29 +41,29 @@ function resolveBuildPlatform(): Platform {
   if (process.platform === "darwin") return "darwin";
   if (process.platform === "win32") return "win32";
   if (process.platform === "linux") return "linux";
-  throw new Error(`Unsupported platform for uv bootstrap: ${process.platform}`);
+  throw new Error(`Unsupported platform for Python bootstrap: ${process.platform}`);
 }
 
 function resolveBuildArch(): Arch {
   if (process.arch === "arm64") return "arm64";
   if (process.arch === "x64") return "x64";
-  throw new Error(`Unsupported architecture for uv bootstrap: ${process.arch}`);
+  throw new Error(`Unsupported architecture for Python bootstrap: ${process.arch}`);
 }
 
-async function ensureBundledUvForCurrentPlatform(): Promise<void> {
+async function ensureBundledPythonForCurrentPlatform(): Promise<void> {
   const platform = resolveBuildPlatform();
   const arch = resolveBuildArch();
   const platformKey = `${platform}-${arch}`;
-  const uvBinary = platform === "win32" ? "uv.exe" : "uv";
-  const uvPath = join(ELECTRON_DIR, "resources", "bin", platformKey, uvBinary);
+  const pythonBinary = platform === "win32" ? "python.exe" : "python3";
+  const pythonPath = join(ELECTRON_DIR, "resources", "python", platformKey, pythonBinary);
 
-  if (existsSync(uvPath)) {
-    console.log(`✅ Bundled uv present: ${uvPath}`);
+  if (existsSync(pythonPath)) {
+    console.log(`✅ Bundled Python present: ${pythonPath}`);
     return;
   }
 
-  console.log(`⬇️  Bundled uv missing, bootstrapping ${platformKey}...`);
-  await downloadUv({
+  console.log(`⬇️  Bundled Python missing, bootstrapping ${platformKey}...`);
+  await downloadPython({
     platform,
     arch,
     upload: false,
@@ -192,7 +192,13 @@ function copyResources(): void {
   const srcDir = join(ELECTRON_DIR, "resources");
   const destDir = join(ELECTRON_DIR, "dist/resources");
   if (existsSync(srcDir)) {
-    cpSync(srcDir, destDir, { recursive: true, force: true });
+    // The bundled Python (~60 MB) is read from `resources/python/` directly in dev;
+    // copying it into dist on every start would be pure I/O.
+    cpSync(srcDir, destDir, {
+      recursive: true,
+      force: true,
+      filter: (source) => basename(source) !== "python",
+    });
     console.log("📦 Copied resources to dist");
   }
 }
@@ -445,7 +451,7 @@ async function main(): Promise<void> {
     mkdirSync(DIST_DIR, { recursive: true });
   }
 
-  await ensureBundledUvForCurrentPlatform();
+  await ensureBundledPythonForCurrentPlatform();
 
   copyResources();
 

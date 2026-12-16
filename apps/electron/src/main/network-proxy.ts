@@ -15,7 +15,7 @@ import { app, session } from 'electron';
 import { Agent, Dispatcher, ProxyAgent, setGlobalDispatcher } from 'undici';
 import { parseNoProxyRules, parseResolvedProxy, shouldBypassProxy, splitCommaSeparated, type NoProxyRule } from './network-proxy-utils';
 import { getLlmConnections, getNetworkProxySettings, setNetworkProxySettings } from '@craft-agent/shared/config/storage';
-import { setSystemProxyEnv } from '@craft-agent/shared/config/proxy-env';
+import { setSystemProxyEnv } from '@craft-agent/shared/config/env-snapshot';
 import type { NetworkProxySettings } from '@craft-agent/shared/config/types';
 import { listBrowserPaneSessions } from './browser-pane-manager';
 import log from './logger';
@@ -289,6 +289,8 @@ function buildSystemProxyEnv(system: SystemProxy): Record<string, string> {
     http_proxy: system.url,
     HTTPS_PROXY: system.url,
     https_proxy: system.url,
+    ALL_PROXY: system.url,
+    all_proxy: system.url,
     NO_PROXY: system.noProxy,
     no_proxy: system.noProxy,
   };

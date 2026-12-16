@@ -12,11 +12,12 @@ electron-builder 的 `files` / `extraResources` 相对路径**都以配置文件
 | `dist/resources/webui/**` | 浏览器 / 手机客户端的 Web UI（服务端在 RPC 端口上直接发它） | `electron:build:assets`（内含 `webui:build`）；`build-win.ps1` 显式跑一步 |
 | `resources/pi-agent-server/index.js` | Pi 子进程（win 段 extraResources） | `electron:build:main` 自动 stage（含 photon wasm） |
 | `packages/shared/src/unified-network-interceptor.ts` 等 4 个 ts | interceptor（`files` 段） | `electron:build:main` 自动 stage（同 build-win.ps1） |
-| `resources/bin/win32-x64/{uv.exe,adb.exe}` | Python 脚本运行时（transform_data / script_sandbox）与 Android 面板 | `build-win.ps1` 调 `fetch-uv` / `fetch-adb`；`electron:dist:win` 自带 |
+| `resources/python/win32-x64/` | Python 脚本运行时（transform_data / script_sandbox；随包解释器，启动时在配置目录建 app 级 venv） | `build-win.ps1` 调 `fetch-python`；`electron:dist:win` 自带 |
+| `resources/bin/win32-x64/adb.exe` | Android 面板 | `build-win.ps1` 调 `fetch-adb`；`electron:dist:win` 自带 |
 | `resources/cli-tools/dist/**` | img-tool / asr-tool / ical-tool / silk-tool（OCR、语音、图片归一化） | `build-win.ps1` / `electron:dist:win` 调 `build-cli-tools`（含 OCR 模型与目标架构 sharp） |
 | `packages/messaging-whatsapp-worker/dist/worker.cjs` | WhatsApp 渠道的 worker 子进程 | `build-win.ps1` 调 `build:wa-worker` |
 
-以上凡是标了 `build-win.ps1` 的，都是 **gitignore 的构建产物** —— 新克隆的仓库里一个都没有，而且缺了都是**静默**的：缺 uv 只是脚本工具报错，缺 worker 只是 WhatsApp 不通，缺 cli-tools 只是 OCR/语音失效。`electron:validate-strict` 会把 uv / adb / 三个工具判为 **required**（其他若干块在 `--strict` 下也算必需），所以漏了会在打包前失败，而不是发出一个坏包。
+以上凡是标了 `build-win.ps1` 的，都是 **gitignore 的构建产物** —— 新克隆的仓库里一个都没有，而且缺了都是**静默**的：缺 python 只是脚本工具报错，缺 worker 只是 WhatsApp 不通，缺 cli-tools 只是 OCR/语音失效。`electron:validate-strict` 会把 python / adb / 三个工具判为 **required**（其他若干块在 `--strict` 下也算必需），所以漏了会在打包前失败，而不是发出一个坏包。
 
 另外：
 
@@ -61,7 +62,7 @@ powershell -ExecutionPolicy Bypass -File apps\electron\scripts\build-win.ps1 -Di
 1. 杀掉 node / npm / electron / electron-builder 残留进程（Windows 文件锁）
 2. 清理 `apps/electron\vendor`、`node_modules\@anthropic-ai`、`packages`、`release`
 3. 在仓库根执行 `bun install`
-4. **补齐 OSS 导出不含的资产**：`fetch-uv` / `fetch-adb` / `fetch:ocr-models` / `fetch:sherpa-vad` / `build-cli-tools` / `build:wa-worker`（全部幂等，已存在则直接跳过）
+4. **补齐 OSS 导出不含的资产**：`fetch-python` / `fetch-adb` / `fetch:ocr-models` / `fetch:sherpa-vad` / `build-cli-tools` / `build:wa-worker`（全部幂等，已存在则直接跳过）
 5. stage SDK：core + `claude-agent-sdk-win32-x64` → `apps/electron\node_modules\@anthropic-ai\`，并建 `claude-agent-sdk-binary` alias（缺包时自动 `npm pack` 跨架构拉取）
 6. 拷贝 ripgrep、interceptor 4 个 ts → `apps/electron\packages\shared\src\`
 7. 构建 subprocess servers（`bun run server:build:subprocess`）、main（esbuild）、preload、renderer（vite）、**webui**、copy-assets（含 `validate-assets --strict`；传了 `-NoOffice` 时为 `--strict --no-office`）

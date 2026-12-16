@@ -221,18 +221,21 @@ export function checkAssets(electronDir: string): AssetCheck[] {
   addPath('resources/config-defaults.json', join(resources, 'config-defaults.json'), true)
 
   // ── bundled runtimes ──
-  // uv runs the Python **scripts a person writes**, not the agent's own tools (those are the Bun
+  // Python runs the **scripts a person writes**, not the agent's own tools (those are the Bun
   // bundles above). electron-builder only logs `file source doesn't exist` for a missing
-  // `extraResources` source and packages without it, so a missing uv has to fail here — otherwise
-  // the package is built and "no Python runtime" is discovered at run time instead.
+  // `extraResources` source and packages without it, so a missing Python has to fail here —
+  // otherwise the package is built and "no Python runtime" is discovered at run time instead.
   const hostPlatform = process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin'
   const hostArch = process.arch === 'arm64' ? 'arm64' : 'x64'
-  const uvName = hostPlatform === 'win32' ? 'uv.exe' : 'uv'
+  const pythonName = hostPlatform === 'win32' ? 'python.exe' : 'python3'
+  const pythonRel = hostPlatform === 'win32'
+    ? `python/${hostPlatform}-${hostArch}/${pythonName}`
+    : `python/${hostPlatform}-${hostArch}/bin/${pythonName}`
   addPath(
-    `resources/bin/${hostPlatform}-${hostArch}/${uvName}`,
-    join(resources, 'bin', `${hostPlatform}-${hostArch}`, uvName),
+    `resources/${pythonRel}`,
+    join(resources, ...pythonRel.split('/')),
     true,
-    `bun run fetch:uv ${hostPlatform} ${hostArch}`,
+    `bun run fetch:python ${hostPlatform} ${hostArch}`,
   )
 
   // adb is how the Android pane reaches a phone. electron-builder drops a missing

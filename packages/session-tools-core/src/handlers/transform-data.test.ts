@@ -75,8 +75,7 @@ afterAll(() => {
 
   it('rejects output path in sibling directory with shared prefix', async () => {
     const result = await handleTransformData(ctx(), {
-      language: 'node',
-      script: "require('node:fs').writeFileSync(process.argv.at(-1), 'ok')",
+      script: "open(sys.argv[-1], 'w').write('ok')",
       inputFiles: ['in.txt'],
       outputFile: join(rootDir, 'session', 'data-evil', 'out.json'),
     });
@@ -87,8 +86,7 @@ afterAll(() => {
 
   it('rejects input path in sibling directory with shared prefix', async () => {
     const result = await handleTransformData(ctx(), {
-      language: 'node',
-      script: "require('node:fs').writeFileSync(process.argv.at(-1), 'ok')",
+      script: "open(sys.argv[-1], 'w').write('ok')",
       inputFiles: [join(rootDir, 'session-evil', 'outside.txt')],
       outputFile: 'out.json',
     });
@@ -107,8 +105,7 @@ afterAll(() => {
     symlinkSync(outsideDir, join(dataDir, 'escape-link'), 'dir');
 
     const result = await handleTransformData(ctx(), {
-      language: 'node',
-      script: "require('node:fs').writeFileSync(process.argv.at(-1), 'ok')",
+      script: "open(sys.argv[-1], 'w').write('ok')",
       inputFiles: ['in.txt'],
       outputFile: 'escape-link/out.json',
     });
@@ -119,8 +116,7 @@ afterAll(() => {
 
   it('allows valid descendant paths and writes output', async () => {
     const result = await handleTransformData(ctx(), {
-      language: 'node',
-      script: "const fs=require('node:fs');fs.writeFileSync(process.argv.at(-1), JSON.stringify({ok:true}));",
+      script: "import json, sys; json.dump({'ok': True}, open(sys.argv[-1], 'w'))",
       inputFiles: ['in.txt'],
       outputFile: 'out.json',
     });
@@ -132,8 +128,7 @@ afterAll(() => {
   it('allows input files from skills directory (absolute path)', async () => {
     const skillAsset = join(skillsDir, 'branding', 'assets', 'template.pptx');
     const result = await handleTransformData(ctx(), {
-      language: 'node',
-      script: "const fs=require('node:fs');const data=fs.readFileSync(process.argv.at(-2),'utf-8');fs.writeFileSync(process.argv.at(-1), JSON.stringify({content:data}));",
+      script: "import json, sys; data = open(sys.argv[-2]).read(); json.dump({'content': data}, open(sys.argv[-1], 'w'))",
       inputFiles: [skillAsset],
       outputFile: 'out.json',
     });
@@ -144,8 +139,7 @@ afterAll(() => {
 
   it('still rejects input files outside both session and skills directories', async () => {
     const result = await handleTransformData(ctx(), {
-      language: 'node',
-      script: "require('node:fs').writeFileSync(process.argv.at(-1), 'ok')",
+      script: "open(sys.argv[-1], 'w').write('ok')",
       inputFiles: [join(siblingDir, 'outside.txt')],
       outputFile: 'out.json',
     });
@@ -165,8 +159,7 @@ afterAll(() => {
     symlinkSync(outsideDir, join(skillsDir, 'escape-link'), 'dir');
 
     const result = await handleTransformData(ctx(), {
-      language: 'node',
-      script: "require('node:fs').writeFileSync(process.argv.at(-1), 'ok')",
+      script: "open(sys.argv[-1], 'w').write('ok')",
       inputFiles: [join(skillsDir, 'escape-link', 'secret.txt')],
       outputFile: 'out.json',
     });
@@ -180,8 +173,7 @@ afterAll(() => {
     // it could theoretically be empty. Verify the handler falls back safely.
     const ctxNoSkills = { ...ctx(), skillsPath: undefined } as unknown as SessionToolContext;
     const result = await handleTransformData(ctxNoSkills, {
-      language: 'node',
-      script: "require('node:fs').writeFileSync(process.argv.at(-1), 'ok')",
+      script: "open(sys.argv[-1], 'w').write('ok')",
       inputFiles: [join(skillsDir, 'branding', 'assets', 'template.pptx')],
       outputFile: 'out.json',
     });

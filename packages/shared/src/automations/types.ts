@@ -100,7 +100,7 @@ export interface WebhookAction {
 }
 
 /** Runtime a script action executes under (resolved via resolveScriptRuntime) */
-export type ScriptActionRuntime = 'node' | 'python3';
+export type ScriptActionRuntime = 'python3';
 
 /**
  * A script action — spawns a workspace-local script via argv (never a shell).
@@ -119,7 +119,7 @@ export interface ScriptAction {
   script: string;
   /** Extra argv appended after the script path */
   args?: string[];
-  /** Script runtime (default: 'node') */
+  /** Script runtime (default and only value: 'python3'); kept for backwards compatibility */
   runtime?: ScriptActionRuntime;
   /** Per-run timeout in ms (default 60_000, clamped to [1_000, 900_000]) */
   timeoutMs?: number;

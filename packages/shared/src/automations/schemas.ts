@@ -75,7 +75,8 @@ export const ScriptActionSchema = z.object({
     }
   }),
   args: z.array(z.string()).optional(),
-  runtime: z.enum(['node', 'python3']).optional(),
+  // Kept for backwards compatibility; Python is the only script runtime.
+  runtime: z.enum(['python3']).optional(),
   timeoutMs: z.number().int().positive().optional(),
 });
 

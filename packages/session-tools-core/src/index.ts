@@ -333,9 +333,9 @@ export type {
 // automations script action — keep these exports runtime-only, no zod)
 export {
   resolveScriptRuntime,
+  resolveBundledPython,
 } from './runtime/resolve-script-runtime.ts';
 export type {
-  ScriptRuntimeLanguage,
   ResolvedScriptRuntime,
   ResolveScriptRuntimeContext,
 } from './runtime/resolve-script-runtime.ts';
@@ -343,3 +343,4 @@ export {
   isPathWithinDirectory,
   isPathWithinDirectoryForCreation,
 } from './runtime/path-security.ts';
+export { killProcessTree } from './runtime/process-tree.ts';

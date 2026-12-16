@@ -86,7 +86,6 @@ The `transform_data` tool is the primary way to extract and write HTML files. It
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `language` | `"python3"` \| `"node"` | Script runtime |
 | `script` | string | Transform script source code |
 | `inputFiles` | string[] | Input file paths relative to session dir |
 | `outputFile` | string | Output file name ending in `.html` (written to session `data/` dir) |
@@ -140,7 +139,6 @@ with open(sys.argv[-1], 'w') as f:
 Call with:
 ```
 transform_data({
-  language: "python3",
   script: "...",
   inputFiles: ["long_responses/gmail_message.txt"],
   outputFile: "email.html"
@@ -230,18 +228,6 @@ with open(sys.argv[-1], 'w') as f:
     f.write(html)
 ```
 
-### Node.js Alternative
-
-```javascript
-const fs = require('fs');
-const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf-8'));
-
-// Extract HTML from Gmail email
-const html = Buffer.from(data.payload.parts[1].body.data, 'base64url').toString('utf-8');
-
-fs.writeFileSync(process.argv.at(-1), html);
-```
-
 ## Complete Workflow Example
 
 User asks: "Show me that newsletter from Scott Belsky"
@@ -259,7 +245,6 @@ GET gmail/v1/users/me/messages/{id}?format=full
 **Step 3:** Call `transform_data` to decode the HTML body:
 ```
 transform_data({
-  language: "python3",
   script: "import base64, json, sys\nwith open(sys.argv[1]) as f:\n    msg = json.load(f)\ndef find_html(p):\n    if p.get('mimeType')=='text/html': return p['body']['data']\n    for part in p.get('parts',[]): \n        r=find_html(part)\n        if r: return r\nhtml=base64.urlsafe_b64decode(find_html(msg['payload'])).decode('utf-8')\nopen(sys.argv[-1],'w').write(html)",
   inputFiles: ["long_responses/gmail_result.txt"],
   outputFile: "newsletter.html"
@@ -320,7 +305,6 @@ Gmail uses **URL-safe base64** (RFC 4648 §5):
 - Uses `-` and `_` instead of `+` and `/`
 - No padding (`=`)
 - Python: `base64.urlsafe_b64decode()` handles this
-- Node: `Buffer.from(data, 'base64url')`
 
 **Do NOT use** standard `base64.b64decode()` — it will fail on URL-safe encoded content.
 

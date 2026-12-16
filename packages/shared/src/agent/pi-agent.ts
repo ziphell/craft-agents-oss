@@ -17,7 +17,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
 import type { AgentEvent } from '@craft-agent/core/types';
 import type { FileAttachment } from '../utils/files.ts';
-import { getProxyEnvVars } from '../config/proxy-env.ts';
+import { getChildEnv, getProxyEnvVars } from '../config/env-snapshot.ts';
 
 import type {
   BackendConfig,
@@ -881,7 +881,7 @@ export class PiAgent extends BaseAgent {
       cwd,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: {
-        ...process.env,
+        ...getChildEnv(),
         ...(isElectronFallback ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
         ...getProxyEnvVars(),
         ...this.config.envOverrides,

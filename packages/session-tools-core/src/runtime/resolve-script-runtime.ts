@@ -2,12 +2,10 @@ import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { isAbsolute, join, resolve } from 'node:path';
 
-export type ScriptRuntimeLanguage = 'python3' | 'node';
-
 export interface ResolvedScriptRuntime {
   command: string;
   argsPrefix: string[];
-  /** Extra environment for the child (e.g. `ELECTRON_RUN_AS_NODE`). */
+  /** Extra environment for the child (kept for callers that merge it into the spawn env). */
   env: NodeJS.ProcessEnv;
   source: 'env' | 'bundled' | 'path';
 }
@@ -33,20 +31,51 @@ export interface ResolveScriptRuntimeContext {
   resourcesBasePath?: string;
 }
 
+/**
+ * Windows PATH entries for Python are often pyenv-win `.bat` shims (or extensionless
+ * shims) that `spawn` cannot start directly. Ask the shim for the real interpreter it
+ * would run and use that executable.
+ */
+function probeWindowsPythonExecutable(): string | null {
+  const comspec = process.env.ComSpec || 'cmd.exe';
+  for (const candidate of ['python3', 'python']) {
+    // Feed the probe from stdin so cmd.exe needs no quoting for the Python source.
+    const probe = spawnSync(comspec, ['/d', '/c', `${candidate} -`], {
+      input: 'import sys; sys.stdout.write(sys.executable)',
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 10_000,
+    });
+    const resolved = probe.stdout?.trim();
+    if (probe.status === 0 && resolved && existsSync(resolved)) {
+      return resolved;
+    }
+  }
+  return null;
+}
+
 function resolveBinaryOnPath(binary: string): string | null {
   const checker = process.platform === 'win32' ? 'where' : 'which';
   const result = spawnSync(checker, [binary], { encoding: 'utf8' });
 
-  if (result.status !== 0) {
-    return null;
+  if (result.status === 0) {
+    const matches = (result.stdout ?? '')
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(Boolean);
+    for (const match of matches) {
+      if (!existsSync(match)) continue;
+      // Only real .exe files are argv-spawnable on Windows (.bat/.cmd need a shell).
+      if (process.platform === 'win32' && !/\.exe$/i.test(match)) continue;
+      return match;
+    }
   }
 
-  const firstMatch = result.stdout
-    ?.split(/\r?\n/)
-    .map(line => line.trim())
-    .find(Boolean);
+  if (process.platform === 'win32') {
+    return probeWindowsPythonExecutable();
+  }
 
-  return firstMatch ?? null;
+  return null;
 }
 
 function firstExistingPath(candidates: string[]): string | null {
@@ -58,10 +87,6 @@ function firstExistingPath(candidates: string[]): string | null {
     }
   }
   return null;
-}
-
-function getPlatformRuntimeDir(): string {
-  return `${process.platform}-${process.arch}`;
 }
 
 function inferPackagedMode(ctx?: ResolveScriptRuntimeContext): boolean {
@@ -94,36 +119,34 @@ function resolveAppRoot(ctx?: ResolveScriptRuntimeContext): string | null {
   return explicit ? resolve(explicit) : null;
 }
 
-function resolveBundledUv(ctx?: ResolveScriptRuntimeContext): string | null {
-  const binary = process.platform === 'win32' ? 'uv.exe' : 'uv';
-  const platformDir = getPlatformRuntimeDir();
-  const resourcesBase = resolveResourcesBase(ctx);
-  const appRoot = resolveAppRoot(ctx);
-
-  const resourcesPath = getProcessResourcesPath();
-
-  return firstExistingPath([
-    resourcesBase ? join(resourcesBase, 'resources', 'bin', platformDir, binary) : '',
-    appRoot ? join(appRoot, 'resources', 'bin', platformDir, binary) : '',
-    resourcesPath ? join(resourcesPath, 'app', 'resources', 'bin', platformDir, binary) : '',
-  ]);
+function bundledPythonRelativePath(): string[] {
+  const platformKey = `${process.platform}-${process.arch}`;
+  return process.platform === 'win32'
+    ? ['python', platformKey, 'python.exe']
+    : ['python', platformKey, 'bin', 'python3'];
 }
 
 /**
- * Absolute path of a bundled Node under one of the known roots.
+ * Absolute path of the Python interpreter shipped with the app, if this install carries one.
  *
- * The distribution stages `vendor/node/bin/node`; the flat form is the older layout.
+ * Layout: `resources/python/<platform>-<arch>/` — the interpreter is `python.exe` at the
+ * root on Windows and `bin/python3` on Unix. Looked up under the same roots the bundled
+ * assets and runtime resolvers use.
  */
-function resolveBundledNode(ctx?: ResolveScriptRuntimeContext): string | null {
-  const binary = process.platform === 'win32' ? 'node.exe' : 'node';
+export function resolveBundledPython(ctx?: ResolveScriptRuntimeContext): string | null {
+  const rel = bundledPythonRelativePath();
   const resourcesBase = resolveResourcesBase(ctx);
   const appRoot = resolveAppRoot(ctx);
+  const bundledAssetsRoot = process.env.CRAFT_BUNDLED_ASSETS_ROOT?.trim();
+  const resourcesPathEnv = process.env.CRAFT_RESOURCES_PATH?.trim();
+  const resourcesPath = getProcessResourcesPath();
 
   return firstExistingPath([
-    resourcesBase ? join(resourcesBase, 'vendor', 'node', 'bin', binary) : '',
-    appRoot ? join(appRoot, 'vendor', 'node', 'bin', binary) : '',
-    resourcesBase ? join(resourcesBase, 'vendor', 'node', binary) : '',
-    appRoot ? join(appRoot, 'vendor', 'node', binary) : '',
+    resourcesBase ? join(resourcesBase, 'resources', ...rel) : '',
+    appRoot ? join(appRoot, 'resources', ...rel) : '',
+    bundledAssetsRoot ? join(bundledAssetsRoot, 'resources', ...rel) : '',
+    resourcesPathEnv ? join(resourcesPathEnv, ...rel) : '',
+    resourcesPath ? join(resourcesPath, 'app', 'resources', ...rel) : '',
   ]);
 }
 
@@ -149,104 +172,58 @@ function validatePackagedEnvRuntime(command: string, label: string): string {
 }
 
 /**
- * Resolve runtime command and fixed argument prefix for script execution tools.
+ * Resolve the Python interpreter used by the script execution tools.
  *
  * Resolution order:
- * - env override (CRAFT_UV / CRAFT_NODE)
- * - Electron's own binary as Node (desktop)
- * - bundled binary path (when available)
- * - PATH fallback (dev only)
+ * - `CRAFT_PYTHON` (the app-level venv interpreter the host prepares at startup)
+ * - the bundled Python shipped under `resources/python/<platform>-<arch>/`
+ * - PATH fallback (`python3`/`python`) in non-packaged runs only
  *
- * There is no Bun fallback: the bundles these tools run are built with `--target node`, and a
- * Node-target bundle does not run on Bun.
+ * Script tools run Python only. Nothing is downloaded at run time: the interpreter is
+ * part of the app, and the host builds the writable venv from it.
  */
 export function resolveScriptRuntime(
-  language: ScriptRuntimeLanguage,
   ctx?: ResolveScriptRuntimeContext,
 ): ResolvedScriptRuntime {
   const isPackaged = inferPackagedMode(ctx);
 
-  if (language === 'python3') {
-    if (process.env.CRAFT_UV) {
-      const cmd = isPackaged
-        ? validatePackagedEnvRuntime(process.env.CRAFT_UV, 'Python/uv')
-        : process.env.CRAFT_UV;
+  const envPython = process.env.CRAFT_PYTHON?.trim();
+  if (envPython) {
+    const cmd = isPackaged ? validatePackagedEnvRuntime(envPython, 'Python') : envPython;
 
-      return {
-        command: cmd,
-        argsPrefix: ['run', '--python', '3.12'],
-        env: {},
-        source: 'env',
-      };
-    }
-
-    const bundledUv = resolveBundledUv(ctx);
-    if (bundledUv) {
-      return {
-        command: bundledUv,
-        argsPrefix: ['run', '--python', '3.12'],
-        env: {},
-        source: 'bundled',
-      };
-    }
-
-    if (!isPackaged) {
-      const uvPath = resolveBinaryOnPath('uv');
-      if (uvPath) {
-        return {
-          command: uvPath,
-          argsPrefix: ['run', '--python', '3.12'],
-          env: {},
-          source: 'path',
-        };
-      }
-    }
-
-    throw new Error(
-      isPackaged
-        ? 'Python runtime unavailable in packaged app: uv was not found in env or bundled resources.'
-        : 'Python runtime unavailable: uv was not found. Configure CRAFT_UV or install uv on PATH.'
-    );
+    return {
+      command: cmd,
+      argsPrefix: [],
+      env: {},
+      source: 'env',
+    };
   }
 
-  if (language === 'node') {
-    if (process.env.CRAFT_NODE) {
-      const cmd = isPackaged
-        ? validatePackagedEnvRuntime(process.env.CRAFT_NODE, 'Node')
-        : process.env.CRAFT_NODE;
-      return { command: cmd, argsPrefix: [], env: {}, source: 'env' };
-    }
+  const bundledPython = resolveBundledPython(ctx);
+  if (bundledPython) {
+    return {
+      command: bundledPython,
+      argsPrefix: [],
+      env: {},
+      source: 'bundled',
+    };
+  }
 
-    // The desktop app is Electron: it already ships a Node (`process.execPath`), and running
-    // that binary with `ELECTRON_RUN_AS_NODE` is what makes it a script runner rather than a
-    // second copy of the app.
-    if (typeof process.versions?.electron === 'string') {
+  if (!isPackaged) {
+    const pythonPath = resolveBinaryOnPath('python3') ?? resolveBinaryOnPath('python');
+    if (pythonPath) {
       return {
-        command: process.execPath,
+        command: pythonPath,
         argsPrefix: [],
-        env: { ELECTRON_RUN_AS_NODE: '1' },
-        source: 'bundled',
+        env: {},
+        source: 'path',
       };
     }
-
-    const bundledNode = resolveBundledNode(ctx);
-    if (bundledNode) {
-      return { command: bundledNode, argsPrefix: [], env: {}, source: 'bundled' };
-    }
-
-    if (!isPackaged) {
-      const nodePath = resolveBinaryOnPath('node');
-      if (nodePath) {
-        return { command: nodePath, argsPrefix: [], env: {}, source: 'path' };
-      }
-    }
-
-    throw new Error(
-      isPackaged
-        ? 'Node runtime unavailable in packaged app: node was not found in env or bundled resources.'
-        : 'Node runtime unavailable: configure CRAFT_NODE or install node on PATH.'
-    );
   }
 
-  throw new Error(`Unsupported script runtime: ${language as string}`);
+  throw new Error(
+    isPackaged
+      ? 'Python runtime unavailable in packaged app: the bundled Python interpreter was not found.'
+      : 'Python runtime unavailable: install python3 on PATH, configure CRAFT_PYTHON, or stage the bundled Python (bun run fetch:python).'
+  );
 }

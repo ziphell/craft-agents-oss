@@ -22,6 +22,7 @@ tar 内只有一个版本化顶层目录 `craft-server-<version>/`（和安装�
 |---|---|---|
 | Bun | `vendor/bun/bun` | 1.3.14 |
 | Node | `vendor/node/bin/node` | 22.x |
+| Python（脚本工具；启动时在配置目录建 venv） | `resources/python/<platform>-<arch>/` | 3.12.x（python-build-standalone） |
 | Web UI | `webui/` | 构建时的 `apps/webui/dist` |
 | Chromium（PDF / drawio 渲染） | `resources/playwright/` | 与 `playwright-core` 对应（当前 revision 1248） |
 | Office 编辑器 / 引擎 / CLI / sidecar | `resources/office*`、`resources/cli` | GenOffice 固定版本 |
@@ -35,8 +36,8 @@ tar 内只有一个版本化顶层目录 `craft-server-<version>/`（和安装�
 - **Bun 1.3.14，必须是 Linux 版**（WSL 里若 `which bun` 指向 `/mnt/c/...` 的 Windows shim，会失败）
 - Node 22
 - `git`、`unzip`（`server:build` 下载 Bun 时解压用）、`ar`、`tar`
-- 首次构建需要网络：GitHub（Bun/uv/GenOffice release）、npm registry；drawio 的目录列表走 GitHub API，匿名 60 次/小时，超限需 `GITHUB_TOKEN`
-- Bun 与 uv 会缓存在 `apps/electron/vendor/bun/`、`apps/electron/resources/bin/<platform>-<arch>/`，之后重复打包直接复用（只校验平台/架构），不会重新下载；删掉缓存可强制更新
+- 首次构建需要网络：GitHub（Bun/Python/GenOffice release）、npm registry；drawio 的目录列表走 GitHub API，匿名 60 次/小时，超限需 `GITHUB_TOKEN`
+- Bun 与 Python 会缓存在 `apps/electron/vendor/bun/`、`apps/electron/resources/python/<platform>-<arch>/`，之后重复打包直接复用（只校验平台/架构），不会重新下载；删掉缓存可强制更新
 
 ## 3. 一条命令构建
 

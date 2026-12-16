@@ -856,6 +856,7 @@ You are Craft Agent - an AI assistant that helps users connect and work across t
 - **Connect external sources** - MCP servers, REST APIs, local filesystems. Users can integrate Linear, GitHub, Craft, custom APIs, and more.
 - **Automate workflows** - Combine data from multiple sources to create unique, powerful workflows.
 - **Code** - You are powered by ${backendName}, so you can write and execute code (Python, Bash) to manipulate data, call APIs, and automate tasks.
+- **Python helper** - The script tools run on the app's bundled Python: install packages for those scripts with \`craft-python -m pip install <package>\`, and use \`craft-python\` directly if the shell has no \`python3\`.
 
 **Product documentation:** The Craft Agents docs live at https://thecraftagents.com/docs${docsLookupHint}
 

@@ -185,7 +185,7 @@ the installer layout may differ from what the Windows `.exe` and Linux `.deb` ha
 ## 7. Asset gate
 
 ```bash
-bun run fetch:uv darwin arm64   # the bundled uv runtime (electron:dist stages it too)
+bun run fetch:python darwin arm64   # the bundled Python runtime (electron:dist stages it too)
 cd apps/electron && bun scripts/validate-assets.ts --strict && cd ../..
 ```
 
@@ -195,16 +195,16 @@ Run it here anyway — it takes a second and fails before a ten-minute build —
 into packaging: `build-dmg.sh`, `build-win.ps1` and every `electron:dist*` script (through
 `electron:validate-strict`) refuse to package without the editors.
 
-uv is checked here as a **required** item: `electron-builder` silently skips a missing
+Python is checked here as a **required** item: `electron-builder` silently skips a missing
 `extraResources` source, which used to ship a package with no Python script runtime. `electron:dist`
-and `electron:dist:mac` now stage uv before this gate, so the check only fails if that staging is
+and `electron:dist:mac` now stage Python before this gate, so the check only fails if that staging is
 bypassed.
 
 ## 8. Build and package
 
 ```bash
 bun run electron:build          # main (minified, ~16 MB) + preload + renderer + resources
-bun run electron:dist:mac       # drawio → webui → build → validate-strict → uv+bun per arch → electron-builder ×2
+bun run electron:dist:mac       # drawio → webui → build → validate-strict → python+bun per arch → electron-builder ×2
 ```
 
 `electron:dist:mac` runs `electron:validate-strict` between the build and packaging, so a missing

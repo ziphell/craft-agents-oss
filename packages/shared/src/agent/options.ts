@@ -3,7 +3,7 @@ import { join } from "path";
 import { homedir } from "os";
 import { existsSync, readFileSync, writeFileSync, unlinkSync, readdirSync } from "fs";
 import { debug } from "../utils/debug";
-import { getProxyEnvVars } from "../config/proxy-env.ts";
+import { getChildEnv, getProxyEnvVars } from '../config/env-snapshot.ts';
 import { getGitBashPath } from "../config/storage.ts";
 
 declare const CRAFT_AGENT_CLI_VERSION: string | undefined;
@@ -187,7 +187,7 @@ export function buildClaudeSubprocessEnv(
     envOverrides?: Record<string, string>,
 ): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {
-        ...process.env,
+        ...getChildEnv(),
         ...getProxyEnvVars(),
         ...envOverrides,
         // Propagate debug mode from argv flag OR existing env var

@@ -71,8 +71,7 @@ afterAll(() => {
 
   it('rejects input path traversal/sibling-prefix bypass', async () => {
     const result = await handleScriptSandbox(ctx(), {
-      language: 'node',
-      script: "console.log('ok')",
+      script: "print('ok')",
       inputFiles: [join(rootDir, 'session-evil', 'outside.txt')],
     });
 
@@ -82,8 +81,7 @@ afterAll(() => {
 
   it('enforces network/filesystem isolation or fails with clear diagnostics', async () => {
     const result = await handleScriptSandbox(ctx(), {
-      language: 'node',
-      script: "console.log('hello')",
+      script: "print('hello')",
       timeoutMs: 1500,
     });
 
@@ -111,8 +109,7 @@ afterAll(() => {
     const outsidePath = join(rootDir, 'outside-write.txt');
 
     const result = await handleScriptSandbox(ctx(), {
-      language: 'node',
-      script: `require('node:fs').writeFileSync(${JSON.stringify(outsidePath)}, 'nope'); console.log('done')`,
+      script: `open(${JSON.stringify(outsidePath)}, 'w').write('nope'); print('done')`,
       timeoutMs: 1500,
     });
 
@@ -135,8 +132,7 @@ afterAll(() => {
 
   it('passes stdin through when sandbox backend is available', async () => {
     const result = await handleScriptSandbox(ctx(), {
-      language: 'node',
-      script: "process.stdin.on('data', d => process.stdout.write(String(d).toUpperCase()));",
+      script: "import sys; sys.stdout.write(sys.stdin.read().upper())",
       stdin: 'hello stdin',
       timeoutMs: 1500,
     });
@@ -161,8 +157,7 @@ afterAll(() => {
 
   it('reports timeout when script exceeds timeoutMs', async () => {
     const result = await handleScriptSandbox(ctx(), {
-      language: 'node',
-      script: 'setInterval(() => {}, 100);',
+      script: 'import time\ntime.sleep(10)',
       timeoutMs: 200,
     });
 

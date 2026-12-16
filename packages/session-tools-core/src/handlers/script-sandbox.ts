@@ -8,10 +8,10 @@ import { applyNetworkIsolation } from '../runtime/network-isolation.ts';
 import { applyFilesystemIsolation } from '../runtime/filesystem-isolation.ts';
 import { isPathWithinDirectory } from '../runtime/path-security.ts';
 import { resolveScriptRuntime } from '../runtime/resolve-script-runtime.ts';
+import { killProcessTree } from '../runtime/process-tree.ts';
 import { createScriptRuntimeEnv } from '../runtime/sandbox-env.ts';
 
 export interface ScriptSandboxArgs {
-  language: 'python3' | 'node';
   script: string;
   inputFiles?: string[];
   stdin?: string;
@@ -62,17 +62,16 @@ export async function handleScriptSandbox(
   }
 
   const timeoutMs = Math.min(Math.max(args.timeoutMs ?? DEFAULT_TIMEOUT_MS, 1), MAX_TIMEOUT_MS);
-  const ext = args.language === 'python3' ? '.py' : '.js';
   const sandboxScriptDir = join(dataDir, '.sandbox-scripts');
   if (!existsSync(sandboxScriptDir)) {
     mkdirSync(sandboxScriptDir, { recursive: true });
   }
-  const tempScript = join(sandboxScriptDir, `craft-sandbox-${ctx.sessionId}-${Date.now()}${ext}`);
+  const tempScript = join(sandboxScriptDir, `craft-sandbox-${ctx.sessionId}-${Date.now()}.py`);
 
   writeFileSync(tempScript, args.script, 'utf-8');
 
   try {
-    const runtime = resolveScriptRuntime(args.language);
+    const runtime = resolveScriptRuntime();
     const runtimeArgs = [...runtime.argsPrefix, tempScript, ...resolvedInputs];
 
     let networkIsolation = applyNetworkIsolation(runtime.command, runtimeArgs);
@@ -118,10 +117,7 @@ export async function handleScriptSandbox(
     }
 
     const env = {
-      ...createScriptRuntimeEnv({
-        language: args.language,
-        dataDir,
-      }),
+      ...createScriptRuntimeEnv({ dataDir }),
       ...runtime.env,
     };
 
@@ -131,6 +127,7 @@ export async function handleScriptSandbox(
         cwd: dataDir,
         env,
         stdio: ['pipe', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
       });
 
       let stdout = '';
@@ -144,7 +141,7 @@ export async function handleScriptSandbox(
 
       const killTimer = setTimeout(() => {
         timedOut = true;
-        child.kill('SIGKILL');
+        killProcessTree(child, 'SIGKILL');
       }, timeoutMs);
 
       child.stdout.on('data', (chunk: Buffer) => {

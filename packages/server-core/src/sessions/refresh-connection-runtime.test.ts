@@ -6,6 +6,7 @@ import { resolveBackendContext } from '@craft-agent/shared/agent/backend'
 import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
 import { SessionManager, createManagedSession } from './SessionManager.ts'
 import { buildRestartRequiredSignature } from './runtime-config.ts'
+import { getEnvSnapshotVersion } from '@craft-agent/shared/config/env-snapshot'
 
 // Regression coverage for the stale-Pi-subprocess bug where toggling
 // `supportsImages` on a custom-endpoint model wrote to disk but never reached
@@ -171,6 +172,34 @@ describe('refreshConnectionRuntime', () => {
 
     expect(agent.updateRuntimeConfig).not.toHaveBeenCalled()
     expect(managed.agent).toBeNull()
+  })
+
+  it('recreates the runtime when the environment snapshot version moved on', async () => {
+    const agent = createAgentStub()
+    const managed = injectSession(sm, 'env-stale', tmpRoot, 'slug-A', agent) as unknown as {
+      agent: AgentStub | null
+      backendEnvVersion?: number
+    }
+    managed.backendEnvVersion = getEnvSnapshotVersion() - 1
+
+    await sm.refreshConnectionRuntime('slug-A')
+
+    expect(agent.updateRuntimeConfig).not.toHaveBeenCalled()
+    expect(managed.agent).toBeNull()
+  })
+
+  it('defers the environment rotation while the agent is mid-stream', async () => {
+    const busyAgent = createAgentStub({ isProcessing: true })
+    const managed = injectSession(sm, 'env-busy', tmpRoot, 'slug-A', busyAgent) as unknown as {
+      agent: AgentStub | null
+      backendEnvVersion?: number
+    }
+    managed.backendEnvVersion = getEnvSnapshotVersion() - 1
+
+    await sm.refreshConnectionRuntime('slug-A')
+
+    expect(busyAgent.updateRuntimeConfig).not.toHaveBeenCalled()
+    expect(managed.agent).not.toBeNull()
   })
 
   it('serializes concurrent refresh requests via the per-session mutex', async () => {

@@ -2,7 +2,7 @@
  * Script Action Executor
  *
  * Executes `script` automation actions: argv spawn of a workspace-local
- * script through resolveScriptRuntime (node/python3) — never a shell.
+ * script through resolveScriptRuntime (python3) — never a shell.
  *
  * Guarantees (locked design):
  * - Script path is workspace-relative and must resolve inside the workspace
@@ -20,6 +20,7 @@ import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import {
   resolveScriptRuntime,
+  killProcessTree,
   isPathWithinDirectory,
 } from '@craft-agent/session-tools-core';
 import { createLogger } from '../utils/debug.ts';
@@ -101,7 +102,7 @@ export async function executeScriptAction(
   let argsPrefix: string[];
   let runtimeEnv: NodeJS.ProcessEnv = {};
   try {
-    const runtime = resolveScriptRuntime(action.runtime ?? 'node');
+    const runtime = resolveScriptRuntime();
     command = runtime.command;
     argsPrefix = runtime.argsPrefix;
     runtimeEnv = runtime.env;
@@ -119,6 +120,7 @@ export async function executeScriptAction(
       cwd: ctx.workspaceRootPath,
       env: { ...ctx.env, ...runtimeEnv },
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
     });
 
     let stdout = '';
@@ -139,12 +141,12 @@ export async function executeScriptAction(
     // SIGTERM at timeout; SIGKILL if the process traps it and lingers.
     const termTimer = setTimeout(() => {
       timedOut = true;
-      child.kill('SIGTERM');
+      killProcessTree(child, 'SIGTERM');
     }, timeoutMs);
     const killTimer = setTimeout(() => {
       if (!child.killed || child.exitCode === null) {
         log.warn(`[ScriptExecutor] ${action.script} ignored SIGTERM, sending SIGKILL`);
-        child.kill('SIGKILL');
+        killProcessTree(child, 'SIGKILL');
       }
     }, timeoutMs + SIGKILL_GRACE_MS);
 
@@ -152,9 +154,9 @@ export async function executeScriptAction(
     // aborted run cannot outlive its caller's deadline.
     const onAbort = () => {
       aborted = true;
-      child.kill('SIGTERM');
+      killProcessTree(child, 'SIGTERM');
       abortKillTimer = setTimeout(() => {
-        if (!child.killed || child.exitCode === null) child.kill('SIGKILL');
+        if (!child.killed || child.exitCode === null) killProcessTree(child, 'SIGKILL');
       }, SIGKILL_GRACE_MS);
     };
     if (ctx.signal) {

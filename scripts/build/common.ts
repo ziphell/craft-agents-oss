@@ -38,10 +38,11 @@ export interface BuildConfig {
 export const BUN_VERSION = 'bun-v1.3.14';
 
 /**
- * uv version to bundle with the app.
- * Update this when upgrading uv. Check latest at: https://github.com/astral-sh/uv/releases
+ * Pinned CPython + python-build-standalone release to bundle with the app.
+ * Update both together from https://github.com/astral-sh/python-build-standalone/releases
  */
-export const UV_VERSION = '0.10.6';
+export const PYTHON_VERSION = '3.12.16';
+export const PYTHON_BUILD_TAG = '20261211';
 
 /**
  * Get platform key for resources/bin folder naming.
@@ -77,17 +78,24 @@ export function getBunDownloadName(platform: Platform, arch: Arch): string {
 }
 
 /**
- * Get uv release artifact filename for a platform/arch combination.
+ * Get the python-build-standalone target triple for a platform/arch combination.
  */
-export function getUvDownloadName(platform: Platform, arch: Arch): string {
-  if (platform === 'darwin' && arch === 'arm64') return 'uv-aarch64-apple-darwin.tar.gz';
-  if (platform === 'darwin' && arch === 'x64') return 'uv-x86_64-apple-darwin.tar.gz';
-  if (platform === 'linux' && arch === 'arm64') return 'uv-aarch64-unknown-linux-gnu.tar.gz';
-  if (platform === 'linux' && arch === 'x64') return 'uv-x86_64-unknown-linux-gnu.tar.gz';
-  if (platform === 'win32' && arch === 'arm64') return 'uv-aarch64-pc-windows-msvc.zip';
-  if (platform === 'win32' && arch === 'x64') return 'uv-x86_64-pc-windows-msvc.zip';
+export function getPythonTriple(platform: Platform, arch: Arch): string {
+  if (platform === 'darwin' && arch === 'arm64') return 'aarch64-apple-darwin';
+  if (platform === 'darwin' && arch === 'x64') return 'x86_64-apple-darwin';
+  if (platform === 'linux' && arch === 'arm64') return 'aarch64-unknown-linux-gnu';
+  if (platform === 'linux' && arch === 'x64') return 'x86_64-unknown-linux-gnu';
+  if (platform === 'win32' && arch === 'arm64') return 'aarch64-pc-windows-msvc';
+  if (platform === 'win32' && arch === 'x64') return 'x86_64-pc-windows-msvc';
 
-  throw new Error(`Unsupported uv target: ${platform}-${arch}`);
+  throw new Error(`Unsupported Python target: ${platform}-${arch}`);
+}
+
+/**
+ * Release artifact filename for the stripped install-only CPython build.
+ */
+export function getPythonAssetName(platform: Platform, arch: Arch): string {
+  return `cpython-${PYTHON_VERSION}+${PYTHON_BUILD_TAG}-${getPythonTriple(platform, arch)}-install_only_stripped.tar.gz`;
 }
 
 /**
@@ -207,77 +215,83 @@ function findFileRecursive(root: string, fileName: string): string | null {
 }
 
 /**
- * Download and verify uv binary, then install it to resources/bin/<platform-arch>/uv(.exe).
+ * Download and verify the bundled Python (python-build-standalone, stripped) and stage its
+ * unpacked tree at `resources/python/<platform>-<arch>/`. The interpreter sits at
+ * `bin/python3` (Unix symlinks included) or `python.exe` (Windows) directly under that dir.
  */
-export async function downloadUv(config: BuildConfig): Promise<void> {
+export async function downloadPython(config: BuildConfig): Promise<void> {
   const { platform, arch, electronDir } = config;
-  const uvDownload = getUvDownloadName(platform, arch);
-  const uvBinaryName = platform === 'win32' ? 'uv.exe' : 'uv';
   const platformKey = getPlatformKey(platform, arch);
-
-  const targetDir = join(electronDir, 'resources', 'bin', platformKey);
-  const targetPath = join(targetDir, uvBinaryName);
+  const assetName = getPythonAssetName(platform, arch);
+  const binName = platform === 'win32' ? 'python.exe' : 'python3';
+  const targetDir = join(electronDir, 'resources', 'python', platformKey);
+  const targetBinary = join(targetDir, binName);
 
   // Skip when already provisioned
-  if (existsSync(targetPath)) {
-    console.log(`uv already present at ${targetPath}`);
+  if (existsSync(targetBinary)) {
+    console.log(`Python already present at ${targetDir}`);
     return;
   }
 
-  console.log(`Downloading uv ${UV_VERSION} for ${platformKey}...`);
+  console.log(`Downloading Python ${PYTHON_VERSION} for ${platformKey}...`);
 
-  mkdirSync(targetDir, { recursive: true });
-  const tempDir = join(electronDir, '.uv-download-temp');
+  const tempDir = join(electronDir, '.python-download-temp');
   rmSync(tempDir, { recursive: true, force: true });
   mkdirSync(tempDir, { recursive: true });
 
   try {
-    const assetUrl = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${uvDownload}`;
-    const checksumUrl = `${assetUrl}.sha256`;
+    const releaseBase = `https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_BUILD_TAG}`;
+    const assetUrl = `${releaseBase}/${assetName}`;
+    const sumsUrl = `${releaseBase}/SHA256SUMS`;
 
-    const assetPath = join(tempDir, uvDownload);
-    const checksumPath = join(tempDir, `${uvDownload}.sha256`);
+    const assetPath = join(tempDir, assetName);
+    const sumsPath = join(tempDir, 'SHA256SUMS');
     const extractDir = join(tempDir, 'extract');
 
     console.log(`  Downloading ${assetUrl}...`);
     await $`curl -fsSL --retry 3 --retry-delay 2 -o ${assetPath} ${assetUrl}`;
 
-    console.log('  Downloading checksum...');
-    await $`curl -fsSL --retry 3 --retry-delay 2 -o ${checksumPath} ${checksumUrl}`;
+    console.log('  Downloading checksums...');
+    await $`curl -fsSL --retry 3 --retry-delay 2 -o ${sumsPath} ${sumsUrl}`;
 
     console.log('  Verifying checksum...');
-    const checksumContent = await Bun.file(checksumPath).text();
-    const hashMatch = checksumContent.match(/[a-fA-F0-9]{64}/);
-    if (!hashMatch) {
-      throw new Error(`Unable to parse checksum from ${checksumPath}`);
+    const sumsContent = await Bun.file(sumsPath).text();
+    const hash = sumsContent
+      .split(/\r?\n/)
+      .map((line) => line.trim().split(/\s+/))
+      .find((parts) => parts[1]?.replace(/^\*/, '') === assetName)?.[0];
+    if (!hash) {
+      throw new Error(`Checksum not found for ${assetName}`);
     }
-
-    const isValid = await verifySha256(assetPath, hashMatch[0]);
-    if (!isValid) {
-      throw new Error('uv checksum verification failed');
+    if (!(await verifySha256(assetPath, hash))) {
+      throw new Error('Python checksum verification failed');
     }
     console.log('  Checksum verified ✓');
 
     mkdirSync(extractDir, { recursive: true });
+    await $`tar -xzf ${assetPath} -C ${extractDir}`;
 
-    if (uvDownload.endsWith('.zip')) {
-      // Use PowerShell on Windows for consistent extraction support.
-      await $`powershell -NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath '${assetPath}' -DestinationPath '${extractDir}' -Force"`;
-    } else {
-      await $`tar -xzf ${assetPath} -C ${extractDir}`;
+    const extractedRoot = join(extractDir, 'python');
+    if (!existsSync(join(extractedRoot, binName))) {
+      throw new Error(`Unable to locate python/ in extracted archive at ${extractedRoot}`);
     }
 
-    const extractedUv = findFileRecursive(extractDir, uvBinaryName);
-    if (!extractedUv) {
-      throw new Error(`Unable to locate ${uvBinaryName} in extracted archive`);
+    rmSync(targetDir, { recursive: true, force: true });
+    mkdirSync(dirname(targetDir), { recursive: true });
+    cpSync(extractedRoot, targetDir, { recursive: true });
+
+    if (platform !== 'win32' && process.platform !== 'win32') {
+      // `tar` keeps modes, but make sure the interpreter stays executable however the copy ran.
+      await $`chmod a+x ${targetBinary}`.quiet();
     }
 
-    copyFileSync(extractedUv, targetPath);
-    if (platform !== 'win32') {
-      await $`chmod +x ${targetPath}`.quiet();
+    if (platform === 'win32') {
+      // The Windows distribution ships python.exe only; add python3.exe so the agent's usual
+      // `python3` command works in our shells without a separate shim.
+      copyFileSync(targetBinary, join(targetDir, 'python3.exe'));
     }
 
-    console.log(`  uv installed to ${targetPath} ✓`);
+    console.log(`  Python installed to ${targetDir} ✓`);
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
@@ -414,7 +428,7 @@ const ADB_FILE_NAMES: Record<Platform, readonly string[]> = {
  * platform-tools is host-specific, so a cross-build downloads the *target's* archive.
  *
  * Google publishes no checksum next to this stable URL (the checksums live in the repository XML,
- * which changes with every release), so unlike Bun/uv there is nothing to verify against. A local
+ * which changes with every release), so unlike Bun/Python there is nothing to verify against. A local
  * SDK copy is preferred whenever this build runs on the platform it packages.
  */
 const ADB_PLATFORM_TOOLS_URL: Record<Platform, string> = {

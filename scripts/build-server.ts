@@ -15,7 +15,7 @@
  *   --arch           Target architecture: x64, arm64 (default: current)
  *   --output         Output directory (default: dist/server)
  *   --compress       Create .tar.gz archive after assembly
- *   --skip-download  Skip Bun/uv downloads (use existing if present)
+ *   --skip-download  Skip Bun/Python downloads (use existing if present)
  *   --help           Show help
  */
 
@@ -51,10 +51,10 @@ import {
   type Arch,
   type BuildConfig,
   BUN_VERSION,
-  UV_VERSION,
+  PYTHON_VERSION,
   NODE_VERSION,
   downloadBun,
-  downloadUv,
+  downloadPython,
   downloadNode,
   buildSubprocessServers,
   getPlatformKey,
@@ -96,8 +96,8 @@ Options:
                          (default: ${process.arch === 'arm64' ? 'arm64' : 'x64'})
   --output=<path>        Output directory (default: dist/server)
   --compress             Create .tar.gz after assembly
-  --skip-download        Reuse existing Bun/uv binaries
-  --assets-only          Stage resources/ only, then stop (no Bun/uv download, no bundles)
+  --skip-download        Reuse existing Bun/Python binaries
+  --assets-only          Stage resources/ only, then stop (no Bun/Python download, no bundles)
   --help                 Show this help message
 
 Examples:
@@ -352,31 +352,41 @@ function stagePiRuntime(config: ServerBuildConfig): void {
 }
 
 // ---------------------------------------------------------------------------
-// uv binary — the Python **script** runtime
+// Python — the **script** runtime
 //
 // Not for the agent's tools: those are Bun bundles (`resources/cli-tools`,
-// `bun run build:cli-tools`) and need nothing but Bun. `uv` is here because a
-// person's own scripts run through it (`transform_data language:"python3"`, an
-// automation script). A hub without it can still run every tool and
-// every Bun script; it just cannot run Python.
+// `bun run build:cli-tools`) and need nothing but Bun. Python is here because a
+// person's own scripts run through it (`transform_data`, an automation script).
+// The server builds its app-level venv from this bundled interpreter at startup,
+// so nothing is downloaded on the server's machine.
 // ---------------------------------------------------------------------------
 
-async function downloadUvForServer(config: ServerBuildConfig): Promise<void> {
-  const { platform, arch, outputDir, skipDownload } = config;
-  const uvDest = join(outputDir, 'resources', 'bin', 'uv');
+function directorySizeBytes(dir: string): number {
+  let total = 0;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) total += directorySizeBytes(full);
+    else total += lstatSync(full).size;
+  }
+  return total;
+}
 
-  if (skipDownload && existsSync(uvDest)) {
-    console.log('  uv already present, skipping download');
+async function downloadPythonForServer(config: ServerBuildConfig): Promise<void> {
+  const { platform, arch, outputDir, skipDownload } = config;
+  const platformKey = getPlatformKey(platform, arch);
+  const binName = platform === 'win32' ? 'python.exe' : 'python3';
+  const destDir = join(outputDir, 'resources', 'python', platformKey);
+
+  if (skipDownload && existsSync(join(destDir, binName))) {
+    console.log('  Python already present, skipping download');
     return;
   }
 
-  // Use common.ts downloadUv which writes to electronDir/resources/bin/{platform-arch}/
-  // Then we'll copy the binary to our flat layout
-  const platformKey = getPlatformKey(platform, arch);
-  const electronUvPath = join(config.electronDir, 'resources', 'bin', platformKey, 'uv');
+  // Use common.ts downloadPython which writes to electronDir/resources/python/<platform-arch>/
+  const electronPythonDir = join(config.electronDir, 'resources', 'python', platformKey);
+  const electronPython = join(electronPythonDir, binName);
 
-  if (!existsSync(electronUvPath)) {
-    // Download using the shared helper
+  if (!existsSync(electronPython)) {
     const buildConfig: BuildConfig = {
       platform,
       arch,
@@ -386,19 +396,20 @@ async function downloadUvForServer(config: ServerBuildConfig): Promise<void> {
       rootDir: config.rootDir,
       electronDir: config.electronDir,
     };
-    await downloadUv(buildConfig);
+    await downloadPython(buildConfig);
   }
 
-  if (!existsSync(electronUvPath)) {
-    throw new Error(`uv binary not found after download at ${electronUvPath}`);
+  if (!existsSync(join(electronPythonDir, binName))) {
+    throw new Error(`Python interpreter not found after download at ${electronPythonDir}`);
   }
 
-  // Flatten: copy to resources/bin/uv (no platform subdirectory in server dist)
-  const binDir = join(outputDir, 'resources', 'bin');
-  mkdirSync(binDir, { recursive: true });
-  copyFileSync(electronUvPath, uvDest);
-  await $`chmod +x ${uvDest}`.quiet();
-  console.log(`  uv binary installed (${(lstatSync(uvDest).size / 1024 / 1024).toFixed(1)} MB)`);
+  rmSync(destDir, { recursive: true, force: true });
+  mkdirSync(dirname(destDir), { recursive: true });
+  cpSync(electronPythonDir, destDir, { recursive: true });
+  if (platform !== 'win32' && process.platform !== 'win32') {
+    await $`chmod a+x ${join(destDir, 'bin', 'python3')}`.quiet();
+  }
+  console.log(`  Python installed (${(directorySizeBytes(destDir) / 1024 / 1024).toFixed(1)} MB)`);
 }
 
 // ---------------------------------------------------------------------------
@@ -831,8 +842,8 @@ export CRAFT_RESOURCES_PATH="$ROOT/resources"
 
 # Command-line tools: Bun bundles (no Python involved).
 export CRAFT_CLI_TOOLS="$ROOT/resources/cli-tools/dist"
-# The Python script runtime, for scripts a person writes.
-export CRAFT_UV="$ROOT/resources/bin/uv"
+# Python script runtime ships at resources/python/<platform>-<arch>/ and the server builds
+# its app-level venv there at startup.
 
 # Prepend the bundled runtimes and resource bin to PATH (doc tool wrappers, child processes)
 export PATH="$ROOT/vendor/node/bin:$ROOT/resources/bin:$ROOT/vendor/bun:$PATH"
@@ -865,7 +876,6 @@ chmod +x "$DIR/bin/craft-server" "$DIR/start.sh"
 [ -f "$DIR/vendor/node/bin/node" ] && chmod +x "$DIR/vendor/node/bin/node"
 
 # Make doc tool wrappers executable
-[ -f "$DIR/resources/bin/uv" ] && chmod +x "$DIR/resources/bin/uv"
 for wrapper in "$DIR/resources/bin/"*; do
   [ -f "$wrapper" ] && chmod +x "$wrapper"
 done
@@ -968,7 +978,7 @@ WORKDIR /app
 COPY . .
 
 # Make binaries executable
-RUN chmod +x bin/craft-server vendor/bun/bun vendor/node/bin/node resources/bin/uv && \\
+RUN chmod +x bin/craft-server vendor/bun/bun vendor/node/bin/node && \\
     for f in resources/bin/*; do [ -f "$f" ] && chmod +x "$f"; done
 
 ENV CRAFT_IS_PACKAGED=true
@@ -976,7 +986,6 @@ ENV CRAFT_BUNDLED_ASSETS_ROOT=/app
 ENV CRAFT_APP_ROOT=/app
 ENV CRAFT_RESOURCES_PATH=/app/resources
 ENV CRAFT_CLI_TOOLS=/app/resources/cli-tools/dist
-ENV CRAFT_UV=/app/resources/bin/uv
 ENV CRAFT_RPC_HOST=0.0.0.0
 ENV CRAFT_RPC_PORT=9100
 ENV PATH="/app/vendor/node/bin:/app/resources/bin:/app/vendor/bun:\${PATH}"
@@ -1098,9 +1107,9 @@ async function main(): Promise<void> {
   await downloadBunForServer(config);
   await stageNodeForServer(config);
 
-  // Step 3: Download uv
-  console.log(`\n[3/8] Downloading uv ${UV_VERSION}...`);
-  await downloadUvForServer(config);
+  // Step 3: Download Python
+  console.log(`\n[3/8] Downloading Python ${PYTHON_VERSION}...`);
+  await downloadPythonForServer(config);
 
   // Step 4: Build the Pi agent server subprocess
   console.log('\n[4/8] Building the Pi agent server...');

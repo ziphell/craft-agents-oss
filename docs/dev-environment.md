@@ -97,7 +97,7 @@ bun run electron:start    # 一次构建（electron:build）后启动
 bun run electron:dev:terminal # dev + 终端内查看日志
 ```
 
-`electron:dev` 每次启动都会自动构建 `pi-agent-server`、`wa-worker`（见 [electron-dev.ts](file:///c:/Users/Ryan/code/craft-agents-oss/scripts/electron-dev.ts#L215-L255)），还会在缺 uv 时自动下载，所以改这几个子组件源码后直接重启即可。
+`electron:dev` 每次启动都会自动构建 `pi-agent-server`、`wa-worker`（见 [electron-dev.ts](file:///c:/Users/Ryan/code/craft-agents-oss/scripts/electron-dev.ts#L215-L255)），还会在缺 Python 时自动下载并 stage，所以改这几个子组件源码后直接重启即可。
 
 ### 4.3 headless server（不依赖 Electron）
 

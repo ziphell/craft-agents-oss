@@ -34,6 +34,9 @@ import { installRenderHostReelHosts } from '@craft-agent/server-core/reel'
 import { version as packageVersion } from '../package.json'
 import { enableDebug } from '@craft-agent/shared/utils/debug'
 import { getBundledAssetsDir } from '@craft-agent/shared/utils'
+import { preparePythonRuntimeEnv } from '@craft-agent/shared/utils/python-runtime'
+import { ensureCraftPythonShim, ensurePythonFallbackShims, runtimeShimsDir } from '@craft-agent/shared/utils/runtime-shims'
+import { configureEnvSnapshot, getProxyEnvVars } from '@craft-agent/shared/config/env-snapshot'
 import { bootstrapServer, startHealthHttpServer, generateServerToken } from '@craft-agent/server-core/bootstrap'
 import { validateSession, deriveWebuiSessionKey, createWebuiHandler, nodeHttpAdapter } from '@craft-agent/server-core/webui'
 import type { WebuiHandler } from '@craft-agent/server-core/webui'
@@ -75,6 +78,27 @@ import {
 } from '@craft-agent/office-host'
 
 process.env.CRAFT_IS_PACKAGED ??= 'false'
+
+// Python script runtime: build the app-level venv from the bundled interpreter and expose it
+// to Bash and the script tools before any session starts. The hub snapshot keeps the server's
+// PATH (no login-shell/registry refresh here) and computes proxy env from settings.
+{
+  const inheritedPath = process.env.PATH ?? ''
+  const pythonRuntime = preparePythonRuntimeEnv()
+  // Explicit helper shim: `craft-python` points at the app venv.
+  const shimsDir = runtimeShimsDir()
+  const fallbackPythonDir = pythonRuntime.ready ? ensurePythonFallbackShims(pythonRuntime.python) : ''
+  if (pythonRuntime.ready) ensureCraftPythonShim(pythonRuntime.python)
+  configureEnvSnapshot({
+    basePath: inheritedPath,
+    overlayPathEntries: [shimsDir],
+    fallbackPathEntries: pythonRuntime.ready ? [fallbackPythonDir, pythonRuntime.binDir] : [],
+    proxy: getProxyEnvVars(),
+  })
+  if (!pythonRuntime.ready && (process.env.CRAFT_IS_PACKAGED === 'true' || process.env.CRAFT_IS_PACKAGED === '1')) {
+    console.warn(`[server] Python runtime unavailable: ${pythonRuntime.error}`)
+  }
+}
 
 // Prevent unhandled rejections from crashing the server.
 // SDK subprocess abort can reject promises that propagate up unhandled;

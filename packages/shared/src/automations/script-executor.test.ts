@@ -13,6 +13,7 @@ import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { executeScriptAction, clampScriptTimeout, createScriptHistoryEntry, DEFAULT_SCRIPT_TIMEOUT_MS, MAX_SCRIPT_TIMEOUT_MS } from './script-executor.ts';
 import { buildScriptEnv } from './utils.ts';
+import { configureEnvSnapshot } from '../config/env-snapshot.ts';
 import type { ScriptAction } from './types.ts';
 
 const IS_WINDOWS = process.platform === 'win32';
@@ -29,7 +30,7 @@ describe('script-executor', () => {
   });
 
   function action(overrides: Partial<ScriptAction> & Pick<ScriptAction, 'script'>): ScriptAction {
-    return { type: 'script', runtime: 'node', ...overrides };
+    return { type: 'script', runtime: 'python3', ...overrides };
   }
 
   function ctx(env: Record<string, string> = {}) {
@@ -38,7 +39,7 @@ describe('script-executor', () => {
 
   describe('path containment', () => {
     it('blocks absolute script paths', async () => {
-      const abs = IS_WINDOWS ? 'C:\\evil.ts' : '/tmp/evil.ts';
+      const abs = IS_WINDOWS ? 'C:\\evil.py' : '/tmp/evil.py';
       const result = await executeScriptAction(action({ script: abs }), ctx());
       expect(result.blocked).toBe(true);
       expect(result.success).toBe(false);
@@ -48,8 +49,8 @@ describe('script-executor', () => {
     it('blocks paths escaping the workspace via ..', async () => {
       const outsideDir = mkdtempSync(join(tmpdir(), 'script-executor-escape-'));
       try {
-        writeFileSync(join(outsideDir, 'outside.ts'), 'console.log("outside")');
-        const escapePath = join('..', relative(tmpdir(), outsideDir), 'outside.ts');
+        writeFileSync(join(outsideDir, 'outside.py'), 'print("outside")');
+        const escapePath = join('..', relative(tmpdir(), outsideDir), 'outside.py');
         const result = await executeScriptAction(action({ script: escapePath }), ctx());
         expect(result.blocked).toBe(true);
         expect(result.stderr).toContain('escapes the workspace');
@@ -61,9 +62,9 @@ describe('script-executor', () => {
     it.skipIf(IS_WINDOWS)('blocks symlinks pointing outside the workspace', async () => {
       const outsideDir = mkdtempSync(join(tmpdir(), 'script-executor-outside-'));
       try {
-        writeFileSync(join(outsideDir, 'target.ts'), 'console.log("outside")');
-        symlinkSync(join(outsideDir, 'target.ts'), join(workspaceDir, 'link.ts'));
-        const result = await executeScriptAction(action({ script: 'link.ts' }), ctx());
+        writeFileSync(join(outsideDir, 'target.py'), 'print("outside")');
+        symlinkSync(join(outsideDir, 'target.py'), join(workspaceDir, 'link.py'));
+        const result = await executeScriptAction(action({ script: 'link.py' }), ctx());
         expect(result.blocked).toBe(true);
         expect(result.stderr).toContain('escapes the workspace');
       } finally {
@@ -72,7 +73,7 @@ describe('script-executor', () => {
     });
 
     it('blocks missing scripts', async () => {
-      const result = await executeScriptAction(action({ script: 'nope.ts' }), ctx());
+      const result = await executeScriptAction(action({ script: 'nope.py' }), ctx());
       expect(result.blocked).toBe(true);
       expect(result.stderr).toContain('not found');
     });
@@ -80,8 +81,8 @@ describe('script-executor', () => {
 
   describe('execution', () => {
     it('runs a script and captures stdout/exit code', async () => {
-      writeFileSync(join(workspaceDir, 'ok.ts'), 'console.log("hello from script")');
-      const result = await executeScriptAction(action({ script: 'ok.ts' }), ctx());
+      writeFileSync(join(workspaceDir, 'ok.py'), 'print("hello from script")');
+      const result = await executeScriptAction(action({ script: 'ok.py' }), ctx());
       expect(result.blocked).toBeUndefined();
       expect(result.success).toBe(true);
       expect(result.exitCode).toBe(0);
@@ -89,8 +90,8 @@ describe('script-executor', () => {
     });
 
     it('reports non-zero exits as failure with stderr', async () => {
-      writeFileSync(join(workspaceDir, 'fail.ts'), 'console.error("boom"); process.exit(3)');
-      const result = await executeScriptAction(action({ script: 'fail.ts' }), ctx());
+      writeFileSync(join(workspaceDir, 'fail.py'), 'import sys\nprint("boom", file=sys.stderr)\nsys.exit(3)');
+      const result = await executeScriptAction(action({ script: 'fail.py' }), ctx());
       expect(result.success).toBe(false);
       expect(result.exitCode).toBe(3);
       expect(result.stderr).toContain('boom');
@@ -98,13 +99,13 @@ describe('script-executor', () => {
 
     it('passes argv and the provided env (and nothing else CRAFT-relevant)', async () => {
       writeFileSync(
-        join(workspaceDir, 'env.ts'),
-        'console.log(JSON.stringify({ argv: process.argv.slice(2), craft: process.env.CRAFT_EVENT, leak: process.env.SCRIPT_EXECUTOR_LEAK_PROBE ?? null }))',
+        join(workspaceDir, 'env.py'),
+        'import json, os, sys\nprint(json.dumps({"argv": sys.argv[1:], "craft": os.environ.get("CRAFT_EVENT"), "leak": os.environ.get("SCRIPT_EXECUTOR_LEAK_PROBE")}))',
       );
       process.env.SCRIPT_EXECUTOR_LEAK_PROBE = 'should-not-leak';
       try {
         const result = await executeScriptAction(
-          action({ script: 'env.ts', args: ['--flag', 'value'] }),
+          action({ script: 'env.py', args: ['--flag', 'value'] }),
           ctx({ CRAFT_EVENT: 'SchedulerTick' }),
         );
         expect(result.success).toBe(true);
@@ -118,9 +119,9 @@ describe('script-executor', () => {
     });
 
     it('kills scripts that exceed their timeout', async () => {
-      writeFileSync(join(workspaceDir, 'hang.mjs'), 'setInterval(() => {}, 1000)');
+      writeFileSync(join(workspaceDir, 'hang.py'), 'import time\ntime.sleep(60)');
       const result = await executeScriptAction(
-        action({ script: 'hang.mjs', timeoutMs: 1_000 }),
+        action({ script: 'hang.py', timeoutMs: 1_000 }),
         ctx(),
       );
       expect(result.success).toBe(false);
@@ -130,12 +131,12 @@ describe('script-executor', () => {
     }, 15_000);
 
     it('kills a running script when the abort signal fires', async () => {
-      writeFileSync(join(workspaceDir, 'hang.mjs'), 'setInterval(() => {}, 1000)');
+      writeFileSync(join(workspaceDir, 'hang.py'), 'import time\ntime.sleep(60)');
       const controller = new AbortController();
       setTimeout(() => controller.abort(), 200);
       const result = await executeScriptAction(
         // Long timeout so the abort — not the timeout — is what ends the run.
-        action({ script: 'hang.mjs', timeoutMs: 30_000 }),
+        action({ script: 'hang.py', timeoutMs: 30_000 }),
         { workspaceRootPath: workspaceDir, env: {}, signal: controller.signal },
       );
       expect(result.success).toBe(false);
@@ -145,9 +146,9 @@ describe('script-executor', () => {
     }, 15_000);
 
     it('aborts immediately when handed an already-aborted signal', async () => {
-      writeFileSync(join(workspaceDir, 'hang.mjs'), 'setInterval(() => {}, 1000)');
+      writeFileSync(join(workspaceDir, 'hang.py'), 'import time\ntime.sleep(60)');
       const result = await executeScriptAction(
-        action({ script: 'hang.mjs', timeoutMs: 30_000 }),
+        action({ script: 'hang.py', timeoutMs: 30_000 }),
         { workspaceRootPath: workspaceDir, env: {}, signal: AbortSignal.abort() },
       );
       expect(result.success).toBe(false);
@@ -201,16 +202,40 @@ describe('script-executor', () => {
         expect(env.CRAFT_EVENT).toBe('SchedulerTick');
         expect(env.CRAFT_WORKSPACE_PATH).toBe(workspaceDir);
         expect(env.PATH).toBeUndefined();
-        // Every key is CRAFT_* or a documented essential
+        expect(env.PYTHONNOUSERSITE).toBe('1');
+        expect(env.PYTHONHOME).toBeUndefined();
+        expect(env.PYTHONUTF8).toBe('1');
+        expect(env.PYTHONIOENCODING).toBe('utf-8');
+        // Every key is CRAFT_*, a documented essential, a proxy variable, or Python env hygiene
         const essentials = new Set(IS_WINDOWS
           ? ['USERPROFILE', 'SYSTEMROOT', 'WINDIR', 'SYSTEMDRIVE', 'COMSPEC', 'PATHEXT', 'TEMP', 'TMP']
           : ['HOME']);
+        const proxyKeys = new Set(['HTTP_PROXY', 'http_proxy', 'HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'NO_PROXY', 'no_proxy']);
+        const pythonEnvKeys = new Set(['PYTHONNOUSERSITE', 'PYTHONUTF8', 'PYTHONIOENCODING']);
         for (const key of Object.keys(env)) {
-          expect(key.startsWith('CRAFT_') || essentials.has(key)).toBe(true);
+          expect(
+            key.startsWith('CRAFT_') || essentials.has(key) || proxyKeys.has(key) || pythonEnvKeys.has(key)
+          ).toBe(true);
         }
       } finally {
         delete process.env.CRAFT_TEST_PASSTHROUGH;
         delete process.env.NOT_CRAFT_SECRET;
+      }
+    });
+
+    it('passes the snapshot proxy overlay to script env', () => {
+      configureEnvSnapshot({ proxy: { HTTPS_PROXY: 'http://proxy:8080', https_proxy: 'http://proxy:8080' } });
+      try {
+        const env = buildScriptEnv(
+          'SchedulerTick',
+          { workspaceId: 'ws', timestamp: 123, localTime: '10:00', utcTime: 't' } as never,
+          { workspaceRootPath: workspaceDir },
+        );
+        expect(env.HTTPS_PROXY).toBe('http://proxy:8080');
+        expect(env.HTTP_PROXY).toBeUndefined();
+        expect(env.PATH).toBeUndefined();
+      } finally {
+        configureEnvSnapshot({ proxy: {} });
       }
     });
   });

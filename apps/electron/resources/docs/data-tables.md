@@ -94,7 +94,6 @@ Use the `transform_data` tool + `"src"` field when:
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `language` | `"python3"` \| `"node"` | Script runtime |
 | `script` | string | Transform script source code |
 | `inputFiles` | string[] | Input file paths relative to session dir |
 | `outputFile` | string | Output file name (written to session `data/` dir) |
@@ -110,7 +109,6 @@ Use the `transform_data` tool + `"src"` field when:
 - Input file paths are passed as positional command-line arguments
 - The **last argument** is always the output file path
 - Python: `sys.argv[1:-1]` = input files, `sys.argv[-1]` = output path
-- Node: `process.argv.slice(2, -1)` = input files, `process.argv.at(-1)` = output path
 
 ### Output JSON Schema
 
@@ -178,7 +176,6 @@ User asks: "Show me all Stripe transactions from last month"
 **Step 2:** Call `transform_data` to extract and structure the data:
 ```
 transform_data({
-  language: "python3",
   script: "import json, sys\nwith open(sys.argv[1]) as f:\n    data = json.load(f)\nrows = [{\n    'id': t['id'],\n    'date': t['created'],\n    'amount': t['amount'] / 100,\n    'status': t['status'].title(),\n    'customer': t.get('customer_email', 'N/A')\n} for t in data.get('data', data.get('transactions', []))]\nwith open(sys.argv[-1], 'w') as f:\n    json.dump({'rows': rows}, f)",
   inputFiles: ["long_responses/stripe_result.txt"],
   outputFile: "transactions.json"
@@ -277,7 +274,6 @@ with open(sys.argv[-1], 'w') as f:
 Call with:
 ```
 transform_data({
-  language: "python3",
   script: "...",
   inputFiles: ["long_responses/users.txt", "long_responses/orders.txt"],
   outputFile: "orders-with-customers.json"
@@ -308,25 +304,6 @@ rows = [{'category': k, 'count': v['count'], 'total': v['total']}
 
 with open(sys.argv[-1], 'w') as f:
     json.dump({'rows': rows}, f)
-```
-
-### Node.js Alternative
-
-When Python isn't available or you prefer JavaScript:
-
-**Node:**
-```javascript
-const fs = require('fs');
-const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf-8'));
-
-const rows = data.items.map(item => ({
-  id: item.id,
-  title: item.title,
-  status: item.state,
-  created: item.created_at,
-}));
-
-fs.writeFileSync(process.argv.at(-1), JSON.stringify({ rows }));
 ```
 
 ## Security & Constraints
@@ -363,7 +340,7 @@ Does the user need to export/download?
 ### Error Handling in Scripts
 
 - Always validate input data exists before processing
-- Use `try/except` (Python) or `try/catch` (Node) for JSON parsing
+- Use `try/except` for JSON parsing
 - Write partial results if possible — some data is better than an error
 - Keep scripts concise — complex logic is harder to debug in the 30s timeout
 

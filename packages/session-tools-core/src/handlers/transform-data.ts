@@ -1,7 +1,7 @@
 /**
  * Transform Data Handler
  *
- * Transforms data files using Python/Node scripts for
+ * Transforms data files using Python scripts for
  * datatable/spreadsheet/html-preview blocks.
  *
  * Runs scripts in an isolated subprocess with sensitive env vars stripped.
@@ -17,9 +17,9 @@ import { tmpdir } from 'node:os';
 import { createScriptRuntimeEnv } from '../runtime/sandbox-env.ts';
 import { isPathWithinDirectory, isPathWithinDirectoryForCreation } from '../runtime/path-security.ts';
 import { resolveScriptRuntime } from '../runtime/resolve-script-runtime.ts';
+import { killProcessTree } from '../runtime/process-tree.ts';
 
 export interface TransformDataArgs {
-  language: 'python3' | 'node';
   script: string;
   inputFiles: string[];
   outputFile: string;
@@ -83,23 +83,19 @@ export async function handleTransformData(
   }
 
   // Write script to temp file
-  const ext = args.language === 'python3' ? '.py' : '.js';
-  const tempScript = join(tmpdir(), `craft-transform-${ctx.sessionId}-${Date.now()}${ext}`);
+  const tempScript = join(tmpdir(), `craft-transform-${ctx.sessionId}-${Date.now()}.py`);
   writeFileSync(tempScript, args.script, 'utf-8');
 
   try {
     // Build command from shared runtime resolver
-    const runtime = resolveScriptRuntime(args.language);
+    const runtime = resolveScriptRuntime();
     const cmd = runtime.command;
     const spawnArgs = [...runtime.argsPrefix, tempScript, ...resolvedInputs, resolvedOutput];
 
     // Strip sensitive env vars + redirect runtime cache/temp paths to session data dir.
     // The runtime's own env (Electron-as-Node) is merged on top.
     const env = {
-      ...createScriptRuntimeEnv({
-        language: args.language,
-        dataDir,
-      }),
+      ...createScriptRuntimeEnv({ dataDir }),
       ...runtime.env,
     };
 
@@ -111,6 +107,7 @@ export async function handleTransformData(
         cwd: dataDir,
         env,
         stdio: ['ignore', 'pipe', 'pipe'],
+        detached: process.platform !== 'win32',
       });
 
       let stdout = '';
@@ -119,7 +116,7 @@ export async function handleTransformData(
 
       const killTimer = setTimeout(() => {
         timedOut = true;
-        child.kill('SIGKILL');
+        killProcessTree(child, 'SIGKILL');
       }, TRANSFORM_DATA_TIMEOUT_MS);
 
       child.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });

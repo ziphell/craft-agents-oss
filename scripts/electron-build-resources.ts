@@ -18,10 +18,11 @@
  *   `files: resources/pii-models/**`, which is where `model-dir.ts` looks in a package
  *   (`<app>/resources/pii-models/electra-kd`). Copying it into `dist/resources` as well packed
  *   the 12.3 MB model twice.
- * - **`bin/<platform>-<arch>/` is packed.** It holds `uv`, the Python **script runtime** — for
- *   scripts the person writes (`transform_data`, `script_sandbox`, an automation), never for the
- *   agent's tools. That is why only `scripts/` is excluded: the tools are JavaScript on Electron's
- *   Node, Python is a capability, and the two reasons are not the same reason.
+ * - **`python/<platform>-<arch>/` is not copied here.** It holds the bundled Python interpreter —
+ *   the runtime for scripts a person writes (`transform_data`, `script_sandbox`, an automation),
+ *   never for the agent's tools. electron-builder ships it through the per-platform
+ *   `extraResources` block; copying it into `dist/resources` as well would pack the same ~60 MB
+ *   interpreter twice.
  */
 
 import { cpSync, existsSync, readdirSync, rmSync } from 'node:fs'
@@ -34,7 +35,7 @@ const srcDir = join(ELECTRON_DIR, 'resources')
 const destDir = join(ELECTRON_DIR, 'dist/resources')
 
 /** Entries under `resources/` that are shipped by their own electron-builder rule, not this copy. */
-const NOT_PACKED = new Set(['scripts', 'bin', 'cli-tools', 'pii-models'])
+const NOT_PACKED = new Set(['scripts', 'bin', 'python', 'cli-tools', 'pii-models'])
 
 if (!existsSync(srcDir)) {
   console.log('⚠️ No resources directory found')
@@ -50,8 +51,8 @@ for (const entry of readdirSync(srcDir, { withFileTypes: true })) {
 }
 
 // `bin/`: the wrappers only. A **platform** directory under it (`win32-x64/`, `darwin-arm64/`)
-// holds `uv` and ships through the per-platform `extraResources` block — copying it here as well
-// would put 62 MB of the same runtime into the package twice.
+// holds adb and ships through the per-platform `extraResources` block — copying it here as well
+// would put the same binary into the package twice.
 const binDir = join(srcDir, 'bin')
 if (existsSync(binDir)) {
   for (const entry of readdirSync(binDir, { withFileTypes: true })) {

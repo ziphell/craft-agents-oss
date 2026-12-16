@@ -130,6 +130,7 @@ import { formatPathsToRelative, formatToolInputPaths, perf, encodeIconToDataUrlA
 import { loadAllSkills, loadSkillBySlug, invalidateSkillsCache, type LoadedSkill } from '@craft-agent/shared/skills'
 import { invalidateContextFileCache } from '@craft-agent/shared/prompts/system'
 import { getToolIconsDir, getMiniModel, modelSupportsImages, resolveImageModel } from '@craft-agent/shared/config'
+import { getEnvSnapshotVersion } from '@craft-agent/shared/config/env-snapshot'
 import { getDefaultSummarizationModel } from '@craft-agent/shared/config/models'
 import type { SummarizeCallback, MaskTextCallback } from '@craft-agent/shared/sources'
 import { type ThinkingLevel, DEFAULT_THINKING_LEVEL, normalizeThinkingLevel } from '@craft-agent/shared/agent/thinking-levels'
@@ -1088,6 +1089,12 @@ interface ManagedSession {
    * the agent must be disposed + recreated rather than refreshed in place.
    */
   backendRestartSignature?: string
+  /**
+   * Environment snapshot version the live agent subprocess was spawned with.
+   * When the host's PATH/proxy snapshot changes, the next idle send disposes
+   * the subprocess so the following one inherits the new environment.
+   */
+  backendEnvVersion?: number
   // Whether the previous turn was interrupted (for context injection on next message).
   // Ephemeral — not persisted to disk. Cleared after one-shot injection.
   wasInterrupted?: boolean
@@ -4592,6 +4599,7 @@ export class SessionManager implements ISessionManager {
     managed.agentReadyResolve = undefined
     managed.backendRuntimeSignature = undefined
     managed.backendRestartSignature = undefined
+    managed.backendEnvVersion = undefined
     unregisterSessionScopedToolCallbacks(sessionId)
   }
 
@@ -4655,14 +4663,18 @@ export class SessionManager implements ISessionManager {
     }
     const runtimeSignature = buildBackendRuntimeSignature(sigInput)
     const restartSignature = buildRestartRequiredSignature(sigInput)
+    const currentEnvVersion = getEnvSnapshotVersion()
+    const envStale = managed.backendEnvVersion !== undefined
+      && managed.backendEnvVersion !== currentEnvVersion
 
     if (!managed.backendRuntimeSignature || !managed.backendRestartSignature) {
       managed.backendRuntimeSignature = runtimeSignature
       managed.backendRestartSignature = restartSignature
+      if (managed.backendEnvVersion === undefined) managed.backendEnvVersion = currentEnvVersion
       return
     }
 
-    const restartRequired = managed.backendRestartSignature !== restartSignature
+    const restartRequired = managed.backendRestartSignature !== restartSignature || envStale
     const runtimeChanged = managed.backendRuntimeSignature !== runtimeSignature
 
     if (!restartRequired && !runtimeChanged) return
@@ -4706,8 +4718,14 @@ export class SessionManager implements ISessionManager {
     reason: string,
   ): Promise<void> {
     if (restartRequired) {
-      sessionLog.info(`Restart-required field changed for session ${managed.id}; recreating backend runtime (${reason})`)
-      await this.disposeManagedAgentRuntime(managed, 'restart-required runtime change')
+      const envStale = managed.backendEnvVersion !== undefined
+        && managed.backendEnvVersion !== getEnvSnapshotVersion()
+      sessionLog.info(
+        envStale
+          ? `Environment snapshot changed for session ${managed.id}; recreating backend runtime (${reason})`
+          : `Restart-required field changed for session ${managed.id}; recreating backend runtime (${reason})`,
+      )
+      await this.disposeManagedAgentRuntime(managed, envStale ? 'environment snapshot change' : 'restart-required runtime change')
       return
     }
 
@@ -7307,6 +7325,7 @@ export class SessionManager implements ISessionManager {
       }
       managed.backendRuntimeSignature = runtimeSignature
       managed.backendRestartSignature = restartSignature
+      managed.backendEnvVersion = getEnvSnapshotVersion()
       end()
     }
     return managed.agent

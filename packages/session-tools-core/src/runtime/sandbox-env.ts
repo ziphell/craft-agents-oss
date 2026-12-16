@@ -4,7 +4,6 @@
 
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { ScriptRuntimeLanguage } from './resolve-script-runtime.ts';
 
 /**
  * Env vars stripped from subprocesses to prevent credential leakage.
@@ -36,15 +35,14 @@ export function createSanitizedEnv(baseEnv: NodeJS.ProcessEnv = process.env): No
 }
 
 export interface ScriptRuntimeEnvOptions {
-  language: ScriptRuntimeLanguage;
   dataDir: string;
 }
 
 /**
  * Build a sanitized subprocess env with runtime-local cache/temp paths.
  *
- * For Python/uv, redirect caches away from home-directory defaults (e.g. ~/.cache/uv)
- * into the writable session data directory so sandboxed execution remains reliable.
+ * Redirects bytecode caches into the writable session data directory so the bundled
+ * (read-only) interpreter tree is never written to.
  */
 export function createScriptRuntimeEnv(
   options: ScriptRuntimeEnvOptions,
@@ -61,19 +59,17 @@ export function createScriptRuntimeEnv(
   env.TMP = tmpDir;
   env.TEMP = tmpDir;
 
-  if (options.language === 'python3') {
-    const uvCacheDir = join(dataDir, '.uv-cache');
-    const xdgCacheHome = join(dataDir, '.cache');
-    const pythonPyCachePrefix = join(dataDir, '.pycache');
+  const pythonPyCachePrefix = join(dataDir, '.pycache');
+  mkdirSync(pythonPyCachePrefix, { recursive: true });
+  env.PYTHONPYCACHEPREFIX = pythonPyCachePrefix;
 
-    mkdirSync(uvCacheDir, { recursive: true });
-    mkdirSync(xdgCacheHome, { recursive: true });
-    mkdirSync(pythonPyCachePrefix, { recursive: true });
-
-    env.UV_CACHE_DIR = uvCacheDir;
-    env.XDG_CACHE_HOME = xdgCacheHome;
-    env.PYTHONPYCACHEPREFIX = pythonPyCachePrefix;
-  }
+  // A host PYTHONHOME would point the bundled interpreter at the wrong stdlib, and
+  // packages in the user's site (~/.local) must not shadow the app venv's.
+  delete env.PYTHONHOME;
+  env.PYTHONNOUSERSITE = '1';
+  // Keep script output/files UTF-8 on Windows (defaults to the ANSI code page).
+  env.PYTHONUTF8 = '1';
+  env.PYTHONIOENCODING = 'utf-8';
 
   return env;
 }

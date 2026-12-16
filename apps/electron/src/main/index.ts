@@ -10,6 +10,9 @@ import { writeFile } from 'node:fs/promises'
 import { dirname, extname, basename } from 'node:path'
 import * as Sentry from '@sentry/electron/main'
 import { redactSensitiveHeadersInPlace, redactSensitiveKeysInPlace } from '@craft-agent/shared/utils'
+import { preparePythonRuntimeEnv } from '@craft-agent/shared/utils/python-runtime'
+import { ensureCraftPythonShim, ensurePythonFallbackShims, runtimeShimsDir } from '@craft-agent/shared/utils/runtime-shims'
+import { startRuntimeEnv } from './runtime-env'
 
 // Initialize Sentry error tracking as early as possible after app import.
 // Only enabled in production (packaged) builds to avoid noise during development.
@@ -76,7 +79,7 @@ if (persistedUiLanguage) {
 const machineId = createHash('sha256').update(hostname() + homedir()).digest('hex').slice(0, 16)
 Sentry.setUser({ id: machineId })
 
-import { join, delimiter, isAbsolute } from 'path'
+import { join, isAbsolute } from 'path'
 import { createWriteStream, existsSync, readFileSync } from 'fs'
 import { Readable } from 'stream'
 import { pipeline } from 'stream/promises'
@@ -242,12 +245,6 @@ if (isDebugMode) {
   // Where the Python reference implementations of the tools live. Nothing in the app resolves it
   // (the tools are Bun bundles now) and it is not packaged; it is advertised for a developer.
   const scriptsDir = join(resourcesBase, 'resources', 'scripts')
-  // `uv` — the Python **script** runtime, for scripts the person writes. Separate from the tools on
-  // purpose: removing it would break `transform_data language:"python3"` and automation scripts.
-  // The tools do not need it.
-  const platformKey = `${process.platform}-${process.arch}`
-  const uvPlatformDir = join(binDir, platformKey)
-  const uvBinary = join(uvPlatformDir, process.platform === 'win32' ? 'uv.exe' : 'uv')
 
   // Runtime resolver hints for shared session tools
   process.env.CRAFT_IS_PACKAGED = app.isPackaged ? '1' : '0'
@@ -265,14 +262,28 @@ if (isDebugMode) {
   process.env.CRAFT_CLI_TOOLS = cliToolsDir
   process.env.CRAFT_SCRIPTS = scriptsDir
 
-  // The Python script runtime, when this build carries one. `uv` downloads its interpreter on first
-  // use, so a packaged build that has it can run a script offline only after one run; without it,
-  // `python3` answers "unavailable" rather than failing in a spawn.
-  if (existsSync(uvBinary)) {
-    process.env.CRAFT_UV = uvBinary
-  } else if (!app.isPackaged) {
-    process.env.CRAFT_UV = 'uv'
+  // Python script runtime: the interpreter ships inside the app (`resources/python/`); a writable
+  // app-level venv in our config dir is shared by Bash and the script tools, so pip installs never
+  // touch signed app files and nothing is downloaded at runtime.
+  const inheritedPath = process.env.PATH ?? ''
+  const pythonRuntime = preparePythonRuntimeEnv()
+  if (!pythonRuntime.ready) {
+    mainLog.warn('Python runtime unavailable:', pythonRuntime.error)
   }
+  // Original PATH = tool wrappers (img-tool, …), explicit runtime shim (`craft-python`),
+  // then the OS base PATH. The app's Python venv is only a fallback: it joins
+  // PATH only when the machine has no usable Python of its own, so pyenv/conda/project
+  // environments and the user's own terminals keep their interpreter.
+  // The snapshot refreshes the OS base in the background and bumps its version on change so
+  // long-lived agent subprocesses can be rotated on the next turn.
+  const shimsDir = runtimeShimsDir()
+  const fallbackPythonDir = pythonRuntime.ready ? ensurePythonFallbackShims(pythonRuntime.python) : ''
+  if (pythonRuntime.ready) ensureCraftPythonShim(pythonRuntime.python)
+  startRuntimeEnv({
+    basePath: inheritedPath,
+    overlayPathEntries: [binDir, shimsDir],
+    fallbackPathEntries: pythonRuntime.ready ? [fallbackPythonDir, pythonRuntime.binDir] : [],
+  })
   // The `craft-agent` config CLI (labels, sources, skills, automations, permissions, theme) is an
   // optional part of the build — this checkout does not carry its packages at all. Advertise it only
   // when the entry is really on disk: an env var pointing at a file that is not there turns every
@@ -291,9 +302,6 @@ if (isDebugMode) {
     : join(process.cwd(), 'apps', 'electron', 'resources', 'docs', 'craft-cli.md')
   process.env.CRAFT_CLI_DOC_PATH = process.env.CRAFT_COMMANDS_DOC_PATH
   process.env.CRAFT_AGENT_VERSION = app.getVersion()
-  // `binDir` is where the agent's tools are found by name (img-tool, ical-tool, craft-agent);
-  // the platform directory exposes `uv` for a shell that wants to run Python itself.
-  process.env.PATH = `${binDir}${delimiter}${existsSync(uvPlatformDir) ? `${uvPlatformDir}${delimiter}` : ''}${process.env.PATH}`
 
   // `img-tool` is the canary: it is one of the two bundles `build:cli-tools` writes. Checking a
   // name that no longer exists (this used to ask for `markitdown.mjs`, gone since the Office tools

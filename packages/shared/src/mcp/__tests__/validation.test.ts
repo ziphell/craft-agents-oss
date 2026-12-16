@@ -2,9 +2,24 @@ import { describe, expect, it } from 'bun:test'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { validateStdioMcpConnection } from '../validation.ts'
+import { buildStdioMcpEnv } from '../client.ts'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FIXTURE = (name: string) => join(HERE, 'fixtures', name)
+
+describe('buildStdioMcpEnv', () => {
+  it('strips app credentials but keeps explicit server env overrides', () => {
+    process.env.ANTHROPIC_API_KEY = 'secret-key'
+    try {
+      const env = buildStdioMcpEnv({ CUSTOM_VAR: '1', GITHUB_TOKEN: 'explicit' })
+      expect(env.ANTHROPIC_API_KEY).toBeUndefined()
+      expect(env.CUSTOM_VAR).toBe('1')
+      expect(env.GITHUB_TOKEN).toBe('explicit')
+    } finally {
+      delete process.env.ANTHROPIC_API_KEY
+    }
+  })
+})
 
 describe('validateStdioMcpConnection', () => {
   it(
