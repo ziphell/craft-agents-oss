@@ -124,27 +124,58 @@ function useMediaElementRef(
 }
 
 /**
+ * A frame and the dimensions it was drawn from, so the block can reserve the player's exact box
+ * while the player is unmounted. Without the dimensions the cover and the player can have
+ * different heights, which moves everything below the block as it scrolls in and out of view.
+ */
+interface VideoFrame {
+  frame: string
+  width: number
+  height: number
+}
+
+/**
  * First frames, as small JPEG data URLs, least recently used last.
  *
  * The bound is a count rather than bytes because every entry is a thumbnail-sized JPEG — what a
  * transcript can grow without limit is the number of clips, not the size of one frame.
  */
 const POSTER_CACHE_MAX = 24
-const posters = new Map<string, string>()
-const posterRequests = new Map<string, Promise<string | null>>()
+const posters = new Map<string, VideoFrame>()
+const posterRequests = new Map<string, Promise<VideoFrame | null>>()
 
-function rememberPoster(src: string, dataUrl: string): string {
-  posters.set(src, dataUrl)
+/** Dimensions seen on a mounted player, for clips with no cover (a remote address). */
+const SIZES_CACHE_MAX = 64
+const sizes = new Map<string, { width: number; height: number }>()
+
+function rememberSize(src: string, width: number, height: number): void {
+  if (!src || !width || !height) return
+  sizes.delete(src)
+  sizes.set(src, { width, height })
+  while (sizes.size > SIZES_CACHE_MAX) {
+    const oldest = sizes.keys().next().value
+    if (oldest === undefined) break
+    sizes.delete(oldest)
+  }
+}
+
+function knownSize(src: string): { width: number; height: number } | undefined {
+  return sizes.get(src)
+}
+
+function rememberPoster(src: string, entry: VideoFrame): VideoFrame {
+  posters.set(src, entry)
+  rememberSize(src, entry.width, entry.height)
   while (posters.size > POSTER_CACHE_MAX) {
     const oldest = posters.keys().next().value
     if (oldest === undefined) break
     posters.delete(oldest)
   }
-  return dataUrl
+  return entry
 }
 
 /** A frame already read for this file, moved to the front of the line by the look. */
-function knownPoster(src: string): string | undefined {
+function knownPoster(src: string): VideoFrame | undefined {
   const hit = posters.get(src)
   if (hit === undefined) return undefined
   posters.delete(src)
@@ -178,7 +209,7 @@ function frameDataUrl(video: HTMLVideoElement): string | null {
  * data URL can be taken. A file whose codec will not decode, or a remote host that refuses CORS,
  * simply has no cover; the caller falls back to the icon.
  */
-async function readFirstFrame(src: string, url: string): Promise<string | null> {
+async function readFirstFrame(src: string, url: string): Promise<VideoFrame | null> {
   const video = document.createElement('video')
   try {
     video.crossOrigin = 'anonymous'
@@ -217,7 +248,7 @@ async function readFirstFrame(src: string, url: string): Promise<string | null> 
     if (!video.videoWidth || !video.videoHeight) return null
 
     const frame = frameDataUrl(video)
-    return frame ? rememberPoster(src, frame) : null
+    return frame ? rememberPoster(src, { frame, width: video.videoWidth, height: video.videoHeight }) : null
   } catch {
     return null
   } finally {
@@ -228,8 +259,8 @@ async function readFirstFrame(src: string, url: string): Promise<string | null> 
 }
 
 /** The cover for a clip: the cached frame, or a read that lands after it is drawn. */
-function useVideoPoster(src: string | null, url: string | null, enabled: boolean): string | null {
-  const [poster, setPoster] = React.useState<string | null>(() => (src ? posters.get(src) ?? null : null))
+function useVideoPoster(src: string | null, url: string | null, enabled: boolean): VideoFrame | null {
+  const [poster, setPoster] = React.useState<VideoFrame | null>(() => (src ? posters.get(src) ?? null : null))
 
   React.useEffect(() => {
     if (!src) {
@@ -291,10 +322,12 @@ export function MarkdownMediaBlock({
    * The source is stored with the frame rather than reset by an effect: a block whose `src` changes
    * renders once with the old state, and an old picture under a new clip is a flash nobody asked for.
    */
-  const [held, setHeld] = React.useState<{ src: string; frame: string } | null>(null)
+  const [held, setHeld] = React.useState<{ src: string } & VideoFrame | null>(null)
   /** The last capture, so leaving the element without moving does not encode the same frame twice. */
-  const heldRef = React.useRef<{ src: string; frame: string; at: number } | null>(null)
+  const heldRef = React.useRef<{ src: string; at: number } & VideoFrame | null>(null)
   const heldFrameTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  /** Size read from a mounted player, for a clip whose cover is not available (a remote address). */
+  const [measured, setMeasured] = React.useState<{ src: string; width: number; height: number } | null>(null)
   const remote = !!src && isRemoteSource(src)
   const online = !!src && /^https?:\/\//i.test(src)
   const source = src ? (remote ? src : mediaUrl(src)) : null
@@ -304,10 +337,12 @@ export function MarkdownMediaBlock({
   /** Keep the frame the player is on, filed under the clip it belongs to. */
   const captureHeldFrame = (media: HTMLMediaElement, frameSrc: string) => {
     if (kind !== 'video' || online || media.ended) return
-    const frame = frameDataUrl(media as HTMLVideoElement)
+    const video = media as HTMLVideoElement
+    const frame = frameDataUrl(video)
     if (!frame) return
-    heldRef.current = { src: frameSrc, frame, at: media.currentTime }
-    setHeld({ src: frameSrc, frame })
+    const entry = { frame, width: video.videoWidth, height: video.videoHeight }
+    heldRef.current = { src: frameSrc, at: media.currentTime, ...entry }
+    setHeld({ src: frameSrc, ...entry })
   }
   /**
    * Where this block's clips were left, in seconds — one place per item.
@@ -386,9 +421,36 @@ export function MarkdownMediaBlock({
     setActiveIndex(index)
   }, [])
 
+  /** Keep the size the player reports: a remote clip has no cover, and its box must still hold still. */
+  const handleLoadedMetadata = (media: HTMLMediaElement) => {
+    if (kind === 'video' && src) {
+      const video = media as HTMLVideoElement
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        rememberSize(src, video.videoWidth, video.videoHeight)
+        setMeasured((previous) =>
+          previous && previous.src === src && previous.width === video.videoWidth && previous.height === video.videoHeight
+            ? previous
+            : { src, width: video.videoWidth, height: video.videoHeight },
+        )
+      }
+    }
+    preparePlayback(media)
+  }
+
   // The paused frame wins over the first-frame poster: it is the picture the person stopped on.
   // It is only the cover for the clip it was captured from, never a picture under another one.
-  const cover = held && held.src === src ? held.frame : poster
+  const cover = held && held.src === src ? held : poster
+  // The box is sized by the clip's own dimensions in every state — player, cover, or icon — so
+  // mounting and unmounting the player as it scrolls past never changes the block's height.
+  const dimensions: { width: number; height: number } | null =
+    kind === 'video'
+      ? cover ??
+        (measured && measured.src === src ? measured : null) ??
+        (src ? knownSize(src) ?? null : null)
+      : null
+  const videoBoxStyle: React.CSSProperties | undefined = dimensions
+    ? { aspectRatio: `${dimensions.width} / ${dimensions.height}`, maxHeight: 420 }
+    : undefined
 
   return (
     <div
@@ -428,41 +490,45 @@ export function MarkdownMediaBlock({
 
       {drawPlayer ? (
         kind === 'video' ? (
-          <video
-            ref={mediaElementRef}
-            key={source}
-            src={source ?? undefined}
-            // A served file is read back into a canvas for the paused frame, which needs a CORS
-            // request (`media-host` answers `*`). A remote address is left alone: playback must
-            // not start depending on whether that host sends the header.
-            crossOrigin={online ? undefined : 'anonymous'}
-            poster={cover ?? undefined}
-            controls
-            controlsList="nodownload noremoteplayback"
-            preload="metadata"
-            playsInline
-            className="max-h-[420px] w-full bg-black"
-            onLoadedMetadata={(event) => preparePlayback(event.currentTarget)}
-            onPlay={(event) => {
-              takeOver(event.currentTarget)
-              setIsPlaying(true)
-            }}
-            onPause={(event) => {
-              setIsPlaying(false)
-              rememberHeldFrame(event.currentTarget)
-            }}
-            onSeeked={(event) => {
-              // A scrub that settles while paused is the picture the person chose — even without
-              // ever pressing play. Debounced, so dragging does not encode a frame per pixel.
-              const media = event.currentTarget
-              if (!media.paused) return
-              if (heldFrameTimer.current) clearTimeout(heldFrameTimer.current)
-              heldFrameTimer.current = setTimeout(() => rememberHeldFrame(media), 250)
-            }}
-            onEnded={() => setIsPlaying(false)}
-          />
+          <div className="relative w-full bg-black" style={videoBoxStyle}>
+            <video
+              ref={mediaElementRef}
+              key={source}
+              src={source ?? undefined}
+              // A served file is read back into a canvas for the paused frame, which needs a CORS
+              // request (`media-host` answers `*`). A remote address is left alone: playback must
+              // not start depending on whether that host sends the header.
+              crossOrigin={online ? undefined : 'anonymous'}
+              poster={cover?.frame}
+              controls
+              controlsList="nodownload noremoteplayback"
+              preload="metadata"
+              playsInline
+              className={videoBoxStyle ? 'h-full w-full object-contain' : 'max-h-[420px] w-full bg-black'}
+              onLoadedMetadata={(event) => handleLoadedMetadata(event.currentTarget)}
+              onPlay={(event) => {
+                takeOver(event.currentTarget)
+                setIsPlaying(true)
+              }}
+              onPause={(event) => {
+                setIsPlaying(false)
+                rememberHeldFrame(event.currentTarget)
+              }}
+              onSeeked={(event) => {
+                // A scrub that settles while paused is the picture the person chose — even without
+                // ever pressing play. Debounced, so dragging does not encode a frame per pixel.
+                const media = event.currentTarget
+                if (!media.paused) return
+                if (heldFrameTimer.current) clearTimeout(heldFrameTimer.current)
+                heldFrameTimer.current = setTimeout(() => rememberHeldFrame(media), 250)
+              }}
+              onEnded={() => setIsPlaying(false)}
+            />
+          </div>
         ) : (
-          <div className="px-3 py-4">
+          // Same height as the offscreen cover below: mounting and unmounting the player while
+          // scrolling must not move the message, or the scroll position jumps under the reader.
+          <div className="flex h-[120px] items-center px-3">
             <audio
               ref={mediaElementRef}
               key={source}
@@ -482,16 +548,22 @@ export function MarkdownMediaBlock({
           </div>
         )
       ) : cover ? (
-        <img
-          src={cover}
-          alt={title}
-          className="max-h-[420px] w-full bg-black object-contain"
-          draggable={false}
-        />
+        <div className="relative w-full bg-black" style={videoBoxStyle}>
+          <img
+            src={cover.frame}
+            alt={title}
+            className={videoBoxStyle ? 'h-full w-full object-contain' : 'max-h-[420px] w-full bg-black object-contain'}
+            draggable={false}
+          />
+        </div>
       ) : (
         <div
           title={blocked ? src : undefined}
-          className="flex h-[120px] items-center justify-center gap-2 text-muted-foreground"
+          className={cn(
+            'flex items-center justify-center gap-2 text-muted-foreground',
+            videoBoxStyle ? 'w-full' : 'h-[120px]',
+          )}
+          style={videoBoxStyle}
         >
           <Icon className="h-5 w-5" />
           <span className="truncate text-[13px]">{title}</span>
