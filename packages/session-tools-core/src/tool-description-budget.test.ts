@@ -2,7 +2,12 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { OFFICE_DOMAINS } from './office-domains.ts'
-import { TOOL_DESCRIPTIONS } from './tool-defs.ts'
+import {
+  TOOL_BRIEF_CAPABILITY,
+  TOOL_DESCRIPTIONS,
+  composeToolDescription,
+  getToolDefsAsJsonSchema,
+} from './tool-defs.ts'
 
 /**
  * A tool description is paid for by **every session**, whether or not the tool is used: it sits in
@@ -73,6 +78,38 @@ describe('tool description budgets', () => {
         seen.set(command, door.toolName)
       }
     }
+  })
+})
+
+describe('capability-gated brief paragraphs', () => {
+  it('keeps inline-tag paragraphs out of the base tts_tool brief and adds one provider at a time', () => {
+    expect(TOOL_DESCRIPTIONS.tts_tool).not.toContain('inline tags')
+    expect(composeToolDescription('tts_tool', TOOL_DESCRIPTIONS.tts_tool)).toBe(
+      TOOL_DESCRIPTIONS.tts_tool,
+    )
+    const volcano = composeToolDescription('tts_tool', TOOL_DESCRIPTIONS.tts_tool, [
+      TOOL_BRIEF_CAPABILITY.ttsVolcengineInlineTags,
+    ])
+    expect(volcano).toContain('火山 Seed TTS 3.0')
+    expect(volcano).toContain('help inline-tags')
+
+    const bailian = composeToolDescription('tts_tool', TOOL_DESCRIPTIONS.tts_tool, [
+      TOOL_BRIEF_CAPABILITY.ttsBailianInlineTags,
+    ])
+    expect(bailian).toContain('百炼 Qwen-Audio-TTS')
+    expect(bailian).toContain('30-tag')
+    expect(bailian).not.toContain('With 火山 Seed TTS 3.0')
+  })
+
+  it('the JSON schema builder appends a paragraph only when its capability is reported', () => {
+    const brief = (capabilities?: string[]) =>
+      getToolDefsAsJsonSchema({
+        prefix: 'mcp__session__',
+        ...(capabilities ? { briefCapabilities: capabilities } : {}),
+      }).find(def => def.name === 'mcp__session__tts_tool')!.description
+    expect(brief()).not.toContain('inline tags')
+    expect(brief([TOOL_BRIEF_CAPABILITY.ttsVolcengineInlineTags])).toContain('火山 Seed TTS 3.0')
+    expect(brief([TOOL_BRIEF_CAPABILITY.ttsBailianInlineTags])).toContain('百炼 Qwen-Audio-TTS')
   })
 })
 

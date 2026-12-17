@@ -36,7 +36,8 @@ import {
 import { getSessionScopedToolCallbacks } from './session-scoped-tool-callback-registry.ts'
 import { asrReady } from '../media/asr.ts'
 import { omniReady, omniUsesConnection } from '../media/omni.ts'
-import { ttsReady } from '../media/tts.ts'
+import { readTtsConfig, ttsReady } from '../media/tts.ts'
+import { TOOL_BRIEF_CAPABILITY } from '@craft-agent/session-tools-core'
 
 export interface ToolSurfaceState {
   /** `browser_tool`: the switch is on (or was, earlier in this session) and this host has a browser. */
@@ -201,6 +202,24 @@ export function getToolSurfaceState(sessionId: string): ToolSurfaceState {
     sourceResources: latch(sessionId, sourceResourceToolLatches, hasSourceResources),
     sourcePrompts: latch(sessionId, sourcePromptToolLatches, hasSourcePrompts),
   }
+}
+
+/**
+ * Capabilities that add optional paragraphs to session-tool briefs this turn.
+ *
+ * Read live, not latched: switching the speech provider changes the brief on the next prompt, and
+ * a session whose provider cannot read inline tags never sees that paragraph. Both backends call
+ * this, so their tool lists agree.
+ */
+export function getToolBriefCapabilities(): string[] {
+  const capabilities: string[] = []
+  const provider = readTtsConfig().config.provider
+  if (provider === 'volcengine') {
+    capabilities.push(TOOL_BRIEF_CAPABILITY.ttsVolcengineInlineTags)
+  } else if (provider === 'bailian') {
+    capabilities.push(TOOL_BRIEF_CAPABILITY.ttsBailianInlineTags)
+  }
+  return capabilities
 }
 
 /**

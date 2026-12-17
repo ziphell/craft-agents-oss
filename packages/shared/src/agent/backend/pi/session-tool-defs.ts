@@ -33,6 +33,7 @@ export function getSessionToolProxyDefs(
   hasProject?: boolean,
   hasDevices?: boolean,
   sourceDoors?: SourceDoorFlags,
+  briefCapabilities?: readonly string[],
 ): SessionToolProxyDef[] {
   return getToolDefsAsJsonSchema({
     prefix: 'mcp__session__',
@@ -47,5 +48,7 @@ export function getSessionToolProxyDefs(
     // Same two gates as the Claude factory: no published resources, no resource tools.
     hasSourceResources: sourceDoors?.resources,
     hasSourcePrompts: sourceDoors?.prompts,
+    // Same capability paragraphs as the Claude factory, so both advertise the same brief.
+    briefCapabilities,
   });
 }

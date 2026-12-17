@@ -1,6 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import { synthesizeSpeech } from '../tts.ts'
-import { DEFAULT_TTS_CONFIG, type TtsConfig } from '../tts-config.ts'
+import {
+  BAILIAN_MODELS,
+  DEFAULT_TTS_CONFIG,
+  bailianVoices,
+  defaultBailianVoice,
+  normalizeTtsConfig,
+  type TtsConfig,
+} from '../tts-config.ts'
 
 /** A minimal Volcengine streaming response: one read, then done. */
 function streamResponse(lines: string[], status = 200, detail = ''): Response {
@@ -119,6 +126,18 @@ describe('synthesizeSpeech', () => {
     expect(calls[1]).toBe('https://cdn.example/out.mp3')
   })
 
+  test('plus models are offered and default to a voice they own', () => {
+    expect(BAILIAN_MODELS).toContain('qwen-audio-3.1-tts-plus')
+    expect(BAILIAN_MODELS).toContain('qwen-audio-3.0-tts-plus')
+    for (const model of ['qwen-audio-3.1-tts-plus', 'qwen-audio-3.0-tts-plus']) {
+      const voice = defaultBailianVoice(model)
+      expect(bailianVoices(model).map((entry) => entry.id)).toContain(voice)
+      const normalized = normalizeTtsConfig({ provider: 'bailian', model, workspaceId: 'ws' })
+      expect(normalized.model).toBe(model)
+      expect(normalized.voiceId).toBe(voice)
+    }
+  })
+
   test('Bailian without a workspace id is refused in words', async () => {
     const result = await synthesizeSpeech({
       text: '你好',
@@ -171,6 +190,37 @@ describe('synthesizeSpeech', () => {
       voice: 'alloy',
       response_format: 'mp3',
       speed: 1,
+    })
+  })
+
+  test('Volcengine request pins the 82-tag tier and keeps the voice settings', async () => {
+    const audio = Buffer.from([1, 2]).toString('base64')
+    let seenBody: Record<string, unknown> = {}
+    const fetchImpl = async (_url: string, init?: RequestInit) => {
+      seenBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      return streamResponse([
+        encoder({ event: 'ready' }),
+        encoder({ event: 'audio', audio }),
+        encoder({ event: 'final', is_final: true, reason: 'TTS_STREAM_FINAL_REASON_CLOSED' }),
+      ])
+    }
+
+    const result = await synthesizeSpeech({
+      text: '你好',
+      speed: 1.2,
+      instructions: ['温柔自然'],
+      config: DEFAULT_TTS_CONFIG,
+      apiKey: 'test-key',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+
+    expect(result.ok).toBe(true)
+    expect(seenBody).toMatchObject({
+      text: '你好',
+      model_id: 'doubao-seed-tts-3.0',
+      enable_subtitle: true,
+      output_format: { format: 'mp3', sample_rate: 48_000, bit_rate: 160_000 },
+      voice_settings: { speed: 1.2, instructions: ['温柔自然'], fidelity_boost: false },
     })
   })
 

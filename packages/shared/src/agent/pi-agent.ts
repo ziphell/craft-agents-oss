@@ -104,7 +104,7 @@ import { applyGuardedModeCheck, needsGuardedModeCheck } from './core/guarded-mod
 import { dirtyDocuments } from '../office/open-documents.ts';
 import { getRtkPath } from './core/rtk-detector.ts';
 import { getRtkEnabled, getRtkExcludeCommands, getBrowserToolEnabled, getComputerUseEnabled, getAndroidUseEnabled } from '../config/storage.ts';
-import { filterSessionToolDefsForSurface, getToolSurfaceState } from './tool-surface.ts';
+import { filterSessionToolDefsForSurface, getToolBriefCapabilities, getToolSurfaceState } from './tool-surface.ts';
 
 /** How long a document that would not save is left alone before it is asked again. */
 const FLUSH_RETRY_MS = 30_000;
@@ -1040,6 +1040,7 @@ export class PiAgent extends BaseAgent {
         // The two source families, latched like the rest: a source publishing its first resource
         // opens the door on the next prompt, and only compaction closes it again.
         { resources: surface.sourceResources, prompts: surface.sourcePrompts },
+        getToolBriefCapabilities(),
       ),
       surface,
     );

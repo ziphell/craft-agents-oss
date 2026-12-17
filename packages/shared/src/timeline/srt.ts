@@ -152,6 +152,81 @@ export function overlaysFromCues(
   }))
 }
 
+/** One spoken word with its clock in the audio, from a TTS provider's alignment stream. */
+export interface TimedWord {
+  word: string
+  start: number
+  end: number
+}
+
+export interface WordCueOptions {
+  /** Soft cap on a cue's characters; punctuation included. Default 16. */
+  maxChars?: number
+  /** Cap on a cue's duration in seconds; 0 turns the cap off. Default 3. */
+  maxDuration?: number
+}
+
+const SENTENCE_END = /[。！？!?…；;]+$/
+const SOFT_BREAK = /[，,、：:]+$/
+const SPACE_BETWEEN = /[A-Za-z0-9]$/
+const SPACE_BEFORE = /^[A-Za-z0-9]/
+
+/** Join spoken tokens: a space only between two Latin words, never around CJK or punctuation. */
+function joinToken(text: string, token: string): string {
+  if (!text) return token
+  return SPACE_BETWEEN.test(text) && SPACE_BEFORE.test(token) ? `${text} ${token}` : text + token
+}
+
+/**
+ * Spoken words with their own clocks become subtitle cues that follow the actual speech.
+ *
+ * Cues close at sentence punctuation (or a newline inside a word), and otherwise break on comma
+ * punctuation or before the next word would pass `maxChars` / `maxDuration`, so a long sentence
+ * stays readable instead of running to the end of the audio as one line.
+ */
+export function cuesFromWords(
+  words: readonly TimedWord[],
+  options: WordCueOptions = {},
+): SubtitleCue[] {
+  const maxChars = Math.max(1, Math.floor(options.maxChars ?? 16))
+  const maxDuration = Math.max(0, options.maxDuration ?? 3)
+  const cues: SubtitleCue[] = []
+  let current: TimedWord[] = []
+  let text = ''
+  let start = 0
+  let end = 0
+  const flush = () => {
+    const spoken = text.trim()
+    if (spoken && end > start) cues.push({ start, end, text: spoken })
+    current = []
+    text = ''
+  }
+  for (const raw of words) {
+    const token = raw.word.replace(/\r?\n/g, ' ').trim()
+    if (!token || !Number.isFinite(raw.start) || !Number.isFinite(raw.end)) continue
+    if (!(raw.end > raw.start)) continue
+    if (current.length > 0) {
+      const nextText = joinToken(text, token)
+      const tooWide = nextText.length > maxChars
+      const tooLong = maxDuration > 0 && raw.end - start > maxDuration
+      if (tooWide || tooLong) flush()
+    }
+    if (current.length === 0) {
+      start = raw.start
+      text = token
+    } else {
+      text = joinToken(text, token)
+    }
+    current.push({ word: token, start: raw.start, end: raw.end })
+    end = raw.end
+    const newline = /\r?\n/.test(raw.word)
+    if (newline || SENTENCE_END.test(token)) flush()
+    else if (SOFT_BREAK.test(token) && text.trim().length >= Math.ceil(maxChars / 2)) flush()
+  }
+  flush()
+  return cues.sort((left, right) => left.start - right.start)
+}
+
 /** A caption cue. Titles and 花字 are `text` items and are never written as dialogue. */
 export const isSubtitleOverlay = (overlay: EditOverlay): boolean => overlay.kind === 'caption'
 

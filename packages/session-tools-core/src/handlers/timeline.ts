@@ -111,6 +111,7 @@ import {
 } from '@craft-agent/shared/timeline/document'
 import {
   normalizeOverlay,
+  isTextOverlay,
   isTextPreset,
   resolveOverlayVolume,
   TEXT_ANIMATIONS,
@@ -244,7 +245,10 @@ const HELP = [
   '                                        1–50 ops, applied whole or not at all',
   '  voice --text "…" | --text-file <path> [--voice <id>] [--language zh-CN|…] [--speed 0.5-2]',
   '         [--instructions "温柔自然,热情"] [--track <id>] [--at <s>] [--subtitles [--replace]]',
-  '                                        火山 Seed TTS → an audio track, optionally with captions',
+  '         [--srt [<path>]] [--json]',
+  '                                        火山 Seed TTS → an audio track, optionally with captions;',
+  '                                        --srt writes the cues beside the audio (or at <path>);',
+  '                                        --json returns start, duration, end, clip id, cues and srt',
   '',
   'Output',
   '  export [--out <path>] [--container mp4|webm|mp3] [--audio-only] [--from <s> --to <s>]',
@@ -286,7 +290,12 @@ const HELP = [
   '  caption batch to one track, and each track exports its own SRT.',
   '  Voice-over: `voice --text "…" [--voice <id>] [--speed 1.0] [--instructions "温柔自然"]`',
   '  — 火山 Seed TTS writes the file and places it on an audio track; `--subtitles` also lays',
-  '  the script down. Duck the music under it with `apply_ducking` afterwards.',
+  '  the script down; `--srt [<path>]` writes a local .srt; `--json` returns start/duration/end,',
+  '  clip id and cues. Duck the music under it with `apply_ducking` afterwards.',
+  '  Text overlays wrap and shrink themselves: balanced lines (no orphan character, no split',
+  '  Latin word, no closing punctuation at a line start), captions and the subtitle preset at',
+  '  most 2 lines, font shrinking from the declared size down to 60% only when the box cannot',
+  '  hold the text. Write full sentences and pick a box/style; do not hand-wrap lines.',
   '',
   'Time',
   '  Times are seconds (float), never frames. A batch snaps timeline values — clip start,',
@@ -385,10 +394,12 @@ const HELP_DETAIL = [
   '                                        source seconds through that clip’s window and speed',
   '  voice --text "…" | --text-file <path> [--voice <id>] [--language zh-CN|…]',
   '        [--speed 0.5-2] [--instructions "温柔自然,…"] [--track <id>] [--at <s>]',
-  '        [--subtitles [--replace]]',
+  '        [--subtitles [--replace]] [--srt [<path>]] [--json]',
   '                                        synthesize with 火山 Seed TTS, write the mp3 under',
   '                                        timelines/assets, and place it on an audio track; --subtitles',
-  '                                        splits the script across the audio as caption lines',
+  '                                        lays cues on the speech clocks (word alignment when the',
+  '                                        provider returns it); --srt writes those cues to a local',
+  '                                        .srt; --json returns start/duration/end, cues and srt',
   '  fcpxml [--file <path>] [--out <path>]',
   '                                        the timeline as FCPXML for FCP / Resolve / Premiere',
   '  jianying [--file <path>] [--flavor jianying|capcut] [--name <draft>] [--json]',
@@ -451,6 +462,11 @@ const HELP_DETAIL = [
   'A text overlay can arrive and leave — `animation: { preset, inDuration?, outDuration? }` with',
   'fade / slide-left / slide-right / slide-up / slide-down / scale / typewriter — and `state` prints',
   'the preset it carries. Preview and export evaluate the same formula.',
+  'Text layout is automatic: lines are balanced (no orphan last character, Latin words stay whole,',
+  'closing punctuation never starts a line); captions and the `subtitle` preset take at most two',
+  'lines; the font shrinks from `style.fontSize` down to 60% only when the box cannot hold the',
+  'text, and past that the last line is ellipsized. Preview, snapshot and export share this, so',
+  'write whole sentences and choose the box/font rather than hand-inserting line breaks.',
   'A text overlay may also name a 花字 template instead of hand-writing a style: `add_overlay` with',
   '"template": "<id>" (neon, impact, badge, lower-third, quote, bar, stamp, glow). The catalog is',
   'shared with the panel gallery, so both produce the same overlay; stated fields win.',
@@ -1670,7 +1686,7 @@ function checkTimelineFile(file: string): TimelineCheckReport {
           add({ severity: 'error', code: 'missing-source', path: itemWhere, message: `Media file not found: ${item.src}`, hint: 'Move the file back or replace the item.' })
         }
       }
-      if (item.kind === 'text' && typeof item.text === 'string' && item.text.trim().length === 0) {
+      if (isTextOverlay(item) && typeof item.text === 'string' && item.text.trim().length === 0) {
         add({ severity: 'warning', code: 'empty-text', path: itemWhere, message: 'Text item has no text.' })
       }
       if (item.kind === 'motion' && item.componentId && !builtinMotionSource(item.componentId)) {
@@ -2824,109 +2840,138 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       return fail('--at must be seconds on the timeline.')
     }
 
+    // Target track: the one named, the first audio track, or a new one (created once the take
+    // succeeds). Placement is decided before synthesis so a bad track flag fails fast.
+    const trackFlag = (flags.get('track') ?? '').trim()
+    const namedTrack = trackFlag ? doc.tracks.find((candidate) => candidate.id === trackFlag) : undefined
+    if (trackFlag && !namedTrack) return fail(`No track ${trackFlag} in this timeline.`)
+    if (namedTrack && namedTrack.kind !== 'audio') {
+      return fail(`${namedTrack.id} is a ${namedTrack.kind} track; a voice-over needs an audio track.`)
+    }
+    const existingAudio = namedTrack ?? doc.tracks.find((candidate) => candidate.kind === 'audio')
+    const start =
+      at ??
+      (existingAudio
+        ? existingAudio.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0)
+        : 0)
+    const outPath = join(cutsDir, 'assets', `${safeName(doc.name)}-voice-${Date.now().toString(36)}.mp3`)
+
+    const wantsSubtitles = flags.has('subtitles')
+    const wantsSrt = flags.has('srt')
+    let srtPath: string | undefined
+    if (wantsSrt) {
+      const srtFlag = (flags.get('srt') ?? '').trim()
+      if (srtFlag) {
+        const resolved = resolveFilePath(srtFlag, roots)
+        if (!resolved.ok) return fail(resolved.error)
+        srtPath = resolved.path
+        if (!srtPath.toLowerCase().endsWith('.srt')) {
+          return fail('--srt writes SubRip — name the file .srt.')
+        }
+      } else {
+        srtPath = outPath.replace(/\.mp3$/, '.srt')
+      }
+    }
+
+    // The host answers with the same synthesis runner `tts_tool` uses: masking, provider call,
+    // file write, duration, cues (sentence or word clocks, with an estimated fallback) and SRT.
     const result = await synth({
       sessionId: ctx.sessionId,
       workspaceRootPath: ctx.workspacePath,
       text: spoken,
+      outPath,
+      start,
       ...(voiceId ? { voiceId } : {}),
       ...(language && language !== 'auto' ? { language } : {}),
       ...(speed !== undefined ? { speed } : {}),
       ...(instructions.length > 0 ? { instructions } : {}),
-      // Bailian returns sentence clocks only on its streaming route; ask when captions are wanted.
-      ...(flags.has('subtitles') ? { wantTimestamps: true } : {}),
+      ...(srtPath ? { srtPath } : {}),
+      ...(wantsSubtitles || wantsSrt ? { wantTimestamps: true, allowEstimatedCues: true } : {}),
     })
-    if (!result.ok || !result.audio) return fail(result.message ?? '语音合成失败。')
-
-    const format = result.format ?? 'mp3'
-    const outPath = join(
-      cutsDir,
-      'assets',
-      `${safeName(doc.name)}-voice-${Date.now().toString(36)}.${format}`,
-    )
-    try {
-      mkdirSync(dirname(outPath), { recursive: true })
-      writeFileSync(outPath, result.audio)
-    } catch (error) {
-      return fail(`Could not write ${outPath}: ${(error as Error).message}`)
-    }
-
+    if (!result.ok) return fail(result.message ?? '语音合成失败。')
+    const audioPath = result.audioPath ?? outPath
     let duration = result.duration ?? 0
     if (!(duration > 0)) {
-      const probe = timelineProbe()
-      if (probe) {
-        try {
-          const [info] = await probe([outPath])
-          duration = info?.duration ?? 0
-        } catch {
-          // Measured as zero below, with a sentence naming the file.
-        }
-      }
-    }
-    if (!(duration > 0)) {
-      return fail(`合成好了，但量不出这段音频的长度：${outPath}。用 add_clip 手动放上时间线。`)
+      return fail(`合成好了，但量不出这段音频的长度：${audioPath}。用 add_clip 手动放上时间线。`)
     }
     duration = Math.max(0.05, Math.round(duration * 1000) / 1000)
+    if (srtPath && !result.srtWritten) {
+      return fail(
+        result.srtError
+          ? `Could not write ${srtPath}: ${result.srtError}`
+          : `Could not write ${srtPath}: the provider returned no timing data.`,
+      )
+    }
+    const cues: SubtitleCue[] = result.cues ?? []
 
-    // Target track: the one named, the first audio track, or a new one.
-    const trackFlag = (flags.get('track') ?? '').trim()
     let next = doc
-    let track = trackFlag ? doc.tracks.find((candidate) => candidate.id === trackFlag) : undefined
-    if (trackFlag && !track) return fail(`No track ${trackFlag} in this timeline.`)
-    if (track && track.kind !== 'audio') {
-      return fail(`${track.id} is a ${track.kind} track; a voice-over needs an audio track.`)
-    }
+    let track = existingAudio
     if (!track) {
-      track = doc.tracks.find((candidate) => candidate.kind === 'audio')
-      if (!track) {
-        next = addTrack(next, 'audio')
-        track = next.tracks[next.tracks.length - 1]!
-      }
+      next = addTrack(next, 'audio')
+      track = next.tracks[next.tracks.length - 1]!
     }
-    const start =
-      at ?? track.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0)
-    next = addClip(next, { src: outPath, duration, start, trackId: track.id })
+    const knownClips = new Set(track.clips.map((clip) => clip.id))
+    next = addClip(next, { src: audioPath, duration, start, trackId: track.id })
+    const placedClip = next.tracks
+      .find((candidate) => candidate.id === track.id)
+      ?.clips.find((clip) => !knownClips.has(clip.id))
 
-    // `--subtitles` lays the script down with the voice. A provider that returns sentence clocks
-    // (Bailian streaming) gives exact cues; otherwise the script is split across the audio.
-    let cueCount = 0
-    if (flags.has('subtitles')) {
-      let cues: SubtitleCue[]
-      if (result.sentences && result.sentences.length > 0) {
-        cues = result.sentences.map((sentence) => ({
-          start: start + sentence.start,
-          end: start + sentence.end,
-          text: sentence.text,
-        }))
-      } else {
-        const lines = spoken
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(Boolean)
-        const total = lines.reduce((sum, line) => sum + line.length, 0) || 1
-        let cursor = start
-        cues = []
-        for (const line of lines) {
-          const span = (line.length / total) * duration
-          cues.push({ start: cursor, end: cursor + span, text: line })
-          cursor += span
-        }
-      }
+    let subtitleTrackId: string | undefined
+    if (wantsSubtitles) {
       const subtitleTrack = next.tracks.find((candidate) => candidate.kind === 'caption')?.id
       if (flags.has('replace')) {
         next = clearSubtitles(next, subtitleTrack ? { trackId: subtitleTrack } : undefined)
       }
+      const captionSizes = new Map(
+        next.tracks.filter((candidate) => candidate.kind === 'caption').map((candidate) => [candidate.id, candidate.items.length]),
+      )
       for (const overlay of overlaysFromCues(cues)) {
         next = addOverlay(next, subtitleTrack ? { ...overlay, trackId: subtitleTrack } : overlay)
       }
-      cueCount = cues.length
+      subtitleTrackId = next.tracks.find(
+        (candidate) =>
+          candidate.kind === 'caption' && candidate.items.length > (captionSizes.get(candidate.id) ?? 0),
+      )?.id
     }
 
     const committed = commitCut(path, doc, next)
     if (committed.error) return committed.error
+    if (flags.has('json')) {
+      return text(
+        JSON.stringify(
+          {
+            path,
+            revision: committed.written!.revision,
+            audio: audioPath,
+            format: result.format ?? 'mp3',
+            ...(result.voice ? { voice: result.voice } : {}),
+            trackId: track.id,
+            ...(placedClip ? { clipId: placedClip.id } : {}),
+            start,
+            duration,
+            end: start + duration,
+            ...(subtitleTrackId ? { subtitleTrackId } : {}),
+            ...(srtPath ? { srt: srtPath } : {}),
+            ...(cues.length > 0
+              ? {
+                  cues: cues.map((cue) => ({
+                    start: cue.start,
+                    end: cue.end,
+                    text: cue.text,
+                  })),
+                }
+              : {}),
+          },
+          null,
+          2,
+        ),
+      )
+    }
     return text(
-      `Voice-over: ${outPath} (${duration.toFixed(2)}s, ${result.voice ?? 'default voice'}) on ` +
+      `Voice-over: ${audioPath} (${duration.toFixed(2)}s, ${result.voice ?? 'default voice'}) on ` +
         `${track.id} at ${start.toFixed(2)}s` +
-        `${cueCount > 0 ? `, with ${cueCount} subtitle line(s)` : ''} → ${path}, now revision ` +
+        `${wantsSubtitles && cues.length > 0 ? `, with ${cues.length} subtitle line(s)` : ''}` +
+        `${srtPath ? `, SRT: ${srtPath}` : ''} → ${path}, now revision ` +
         `${committed.written!.revision}. Duck music under it with \`apply_ducking\`.`,
     )
   }

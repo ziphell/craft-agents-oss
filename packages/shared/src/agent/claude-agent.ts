@@ -35,7 +35,7 @@ import { estimateTokensDensityAware, guardLargeResult, tokenLimitFor } from '../
 import { PendingSteers } from './backend/claude/pending-steers.ts';
 import type { RedirectMetadata, PendingSteer } from './backend/types.ts';
 import { SourceActivationDrainController } from './source-activation-drain.ts';
-import { filterSessionToolDefsForSurface, getToolSurfaceSignature, getToolSurfaceState } from './tool-surface.ts';
+import { filterSessionToolDefsForSurface, getToolBriefCapabilities, getToolSurfaceSignature, getToolSurfaceState } from './tool-surface.ts';
 import { resolveKeepBackgroundTasksAlive, createPushableInputStream, type PushableInputStream } from './backend/claude/persistent-input.ts';
 import { classifyClaudeTaskNotification } from './backend/claude/task-notification.ts';
 import {
@@ -668,6 +668,7 @@ export class ClaudeAgent extends BaseAgent {
           Boolean(this.config.session?.projectId),
           surface.devices,
           { resources: surface.sourceResources, prompts: surface.sourcePrompts },
+          getToolBriefCapabilities(),
         ),
         surface,
       )) {

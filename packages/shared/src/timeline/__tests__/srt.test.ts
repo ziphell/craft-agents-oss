@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   cuesFromOverlays,
+  cuesFromWords,
   formatSrt,
   normalizeCues,
   overlaysFromCues,
@@ -97,6 +98,47 @@ describe('SRT, the shape speech recognition hands back', () => {
 
     expect(overlays).toEqual([
       { kind: 'caption', text: '你好', start: 1, duration: 1.5, preset: 'subtitle' },
+    ])
+  })
+
+  test('word clocks become cues that follow the speech and close at sentence ends', () => {
+    const cues = cuesFromWords([
+      { word: '今天', start: 0, end: 0.4 },
+      { word: '讲', start: 0.4, end: 0.8 },
+      { word: '运镜', start: 0.8, end: 1.2 },
+      { word: '。', start: 1.2, end: 1.4 },
+      { word: '第一步', start: 1.6, end: 2.2 },
+    ])
+
+    expect(cues).toEqual([
+      { start: 0, end: 1.4, text: '今天讲运镜。' },
+      { start: 1.6, end: 2.2, text: '第一步' },
+    ])
+  })
+
+  test('word cues stay readable: long text and long silences split the line', () => {
+    const long = cuesFromWords(
+      [
+        { word: '一二三', start: 0, end: 0.5 },
+        { word: '四五六', start: 0.5, end: 1 },
+        { word: '七八九', start: 1, end: 1.5 },
+        { word: '十一二', start: 1.5, end: 2 },
+      ],
+      { maxChars: 7 },
+    )
+    expect(long.map((cue) => cue.text)).toEqual(['一二三四五六', '七八九十一二'])
+
+    const timed = cuesFromWords(
+      [
+        { word: 'Hello', start: 0, end: 1 },
+        { word: 'world', start: 1, end: 2 },
+        { word: 'again', start: 2, end: 3.2 },
+      ],
+      { maxChars: 50, maxDuration: 2 },
+    )
+    expect(timed).toEqual([
+      { start: 0, end: 2, text: 'Hello world' },
+      { start: 2, end: 3.2, text: 'again' },
     ])
   })
 

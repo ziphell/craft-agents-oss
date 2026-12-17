@@ -897,7 +897,7 @@ the end is reported to you later; with it, the answer already lists the files.`,
 
   timeline_tool: `The workspace's timelines — documents the person and you both edit, stored at <workspace>/timelines/<slug>/index.tlml.html. All conversations share them.
 
-Commands: list · check · vocabulary · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] · storyboard · poster · preview · export [--preset <id[,id]>] [--status] · subtitles [--track <id>] [--out <path>] · subtitles --auto [--clip <id>|--src <path>] · voice --text "…" (TTS) · fcpxml [--out <path>] · apply --ops <json|@file>.
+Commands: list · check · vocabulary · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] · storyboard · poster · preview · export [--preset <id[,id]>] [--status] · subtitles [--track <id>] [--out <path>] · subtitles --auto [--clip <id>|--src <path>] · voice --text "…" [--subtitles] [--srt] [--json] (TTS) · fcpxml [--out <path>] · apply --ops <json|@file>.
 
 A clip is { id, src, start, in, duration }: src is absolute (relative paths resolve against the conversation folder), start is its timeline position, in/duration the source window; omit duration and the host reads it. Tracks are video/audio/caption/text/graphics; the last three own items (caption cues, titles/花字, PiP), and later tracks paint above earlier ones.
 
@@ -914,7 +914,7 @@ wav and mp3 are read everywhere; other containers only where this machine's side
 
   tts_tool: `Turn text into speech with the workspace's configured provider (火山 Seed TTS 3.0 or 百炼 Qwen-Audio-TTS). One command per call. Offered only after speech synthesis is configured in Settings.
 
-\`synthesize --text-file <path> | --text "…" [--out <path>] [--srt <path>] [--voice <id>] [--language auto|zh|…] [--speed 0.5-2] [--instructions "温柔自然,…"]\` — writes an mp3 (default under this conversation's assets/) and answers its path, length and voice. With --srt, Bailian's streaming route also writes sentence-level SubRip beside it. Prefer --text-file for long scripts: the text is read here once, not repeated in every call.
+\`synthesize --text-file <path> | --text "…" [--out <path>] [--srt [<path>]] [--voice <id>] [--language auto|zh|…] [--speed 0.5-2] [--instructions "温柔自然,…"] [--json]\` — writes an mp3 (default under this conversation's assets/) and answers its path, length and voice. --srt writes SubRip beside the audio (or at <path>) from sentence or word timings; --json returns duration, cues and the SRT path. Prefer --text-file for long scripts: the text is read here once, not repeated in every call.
 
 Only mp3 is produced. \`voices\` lists the voices; \`help\` prints every flag. The person's saved voice and speed are the defaults. When session masking is on, the script is masked before it leaves.`,
 
@@ -1207,6 +1207,57 @@ The target session receives your message with a sender envelope containing your 
 } as const;
 
 // ============================================================
+// Capability-gated Brief Paragraphs
+// ============================================================
+
+/**
+ * Capability ids a session reports to unlock optional brief paragraphs.
+ *
+ * A capability is something the person's setup provides (not a feature flag): today the speech
+ * provider that understands its own inline tags. Callers read the setup and report ids; the table
+ * below maps each id to the paragraph it adds.
+ */
+export const TOOL_BRIEF_CAPABILITY = {
+  /** The configured speech provider is 火山 Seed TTS 3.0 (its own inline tag set). */
+  ttsVolcengineInlineTags: 'tts:volcengine-inline-tags',
+  /** The configured speech provider is 百炼 Qwen-Audio-TTS (its own inline tag set). */
+  ttsBailianInlineTags: 'tts:bailian-inline-tags',
+} as const;
+
+/**
+ * Paragraphs a tool's brief gains only when the session has the matching capability.
+ *
+ * A brief sits in the model's context for every session whether or not the tool is used, so the
+ * text in `TOOL_DESCRIPTIONS` stays generic. What depends on the person's setup lives here and is
+ * appended only for a session that reported the capability — a provider that would read the tags
+ * aloud never pays for, or is nudged by, this text. Each tag set is its own paragraph: the two
+ * providers' spellings differ.
+ */
+export const TOOL_BRIEF_CAPABILITIES: Record<string, Record<string, string>> = {
+  tts_tool: {
+    [TOOL_BRIEF_CAPABILITY.ttsVolcengineInlineTags]: `With 火山 Seed TTS 3.0 the script may embed inline tags such as \`[happy]\` or \`[laughs]\` for mood, pace, pitch, volume or an inserted sound — they are not read aloud. Only tags from the fixed list, English square brackets, re-tag at every mood turn, no written onomatopoeia, no Markdown links in the script. The 82 tags and rules: \`tts_tool help inline-tags\`.`,
+    [TOOL_BRIEF_CAPABILITY.ttsBailianInlineTags]: `With 百炼 Qwen-Audio-TTS the script may embed inline tags such as \`[excited]\` or \`[laughing]\` for mood and an inserted sound — they are not read aloud. Only tags from its own 30-tag list (spellings differ from 火山), English square brackets, a control tag covers the text after it until the next control tag. The 30 tags and rules: \`tts_tool help inline-tags\`.`,
+  },
+};
+
+/**
+ * Append the paragraphs this session's capabilities add to one tool's brief.
+ *
+ * Both backends compose briefs through here, so Claude and Pi advertise the same text for the
+ * same setup.
+ */
+export function composeToolDescription(
+  toolName: string,
+  base: string,
+  capabilities: readonly string[] = [],
+): string {
+  const extras = Object.entries(TOOL_BRIEF_CAPABILITIES[toolName] ?? {})
+    .filter(([capability]) => capabilities.includes(capability))
+    .map(([, paragraph]) => paragraph);
+  return extras.length > 0 ? [base, ...extras].join('\n\n') : base;
+}
+
+// ============================================================
 // Tool Definition Type
 // ============================================================
 
@@ -1380,6 +1431,11 @@ export interface SessionToolFilterOptions {
   hasSourceResources?: boolean;
   /** Whether any connected source publishes prompts. `false` hides the two prompt tools. */
   hasSourcePrompts?: boolean;
+  /**
+   * Capabilities this session's setup provides (see `TOOL_BRIEF_CAPABILITY`). Each enabled id
+   * appends its paragraph to the matching tool's brief; omitted means none.
+   */
+  briefCapabilities?: readonly string[];
 }
 
 /** Resource tools, offered only when a source published resources. */
@@ -1397,7 +1453,8 @@ const SOURCE_PROMPT_TOOL_NAMES = new Set(['source_list_prompts', 'source_get_pro
 export function getSessionToolDefs(options?: SessionToolFilterOptions): SessionToolDef[] {
   const includeDeveloperFeedback = options?.includeDeveloperFeedback ?? true;
   const includeDecide = options?.includeDecide ?? false;
-  return SESSION_TOOL_DEFS.filter(def => {
+  const capabilities = options?.briefCapabilities ?? [];
+  const defs = SESSION_TOOL_DEFS.filter(def => {
     if (!includeDeveloperFeedback && def.name === 'send_developer_feedback') {
       return false;
     }
@@ -1415,6 +1472,11 @@ export function getSessionToolDefs(options?: SessionToolFilterOptions): SessionT
     }
     return true;
   });
+  if (capabilities.length === 0) return defs;
+  return defs.map(def => ({
+    ...def,
+    description: composeToolDescription(def.name, def.description, capabilities),
+  }));
 }
 
 /**
@@ -1555,6 +1617,8 @@ export function getToolDefsAsJsonSchema(opts?: {
   hasSourceResources?: boolean;
   /** False hides the two prompt tools; see `SessionToolFilterOptions`. */
   hasSourcePrompts?: boolean;
+  /** Capabilities that append paragraphs to tool briefs; see `SessionToolFilterOptions`. */
+  briefCapabilities?: readonly string[];
 }): JsonSchemaToolDef[] {
   const prefix = opts?.prefix || '';
   // Every filter goes through `getSessionToolDefs`, and every option this builder accepts must be
@@ -1566,6 +1630,7 @@ export function getToolDefsAsJsonSchema(opts?: {
     hasDevices: opts?.hasDevices,
     hasSourceResources: opts?.hasSourceResources,
     hasSourcePrompts: opts?.hasSourcePrompts,
+    briefCapabilities: opts?.briefCapabilities,
   });
 
   return defs.map(def => {

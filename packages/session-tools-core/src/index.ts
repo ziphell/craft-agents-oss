@@ -295,6 +295,9 @@ export {
   DeleteTweakSchema,
   // Descriptions
   TOOL_DESCRIPTIONS,
+  TOOL_BRIEF_CAPABILITY,
+  TOOL_BRIEF_CAPABILITIES,
+  composeToolDescription,
   // Registry
   SESSION_TOOL_DEFS,
   SESSION_TOOL_NAMES,

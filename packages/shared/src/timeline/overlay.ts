@@ -124,6 +124,14 @@ export interface TextPresetDefinition {
   style: TextStyle
 }
 
+/**
+ * Whether an overlay is painted and edited as words. A dialogue cue (`caption`) and a free title
+ * (`text`) differ only in role, not in look or controls — every "words" branch goes through this
+ * predicate so a new text-like kind is added once, not in every consumer.
+ */
+export const isTextOverlay = (item: Pick<EditOverlay, 'kind'>): boolean =>
+  item.kind === 'text' || item.kind === 'caption'
+
 /** A frame drawn around a media overlay: stroke width, colour, and corner rounding. */
 export interface OverlayFrame {
   /** Composition pixels, 0..40. Zero means no frame (the field is dropped). */

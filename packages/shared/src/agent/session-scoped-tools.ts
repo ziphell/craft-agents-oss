@@ -27,6 +27,7 @@ import {
   SESSION_TOOL_REGISTRY,
   getSessionToolDefs,
   TOOL_DESCRIPTIONS as BASE_DESCRIPTIONS,
+  composeToolDescription,
   // Types
   type ToolResult,
   type AuthRequest,
@@ -50,7 +51,7 @@ import { createOfficeTools } from './office-tools.ts';
 import type { BrowserPaneFns } from './browser-pane.ts';
 import { FEATURE_FLAGS } from '../feature-flags.ts';
 import { isDecisionFeatureActive } from '../decisions/resolve.ts';
-import { getToolSurfaceState, toolSurfaceSignature } from './tool-surface.ts';
+import { getToolBriefCapabilities, getToolSurfaceState, toolSurfaceSignature } from './tool-surface.ts';
 
 // Re-export types for backward compatibility
 export type {
@@ -90,7 +91,7 @@ import { attachSessionSelfManagementBindings } from './session-self-management-b
 import { executeAsrToolCommand } from './asr-commands.ts';
 import { setTimelineTranscriber } from '../timeline/transcribe-host.ts';
 import { setTimelineSynthesizer } from '../timeline/synth-host.ts';
-import { synthesizeSpeech } from '../media/tts.ts';
+import { runTtsSynthesis } from './tts-runner.ts';
 import { parseSrt } from '../timeline/srt.ts';
 import { setSessionToolsInvalidator } from '../config/storage.ts';
 
@@ -144,35 +145,67 @@ installTimelineTranscriber();
 /**
  * Text → audio for `timeline_tool voice`.
  *
- * The provider is workspace-level (`tts.json` + its key), so the conversation adds nothing but the
- * text and the delivery wish. Keeping it behind the seam means the timeline handler never imports the
- * credential store or the network.
+ * This answers the seam with the same `runTtsSynthesis` runner `tts_tool` uses — masking, provider
+ * call, file write, duration, cues and optional SRT live there. The session's masking callbacks are
+ * read at call time, so the timeline door cannot bypass the PII policy `tts_tool` honours.
  */
 function installTimelineSynthesizer(): void {
   setTimelineSynthesizer(
-    async ({ text, voiceId, model, language, speed, instructions, wantTimestamps }) => {
-      const result = await synthesizeSpeech({
+    async ({
+      sessionId,
+      text,
+      outPath,
+      voiceId,
+      model,
+      language,
+      speed,
+      instructions,
+      wantTimestamps,
+      start,
+      srtPath,
+      allowEstimatedCues,
+    }) => {
+      const callbacks = getSessionScopedToolCallbacks(sessionId);
+      const maskingEnabled = callbacks?.maskingEnabledFn?.() === true;
+      const maskFn = callbacks?.maskTextFn;
+      const result = await runTtsSynthesis({
         text,
+        outPath,
+        ...(srtPath ? { srtPath } : {}),
+        ...(start !== undefined ? { start } : {}),
         ...(voiceId ? { voiceId } : {}),
         ...(model ? { model } : {}),
         ...(language ? { language } : {}),
         ...(speed !== undefined ? { speed } : {}),
         ...(instructions && instructions.length > 0 ? { instructions } : {}),
         ...(wantTimestamps ? { wantTimestamps: true } : {}),
+        ...(allowEstimatedCues ? { allowEstimatedCues: true } : {}),
+        ...(maskingEnabled ? { maskingEnabled: true } : {}),
+        ...(maskingEnabled && maskFn ? { maskText: maskFn } : {}),
+        onReady: (maskedText) => {
+          callbacks?.traceEgress?.({
+            toolName: 'timeline_tool',
+            target: 'web',
+            input: {
+              command: 'voice',
+              chars: maskedText.length,
+              ...(maskingEnabled ? { masked: true } : {}),
+            },
+          });
+        },
       });
-      if (!result.ok || !result.audio) {
-        return { ok: false, message: result.message ?? '语音合成失败。' };
-      }
+      if (!result.ok) return { ok: false, message: result.message };
       return {
         ok: true,
-        audio: result.audio,
-        format: 'mp3' as const,
+        ...(result.audioPath ? { audioPath: result.audioPath } : {}),
+        format: result.format ?? ('mp3' as const),
         ...(result.duration !== undefined ? { duration: result.duration } : {}),
-        ...(result.words && result.words.length > 0 ? { words: result.words } : {}),
-        ...(result.sentences && result.sentences.length > 0
-          ? { sentences: result.sentences }
-          : {}),
-        ...(result.facts?.voiceId ? { voice: result.facts.voiceId } : {}),
+        ...(result.voice ? { voice: result.voice } : {}),
+        cues: result.cues ?? [],
+        ...(result.srtPath ? { srtPath: result.srtPath } : {}),
+        srtWritten: result.srtWritten === true,
+        ...(result.srtError ? { srtError: result.srtError } : {}),
+        ...(maskingEnabled ? { masked: true } : {}),
       };
     },
   );
@@ -357,7 +390,10 @@ export function getSessionScopedTools(
   // so the list changes only at the moments the cached prefix is being rewritten anyway.
   const surface = getToolSurfaceState(sessionId);
   const hasDevices = surface.devices;
-  const cacheKey = `${sessionId}::${workspaceRootPath}::${hasProject ? 'project' : 'session'}::${toolSurfaceSignature(surface)}`;
+  // Capability paragraphs are part of the brief the model reads, so a change of setup (e.g. the
+  // speech provider) must rebuild the tools instead of serving the old description from cache.
+  const briefCapabilities = getToolBriefCapabilities();
+  const cacheKey = `${sessionId}::${workspaceRootPath}::${hasProject ? 'project' : 'session'}::${toolSurfaceSignature(surface)}::${briefCapabilities.join(',')}`;
 
   // Return cached tools if available, but always create a fresh MCP server wrapper
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -388,7 +424,8 @@ export function getSessionScopedTools(
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     function registryTool(name: string, schema: any) {
       const def = SESSION_TOOL_REGISTRY.get(name)!;
-      return tool(name, TOOL_DESCRIPTIONS[name] || def.description, schema, async (args: any) => {
+      const description = TOOL_DESCRIPTIONS[name] || def.description;
+      return tool(name, composeToolDescription(name, description, briefCapabilities), schema, async (args: any) => {
         const result = await def.handler!(ctx, args);
         return convertResult(result);
       }, def.readOnly ? { annotations: { readOnlyHint: true } } : undefined);
@@ -576,6 +613,11 @@ export function getSessionScopedTools(
       // neither for its brief nor for a tool that could only say "not configured".
       ...(surface.tts
         ? createTtsTools({
+            description: composeToolDescription(
+              'tts_tool',
+              BASE_DESCRIPTIONS.tts_tool,
+              briefCapabilities,
+            ),
             workspaceRootPath,
             sessionId,
             getSessionInfo: () => {

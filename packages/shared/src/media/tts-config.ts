@@ -14,6 +14,9 @@
  * This module is deliberately pure: the settings page imports it, and nothing here touches disk.
  */
 
+import { BAILIAN_VOICES_BY_MODEL } from './bailian-voices.ts'
+export { BAILIAN_VOICES_BY_MODEL } from './bailian-voices.ts'
+
 export interface TtsVoice {
   id: string
   name: string
@@ -101,51 +104,16 @@ export const TTS_VOICES: readonly TtsVoice[] = [
   { id: 'multi_male_joker_v3_uranus_bigtts', name: 'Joker', hint: '趣味口音 · 英语（美式口音）', preview: 'https://portal.volccdn.com/obj/volcfe/cloud-universal-doc/upload_e0062e52630ab48b37484a620b8daf4d.mp3' },
 ]
 
-/** The Bailian models this app offers. 3.0 is charged by characters; 3.1 by tokens. */
-export const BAILIAN_MODELS = ['qwen-audio-3.0-tts-flash', 'qwen-audio-3.1-tts-flash'] as const
-
 /**
- * Bailian's system voices, per model.
- *
- * Voices are model-specific and cannot be mixed across versions: 3.0 voices carry the `_v3.6`
- * suffix, 3.1 voices `_v3.1`. The 3.0 list is the small set documented as available for that model;
- * the 3.1 list is a curated slice of its much larger catalogue.
+ * The Bailian models this app offers. 3.0 is charged by characters; 3.1 by tokens.
+ * Flash is for low-latency interaction; plus is for content production (audiobooks, dubbing).
  */
-export const BAILIAN_VOICES_BY_MODEL: Record<string, readonly TtsVoice[]> = {
-  'qwen-audio-3.0-tts-flash': [
-    { id: 'longanhuan_v3.6', name: '龙安欢', hint: '3.0 默认 · 女声' },
-    { id: 'longchuanshu_v3.6', name: '龙川叔', hint: '3.0 · 四川口音男声' },
-  ],
-  'qwen-audio-3.1-tts-flash': [
-    { id: 'longanhuan_v3.1', name: '龙安欢', hint: '多语种/方言 · 女声' },
-    { id: 'longanlingxin_v3.1', name: '龙安灵心', hint: '多语种/方言 · 女声' },
-    { id: 'longanfengyue_v3.1', name: '龙安风悦', hint: '多语种/方言 · 女声' },
-    { id: 'xunanchuan_v3.1', name: '许南川', hint: '多语种/方言 · 男声' },
-    { id: 'yuxiaoyun_v3.1', name: '于小云', hint: '广告营销 · 女声' },
-    { id: 'qiaoxiaojiao_v3.1', name: '乔小娇', hint: '广告营销 · 女声' },
-    { id: 'xiaxiaochen_v3.1', name: '夏小晨', hint: '广告营销 · 女声' },
-    { id: 'anmingyuan_v3.1', name: '安明远', hint: '广告营销 · 男声' },
-    { id: 'wenhuaiqing_v3.1', name: '温怀清', hint: '广告/新闻 · 女声' },
-    { id: 'anxiaolan_v3.1', name: '安小岚', hint: '旁白/广告 · 女声' },
-    { id: 'xieshurou_v3.1', name: '谢舒柔', hint: '旁白 · 女声' },
-    { id: 'baiqinglan_v3.1', name: '白清岚', hint: '客服/助手 · 女声' },
-    { id: 'xuyuyuan_v3.1', name: '许玉远', hint: '广告/新闻 · 女声' },
-    { id: 'anruorou_v3.1', name: '安若柔', hint: '旁白 · 女声' },
-    { id: 'yeqinghe_v3.1', name: '叶清禾', hint: '有声书/广告 · 女声' },
-    { id: 'yunhuanhuan_v3.1', name: '云欢欢', hint: '有声书 · 女声' },
-    { id: 'baianran_v3.1', name: '白安然', hint: '配音讲解 · 女声' },
-    { id: 'xuyanchu_v3.1', name: '许言初', hint: '新闻/有声书 · 女声' },
-    { id: 'longxiaobai_v3.1', name: '龙小白', hint: '新闻播报 · 女声' },
-    { id: 'longshuo_v3.1', name: '龙硕', hint: '新闻播报 · 男声' },
-    { id: 'longtian_v3.1', name: '龙天', hint: '社交陪伴 · 男声' },
-    { id: 'longlaotie_v3.1', name: '龙老铁', hint: '东北话 · 男声' },
-    { id: 'longke_v3.1', name: '龙可', hint: '童声' },
-    { id: 'loongbella_v3.1', name: 'Bella', hint: '英文/新闻 · 女声' },
-    { id: 'Emily_v3.1', name: 'Emily', hint: '英文 · 英式女声' },
-    { id: 'Eric_v3.1', name: 'Eric', hint: '英文 · 英式男声' },
-    { id: 'Abby_v3.1', name: 'Abby', hint: '英文 · 美式女声' },
-  ],
-}
+export const BAILIAN_MODELS = [
+  'qwen-audio-3.0-tts-flash',
+  'qwen-audio-3.1-tts-flash',
+  'qwen-audio-3.1-tts-plus',
+  'qwen-audio-3.0-tts-plus',
+] as const
 
 /** The voices a Bailian model owns; an unknown model falls back to the 3.1 catalogue. */
 export function bailianVoices(model: string): readonly TtsVoice[] {
@@ -180,11 +148,13 @@ export const BAILIAN_LANGUAGES = [
   'ar',
 ] as const
 
-/** The default voice for a Bailian model: 3.0 voices carry `_v3.6`, 3.1 voices `_v3.1`. */
+/**
+ * The default voice for a Bailian model: 3.1 voices carry `_v3.1`, 3.0 flash voices `_v3.6`, and
+ * 3.0 plus owns neither suffix (`longanlingxin` / `longanlufeng`).
+ */
 export function defaultBailianVoice(model: string): string {
-  return model.startsWith('qwen-audio-3.1')
-    ? 'longanhuan_v3.1'
-    : 'longanhuan_v3.6'
+  if (model === 'qwen-audio-3.0-tts-plus') return 'longanlingxin'
+  return model.startsWith('qwen-audio-3.1') ? 'longanhuan_v3.1' : 'longanhuan_v3.6'
 }
 
 export interface TtsProviderDef {

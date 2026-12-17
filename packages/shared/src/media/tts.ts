@@ -22,6 +22,8 @@ import {
 } from './tts-config.ts'
 import { readTtsSecret } from './secrets.ts'
 
+export type { TtsConfig } from './tts-config.ts'
+
 export const TTS_CONFIG_FILE = 'tts.json'
 
 export function ttsConfigPath(): string {
@@ -598,6 +600,8 @@ export async function synthesizeSpeech(input: TtsSynthesisInput): Promise<TtsSyn
     output_format: { format: 'mp3', sample_rate: 48_000, bit_rate: 160_000 },
     voice_settings: {
       speed,
+      // The server default is true (36 closed-set tags only); false opens the full 82-tag set.
+      fidelity_boost: false,
       ...(instructions.length > 0 ? { instructions } : {}),
     },
     enable_subtitle: true,

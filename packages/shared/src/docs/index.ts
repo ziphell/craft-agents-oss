@@ -124,6 +124,7 @@ export const DOC_REFS = {
   markdownPreview: `${APP_ROOT}/docs/markdown-preview.md`,
   llmTool: `${APP_ROOT}/docs/llm-tool.md`,
   understandTool: `${APP_ROOT}/docs/understand-tool.md`,
+  ttsTool: `${APP_ROOT}/docs/tts-tool.md`,
   browserTools: `${APP_ROOT}/docs/browser-tools.md`,
   layers: `${APP_ROOT}/docs/layers.md`,
   decisions: `${APP_ROOT}/docs/decisions.md`,

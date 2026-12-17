@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
-import { join } from 'path'
+import { dirname, join } from 'path'
+import { formatSrt } from '@craft-agent/shared/timeline/srt'
 import { handleTimelineTool } from '../timeline.ts'
 import { setTimelineSnapshot } from '@craft-agent/shared/timeline/snapshot'
 import { setTimelineExportHost, type TimelineExportJob } from '@craft-agent/shared/timeline/export-host'
@@ -2594,19 +2595,50 @@ describe('timeline_tool voice', () => {
   const readDoc = async (): Promise<EditDocument> =>
     JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
 
-  test('synthesizes, creates an audio track, and places the clip', async () => {
-    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
-    const asked: Array<{ text?: string; speed?: number }> = []
+  /** A fake host runner: writes a dummy file/SRT and answers with timeline-time cues. */
+  const installVoice = (
+    options: {
+      duration?: number
+      cues?: Array<{ start: number; end: number; text: string }>
+      voice?: string
+      ok?: boolean
+      message?: string
+    } = {},
+  ) => {
+    const asked: Array<Record<string, unknown>> = []
     setTimelineSynthesizer(async (input) => {
-      asked.push({ text: input.text, speed: input.speed })
+      asked.push(input as unknown as Record<string, unknown>)
+      if (options.ok === false) return { ok: false, message: options.message ?? '语音合成失败。' }
+      mkdirSync(dirname(input.outPath), { recursive: true })
+      writeFileSync(input.outPath, Buffer.from([1]))
+      const offset = input.start ?? 0
+      const cues = (options.cues ?? []).map((cue) => ({
+        ...cue,
+        start: cue.start + offset,
+        end: cue.end + offset,
+      }))
+      let srtWritten = false
+      if (input.srtPath) {
+        mkdirSync(dirname(input.srtPath), { recursive: true })
+        writeFileSync(input.srtPath, `${formatSrt(cues)}\n`)
+        srtWritten = true
+      }
       return {
         ok: true,
-        audio: new Uint8Array([1, 2, 3]),
-        format: 'mp3',
-        duration: 3.2,
-        voice: 'multi_female_tuanzi_v3_uranus_bigtts',
+        audioPath: input.outPath,
+        format: 'mp3' as const,
+        duration: options.duration ?? 2,
+        ...(options.voice ? { voice: options.voice } : {}),
+        cues,
+        ...(input.srtPath ? { srtPath: input.srtPath, srtWritten } : { srtWritten: false }),
       }
     })
+    return asked
+  }
+
+  test('synthesizes, creates an audio track, and places the clip', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const asked = installVoice({ duration: 3.2, voice: 'multi_female_tuanzi_v3_uranus_bigtts' })
 
     const result = await handleTimelineTool(ctx(project), {
       command: 'voice --text "你好，欢迎" --speed 1.1',
@@ -2623,19 +2655,22 @@ describe('timeline_tool voice', () => {
     expect(textOf(result)).toContain('audio-1')
   })
 
-  test('--subtitles lays the script down, split across the audio', async () => {
+  test('--subtitles lays the raw cues answered by the shared runner', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
-    setTimelineSynthesizer(async () => ({
-      ok: true,
-      audio: new Uint8Array([1]),
-      format: 'mp3',
+    const asked = installVoice({
       duration: 4,
-    }))
+      cues: [
+        { start: 0, end: 2, text: '第一句' },
+        { start: 2, end: 4, text: '第二句' },
+      ],
+    })
 
     const result = await handleTimelineTool(ctx(project), {
       command: 'voice --text "第一句\n第二句" --subtitles',
     })
     expect(result.isError).toBeFalsy()
+    expect(asked[0]?.wantTimestamps).toBe(true)
+    expect(asked[0]?.allowEstimatedCues).toBe(true)
     const doc = await readDoc()
     const cues = itemsOf(doc).filter((overlay) => overlay.kind === 'caption')
     expect(cues.map((cue) => cue.text)).toEqual(['第一句', '第二句'])
@@ -2643,23 +2678,21 @@ describe('timeline_tool voice', () => {
     expect((cues[1]?.start ?? 0) + (cues[1]?.duration ?? 0)).toBeCloseTo(4, 2)
   })
 
-  test('--subtitles uses the provider’s sentence clocks when it returns them', async () => {
+  test('--at is handed to the runner as the cue offset', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
-    setTimelineSynthesizer(async () => ({
-      ok: true,
-      audio: new Uint8Array([1]),
-      format: 'mp3',
+    const asked = installVoice({
       duration: 2.5,
-      sentences: [
+      cues: [
         { start: 0, end: 1, text: '第一句' },
         { start: 1.2, end: 2.5, text: '第二句' },
       ],
-    }))
+    })
 
     const result = await handleTimelineTool(ctx(project), {
       command: 'voice --text "第一句\n第二句" --subtitles --at 5',
     })
     expect(result.isError).toBeFalsy()
+    expect(asked[0]?.start).toBe(5)
     const doc = await readDoc()
     const cues = itemsOf(doc).filter((overlay) => overlay.kind === 'caption')
     expect(cues.map((cue) => [cue.text, cue.start, cue.duration])).toEqual([
@@ -2668,16 +2701,86 @@ describe('timeline_tool voice', () => {
     ])
   })
 
-  test('a duration the provider omits is measured from the file', async () => {
+  test('--json returns the placed clip, its start/duration/end and the cues', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
-    setTimelineSynthesizer(async () => ({ ok: true, audio: new Uint8Array([1]), format: 'mp3' }))
-    setTimelineProbe(async (paths) => paths.map((path) => ({ path, duration: 2.5 })))
+    installVoice({
+      duration: 2.5,
+      voice: 'voice-1',
+      cues: [{ start: 0, end: 2.5, text: '第一句' }],
+    })
+
+    const result = await handleTimelineTool(ctx(project), {
+      command: 'voice --text "第一句" --at 1.5 --subtitles --json',
+    })
+    expect(result.isError).toBeFalsy()
+    const json = JSON.parse(textOf(result))
+    expect(json).toMatchObject({
+      trackId: 'audio-1',
+      start: 1.5,
+      duration: 2.5,
+      end: 4,
+      voice: 'voice-1',
+      subtitleTrackId: 'caption-1',
+    })
+    expect(json.revision).toBeGreaterThan(0)
+    expect(json.clipId).toBeTruthy()
+    expect(json.cues).toEqual([{ start: 1.5, end: 4, text: '第一句' }])
+    const doc = await readDoc()
+    expect(doc.tracks.find((track) => track.kind === 'audio')?.clips[0]?.id).toBe(json.clipId)
+  })
+
+  test('--srt writes the cues as a local .srt beside the audio', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    installVoice({
+      duration: 1.4,
+      cues: [
+        { start: 0, end: 0.6, text: '你好。' },
+        { start: 0.8, end: 1.4, text: '再见' },
+      ],
+    })
+
+    const result = await handleTimelineTool(ctx(project), {
+      command: 'voice --text "你好。再见" --srt --json',
+    })
+    expect(result.isError).toBeFalsy()
+    const json = JSON.parse(textOf(result))
+    expect(json.audio.endsWith('.mp3')).toBe(true)
+    expect(json.srt).toBe(json.audio.replace(/\.mp3$/, '.srt'))
+    expect(json.cues).toEqual([
+      { start: 0, end: 0.6, text: '你好。' },
+      { start: 0.8, end: 1.4, text: '再见' },
+    ])
+    const srt = readFileSync(json.srt, 'utf8')
+    expect(srt).toContain('00:00:00,000 --> 00:00:00,600')
+    expect(srt).toContain('你好。')
+    expect(srt).toContain('00:00:00,800 --> 00:00:01,400')
+    const doc = await readDoc()
+    expect(itemsOf(doc).filter((overlay) => overlay.kind === 'caption')).toEqual([])
+  })
+
+  test('--srt with a path writes there, and --subtitles also lays the caption track', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    installVoice({ duration: 2.5, cues: [{ start: 0, end: 2.5, text: '第一句' }] })
+
+    const result = await handleTimelineTool(ctx(project), {
+      command: 'voice --text "第一句" --at 1.5 --subtitles --srt subs/voice.srt --json',
+    })
+    expect(result.isError).toBeFalsy()
+    const json = JSON.parse(textOf(result))
+    expect(json.subtitleTrackId).toBe('caption-1')
+    expect(json.srt.endsWith(join('subs', 'voice.srt'))).toBe(true)
+    expect(readFileSync(json.srt, 'utf8')).toContain('00:00:01,500 --> 00:00:04,000')
+  })
+
+  test('a failed synthesis leaves the timeline untouched', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    installVoice({ ok: false, message: '合成失败' })
 
     const result = await handleTimelineTool(ctx(project), { command: 'voice --text "旁白"' })
-    expect(result.isError).toBeFalsy()
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toContain('合成失败')
     const doc = await readDoc()
-    const audio = doc.tracks.find((track) => track.kind === 'audio')
-    expect(audio?.clips[0]?.duration).toBe(2.5)
+    expect(doc.tracks.find((track) => track.kind === 'audio')).toBeUndefined()
   })
 
   test('refuses in words on a host with no synthesizer', async () => {

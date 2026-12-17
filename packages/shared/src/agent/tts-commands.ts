@@ -10,15 +10,15 @@
  * and `help` are read-only.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { readTtsConfig, synthesizeSpeech } from '../media/tts.ts'
-import { TTS_VOICES, ttsProvider, type TtsConfig } from '../media/tts-config.ts'
-import { probeTimelineSources } from '../timeline/probe-node.ts'
-import { formatSrt } from '../timeline/srt.ts'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { readTtsConfig } from '../media/tts.ts'
+import { bailianVoices, TTS_VOICES, ttsProvider, type TtsConfig } from '../media/tts-config.ts'
+import { runTtsSynthesis } from './tts-runner.ts'
 import { resolveContentFolders, resolveFilePath, type ContentFolders } from './content-paths.ts'
 import { tokenizeCommand, type BrowserCommandResult } from './command-cli.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
+import { TTS_BAILIAN_INLINE_TAGS_HELP, TTS_INLINE_TAGS_HELP } from './tts-inline-tags.ts'
 
 export interface TtsCommandArgs {
   command: string | string[]
@@ -73,32 +73,66 @@ function rootsOf(args: TtsCommandArgs): { roots: ContentFolders } | { error: str
 const HELP = [
   "tts_tool — one script into one speech file, with the workspace's configured provider.",
   '',
-  '  synthesize (--text-file <path> | --text "…" | <path>) [--out <path>] [--srt <path>]',
+  '  synthesize (--text-file <path> | --text "…" | <path>) [--out <path>] [--srt [<path>]]',
   '             [--voice <id>] [--language auto|zh|en|…] [--speed 0.5-2]',
-  '             [--instructions "温柔自然,…"]',
+  '             [--instructions "温柔自然,…"] [--json]',
   '                                        write an mp3 (default under this conversation’s assets/);',
   '                                        prefer --text-file for long scripts, so the text is',
-  '                                        read here once instead of repeated in every call',
+  '                                        read here once instead of repeated in every call;',
+  '                                        --srt writes SubRip beside the audio (or at <path>) from',
+  '                                        sentence or word timings; --json returns the path, duration,',
+  '                                        cues and written SRT',
   '  voices                                the voices this app offers',
-  '  help                                  this reference',
+  '  help [topic]                          this reference',
   '',
   'Only mp3 is produced. The person’s saved voice, speed and language are the defaults; a flag',
   'overrides one for this call. The answer names the path, length and voice that was used.',
 ].join('\n')
+
+/** 火山 and 百炼 each read their own inline tag set; an OpenAI-compatible wire would speak brackets. */
+const HELP_INLINE_TAGS: Record<'volcengine' | 'bailian', string> = {
+  volcengine: [
+    '',
+    '火山 Seed TTS 3.0: the text may embed inline tags like [happy] or [laughs] for mood, pace,',
+    'pitch, volume or an inserted sound; they are not read aloud. `help inline-tags` lists the 82',
+    'tags and the rules for writing them.',
+  ].join('\n'),
+  bailian: [
+    '',
+    '百炼 Qwen-Audio-TTS: the text may embed inline tags like [excited] or [laughing] for mood and',
+    'inserted sounds; they are not read aloud. `help inline-tags` lists the 30 tags and the rules',
+    'for writing them.',
+  ].join('\n'),
+}
 
 export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<BrowserCommandResult> {
   const tokens = Array.isArray(args.command) ? args.command : tokenizeCommand(args.command ?? '')
   const verb = tokens[0]?.toLowerCase()
 
   if (!verb || verb === 'help' || verb === '--help' || verb === '-h') {
-    return say(HELP)
+    const config = args.config ?? readTtsConfig().config
+    if (tokens[1]?.toLowerCase() === 'inline-tags') {
+      if (config.provider === 'volcengine') return say(TTS_INLINE_TAGS_HELP)
+      if (config.provider === 'bailian') return say(TTS_BAILIAN_INLINE_TAGS_HELP)
+      return say(
+        'The configured OpenAI-compatible provider has no inline tags: brackets in the script would be read aloud.',
+      )
+    }
+    return say(
+      config.provider === 'volcengine' || config.provider === 'bailian'
+        ? `${HELP}${HELP_INLINE_TAGS[config.provider]}`
+        : HELP,
+    )
   }
   if (verb === 'voices') {
     const config = args.config ?? readTtsConfig().config
     if (config.provider === 'bailian') {
+      const voices = bailianVoices(config.model)
       return say(
-        'Bailian voices are model-specific: pass a voice id from the console. 3.0 voices use the ' +
-          `_v3.6 suffix, 3.1 voices _v3.1 (configured default: ${config.voiceId}).`,
+        `${config.model} system voices (pass one with --voice; cloned/designed ids also work):\n` +
+          voices
+            .map((voice) => `${voice.id} — ${voice.name}${voice.hint ? ` (${voice.hint})` : ''}`)
+            .join('\n'),
       )
     }
     if (config.provider === 'openai') {
@@ -143,25 +177,6 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
     return say('synthesize needs --text-file <path>, --text "…", or the text itself.', true)
   }
 
-  // PII: a cloud voice provider is another egress. Masking happens before anything leaves, and a
-  // masking failure is a refusal — never a silent send of the raw script. A session with masking
-  // on but no masking capability refuses too: fail closed, not open.
-  if (args.maskingEnabled === true && !args.maskText) {
-    return say('会话开启了 PII 掩码，但这个宿主没有提供掩码能力：未发送。', true)
-  }
-  let spoken = text
-  if (args.maskText) {
-    try {
-      spoken = await args.maskText(text)
-    } catch (error) {
-      return say(
-        `PII 掩码失败，未发送：${error instanceof Error ? error.message : String(error)}`,
-        true,
-      )
-    }
-  }
-  if (!spoken.trim()) return say('PII masking left no text to speak.', true)
-
   const outRaw = valueOf(tokens, '--out')
   let outPath: string
   if (outRaw) {
@@ -175,14 +190,19 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
     outPath = join(roots.sessionDir, 'assets', `tts-${Date.now().toString(36)}.mp3`)
   }
 
-  const srtRaw = valueOf(tokens, '--srt')
+  const wantsSrt = tokens.includes('--srt')
+  const srtRaw = wantsSrt ? valueOf(tokens, '--srt') : undefined
   let srtPath: string | null = null
-  if (srtRaw) {
-    const resolved = resolveFilePath(srtRaw, roots)
-    if (!resolved.ok) return say(resolved.error, true)
-    srtPath = resolved.path
-    if (!srtPath.toLowerCase().endsWith('.srt')) {
-      return say('--srt writes SubRip — name the file .srt.', true)
+  if (wantsSrt) {
+    if (srtRaw) {
+      const resolved = resolveFilePath(srtRaw, roots)
+      if (!resolved.ok) return say(resolved.error, true)
+      srtPath = resolved.path
+      if (!srtPath.toLowerCase().endsWith('.srt')) {
+        return say('--srt writes SubRip — name the file .srt.', true)
+      }
+    } else {
+      srtPath = outPath.replace(/\.mp3$/i, '.srt')
     }
   }
 
@@ -201,26 +221,12 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
 
   const toolName = args.toolName ?? 'tts_tool'
   const providerName = ttsProvider(args.config?.provider ?? 'volcengine')?.name ?? '火山 Seed TTS'
-  // The script is about to leave for the provider; report the hand-off with the masked size, never
-  // the text itself (a masked script can still carry sensitive context).
-  args.onEgress?.({
-    toolName,
-    target: 'web',
-    input: {
-      command: 'synthesize',
-      provider: providerName,
-      ...(model ? { model } : {}),
-      ...(voiceId ? { voice: voiceId } : {}),
-      chars: spoken.length,
-      ...(args.maskingEnabled ? { masked: true } : {}),
-    },
-  })
-
   const startedAt = Date.now()
-  const result = await synthesizeSpeech({
-    text: spoken,
-    // Bailian only returns sentence clocks on its streaming route; `--srt` switches it there.
-    ...(srtPath ? { wantTimestamps: true } : {}),
+  let spoken = text
+  const result = await runTtsSynthesis({
+    text,
+    outPath,
+    ...(srtPath ? { srtPath, wantTimestamps: true } : {}),
     ...(args.config ? { config: args.config } : {}),
     ...(args.apiKey !== undefined ? { apiKey: args.apiKey } : {}),
     ...(args.fetchImpl ? { fetchImpl: args.fetchImpl } : {}),
@@ -229,6 +235,25 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
     ...(language ? { language } : {}),
     ...(speed !== undefined ? { speed } : {}),
     ...(instructions.length > 0 ? { instructions } : {}),
+    ...(args.maskingEnabled ? { maskingEnabled: true } : {}),
+    ...(args.maskText ? { maskText: args.maskText } : {}),
+    // The script is about to leave for the provider; report the hand-off with the masked size,
+    // never the text itself (a masked script can still carry sensitive context).
+    onReady: (maskedText) => {
+      spoken = maskedText
+      args.onEgress?.({
+        toolName,
+        target: 'web',
+        input: {
+          command: 'synthesize',
+          provider: providerName,
+          ...(model ? { model } : {}),
+          ...(voiceId ? { voice: voiceId } : {}),
+          chars: maskedText.length,
+          ...(args.maskingEnabled ? { masked: true } : {}),
+        },
+      })
+    },
   })
 
   const parent = {
@@ -247,52 +272,48 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
     })
   }
 
-  if (!result.ok || !result.audio) {
+  if (!result.ok) {
     const message = result.message ?? '语音合成失败。'
     report({ error: message })
     return say(message, true)
   }
 
-  try {
-    mkdirSync(dirname(outPath), { recursive: true })
-    writeFileSync(outPath, result.audio)
-  } catch (error) {
-    const message = `Could not write ${outPath}: ${error instanceof Error ? error.message : String(error)}`
-    report({ error: message })
-    return say(message, true)
-  }
-
-  let duration = result.duration ?? 0
-  if (!(duration > 0)) {
-    try {
-      const [info] = await probeTimelineSources([outPath])
-      duration = info?.duration ?? 0
-    } catch {
-      // The answer says the length is unknown; the file is still the artifact.
-    }
-  }
+  const writtenPath = result.audioPath ?? outPath
+  const duration = result.duration ?? 0
+  const cues = result.cues ?? []
   let srtNote = ''
   if (srtPath) {
-    if (result.sentences && result.sentences.length > 0) {
-      try {
-        mkdirSync(dirname(srtPath), { recursive: true })
-        writeFileSync(srtPath, `${formatSrt(result.sentences)}\n`)
-        srtNote = ` SRT: ${srtPath}.`
-      } catch (error) {
-        srtNote = ` SRT not written: ${error instanceof Error ? error.message : String(error)}.`
-      }
-    } else {
-      srtNote = ' SRT not written: the provider returned no sentence timings.'
-    }
+    if (result.srtWritten) srtNote = ` SRT: ${result.srtPath ?? srtPath}.`
+    else if (result.srtError) srtNote = ` SRT not written: ${result.srtError}.`
+    else srtNote = ' SRT not written: the provider returned no timing data.'
   }
 
   report({
     responseText:
-      `wrote ${outPath} (${duration > 0 ? `${duration.toFixed(2)}s` : 'length unknown'})` + srtNote,
+      `wrote ${writtenPath} (${duration > 0 ? `${duration.toFixed(2)}s` : 'length unknown'})` + srtNote,
   })
-  const voice = result.facts?.voiceId ?? voiceId ?? 'the configured voice'
+  const voice = result.voice ?? voiceId ?? 'the configured voice'
+  if (tokens.includes('--json')) {
+    return say(
+      JSON.stringify(
+        {
+          audio: writtenPath,
+          format: result.format ?? 'mp3',
+          ...(duration > 0 ? { duration } : {}),
+          voice,
+          ...(result.provider ? { provider: result.provider } : {}),
+          ...(cues.length > 0
+            ? { cues: cues.map((cue) => ({ start: cue.start, end: cue.end, text: cue.text })) }
+            : {}),
+          ...(result.srtWritten ? { srt: result.srtPath ?? srtPath } : {}),
+        },
+        null,
+        2,
+      ),
+    )
+  }
   return say(
-    `Wrote ${outPath} — ${spoken.trim().length} chars` +
+    `Wrote ${writtenPath} — ${spoken.trim().length} chars` +
       (duration > 0 ? `, ${duration.toFixed(2)}s` : ', length unknown') +
       `, voice ${voice} (${providerName}).` +
       srtNote +
