@@ -119,6 +119,7 @@ async function renderTimelinePlan(
           ? { videoBitrate: request.plan.videoBitrate }
           : {}),
         ...(request.plan.quality !== undefined ? { quality: request.plan.quality } : {}),
+        ...(request.plan.motionComponents ? { motionComponents: request.plan.motionComponents } : {}),
         container: request.container,
         audioOnly: request.audioOnly === true,
       }),
@@ -275,11 +276,11 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
       void (async () => {
         let outcome: { ok: boolean; cancelled: boolean; end?: number; message?: string }
         try {
-          outcome = await render(
-            job,
-            controller,
-            exportPlanOf(input.document, input.pathOf, input.options),
-          )
+          const plan = exportPlanOf(input.document, input.pathOf, input.options)
+          if (input.motionComponents && Object.keys(input.motionComponents).length > 0) {
+            plan.motionComponents = input.motionComponents
+          }
+          outcome = await render(job, controller, plan)
         } catch (error) {
           outcome = {
             ok: false,
@@ -396,6 +397,7 @@ async function snapshotViaHost(launcher: TimelineLauncher, input: TimelineSnapsh
         height: input.document.settings.height,
         at: Math.max(0, input.at),
         ...(input.maxEdge ? { maxEdge: input.maxEdge } : {}),
+        ...(input.motionComponents ? { motionComponents: input.motionComponents } : {}),
       }),
       'utf8',
     )

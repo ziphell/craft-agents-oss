@@ -458,6 +458,14 @@ chmodSync(join(OUT, 'resources', 'render-host', 'craft-headless-export'), 0o755)
 for (const page of ['timeline-export-page.js', 'timeline-snapshot-page.js', 'timeline-audio-page.js']) {
   cpSync(join(ROOT, 'packages', 'render-host', 'dist', page), join(OUT, 'resources', 'render-host', page))
 }
+// Timeline runtime bundles the hub needs for `timeline_tool create/preview`.
+mkdirSync(join(OUT, 'resources', 'timeline'), { recursive: true })
+for (const name of ['timeline-runtime.js', 'timeline-three.js']) {
+  cpSync(
+    join(ROOT, 'packages', 'shared', 'src', 'timeline', 'runtime', name),
+    join(OUT, 'resources', 'timeline', name),
+  )
+}
 cpSync(PLAYWRIGHT_CACHE, join(OUT, 'resources', 'playwright'), { recursive: true })
 mkdirSync(join(OUT, 'vendor', 'node', 'bin'), { recursive: true })
 // server:build already staged the pinned Node; the host's binary is only a fallback, so the

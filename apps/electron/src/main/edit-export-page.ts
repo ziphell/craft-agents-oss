@@ -61,6 +61,10 @@ import {
   drawComposition,
   type Picture,
 } from '../../../../packages/shared/src/timeline/canvas-compositor'
+import {
+  MotionHost,
+  type MotionComponentSource,
+} from '../../../../packages/shared/src/timeline/motion-host'
 import type { ClipEffect } from '../../../../packages/shared/src/timeline/effects'
 import type { AudioEffect } from '../../../../packages/shared/src/timeline/audio-effects'
 import { createAudioEffectChain } from '../../../../packages/shared/src/timeline/audio-effects-web'
@@ -135,6 +139,8 @@ export interface ExportJob {
    * `mp3` implies this: an MP3 cannot carry a picture.
    */
   audioOnly?: boolean
+  /** Motion component sources referenced by `overlays`. */
+  motionComponents?: Record<string, MotionComponentSource>
 }
 
 interface Bridge {
@@ -603,6 +609,31 @@ window.__render = async (job: ExportJob) => {
       }
     }
 
+    const motionHostRef: { current: MotionHost | null } = { current: null }
+    const motionOf = job.motionComponents
+      ? async (overlay: EditOverlay, local: number): Promise<Picture | null> => {
+          if (!motionHostRef.current) {
+            motionHostRef.current = new MotionHost({
+              width: canvas.width,
+              height: canvas.height,
+              components: job.motionComponents!,
+              onFailure: ({ componentId, kind, message }) => {
+                console.warn(`[edit-export] motion ${componentId} (${kind}): ${message}`)
+              },
+            })
+          }
+          return motionHostRef.current.frame(
+            {
+              id: overlay.id,
+              componentId: overlay.componentId,
+              params: overlay.params,
+              seed: overlay.seed,
+            },
+            local,
+          )
+        }
+      : undefined
+
     for (let index = 0; index < frames; index += 1) {
       const time = index / job.fps
       // The same painter the preview uses; only where a frame comes from differs.
@@ -622,6 +653,7 @@ window.__render = async (job: ExportJob) => {
                 (overlay.in ?? 0) + local,
               )
             : null,
+        ...(motionOf ? { motionOf } : {}),
       })
 
       // `add` resolving is the backpressure signal: it waits until the encoder and the muxer are
@@ -629,6 +661,7 @@ window.__render = async (job: ExportJob) => {
       if (videoSource) await videoSource.add(time, frame)
       bridge().progress(0.05 + ((index + 1) / frames) * 0.95)
     }
+    motionHostRef.current?.dispose()
 
     videoSource?.close()
     audioSource?.close()

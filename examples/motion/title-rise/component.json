@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "three": false,
+  "defaultDuration": 4,
+  "defaultBox": { "x": 0.08, "y": 0.2, "w": 0.84, "h": 0.5 },
+  "contentParams": [
+    { "key": "headline", "label": "主文案", "type": "string", "default": "蓝蝶" },
+    { "key": "subline", "label": "副文案", "type": "string", "default": "轻一点，快一点" },
+    { "key": "accent", "label": "主色", "type": "color", "default": "#3b82f6" }
+  ],
+  "params": [
+    { "key": "rise", "label": "上移幅度", "type": "number", "min": 0, "max": 120, "step": 4, "default": 36 }
+  ]
+}

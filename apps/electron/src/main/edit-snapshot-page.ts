@@ -23,6 +23,10 @@ import {
   type Picture,
   type RenderClip,
 } from '../../../../packages/shared/src/timeline/canvas-compositor'
+import {
+  MotionHost,
+  type MotionComponentSource,
+} from '../../../../packages/shared/src/timeline/motion-host'
 
 export interface SnapshotJob {
   /** Absolute source paths — a project-relative path cannot be read from here. */
@@ -35,6 +39,8 @@ export interface SnapshotJob {
   at: number
   /** Cap the longest edge of the answer, so a 4K frame is not handed over at full size. */
   maxEdge?: number
+  /** Motion component sources referenced by `overlays`. */
+  motionComponents?: Record<string, MotionComponentSource>
 }
 
 export interface SnapshotAnswer {
@@ -170,6 +176,32 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
     }
   }
 
+  const motionHostRef: { current: MotionHost | null } = { current: null }
+  const motionOf = job.motionComponents
+    ? async (overlay: EditOverlay, local: number): Promise<Picture | null> => {
+        if (!motionHostRef.current) {
+          motionHostRef.current = new MotionHost({
+            width,
+            height,
+            components: job.motionComponents!,
+            onFailure: ({ componentId, kind, message }) => {
+              const line = `motion ${componentId} (${kind}): ${message}`
+              if (!warnings.includes(line)) warnings.push(line)
+            },
+          })
+        }
+        return motionHostRef.current.frame(
+          {
+            id: overlay.id,
+            componentId: overlay.componentId,
+            params: overlay.params,
+            seed: overlay.seed,
+          },
+          local,
+        )
+      }
+    : undefined
+
   try {
     await drawComposition({
       ctx,
@@ -193,10 +225,13 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
               (overlay.in ?? 0) + local,
             )
           : null,
+      ...(motionOf ? { motionOf } : {}),
     })
   } catch (error) {
+    motionHostRef.current?.dispose()
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
+  motionHostRef.current?.dispose()
 
   // A 4K composition is 8 MB as a PNG; cap the longest edge before it becomes a JPEG.
   const edge = job.maxEdge && job.maxEdge > 0 ? job.maxEdge : 0

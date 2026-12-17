@@ -9,6 +9,13 @@
  * none of them should drag a DOM or `fs` along with it.
  */
 
+import {
+  normalizeMotionParamRecord,
+  type MotionParamValue,
+} from './motion-component.ts'
+
+export type { MotionParamValue }
+
 export type TextPreset = 'subtitle' | 'title' | 'neon' | 'label'
 
 export interface OverlayBox {
@@ -69,12 +76,20 @@ export interface EditOverlay {
   id: string
   /**
    * What the item is: `caption` is a dialogue cue, `text` is a free-positioned title or 花字,
-   * `media` is a picture-in-picture box.
+   * `media` is a picture-in-picture box, `motion` is a code-rendered motion component.
    */
-  kind: 'caption' | 'text' | 'media'
+  kind: 'caption' | 'text' | 'media' | 'motion'
   text?: string
   /** Project-relative path for `media`. */
   src?: string
+  /** Motion component id: a bundle template folder, or `builtin/<id>`. */
+  componentId?: string
+  /** Motion component version; omitted means the component's current version. */
+  componentVersion?: number
+  /** Motion parameters — explicit values only; defaults are merged by the host. */
+  params?: Record<string, MotionParamValue>
+  /** Deterministic random seed for motion components. */
+  seed?: number
   start: number
   duration: number
   /** Seconds into a video source where the window starts. */
@@ -193,7 +208,9 @@ export function resolveOverlayBox(overlay: EditOverlay): OverlayBox {
     preset?.box ??
     (overlay.kind === 'media'
       ? { x: 0.68, y: 0.06, w: 0.28, h: 0.28 }
-      : { x: 0.08, y: 0.78, w: 0.84, h: 0.16 })
+      : overlay.kind === 'motion'
+        ? { x: 0, y: 0, w: 1, h: 1 }
+        : { x: 0.08, y: 0.78, w: 0.84, h: 0.16 })
   return {
     x: clamp(box.x, 0, 1),
     y: clamp(box.y, 0, 1),
@@ -378,16 +395,23 @@ export function normalizeOverlay(
   if (!raw || typeof raw !== 'object') return null
   const value = raw as Record<string, unknown>
   const kind: EditOverlay['kind'] =
-    value.kind === 'media'
-      ? 'media'
-      : value.kind === 'caption'
-        ? 'caption'
-        : value.kind === 'text'
-          ? 'text'
-          : defaultKind
+    value.kind === 'motion'
+      ? 'motion'
+      : value.kind === 'media'
+        ? 'media'
+        : value.kind === 'caption'
+          ? 'caption'
+          : value.kind === 'text'
+            ? 'text'
+            : defaultKind
   const text = typeof value.text === 'string' ? value.text : undefined
   const src = typeof value.src === 'string' && value.src.trim() ? value.src.trim() : undefined
+  const componentId =
+    typeof value.componentId === 'string' && value.componentId.trim()
+      ? value.componentId.trim()
+      : undefined
   if (kind === 'media' && !src) return null
+  if (kind === 'motion' && !componentId) return null
   const start = Math.max(0, finite(value.start) ?? 0)
   const duration = Math.max(0.05, finite(value.duration) ?? 2.5)
   const id = typeof value.id === 'string' && value.id.trim() ? value.id.trim() : `ov-${index + 1}`
@@ -398,6 +422,26 @@ export function normalizeOverlay(
   const offset = finite(value.in)
   const opacity = finite(value.opacity)
   const volume = finite(value.volume)
+  if (kind === 'motion') {
+    const params = normalizeMotionParamRecord(value.params)
+    const version = finite(value.componentVersion)
+    const seed = finite(value.seed)
+    return {
+      id,
+      kind: 'motion',
+      componentId: componentId!,
+      ...(version !== undefined && Number.isInteger(version) && version > 0
+        ? { componentVersion: version }
+        : {}),
+      ...(params ? { params } : {}),
+      ...(seed !== undefined ? { seed } : {}),
+      start,
+      duration,
+      ...(offset !== undefined ? { in: Math.max(0, offset) } : {}),
+      ...(box ? { box } : {}),
+      ...(opacity !== undefined ? { opacity: clamp(opacity, 0, 1) } : {}),
+    }
+  }
   return {
     id,
     kind,

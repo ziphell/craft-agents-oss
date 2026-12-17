@@ -1,0 +1,538 @@
+/**
+ * Browser-side motion component host.
+ *
+ * Runs a project component (`templates/<id>/component.js`) in a dedicated Web Worker with an
+ * OffscreenCanvas, drives it only through `renderFrame(time)`, and hands each frame back as an
+ * ImageBitmap. Isolation + timeouts mean a broken or hanging component cannot freeze the page:
+ * the worker is terminated, a diagnostic placeholder is drawn for that frame (so a failure is
+ * visible instead of silently missing), and the next frame rebuilds a fresh worker.
+ *
+ * The worker gets no DOM, no preload, no IPC and no Node. Asset access goes through
+ * `resolveAsset(src)` which only maps relative paths against the component's own folder URL.
+ */
+
+import {
+  resolveMotionParams,
+  type MotionComponentSource,
+  type MotionParamValue,
+} from './motion-component.ts'
+import type { Picture } from './canvas-compositor.ts'
+
+export type { MotionComponentSource }
+
+/** Why a motion frame failed; powers diagnostics and placeholder behaviour. */
+export type MotionFailureKind =
+  | 'disposed'
+  | 'missing-component'
+  | 'mount-timeout'
+  | 'render-timeout'
+  | 'component-error'
+  | 'worker-error'
+  | 'context-lost'
+
+export type MotionFailureStage = 'mount' | 'renderFrame' | 'worker'
+
+export interface MotionFailureInfo {
+  overlayId: string
+  componentId: string
+  message: string
+  kind: MotionFailureKind
+  stage?: MotionFailureStage
+  /** Stack / worker detail for logs; not meant for a toast. */
+  detail?: string
+}
+
+export interface MotionHostOptions {
+  width: number
+  height: number
+  components: Record<string, MotionComponentSource>
+  /** How long `mount` may take before the worker is killed. */
+  initTimeoutMs?: number
+  /** How long one `renderFrame` may take before the worker is killed. */
+  frameTimeoutMs?: number
+  /** Called once per failing frame/worker so hosts can surface a hint. */
+  onFailure?: (info: MotionFailureInfo) => void
+  /**
+   * Draw a diagnostic placeholder when a frame fails (default true). Set false when a caller
+   * wants a failed overlay to stay empty (for example an encode that must not show UI chrome).
+   */
+  failurePlaceholder?: boolean
+}
+
+/** The fields of a motion overlay the host needs; kept structural so callers can pass EditOverlay. */
+export interface MotionOverlayInput {
+  id: string
+  componentId?: string
+  params?: Record<string, MotionParamValue>
+  seed?: number
+}
+
+interface PendingFrame {
+  resolve: (bitmap: ImageBitmap) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+interface WorkerEntry {
+  worker: Worker
+  url: string
+  key: string
+  ready: Promise<void>
+  failReady: (error: Error) => void
+  readySettled: boolean
+  chain: Promise<void>
+  seq: number
+  pending: Map<number, PendingFrame>
+  disposed: boolean
+  /** True once this entry's failure has been reported (queued frames share one report). */
+  reported: boolean
+}
+
+class MotionFailureError extends Error {
+  constructor(
+    message: string,
+    readonly kind: MotionFailureKind,
+    readonly stage?: MotionFailureStage,
+    readonly detail?: string,
+  ) {
+    super(message)
+    this.name = 'MotionFailureError'
+  }
+}
+
+function failureOf(error: unknown): MotionFailureError {
+  if (error instanceof MotionFailureError) return error
+  const message = error instanceof Error ? error.message : String(error)
+  return new MotionFailureError(message, 'component-error')
+}
+
+/** The part of the worker script that runs before the component source. */
+const WORKER_HEAD = `
+let __motionDefinition = null;
+let __motionCanvas = null;
+let __motionHostTime = 0;
+let __motionAssetBase = null;
+try { if (typeof self.window === 'undefined') self.window = self; } catch (_) {}
+function __motionSeedRandom(seed) {
+  let state = (Number(seed) >>> 0) || 0x9e3779b9;
+  self.Math.random = function () {
+    state |= 0;
+    state = (state + 0x6d2b79f5) | 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function __motionResolveAsset(src) {
+  if (typeof src !== 'string' || !src.trim()) return null;
+  if (/^(https?:|data:|blob:|craft-local:|file:)/i.test(src)) return src;
+  if (!__motionAssetBase) return null;
+  // Electron hosts map the component folder through the app media allowlist:
+  // assetBase = "craft-local://media/?path=<encoded folder>/".
+  if (__motionAssetBase.indexOf('craft-local://media/?path=') === 0) {
+    const folder = decodeURIComponent(__motionAssetBase.slice('craft-local://media/?path='.length));
+    const clean = String(src).replace(/^[\\\\/]+/, '');
+    if (!clean || clean.split(/[\\\\/]/).indexOf('..') >= 0) return null;
+    const joined = folder.replace(/[\\\\/]+$/, '') + '/' + clean;
+    return 'craft-local://media/?path=' + encodeURIComponent(joined);
+  }
+  try { return new URL(src, __motionAssetBase).href; } catch { return null; }
+}
+self.CraftMotion = {
+  define: function (definition) {
+    __motionDefinition = definition;
+  },
+};
+`
+
+/** The protocol tail that runs after the component source has registered itself. */
+const WORKER_TAIL = `
+try {
+  Date.now = function () { return Math.round(__motionHostTime * 1000); };
+  if (self.performance && typeof self.performance.now === 'function') {
+    try {
+      Object.defineProperty(self.performance, 'now', {
+        value: function () { return __motionHostTime * 1000; },
+        configurable: true,
+      });
+    } catch (_) {}
+  }
+} catch (_) {}
+self.onmessage = async function (event) {
+  const message = event && event.data ? event.data : {};
+  try {
+    if (message.type === 'init') {
+      __motionAssetBase = message.assetBase || null;
+      __motionSeedRandom(message.seed);
+      __motionHostTime = 0;
+      if (!__motionDefinition) {
+        throw new Error('component.js did not call CraftMotion.define({...})');
+      }
+      __motionCanvas = new OffscreenCanvas(message.width, message.height);
+      if (typeof __motionCanvas.addEventListener === 'function' && !__motionCanvas.__motionLostHook) {
+        __motionCanvas.__motionLostHook = true;
+        __motionCanvas.addEventListener('webglcontextlost', function (event) {
+          if (event && typeof event.preventDefault === 'function') event.preventDefault();
+          self.postMessage({ type: 'context-lost' });
+        });
+      }
+      const host = {
+        canvas: __motionCanvas,
+        width: message.width,
+        height: message.height,
+        seed: message.seed,
+        resolveAsset: __motionResolveAsset,
+        THREE: typeof THREE !== 'undefined' ? THREE : undefined,
+      };
+      await __motionDefinition.mount?.(host, message.params || {});
+      self.postMessage({ type: 'ready' });
+      return;
+    }
+    if (message.type === 'render') {
+      if (!__motionDefinition || !__motionCanvas) {
+        throw new Error('motion component is not mounted');
+      }
+      __motionHostTime = Number(message.time) || 0;
+      await __motionDefinition.renderFrame?.(__motionHostTime);
+      const bitmap = __motionCanvas.transferToImageBitmap();
+      self.postMessage({ type: 'frame', id: message.id, bitmap }, [bitmap]);
+    }
+  } catch (error) {
+    self.postMessage({
+      type: 'error',
+      id: message.id,
+      stage: message.type === 'init' ? 'mount' : message.type === 'render' ? 'renderFrame' : 'worker',
+      message: error instanceof Error ? error.message : String(error),
+      stack: error instanceof Error && error.stack ? String(error.stack).slice(0, 800) : '',
+    });
+  }
+};
+`
+
+/** Draw a diagnostic placeholder in the overlay's box (in destination pixels). */
+function drawFailurePlaceholder(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  componentId: string,
+  message: string,
+): void {
+  const pad = Math.max(8, Math.min(width, height) * 0.08)
+  const radius = Math.min(12, Math.max(3, Math.min(width, height) * 0.03))
+  ctx.save()
+  ctx.beginPath()
+  if (typeof ctx.roundRect === 'function') ctx.roundRect(x, y, width, height, radius)
+  else ctx.rect(x, y, width, height)
+  ctx.fillStyle = 'rgba(38, 12, 18, 0.82)'
+  ctx.fill()
+  ctx.strokeStyle = 'rgba(255, 112, 132, 0.9)'
+  ctx.lineWidth = Math.max(1, Math.min(width, height) * 0.006)
+  if (typeof ctx.setLineDash === 'function') ctx.setLineDash([8, 5])
+  ctx.stroke()
+  if (typeof ctx.setLineDash === 'function') ctx.setLineDash([])
+
+  const titleSize = Math.max(11, Math.min(22, Math.min(width, height) * 0.08))
+  const bodySize = Math.max(9, titleSize * 0.62)
+  ctx.textAlign = 'left'
+  ctx.textBaseline = 'top'
+  ctx.fillStyle = 'rgba(255, 226, 231, 0.96)'
+  ctx.font = `600 ${titleSize}px system-ui, -apple-system, "Segoe UI", sans-serif`
+  const title = 'Motion 组件渲染失败'
+  if (ctx.measureText(title).width < width - pad * 2) {
+    ctx.fillText(title, x + pad, y + pad)
+  }
+  ctx.fillStyle = 'rgba(255, 196, 205, 0.92)'
+  ctx.font = `${bodySize}px system-ui, -apple-system, "Segoe UI", sans-serif`
+  const line = `${componentId} · ${message}`
+  // Keep the diagnostic readable inside whatever box the overlay claims; clip by measurement.
+  let clipped = line
+  if (ctx.measureText(clipped).width > width - pad * 2) {
+    while (clipped.length > 4 && ctx.measureText(`${clipped}…`).width > width - pad * 2) {
+      clipped = clipped.slice(0, -2)
+    }
+    clipped = `${clipped}…`
+  }
+  const titleHeight = titleSize + pad * 0.35
+  if (ctx.measureText(clipped).width <= width - pad * 2 && height >= pad * 2 + titleHeight + bodySize) {
+    ctx.fillText(clipped, x + pad, y + pad + titleHeight)
+  }
+  ctx.restore()
+}
+
+export class MotionHost {
+  private readonly entries = new Map<string, WorkerEntry>()
+  private readonly missingReported = new Set<string>()
+
+  constructor(private readonly options: MotionHostOptions) {}
+
+  /** One frame of a motion overlay at its local time; null when missing/disposed. */
+  frame(overlay: MotionOverlayInput, local: number): Promise<Picture | null> {
+    const componentId = overlay.componentId?.trim()
+    if (!componentId) return Promise.resolve(null)
+    const source = this.options.components[componentId]
+    if (!source) {
+      if (!this.missingReported.has(componentId)) {
+        this.missingReported.add(componentId)
+        console.warn('[motion] component is missing:', componentId)
+        this.options.onFailure?.({
+          overlayId: overlay.id,
+          componentId,
+          message: `component "${componentId}" is missing`,
+          kind: 'missing-component',
+        })
+      }
+      if (this.options.failurePlaceholder === false) return Promise.resolve(null)
+      return Promise.resolve({
+        width: this.options.width,
+        height: this.options.height,
+        draw: (ctx, x, y, w, h) =>
+          drawFailurePlaceholder(ctx, x, y, w, h, componentId, `component "${componentId}" is missing`),
+      })
+    }
+
+    const key = JSON.stringify({
+      componentId,
+      params: overlay.params ?? {},
+      seed: overlay.seed ?? 0,
+      width: this.options.width,
+      height: this.options.height,
+      assetBase: source.assetBase ?? null,
+    })
+    let entry = this.entries.get(overlay.id)
+    if (!entry || entry.key !== key || entry.disposed) {
+      this.drop(overlay.id)
+      entry = this.createEntry(overlay, source, key)
+      this.entries.set(overlay.id, entry)
+    }
+    const current = entry
+    return new Promise<Picture | null>((resolve) => {
+      const task = async () => {
+        if (current.disposed) {
+          resolve(null)
+          return
+        }
+        try {
+          await current.ready
+          const bitmap = await this.renderFrame(current, local)
+          resolve({
+            width: bitmap.width,
+            height: bitmap.height,
+            draw: (ctx, x, y, w, h) => ctx.drawImage(bitmap, x, y, w, h),
+            release: () => bitmap.close(),
+          })
+        } catch (error) {
+          const failure = failureOf(error)
+          if (failure.kind === 'disposed') {
+            resolve(null)
+            return
+          }
+          const firstReport = !current.reported
+          current.reported = true
+          if (firstReport) {
+            console.warn('[motion] frame failed:', failure.message)
+            if (failure.detail) console.warn('[motion] component error:', failure.detail)
+            this.options.onFailure?.({
+              overlayId: overlay.id,
+              componentId,
+              message: failure.message,
+              kind: failure.kind,
+              ...(failure.stage ? { stage: failure.stage } : {}),
+              ...(failure.detail ? { detail: failure.detail } : {}),
+            })
+          }
+          this.drop(overlay.id)
+          if (this.options.failurePlaceholder === false) {
+            resolve(null)
+            return
+          }
+          resolve({
+            width: this.options.width,
+            height: this.options.height,
+            draw: (ctx, x, y, w, h) =>
+              drawFailurePlaceholder(ctx, x, y, w, h, componentId, failure.message),
+          })
+        }
+      }
+      current.chain = current.chain.then(task, task)
+    })
+  }
+
+  /**
+   * Release workers for overlays that are no longer on the timeline.
+   *
+   * Called by the editor when overlays are deleted or the document changes so long editing
+   * sessions do not keep one Worker (and its GPU context) per component ever used.
+   */
+  prune(activeOverlayIds: Iterable<string>): number {
+    const keep = new Set(activeOverlayIds)
+    let dropped = 0
+    for (const id of [...this.entries.keys()]) {
+      if (keep.has(id)) continue
+      this.drop(id)
+      dropped += 1
+    }
+    return dropped
+  }
+
+  dispose(): void {
+    for (const id of [...this.entries.keys()]) this.drop(id)
+  }
+
+  private createEntry(
+    overlay: MotionOverlayInput,
+    source: MotionComponentSource,
+    key: string,
+  ): WorkerEntry {
+    const three = source.manifest.three === true && source.threeCode ? `${source.threeCode}\n;\n` : ''
+    const blob = new Blob([WORKER_HEAD, '\n', three, source.code, '\n', WORKER_TAIL], {
+      type: 'text/javascript',
+    })
+    const url = URL.createObjectURL(blob)
+    const worker = new Worker(url)
+    const pending = new Map<number, PendingFrame>()
+    let resolveReady!: () => void
+    let rejectReady!: (error: Error) => void
+    const ready = new Promise<void>((resolve, reject) => {
+      resolveReady = resolve
+      rejectReady = reject
+    })
+    const entry: WorkerEntry = {
+      worker,
+      url,
+      key,
+      ready,
+      failReady: rejectReady,
+      readySettled: false,
+      chain: Promise.resolve(),
+      seq: 0,
+      pending,
+      disposed: false,
+      reported: false,
+    }
+    // A fast mount error can reject `ready` before the frame task awaits it; keep that rejection
+    // observed so the runtime does not turn a recoverable component fault into a process warning.
+    void ready.catch(() => undefined)
+
+    const failAll = (error: Error): void => {
+      if (!entry.readySettled) {
+        entry.readySettled = true
+        entry.failReady(error)
+      }
+      for (const [id, frame] of pending) {
+        clearTimeout(frame.timer)
+        frame.reject(error)
+        pending.delete(id)
+      }
+    }
+
+    const initTimer = setTimeout(() => {
+      failAll(new MotionFailureError('motion mount timed out', 'mount-timeout', 'mount'))
+    }, this.options.initTimeoutMs ?? 3000)
+
+    worker.onmessage = (event: MessageEvent) => {
+      const message = event.data as {
+        type?: string
+        id?: number
+        bitmap?: ImageBitmap
+        message?: string
+        stack?: string
+        stage?: MotionFailureStage
+      }
+      if (message.type === 'ready') {
+        clearTimeout(initTimer)
+        if (!entry.readySettled) {
+          entry.readySettled = true
+          resolveReady()
+        }
+        return
+      }
+      if (message.type === 'frame' && typeof message.id === 'number' && message.bitmap) {
+        const frame = pending.get(message.id)
+        if (!frame) {
+          message.bitmap.close()
+          return
+        }
+        clearTimeout(frame.timer)
+        pending.delete(message.id)
+        frame.resolve(message.bitmap)
+        return
+      }
+      if (message.type === 'context-lost') {
+        clearTimeout(initTimer)
+        failAll(new MotionFailureError('webgl context lost', 'context-lost', 'renderFrame'))
+        return
+      }
+      if (message.type === 'error') {
+        const stage = message.stage ?? 'worker'
+        const error = new MotionFailureError(
+          message.message ?? 'motion component failed',
+          'component-error',
+          stage,
+          message.stack || undefined,
+        )
+        if (typeof message.id === 'number') {
+          const frame = pending.get(message.id)
+          if (frame) {
+            clearTimeout(frame.timer)
+            pending.delete(message.id)
+            frame.reject(error)
+            return
+          }
+        }
+        clearTimeout(initTimer)
+        failAll(error)
+      }
+    }
+    worker.onerror = (event) => {
+      clearTimeout(initTimer)
+      const detail = event.message || undefined
+      failAll(new MotionFailureError(detail || 'motion worker failed', 'worker-error', 'worker', detail))
+    }
+
+    worker.postMessage({
+      type: 'init',
+      width: this.options.width,
+      height: this.options.height,
+      params: resolveMotionParams(source.manifest, overlay.params),
+      seed: overlay.seed ?? 0,
+      assetBase: source.assetBase ?? null,
+    })
+    return entry
+  }
+
+  private renderFrame(entry: WorkerEntry, local: number): Promise<ImageBitmap> {
+    return new Promise<ImageBitmap>((resolve, reject) => {
+      const id = (entry.seq += 1)
+      const timer = setTimeout(() => {
+        entry.pending.delete(id)
+        reject(new MotionFailureError('motion renderFrame timed out', 'render-timeout', 'renderFrame'))
+      }, this.options.frameTimeoutMs ?? 1000)
+      entry.pending.set(id, { resolve, reject, timer })
+      entry.worker.postMessage({ type: 'render', id, time: local })
+    })
+  }
+
+  private drop(id: string): void {
+    const entry = this.entries.get(id)
+    if (!entry) return
+    this.entries.delete(id)
+    entry.disposed = true
+    for (const frame of entry.pending.values()) {
+      clearTimeout(frame.timer)
+      frame.reject(new MotionFailureError('motion host disposed', 'disposed'))
+    }
+    entry.pending.clear()
+    try {
+      entry.worker.terminate()
+    } catch {
+      /* already gone */
+    }
+    try {
+      URL.revokeObjectURL(entry.url)
+    } catch {
+      /* ignore */
+    }
+  }
+}

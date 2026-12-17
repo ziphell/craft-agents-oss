@@ -85,6 +85,7 @@ export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): 
         fps: request.fps,
         ...(request.videoBitrate !== undefined ? { videoBitrate: request.videoBitrate } : {}),
         ...(request.quality !== undefined ? { quality: request.quality } : {}),
+        ...(request.motionComponents ? { motionComponents: request.motionComponents } : {}),
       }
 
       const result = await new Promise<{ ok: boolean; cancelled?: boolean; message?: string }>((resolve) => {

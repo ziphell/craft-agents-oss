@@ -96,6 +96,7 @@ async function writeCutToFile(
       fps: request.fps,
       ...(request.videoBitrate !== undefined ? { videoBitrate: request.videoBitrate } : {}),
       ...(request.quality !== undefined ? { quality: request.quality } : {}),
+      ...(request.motionComponents ? { motionComponents: request.motionComponents } : {}),
       container: request.container,
       audioOnly: request.audioOnly === true,
       onChunk: (bytes, position) => {
@@ -118,6 +119,9 @@ async function writeCutToFile(
  */
 export async function exportCutToFile(input: TimelineExportInput): Promise<TimelineExportResult> {
   const plan = exportPlanOf(input.document, input.pathOf, input.options)
+  if (input.motionComponents && Object.keys(input.motionComponents).length > 0) {
+    plan.motionComponents = input.motionComponents
+  }
   if (plan.clips.length === 0 && plan.overlays.length === 0) {
     return { ok: false, message: 'this cut is empty — there is nothing to render' }
   }
@@ -275,6 +279,7 @@ async function run(job: EditExportJob): Promise<{
       container: job.container,
       audioOnly: job.audioOnly === true,
       overlays: job.overlays,
+      ...(job.motionComponents ? { motionComponents: job.motionComponents } : {}),
     }
     await window.webContents.executeJavaScript(`window.__render(${JSON.stringify(payload)})`, true)
     // Chunks (including the corrected `moov`) arrive over IPC; wait for the page's own `done` so

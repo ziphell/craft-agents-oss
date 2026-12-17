@@ -459,7 +459,16 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  console.log("✅ Build complete and verified");
+  // Timeline runtime bundles copied from `packages/shared` so `timeline_tool create/preview`
+  // can place them beside a bundle even in a packaged app (no monorepo paths at runtime).
+  const runtimeDir = join(ROOT_DIR, "packages/shared/src/timeline/runtime");
+  const stagedRuntimeDir = join(ROOT_DIR, "apps/electron/resources/timeline");
+  mkdirSync(stagedRuntimeDir, { recursive: true });
+  for (const name of ["timeline-runtime.js", "timeline-three.js"]) {
+    const source = join(runtimeDir, name);
+    if (existsSync(source)) copyFileSync(source, join(stagedRuntimeDir, name));
+  }
+  console.log("✅ Build complete and verified (timeline runtime staged)");
   process.exit(0);
 }
 

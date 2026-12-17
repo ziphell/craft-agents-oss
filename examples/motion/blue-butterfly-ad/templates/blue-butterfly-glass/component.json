@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "three": true,
+  "defaultDuration": 2.4,
+  "defaultBox": { "x": 0.52, "y": 0.28, "w": 0.42, "h": 0.42 },
+  "contentParams": [
+    { "key": "productName", "label": "产品名", "type": "string", "default": "蓝蝶" },
+    { "key": "accent", "label": "强调色", "type": "color", "default": "#4f8cff" }
+  ],
+  "params": [
+    { "key": "tilt", "label": "悬浮幅度", "type": "number", "min": 0, "max": 1, "step": 0.05, "default": 0.55 },
+    { "key": "glow", "label": "边缘光强度", "type": "number", "min": 0, "max": 2, "step": 0.1, "default": 1 }
+  ]
+}

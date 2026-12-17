@@ -26,6 +26,7 @@ import type { ClipEffect } from './effects.ts'
 import type { AudioEffect } from './audio-effects.ts'
 import { isStill, renderItemsOf } from './render-clips.ts'
 import { resolveExportSettings, type ExportQuality, type ExportSettings } from './export-presets.ts'
+import type { MotionComponentSource } from './motion-component.ts'
 
 export interface EditExportClip {
   /** Absolute path of the source media. */
@@ -84,6 +85,8 @@ export interface TimelineExportPlan {
   videoBitrate?: number
   /** Named quality tier, used only when `videoBitrate` is absent. */
   quality?: ExportQuality
+  /** Motion component sources referenced by `overlays`; read from the bundle's `templates/`. */
+  motionComponents?: Record<string, MotionComponentSource>
 }
 
 /**

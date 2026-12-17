@@ -178,7 +178,11 @@ import { toFcpxml } from '@craft-agent/shared/timeline/fcpxml'
 import { toJianyingDraft } from '@craft-agent/shared/timeline/jianying'
 import { exportPlanOf } from '@craft-agent/shared/timeline/export-job'
 import { EXPORT_PRESETS, findExportPreset } from '@craft-agent/shared/timeline/export-presets'
-import { readTimelineFileText, timelineManifestText, writeTimelineFileText } from './timeline-file'
+import { readTimelineFileText, timelineBundleDir, timelineManifestText, writeTimelineFileText } from './timeline-file'
+import { declaredMotionParams, parseMotionComponentManifest, parseMotionParamValue } from '@craft-agent/shared/timeline/motion-component'
+import { builtinMotionSource } from '@craft-agent/shared/timeline/builtin-motion'
+import { MotionHost, type MotionComponentSource } from '@craft-agent/shared/timeline/motion-host'
+import type { MotionFrameSource } from '@craft-agent/shared/timeline/canvas-compositor'
 import { MasterTimelineClock } from './preview/master-clock'
 import { RealtimeAudioGraph } from './preview/audio-graph'
 import { PreviewStage } from './preview/stage'
@@ -1438,6 +1442,220 @@ export function EditSurface({
     setPlaying(false)
     setExternal(null)
   }, [clearClipSelection, path])
+
+  // ── Motion components: read each referenced component from the bundle, host it in a worker ──
+  const motionHostRef = React.useRef<{ host: MotionHost; width: number; height: number; version: number } | null>(null)
+  const motionComponentsRef = React.useRef<Record<string, MotionComponentSource>>({})
+  const motionLoadsRef = React.useRef(new Map<string, Promise<void>>())
+  const motionFileCacheRef = React.useRef(new Map<string, { manifestText: string; code: string }>())
+  const motionVersionRef = React.useRef(0)
+  const motionThreeRef = React.useRef<string | null | undefined>(undefined)
+  const motionFailedRef = React.useRef(new Set<string>())
+  const [motionManifests, setMotionManifests] = React.useState<Record<string, import('@craft-agent/shared/timeline/motion-component').MotionComponentManifest>>({})
+  /** Bumped after a component file changes on disk so the preview redraws with the new source. */
+  const [motionEpoch, setMotionEpoch] = React.useState(0)
+
+  React.useEffect(() => {
+    return () => {
+      motionHostRef.current?.host.dispose()
+      motionHostRef.current = null
+      motionComponentsRef.current = {}
+      motionLoadsRef.current.clear()
+      motionFileCacheRef.current.clear()
+      motionVersionRef.current = 0
+      motionThreeRef.current = undefined
+      motionFailedRef.current.clear()
+      setMotionManifests({})
+      setMotionEpoch(0)
+    }
+  }, [path])
+
+  const motionProjectIdsKey = React.useMemo(() => {
+    if (!doc) return ''
+    const ids = new Set<string>()
+    for (const item of itemsOf(doc)) {
+      if (item.kind === 'motion' && item.componentId && !builtinMotionSource(item.componentId)) {
+        ids.add(item.componentId)
+      }
+    }
+    return [...ids].sort().join('|')
+  }, [doc])
+
+  const readThreeRuntime = React.useCallback(async (bundleDir: string, sep: string): Promise<string | undefined> => {
+    if (motionThreeRef.current === undefined) {
+      try {
+        motionThreeRef.current = await window.electronAPI.readFile(`${bundleDir}${sep}timeline-three.js`)
+      } catch {
+        motionThreeRef.current = null
+      }
+    }
+    return motionThreeRef.current ?? undefined
+  }, [])
+
+  const motionOf = React.useCallback<MotionFrameSource>(
+    async (overlay, local) => {
+      const id = overlay.componentId?.trim()
+      if (!id) return null
+      const bundleDir = timelineBundleDir(path)
+      const sep = bundleDir.includes('\\') ? '\\' : '/'
+      const builtin = builtinMotionSource(id)
+      if (builtin) {
+        if (!motionComponentsRef.current[id]) {
+          const threeCode = builtin.manifest.three ? await readThreeRuntime(bundleDir, sep) : undefined
+          motionComponentsRef.current = {
+            ...motionComponentsRef.current,
+            [id]: { ...builtin, ...(threeCode ? { threeCode } : {}) },
+          }
+          setMotionManifests((previous) => (previous[id] ? previous : { ...previous, [id]: builtin.manifest }))
+          motionVersionRef.current += 1
+        }
+      } else if (!motionComponentsRef.current[id]) {
+        let loading = motionLoadsRef.current.get(id)
+        if (!loading) {
+          loading = (async () => {
+            try {
+              const dir = [bundleDir.replace(/[\\/]+$/, ''), 'templates', ...id.split('/')].join(sep)
+              const [manifestText, code] = await Promise.all([
+                window.electronAPI.readFile(`${dir}${sep}component.json`),
+                window.electronAPI.readFile(`${dir}${sep}component.js`),
+              ])
+              const parsed = parseMotionComponentManifest(JSON.parse(manifestText))
+              if (!parsed.manifest) return
+              const threeCode = parsed.manifest.three === true ? await readThreeRuntime(bundleDir, sep) : undefined
+              motionFileCacheRef.current.set(id, { manifestText, code })
+              motionComponentsRef.current = {
+                ...motionComponentsRef.current,
+                [id]: {
+                  manifest: parsed.manifest,
+                  code,
+                  // The app media host serves workspace files; component assets live under the
+                  // bundle folder and resolve relative to it.
+                  assetBase: `craft-local://media/?path=${encodeURIComponent(`${dir}${sep}`)}`,
+                  ...(threeCode ? { threeCode } : {}),
+                },
+              }
+              setMotionManifests((previous) => ({ ...previous, [id]: parsed.manifest! }))
+              motionVersionRef.current += 1
+            } catch {
+              /* Missing/invalid component: overlay renders nothing until fixed. */
+            }
+          })()
+          motionLoadsRef.current.set(id, loading)
+        }
+        await loading
+      }
+      const width = docWidth ?? 1920
+      const height = docHeight ?? 1080
+      const existing = motionHostRef.current
+      if (
+        !existing ||
+        existing.width !== width ||
+        existing.height !== height ||
+        existing.version !== motionVersionRef.current
+      ) {
+        existing?.host.dispose()
+        motionHostRef.current = {
+          host: new MotionHost({
+            width,
+            height,
+            components: motionComponentsRef.current,
+            onFailure: ({ componentId, message, kind }) => {
+              const key = `${componentId}:${kind}:${message}`
+              if (motionFailedRef.current.has(key)) return
+              motionFailedRef.current.add(key)
+              toast.error(`Motion 组件 ${componentId} 渲染失败：${message}`)
+            },
+          }),
+          width,
+          height,
+          version: motionVersionRef.current,
+        }
+      }
+      const host = motionHostRef.current
+      if (!host) return null
+      return host.host.frame(
+        {
+          id: overlay.id,
+          componentId: overlay.componentId,
+          params: overlay.params,
+          seed: overlay.seed,
+        },
+        local,
+      )
+    },
+    [path, docWidth, docHeight, readThreeRuntime, motionEpoch],
+  )
+
+  // Hot reload: component.js / component.json edits on disk invalidate the worker and redraw.
+  React.useEffect(() => {
+    const ids = motionProjectIdsKey ? motionProjectIdsKey.split('|') : []
+    if (ids.length === 0) return
+    let cancelled = false
+    let busy = false
+    const bundleDir = timelineBundleDir(path)
+    const sep = bundleDir.includes('\\') ? '\\' : '/'
+    const root = bundleDir.replace(/[\\/]+$/, '')
+    const check = async () => {
+      if (cancelled || busy) return
+      busy = true
+      try {
+        let changed = false
+        for (const id of ids) {
+          if (cancelled) break
+          const dir = [root, 'templates', ...id.split('/')].join(sep)
+          try {
+            const [manifestText, code] = await Promise.all([
+              window.electronAPI.readFile(`${dir}${sep}component.json`),
+              window.electronAPI.readFile(`${dir}${sep}component.js`),
+            ])
+            const cached = motionFileCacheRef.current.get(id)
+            if (cached && cached.manifestText === manifestText && cached.code === code) continue
+            const parsed = parseMotionComponentManifest(JSON.parse(manifestText))
+            if (!parsed.manifest) continue
+            const threeCode = parsed.manifest.three === true ? await readThreeRuntime(bundleDir, sep) : undefined
+            motionFileCacheRef.current.set(id, { manifestText, code })
+            motionComponentsRef.current = {
+              ...motionComponentsRef.current,
+              [id]: {
+                manifest: parsed.manifest,
+                code,
+                assetBase: `craft-local://media/?path=${encodeURIComponent(`${dir}${sep}`)}`,
+                ...(threeCode ? { threeCode } : {}),
+              },
+            }
+            setMotionManifests((previous) => ({ ...previous, [id]: parsed.manifest! }))
+            changed = true
+          } catch {
+            /* The file may be mid-write; the next tick retries. */
+          }
+        }
+        if (changed && !cancelled) {
+          motionVersionRef.current += 1
+          motionFailedRef.current.clear()
+          motionHostRef.current?.host.dispose()
+          motionHostRef.current = null
+          setMotionEpoch((value) => value + 1)
+        }
+      } finally {
+        busy = false
+      }
+    }
+    const poll = setInterval(() => void check(), 1200)
+    return () => {
+      cancelled = true
+      clearInterval(poll)
+    }
+  }, [motionProjectIdsKey, path, readThreeRuntime])
+
+  // Release workers for motion overlays that left the timeline.
+  React.useEffect(() => {
+    const host = motionHostRef.current?.host
+    if (!host || !doc) return
+    const active = itemsOf(doc)
+      .filter((item) => item.kind === 'motion')
+      .map((item) => item.id)
+    host.prune(active)
+  }, [doc])
 
   const write = React.useCallback(
     async (next: EditDocument, allowStale = false) => {
@@ -3137,6 +3355,7 @@ export function EditSurface({
         outPath: string
         container?: 'mp4' | 'webm' | 'mp3'
         audioOnly?: boolean
+        motionComponents?: Record<string, unknown>
       }) => Promise<{ ok: boolean; message?: string }>
       onEditExportProgress?: (callback: (ratio: number) => void) => () => void
     }
@@ -3150,6 +3369,20 @@ export function EditSurface({
     // including the delivery spec a preset names.
     const off = api.onEditExportProgress?.((ratio) => setExportProgress(ratio))
     setExportProgress(0)
+    // Make sure every motion component referenced by the exported cut has been read and parsed
+    // before the plan captures the sources; the preview host may not have reached a later overlay.
+    const motionOverlays = itemsOf(exported).filter((item) => item.kind === 'motion')
+    if (motionOverlays.length > 0) {
+      await Promise.all(
+        motionOverlays.map(async (item) => {
+          try {
+            await motionOf(item, 0)
+          } catch {
+            /* missing/broken component: the export paints it as empty */
+          }
+        }),
+      )
+    }
     try {
       // One preset is the normal path; several render the same timeline once per delivery spec.
       for (const presetId of presetIds) {
@@ -3162,6 +3395,9 @@ export function EditSurface({
         const suffix = presetIds.length > 1 ? `-${presetId}` : ''
         const result = await api.editExport({
           ...plan,
+          ...(Object.keys(motionComponentsRef.current).length > 0
+            ? { motionComponents: motionComponentsRef.current }
+            : {}),
           // The render lands beside the cuts it was made from, in the project's `timelines/exports/`:
           // it belongs to that project's editing work, not to the generation history or the library.
           outPath: `${timelinesRoot}/exports/${doc.name}-${Date.now().toString(36)}${suffix}.${
@@ -3268,6 +3504,11 @@ export function EditSurface({
   /** The clip whose sound is controllable: the selection, or the picture under the playhead. */
   const audioClipId = selected ?? current?.clip.id ?? null
   const audioClip = audioClipId ? clipsOf(doc).find((clip) => clip.id === audioClipId) ?? null : null
+  const selectedMotionOverlay =
+    selectedOverlay ? itemsOf(doc).find((item) => item.id === selectedOverlay && item.kind === 'motion') ?? null : null
+  const selectedMotionManifest = selectedMotionOverlay?.componentId
+    ? motionManifests[selectedMotionOverlay.componentId] ?? builtinMotionSource(selectedMotionOverlay.componentId)?.manifest
+    : undefined
   const selectedMask = audioClip ? masksForClip(doc, audioClip.id)[0] : undefined
   /** The box as it looks at the playhead — what the sliders edit when the mask is animated. */
   const maskLocal = audioClip
@@ -5042,6 +5283,7 @@ export function EditSurface({
                 urlOf={urlOf}
                 selectedOverlay={selectedOverlay}
                 onSelectOverlay={setSelectedOverlay}
+                motionOf={motionOf}
                 onOverlayBox={(id, box) => {
                   const current = docRef.current
                   if (!current) return
@@ -5117,7 +5359,129 @@ export function EditSurface({
 
           {inspectorTab === 'adjust' ? (
             <div className="flex min-h-0 flex-1 flex-col">
-              {audioClip ? (
+              {selectedMotionOverlay ? (
+                <div className="flex min-h-0 flex-1 flex-col">
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2 py-2 text-[11px]">
+                    <span className="min-w-0 truncate">Motion · {selectedMotionOverlay.componentId}</span>
+                    {selectedMotionOverlay.params ? (
+                      <span className="shrink-0 text-[10px] text-muted-foreground">
+                        {Object.keys(selectedMotionOverlay.params).length} 参数
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="min-h-0 flex-1 space-y-2 overflow-auto px-3 py-2 text-[11px]">
+                    {!selectedMotionManifest ? (
+                      <p className="text-muted-foreground">组件 manifest 未找到，检查 templates/{selectedMotionOverlay.componentId}/component.json。</p>
+                    ) : (
+                      declaredMotionParams(selectedMotionManifest).map((def) => {
+                        const raw = selectedMotionOverlay.params?.[def.key] ?? def.default
+                        const value = raw === undefined || raw === null ? '' : raw
+                        const commitValue = (next: unknown) => {
+                          const parsed = parseMotionParamValue(def, next)
+                          if (parsed.error || parsed.value === undefined) return
+                          const currentDoc = docRef.current ?? doc
+                          commit(
+                            updateOverlay(currentDoc, selectedMotionOverlay.id, {
+                              params: { ...(selectedMotionOverlay.params ?? {}), [def.key]: parsed.value },
+                            }),
+                          )
+                        }
+                        const label = def.label ?? def.key
+                        if (def.type === 'boolean') {
+                          return (
+                            <label key={def.key} className="flex items-center gap-1.5 text-muted-foreground">
+                              <input
+                                type="checkbox"
+                                checked={value === true}
+                                onChange={(event) => commitValue(event.target.checked)}
+                                className="h-3 w-3 accent-foreground"
+                              />
+                              {label}
+                            </label>
+                          )
+                        }
+                        if (def.type === 'enum') {
+                          return (
+                            <label key={def.key} className="block space-y-1">
+                              <span className="block text-muted-foreground">{label}</span>
+                              <select
+                                value={String(value)}
+                                onChange={(event) => commitValue(event.target.value)}
+                                className={inputClass}
+                              >
+                                {(def.options ?? []).map((option) => (
+                                  <option key={option} value={option}>{option}</option>
+                                ))}
+                              </select>
+                            </label>
+                          )
+                        }
+                        if (def.type === 'multiline' || def.type === 'list') {
+                          return (
+                            <label key={def.key} className="block space-y-1">
+                              <span className="block text-muted-foreground">{label}</span>
+                              <textarea
+                                key={`${selectedMotionOverlay.id}-${def.key}-${String(value)}`}
+                                defaultValue={def.type === 'list' && Array.isArray(value) ? JSON.stringify(value) : String(value)}
+                                rows={def.type === 'list' ? 3 : 2}
+                                onBlur={(event) => commitValue(event.target.value)}
+                                className="w-full resize-y rounded border border-border/60 bg-transparent px-2 py-1 text-[11px] outline-none focus:border-foreground/40"
+                              />
+                            </label>
+                          )
+                        }
+                        if (def.type === 'number') {
+                          return (
+                            <label key={def.key} className="flex items-center gap-2">
+                              <span className="w-20 shrink-0 text-muted-foreground">{label}</span>
+                              <input
+                                key={`${selectedMotionOverlay.id}-${def.key}-${String(value)}`}
+                                type="number"
+                                min={def.min}
+                                max={def.max}
+                                step={def.step ?? 0.1}
+                                defaultValue={String(value)}
+                                onBlur={(event) => commitValue(event.target.value)}
+                                className={`${inputClass} min-w-0 flex-1`}
+                              />
+                            </label>
+                          )
+                        }
+                        if (def.type === 'color') {
+                          return (
+                            <label key={def.key} className="flex items-center gap-2">
+                              <span className="w-20 shrink-0 text-muted-foreground">{label}</span>
+                              <input
+                                type="color"
+                                value={/^#[0-9a-f]{6}$/i.test(String(value)) ? String(value) : '#ffffff'}
+                                onChange={(event) => commitValue(event.target.value)}
+                                className="h-6 w-10 rounded border border-border/60 bg-transparent"
+                              />
+                              <input
+                                key={`${selectedMotionOverlay.id}-${def.key}-${String(value)}`}
+                                defaultValue={String(value)}
+                                onBlur={(event) => commitValue(event.target.value)}
+                                className={`${inputClass} min-w-0 flex-1`}
+                              />
+                            </label>
+                          )
+                        }
+                        return (
+                          <label key={def.key} className="flex items-center gap-2">
+                            <span className="w-20 shrink-0 text-muted-foreground">{label}</span>
+                            <input
+                              key={`${selectedMotionOverlay.id}-${def.key}-${String(value)}`}
+                              defaultValue={String(value)}
+                              onBlur={(event) => commitValue(event.target.value)}
+                              className={`${inputClass} min-w-0 flex-1`}
+                            />
+                          </label>
+                        )
+                      })
+                    )}
+                  </div>
+                </div>
+              ) : audioClip ? (
                 <>
                   <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2 py-2 text-[11px]">
                     <span className="min-w-0 truncate" title={audioClip.src}>

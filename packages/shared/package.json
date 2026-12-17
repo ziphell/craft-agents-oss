@@ -173,6 +173,18 @@
       "types": "./src/timeline/media-allowlist.ts",
       "import": "./src/timeline/media-allowlist.ts"
     },
+    "./timeline/motion-component": {
+      "types": "./src/timeline/motion-component.ts",
+      "import": "./src/timeline/motion-component.ts"
+    },
+    "./timeline/motion-host": {
+      "types": "./src/timeline/motion-host.ts",
+      "import": "./src/timeline/motion-host.ts"
+    },
+    "./timeline/builtin-motion": {
+      "types": "./src/timeline/builtin-motion.ts",
+      "import": "./src/timeline/builtin-motion.ts"
+    },
     "./timeline/overlay": {
       "types": "./src/timeline/overlay.ts",
       "import": "./src/timeline/overlay.ts"
@@ -202,6 +214,7 @@
       "import": "./src/timeline/source.ts"
     },
     "./timeline/runtime/timeline-runtime.js": "./src/timeline/runtime/timeline-runtime.js",
+    "./timeline/runtime/timeline-three.js": "./src/timeline/runtime/timeline-three.js",
     "./timeline/preview-host": {
       "types": "./src/timeline/preview-host.ts",
       "import": "./src/timeline/preview-host.ts"

@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>蓝蝶 · 功能特写</title>
+<script src="timeline-runtime.js"></script>
+
+<script type="text/tlml" id="timeline-source">
+<timeline width="1920" height="1080" fps="30" revision="1">
+  <track kind="audio" id="score" name="原创配乐">
+    <clip id="bgm" src="assets/soundtrack.wav" at="0s" for="12s" volume="0.72" fade-in="0.25s" fade-out="1.2s"/>
+  </track>
+  <track kind="audio" id="foley" name="拟音">
+    <clip id="whoosh-1" src="assets/whoosh.wav" at="2.05s" for="0.9s" volume="0.42"/>
+    <clip id="whoosh-2" src="assets/whoosh.wav" at="5.05s" for="0.9s" volume="0.38"/>
+    <clip id="whoosh-3" src="assets/whoosh.wav" at="8.05s" for="0.9s" volume="0.44"/>
+    <clip id="tap-1" src="assets/tap.wav" at="3.05s" for="0.22s" volume="0.32"/>
+    <clip id="tap-2" src="assets/tap.wav" at="4.1s" for="0.22s" volume="0.3"/>
+    <clip id="tap-3" src="assets/tap.wav" at="6.15s" for="0.22s" volume="0.28"/>
+    <clip id="tap-4" src="assets/tap.wav" at="7.05s" for="0.22s" volume="0.28"/>
+  </track>
+  <track kind="audio" id="stings" name="标识音">
+    <clip id="chime-1" src="assets/chime.wav" at="0.3s" for="1.4s" volume="0.34"/>
+    <clip id="chime-2" src="assets/chime.wav" at="8.4s" for="1.4s" volume="0.34"/>
+  </track>
+  <track kind="graphics" id="motion" name="Motion">
+    <motion id="film" component="blue-butterfly-film" version="1" at="0s" for="12s" x="0" y="0" w="100%" h="100%" seed="7">
+      <param name="brand" value="蓝蝶"/>
+      <param name="tagline" value="轻一点，快一点"/>
+      <param name="points" value='["滑动，就懂你的意图","实时反馈，灵感不断线","轻一点，快一点"]'/>
+      <param name="cta" value="即刻体验"/>
+      <param name="accent" value="#4f8cff"/>
+      <param name="glowAsset" value="assets/glow.png"/>
+      <param name="tempo" value="1"/>
+    </motion>
+    <motion id="glass" component="blue-butterfly-glass" version="1" at="2.85s" for="2.4s" x="52%" y="28%" w="42%" h="42%" seed="3">
+      <param name="productName" value="蓝蝶"/>
+      <param name="accent" value="#4f8cff"/>
+      <param name="tilt" value="0.55"/>
+      <param name="glow" value="1"/>
+    </motion>
+  </track>
+  <marker id="m-open" at="0s" name="开场"/>
+  <marker id="m-01" at="2.4s" name="卖点 01"/>
+  <marker id="m-02" at="5.4s" name="卖点 02"/>
+  <marker id="m-end" at="8.4s" name="收尾"/>
+</timeline>
+</script>

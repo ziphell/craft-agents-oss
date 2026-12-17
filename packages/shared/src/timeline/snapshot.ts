@@ -11,6 +11,7 @@
  */
 
 import type { EditDocument } from './document.ts'
+import type { MotionComponentSource } from './motion-component.ts'
 
 export interface TimelineSnapshotInput {
   /** The cut as read from disk: sources are still project-relative. */
@@ -23,6 +24,8 @@ export interface TimelineSnapshotInput {
   maxEdge?: number
   /** A project-relative source, resolved to the file on disk by the caller that knows the roots. */
   pathOf: (src: string) => string
+  /** Motion component sources referenced by the document; read from the bundle's `templates/`. */
+  motionComponents?: Record<string, MotionComponentSource>
 }
 
 export interface TimelineSnapshotResult {

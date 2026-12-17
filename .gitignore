@@ -95,6 +95,8 @@ apps/electron/resources/office-native/
 
 # The printing host staged from packages/render-host/dist (PDF export / drawio rendering).
 apps/electron/resources/render-host/
+# Timeline runtime bundles staged from packages/shared by electron-build-main.
+apps/electron/resources/timeline/
 
 # Built command-line tools (bun run build:cli-tools)
 apps/electron/resources/cli-tools/dist/

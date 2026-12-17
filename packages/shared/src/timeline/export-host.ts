@@ -13,6 +13,7 @@
 
 import type { EditDocument } from './document.ts'
 import type { TimelineExportPlan } from './export-job.ts'
+import type { MotionComponentSource } from './motion-component.ts'
 import type { ExportSettings } from './export-presets.ts'
 
 export type ExportContainer = 'mp4' | 'webm' | 'mp3'
@@ -31,6 +32,8 @@ export interface TimelineExportInput {
   pathOf: (src: string) => string
   /** Delivery spec (size / frame rate / bitrate / quality). Omitted means the composition's own. */
   options?: ExportSettings
+  /** Motion component sources referenced by the document; read from the bundle's `templates/`. */
+  motionComponents?: Record<string, MotionComponentSource>
   /** Aborting stops the encode; a cancelled render is not a failed one. */
   signal?: AbortSignal
   /** 0..1, as the encoder reports it — the answer to "how much longer?". */

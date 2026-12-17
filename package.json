@@ -124,7 +124,8 @@
     "check-version": "bun run scripts/check-version.ts",
     "oss:sync": "bun run scripts/oss-sync.ts",
     "prepare": "husky",
-    "electron:build:export-page": "bun run scripts/electron-build-export-page.ts"
+    "electron:build:export-page": "bun run scripts/electron-build-export-page.ts",
+    "motion:build-component": "bun run scripts/build-motion-component.ts"
   },
   "devDependencies": {
     "@aws-sdk/client-s3": "^3.947.0",
@@ -164,6 +165,7 @@
     "silk-wasm": "3.7.1",
     "tailwindcss": "^4.1.18",
     "tar": "^7.5.2",
+    "three": "0.187.0",
     "typescript": "^5.0.0",
     "vite": "^6.2.4"
   },

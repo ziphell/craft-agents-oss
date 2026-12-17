@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "three": false,
+  "defaultDuration": 12,
+  "defaultBox": { "x": 0, "y": 0, "w": 1, "h": 1 },
+  "contentParams": [
+    { "key": "brand", "label": "品牌名", "type": "string", "default": "蓝蝶" },
+    { "key": "tagline", "label": "品牌口号", "type": "string", "default": "轻一点，快一点" },
+    {
+      "key": "points",
+      "label": "卖点文案（按镜头顺序）",
+      "type": "list",
+      "default": ["滑动，就懂你的意图", "实时反馈，灵感不断线", "轻一点，快一点"]
+    },
+    { "key": "cta", "label": "行动号召", "type": "string", "default": "即刻体验" },
+    { "key": "accent", "label": "主色", "type": "color", "default": "#4f8cff" },
+    { "key": "glowAsset", "label": "光晕素材", "type": "asset", "default": "assets/glow.png" }
+  ],
+  "params": [
+    { "key": "tempo", "label": "节奏", "type": "number", "min": 0.6, "max": 1.4, "step": 0.05, "default": 1 }
+  ]
+}

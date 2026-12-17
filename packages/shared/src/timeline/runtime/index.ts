@@ -16,6 +16,9 @@ import { isStill, renderClipsOf, renderItemsOf, type RenderClip } from '../rende
 import { compileTimelineSource, SOURCE_SCRIPT_TYPE, type SourceIssue } from '../source.ts'
 import { resolveOverlayVolume, type EditOverlay } from '../overlay.ts'
 import { resolveAudioEffect, type AudioEffect } from '../audio-effects.ts'
+import { parseMotionComponentManifest } from '../motion-component.ts'
+import { builtinMotionSource } from '../builtin-motion.ts'
+import { MotionHost, type MotionComponentSource } from '../motion-host.ts'
 import { timelineMediaUrl } from './media-url.ts'
 import { createAudioEffectChain, type AudioEffectChain } from '../audio-effects-web.ts'
 import {
@@ -583,6 +586,89 @@ function boot(): void {
     return videos.frame(`overlay:${overlay.id}`, url, (overlay.in ?? 0) + local)
   }
 
+  // Motion components: load only the ids this document references, then host them in workers.
+  const motionIds = new Set(
+    doc.tracks.flatMap((track) =>
+      track.items.flatMap((item) =>
+        item.kind === 'motion' && item.componentId ? [item.componentId] : [],
+      ),
+    ),
+  )
+  const loadMotionComponents = async (): Promise<Record<string, MotionComponentSource>> => {
+    const components: Record<string, MotionComponentSource> = {}
+    await Promise.all(
+      [...motionIds].map(async (id) => {
+        const builtin = builtinMotionSource(id)
+        if (builtin) {
+          components[id] = builtin
+          return
+        }
+        const base = new URL(`${id.split('/').map(encodeURIComponent).join('/')}/`, new URL('templates/', baseUrl)).href
+        try {
+          const [manifestResponse, codeResponse] = await Promise.all([
+            fetch(`${base}component.json`),
+            fetch(`${base}component.js`),
+          ])
+          if (!manifestResponse.ok || !codeResponse.ok) return
+          const parsed = parseMotionComponentManifest(await manifestResponse.json())
+          if (!parsed.manifest) return
+          components[id] = {
+            manifest: parsed.manifest,
+            code: await codeResponse.text(),
+            assetBase: base,
+          }
+        } catch {
+          /* Missing/unreadable component: overlay renders nothing; `check` reports it. */
+        }
+      }),
+    )
+    // The shared Three runtime is loaded only when a referenced component declares `three: true`.
+    const needsThree = Object.values(components).some((source) => source.manifest.three === true)
+    if (needsThree) {
+      try {
+        const response = await fetch(new URL('../timeline-three.js', new URL('templates/', baseUrl)).href)
+        if (response.ok) {
+          const threeCode = await response.text()
+          for (const source of Object.values(components)) {
+            if (source.manifest.three === true) source.threeCode = threeCode
+          }
+        }
+      } catch {
+        /* Missing Three runtime: three components render nothing; check reports it. */
+      }
+    }
+    return components
+  }
+  const motionComponents = motionIds.size > 0 ? loadMotionComponents() : Promise.resolve({})
+  let motionHost: MotionHost | null = null
+  const motionOf = async (overlay: EditOverlay, local: number): Promise<Picture | null> => {
+    if (!motionHost) {
+      const components = await motionComponents
+      motionHost = new MotionHost({
+        width: doc.settings.width,
+        height: doc.settings.height,
+        components,
+        onFailure: (info) => {
+          console.warn(`[motion] ${info.componentId} ${info.kind}: ${info.message}`)
+        },
+      })
+      motionHost.prune(
+        doc.tracks.flatMap((track) =>
+          track.items.flatMap((item) => (item.kind === 'motion' ? [item.id] : [])),
+        ),
+      )
+    }
+    return motionHost.frame(
+      {
+        id: overlay.id,
+        componentId: overlay.componentId,
+        params: overlay.params,
+        seed: overlay.seed,
+      },
+      local,
+    )
+  }
+
   let current = 0
   let playing = false
   let chain: Promise<void> = Promise.resolve()
@@ -608,7 +694,16 @@ function boot(): void {
 
   const drawAt = async (t: number): Promise<void> => {
     const time = clampTime(t)
-    await drawComposition({ ctx, canvas, clips, overlays, time, pictureOf, overlayPictureOf })
+    await drawComposition({
+      ctx,
+      canvas,
+      clips,
+      overlays,
+      time,
+      pictureOf,
+      overlayPictureOf,
+      ...(motionIds.size > 0 ? { motionOf } : {}),
+    })
     current = time
     audios.sync(audioSourcesAt(time), playing)
     updateUi()

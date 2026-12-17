@@ -16,8 +16,9 @@
  * merged: two writers guessing at each other's intent is how an edit is lost quietly.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
+import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getWorkspaceTimelinesPath } from '@craft-agent/shared/workspaces'
@@ -138,6 +139,14 @@ import { toJianyingDraft, type JianyingFlavor } from '@craft-agent/shared/timeli
 import { timelineJianyingHost } from '@craft-agent/shared/timeline/jianying-host'
 import { TEXT_TEMPLATE_IDS, textTemplateOf } from '@craft-agent/shared/timeline/text-templates'
 import {
+  declaredMotionParams,
+  parseMotionComponentManifest,
+  type MotionComponentManifest,
+  type MotionComponentSource,
+  type MotionParamValue,
+} from '@craft-agent/shared/timeline/motion-component'
+import { builtinMotionManifests, builtinMotionSource } from '@craft-agent/shared/timeline/builtin-motion'
+import {
   clearSubtitles,
   dedupeSubtitles,
   replaceSubtitleText,
@@ -182,6 +191,7 @@ import {
 import { encodePreviewFolder, HTML_PREVIEW_ROUTE_BASE } from '@craft-agent/shared/html-preview'
 import { previewHttpBaseFromUrl, timelineCraftOriginFor, timelinePreviewOrigin } from '@craft-agent/shared/timeline/preview-host'
 import { formatFidelity, timelineFidelity } from '@craft-agent/shared/timeline/fidelity'
+import { getBundledAssetsDir } from '@craft-agent/shared/utils/paths'
 import type { SessionToolContext } from '../context.ts'
 import type { ToolResult } from '../types.ts'
 
@@ -210,12 +220,14 @@ const HELP = [
   '',
   'Read',
   '  list                                  timelines here (name, revision, duration)',
-  '  check [--file <path>] [--json]        validate a timeline; every issue comes with a hint',
+  '  check [--file <path>] [--json] [--render]  validate a timeline; --render draws samples twice and checks determinism',
+  '  component list [--file <path>] [--json]',
+  '                                        motion components here: contentParams/params schemas, assets',
   '  vocabulary [--json]                   the names this format uses (tracks, ops, presets…)',
   '  preview [--file <bundle|source>] [--json]',
   '                                        make a timeline playable in a browser (timeline-runtime.js + path)',
   '  poster [--at <s>] [--out <path>]      one cover frame (alias of snapshot; at defaults to 0s)',
-  '  storyboard [--every <s>] [--out <path>] [--json]',
+  '  storyboard [--every <s>] [--from <s> --to <s>] [--out <path>] [--json]',
   '                                        a contact sheet (HTML + frames) to see the whole timeline',
   '  state [--file <path>] [--json]        settings, duration, tracks, clips; --json is exact',
   '  probe --src <path>                    duration, size, frame rate, frame count, sound',
@@ -255,6 +267,15 @@ const HELP = [
   '  短视频 / 电商. Explicit --width/--height/--fps/--bitrate (kbps) /--quality win over the',
   '  preset. A preset never reframes: a different aspect letterboxes, because changing the',
   '  composition is a document setting, not an export one.',
+  '',
+  'Motion components',
+  '  A bundle may carry deterministic Canvas2D / Three.js components at templates/<id>/:',
+  '  component.json (contentParams required, optional params/three/defaultBox) + component.js',
+  '  (classic script calling CraftMotion.define({ mount(host, params), renderFrame(time), dispose })).',
+  '  Place them on a graphics track: <motion component="<id>" at="0s" for="12s"><param name="…" value="…"/></motion>.',
+  '  `component list` shows schemas; `check` validates params, assets and deterministic APIs;',
+  '  `check --render` double-renders sample times; `storyboard --every` renders dense frames.',
+  '  Guide: docs/design/motion-components-guide.md; sample bundle: examples/motion/blue-butterfly-ad.',
   '',
   'Captions & voice',
   '  Speech → subtitles: `subtitles --auto --clip <id>` (or --src <path>) — one call; --replace',
@@ -327,7 +348,9 @@ const HELP_DETAIL = [
   "timeline_tool — this conversation's timelines, as files the person and the agent both edit.",
   '',
   "  list                                  the conversation's timelines (name, revision, duration)",
-  '  check [--file <path>] [--json]        validate a timeline and list every problem with a hint',
+  '  check [--file <path>] [--json] [--render]  validate a timeline and list every problem with a hint; --render checks determinism',
+  '  component list [--file <path>] [--json]',
+  '                                        motion components in this bundle: contentParams/params schemas and asset checks',
   '  vocabulary [--json]                   the names this format uses (tracks, transitions, presets, ops…)',
   '  preview [--file <dir|index.tlml.html>] [--json]',
   '                                        validate the source, place timeline-runtime.js beside it and answer the path',
@@ -642,6 +665,7 @@ const VERBS = new Set([
   'jianying',
   'apply',
   'check',
+  'component',
   'vocabulary',
   'storyboard',
   'preview',
@@ -742,8 +766,37 @@ const slugify = (value: string): string =>
     .replace(/^-+|-+$/g, '')
     .slice(0, 48)
 
-const runtimeBundlePath = () =>
-  fileURLToPath(new URL('../../../shared/src/timeline/runtime/timeline-runtime.js', import.meta.url))
+/**
+ * Find a shared timeline runtime (`timeline-runtime.js` / `timeline-three.js`).
+ *
+ * A source/bun run resolves the sibling file beside this module; a bundled Electron or server
+ * build has no `import.meta.url` path into the monorepo, so it also checks the staged
+ * `<resources>/timeline/` copy (see `electron-build-main.ts` / `build-server-dist.ts`), the
+ * bundled-assets root and the working tree layouts.
+ */
+function sharedTimelineRuntimePath(filename: string): string | null {
+  const candidates: string[] = []
+  try {
+    candidates.push(fileURLToPath(new URL(`../../../shared/src/timeline/runtime/${filename}`, import.meta.url)))
+  } catch {
+    /* CJS bundle: import.meta.url is unavailable */
+  }
+  const bundled = getBundledAssetsDir('timeline')
+  if (bundled) candidates.push(join(bundled, filename))
+  const envRoot = process.env.CRAFT_BUNDLED_ASSETS_ROOT?.trim()
+  if (envRoot) {
+    candidates.push(join(envRoot, 'packages', 'shared', 'src', 'timeline', 'runtime', filename))
+    candidates.push(join(envRoot, 'resources', 'timeline', filename))
+  }
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+  if (resourcesPath) {
+    candidates.push(join(resourcesPath, 'app.asar', 'dist', 'resources', 'timeline', filename))
+    candidates.push(join(resourcesPath, 'app', 'dist', 'resources', 'timeline', filename))
+  }
+  candidates.push(join(process.cwd(), 'packages', 'shared', 'src', 'timeline', 'runtime', filename))
+  candidates.push(join(process.cwd(), 'apps', 'electron', 'resources', 'timeline', filename))
+  return candidates.find((candidate) => existsSync(candidate)) ?? null
+}
 
 /**
  * The browser-facing base URL of this hub's HTTP Web UI, when one is configured.
@@ -793,6 +846,177 @@ function writeTimelineManifest(dir: string, manifest: TimelineManifest): void {
   writeFileSync(join(dir, MANIFEST_FILENAME), `${JSON.stringify(manifest, null, 2)}\n`)
 }
 
+/**
+ * Motion components in one bundle: `templates/<id>/component.json` (+ `component.js`).
+ *
+ * Issues are returned separately so `check` can report every bad manifest before compiling, while
+ * readers can still compile with the valid subset (an unknown component then fails clearly).
+ */
+function readMotionComponents(bundleDir: string): {
+  components: Record<string, MotionComponentManifest>
+  issues: TimelineCheckIssue[]
+} {
+  const dir = join(bundleDir, 'templates')
+  // Built-ins are always available (`builtin/<id>`); project components live in templates/.
+  const components: Record<string, MotionComponentManifest> = builtinMotionManifests()
+  const issues: TimelineCheckIssue[] = []
+  if (!existsSync(dir)) return { components, issues }
+  let entries: Array<{ name: string; directory: boolean }> = []
+  try {
+    entries = readdirSync(dir, { withFileTypes: true }).map((entry) => ({
+      name: String(entry.name),
+      directory: entry.isDirectory(),
+    }))
+  } catch (error) {
+    issues.push({
+      severity: 'error',
+      code: 'motion-templates-unreadable',
+      path: 'templates',
+      message: `Could not read templates/: ${(error as Error).message}`,
+    })
+    return { components, issues }
+  }
+  for (const entry of entries) {
+    if (!entry.directory) continue
+    const id = entry.name
+    const manifestPath = join(dir, id, 'component.json')
+    const entryPath = join(dir, id, 'component.js')
+    if (!existsSync(manifestPath)) {
+      issues.push({
+        severity: 'error',
+        code: 'motion-manifest-missing',
+        path: `templates/${id}/component.json`,
+        message: `Motion component "${id}" has no component.json.`,
+        hint: 'Add component.json with a contentParams array; see docs/design/timeline-animation-templates-plan.md.',
+      })
+      continue
+    }
+    if (!existsSync(entryPath)) {
+      issues.push({
+        severity: 'error',
+        code: 'motion-entry-missing',
+        path: `templates/${id}/component.js`,
+        message: `Motion component "${id}" has no component.js.`,
+        hint: 'Add the classic script that calls CraftMotion.define({ mount, renderFrame, dispose }).',
+      })
+    }
+    try {
+      const parsed = parseMotionComponentManifest(JSON.parse(readFileSync(manifestPath, 'utf8')))
+      for (const issue of parsed.issues) {
+        issues.push({
+          severity: 'error',
+          code: issue.code,
+          path: issue.path ? `templates/${id}/component.json#${issue.path}` : `templates/${id}/component.json`,
+          message: issue.message,
+          ...(issue.hint ? { hint: issue.hint } : {}),
+        })
+      }
+      if (parsed.manifest) components[id] = parsed.manifest
+    } catch (error) {
+      issues.push({
+        severity: 'error',
+        code: 'motion-manifest-invalid-json',
+        path: `templates/${id}/component.json`,
+        message: `component.json is not valid JSON: ${(error as Error).message}`,
+      })
+    }
+  }
+  return { components, issues }
+}
+
+/** Valid manifests plus their `component.js` text, ready for snapshot/export hosts. */
+function readMotionSources(bundleDir: string): Record<string, MotionComponentSource> {
+  const sources: Record<string, MotionComponentSource> = {}
+  const { components } = readMotionComponents(bundleDir)
+  const sep = bundleDir.includes('\\') ? '\\' : '/'
+  const root = bundleDir.replace(/[\\/]+$/, '')
+  let threeCode: string | undefined
+  try {
+    const threePath = [root, 'timeline-three.js'].join(sep)
+    if (existsSync(threePath)) threeCode = readFileSync(threePath, 'utf8')
+    if (!threeCode) {
+      const shared = sharedTimelineRuntimePath('timeline-three.js')
+      if (shared) threeCode = readFileSync(shared, 'utf8')
+    }
+  } catch {
+    threeCode = undefined
+  }
+  for (const [id, manifest] of Object.entries(components)) {
+    const builtin = builtinMotionSource(id)
+    if (builtin) {
+      sources[id] = {
+        ...builtin,
+        ...(manifest.three === true && threeCode ? { threeCode } : {}),
+      }
+      continue
+    }
+    try {
+      const code = readFileSync(
+        [root, 'templates', ...id.split('/'), 'component.js'].join(sep),
+        'utf8',
+      )
+      sources[id] = {
+        manifest,
+        code,
+        assetBase: `craft-local://media/?path=${encodeURIComponent(`${[root, 'templates', ...id.split('/')].join(sep)}${sep}`)}`,
+        ...(manifest.three === true && threeCode ? { threeCode } : {}),
+      }
+    } catch {
+      /* missing entry: check reports it; the frame simply omits the component */
+    }
+  }
+  return sources
+}
+
+/**
+ * Resolve a component-relative asset value against the component folder.
+ *
+ * External URLs and absolute paths are left alone (they are not files this check owns); a `..`
+ * segment is reported as outside, because the worker's `resolveAsset` refuses to climb out too.
+ */
+function motionAssetTarget(componentDir: string, value: string): { path?: string; outside?: boolean } {
+  const clean = value.trim().replace(/\\/g, '/')
+  if (!clean) return {}
+  if (/^[a-z][a-z0-9+.-]*:/i.test(clean) || clean.startsWith('/')) return {}
+  const parts = clean.split('/')
+  if (parts.some((part) => part === '..')) return { outside: true }
+  return { path: join(componentDir, ...parts) }
+}
+
+/** Static hints for APIs that undermine deterministic motion components. */
+const MOTION_CODE_CHECKS: Array<{ pattern: RegExp; code: string; message: string; hint: string }> = [
+  {
+    pattern: /\bDate\.now\s*\(|\bnew\s+Date\s*\(/,
+    code: 'motion-wall-clock',
+    message: 'component.js reads the wall clock (Date.now / new Date).',
+    hint: 'Drive the picture from renderFrame(time) only; the host stubs clocks so preview and export agree.',
+  },
+  {
+    pattern: /\bperformance\.now\s*\(/,
+    code: 'motion-performance-clock',
+    message: 'component.js reads performance.now().',
+    hint: 'Use the time argument of renderFrame(time); the host replaces performance.now for determinism.',
+  },
+  {
+    pattern: /\brequestAnimationFrame\s*\(/,
+    code: 'motion-free-raf',
+    message: 'component.js calls requestAnimationFrame().',
+    hint: 'Workers have no free rAF; draw a frame per renderFrame(time) so seeking and export stay exact.',
+  },
+  {
+    pattern: /\bsetInterval\s*\(/,
+    code: 'motion-timer',
+    message: 'component.js uses setInterval().',
+    hint: 'Timers keep running between frames and break determinism; compute motion from renderFrame(time).',
+  },
+  {
+    pattern: /\bMath\.random\s*\(/,
+    code: 'motion-unseeded-random',
+    message: 'component.js uses Math.random(); the host seeds it per overlay, but an explicit seeded PRNG is clearer.',
+    hint: 'Derive random values once in mount() from host.seed (e.g. mulberry32) so layout survives seek and re-render.',
+  },
+]
+
 /** The timeline's name as printed in the source's `<title>` (falls back when absent). */
 function sourceTitleOf(html: string): string | null {
   const match = /<title>([\s\S]*?)<\/title>/i.exec(html)
@@ -813,6 +1037,7 @@ function readBundleDoc(path: string): EditDocument {
   const compiled = compileTimelineSource(html, {
     name: sourceTitleOf(html) ?? manifest?.title ?? basename(dir),
     resolveSrc: (src) => (isAbsolute(src) ? src : resolve(dir, src)),
+    motionComponents: readMotionComponents(dir).components,
   })
   if (!compiled.ok || !compiled.doc) {
     const first = compiled.issues.find((issue) => issue.severity === 'error') ?? compiled.issues[0]
@@ -956,7 +1181,12 @@ function summarize(path: string, doc: EditDocument): string {
   if (clipsOf(doc).length === 0) lines.push('  (empty — add media in the panel, or with add_clip)')
   for (const track of itemTracksOf(doc)) {
     for (const overlay of track.items) {
-      const label = overlay.kind === 'media' ? overlay.src : JSON.stringify(overlay.text ?? '')
+      const label =
+        overlay.kind === 'media'
+          ? overlay.src
+          : overlay.kind === 'motion'
+            ? `${overlay.componentId ?? ''}${overlay.params && Object.keys(overlay.params).length > 0 ? ` ${JSON.stringify(overlay.params)}` : ''}`
+            : JSON.stringify(overlay.text ?? '')
       const level = resolveOverlayVolume(overlay)
       const audio = overlay.kind === 'media' ? (level > 0 ? ` · vol ${Math.round(level * 100)}%` : ' · silent') : ''
       const animation = overlay.animation ? ` · ${overlay.animation.preset}` : ''
@@ -993,7 +1223,9 @@ function appendOverlay(doc: EditDocument, raw: unknown): EditDocument {
       ? String((raw as { trackId: string }).trackId).trim()
       : ''
   const normalized = normalizeOverlay(raw, all.length)
-  if (!normalized) throw new Error('an overlay needs text (caption|text) or src (media)')
+  if (!normalized) {
+    throw new Error('an overlay needs text (caption|text), src (media), or componentId (motion)')
+  }
   const used = new Set(all.map((overlay) => overlay.id))
   let overlayId = normalized.id
   let suffix = 2
@@ -1130,6 +1362,117 @@ interface TimelineCheckReport {
     items: number
   } | null
   issues: TimelineCheckIssue[]
+  /** `check --render`: sample frames rendered twice and compared for determinism. */
+  render?: {
+    times: number[]
+    deterministic: boolean
+    frames: Array<{ time: number; bytes: number; identical: boolean }>
+  }
+}
+
+/**
+ * `check --render`: draw sample frames twice and compare the encoded bytes.
+ *
+ * Catches what static validation cannot: a component that throws, produces nothing, or renders a
+ * different frame at the same timestamp. Runs inside the host's snapshot renderer (the same path
+ * the preview and export use).
+ */
+async function renderCheckTimeline(report: TimelineCheckReport, file: string, roots: ContentFolders): Promise<void> {
+  const add = (issue: TimelineCheckIssue) => report.issues.push(issue)
+  const render = timelineSnapshot()
+  if (!render) {
+    add({
+      severity: 'error',
+      code: 'no-renderer',
+      message: 'check --render needs the host picture renderer; this host only has files.',
+      hint: 'Run it in the desktop app or a render host, or omit --render for static checks.',
+    })
+    report.ok = false
+    return
+  }
+  let doc: EditDocument
+  try {
+    doc = readCut(file)
+  } catch {
+    return
+  }
+  const total = durationOf(doc)
+  const motion = itemsOf(doc).filter((item) => item.kind === 'motion')
+  const times: number[] = []
+  for (const item of motion.slice(0, 2)) {
+    for (const fraction of [1 / 3, 2 / 3]) {
+      const time = Math.min(Math.max(0, total - 1e-3), item.start + item.duration * fraction)
+      if (!times.some((seen) => Math.abs(seen - time) < 1e-3)) times.push(Number(time.toFixed(3)))
+    }
+  }
+  if (times.length === 0) times.push(0)
+  const dir = mkdtempSync(join(tmpdir(), 'craft-check-render-'))
+  const frames: Array<{ time: number; bytes: number; identical: boolean }> = []
+  try {
+    for (const [index, at] of times.entries()) {
+      const first = join(dir, `t${index}-a.jpg`)
+      const second = join(dir, `t${index}-b.jpg`)
+      const input = {
+        document: doc,
+        at,
+        maxEdge: 480,
+        motionComponents: readMotionSources(dirname(file)),
+        pathOf: (src: string) => {
+          const resolved = resolveFilePath(src, roots)
+          return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
+        },
+      }
+      const a = await render({ ...input, outPath: first })
+      const b = await render({ ...input, outPath: second })
+      if (!a.ok || !b.ok) {
+        add({
+          severity: 'error',
+          code: 'render-failed',
+          path: `at ${at}s`,
+          message: `Frame at ${at}s did not render: ${a.message ?? b.message ?? 'unknown error'}`,
+        })
+        continue
+      }
+      const bytesA = readFileSync(first)
+      const bytesB = readFileSync(second)
+      const identical = bytesA.equals(bytesB)
+      frames.push({ time: at, bytes: bytesA.length, identical })
+      const motionFailures = [...(a.warnings ?? []), ...(b.warnings ?? [])].filter((line) =>
+        line.startsWith('motion '),
+      )
+      if (motionFailures.length > 0) {
+        add({
+          severity: 'error',
+          code: 'render-component-failed',
+          path: `at ${at}s`,
+          message: `Motion component failed at ${at}s: ${motionFailures[0]}`,
+          hint: 'Fix the component error or run `component list` to check its manifest and assets.',
+        })
+      }
+      if (!identical) {
+        add({
+          severity: 'error',
+          code: 'render-nondeterministic',
+          path: `at ${at}s`,
+          message: `Rendering ${at}s twice produced different frames — the component is not deterministic.`,
+          hint: 'Use only renderFrame(time), params and seed; avoid wall clock, unseeded random and free-running rAF.',
+        })
+      }
+      if (bytesA.length < 500) {
+        add({
+          severity: 'warning',
+          code: 'render-blank',
+          path: `at ${at}s`,
+          message: `Frame at ${at}s is suspiciously small (${bytesA.length} bytes) — the component may have drawn nothing.`,
+        })
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+  report.render = { times, deterministic: frames.every((frame) => frame.identical), frames }
+  if (!report.render.deterministic) report.ok = false
+  if (report.issues.some((issue) => issue.severity === 'error')) report.ok = false
 }
 
 /** Validate one timeline file; every issue carries a hint the agent can act on. */
@@ -1163,9 +1506,66 @@ function checkTimelineFile(file: string): TimelineCheckReport {
 
   const dir = dirname(file)
   const manifest = readTimelineManifest(dir)
+  const motion = readMotionComponents(dir)
+  for (const issue of motion.issues) issues.push(issue)
+  for (const [id, component] of Object.entries(motion.components)) {
+    if (builtinMotionSource(id)) continue
+    const componentDir = join(dir, 'templates', ...id.split('/'))
+    for (const def of declaredMotionParams(component)) {
+      if (def.type !== 'asset' || typeof def.default !== 'string') continue
+      const target = motionAssetTarget(componentDir, def.default)
+      if (target.outside) {
+        add({
+          severity: 'error',
+          code: 'motion-asset-outside',
+          path: `templates/${id}/component.json#${def.key}`,
+          message: `Asset default "${def.default}" leaves the component folder.`,
+          hint: 'Keep assets inside templates/<id>/assets/ and reference them relatively.',
+        })
+      } else if (target.path && !existsSync(target.path)) {
+        add({
+          severity: 'error',
+          code: 'motion-asset-missing',
+          path: `templates/${id}/${def.default}`,
+          message: `Motion component "${id}" default asset for "${def.key}" is missing: templates/${id}/${def.default}`,
+          hint: 'Add the file under the component folder, or update the default path in component.json.',
+        })
+      }
+    }
+    const entryPath = join(componentDir, 'component.js')
+    if (!existsSync(entryPath)) continue
+    let code = ''
+    try {
+      code = readFileSync(entryPath, 'utf8')
+    } catch {
+      continue
+    }
+    for (const scan of MOTION_CODE_CHECKS) {
+      if (!scan.pattern.test(code)) continue
+      add({
+        severity: 'warning',
+        code: scan.code,
+        path: `templates/${id}/component.js`,
+        message: scan.message,
+        hint: scan.hint,
+      })
+    }
+  }
+  const hasThree = Object.values(motion.components).some((manifest) => manifest.three === true)
+  const threeRuntime = sharedTimelineRuntimePath('timeline-three.js')
+  if (hasThree && !threeRuntime) {
+    issues.push({
+      severity: 'warning',
+      code: 'motion-three-runtime-missing',
+      path: 'timeline-three.js',
+      message: 'A Three.js motion component is declared, but the shared timeline-three.js runtime is missing from this build.',
+      hint: 'Run timeline_tool preview to copy the runtime into the bundle, or rebuild the app.',
+    })
+  }
   const compiled = compileTimelineSource(raw, {
     name: sourceTitleOf(raw) ?? manifest?.title ?? basename(dir),
     resolveSrc: (src) => (isAbsolute(src) ? src : resolve(dir, src)),
+    motionComponents: motion.components,
   })
   for (const issue of compiled.issues) {
     issues.push({
@@ -1272,6 +1672,32 @@ function checkTimelineFile(file: string): TimelineCheckReport {
       }
       if (item.kind === 'text' && typeof item.text === 'string' && item.text.trim().length === 0) {
         add({ severity: 'warning', code: 'empty-text', path: itemWhere, message: 'Text item has no text.' })
+      }
+      if (item.kind === 'motion' && item.componentId && !builtinMotionSource(item.componentId)) {
+        const component = motion.components[item.componentId]
+        const componentDir = join(dir, 'templates', ...item.componentId.split('/'))
+        for (const [key, value] of Object.entries(item.params ?? {})) {
+          const def = declaredMotionParams(component ?? { contentParams: [] }).find((entry) => entry.key === key)
+          if (!def || def.type !== 'asset' || typeof value !== 'string' || !value.trim()) continue
+          const target = motionAssetTarget(componentDir, value)
+          if (target.outside) {
+            add({
+              severity: 'error',
+              code: 'motion-asset-outside',
+              path: `${itemWhere}.${key}`,
+              message: `Asset "${value}" leaves the component folder.`,
+              hint: 'Keep assets inside templates/<id>/assets/ and reference them relatively.',
+            })
+          } else if (target.path && !existsSync(target.path)) {
+            add({
+              severity: 'error',
+              code: 'motion-asset-missing',
+              path: `${itemWhere}.${key}`,
+              message: `Motion asset not found: templates/${item.componentId}/${value}`,
+              hint: 'Put the file under the component folder and use a relative path such as assets/glow.png.',
+            })
+          }
+        }
       }
     })
   })
@@ -1464,8 +1890,8 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     // A timeline is a bundle: timelines/<slug>/{tl.json, index.tlml.html, timeline-runtime.js}
     const slug = basename(dir)
     const sourcePath = join(dir, SOURCE_FILENAME)
-    const runtimeFile = runtimeBundlePath()
-    if (!existsSync(runtimeFile)) return fail(`The timeline runtime bundle is missing: ${runtimeFile}`)
+    const runtimeFile = sharedTimelineRuntimePath(RUNTIME_FILENAME)
+    if (!runtimeFile) return fail('The timeline runtime bundle is missing from this build.')
     try {
       mkdirSync(dir, { recursive: true })
       const doc = emptyDocument(name, settings)
@@ -1706,15 +2132,18 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       )
     }
     const report = checkTimelineFile(checkPath)
+    if (flags.has('render') && report.summary) {
+      await renderCheckTimeline(report, checkPath, roots)
+    }
     return text(flags.has('json') ? JSON.stringify(report, null, 2) : formatTimelineCheck(report))
   }
 
   // Make a timeline playable in a browser: validate its text source, place the runtime beside it,
   // and answer the path to open.
   if (verb === 'preview') {
-    const runtimeSource = fileURLToPath(new URL('../../../shared/src/timeline/runtime/timeline-runtime.js', import.meta.url))
-    if (!existsSync(runtimeSource)) {
-      return fail(`The timeline runtime bundle is missing: ${runtimeSource}`)
+    const runtimeSource = sharedTimelineRuntimePath(RUNTIME_FILENAME)
+    if (!runtimeSource) {
+      return fail('The timeline runtime bundle is missing from this build.')
     }
     const named = flags.get('file')
     let target: string
@@ -1736,9 +2165,16 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     }
     const bundleDir = dirname(target)
     const html = readFileSync(target, 'utf8')
-    const compiled = compileTimelineSource(html, { name: sourceTitleOf(html) ?? basename(bundleDir) })
+    const compiled = compileTimelineSource(html, {
+      name: sourceTitleOf(html) ?? basename(bundleDir),
+      motionComponents: readMotionComponents(bundleDir).components,
+    })
     if (!compiled.ok) return fail(formatSourceIssues(target, compiled.issues))
     writeFileSync(join(bundleDir, RUNTIME_FILENAME), readFileSync(runtimeSource))
+      const threeRuntimeSource = sharedTimelineRuntimePath('timeline-three.js')
+    if (threeRuntimeSource) {
+      writeFileSync(join(bundleDir, 'timeline-three.js'), readFileSync(threeRuntimeSource))
+    }
 
     const fileUrl = pathToFileURL(target).href
     const hubBase = hubHttpBase()
@@ -1809,6 +2245,69 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     return text(summarize(path, doc))
   }
 
+  if (verb === 'component') {
+    const sub = (tokens[1] ?? 'list').toLowerCase()
+    if (sub !== 'list') {
+      return fail(`Unknown component command "${sub}". Try \`component list [--file <path>] [--json]\`.`)
+    }
+    const bundle = dirname(path)
+    const found = readMotionComponents(bundle)
+    const ids = Object.keys(found.components).sort()
+    const projectIds = ids.filter((id) => !builtinMotionSource(id))
+    if (flags.has('json')) {
+      return text(
+        JSON.stringify(
+          {
+            bundle,
+            components: ids.map((id) => ({
+              id,
+              builtin: builtinMotionSource(id) !== null,
+              ...found.components[id],
+            })),
+            issues: found.issues,
+          },
+          null,
+          2,
+        ),
+      )
+    }
+    const lines: string[] = []
+    if (projectIds.length === 0) {
+      lines.push(
+        `No project motion components in ${bundle}. Built-in components can be used directly;`,
+        'add project ones at templates/<id>/ with component.json (contentParams required) + component.js.',
+        '',
+      )
+    }
+    for (const id of ids) {
+      const component = found.components[id]!
+      const kind = component.three === true ? 'Three.js' : 'Canvas2D'
+      const builtin = builtinMotionSource(id) !== null
+      const duration = component.defaultDuration ? ` · default ${component.defaultDuration}s` : ''
+      lines.push(`${id}  [${kind}]${builtin ? ' · builtin' : ''}${duration}`)
+      for (const def of component.contentParams) {
+        const fallback = def.default === undefined ? '' : ` = ${JSON.stringify(def.default)}`
+        lines.push(`  content  ${def.key}: ${def.type}${fallback}${def.label ? ` — ${def.label}` : ''}`)
+      }
+      for (const def of component.params ?? []) {
+        const fallback = def.default === undefined ? '' : ` = ${JSON.stringify(def.default)}`
+        const range =
+          def.min !== undefined || def.max !== undefined
+            ? ` (${def.min ?? '-∞'}..${def.max ?? '∞'})`
+            : ''
+        lines.push(`  control  ${def.key}: ${def.type}${range}${fallback}${def.label ? ` — ${def.label}` : ''}`)
+      }
+    }
+    if (found.issues.length > 0) {
+      lines.push('', `Issues (${found.issues.length}):`)
+      for (const issue of found.issues) {
+        lines.push(`  [${issue.code}] ${issue.path ?? ''} ${issue.message}`.trimEnd())
+      }
+    }
+    lines.push('', 'Use on a graphics track: <motion component="<id>" at="0s" for="12s"><param name="…" value="…"/></motion>.')
+    return text(lines.join('\n'))
+  }
+
   // The whole timeline as one contact sheet: sample frames through the host renderer, write the
   // JPEGs beside one self-contained HTML page. Same frames as `snapshot`, so what the agent reads
   // is what the panel shows.
@@ -1829,9 +2328,16 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     } else {
       step = total <= 8 ? 1 : Math.ceil(total / 8)
     }
+    const fromFlag = flags.get('from')
+    const toFlag = flags.get('to')
+    const from = fromFlag === undefined ? 0 : Number(fromFlag)
+    const to = toFlag === undefined ? total : Math.min(total, Number(toFlag))
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from) {
+      return fail('storyboard needs 0 <= --from < --to (seconds) within the timeline.')
+    }
     const times: number[] = []
-    for (let t = 0; t < total - 1e-6; t += step) times.push(Math.round(t * 1000) / 1000)
-    const last = Math.max(0, total - 1e-3)
+    for (let t = from; t < to - 1e-6; t += step) times.push(Math.round(t * 1000) / 1000)
+    const last = Math.max(from, to - 1e-3)
     if (times.length === 0 || last - (times.at(-1) ?? 0) > 0.05) times.push(Math.round(last * 1000) / 1000)
     if (times.length > 24) {
       return fail(`--every ${step}s gives ${times.length} frames; use a larger --every (at most 24 frames).`)
@@ -1848,6 +2354,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
         at,
         outPath: framePath,
         maxEdge: 480,
+        motionComponents: readMotionSources(dirname(path)),
         pathOf: (src) => {
           const resolved = resolveFilePath(src, roots)
           return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
@@ -1952,6 +2459,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       at,
       outPath,
       ...(maxEdge === undefined ? {} : { maxEdge }),
+      motionComponents: readMotionSources(dirname(path)),
       // A source is stored as an absolute path; a relative one in a hand-written or older cut
       // still resolves against the conversation's own folder.
       pathOf: (src) => {
@@ -2127,6 +2635,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
         container,
         ...(audioOnly ? { audioOnly: true } : {}),
         options: settings,
+        motionComponents: readMotionSources(dirname(path)),
         pathOf: (src) => {
           const resolved = resolveFilePath(src, roots)
           return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
@@ -2951,7 +3460,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
         case 'add_overlay': {
           const raw = op.overlay
           if (!raw || typeof raw !== 'object') {
-            throw new Error('add_overlay needs an overlay object (kind caption|text|media, start, duration; text or src)')
+            throw new Error('add_overlay needs an overlay object (kind caption|text|media|motion, start, duration; text, src or componentId)')
           }
           const input = raw as Record<string, unknown>
           const templateId = typeof input.template === 'string' ? input.template : ''
@@ -2985,13 +3494,16 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           const statedKind = (overlay as { kind?: string }).kind
           if (!template && statedKind === undefined) {
             const source = (overlay as { src?: unknown }).src
+            const component = (overlay as { componentId?: unknown }).componentId
             const preset = (overlay as { preset?: unknown }).preset
             ;(overlay as { kind: string }).kind =
-              typeof source === 'string' && source.trim()
-                ? 'media'
-                : preset === 'subtitle'
-                  ? 'caption'
-                  : 'text'
+              typeof component === 'string' && component.trim()
+                ? 'motion'
+                : typeof source === 'string' && source.trim()
+                  ? 'media'
+                  : preset === 'subtitle'
+                    ? 'caption'
+                    : 'text'
           }
           const statedTrackId =
             typeof (overlay as Record<string, unknown>).trackId === 'string'
@@ -3005,10 +3517,12 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
                 ? 'media'
                 : (overlay as { kind?: string }).kind === 'caption'
                   ? 'caption'
-                  : 'text'
+                  : (overlay as { kind?: string }).kind === 'motion'
+                    ? 'motion'
+                    : 'text'
             if (!itemFitsTrack({ kind }, track.kind)) {
               throw new Error(
-                `overlay kind ${kind} cannot sit on ${track.id} (${track.kind}); use a ${kind === 'media' ? 'graphics' : kind} track`,
+                `overlay kind ${kind} cannot sit on ${track.id} (${track.kind}); use a ${kind === 'media' || kind === 'motion' ? 'graphics' : kind} track`,
               )
             }
           }
@@ -3115,8 +3629,20 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           if (!existing) throw new Error(`no overlay ${id} in this timeline`)
           const change = op.change
           if (!change || typeof change !== 'object') throw new Error('update_overlay needs a change object')
+          const changeRecord = change as Record<string, unknown>
+          // A motion overlay's params merge by key so callers can patch one value.
+          const mergedChange =
+            existing.kind === 'motion' && changeRecord.params && typeof changeRecord.params === 'object' && !Array.isArray(changeRecord.params)
+              ? {
+                  ...changeRecord,
+                  params: {
+                    ...(existing.params ?? {}),
+                    ...(changeRecord.params as Record<string, MotionParamValue>),
+                  },
+                }
+              : changeRecord
           const merged = normalizeOverlay(
-            { ...existing, ...(change as Record<string, unknown>), id },
+            { ...existing, ...mergedChange, id },
             itemsOf(next).indexOf(existing),
           )
           if (!merged) throw new Error('update_overlay produced an invalid overlay')
@@ -3898,6 +4424,22 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     if (cutChanged(doc, latest)) {
       return fail(
         `This timeline moved to revision ${latest.revision} while the batch was being built (you read ${doc.revision}). Read it again, then retry.`,
+      )
+    }
+    // Motion components are validated against the bundle's templates before anything lands on disk.
+    const dir = dirname(path)
+    const motion = readMotionComponents(dir)
+    const motionIssue = motion.issues[0]
+    if (motionIssue) return fail(`Nothing was written: [${motionIssue.code}] ${motionIssue.message}`)
+    const compiled = compileTimelineSource(printTimelineSource(relativeSourceForPrint(written, dir)), {
+      name: written.name,
+      resolveSrc: (src) => (isAbsolute(src) ? src : resolve(dir, src)),
+      motionComponents: motion.components,
+    })
+    if (!compiled.ok) {
+      const first = compiled.issues.find((issue) => issue.severity === 'error') ?? compiled.issues[0]
+      return fail(
+        `Nothing was written: source error${first ? ` [${first.code}]${first.line ? ` line ${first.line}` : ''}: ${first.message}` : ''}`,
       )
     }
     writeTimelineFile(path, written)

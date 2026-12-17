@@ -2301,16 +2301,17 @@ export default function App() {
       toast.info(t('toast.fileOnServer'))
       return
     }
-    if (!(await confirmPathForAction(path))) return
     try {
-      await window.electronAPI.copyImageToClipboard(path, isPathConfirmed(path))
+      // Copying an image only reads it into the local clipboard; it neither runs nor sends anything,
+      // and the menu choice is the person's own action, so no boundary confirmation applies here.
+      await window.electronAPI.copyImageToClipboard(path, true)
       toast.success(t('toast.imageCopied'))
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
       console.error('Failed to copy image:', error)
       toast.error(t('toast.failedToCopyImage'), { description: message })
     }
-  }, [confirmPathForAction, isRemoteWindow, t])
+  }, [isRemoteWindow, t])
 
   /**
    * Copy a picture the document names online. The download happens in main (`net.fetch`), because

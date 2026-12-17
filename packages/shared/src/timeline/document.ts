@@ -485,9 +485,9 @@ export const findOverlay = (doc: EditDocument, overlayId: string): EditOverlay |
 export const trackOfItem = (doc: EditDocument, itemId: string): EditTrack | undefined =>
   doc.tracks.find((track) => track.items.some((item) => item.id === itemId))
 
-/** A caption belongs on a caption track; a title on a text track; PiP on a graphics track. */
+/** A caption belongs on a caption track; a title on a text track; PiP and motion components on a graphics track. */
 const defaultItemTrackKind = (item: Pick<EditOverlay, 'kind'>): ItemTrackKind =>
-  item.kind === 'caption' ? 'caption' : item.kind === 'media' ? 'graphics' : 'text'
+  item.kind === 'caption' ? 'caption' : item.kind === 'media' || item.kind === 'motion' ? 'graphics' : 'text'
 
 /** Whether an item may sit on a track of this kind. */
 export const itemFitsTrack = (item: Pick<EditOverlay, 'kind'>, kind: TrackKind): boolean =>

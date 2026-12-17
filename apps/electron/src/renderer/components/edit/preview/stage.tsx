@@ -20,6 +20,7 @@ import {
 import { itemsOf, type EditDocument } from '@craft-agent/shared/timeline/document'
 import {
   drawComposition,
+  type MotionFrameSource,
   type Picture,
   type RenderClip,
 } from '@craft-agent/shared/timeline/canvas-compositor'
@@ -35,6 +36,8 @@ export interface PreviewStageProps {
   urlOf: (src: string) => string | null
   selectedOverlay: string | null
   onSelectOverlay: (id: string | null) => void
+  /** Motion component frames, when the surface hosts them. */
+  motionOf?: MotionFrameSource
   /** A box being dragged on the picture: published live, committed when the gesture ends. */
   onOverlayBox?: (id: string, box: OverlayBox) => void
   onOverlayBoxEnd?: () => void
@@ -166,6 +169,7 @@ export function PreviewStage({
   urlOf,
   selectedOverlay,
   onSelectOverlay,
+  motionOf,
   onOverlayBox,
   onOverlayBoxEnd,
 }: PreviewStageProps) {
@@ -227,12 +231,13 @@ export function PreviewStage({
         time,
         pictureOf,
         overlayPictureOf,
+        ...(motionOf ? { motionOf } : {}),
       })
       if (token !== sequence.current) return
       drawSelection(ctx, canvas, itemsOf(doc), time, selectedOverlay)
       pool.finish()
     })()
-  }, [doc, time, playing, urlOf, selectedOverlay, ready])
+  }, [doc, time, playing, urlOf, selectedOverlay, ready, motionOf])
 
   /** The selected overlay, when it is actually on screen at this moment. */
   const activeSelected = React.useMemo(() => {

@@ -23,6 +23,9 @@
  *       <cue id? at for ...overlay attrs>text</cue>       (caption tracks)
  *       <title id? at for ...overlay attrs>text</title>   (text tracks)
  *       <media id? at for src ...overlay attrs/>          (graphics tracks)
+ *       <motion id? component at for ...overlay attrs>    (graphics tracks)
+ *         <param name value/>
+ *       </motion>
  *     </track>
  *     <marker id? at name?/>
  *     <mask id? clip shape x? y? w? h? feather? expansion? inverted? opacity?>
@@ -71,6 +74,13 @@ import {
 import { EFFECT_PRESETS, type BlurRegion, type BlurRegionMode, type ClipEffect, type EffectPreset } from './effects.ts'
 import type { AudioEffect } from './audio-effects.ts'
 import type { DuckingSettings, VolumePoint } from './ducking.ts'
+import {
+  declaredMotionParams,
+  motionParamText,
+  parseMotionParamValue,
+  type MotionComponentManifest,
+  type MotionParamValue,
+} from './motion-component.ts'
 
 export const SOURCE_FORMAT = 'timeline-source@1'
 export const SOURCE_FILENAME = 'index.tlml.html'
@@ -252,10 +262,23 @@ export interface SourceTextItem {
   line: number
 }
 
+export interface SourceMotionParam {
+  name?: string
+  value?: string
+  line: number
+}
+
+export interface SourceMotionItem {
+  type: 'motion'
+  attrs: Record<string, string>
+  params: SourceMotionParam[]
+  line: number
+}
+
 export interface SourceTrack {
   kind: string
   attrs: Record<string, string>
-  items: (SourceClip | SourceTextItem)[]
+  items: (SourceClip | SourceTextItem | SourceMotionItem)[]
   line: number
 }
 
@@ -326,6 +349,8 @@ const OVERLAY_ATTRS_LIST = [
 const CUE_ATTRS = new Set(OVERLAY_ATTRS_LIST)
 const TITLE_ATTRS = new Set(OVERLAY_ATTRS_LIST)
 const MEDIA_ATTRS = new Set([...OVERLAY_ATTRS_LIST, 'src'])
+const MOTION_ATTRS = new Set(['id', 'component', 'version', 'at', 'for', 'in', 'x', 'y', 'w', 'h', 'opacity', 'seed'])
+const PARAM_ATTRS = new Set(['name', 'value'])
 const AUTOMATION_ATTRS = new Set<string>([])
 const GAIN_ATTRS = new Set(['at', 'value'])
 const DUCKING_ATTRS = new Set(['source-track', 'threshold', 'reduction', 'attack', 'release', 'hold-time'])
@@ -339,8 +364,8 @@ const MASK_KEYFRAME_ATTRS = new Set(['at', 'x', 'y', 'w', 'h', 'opacity', 'easin
 const TRACK_KINDS = new Set<TrackKind>(['video', 'audio', 'caption', 'text', 'graphics'])
 
 const VOCABULARY_HINT =
-  'Inside <timeline>: <track>, <marker>, <mask>. Inside <track>: <clip>, <cue>, <title>, <media>. ' +
-  'Inside <clip>: <keyframe>, <automation>, <ducking>, <effect>, <audio-effect>.'
+  'Inside <timeline>: <track>, <marker>, <mask>. Inside <track>: <clip>, <cue>, <title>, <media>, <motion>. ' +
+  'Inside <motion>: <param>. Inside <clip>: <keyframe>, <automation>, <ducking>, <effect>, <audio-effect>.'
 
 function checkAttrs(
   element: string,
@@ -383,6 +408,7 @@ export function parseTimelineSource(html: string): SourceParseResult {
 
   let track: SourceTrack | null = null
   let clip: SourceClip | null = null
+  let motion: SourceMotionItem | null = null
   let mask: SourceMask | null = null
   let inAutomation = false
   let inEffect: SourceEffect | null = null
@@ -419,6 +445,9 @@ export function parseTimelineSource(html: string): SourceParseResult {
         if (clip) {
           issues.push({ severity: 'error', code: 'unclosed-clip', line: clip.line, message: 'A <clip> was not closed before </timeline>.' })
         }
+        if (motion) {
+          issues.push({ severity: 'error', code: 'unclosed-motion', line: motion.line, message: 'A <motion> was not closed before </timeline>.' })
+        }
         break
       }
       if (pendingText) {
@@ -442,7 +471,20 @@ export function parseTimelineSource(html: string): SourceParseResult {
           inAutomation = false
           inEffect = null
         }
+        if (motion) {
+          issues.push({ severity: 'error', code: 'unclosed-motion', line: motion.line, message: 'A <motion> was not closed before </track>.' })
+          motion = null
+        }
         track = null
+        continue
+      }
+      if (name === 'motion') {
+        if (motion) motion = null
+        else issues.push({ severity: 'error', code: 'stray-closing-tag', line: tag.line, message: 'A </motion> has no matching <motion>.' })
+        continue
+      }
+      if (name === 'param') {
+        if (!motion) issues.push({ severity: 'error', code: 'stray-closing-tag', line: tag.line, message: 'A </param> has no matching <param>.' })
         continue
       }
       if (name === 'clip') {
@@ -500,6 +542,40 @@ export function parseTimelineSource(html: string): SourceParseResult {
       })
       finishPendingText()
       // fall through: handle the tag at its own level
+    }
+
+    if (motion) {
+      if (name === 'param') {
+        checkAttrs('param', tag.attrs, PARAM_ATTRS, tag.line, issues)
+        if (!tag.attrs.name) {
+          issues.push({
+            severity: 'error',
+            code: 'param-name-required',
+            line: tag.line,
+            message: '<param> needs name="…".',
+            example: '<param name="headline" value="蓝蝶"/>',
+          })
+        }
+        if (tag.attrs.value === undefined) {
+          issues.push({
+            severity: 'error',
+            code: 'param-value-required',
+            line: tag.line,
+            message: '<param> needs value="…".',
+            example: '<param name="headline" value="蓝蝶"/>',
+          })
+        }
+        motion.params.push({ name: tag.attrs.name, value: tag.attrs.value ?? '', line: tag.line })
+        continue
+      }
+      issues.push({
+        severity: 'error',
+        code: 'element-misplaced',
+        line: tag.line,
+        message: `<${name}> cannot sit inside <motion> — only <param> children are allowed.`,
+        hint: VOCABULARY_HINT,
+      })
+      continue
     }
 
     if (name === 'track') {
@@ -569,6 +645,65 @@ export function parseTimelineSource(html: string): SourceParseResult {
       const node: SourceMask = { attrs: tag.attrs, points: [], keyframes: [], line: tag.line }
       ast.masks.push(node)
       if (!tag.selfClose) mask = node
+      continue
+    }
+
+    if (name === 'motion') {
+      if (!track) {
+        issues.push({ severity: 'error', code: 'element-outside-track', line: tag.line, message: '<motion> belongs inside a <track>.' })
+        continue
+      }
+      if (track.kind !== 'graphics') {
+        issues.push({
+          severity: 'error',
+          code: 'motion-on-wrong-track',
+          line: tag.line,
+          message: '<motion> belongs on a graphics track.',
+          hint: '<track kind="graphics">…</track>',
+        })
+      }
+      checkAttrs('motion', tag.attrs, MOTION_ATTRS, tag.line, issues)
+      if (!tag.attrs.component) {
+        issues.push({
+          severity: 'error',
+          code: 'motion-component-required',
+          line: tag.line,
+          message: '<motion> needs component="…" (the template id).',
+          example: '<motion component="blue-butterfly" at="0s" for="12s"/>',
+        })
+      }
+      if (!tag.attrs.for) {
+        issues.push({
+          severity: 'error',
+          code: 'item-duration-required',
+          line: tag.line,
+          message: '<motion> needs for="…" (how long it stays on screen).',
+          example: '<motion component="blue-butterfly" at="0s" for="12s"/>',
+        })
+      }
+      if (!tag.attrs.at) {
+        issues.push({
+          severity: 'error',
+          code: 'item-start-required',
+          line: tag.line,
+          message: '<motion> needs at="…" (when it appears).',
+          example: '<motion component="blue-butterfly" at="0s" for="12s"/>',
+        })
+      }
+      const item: SourceMotionItem = { type: 'motion', attrs: tag.attrs, params: [], line: tag.line }
+      track.items.push(item)
+      if (!tag.selfClose) motion = item
+      continue
+    }
+
+    if (name === 'param') {
+      issues.push({
+        severity: 'error',
+        code: 'param-outside-motion',
+        line: tag.line,
+        message: '<param> belongs inside <motion>…</motion>.',
+        example: '<motion component="blue-butterfly"><param name="headline" value="蓝蝶"/></motion>',
+      })
       continue
     }
 
@@ -821,6 +956,12 @@ export interface CompileOptions {
   name: string
   /** Resolve a source-relative path (`assets/a.mp4`) to the path stored in the document. */
   resolveSrc?: (src: string) => string
+  /**
+   * Motion component manifests keyed by component id. When supplied, `<motion>` references and
+   * parameters are validated against their schema; without it the source still compiles (the
+   * runtime/host validates against `component.json`).
+   */
+  motionComponents?: Record<string, MotionComponentManifest>
 }
 
 export interface TimelineCompileResult {
@@ -1091,6 +1232,168 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
 
     for (const node of sourceTrack.items) {
       const before = totalErrors
+
+      if (node.type === 'motion') {
+        const attrs = node.attrs
+        const mline = node.line
+        if (attrs.at === undefined || attrs.for === undefined) continue // parser reported
+        const start = timeOrIssue(attrs.at, mline, 'at')
+        const duration = timeOrIssue(attrs.for, mline, 'for')
+        if (start === null || duration === null) continue
+        if (duration <= 0 || start < 0) {
+          add({
+            severity: 'error',
+            code: 'item-time',
+            line: mline,
+            message: '<motion> needs a non-negative start and a positive duration.',
+            example: '<motion component="blue-butterfly" at="0s" for="12s"/>',
+          })
+          continue
+        }
+        const desiredId = attrs.id
+        if (desiredId !== undefined && desiredId !== '' && !claimId(desiredId, mline)) continue
+        let overlayId: string
+        if (desiredId !== undefined && desiredId !== '') {
+          overlayId = desiredId
+        } else {
+          do {
+            autoOverlay += 1
+            overlayId = `ov-${autoOverlay}`
+          } while (usedIds.has(overlayId))
+          usedIds.add(overlayId)
+        }
+
+        const componentId = attrs.component?.trim()
+        if (!componentId) continue // parser reported motion-component-required
+        const components = options.motionComponents
+        const manifest = components?.[componentId]
+        if (components && !manifest) {
+          add({
+            severity: 'error',
+            code: 'unknown-motion-component',
+            line: mline,
+            message: `Unknown motion component "${componentId}".`,
+            hint: `Available: ${Object.keys(components).sort().join(', ') || '(none)'}.`,
+            example: '<motion component="blue-butterfly" at="0s" for="12s"/>',
+          })
+          continue
+        }
+
+        let componentVersion: number | undefined
+        if (attrs.version !== undefined) {
+          const parsed = parseNumberOf(attrs.version)
+          if (parsed === null || !Number.isInteger(parsed) || parsed <= 0) {
+            add({
+              severity: 'error',
+              code: 'bad-motion-version',
+              line: mline,
+              message: `version="${attrs.version}" must be a positive integer.`,
+              example: 'version="1"',
+            })
+          } else {
+            componentVersion = parsed
+          }
+        }
+
+        let seed: number | undefined
+        if (attrs.seed !== undefined) {
+          const parsed = parseNumberOf(attrs.seed)
+          if (parsed === null) {
+            add({
+              severity: 'error',
+              code: 'bad-motion-seed',
+              line: mline,
+              message: `seed="${attrs.seed}" must be a number.`,
+              example: 'seed="42"',
+            })
+          } else {
+            seed = parsed
+          }
+        }
+
+        let box: OverlayBox | undefined
+        if (['x', 'y', 'w', 'h'].some((name) => attrs[name] !== undefined)) {
+          const bx = ratioAttr(attrs, 'x', mline, 0, 1, 'x="10%"')
+          const by = ratioAttr(attrs, 'y', mline, 0, 1, 'y="10%"')
+          const bw = ratioAttr(attrs, 'w', mline, 0.01, 1, 'w="80%"')
+          const bh = ratioAttr(attrs, 'h', mline, 0.01, 1, 'h="60%"')
+          box = { x: bx ?? 0, y: by ?? 0, w: bw ?? 1, h: bh ?? 1 }
+        }
+        // A component's declared defaultBox applies when the timeline omits the box attrs.
+        if (!box && manifest?.defaultBox) box = { ...manifest.defaultBox }
+
+        const opacity = numAttr(attrs, 'opacity', mline, 0, 1)
+        const inPoint = timeAttr(attrs, 'in', mline)
+        if (inPoint !== undefined && inPoint < 0) {
+          add({ severity: 'error', code: 'out-of-range', line: mline, message: 'in cannot be negative.' })
+        }
+
+        const declared = manifest
+          ? new Map(declaredMotionParams(manifest).map((def) => [def.key, def]))
+          : null
+        const params: Record<string, MotionParamValue> = {}
+        let paramErrors = false
+        for (const entry of node.params) {
+          const name = entry.name?.trim()
+          if (!name) continue // parser reported param-name-required
+          if (Object.prototype.hasOwnProperty.call(params, name)) {
+            add({
+              severity: 'error',
+              code: 'duplicate-motion-param',
+              line: entry.line,
+              message: `Parameter "${name}" appears more than once.`,
+              hint: 'Each <param> name may be set once.',
+            })
+            paramErrors = true
+            continue
+          }
+          const def = declared?.get(name)
+          if (declared && !def) {
+            add({
+              severity: 'error',
+              code: 'unknown-motion-param',
+              line: entry.line,
+              message: `Component "${componentId}" has no parameter "${name}".`,
+              hint: `Allowed: ${[...declared.keys()].sort().join(', ') || '(none)'}.`,
+            })
+            paramErrors = true
+            continue
+          }
+          if (def) {
+            const parsed = parseMotionParamValue(def, entry.value ?? '')
+            if (parsed.error) {
+              add({
+                severity: 'error',
+                code: 'bad-motion-param',
+                line: entry.line,
+                message: `${name}: ${parsed.error}.`,
+                example: `<param name="${name}" value="…"/>`,
+              })
+              paramErrors = true
+              continue
+            }
+            params[name] = parsed.value ?? ''
+          } else {
+            params[name] = entry.value ?? ''
+          }
+        }
+        if (totalErrors > before || paramErrors) continue
+
+        items.push({
+          id: overlayId,
+          kind: 'motion',
+          componentId,
+          ...(componentVersion !== undefined ? { componentVersion } : {}),
+          ...(Object.keys(params).length > 0 ? { params } : {}),
+          ...(seed !== undefined ? { seed } : {}),
+          start,
+          duration,
+          ...(inPoint !== undefined ? { in: inPoint } : {}),
+          ...(box ? { box } : {}),
+          ...(opacity !== undefined ? { opacity } : {}),
+        })
+        continue
+      }
 
       if (node.type === 'clip') {
         const attrs = node.attrs
@@ -1826,6 +2129,34 @@ function printClip(clip: EditDocument['tracks'][number]['clips'][number], indent
 }
 
 function printOverlay(item: EditDocument['tracks'][number]['items'][number], indent: string): string[] {
+  if (item.kind === 'motion') {
+    const attrs: string[] = []
+    const push = (name: string, value: string | number | boolean) => {
+      attrs.push(`${name}="${escapeAttr(String(value))}"`)
+    }
+    if (item.id) push('id', item.id)
+    push('component', item.componentId ?? '')
+    if (item.componentVersion !== undefined) push('version', item.componentVersion)
+    push('at', formatTime(item.start))
+    push('for', formatTime(item.duration))
+    if (item.in !== undefined) push('in', formatTime(item.in))
+    if (item.box) {
+      push('x', formatNumber(item.box.x))
+      push('y', formatNumber(item.box.y))
+      push('w', formatNumber(item.box.w))
+      push('h', formatNumber(item.box.h))
+    }
+    if (item.opacity !== undefined) push('opacity', formatNumber(item.opacity))
+    if (item.seed !== undefined) push('seed', formatNumber(item.seed))
+    const open = `${indent}<motion ${attrs.join(' ')}`
+    const entries = Object.entries(item.params ?? {}).sort(([left], [right]) => left.localeCompare(right))
+    if (entries.length === 0) return [`${open}/>`]
+    const paramLines = entries.map(
+      ([name, value]) =>
+        `${indent}  <param name="${escapeAttr(name)}" value="${escapeAttr(motionParamText(value))}"/>`,
+    )
+    return [`${open}>`, ...paramLines, `${indent}</motion>`]
+  }
   const tag = item.kind === 'caption' ? 'cue' : item.kind === 'text' ? 'title' : 'media'
   const attrs: string[] = []
   const push = (name: string, value: string | number | boolean) => {

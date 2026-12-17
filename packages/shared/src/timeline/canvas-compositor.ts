@@ -55,6 +55,12 @@ export type OverlayPictureSource = (
   local: number,
 ) => Picture | null | Promise<Picture | null>
 
+/** Where a motion component overlay's frame at its local moment comes from. */
+export type MotionFrameSource = (
+  overlay: EditOverlay,
+  local: number,
+) => Picture | null | Promise<Picture | null>
+
 /**
  * Draw one picture at its contain fit, after the clip's transform. The transform is applied about
  * the composition centre, the same convention the inspector's numbers use.
@@ -563,6 +569,8 @@ export interface CompositionFrame {
   time: number
   pictureOf: PictureSource
   overlayPictureOf: OverlayPictureSource
+  /** Motion component frames; omitted means motion overlays render nothing. */
+  motionOf?: MotionFrameSource
 }
 
 /**
@@ -570,7 +578,7 @@ export interface CompositionFrame {
  * to front. Callers supply the frame sources; everything else is the document's own answer.
  */
 export async function drawComposition(frame: CompositionFrame): Promise<void> {
-  const { ctx, canvas, clips, overlays, time, pictureOf, overlayPictureOf } = frame
+  const { ctx, canvas, clips, overlays, time, pictureOf, overlayPictureOf, motionOf } = frame
   ctx.save()
   ctx.globalAlpha = 1
   ctx.filter = 'none'
@@ -670,6 +678,15 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
     const local = time - overlay.start
     if (overlay.kind === 'text') {
       drawTextOverlay(ctx, overlay, canvas, local)
+      continue
+    }
+    if (overlay.kind === 'motion') {
+      if (!motionOf) continue
+      const motionSource = motionOf(overlay, (overlay.in ?? 0) + local)
+      const motionPicture = isThenable(motionSource) ? await motionSource : motionSource
+      if (!motionPicture) continue
+      drawOverlayPicture(ctx, overlay, canvas, motionPicture)
+      motionPicture.release?.()
       continue
     }
     const source = overlayPictureOf(overlay, local)
