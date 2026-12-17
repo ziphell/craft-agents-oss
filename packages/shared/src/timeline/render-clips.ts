@@ -18,6 +18,7 @@ import type {
 import { isItemTrackKind, masksForClip } from './document.ts'
 import type { EditOverlay } from './overlay.ts'
 import type { ClipEffect } from './effects.ts'
+import type { BlendMode } from './blend.ts'
 
 /**
  * The clip fields the painter needs — `ExportClip` and `EditClip` both satisfy this.
@@ -38,6 +39,8 @@ export interface RenderClip {
   transform?: ClipTransform
   /** 0..1; omitted means fully opaque. */
   opacity?: number
+  /** How the picture blends with what is below it; omitted means normal. */
+  blendMode?: BlendMode
   /** Placement over time. When present these replace `transform`/`opacity` for this clip. */
   keyframes?: TransformKeyframe[]
   /** A window onto the source, in fractions of its frame. */
@@ -79,6 +82,7 @@ export function renderClipsOf(doc: EditDocument): RenderClip[] {
         track: trackIndex,
         transform: clip.transform,
         opacity: clip.opacity,
+        blendMode: clip.blendMode,
         keyframes: clip.keyframes,
         crop: clip.crop,
         freeze: clip.freeze,

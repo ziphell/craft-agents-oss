@@ -36,9 +36,9 @@ export function TimelinePreviewOverlay({
   return (
     <div className="fixed inset-0 z-[60] flex flex-col bg-background">
       <div className="flex shrink-0 items-center gap-2 border-b border-border/60 px-3 py-2">
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">
+        <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-foreground">
           {cutTitleOf(filePath)}
-          <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">index.tlml.html</span>
+          <span className="ml-1.5 text-[12px] font-normal text-muted-foreground">index.tlml.html</span>
         </span>
         <button
           type="button"

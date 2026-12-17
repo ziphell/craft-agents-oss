@@ -773,6 +773,8 @@ export const RPC_CHANNELS = {
      * files chosen in a dialog, never a directory.
      */
     ALLOW_MEDIA: "timelines:allowMedia",
+    /** Copy a timeline bundle (`timelines/<slug>/`) to a sibling folder with a fresh id and title. */
+    DUPLICATE: "timelines:duplicate",
   },
   /**
    * Creations — the works an agent produced, derived from the transcripts.

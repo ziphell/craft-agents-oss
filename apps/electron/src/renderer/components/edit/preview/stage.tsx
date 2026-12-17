@@ -35,6 +35,8 @@ export interface PreviewStageProps {
   /** Project-relative source → playable URL. */
   urlOf: (src: string) => string | null
   selectedOverlay: string | null
+  /** Every selected overlay, for outlining a multi-selection on the picture. */
+  selectedOverlays?: readonly string[]
   onSelectOverlay: (id: string | null) => void
   /** Motion component frames, when the surface hosts them. */
   motionOf?: MotionFrameSource
@@ -168,6 +170,7 @@ export function PreviewStage({
   playing,
   urlOf,
   selectedOverlay,
+  selectedOverlays,
   onSelectOverlay,
   motionOf,
   onOverlayBox,
@@ -234,10 +237,16 @@ export function PreviewStage({
         ...(motionOf ? { motionOf } : {}),
       })
       if (token !== sequence.current) return
-      drawSelection(ctx, canvas, itemsOf(doc), time, selectedOverlay)
+      const outlined =
+        selectedOverlays && selectedOverlays.length > 0
+          ? selectedOverlays
+          : selectedOverlay
+            ? [selectedOverlay]
+            : []
+      drawSelection(ctx, canvas, itemsOf(doc), time, outlined)
       pool.finish()
     })()
-  }, [doc, time, playing, urlOf, selectedOverlay, ready, motionOf])
+  }, [doc, time, playing, urlOf, selectedOverlay, selectedOverlays, ready, motionOf])
 
   /** The selected overlay, when it is actually on screen at this moment. */
   const activeSelected = React.useMemo(() => {
@@ -357,28 +366,36 @@ function drawSelection(
   canvas: { width: number; height: number },
   overlays: readonly EditOverlay[],
   time: number,
-  selected: string | null,
+  selected: readonly string[],
 ): void {
-  if (!selected) return
-  const overlay = overlays.find((item) => item.id === selected)
-  if (!overlay) return
-  if (time < overlay.start || time >= overlay.start + overlay.duration) return
-  const box = resolveOverlayBox(overlay)
+  if (selected.length === 0) return
   ctx.save()
-  ctx.strokeStyle = 'rgba(255,255,255,0.85)'
-  ctx.lineWidth = Math.max(2, canvas.width / 500)
-  ctx.strokeRect(
-    box.x * canvas.width,
-    box.y * canvas.height,
-    box.w * canvas.width,
-    box.h * canvas.height,
-  )
-  // The same eight points the pointer can grab, so the affordance is visible.
   const size = Math.max(6, canvas.width / 150)
-  const left = box.x * canvas.width
-  const top = box.y * canvas.height
-  const right = (box.x + box.w) * canvas.width
-  const bottom = (box.y + box.h) * canvas.height
+  let handles: { x: number; y: number; w: number; h: number } | null = null
+  for (const id of selected) {
+    const overlay = overlays.find((item) => item.id === id)
+    if (!overlay) continue
+    if (time < overlay.start || time >= overlay.start + overlay.duration) continue
+    const box = resolveOverlayBox(overlay)
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)'
+    ctx.lineWidth = Math.max(2, canvas.width / 500)
+    ctx.strokeRect(
+      box.x * canvas.width,
+      box.y * canvas.height,
+      box.w * canvas.width,
+      box.h * canvas.height,
+    )
+    handles = { x: box.x * canvas.width, y: box.y * canvas.height, w: box.w * canvas.width, h: box.h * canvas.height }
+  }
+  if (!handles) {
+    ctx.restore()
+    return
+  }
+  // The same eight points the pointer can grab, so the affordance is visible.
+  const left = handles.x
+  const top = handles.y
+  const right = handles.x + handles.w
+  const bottom = handles.y + handles.h
   const points: Array<[number, number]> = [
     [left, top],
     [(left + right) / 2, top],

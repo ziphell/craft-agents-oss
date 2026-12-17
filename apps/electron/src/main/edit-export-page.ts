@@ -50,6 +50,7 @@ import { applyMp4AudioTiming, measureAacPriming } from './edit-export-timing'
 import { automationGainAt, type VolumePoint } from '../../../../packages/shared/src/timeline/ducking'
 import {
   clipSourceTime,
+  type BlendMode,
   type ClipTransform,
   type CropRect,
   type EditMask,
@@ -109,6 +110,8 @@ export interface ExportClip {
   audioEffect?: AudioEffect
   /** Playback speed; the picture and its sound both run at this rate. */
   speed?: number
+  /** How the picture blends with what is below it; omitted means normal. */
+  blendMode?: BlendMode
   /** The transition that brings this clip in from the clip immediately before it. */
   transition?: { kind: TransitionKind; duration: number }
   /** The track is hidden: its sound is mixed, its picture is not drawn. */

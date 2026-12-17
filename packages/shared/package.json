@@ -145,6 +145,10 @@
       "types": "./src/timeline/audio-effects-web.ts",
       "import": "./src/timeline/audio-effects-web.ts"
     },
+    "./timeline/clip-animation": {
+      "types": "./src/timeline/clip-animation.ts",
+      "import": "./src/timeline/clip-animation.ts"
+    },
     "./timeline/document": {
       "types": "./src/timeline/document.ts",
       "import": "./src/timeline/document.ts"
@@ -168,6 +172,14 @@
     "./timeline/jianying-host": {
       "types": "./src/timeline/jianying-host.ts",
       "import": "./src/timeline/jianying-host.ts"
+    },
+    "./timeline/jianying-otio": {
+      "types": "./src/timeline/jianying-otio.ts",
+      "import": "./src/timeline/jianying-otio.ts"
+    },
+    "./timeline/jianying-otio-zip": {
+      "types": "./src/timeline/jianying-otio-zip.ts",
+      "import": "./src/timeline/jianying-otio-zip.ts"
     },
     "./timeline/media-allowlist": {
       "types": "./src/timeline/media-allowlist.ts",

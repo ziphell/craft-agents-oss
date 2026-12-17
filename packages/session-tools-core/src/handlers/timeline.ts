@@ -31,9 +31,12 @@ import {
 } from '@craft-agent/shared/agent/content-paths'
 import {
   addClip,
+  addClipTake,
   addMarker,
   addOverlay,
   addTrack,
+  BLEND_MODES,
+  isBlendMode,
   clearClipDucking,
   clearMask,
   clearTransition,
@@ -69,6 +72,7 @@ import {
   NEUTRAL_TRANSFORM,
   overlappingItemsOnTrack,
   removeClip,
+  removeClipTake,
   removeGaps,
   removeMarker,
   removeOverlay,
@@ -82,13 +86,22 @@ import {
   setClipAudio,
   setClipAudioEffect,
   setClipAutomation,
+  setClipBlendMode,
   setClipDucking,
   setClipEffect,
   setClipFade,
+  setClipGeneration,
+  setClipTake,
   setClipCrop,
   setClipKeyframes,
   setClipSpeed,
   setClipTransform,
+  addClipMarker,
+  updateClipMarker,
+  removeClipMarker,
+  clipMarkersOf,
+  isClipMarkerColor,
+  CLIP_MARKER_COLORS,
   setMask,
   setTrack,
   setTrackAudio,
@@ -97,10 +110,15 @@ import {
   splitClip,
   trimClip,
   trimEdges,
+  takeSourcesOf,
   trackOfClip,
   TRANSITIONS,
   updateOverlay,
   setOverlayFrame,
+  type BlendMode,
+  type ClipGeneration,
+  type ClipMarkerChange,
+  type ClipMarkerColor,
   type ClipTransform,
   type CropRect,
   type EditDocument,
@@ -125,6 +143,13 @@ import {
   type ClipEffect,
   type EffectPreset,
 } from '@craft-agent/shared/timeline/effects'
+import {
+  applyClipAnimation,
+  CLIP_ANIMATION_PRESETS,
+  isClipAnimationPreset,
+  type ClipAnimationOptions,
+  type ClipAnimationPreset,
+} from '@craft-agent/shared/timeline/clip-animation'
 import type { AudioEffect } from '@craft-agent/shared/timeline/audio-effects'
 import {
   cuesFromOverlays,
@@ -146,6 +171,8 @@ import { timelineTranscriber } from '@craft-agent/shared/timeline/transcribe-hos
 import { timelineSynthesizer } from '@craft-agent/shared/timeline/synth-host'
 import { toFcpxml } from '@craft-agent/shared/timeline/fcpxml'
 import { toJianyingDraft, type JianyingFlavor } from '@craft-agent/shared/timeline/jianying'
+import { toJianyingOtio } from '@craft-agent/shared/timeline/jianying-otio'
+import { buildOtioz } from '@craft-agent/shared/timeline/jianying-otio-zip'
 import { timelineJianyingHost } from '@craft-agent/shared/timeline/jianying-host'
 import {
   TEXT_TEMPLATES,
@@ -283,6 +310,7 @@ const HELP = [
   '  fcpxml [--out <path>]                 FCPXML 1.9 for FCP / Resolve / Premiere',
   '  jianying [--flavor jianying|capcut] [--name <draft>]',
   '                                        剪映 / CapCut 草稿（需桌面端；装进草稿列表）',
+  '  jianying-otio [--out <path>]          剪映专业版 OTIO 包（.otioz，需剪映 12.0+ 导入）',
   '',
   `Presets (export --preset <id>): ${EXPORT_PRESETS.map((preset) => preset.id).join(', ')}`,
   '  project follows the timeline’s own size and frame rate; the rest are delivery sizes for',
@@ -333,7 +361,9 @@ const HELP = [
   '  timeline    add_track, add_clip, move_clip, trim_clip, split_clip, cut_at, cut_on_beats,',
   '              remove_clip, duplicate_clip, ripple_delete, close_gap, remove_gaps, set_speed,',
   '              freeze_frame, auto_edit',
-  '  picture     set_transform, set_keyframes, clear_keyframes, set_crop, set_effect,',
+  '  picture     set_transform, set_keyframes, clear_keyframes, set_clip_animation, set_crop, set_blend_mode, set_effect,',
+  '              add_clip_take, set_clip_take, remove_clip_take, set_generation,',
+  '              add_clip_marker, update_clip_marker, remove_clip_marker,',
   '              set_overlay_frame, set_mask, clear_mask',
   '  sound       set_audio, detach_audio, set_fade, set_track_audio, set_automation,',
   '              apply_ducking, clear_ducking, set_audio_effect',
@@ -435,6 +465,8 @@ const HELP_DETAIL = [
   '                                        the timeline as FCPXML for FCP / Resolve / Premiere',
   '  jianying [--file <path>] [--flavor jianying|capcut] [--name <draft>] [--json]',
   '                                        install a 剪映 / CapCut draft beside the app’s own drafts',
+  '  jianying-otio [--file <path>] [--out <path>] [--name <name>] [--json]',
+  '                                        an OTIOZ package for 剪映专业版 12.0+ (首页 → 导入外部剪映草稿)',
   '  apply [--file <path>] --ops <json|@file> [--expected-revision N] [--label "…"]',
   '                                        one batch, applied whole or not at all',
   '',
@@ -519,8 +551,9 @@ const HELP_DETAIL = [
   'Text style primitives: `fontWeight` (100–900, overrides `bold`), `letterSpacing` (px),',
   '`gradient` (text fill: { angle?, colors, stops? }), `backgroundGradient`, `backgroundRadius`,',
   '`backgroundStroke` ({ width, color }), `backgroundFit` ("text"|"box"), `backgroundPadding`,',
-  '`shadowOffsetX/Y` (hard shadow), `rotate` (degrees), `underline` ({ color?, width?, offset? }).',
-  'Preview, snapshot, export and runtime all render them.',
+  '`shadowOffsetX/Y` (hard shadow), `rotate` (degrees), `underline` ({ color?, width?, offset? }),',
+  '`typesetting` ("horizontal"|"vertical" — 竖排 stacks characters top-to-bottom in right-to-left',
+  'columns). Preview, snapshot, export and runtime all render them.',
   'Shape overlays (`graphics` track): `add_overlay` with `{ kind: "shape", shape: "rect"|"ellipse"|"line"|"arrow",',
   'box, fill?, gradient?, stroke?: { width, color }, radius? (0..0.5), rotate?, opacity? }` —',
   'annotations, highlight bars, arrows and solid panels; they follow the same one-item-per-lane rule.',
@@ -538,6 +571,27 @@ const HELP_DETAIL = [
   '',
   '`cut_on_beats` ({ id, src?, mode? }) analyses a clip’s sound and cuts every track at its beats,',
   'downbeats or onsets — one call for what `beats --clip` + `cut_at` does in two.',
+  '',
+  '`set_blend_mode` blends a clip or overlay with what is below it: normal, multiply, screen,',
+  'overlay, darken, lighten, soft-light or difference (the CSS/canvas mix-blend-mode set).',
+  '',
+  '`add_clip_take` stores another source for the same shot; `set_clip_take` switches the clip to',
+  'that source and keeps the previous one as an alternate take; `remove_clip_take` drops one.',
+  'Timing, transform, keyframes and masks stay on the clip while the source changes.',
+  '',
+  '`set_generation` records how a source was generated: prompt, model, params and references',
+  '(paths). Pass generation: null (or clear: true) to remove it.',
+  '',
+  '`add_clip_marker` pins a note to a moment of the clip’s **source** (source seconds, not',
+  'timeline): `{ id, time, duration?, name?, comment?, color? }`. Moving, trimming or splitting the',
+  'clip keeps the mark on its frame; a split gives each half the marks inside its own source',
+  'window. `update_clip_marker` edits one (pass null to clear an optional field),',
+  '`remove_clip_marker` drops it; `state` lists each clip’s markers with their ids.',
+  '',
+  '`set_clip_animation` writes a ready-made entrance/exit look as ordinary keyframes:',
+  `"${Object.keys(CLIP_ANIMATION_PRESETS).join('", "')}". Optional inDuration / outDuration (seconds),`,
+  'distance (fraction of the frame for slides) and easing; with "none" the animation is removed and',
+  'the static look returns. Every keyframe stays editable afterwards.',
   '',
   'The picture has its own placement — `transform` (x/y as fractions of the composition, scale,',
   'rotation in degrees, corner radius 0..0.5) and `opacity` — and the usual clip housekeeping:',
@@ -604,6 +658,12 @@ const HELP_DETAIL = [
   'holes), upper video tracks and sound tracks become connected clips on their own lanes. Speed',
   'changes travel as `timeMap`s, and a held frame is a constant one; transitions, overlays, grades',
   'and gains stay behind in the timeline source.',
+  '',
+  '`jianying-otio` writes a 剪映专业版 OTIO (.otioz) exchange package: content.otio with the',
+  'protocol\'s metadata.jianying extensions plus every referenced media file under media/. Timing,',
+  'speed, volume, audio fades/volume keyframes, transforms, crops and text travel; transitions,',
+  'text animations, effects/filters and 剪映 resource-dependent edits are reported in warnings',
+  'instead of guessed.',
   '',
   '卡点: `beats --src assets/music.mp3 --clip <id> --json` decodes the sound (a hidden window has the',
   'decoder) and answers tempo, a beat grid with strength, downbeats every fourth beat, and the raw',
@@ -681,6 +741,17 @@ const HELP_DETAIL = [
   '  { "op": "cut_on_beats", "id": "clip-music", "mode": "beats" }',
   '  { "op": "clear_ducking", "id": "clip-1" }',
   '  { "op": "set_transform", "id": "clip-1", "scale": 1.1, "x": 0.05, "opacity": 0.9 }',
+  '  { "op": "set_blend_mode", "id": "clip-1", "mode": "screen" }',
+  '  { "op": "add_clip_take", "id": "clip-1", "src": "assets/take-2.mp4" }',
+  '  { "op": "set_clip_take", "id": "clip-1", "src": "assets/take-2.mp4" }',
+  '  { "op": "remove_clip_take", "id": "clip-1", "src": "assets/take-2.mp4" }',
+  '  { "op": "set_generation", "id": "clip-1", "prompt": "海边日落", "model": "seedream-4.0", "params": { "seed": 42 } }',
+  '  { "op": "set_clip_animation", "id": "clip-1", "preset": "fade-in", "inDuration": 0.6 }',
+  '  { "op": "set_clip_animation", "id": "clip-1", "preset": "none" }',
+  '  { "op": "add_clip_marker", "id": "clip-1", "time": 2.5, "name": "回头", "comment": "这里再收紧一点", "color": "red" }',
+  '  { "op": "add_clip_marker", "id": "clip-1", "time": 4, "duration": 1.5, "name": "口播" }',
+  '  { "op": "update_clip_marker", "id": "clip-1", "markerId": "cm-1", "name": "最佳镜头", "duration": null }',
+  '  { "op": "remove_clip_marker", "id": "clip-1", "markerId": "cm-1" }',
   '  { "op": "set_keyframes", "id": "clip-1", "keyframes": [',
   '      { "time": 0, "transform": { "scale": 1 }, "opacity": 1 },',
   '      { "time": 4, "transform": { "scale": 1.3, "x": 0.2 }, "opacity": 0.6, "easing": "ease-in-out" } ] }',
@@ -739,6 +810,7 @@ const VERBS = new Set([
   'voice',
   'fcpxml',
   'jianying',
+  'jianying-otio',
   'apply',
   'check',
   'component',
@@ -1249,9 +1321,20 @@ function summarize(path: string, doc: EditDocument): string {
       const transition = clip.transition
         ? ` · transition ${Math.round(clip.transition.duration * fps)}f`
         : ''
+      const blend = clip.blendMode ? ` · blend ${clip.blendMode}` : ''
+      const takes = clip.takes?.length ? ` · ${clip.takes.length + 1} takes` : ''
+      const generation = clip.generation
+        ? ` · generated${clip.generation.model ? ` by ${clip.generation.model}` : ''}`
+        : ''
+      const clipMarks = clip.markers?.length ? ` · ${clip.markers.length} marker(s)` : ''
       lines.push(
-        `    ${clip.id}  ${clip.src}  start ${clip.start.toFixed(2)}s (f${Math.round(clip.start * fps)}) · in ${clip.in.toFixed(2)}s · ${clip.duration.toFixed(2)}s (${Math.round(clip.duration * fps)}f)${audio}${fade}${automation}${ducking}${placement}${crop}${freeze}${grade}${tone}${rate}${transition}`,
+        `    ${clip.id}  ${clip.src}  start ${clip.start.toFixed(2)}s (f${Math.round(clip.start * fps)}) · in ${clip.in.toFixed(2)}s · ${clip.duration.toFixed(2)}s (${Math.round(clip.duration * fps)}f)${audio}${fade}${automation}${ducking}${placement}${crop}${freeze}${grade}${tone}${rate}${transition}${blend}${takes}${generation}${clipMarks}`,
       )
+      for (const marker of clipMarkersOf(clip)) {
+        lines.push(
+          `      marker ${marker.id}  source ${marker.time.toFixed(2)}s${marker.duration !== undefined ? ` for ${marker.duration.toFixed(2)}s` : ''}${marker.color ? ` · ${marker.color}` : ''}${marker.name ? `  ${marker.name}` : ''}${marker.comment ? ` — ${marker.comment}` : ''}`,
+        )
+      }
     }
   }
   if (clipsOf(doc).length === 0) lines.push('  (empty — add media in the panel, or with add_clip)')
@@ -1267,8 +1350,9 @@ function summarize(path: string, doc: EditDocument): string {
       const audio = overlay.kind === 'media' ? (level > 0 ? ` · vol ${Math.round(level * 100)}%` : ' · silent') : ''
       const animation = overlay.animation ? ` · ${overlay.animation.preset}` : ''
       const frame = overlay.frame ? ` · frame ${overlay.frame.width}px` : ''
+      const blend = overlay.blendMode ? ` · blend ${overlay.blendMode}` : ''
       lines.push(
-        `  ${overlay.id} (${overlay.kind}${overlay.preset ? `/${overlay.preset}` : ''}) @ ${track.id}  start ${overlay.start.toFixed(2)}s (f${Math.round(overlay.start * fps)}) · ${overlay.duration.toFixed(2)}s (${Math.round(overlay.duration * fps)}f)${audio}${animation}${frame}  ${label}`,
+        `  ${overlay.id} (${overlay.kind}${overlay.preset ? `/${overlay.preset}` : ''}) @ ${track.id}  start ${overlay.start.toFixed(2)}s (f${Math.round(overlay.start * fps)}) · ${overlay.duration.toFixed(2)}s (${Math.round(overlay.duration * fps)}f)${audio}${animation}${frame}${blend}  ${label}`,
       )
     }
   }
@@ -1402,7 +1486,9 @@ const TIMELINE_OPS = [
   'update_overlay', 'move_overlay', 'remove_overlay',
   'set_audio', 'detach_audio', 'set_fade', 'set_track_audio', 'set_track', 'remove_track', 'move_track',
   'set_automation', 'apply_ducking', 'cut_on_beats', 'clear_ducking',
-  'set_transform', 'set_keyframes', 'clear_keyframes', 'set_crop', 'set_overlay_frame', 'set_mask', 'clear_mask',
+  'set_transform', 'set_keyframes', 'clear_keyframes', 'set_clip_animation', 'set_crop', 'set_blend_mode', 'set_overlay_frame', 'set_mask', 'clear_mask',
+  'add_clip_take', 'set_clip_take', 'remove_clip_take', 'set_generation',
+  'add_clip_marker', 'update_clip_marker', 'remove_clip_marker',
   'freeze_frame', 'set_speed', 'set_effect', 'set_audio_effect', 'duplicate_clip', 'ripple_delete', 'close_gap', 'remove_gaps',
   'set_transition', 'clear_transition', 'add_marker', 'rename_marker', 'remove_marker', 'rename', 'set_settings',
 ] as const
@@ -1413,7 +1499,10 @@ function timelineVocabulary() {
     settings: { defaults: DEFAULT_SETTINGS, minFps: MIN_FPS, maxFps: MAX_FPS },
     tracks: { kinds: [...TRACK_KINDS], itemTrackKinds: [...ITEM_TRACK_KINDS] },
     transitions: Object.entries(TRANSITIONS).map(([kind, value]) => ({ kind, label: value.label })),
+    blendModes: Object.keys(BLEND_MODES),
     keyframeEasings: Object.keys(KEYFRAME_EASINGS),
+    clipAnimations: Object.keys(CLIP_ANIMATION_PRESETS),
+    clipMarkerColors: [...CLIP_MARKER_COLORS],
     maskShapes: [...MASK_SHAPES],
     textPresets: Object.keys(TEXT_PRESETS),
     textAnimations: Object.keys(TEXT_ANIMATIONS),
@@ -1435,7 +1524,10 @@ function formatTimelineVocabulary(v: ReturnType<typeof timelineVocabulary>): str
     `settings: ${v.settings.defaults.width}×${v.settings.defaults.height} @${v.settings.defaults.frameRate}fps default; fps ${v.settings.minFps}–${v.settings.maxFps}`,
     `tracks: ${v.tracks.kinds.join(', ')} (item tracks: ${v.tracks.itemTrackKinds.join(', ')})`,
     `transitions: ${v.transitions.map((item) => item.kind).join(', ')}`,
+    `blend modes: ${v.blendModes.join(', ')}`,
     `keyframe easings: ${v.keyframeEasings.join(', ')}`,
+    `clip animations: ${v.clipAnimations.join(', ')}`,
+    `clip marker colors: ${v.clipMarkerColors.join(', ')}`,
     `mask shapes: ${v.maskShapes.join(', ')}`,
     `text presets: ${v.textPresets.join(', ')}`,
     `text animations: ${v.textAnimations.join(', ')}`,
@@ -1734,6 +1826,29 @@ function checkTimelineFile(file: string): TimelineCheckReport {
         add({ severity: 'warning', code: 'relative-source', path: clipWhere, message: `Clip source is a relative path: ${clip.src}`, hint: 'Sources are stored as absolute paths so every conversation opens the same media; re-add the clip or fix src.' })
       } else if (!existsSync(clip.src)) {
         add({ severity: 'error', code: 'missing-source', path: clipWhere, message: `Source file not found: ${clip.src}`, hint: 'Move the file back, or replace the clip with an existing source.' })
+      }
+      for (const [takeIndex, take] of (clip.takes ?? []).entries()) {
+        const takeWhere = `${clipWhere}.takes[${takeIndex}]`
+        if (!isAbsolute(take)) {
+          add({ severity: 'warning', code: 'relative-take-source', path: takeWhere, message: `Take source is a relative path: ${take}`, hint: 'Alternate takes are stored as absolute paths like the active source.' })
+        } else if (!existsSync(take)) {
+          add({ severity: 'error', code: 'missing-take-source', path: takeWhere, message: `Take source file not found: ${take}`, hint: 'Move the file back, or remove the stale take and add it again.' })
+        }
+      }
+      for (const [referenceIndex, reference] of (clip.generation?.references ?? []).entries()) {
+        if (!existsSync(reference)) {
+          add({ severity: 'warning', code: 'missing-generation-reference', path: `${clipWhere}.generation.references[${referenceIndex}]`, message: `Generation reference not found: ${reference}`, hint: 'Provenance references are metadata; the clip still renders, but update the reference if it moved.' })
+        }
+      }
+      if (clip.markers?.length) {
+        const sourceStart = clip.in
+        const sourceEnd = clip.freeze ? clip.in : clip.in + clip.duration * clipSpeed(clip)
+        for (const marker of clip.markers) {
+          const markerEnd = marker.time + (marker.duration ?? 0)
+          if (marker.time < sourceStart - eps || markerEnd > sourceEnd + eps) {
+            add({ severity: 'warning', code: 'clip-marker-outside-window', path: `${clipWhere}.markers (${marker.id})`, message: `Clip marker "${marker.id}" at source ${marker.time}s is outside the clip's source window (${sourceStart.toFixed(2)}s–${sourceEnd.toFixed(2)}s).`, hint: 'Clip markers are pinned to source seconds; move the marker into the clip window or keep it for a wider take.' })
+          }
+        }
       }
       if (clip.keyframes !== undefined) {
         clip.keyframes.forEach((keyframe, keyframeIndex) => {
@@ -3367,6 +3482,56 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     )
   }
 
+  // 剪映专业版 OTIO exchange package (OTIOZ): content.otio + media/, imported from 剪映's
+  // 「导入外部剪映草稿」. The timeline JSON is shared (`toJianyingOtio`); the ZIP is written here.
+  if (verb === 'jianying-otio') {
+    if (clipsOf(doc).length === 0 && itemsOf(doc).length === 0) {
+      return text('This timeline has no clips or text to export yet.')
+    }
+    const namedOut = (flags.get('out') ?? '').trim()
+    let outPath: string
+    if (namedOut) {
+      const resolved = resolveFilePath(namedOut, roots)
+      if (!resolved.ok) return fail(resolved.error)
+      outPath = resolved.path
+    } else {
+      outPath = join(cutsDir, 'exports', `${safeName(doc.name)}.otioz`)
+    }
+    const requestedName = (flags.get('name') ?? '').trim()
+    const pkg = toJianyingOtio(doc, requestedName ? { name: requestedName } : {})
+    try {
+      const media = pkg.media.map((file) => {
+        const resolved = resolveFilePath(file.src, roots)
+        const srcPath = resolved.ok ? resolved.path : sourcePath(file.src, roots.sessionDir)
+        return { zipPath: file.zipPath, data: new Uint8Array(readFileSync(srcPath)) }
+      })
+      mkdirSync(dirname(outPath), { recursive: true })
+      writeFileSync(outPath, buildOtioz(pkg.content, media))
+    } catch (error) {
+      return fail(`Could not write the 剪映 OTIO package to ${outPath}: ${(error as Error).message}`)
+    }
+    const fidelity = timelineFidelity(doc)
+    if (flags.has('json')) {
+      return text(
+        JSON.stringify(
+          {
+            path: outPath,
+            name: pkg.content.name,
+            media: pkg.media.map((file) => file.zipPath),
+            warnings: pkg.warnings,
+            fidelity,
+          },
+          null,
+          2,
+        ),
+      )
+    }
+    const warningText = pkg.warnings.length ? `\n${pkg.warnings.join('\n')}` : ''
+    return text(
+      `Wrote ${path} as a 剪映 OTIO package to ${outPath}. Open it in 剪映专业版 12.0.0+ (… → 导入外部剪映草稿).${warningText}\n${formatFidelity(fidelity)}`,
+    )
+  }
+
   // Every other verb returned above; `apply` is the only one left.
   const opsValue = flags.get('ops')
   if (!opsValue) {
@@ -4417,6 +4582,217 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           next = setClipCrop(next, id, change)
           break
         }
+        case 'set_blend_mode': {
+          const id = String(op.id ?? '')
+          const rawMode = String(op.mode ?? op.blend ?? '').trim().toLowerCase()
+          if (rawMode !== 'normal' && !isBlendMode(rawMode)) {
+            throw new Error(`set_blend_mode.mode must be one of: ${Object.keys(BLEND_MODES).join(', ')}`)
+          }
+          const mode: BlendMode | undefined = rawMode === 'normal' ? undefined : (rawMode as BlendMode)
+          if (findClip(next, id)) {
+            next = setClipBlendMode(next, id, mode)
+            break
+          }
+          if (findOverlay(next, id)) {
+            next = updateOverlay(next, id, { blendMode: mode })
+            break
+          }
+          throw new Error(`no clip or overlay ${id} in this timeline`)
+        }
+        case 'add_clip_take': {
+          const id = String(op.id ?? '')
+          if (!findClip(next, id)) throw new Error(`no clip ${id} in this timeline`)
+          const src = typeof op.src === 'string' ? op.src.trim() : ''
+          if (!src) throw new Error('add_clip_take needs src')
+          const resolved = resolveFilePath(src, roots)
+          if (!resolved.ok) throw new Error(resolved.error)
+          next = addClipTake(next, id, resolved.path)
+          break
+        }
+        case 'set_clip_take': {
+          const id = String(op.id ?? '')
+          if (!findClip(next, id)) throw new Error(`no clip ${id} in this timeline`)
+          const src = typeof op.src === 'string' ? op.src.trim() : ''
+          if (!src) throw new Error('set_clip_take needs src')
+          const resolved = resolveFilePath(src, roots)
+          if (!resolved.ok) throw new Error(resolved.error)
+          next = setClipTake(next, id, resolved.path)
+          break
+        }
+        case 'remove_clip_take': {
+          const id = String(op.id ?? '')
+          if (!findClip(next, id)) throw new Error(`no clip ${id} in this timeline`)
+          const src = typeof op.src === 'string' ? op.src.trim() : ''
+          if (!src) throw new Error('remove_clip_take needs src')
+          const resolved = resolveFilePath(src, roots)
+          if (!resolved.ok) throw new Error(resolved.error)
+          next = removeClipTake(next, id, resolved.path)
+          break
+        }
+        case 'set_generation': {
+          const id = String(op.id ?? '')
+          if (!findClip(next, id)) throw new Error(`no clip ${id} in this timeline`)
+          if (op.generation === null || op.clear === true) {
+            next = setClipGeneration(next, id, null)
+            break
+          }
+          const source =
+            op.generation && typeof op.generation === 'object' && !Array.isArray(op.generation)
+              ? (op.generation as Record<string, unknown>)
+              : op
+          const generation: ClipGeneration = {}
+          if (typeof source.prompt === 'string') generation.prompt = source.prompt
+          if (typeof source.model === 'string') generation.model = source.model
+          if (source.params !== undefined) {
+            if (!source.params || typeof source.params !== 'object' || Array.isArray(source.params)) {
+              throw new Error('set_generation.params must be a JSON object')
+            }
+            generation.params = source.params as Record<string, unknown>
+          }
+          if (source.references !== undefined) {
+            if (
+              !Array.isArray(source.references) ||
+              !source.references.every((entry) => typeof entry === 'string')
+            ) {
+              throw new Error('set_generation.references must be an array of source paths')
+            }
+            generation.references = (source.references as string[]).map((entry) => {
+              const trimmed = entry.trim()
+              if (!trimmed) return ''
+              const resolved = resolveFilePath(trimmed, roots)
+              if (!resolved.ok) throw new Error(resolved.error)
+              return resolved.path
+            }).filter(Boolean)
+          }
+          if (Object.keys(generation).length === 0) {
+            throw new Error('set_generation needs prompt, model, params or references (or clear: true)')
+          }
+          next = setClipGeneration(next, id, generation)
+          break
+        }
+        case 'set_clip_animation': {
+          const id = String(op.id ?? '')
+          if (!findClip(next, id)) throw new Error(`no clip ${id} in this timeline`)
+          const rawPreset = typeof op.preset === 'string' ? op.preset.trim() : ''
+          if (op.preset === null || op.clear === true || rawPreset === '' || rawPreset === 'none') {
+            next = applyClipAnimation(next, id, null)
+            break
+          }
+          if (!isClipAnimationPreset(rawPreset)) {
+            throw new Error(
+              `set_clip_animation.preset must be one of: none, ${Object.keys(CLIP_ANIMATION_PRESETS).join(', ')}`,
+            )
+          }
+          const options: ClipAnimationOptions = {}
+          for (const key of ['inDuration', 'outDuration', 'distance'] as const) {
+            if (op[key] === undefined) continue
+            const value = Number(op[key])
+            if (!Number.isFinite(value) || value < 0) {
+              throw new Error(`set_clip_animation.${key} must be a number >= 0`)
+            }
+            options[key] = value
+          }
+          if (op.easing !== undefined) {
+            if (!isKeyframeEasing(op.easing)) {
+              throw new Error('set_clip_animation.easing must be linear, ease-in, ease-out or ease-in-out')
+            }
+            options.easing = op.easing
+          }
+          next = applyClipAnimation(next, id, rawPreset, options)
+          break
+        }
+        case 'add_clip_marker': {
+          const id = String(op.id ?? op.clipId ?? '')
+          if (!findClip(next, id)) throw new Error(`no clip ${id} in this timeline`)
+          const time = Number(op.time)
+          if (!Number.isFinite(time) || time < 0) {
+            throw new Error('add_clip_marker needs time >= 0 (source seconds)')
+          }
+          let duration: number | undefined
+          if (op.duration !== undefined && op.duration !== null) {
+            duration = Number(op.duration)
+            if (!Number.isFinite(duration) || duration <= 0) {
+              throw new Error('add_clip_marker.duration must be greater than 0 (source seconds)')
+            }
+          }
+          let color: ClipMarkerColor | undefined
+          if (op.color !== undefined && op.color !== null && String(op.color).trim() !== '') {
+            const rawColor = String(op.color).trim().toLowerCase()
+            if (!isClipMarkerColor(rawColor)) {
+              throw new Error(`add_clip_marker.color must be one of: ${CLIP_MARKER_COLORS.join(', ')}`)
+            }
+            color = rawColor
+          }
+          next = addClipMarker(next, id, {
+            time,
+            ...(duration !== undefined ? { duration } : {}),
+            ...(typeof op.name === 'string' ? { name: op.name } : {}),
+            ...(typeof op.comment === 'string' ? { comment: op.comment } : {}),
+            ...(color ? { color } : {}),
+          })
+          break
+        }
+        case 'update_clip_marker': {
+          const id = String(op.id ?? op.clipId ?? '')
+          const clip = findClip(next, id)
+          if (!clip) throw new Error(`no clip ${id} in this timeline`)
+          const markerId = String(op.markerId ?? op.marker ?? '')
+          if (!markerId) throw new Error('update_clip_marker needs markerId')
+          if (!clipMarkersOf(clip).some((marker) => marker.id === markerId)) {
+            throw new Error(`no clip marker ${markerId} on clip ${id} (state lists them)`)
+          }
+          const change: ClipMarkerChange = {}
+          if (op.time !== undefined) {
+            const value = Number(op.time)
+            if (!Number.isFinite(value) || value < 0) {
+              throw new Error('update_clip_marker.time must be >= 0 (source seconds)')
+            }
+            change.time = value
+          }
+          if (op.duration !== undefined) {
+            if (op.duration === null) change.duration = null
+            else {
+              const value = Number(op.duration)
+              if (!Number.isFinite(value) || value <= 0) {
+                throw new Error('update_clip_marker.duration must be > 0 or null')
+              }
+              change.duration = value
+            }
+          }
+          for (const key of ['name', 'comment'] as const) {
+            if (op[key] === undefined) continue
+            if (op[key] === null) change[key] = null
+            else if (typeof op[key] === 'string') change[key] = op[key] as string
+            else throw new Error(`update_clip_marker.${key} must be a string or null`)
+          }
+          if (op.color !== undefined) {
+            if (op.color === null || op.color === '') change.color = null
+            else {
+              const rawColor = String(op.color).trim().toLowerCase()
+              if (!isClipMarkerColor(rawColor)) {
+                throw new Error(`update_clip_marker.color must be one of: ${CLIP_MARKER_COLORS.join(', ')}`)
+              }
+              change.color = rawColor
+            }
+          }
+          if (Object.keys(change).length === 0) {
+            throw new Error('update_clip_marker needs time, duration, name, comment or color')
+          }
+          next = updateClipMarker(next, id, markerId, change)
+          break
+        }
+        case 'remove_clip_marker': {
+          const id = String(op.id ?? op.clipId ?? '')
+          const clip = findClip(next, id)
+          if (!clip) throw new Error(`no clip ${id} in this timeline`)
+          const markerId = String(op.markerId ?? op.marker ?? '')
+          if (!markerId) throw new Error('remove_clip_marker needs markerId')
+          if (!clipMarkersOf(clip).some((marker) => marker.id === markerId)) {
+            throw new Error(`no clip marker ${markerId} on clip ${id} (state lists them)`)
+          }
+          next = removeClipMarker(next, id, markerId)
+          break
+        }
         case 'set_overlay_frame': {
           const id = String(op.id ?? '')
           if (!findOverlay(next, id)) throw new Error(`no overlay ${id} in this timeline`)
@@ -4832,7 +5208,8 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   // Media may live outside the workspace; the media host serves absolute picks (never a folder),
   // so a source this batch references is recorded the same way the person's own pick is.
   allowTimelineMedia([
-    ...clipsOf(written).map((clip) => clip.src),
+    ...clipsOf(written).flatMap((clip) => takeSourcesOf(clip)),
+    ...clipsOf(written).flatMap((clip) => clip.generation?.references ?? []),
     ...itemsOf(written).flatMap((overlay) =>
       overlay.kind === 'media' && overlay.src ? [overlay.src] : [],
     ),

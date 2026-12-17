@@ -587,6 +587,7 @@ export const CHANNEL_MAP = {
 
   // Cuts — media picked outside the workspace, recorded for the media host
   allowTimelineMedia: invoke(RPC_CHANNELS.timelines.ALLOW_MEDIA),
+  duplicateTimeline: invoke(RPC_CHANNELS.timelines.DUPLICATE),
 
   getDrawioOrigin: invoke(RPC_CHANNELS.drawio.GET_ORIGIN),
   getXmindOrigin: invoke(RPC_CHANNELS.xmind.GET_ORIGIN),

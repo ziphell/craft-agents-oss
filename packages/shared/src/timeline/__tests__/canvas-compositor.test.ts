@@ -75,6 +75,19 @@ describe('drawComposition overlays', () => {
     })
     expect(drew).toEqual(['标题'])
   })
+
+  test('vertical typesetting paints characters top-to-bottom and columns right-to-left', async () => {
+    const drew = await paint({
+      id: 'text-v',
+      kind: 'text',
+      text: '你好\n世界',
+      start: 0,
+      duration: 2,
+      preset: 'title',
+      style: { typesetting: 'vertical', underline: { width: 2, offset: 4 } },
+    })
+    expect(drew).toEqual(['你', '好', '世', '界'])
+  })
 })
 
 /** A context whose text is half the current font size per character, and that records painted lines. */

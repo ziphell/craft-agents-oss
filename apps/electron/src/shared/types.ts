@@ -1231,6 +1231,8 @@ export interface ElectronAPI {
   deleteEdit(path: string): Promise<{ path: string }>;
   /** Let the media host serve media a person picked for a cut from outside the workspace. */
   allowTimelineMedia(paths: string[]): Promise<void>;
+  /** Copy a timeline bundle beside the original; `title` names the copy. */
+  duplicateTimeline(path: string, title?: string): Promise<{ path: string; name: string }>;
   openFileDialog(): Promise<string[]>;
   /**
    * Where to put a copy — `null` when the person cancelled.

@@ -13,7 +13,10 @@
  *     <track kind="video|audio|caption|text|graphics" id? name? lang?
  *            muted? solo? locked? hidden? ...style attrs>
  *       <clip id? src at? in? for transition? x? y? scale? rotate? border-radius? opacity?
- *             flip-x? volume? muted? fade-in? fade-out? speed? freeze? crop-x? crop-y? crop-w? crop-h?>
+ *             flip-x? blend? volume? muted? fade-in? fade-out? speed? freeze? crop-x? crop-y? crop-w? crop-h?>
+ *         <take src/>                              (other takes of the same shot)
+ *         <clip-marker id? at? for? name? comment? color?/>  (notes pinned to source time)
+ *         <generation model? prompt? params? references?/>
  *         <keyframe at easing? x? y? scale? rotate? border-radius? opacity? flip-x?/>
  *         <automation><gain at value/></automation>
  *         <ducking source-track threshold reduction attack release hold-time/>
@@ -40,12 +43,16 @@
  */
 
 import {
+  CLIP_MARKER_COLORS,
   DEFAULT_SETTINGS,
+  isClipMarkerColor,
   isKeyframeEasing,
   MAX_FPS,
   MIN_FPS,
   normalizeDocument,
   TRANSITIONS,
+  type ClipGeneration,
+  type ClipMarker,
   type ClipTransition,
   type ClipTransform,
   type CropRect,
@@ -76,6 +83,7 @@ import {
   type TextPreset,
 } from './overlay.ts'
 import { EFFECT_PRESETS, type BlurRegion, type BlurRegionMode, type ClipEffect, type EffectPreset } from './effects.ts'
+import { BLEND_MODES, isBlendMode, type BlendMode } from './blend.ts'
 import type { AudioEffect } from './audio-effects.ts'
 import type { DuckingSettings, VolumePoint } from './ducking.ts'
 import {
@@ -248,9 +256,27 @@ export interface SourceEffect {
   line: number
 }
 
+export interface SourceTake {
+  attrs: Record<string, string>
+  line: number
+}
+
+export interface SourceClipMarker {
+  attrs: Record<string, string>
+  line: number
+}
+
+export interface SourceGeneration {
+  attrs: Record<string, string>
+  line: number
+}
+
 export interface SourceClip {
   type: 'clip'
   attrs: Record<string, string>
+  takes: SourceTake[]
+  markers: SourceClipMarker[]
+  generation?: SourceGeneration
   keyframes: SourceKeyframe[]
   automation: SourceGain[]
   ducking?: SourceDucking
@@ -350,17 +376,18 @@ const STYLE_ATTRS = [
   'underline-width',
   'underline-offset',
   'line-height',
+  'typesetting',
 ]
 const TRACK_ATTRS = new Set(['kind', 'id', 'name', 'lang', 'muted', 'solo', 'locked', 'hidden', ...STYLE_ATTRS])
 const CLIP_ATTRS = new Set([
-  'id', 'src', 'at', 'in', 'for', 'transition',
+  'id', 'src', 'at', 'in', 'for', 'transition', 'blend',
   'x', 'y', 'scale', 'rotate', 'border-radius', 'opacity', 'flip-x',
   'volume', 'muted', 'fade-in', 'fade-out',
   'speed', 'freeze', 'crop-x', 'crop-y', 'crop-w', 'crop-h',
 ])
 const KEYFRAME_ATTRS = new Set(['at', 'easing', 'x', 'y', 'scale', 'rotate', 'border-radius', 'opacity', 'flip-x'])
 const OVERLAY_ATTRS_LIST = [
-  'id', 'at', 'for', 'x', 'y', 'w', 'h', 'preset', 'opacity', 'volume', 'muted', 'in',
+  'id', 'at', 'for', 'x', 'y', 'w', 'h', 'preset', 'opacity', 'blend', 'volume', 'muted', 'in',
   'animation', 'animation-in', 'animation-out', 'frame-width', 'frame-color', 'frame-radius',
   ...STYLE_ATTRS,
 ]
@@ -368,9 +395,12 @@ const CUE_ATTRS = new Set(OVERLAY_ATTRS_LIST)
 const TITLE_ATTRS = new Set(OVERLAY_ATTRS_LIST)
 const MEDIA_ATTRS = new Set([...OVERLAY_ATTRS_LIST, 'src'])
 const SHAPE_ATTRS = new Set([
-  'id', 'at', 'for', 'x', 'y', 'w', 'h', 'shape', 'fill', 'gradient', 'stroke', 'radius', 'rotate', 'opacity',
+  'id', 'at', 'for', 'x', 'y', 'w', 'h', 'shape', 'fill', 'gradient', 'stroke', 'radius', 'rotate', 'opacity', 'blend',
 ])
-const MOTION_ATTRS = new Set(['id', 'component', 'version', 'at', 'for', 'in', 'x', 'y', 'w', 'h', 'opacity', 'seed'])
+const MOTION_ATTRS = new Set(['id', 'component', 'version', 'at', 'for', 'in', 'x', 'y', 'w', 'h', 'opacity', 'blend', 'seed'])
+const TAKE_ATTRS = new Set(['src'])
+const CLIP_MARKER_ATTRS = new Set(['id', 'at', 'for', 'name', 'comment', 'color'])
+const GENERATION_ATTRS = new Set(['prompt', 'model', 'params', 'references'])
 const PARAM_ATTRS = new Set(['name', 'value'])
 const AUTOMATION_ATTRS = new Set<string>([])
 const GAIN_ATTRS = new Set(['at', 'value'])
@@ -386,7 +416,7 @@ const TRACK_KINDS = new Set<TrackKind>(['video', 'audio', 'caption', 'text', 'gr
 
 const VOCABULARY_HINT =
   'Inside <timeline>: <track>, <marker>, <mask>. Inside <track>: <clip>, <cue>, <title>, <media>, <motion>, <shape>. ' +
-  'Inside <motion>: <param>. Inside <clip>: <keyframe>, <automation>, <ducking>, <effect>, <audio-effect>.'
+  'Inside <motion>: <param>. Inside <clip>: <take>, <clip-marker>, <generation>, <keyframe>, <automation>, <ducking>, <effect>, <audio-effect>.'
 
 function checkAttrs(
   element: string,
@@ -539,7 +569,8 @@ export function parseTimelineSource(html: string): SourceParseResult {
       }
       if (
         name === 'media' || name === 'shape' || name === 'keyframe' || name === 'region' || name === 'gain' ||
-        name === 'point' || name === 'mask-keyframe' || name === 'ducking' || name === 'audio-effect' || name === 'marker'
+        name === 'point' || name === 'mask-keyframe' || name === 'ducking' || name === 'audio-effect' || name === 'marker' ||
+        name === 'take' || name === 'clip-marker' || name === 'generation'
       ) {
         continue
       }
@@ -751,6 +782,8 @@ export function parseTimelineSource(html: string): SourceParseResult {
         const next: SourceClip = {
           type: 'clip',
           attrs: tag.attrs,
+          takes: [],
+          markers: [],
           keyframes: [],
           automation: [],
           line: tag.line,
@@ -801,6 +834,81 @@ export function parseTimelineSource(html: string): SourceParseResult {
       } else {
         pendingText = { type: pendingType, attrs: tag.attrs, line: tag.line, text: '', track }
       }
+      continue
+    }
+
+    if (name === 'take') {
+      if (!clip || inEffect || inAutomation) {
+        issues.push({
+          severity: 'error',
+          code: 'take-outside-clip',
+          line: tag.line,
+          message: '<take> belongs inside a <clip>…</clip>.',
+          example: '<clip src="assets/a.mp4" for="4s"><take src="assets/b.mp4"/></clip>',
+        })
+        continue
+      }
+      checkAttrs('take', tag.attrs, TAKE_ATTRS, tag.line, issues)
+      if (!tag.attrs.src) {
+        issues.push({
+          severity: 'error',
+          code: 'take-src-required',
+          line: tag.line,
+          message: '<take> needs src="…" file.',
+          example: '<take src="assets/b.mp4"/>',
+        })
+      }
+      clip.takes.push({ attrs: tag.attrs, line: tag.line })
+      continue
+    }
+
+    if (name === 'clip-marker') {
+      if (!clip || inEffect || inAutomation) {
+        issues.push({
+          severity: 'error',
+          code: 'clip-marker-outside-clip',
+          line: tag.line,
+          message: '<clip-marker> belongs inside a <clip>…</clip>.',
+          example: '<clip src="assets/a.mp4" for="4s"><clip-marker at="1.5s" name="回头" color="red"/></clip>',
+        })
+        continue
+      }
+      checkAttrs('clip-marker', tag.attrs, CLIP_MARKER_ATTRS, tag.line, issues)
+      if (tag.attrs.at === undefined) {
+        issues.push({
+          severity: 'error',
+          code: 'clip-marker-at-required',
+          line: tag.line,
+          message: '<clip-marker> needs at="…" (its time in the source).',
+          example: '<clip-marker at="1.5s" name="回头"/>',
+        })
+      }
+      if (tag.attrs.color !== undefined && !isClipMarkerColor(tag.attrs.color)) {
+        issues.push({
+          severity: 'error',
+          code: 'bad-clip-marker-color',
+          line: tag.line,
+          message: `color="${tag.attrs.color}" must be one of: ${CLIP_MARKER_COLORS.join(', ')}.`,
+          example: 'color="red"',
+        })
+      }
+      clip.markers.push({ attrs: tag.attrs, line: tag.line })
+      continue
+    }
+
+    if (name === 'generation') {
+      if (!clip || inEffect || inAutomation) {
+        issues.push({
+          severity: 'error',
+          code: 'generation-outside-clip',
+          line: tag.line,
+          message: '<generation> belongs inside a <clip>…</clip>.',
+          example: '<clip src="assets/a.mp4" for="4s"><generation model="seedream-4.0" prompt="一只猫"/></clip>',
+        })
+        continue
+      }
+      checkAttrs('generation', tag.attrs, GENERATION_ATTRS, tag.line, issues)
+      clip.generation = { attrs: tag.attrs, line: tag.line }
       continue
     }
 
@@ -1049,6 +1157,22 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
 
   const resolveSrc = options.resolveSrc ?? ((src: string) => src)
 
+  const blendAttr = (attrs: Record<string, string>, line: number): BlendMode | undefined => {
+    if (attrs.blend === undefined) return undefined
+    if (isBlendMode(attrs.blend)) {
+      return attrs.blend === 'normal' ? undefined : attrs.blend
+    }
+    add({
+      severity: 'error',
+      code: 'unknown-blend-mode',
+      line,
+      message: `Unknown blend mode "${attrs.blend}".`,
+      hint: `Use one of: ${Object.keys(BLEND_MODES).join(', ')}.`,
+      example: 'blend="screen"',
+    })
+    return undefined
+  }
+
   // ── value helpers ───────────────────────────────────────────────────────────
   const timeOrIssue = (value: string, line: number, field: string): number | null => {
     const parsedTime = parseTimeValue(value, settings.frameRate)
@@ -1254,6 +1378,13 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
     }
     const lineHeight = positiveAttr(attrs, 'line-height', line)
     if (lineHeight !== undefined) style.lineHeight = lineHeight
+    if (attrs.typesetting !== undefined) {
+      if (attrs.typesetting === 'vertical' || attrs.typesetting === 'horizontal') {
+        if (attrs.typesetting === 'vertical') style.typesetting = 'vertical'
+      } else {
+        add({ severity: 'error', code: 'bad-typesetting', line, message: `typesetting="${attrs.typesetting}" must be horizontal or vertical.` })
+      }
+    }
     return Object.keys(style).length > 0 ? style : undefined
   }
 
@@ -1407,6 +1538,7 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
         if (!box && manifest?.defaultBox) box = { ...manifest.defaultBox }
 
         const opacity = numAttr(attrs, 'opacity', mline, 0, 1)
+        const blendMode = blendAttr(attrs, mline)
         const inPoint = timeAttr(attrs, 'in', mline)
         if (inPoint !== undefined && inPoint < 0) {
           add({ severity: 'error', code: 'out-of-range', line: mline, message: 'in cannot be negative.' })
@@ -1475,6 +1607,7 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
           ...(inPoint !== undefined ? { in: inPoint } : {}),
           ...(box ? { box } : {}),
           ...(opacity !== undefined ? { opacity } : {}),
+          ...(blendMode ? { blendMode } : {}),
         })
         continue
       }
@@ -1519,6 +1652,7 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
         const rotation = angleAttr(attrs, 'rotate', clipLine, -360, 360)
         const radius = ratioAttr(attrs, 'border-radius', clipLine, 0, 0.5)
         const opacity = numAttr(attrs, 'opacity', clipLine, 0, 1)
+        const blendMode = blendAttr(attrs, clipLine)
         const flipX = boolAttr(attrs, 'flip-x', clipLine)
         const volume = numAttr(attrs, 'volume', clipLine, 0, 1)
         const muted = boolAttr(attrs, 'muted', clipLine)
@@ -1557,6 +1691,88 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
               } else durationValue = parsedDuration
             }
             transition = { kind, duration: durationValue }
+          }
+        }
+
+        // alternate takes
+        const takes: string[] = []
+        for (const takeNode of node.takes) {
+          const takeSrc = (takeNode.attrs.src ?? '').trim()
+          if (!takeSrc) continue // parser reported take-src-required
+          takes.push(resolveSrc(takeSrc))
+        }
+
+        // clip markers (source-time notes)
+        const markers: ClipMarker[] = []
+        for (const markerNode of node.markers) {
+          const ma = markerNode.attrs
+          const mline = markerNode.line
+          if (ma.at === undefined) continue // parser reported clip-marker-at-required
+          const mtime = timeOrIssue(ma.at, mline, 'at')
+          if (mtime === null) continue
+          if (mtime < 0) {
+            add({ severity: 'error', code: 'out-of-range', line: mline, message: '<clip-marker> at cannot be negative.' })
+            continue
+          }
+          const mfor = ma.for !== undefined ? timeOrIssue(ma.for, mline, 'for') : undefined
+          if (mfor === null) continue
+          if (mfor !== undefined && mfor <= 0) {
+            add({ severity: 'error', code: 'out-of-range', line: mline, message: '<clip-marker> for must be greater than 0.' })
+            continue
+          }
+          if (ma.color !== undefined && !isClipMarkerColor(ma.color)) continue // parser reported
+          const mname = ma.name?.trim() || undefined
+          const mcomment = ma.comment?.trim() || undefined
+          const desiredMarkerId = ma.id?.trim()
+          if (desiredMarkerId && !claimId(desiredMarkerId, mline)) continue
+          markers.push({
+            id: desiredMarkerId || `cm-${clipId}-${markers.length + 1}`,
+            time: mtime,
+            ...(mfor !== undefined ? { duration: mfor } : {}),
+            ...(mname ? { name: mname } : {}),
+            ...(mcomment ? { comment: mcomment } : {}),
+            ...(ma.color !== undefined ? { color: ma.color } : {}),
+          })
+        }
+
+        // generation provenance
+        let generation: ClipGeneration | undefined
+        if (node.generation) {
+          const ga = node.generation.attrs
+          const gline = node.generation.line
+          const prompt = ga.prompt?.trim() || undefined
+          const model = ga.model?.trim() || undefined
+          let params: Record<string, unknown> | undefined
+          if (ga.params !== undefined) {
+            try {
+              const parsed = JSON.parse(ga.params) as unknown
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                params = parsed as Record<string, unknown>
+              } else {
+                add({ severity: 'error', code: 'bad-generation-params', line: gline, message: 'generation params must be a JSON object.', example: 'params=\'{"seed":42}\'' })
+              }
+            } catch {
+              add({ severity: 'error', code: 'bad-generation-params', line: gline, message: 'generation params is not valid JSON.', example: 'params=\'{"seed":42}\'' })
+            }
+          }
+          let references: string[] | undefined
+          if (ga.references !== undefined) {
+            try {
+              const parsed = JSON.parse(ga.references) as unknown
+              if (Array.isArray(parsed) && parsed.every((entry) => typeof entry === 'string')) {
+                references = (parsed as string[]).map((entry) => resolveSrc(entry.trim())).filter(Boolean)
+              } else {
+                add({ severity: 'error', code: 'bad-generation-references', line: gline, message: 'generation references must be a JSON string array.', example: 'references=\'["assets/ref.png"]\'' })
+              }
+            } catch {
+              add({ severity: 'error', code: 'bad-generation-references', line: gline, message: 'generation references is not valid JSON.', example: 'references=\'["assets/ref.png"]\'' })
+            }
+          }
+          generation = {
+            ...(prompt ? { prompt } : {}),
+            ...(model ? { model } : {}),
+            ...(params ? { params } : {}),
+            ...(references && references.length > 0 ? { references } : {}),
           }
         }
 
@@ -1772,6 +1988,12 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
           start,
           in: inPoint,
           duration,
+          ...(takes.length > 0 ? { takes } : {}),
+          ...(markers.length > 0
+            ? { markers: [...markers].sort((left, right) => left.time - right.time) }
+            : {}),
+          ...(blendMode ? { blendMode } : {}),
+          ...(generation && Object.keys(generation).length > 0 ? { generation } : {}),
           ...(speed !== undefined ? { speed } : {}),
           ...(volume !== undefined ? { volume } : {}),
           ...(muted !== undefined ? { muted } : {}),
@@ -1853,6 +2075,7 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
       }
 
       const opacity = numAttr(attrs, 'opacity', oline, 0, 1)
+      const blendMode = blendAttr(attrs, oline)
       const volume = numAttr(attrs, 'volume', oline, 0, 1)
       const muted = boolAttr(attrs, 'muted', oline)
       const inPoint = timeAttr(attrs, 'in', oline)
@@ -1951,6 +2174,7 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
           ...(shapeRadius !== undefined ? { radius: shapeRadius } : {}),
           ...(shapeRotate !== undefined ? { rotate: shapeRotate } : {}),
           ...(opacity !== undefined ? { opacity } : {}),
+          ...(blendMode ? { blendMode } : {}),
         })
       } else {
         items.push({
@@ -1965,6 +2189,7 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
           ...(preset ? { preset } : {}),
           ...(style ? { style } : {}),
           ...(opacity !== undefined ? { opacity } : {}),
+          ...(blendMode ? { blendMode } : {}),
           ...(volume !== undefined ? { volume } : {}),
           ...(muted !== undefined ? { muted } : {}),
           ...(animation ? { animation } : {}),
@@ -2163,6 +2388,7 @@ function styleAttrPairs(style: TextStyle | undefined): string[] {
   push('underline-width', style.underline?.width)
   push('underline-offset', style.underline?.offset)
   push('line-height', style.lineHeight)
+  push('typesetting', style.typesetting)
   return pairs
 }
 
@@ -2193,6 +2419,7 @@ function printClip(clip: EditDocument['tracks'][number]['clips'][number], indent
   push('for', formatTime(clip.duration))
   if (clip.speed !== undefined && clip.speed !== 1) push('speed', formatNumber(clip.speed))
   if (clip.freeze === true) push('freeze', 'true')
+  if (clip.blendMode) push('blend', clip.blendMode)
   if (clip.transition) push('transition', `${clip.transition.kind} ${formatTime(clip.transition.duration)}`)
   const t = clip.transform
   if (t) {
@@ -2216,6 +2443,29 @@ function printClip(clip: EditDocument['tracks'][number]['clips'][number], indent
   if (clip.fade?.fadeOut) push('fade-out', formatTime(clip.fade.fadeOut))
 
   const childLines: string[] = []
+  for (const take of clip.takes ?? []) {
+    childLines.push(`${indent}  <take src="${escapeAttr(take)}"/>`)
+  }
+  for (const marker of clip.markers ?? []) {
+    const markerAttrs: string[] = [`id="${escapeAttr(marker.id)}"`, `at="${formatTime(marker.time)}"`]
+    if (marker.duration !== undefined) markerAttrs.push(`for="${formatTime(marker.duration)}"`)
+    if (marker.name) markerAttrs.push(`name="${escapeAttr(marker.name)}"`)
+    if (marker.comment) markerAttrs.push(`comment="${escapeAttr(marker.comment)}"`)
+    if (marker.color) markerAttrs.push(`color="${marker.color}"`)
+    childLines.push(`${indent}  <clip-marker ${markerAttrs.join(' ')}/>`)
+  }
+  if (clip.generation) {
+    const g = clip.generation
+    const ga: string[] = []
+    const pushG = (name: string, value: string | undefined) => {
+      if (value !== undefined && value !== '') ga.push(`${name}="${escapeAttr(value)}"`)
+    }
+    pushG('model', g.model)
+    pushG('prompt', g.prompt)
+    if (g.params && Object.keys(g.params).length > 0) pushG('params', JSON.stringify(g.params))
+    if (g.references && g.references.length > 0) pushG('references', JSON.stringify(g.references))
+    childLines.push(`${indent}  <generation${ga.length > 0 ? ` ${ga.join(' ')}` : ''}/>`)
+  }
   for (const keyframe of clip.keyframes ?? []) childLines.push(...printKeyframe(keyframe, `${indent}  `))
 
   if (clip.automation && clip.automation.length > 0) {
@@ -2296,6 +2546,7 @@ function printOverlay(item: EditDocument['tracks'][number]['items'][number], ind
       push('h', formatNumber(item.box.h))
     }
     if (item.opacity !== undefined) push('opacity', formatNumber(item.opacity))
+    if (item.blendMode) push('blend', item.blendMode)
     if (item.seed !== undefined) push('seed', formatNumber(item.seed))
     const open = `${indent}<motion ${attrs.join(' ')}`
     const entries = Object.entries(item.params ?? {}).sort(([left], [right]) => left.localeCompare(right))
@@ -2326,6 +2577,7 @@ function printOverlay(item: EditDocument['tracks'][number]['items'][number], ind
     if (item.radius !== undefined) push('radius', formatNumber(item.radius))
     if (item.rotate !== undefined) push('rotate', `${formatNumber(item.rotate)}deg`)
     if (item.opacity !== undefined) push('opacity', formatNumber(item.opacity))
+    if (item.blendMode) push('blend', item.blendMode)
     return [`${indent}<shape ${attrs.join(' ')}/>`]
   }
   const tag = item.kind === 'caption' ? 'cue' : item.kind === 'text' ? 'title' : 'media'
@@ -2346,6 +2598,7 @@ function printOverlay(item: EditDocument['tracks'][number]['items'][number], ind
   if (item.in !== undefined) push('in', formatTime(item.in))
   if (item.preset !== undefined) push('preset', item.preset)
   if (item.opacity !== undefined) push('opacity', formatNumber(item.opacity))
+  if (item.blendMode) push('blend', item.blendMode)
   if (item.volume !== undefined) push('volume', formatNumber(item.volume))
   if (item.muted !== undefined) push('muted', String(item.muted))
   if (item.animation) {

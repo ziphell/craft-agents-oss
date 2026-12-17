@@ -428,6 +428,7 @@ const EXPECTED_CHANNELS: string[] = [
   'timeline:export',
   'timeline:exportProgress',
   'timelines:allowMedia',
+  'timelines:duplicate',
   'toolIcons:getMappings',
   'tools:getAndroidUseEnabled',
   'tools:getBrowserToolEnabled',

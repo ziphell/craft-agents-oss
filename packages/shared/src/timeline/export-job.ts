@@ -24,6 +24,7 @@ import type { EditOverlay } from './overlay.ts'
 import type { VolumePoint } from './ducking.ts'
 import type { ClipEffect } from './effects.ts'
 import type { AudioEffect } from './audio-effects.ts'
+import type { BlendMode } from './blend.ts'
 import { isStill, renderItemsOf } from './render-clips.ts'
 import { resolveExportSettings, type ExportQuality, type ExportSettings } from './export-presets.ts'
 import type { MotionComponentSource } from './motion-component.ts'
@@ -66,6 +67,8 @@ export interface EditExportClip {
   audioEffect?: AudioEffect
   /** Playback speed: picture and sound both run at this rate. */
   speed?: number
+  /** How the picture blends with the tracks below it; omitted means normal. */
+  blendMode?: BlendMode
   /** The transition that brings this clip in from the clip immediately before it. */
   transition?: { kind: TransitionKind; duration: number }
   /** A hidden video track keeps its sound; no picture is drawn for it. */
@@ -132,6 +135,7 @@ export function exportPlanOf(
         ...(clip.effect ? { effect: clip.effect } : {}),
         ...(clip.audioEffect ? { audioEffect: clip.audioEffect } : {}),
         ...(clip.speed !== undefined ? { speed: clip.speed } : {}),
+        ...(clip.blendMode ? { blendMode: clip.blendMode } : {}),
         ...(clip.transition ? { transition: clip.transition } : {}),
         ...(track.hidden ? { hidden: true } : {}),
         ...(masks.length ? { masks } : {}),

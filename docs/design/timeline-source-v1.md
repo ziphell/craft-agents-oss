@@ -59,11 +59,14 @@ The vocabulary covers every field of `EditDocument` (schemaVersion 3), so any ti
 or the agent can hold round-trips through the source without loss.
 
 Shared **style attributes** (on `<track>`, `<cue>`, `<title>` and `<media>`): `font-family`,
-`font-size`, `color`, `align` (`left|center|right`), `bold`, `italic`, `stroke-color`,
-`stroke-width`, `background-color`, `shadow-color`, `shadow-blur`, `line-height`.
+`font-size`, `font-weight`, `letter-spacing`, `color`, `align` (`left|center|right`), `bold`,
+`italic`, `stroke-color`, `stroke-width`, `background-color`, `shadow-color`, `shadow-blur`,
+`underline-color`, `underline-width`, `underline-offset`, `line-height`, `typesetting`
+(`horizontal|vertical` — `vertical` is 竖排, characters top-to-bottom in right-to-left columns).
 
-Shared **overlay attributes** (on `<cue>`, `<title>` and `<media>`): `id`, `at`, `for` (required),
-`x`, `y`, `w`, `h` (box), `preset` (`subtitle|title|neon|label`), `opacity`, `volume`, `muted`
+Shared **overlay attributes** (on `<cue>`, `<title>`, `<media>`, `<motion>`, `<shape>`): `id`, `at`,
+`for` (required), `x`, `y`, `w`, `h` (box), `preset` (`subtitle|title|neon|label`), `opacity`,
+`blend` (`normal|multiply|screen|overlay|darken|lighten|soft-light|difference`), `volume`, `muted`
 (`true|false`), `in` (source offset), `animation`
 (`fade|slide-left|slide-right|slide-up|slide-down|scale|typewriter`), `animation-in`,
 `animation-out`, `frame-width`, `frame-color`, `frame-radius` (media only), plus the style
@@ -73,7 +76,10 @@ attributes.
 |---|---|
 | `<timeline>` | `width` (px), `height` (px), `fps` (1–240), `revision` (optional, integer) |
 | `<track>` | `kind` = `video \| audio \| caption \| text \| graphics` (required); `id`, `lang`, `name`, `muted`, `solo`, `locked`, `hidden`, style attributes |
-| `<clip>` | `src` (required), `for` (required duration), `at` (start; omitted appends after the previous clip), `in` (source in-point), `id`, `transition`, `x`, `y`, `scale`, `rotate`, `border-radius`, `opacity`, `flip-x`, `volume`, `muted`, `fade-in`, `fade-out`, `speed`, `freeze`, `crop-x`, `crop-y`, `crop-w`, `crop-h` |
+| `<clip>` | `src` (required), `for` (required duration), `at` (start; omitted appends after the previous clip), `in` (source in-point), `id`, `transition`, `x`, `y`, `scale`, `rotate`, `border-radius`, `opacity`, `flip-x`, `blend` (`normal|multiply|screen|overlay|darken|lighten|soft-light|difference`), `volume`, `muted`, `fade-in`, `fade-out`, `speed`, `freeze`, `crop-x`, `crop-y`, `crop-w`, `crop-h` |
+| `<take>` (in `<clip>`) | `src` (required) — another take of the same shot; the clip's `src` is the active one |
+| `<clip-marker>` (in `<clip>`) | `id`, `at` (required; **source** seconds), `for` (range length in source seconds; omitted means a point), `name`, `comment`, `color` (`red\|orange\|yellow\|green\|cyan\|blue\|purple\|pink\|magenta\|black\|white`) — notes pinned to media time, so trims and moves leave them on their frame |
+| `<generation>` (in `<clip>`) | `model`, `prompt`, `params` (JSON object), `references` (JSON string array) — provenance of a generated source |
 | `<keyframe>` (in `<clip>`) | `at` (required; clip-local time or `%` of clip duration), `easing` (`linear\|ease-in\|ease-out\|ease-in-out`), `x`, `y`, `scale`, `rotate`, `border-radius`, `opacity`, `flip-x` |
 | `<automation>` (in `<clip>`) | no attributes; holds `<gain>` elements |
 | `<gain>` | `at` (required; clip-local), `value` (required; 0–1) |
@@ -90,6 +96,10 @@ attributes.
 | `<mask-keyframe>` (in `<mask>`) | `at` (required; clip-local), `x`, `y`, `w`, `h`, `opacity`, `easing` |
 
 Unknown elements or attributes are **errors** with a hint and example — never silently ignored.
+A clip's `blend` (and an overlay's) sets how its picture blends with the tracks below it. `takes`,
+`clip-marker` and `generation` live on the clip in the document; the source spells them as child
+elements. Entrance/exit animation presets are not stored as a preset: applying one writes the
+clip's ordinary `<keyframe>` children, so the result is edited and exported like hand-made motion.
 Clips only sit on `video`/`audio` tracks; `<cue>` only on caption tracks; `<title>` only on text
 tracks; `<media>` only on graphics tracks; `<marker>` and `<mask>` directly under `<timeline>`.
 
@@ -188,6 +198,6 @@ preview · export · subtitles · voice · fcpxml · jianying · apply · help`
 
 - **native**: track/clip timing (`start`, `in`, `duration`), sources, track names
 - **approximable**: transforms/opacity, transitions, crops, audio levels/fades/automation,
-  track flags, markers — metadata only (no standard field)
+  track flags, markers, clip markers (OTIO `Marker.2`) — metadata only (no standard field)
 - **opaque**: keyframes, effects/grades, masks, caption/text/media overlays — a plain NLE needs
   these baked into media

@@ -14,7 +14,9 @@
 
 import { viewportPxToOwnPx } from '@/lib/input-viewport'
 import * as React from 'react'
+import { useSetAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
+import { selectedTimelinePathAtom, timelinesAtom } from '@/atoms/timelines'
 import {
   AlertTriangle,
   ArrowDown,
@@ -29,11 +31,14 @@ import {
   EyeOff,
   FileCode,
   Film,
+  Flag,
   Loader2,
   Lock,
   Maximize2,
+  Minimize2,
   Magnet,
   Music2,
+  Package,
   Pause,
   Play,
   Plus,
@@ -59,9 +64,14 @@ import { mediaUrl } from '@/lib/media-url'
 import { isWebUI } from '@/lib/platform'
 import {
   addClip,
+  addClipTake,
+  addClipMarker,
   addMarker,
   addOverlay,
   addTrack,
+  BLEND_MODES,
+  CLIP_MARKER_COLORS,
+  clipMarkersOf,
   clipSpeed,
   clipVolume,
   clipsOf,
@@ -77,12 +87,15 @@ import {
   MAX_SPEED,
   MIN_SPEED,
   moveClip,
+  moveClipToTrack,
   moveTrack,
   NEUTRAL_TRANSFORM,
   normalizeDocument,
   overlappingItemsOnTrack,
   primaryTrack,
   removeClip,
+  removeClipMarker,
+  removeClipTake,
   removeGaps,
   removeMarker,
   removeOverlay,
@@ -92,9 +105,12 @@ import {
   setClipAudio,
   setClipAudioEffect,
   setClipAutomation,
+  setClipBlendMode,
   setClipDucking,
   setClipEffect,
   setClipFade,
+  setClipGeneration,
+  setClipTake,
   setClipSpeed,
   setClipTransform,
   renameDocument,
@@ -102,12 +118,15 @@ import {
   setTrackAudio,
   setTransition,
   splitClip,
+  takeSourcesOf,
   tracksOf,
   trackOfClip,
   TRANSITIONS,
   trimClip,
   trimEdges,
   findClip,
+  findMarker,
+  updateClipMarker,
   updateOverlay,
   videoClipAt,
   clipVisualAt,
@@ -120,6 +139,7 @@ import {
   markersOf,
   maskAt,
   masksForClip,
+  masksOf,
   nextRevision,
   trackOfItem,
   quantizeDocument,
@@ -129,11 +149,15 @@ import {
   setMask,
   sliceDocument,
   KEYFRAME_EASINGS,
+  type BlendMode,
+  type ClipMarkerChange,
+  type ClipMarkerColor,
   type ClipPlacement,
   type ClipTransform,
   type CropRect,
   type EditClip,
   type EditDocument,
+  type EditMask,
   type EditTrack,
   type KeyframeEasing,
   type MaskKeyframe,
@@ -150,10 +174,18 @@ import {
   TEXT_ANIMATIONS,
   TEXT_PRESETS,
   type EditOverlay,
+  type ShapeKind,
   type TextAnimationPreset,
+  type TextGradient,
   type TextPreset,
+  type TextStyle,
 } from '@craft-agent/shared/timeline/overlay'
 import { isRestrictedFontFamily, restrictedFontError } from '@craft-agent/shared/timeline/fonts'
+import {
+  applyClipAnimation,
+  CLIP_ANIMATION_PRESETS,
+  type ClipAnimationPreset,
+} from '@craft-agent/shared/timeline/clip-animation'
 import {
   cuesFromOverlays,
   formatSrt,
@@ -180,11 +212,17 @@ import { analyzeBeats, clipBeatsOf } from '@craft-agent/shared/timeline/beats'
 import { arrangeOnCutPoints, type ArrangeSource } from '@craft-agent/shared/timeline/arrange'
 import { toFcpxml } from '@craft-agent/shared/timeline/fcpxml'
 import { toJianyingDraft } from '@craft-agent/shared/timeline/jianying'
+import { toJianyingOtio } from '@craft-agent/shared/timeline/jianying-otio'
 import { exportPlanOf } from '@craft-agent/shared/timeline/export-job'
 import { EXPORT_PRESETS, findExportPreset } from '@craft-agent/shared/timeline/export-presets'
 import { readTimelineFileText, timelineBundleDir, timelineManifestText, writeTimelineFileText } from './timeline-file'
-import { declaredMotionParams, parseMotionComponentManifest, parseMotionParamValue } from '@craft-agent/shared/timeline/motion-component'
-import { builtinMotionSource } from '@craft-agent/shared/timeline/builtin-motion'
+import {
+  declaredMotionParams,
+  parseMotionComponentManifest,
+  parseMotionParamValue,
+  type MotionParamValue,
+} from '@craft-agent/shared/timeline/motion-component'
+import { BUILTIN_MOTION_IDS, builtinMotionSource } from '@craft-agent/shared/timeline/builtin-motion'
 import { MotionHost, type MotionComponentSource } from '@craft-agent/shared/timeline/motion-host'
 import type { MotionFrameSource } from '@craft-agent/shared/timeline/canvas-compositor'
 import { MasterTimelineClock } from './preview/master-clock'
@@ -237,6 +275,71 @@ const IMAGE = /\.(png|jpe?g|webp|gif|avif)$/i
 const AUDIO = /\.(mp3|wav|m4a|aac|ogg)$/i
 const MEDIA = /\.(mp4|mov|m4v|webm|mkv|png|jpe?g|webp|gif|avif|mp3|wav|m4a|aac|ogg)$/i
 
+/** A track's colour identity: header tint, lane tint, clip/overlay block and icon accent. */
+interface TrackTone {
+  lane: string
+  header: string
+  edge: string
+  block: string
+  text: string
+}
+/** Timeline tick colours for source-time clip markers, matching OTIO's marker palette. */
+const CLIP_MARKER_CSS: Record<ClipMarkerColor, string> = {
+  red: '#ef4444',
+  orange: '#f97316',
+  yellow: '#eab308',
+  green: '#22c55e',
+  cyan: '#06b6d4',
+  blue: '#3b82f6',
+  purple: '#a855f7',
+  pink: '#ec4899',
+  magenta: '#d946ef',
+  black: '#111827',
+  white: '#f8fafc',
+}
+
+const TRACK_TONES_BY_KIND: Record<EditTrack['kind'], TrackTone> = {
+  video: {
+    lane: 'bg-sky-500/[0.04]',
+    header: 'bg-sky-500/[0.07]',
+    edge: 'border-l-sky-500/70',
+    block: 'border-sky-400/45 bg-sky-500/[0.13]',
+    text: 'text-sky-600 dark:text-sky-300',
+  },
+  audio: {
+    lane: 'bg-emerald-500/[0.04]',
+    header: 'bg-emerald-500/[0.07]',
+    edge: 'border-l-emerald-500/70',
+    block: 'border-emerald-400/45 bg-emerald-500/[0.13]',
+    text: 'text-emerald-600 dark:text-emerald-300',
+  },
+  caption: {
+    lane: 'bg-amber-500/[0.045]',
+    header: 'bg-amber-500/[0.08]',
+    edge: 'border-l-amber-500/70',
+    block: 'border-amber-400/45 bg-amber-500/[0.14]',
+    text: 'text-amber-600 dark:text-amber-300',
+  },
+  text: {
+    lane: 'bg-rose-500/[0.04]',
+    header: 'bg-rose-500/[0.07]',
+    edge: 'border-l-rose-500/70',
+    block: 'border-rose-400/45 bg-rose-500/[0.13]',
+    text: 'text-rose-600 dark:text-rose-300',
+  },
+  graphics: {
+    lane: 'bg-violet-500/[0.04]',
+    header: 'bg-violet-500/[0.07]',
+    edge: 'border-l-violet-500/70',
+    block: 'border-violet-400/45 bg-violet-500/[0.13]',
+    text: 'text-violet-600 dark:text-violet-300',
+  },
+}
+const trackToneOf = (tracks: EditTrack[], trackId: string): TrackTone => {
+  const kind = tracks.find((track) => track.id === trackId)?.kind ?? 'video'
+  return TRACK_TONES_BY_KIND[kind]
+}
+
 /** Output shapes offered in the top bar; the project's short edge is kept. */
 const ASPECTS = [
   { id: '16:9', label: '16:9', ratio: 16 / 9, portrait: false },
@@ -265,6 +368,7 @@ function aspectSize(
 const SHORTCUT_ROWS = [
   ['Space', 'edit.keyPlayPause'],
   ['← / →', 'edit.keyStep'],
+  ['Alt+← / →', 'edit.keyNudge'],
   ['↑ / ↓', 'edit.keyJump'],
   ['Home / End', 'edit.keyStartEnd'],
   ['I / O', 'edit.keyRange'],
@@ -304,7 +408,7 @@ const timecode = (seconds: number, fps: number) => {
 }
 
 const inputClass =
-  'h-6 min-w-0 rounded border border-border/60 bg-transparent px-1 text-[11px] tabular-nums outline-none focus:border-foreground/40'
+  'h-6 min-w-0 rounded border border-border/60 bg-transparent px-1 text-[12px] tabular-nums outline-none focus:border-foreground/40'
 
 /** A colour input speaks `#rrggbb`; a translucent CSS colour falls back to the swatch value. */
 const hexColor = (value: string | undefined, fallback: string): string =>
@@ -314,11 +418,108 @@ const hexColor = (value: string | undefined, fallback: string): string =>
 const newClipId = () =>
   `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 
+const newOverlayId = () =>
+  `ov-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
+
+const cloneOverlay = (overlay: EditOverlay): EditOverlay => JSON.parse(JSON.stringify(overlay)) as EditOverlay
+
+/** A clip's track is locked: the edit is refused, the same rule the drag gestures follow. */
+const clipLocked = (doc: EditDocument, clipId: string): boolean => trackOfClip(doc, clipId)?.locked === true
+
+/** An overlay's track is locked. */
+const overlayLocked = (doc: EditDocument, overlayId: string): boolean => trackOfItem(doc, overlayId)?.locked === true
+
+type ClipboardEntry =
+  | { kind: 'clip'; trackId: string; clip: EditClip; masks: EditMask[] }
+  | { kind: 'overlay'; trackId: string; overlay: EditOverlay }
+
+const newMaskId = () =>
+  `mask-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+
+/** The closest start where a clip of `duration` fits on a track without covering another clip. */
+function nearestFreeClipStart(
+  doc: EditDocument,
+  trackId: string,
+  excludeIds: Set<string>,
+  desiredStart: number,
+  duration: number,
+): number {
+  const track = doc.tracks.find((candidate) => candidate.id === trackId)
+  if (!track) return Math.max(0, desiredStart)
+  const others = track.clips.filter((clip) => !excludeIds.has(clip.id))
+  if (others.length === 0) return Math.max(0, desiredStart)
+  const overlaps = (start: number) =>
+    others.some(
+      (clip) =>
+        start < clip.start + clip.duration - 1e-6 && start + duration > clip.start + 1e-6,
+    )
+  const clamped = Math.max(0, desiredStart)
+  if (!overlaps(clamped)) return clamped
+  const candidates = [
+    0,
+    ...others.flatMap((clip) => [Math.max(0, clip.start - duration), clip.start + clip.duration]),
+  ]
+  let best = clamped
+  let bestDistance = Number.POSITIVE_INFINITY
+  for (const candidate of candidates) {
+    if (candidate < 0 || overlaps(candidate)) continue
+    const distance = Math.abs(candidate - clamped)
+    if (distance < bestDistance) {
+      best = candidate
+      bestDistance = distance
+    }
+  }
+  return best
+}
+
+/** Duplicate a clip, sliding the copy to the nearest free slot when the next one is occupied. */
+function duplicateClipSafe(doc: EditDocument, clipId: string): EditDocument {
+  const before = new Set(clipsOf(doc).map((clip) => clip.id))
+  const next = duplicateClip(doc, clipId)
+  if (next === doc) return doc
+  const copy = clipsOf(next).find((clip) => !before.has(clip.id))
+  const track = copy ? trackOfClip(next, copy.id) : undefined
+  if (!copy || !track) return next
+  const free = nearestFreeClipStart(next, track.id, new Set([copy.id]), copy.start, copy.duration)
+  return free === copy.start ? next : moveClip(next, copy.id, free)
+}
+
+/** Duplicate an overlay, sliding the copy to the nearest free slot on its lane. */
+function duplicateOverlaySafe(
+  doc: EditDocument,
+  overlayId: string,
+  offset = 0.25,
+): { doc: EditDocument; id: string | null } {
+  const target = itemsOf(doc).find((item) => item.id === overlayId)
+  if (!target) return { doc, id: null }
+  const before = new Set(itemsOf(doc).map((item) => item.id))
+  const { id: _id, ...rest } = target
+  const sourceTrack = trackOfItem(doc, target.id)
+  let next = addOverlay(doc, {
+    ...cloneOverlay({ ...rest, id: target.id }),
+    id: undefined,
+    start: Math.max(0, target.start + offset),
+    ...(sourceTrack ? { trackId: sourceTrack.id } : {}),
+  })
+  const added = itemsOf(next).find((item) => !before.has(item.id))
+  if (!added) return { doc, id: null }
+  const free = nearestFreeOverlayStart(next, added, added.start)
+  if (free !== added.start) next = updateOverlay(next, added.id, { start: free })
+  return { doc: next, id: added.id }
+}
+
 /** The closest start where an overlay does not share its lane window with another item. */
-function nearestFreeOverlayStart(doc: EditDocument, overlay: EditOverlay, desired: number): number {
+function nearestFreeOverlayStart(
+  doc: EditDocument,
+  overlay: EditOverlay,
+  desired: number,
+  ignoreIds?: ReadonlySet<string>,
+): number {
   const track = doc.tracks.find((candidate) => candidate.items.some((item) => item.id === overlay.id))
   if (!track) return desired
-  const others = track.items.filter((item) => item.id !== overlay.id)
+  const others = track.items.filter(
+    (item) => item.id !== overlay.id && !(ignoreIds?.has(item.id) ?? false),
+  )
   const overlaps = (start: number) =>
     others.some(
       (item) =>
@@ -335,15 +536,105 @@ function nearestFreeOverlayStart(doc: EditDocument, overlay: EditOverlay, desire
   )
 }
 
+/** A gradient primitive: add/clear plus preview, endpoints and angle (keeps middle stops). */
+function GradientRow({
+  label,
+  value,
+  fallbackColor,
+  onChange,
+}: {
+  label: string
+  value: TextGradient | undefined
+  fallbackColor: string
+  onChange: (gradient: TextGradient | undefined) => void
+}) {
+  const { t } = useTranslation()
+  if (!value) {
+    return (
+      <div className="flex items-center gap-1.5">
+        <span className="w-12 shrink-0 text-muted-foreground">{label}</span>
+        <button
+          type="button"
+          onClick={() => onChange({ angle: 180, colors: [fallbackColor, '#000000'] })}
+          className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+        >
+          + {t('edit.gradient')}
+        </button>
+      </div>
+    )
+  }
+  const first = value.colors[0] ?? fallbackColor
+  const last = value.colors[value.colors.length - 1] ?? '#000000'
+  const replaceEnds = (nextFirst: string, nextLast: string) => {
+    const colors =
+      value.colors.length > 2
+        ? [nextFirst, ...value.colors.slice(1, -1), nextLast]
+        : [nextFirst, nextLast]
+    onChange({ ...value, colors })
+  }
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center gap-1.5">
+        <span className="w-12 shrink-0 text-muted-foreground">{label}</span>
+        <span
+          className="h-5 min-w-0 flex-1 rounded border border-border/60"
+          style={{ background: `linear-gradient(${value.angle ?? 180}deg, ${value.colors.join(', ')})` }}
+          title={value.colors.join(' → ')}
+        />
+        <button
+          type="button"
+          onClick={() => onChange(undefined)}
+          className="text-[11px] text-muted-foreground hover:underline"
+        >
+          {t('edit.clear')}
+        </button>
+      </div>
+      <div className="flex items-center gap-1.5 pl-12">
+        <input
+          type="color"
+          value={hexColor(first, fallbackColor)}
+          onChange={(event) => replaceEnds(event.target.value, last)}
+          className="h-6 w-8 cursor-pointer rounded border border-border/60 bg-transparent"
+        />
+        <input
+          type="color"
+          value={hexColor(last, '#000000')}
+          onChange={(event) => replaceEnds(first, event.target.value)}
+          className="h-6 w-8 cursor-pointer rounded border border-border/60 bg-transparent"
+        />
+        <input
+          type="number"
+          min={0}
+          max={360}
+          step={5}
+          value={value.angle ?? 180}
+          onChange={(event) => onChange({ ...value, angle: Number(event.target.value) || 0 })}
+          className={`${inputClass} w-12`}
+          title={value.colors.join(' → ')}
+        />
+        <span className="shrink-0 text-muted-foreground">°</span>
+        {value.colors.length > 2 ? (
+          <span className="shrink-0 text-[10px] text-muted-foreground">
+            {value.colors.length} colors
+          </span>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
 /** The fields for one overlay. Drafts are local and written on blur, so typing is one undo step. */
 function OverlayInspector({
   overlay,
+  inheritedStyle,
   onChange,
   onRemove,
   onLiveChange,
   onLiveEnd,
 }: {
   overlay: EditOverlay
+  /** Style merged from the item's track, shown as the effective look until overridden. */
+  inheritedStyle?: TextStyle
   onChange: (patch: Partial<EditOverlay>) => void
   onRemove: () => void
   /** A slider being dragged: published on every tick, committed once the drag ends. */
@@ -363,7 +654,10 @@ function OverlayInspector({
 
   const box = resolveOverlayBox(overlay)
   const frame = overlay.frame ?? { width: 6, color: '#ffffff', radius: 0 }
-  const style = resolveTextStyle(overlay)
+  const style = resolveTextStyle({
+    ...overlay,
+    ...(inheritedStyle ? { style: { ...inheritedStyle, ...overlay.style } } : {}),
+  })
   const silent = resolveOverlayVolume(overlay) === 0
   const live = onLiveChange ?? onChange
 
@@ -376,7 +670,26 @@ function OverlayInspector({
   }
 
   return (
-    <div className="mt-2 space-y-2 rounded-md border border-border/60 bg-foreground/[0.02] p-2 text-[11px]">
+    <div className="mt-2 space-y-2 rounded-md border border-border/60 bg-foreground/[0.02] p-2 text-[12px]">
+      <div className="flex items-center gap-2">
+        <span className="w-12 shrink-0 text-muted-foreground">{t('edit.blendMode')}</span>
+        <select
+          value={overlay.blendMode ?? 'normal'}
+          onChange={(event) =>
+            onChange({
+              blendMode:
+                event.target.value === 'normal' ? undefined : (event.target.value as BlendMode),
+            })
+          }
+          className={inputClass}
+        >
+          {(Object.keys(BLEND_MODES) as BlendMode[]).map((mode) => (
+            <option key={mode} value={mode}>
+              {t(`edit.blend.${mode}`)}
+            </option>
+          ))}
+        </select>
+      </div>
       {isTextOverlay(overlay) ? (
         <>
           <textarea
@@ -384,7 +697,7 @@ function OverlayInspector({
             onChange={(event) => setText(event.target.value)}
             onBlur={() => onChange({ text })}
             rows={2}
-            className="w-full resize-none rounded border border-border/60 bg-transparent px-1.5 py-1 text-[11px] leading-relaxed outline-none focus:border-foreground/40"
+            className="w-full resize-none rounded border border-border/60 bg-transparent px-1.5 py-1 text-[12px] leading-relaxed outline-none focus:border-foreground/40"
             placeholder={t('edit.overlayText')}
           />
           <div className="flex items-center gap-2">
@@ -505,6 +818,70 @@ function OverlayInspector({
               className="h-6 w-8 cursor-pointer rounded border border-border/60 bg-transparent"
             />
           </div>
+          <GradientRow
+            label={t('edit.gradient')}
+            value={style.gradient}
+            fallbackColor={hexColor(style.color, '#ffffff')}
+            onChange={(gradient) => onChange({ style: { ...overlay.style, gradient } })}
+          />
+          <div className="flex items-center gap-2">
+            <span className="w-12 shrink-0 text-muted-foreground">{t('edit.fontWeight')}</span>
+            <select
+              value={String(style.fontWeight ?? (style.bold ? 700 : 400))}
+              onChange={(event) =>
+                onChange({ style: { ...overlay.style, fontWeight: Number(event.target.value) } })
+              }
+              className={`${inputClass} w-16`}
+            >
+              {[300, 400, 500, 600, 700, 800, 900].map((weight) => (
+                <option key={weight} value={weight}>
+                  {weight}
+                </option>
+              ))}
+            </select>
+            <span className="shrink-0 text-muted-foreground">{t('edit.letterSpacing')}</span>
+            <input
+              type="number"
+              step={0.5}
+              value={style.letterSpacing ?? 0}
+              onChange={(event) =>
+                onChange({
+                  style: {
+                    ...overlay.style,
+                    letterSpacing: Number(event.target.value) || undefined,
+                  },
+                })
+              }
+              className={`${inputClass} w-14`}
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-12 shrink-0 text-muted-foreground">{t('edit.typesetting')}</span>
+            {(['horizontal', 'vertical'] as const).map((mode) => {
+              const active = (style.typesetting ?? 'horizontal') === mode
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() =>
+                    onChange({
+                      style: {
+                        ...overlay.style,
+                        typesetting: mode === 'vertical' ? 'vertical' : undefined,
+                      },
+                    })
+                  }
+                  className={`h-6 flex-1 rounded border text-[11px] ${
+                    active
+                      ? 'border-foreground/60 bg-foreground/[0.08]'
+                      : 'border-border/60 hover:bg-foreground/[0.05]'
+                  }`}
+                >
+                  {t(mode === 'vertical' ? 'edit.typesettingVertical' : 'edit.typesettingHorizontal')}
+                </button>
+              )
+            })}
+          </div>
           <div className="flex items-center gap-1.5">
             <span className="w-12 shrink-0 text-muted-foreground">{t('edit.align')}</span>
             {(['left', 'center', 'right'] as const).map((align) => (
@@ -512,7 +889,7 @@ function OverlayInspector({
                 key={align}
                 type="button"
                 onClick={() => onChange({ style: { ...overlay.style, align } })}
-                className={`h-6 flex-1 rounded border text-[10px] ${
+                className={`h-6 flex-1 rounded border text-[11px] ${
                   style.align === align
                     ? 'border-foreground/60 bg-foreground/[0.08]'
                     : 'border-border/60 hover:bg-foreground/[0.05]'
@@ -537,7 +914,7 @@ function OverlayInspector({
                 onClick={() =>
                   onChange({ style: { ...overlay.style, [key]: active ? undefined : true } })
                 }
-                className={`h-6 w-7 rounded border text-[10px] ${
+                className={`h-6 w-7 rounded border text-[11px] ${
                   active
                     ? 'border-foreground/60 bg-foreground/[0.08]'
                     : 'border-border/60 hover:bg-foreground/[0.05]'
@@ -579,7 +956,7 @@ function OverlayInspector({
               onClick={() =>
                 onChange({ style: { ...overlay.style, strokeColor: undefined, strokeWidth: undefined } })
               }
-              className="text-[10px] text-muted-foreground hover:underline"
+              className="text-[11px] text-muted-foreground hover:underline"
             >
               {t('edit.clear')}
             </button>
@@ -597,11 +974,143 @@ function OverlayInspector({
             <button
               type="button"
               onClick={() => onChange({ style: { ...overlay.style, backgroundColor: undefined } })}
-              className="text-[10px] text-muted-foreground hover:underline"
+              className="text-[11px] text-muted-foreground hover:underline"
             >
               {t('edit.clear')}
             </button>
           </div>
+          <GradientRow
+            label={t('edit.backgroundGradient')}
+            value={style.backgroundGradient}
+            fallbackColor={hexColor(style.backgroundColor, '#000000')}
+            onChange={(backgroundGradient) =>
+              onChange({ style: { ...overlay.style, backgroundGradient } })
+            }
+          />
+          {style.backgroundColor || style.backgroundGradient ? (
+            <>
+              <div className="flex items-center gap-1.5">
+                <span className="w-12 shrink-0 text-muted-foreground">{t('edit.backgroundStroke')}</span>
+                {style.backgroundStroke ? (
+                  <>
+                    <input
+                      type="color"
+                      value={hexColor(style.backgroundStroke.color, '#000000')}
+                      onChange={(event) =>
+                        onChange({
+                          style: {
+                            ...overlay.style,
+                            backgroundStroke: {
+                              width: style.backgroundStroke?.width ?? 2,
+                              color: event.target.value,
+                            },
+                          },
+                        })
+                      }
+                      className="h-6 w-8 cursor-pointer rounded border border-border/60 bg-transparent"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      max={40}
+                      step={0.5}
+                      value={style.backgroundStroke.width}
+                      onChange={(event) =>
+                        onChange({
+                          style: {
+                            ...overlay.style,
+                            backgroundStroke: {
+                              width: Math.max(0, Number(event.target.value) || 0),
+                              color: style.backgroundStroke?.color ?? '#000000',
+                            },
+                          },
+                        })
+                      }
+                      className={`${inputClass} w-12`}
+                      title={t('edit.strokeWidth')}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onChange({ style: { ...overlay.style, backgroundStroke: undefined } })}
+                      className="text-[11px] text-muted-foreground hover:underline"
+                    >
+                      {t('edit.clear')}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChange({
+                        style: {
+                          ...overlay.style,
+                          backgroundStroke: { width: 2, color: '#000000' },
+                        },
+                      })
+                    }
+                    className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                  >
+                    + {t('edit.backgroundStroke')}
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="w-12 shrink-0 text-muted-foreground">{t('edit.backgroundRadius')}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={200}
+                  step={1}
+                  value={style.backgroundRadius ?? 0}
+                  onChange={(event) =>
+                    onChange({
+                      style: {
+                        ...overlay.style,
+                        backgroundRadius: Number(event.target.value) || undefined,
+                      },
+                    })
+                  }
+                  className={`${inputClass} w-12`}
+                />
+                <span className="shrink-0 text-muted-foreground">{t('edit.backgroundPadding')}</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={200}
+                  step={1}
+                  value={style.backgroundPadding ?? ''}
+                  onChange={(event) => {
+                    const raw = event.target.value.trim()
+                    onChange({
+                      style: {
+                        ...overlay.style,
+                        backgroundPadding: raw === '' ? undefined : Math.max(0, Number(raw) || 0),
+                      },
+                    })
+                  }}
+                  className={`${inputClass} w-12`}
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="w-12 shrink-0 text-muted-foreground">{t('edit.backgroundFit')}</span>
+                <select
+                  value={style.backgroundFit ?? 'text'}
+                  onChange={(event) =>
+                    onChange({
+                      style: {
+                        ...overlay.style,
+                        backgroundFit: event.target.value as 'text' | 'box',
+                      },
+                    })
+                  }
+                  className={`${inputClass} min-w-0 flex-1`}
+                >
+                  <option value="text">{t('edit.backgroundFitText')}</option>
+                  <option value="box">{t('edit.backgroundFitBox')}</option>
+                </select>
+              </div>
+            </>
+          ) : null}
           <div className="flex items-center gap-1.5">
             <span className="w-12 shrink-0 text-muted-foreground">{t('edit.shadow')}</span>
             <input
@@ -629,12 +1138,140 @@ function OverlayInspector({
             <button
               type="button"
               onClick={() =>
-                onChange({ style: { ...overlay.style, shadowColor: undefined, shadowBlur: undefined } })
+                onChange({
+                  style: {
+                    ...overlay.style,
+                    shadowColor: undefined,
+                    shadowBlur: undefined,
+                    shadowOffsetX: undefined,
+                    shadowOffsetY: undefined,
+                  },
+                })
               }
-              className="text-[10px] text-muted-foreground hover:underline"
+              className="text-[11px] text-muted-foreground hover:underline"
             >
               {t('edit.clear')}
             </button>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-12 shrink-0 text-muted-foreground">{t('edit.shadowOffsetX')}</span>
+            <input
+              type="number"
+              min={-300}
+              max={300}
+              step={1}
+              value={style.shadowOffsetX ?? 0}
+              onChange={(event) =>
+                onChange({
+                  style: {
+                    ...overlay.style,
+                    shadowOffsetX: Number(event.target.value) || undefined,
+                  },
+                })
+              }
+              className={`${inputClass} w-14`}
+            />
+            <span className="shrink-0 text-muted-foreground">{t('edit.shadowOffsetY')}</span>
+            <input
+              type="number"
+              min={-300}
+              max={300}
+              step={1}
+              value={style.shadowOffsetY ?? 0}
+              onChange={(event) =>
+                onChange({
+                  style: {
+                    ...overlay.style,
+                    shadowOffsetY: Number(event.target.value) || undefined,
+                  },
+                })
+              }
+              className={`${inputClass} w-14`}
+            />
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-12 shrink-0 text-muted-foreground">{t('edit.underline')}</span>
+            {style.underline ? (
+              <>
+                <input
+                  type="color"
+                  value={hexColor(style.underline.color, hexColor(style.color, '#ffffff'))}
+                  onChange={(event) =>
+                    onChange({
+                      style: {
+                        ...overlay.style,
+                        underline: { ...style.underline, color: event.target.value },
+                      },
+                    })
+                  }
+                  className="h-6 w-8 cursor-pointer rounded border border-border/60 bg-transparent"
+                />
+                <input
+                  type="number"
+                  min={0.5}
+                  max={50}
+                  step={0.5}
+                  value={style.underline.width ?? ''}
+                  onChange={(event) => {
+                    const raw = event.target.value.trim()
+                    onChange({
+                      style: {
+                        ...overlay.style,
+                        underline: {
+                          ...style.underline,
+                          ...(raw === '' ? {} : { width: Math.max(0.5, Number(raw) || 0.5) }),
+                        },
+                      },
+                    })
+                  }}
+                  className={`${inputClass} w-12`}
+                  title={t('edit.underlineWidth')}
+                />
+                <input
+                  type="number"
+                  min={-50}
+                  max={100}
+                  step={1}
+                  value={style.underline.offset ?? ''}
+                  onChange={(event) => {
+                    const raw = event.target.value.trim()
+                    onChange({
+                      style: {
+                        ...overlay.style,
+                        underline: {
+                          ...style.underline,
+                          ...(raw === '' ? {} : { offset: Number(raw) || 0 }),
+                        },
+                      },
+                    })
+                  }}
+                  className={`${inputClass} w-12`}
+                  title={t('edit.underlineOffset')}
+                />
+                <button
+                  type="button"
+                  onClick={() => onChange({ style: { ...overlay.style, underline: undefined } })}
+                  className="text-[11px] text-muted-foreground hover:underline"
+                >
+                  {t('edit.clear')}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  onChange({
+                    style: {
+                      ...overlay.style,
+                      underline: { color: hexColor(style.color, '#ffffff') },
+                    },
+                  })
+                }
+                className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+              >
+                + {t('edit.underline')}
+              </button>
+            )}
           </div>
           <div className="flex items-center gap-2">
             <span className="w-12 shrink-0 text-muted-foreground">{t('edit.lineHeight')}</span>
@@ -664,7 +1301,45 @@ function OverlayInspector({
               className="h-1 min-w-0 flex-1 accent-foreground"
             />
           </div>
+          <div className="flex items-center gap-2">
+            <span className="w-12 shrink-0 text-muted-foreground">{t('edit.rotation')}</span>
+            <input
+              type="number"
+              min={-360}
+              max={360}
+              step={1}
+              value={style.rotate ?? 0}
+              onChange={(event) =>
+                onChange({
+                  style: { ...overlay.style, rotate: Number(event.target.value) || undefined },
+                })
+              }
+              className={`${inputClass} w-14`}
+            />
+            <span className="shrink-0 text-muted-foreground">°</span>
+          </div>
         </>
+      ) : null}
+      {!isTextOverlay(overlay) ? (
+        <div className="flex items-center gap-2">
+          <span className="w-12 shrink-0 text-muted-foreground">{t('edit.opacity')}</span>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.01}
+            value={overlay.opacity ?? 1}
+            onChange={(event) =>
+              (onLiveChange ?? onChange)({ opacity: Number(event.target.value) })
+            }
+            onPointerUp={() => onLiveEnd?.()}
+            onKeyUp={() => onLiveEnd?.()}
+            className="h-1 min-w-0 flex-1 accent-foreground"
+          />
+          <span className="w-8 shrink-0 text-right tabular-nums text-muted-foreground">
+            {Math.round((overlay.opacity ?? 1) * 100)}%
+          </span>
+        </div>
       ) : null}
       {overlay.kind === 'media' ? (
         <div className="flex items-center gap-2">
@@ -687,6 +1362,100 @@ function OverlayInspector({
             onKeyUp={() => onLiveEnd?.()}
             className="h-1 min-w-0 flex-1 accent-foreground"
           />
+        </div>
+      ) : null}
+      {overlay.kind === 'shape' ? (
+        <div className="space-y-1.5 rounded border border-border/50 p-1.5">
+          <div className="flex items-center gap-1.5">
+            <span className="w-12 shrink-0 text-muted-foreground">{t('edit.shape')}</span>
+            <select
+              value={overlay.shape ?? 'rect'}
+              onChange={(event) => onChange({ shape: event.target.value as ShapeKind })}
+              className={`${inputClass} min-w-0 flex-1`}
+            >
+              {(
+                [
+                  ['rect', 'edit.shapeRect'],
+                  ['ellipse', 'edit.shapeEllipse'],
+                  ['line', 'edit.shapeLine'],
+                  ['arrow', 'edit.shapeArrow'],
+                ] as const
+              ).map(([kind, label]) => (
+                <option key={kind} value={kind}>
+                  {t(label)}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-12 shrink-0 text-muted-foreground">{t('edit.fill')}</span>
+            <input
+              type="color"
+              value={hexColor(overlay.fill, '#ffffff')}
+              onChange={(event) => onChange({ fill: event.target.value })}
+              className="h-6 w-8 cursor-pointer rounded border border-border/60 bg-transparent"
+            />
+            <button
+              type="button"
+              onClick={() => onChange({ fill: undefined })}
+              className="text-[11px] text-muted-foreground hover:underline"
+            >
+              {t('edit.clear')}
+            </button>
+            <span className="ml-auto shrink-0 text-muted-foreground">{t('edit.radius')}</span>
+            <input
+              type="number"
+              min={0}
+              max={0.5}
+              step={0.02}
+              value={overlay.radius ?? 0}
+              onChange={(event) => onChange({ radius: Number(event.target.value) || undefined })}
+              className={`${inputClass} w-14`}
+            />
+          </div>
+          <GradientRow
+            label={t('edit.gradient')}
+            value={overlay.gradient}
+            fallbackColor={hexColor(overlay.fill, '#ffffff')}
+            onChange={(gradient) => onChange({ gradient })}
+          />
+          <div className="flex items-center gap-1.5">
+            <span className="w-12 shrink-0 text-muted-foreground">{t('edit.stroke')}</span>
+            <input
+              type="color"
+              value={overlay.stroke?.color ?? '#ffffff'}
+              onChange={(event) =>
+                onChange({
+                  stroke: { width: overlay.stroke?.width ?? 2, color: event.target.value },
+                })
+              }
+              className="h-6 w-8 cursor-pointer rounded border border-border/60 bg-transparent"
+            />
+            <input
+              type="number"
+              min={0}
+              max={40}
+              step={0.5}
+              value={overlay.stroke?.width ?? 0}
+              onChange={(event) => {
+                const width = Math.max(0, Number(event.target.value) || 0)
+                onChange({
+                  stroke: width > 0 ? { width, color: overlay.stroke?.color ?? '#ffffff' } : undefined,
+                })
+              }}
+              className={`${inputClass} w-14`}
+            />
+            <span className="ml-auto shrink-0 text-muted-foreground">{t('edit.rotation')}</span>
+            <input
+              type="number"
+              min={-180}
+              max={180}
+              step={1}
+              value={overlay.rotate ?? 0}
+              onChange={(event) => onChange({ rotate: Number(event.target.value) || undefined })}
+              className={`${inputClass} w-14`}
+            />
+          </div>
         </div>
       ) : null}
       <div className="flex items-center gap-2">
@@ -712,7 +1481,7 @@ function OverlayInspector({
         />
       </div>
       <div className="flex items-center gap-2">
-        {overlay.kind === 'media' ? (
+        {overlay.kind === 'media' || overlay.kind === 'motion' ? (
           <>
             <span className="shrink-0 text-muted-foreground">{t('edit.sourceIn')}</span>
             <input
@@ -723,6 +1492,41 @@ function OverlayInspector({
               key={`src-in-${overlay.id}-${overlay.in ?? 0}`}
               onBlur={(event) => onChange({ in: Math.max(0, Number(event.target.value) || 0) })}
               className={`${inputClass} w-14`}
+            />
+          </>
+        ) : null}
+        {overlay.kind === 'motion' ? (
+          <>
+            <span className="shrink-0 text-muted-foreground">{t('edit.seed')}</span>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              defaultValue={overlay.seed ?? ''}
+              key={`seed-${overlay.id}-${overlay.seed ?? ''}`}
+              onBlur={(event) => {
+                const raw = event.target.value.trim()
+                onChange({ seed: raw === '' ? undefined : Math.max(0, Math.round(Number(raw) || 0)) })
+              }}
+              className={`${inputClass} w-14`}
+            />
+            <span className="ml-auto shrink-0 text-muted-foreground">
+              {t('edit.componentVersion')}
+            </span>
+            <input
+              type="number"
+              min={1}
+              step={1}
+              defaultValue={overlay.componentVersion ?? ''}
+              key={`ver-${overlay.id}-${overlay.componentVersion ?? ''}`}
+              onBlur={(event) => {
+                const raw = event.target.value.trim()
+                onChange({
+                  componentVersion:
+                    raw === '' ? undefined : Math.max(1, Math.round(Number(raw) || 1)),
+                })
+              }}
+              className={`${inputClass} w-12`}
             />
           </>
         ) : null}
@@ -769,7 +1573,7 @@ function OverlayInspector({
             <button
               type="button"
               onClick={() => onChange({ frame: undefined })}
-              className="ml-auto text-[10px] text-muted-foreground hover:underline"
+              className="ml-auto text-[11px] text-muted-foreground hover:underline"
             >
               {t('edit.frameClear')}
             </button>
@@ -796,7 +1600,7 @@ function OverlayInspector({
       <button
         type="button"
         onClick={onRemove}
-        className="text-[11px] text-destructive hover:underline"
+        className="text-[12px] text-destructive hover:underline"
       >
         {t('edit.removeOverlay')}
       </button>
@@ -815,36 +1619,40 @@ function OverlayLane({
   selected,
   pxPerSecond,
   label,
+  tone,
   locked,
   hidden,
   onSeek,
   onPick,
+  onResize,
   onMove,
   onEnd,
   onMenu,
 }: {
   overlays: EditOverlay[]
-  selected: string | null
+  selected: readonly string[]
   pxPerSecond: number
   label: string
+  tone: TrackTone
   locked?: boolean
   hidden?: boolean
   onSeek: (event: React.PointerEvent) => void
   onPick: (event: React.PointerEvent, overlay: EditOverlay) => void
+  onResize: (event: React.PointerEvent, overlay: EditOverlay, edge: 'left' | 'right') => void
   onMove: (event: React.PointerEvent) => void
   onEnd: () => void
   onMenu: (event: React.MouseEvent, overlay: EditOverlay) => void
 }) {
   return (
     <div
-      className={`relative h-12 border-b border-border/40 bg-foreground/[0.04] ${hidden ? 'opacity-45' : ''}`}
+      className={`relative h-12 border-b border-border/40 ${tone.lane} ${hidden ? 'opacity-45' : ''}`}
       onPointerDown={onSeek}
       onPointerMove={onMove}
       onPointerUp={onEnd}
       onPointerCancel={onEnd}
     >
       {overlays.length === 0 ? (
-        <span className="pointer-events-none absolute inset-y-0 left-2 flex items-center text-[10px] text-muted-foreground/50">
+        <span className="pointer-events-none absolute inset-y-0 left-2 flex items-center text-[11px] text-muted-foreground/50">
           {label}
         </span>
       ) : null}
@@ -852,29 +1660,44 @@ function OverlayLane({
         <div
           key={overlay.id}
           data-overlay={overlay.id}
-          className={`absolute top-1.5 h-9 overflow-hidden rounded border px-1.5 text-[10px] leading-9 ${
+          className={`absolute top-1.5 h-9 overflow-hidden rounded border px-1.5 text-[11px] leading-9 ${
             locked ? 'cursor-default' : 'cursor-grab'
           } ${
-            selected === overlay.id
+            selected.includes(overlay.id)
               ? 'border-foreground/80 bg-foreground/[0.22]'
-              : overlay.kind === 'media'
-                ? 'border-sky-400/50 bg-sky-400/10 hover:border-sky-400/80'
-                : 'border-border/70 bg-foreground/[0.1] hover:border-foreground/40'
+              : `${tone.block} hover:border-foreground/40`
           }`}
           style={{
             left: overlay.start * pxPerSecond,
             width: Math.max(overlay.duration * pxPerSecond, 6),
           }}
           onPointerDown={(event) => {
-            if (locked) return
             onPick(event, overlay)
           }}
           onContextMenu={(event) => onMenu(event, overlay)}
           title={overlay.kind === 'media' ? nameOf(overlay.src ?? '') : overlay.text ?? ''}
         >
-          <span className="truncate">
+          <span className="pointer-events-none block truncate">
             {overlay.kind === 'media' ? nameOf(overlay.src ?? '') : overlay.text || label}
           </span>
+          {locked ? null : (
+            <>
+              <span
+                className="absolute left-0 top-0 z-10 h-full w-1.5 cursor-ew-resize bg-transparent hover:bg-foreground/30"
+                onPointerDown={(event) => {
+                  event.stopPropagation()
+                  onResize(event, overlay, 'left')
+                }}
+              />
+              <span
+                className="absolute right-0 top-0 z-10 h-full w-1.5 cursor-ew-resize bg-transparent hover:bg-foreground/30"
+                onPointerDown={(event) => {
+                  event.stopPropagation()
+                  onResize(event, overlay, 'right')
+                }}
+              />
+            </>
+          )}
         </div>
       ))}
     </div>
@@ -902,7 +1725,7 @@ function ClipSlider({
   onCommit: () => void
 }) {
   return (
-    <div className="flex items-center gap-2 text-[11px]">
+    <div className="flex items-center gap-2 text-[12px]">
       <span className="w-16 shrink-0 text-muted-foreground">{label}</span>
       <input
         type="range"
@@ -989,14 +1812,14 @@ function TransitionPanel({
 
   if (!previous) {
     return (
-      <div className="flex flex-1 items-center justify-center px-4 text-center text-[11px] leading-relaxed text-muted-foreground">
+      <div className="flex flex-1 items-center justify-center px-4 text-center text-[12px] leading-relaxed text-muted-foreground">
         {t('edit.transitionNeedsNeighbour')}
       </div>
     )
   }
 
   return (
-    <div className="min-h-0 flex-1 space-y-3 overflow-auto px-3 py-2 text-[11px]">
+    <div className="min-h-0 flex-1 space-y-3 overflow-auto px-3 py-2 text-[12px]">
       <div className="truncate text-muted-foreground" title={`${previous.src} → ${clip.src}`}>
         {nameOf(previous.src)} → {nameOf(clip.src)}
       </div>
@@ -1077,6 +1900,8 @@ export function EditSurface({
   active?: boolean
 }) {
   const { t } = useTranslation()
+  const setTimelines = useSetAtom(timelinesAtom)
+  const setSelectedTimelinePath = useSetAtom(selectedTimelinePathAtom)
   const [doc, setDoc] = React.useState<EditDocument | null>(null)
   const [selected, setSelected] = React.useState<string | null>(null)
   /** The clips in the selection. `selected` is the primary one the inspector edits. */
@@ -1094,8 +1919,16 @@ export function EditSurface({
     setSelectedIds([])
     setSelected(null)
   }, [])
-  /** The overlay whose inspector is open. Overlays and clips are separate selections. */
-  const [selectedOverlay, setSelectedOverlay] = React.useState<string | null>(null)
+  /** Overlays in the selection; the last one is the primary the inspector edits. */
+  const [selectedOverlays, setSelectedOverlays] = React.useState<string[]>([])
+  const selectedOverlay =
+    selectedOverlays.length > 0 ? selectedOverlays[selectedOverlays.length - 1]! : null
+  const setSelectedOverlay = React.useCallback((id: string | null) => {
+    setSelectedOverlays((previous) => {
+      if (id === null) return previous.length === 0 ? previous : []
+      return previous.length === 1 && previous[0] === id ? previous : [id]
+    })
+  }, [])
   const [pipSource, setPipSource] = React.useState('')
   /** Ducking: which preset to bake, and which track's speech triggers it. */
   const [duckingPreset, setDuckingPreset] = React.useState<DuckingPreset>('moderate')
@@ -1122,8 +1955,8 @@ export function EditSurface({
   const [freezeSeconds, setFreezeSeconds] = React.useState('2')
   const [past, setPast] = React.useState<EditDocument[]>([])
   const [future, setFuture] = React.useState<EditDocument[]>([])
-  /** Clips copied with Cmd/Ctrl+C, with the lane they came from. */
-  const clipboard = React.useRef<Array<{ clip: EditClip; trackId: string }>>([])
+  /** Clips and overlays copied with Cmd/Ctrl+C, with the lane they came from. */
+  const clipboard = React.useRef<ClipboardEntry[]>([])
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false)
   /** 0..1 while the hidden window is encoding; null when idle. */
   const [exportProgress, setExportProgress] = React.useState<number | null>(null)
@@ -1132,6 +1965,31 @@ export function EditSurface({
   const [trackNameDraft, setTrackNameDraft] = React.useState('')
   /** The cut's own name, drafted locally so typing is one undo step. */
   const [nameDraft, setNameDraft] = React.useState('')
+  /** Copy the whole current timeline bundle and put the copy in front. */
+  const duplicateTimeline = async () => {
+    const current = docRef.current
+    if (!current) return
+    try {
+      if (pending.current) {
+        if (timer.current) clearTimeout(timer.current)
+        await write(pending.current)
+      }
+      const created = await window.electronAPI.duplicateTimeline(
+        path,
+        t('timelines.duplicateName', { name: current.name }),
+      )
+      setTimelines((previous) =>
+        [
+          ...previous.filter((item) => item.path !== created.path),
+          { path: created.path, name: created.name },
+        ].sort((left, right) => left.name.localeCompare(right.name)),
+      )
+      setSelectedTimelinePath(created.path)
+      toast.success(t('timelines.duplicateDone', { name: created.name }))
+    } catch {
+      toast.error(t('timelines.duplicateFailed'))
+    }
+  }
   /** Canvas settings: width, height, frame rate, and whether content scales with the height. */
   const [canvasDraft, setCanvasDraft] = React.useState({
     width: '1920',
@@ -1204,8 +2062,43 @@ export function EditSurface({
   /** The surface itself. Keyboard shortcuts are bound here, not to `window` — a hidden or
       unfocused editor must never answer for the app. */
   const surfaceRef = React.useRef<HTMLDivElement>(null)
+  /** The player column, so fullscreen shows the picture and its transport together. */
+  const playerRef = React.useRef<HTMLDivElement>(null)
+  const [isFullscreen, setIsFullscreen] = React.useState(false)
+  /** Preview loudness only; the document's clips keep their own levels. */
+  const [previewVolume, setPreviewVolume] = React.useState(1)
+  const lastPreviewVolume = React.useRef(1)
   /** True while a scrub owns the pointer, so the timeline shows a grabbing hand. */
   const [scrubbing, setScrubbing] = React.useState(false)
+
+  React.useEffect(() => {
+    const onChange = () => setIsFullscreen(document.fullscreenElement === playerRef.current)
+    document.addEventListener('fullscreenchange', onChange)
+    return () => document.removeEventListener('fullscreenchange', onChange)
+  }, [])
+
+  React.useEffect(() => {
+    audio.setVolume(previewVolume)
+  }, [audio, previewVolume])
+
+  const toggleFullscreen = () => {
+    const node = playerRef.current
+    if (!node) return
+    if (document.fullscreenElement === node) {
+      void document.exitFullscreen().catch(() => undefined)
+    } else {
+      void node.requestFullscreen().catch(() => undefined)
+    }
+  }
+
+  const togglePreviewMute = () => {
+    if (previewVolume > 0) {
+      lastPreviewVolume.current = previewVolume
+      setPreviewVolume(0)
+    } else {
+      setPreviewVolume(lastPreviewVolume.current || 1)
+    }
+  }
 
   /**
    * Zoom around a screen point, keeping the time under it where it is. The reference timeline does
@@ -1807,53 +2700,132 @@ export function EditSurface({
    * and cached. Seeking a real `<video>` is what a filmstrip costs — a data URL could not do it
    * (no ranges), which is why the media is served as a URL instead.
    */
-  const strips = React.useRef(new Map<string, string[]>())
+  const strips = React.useRef(new Map<string, { duration: number; frames: string[] }>())
+  const stripLoads = React.useRef(new Map<string, Promise<void>>())
   const [, bumpStrips] = React.useReducer((value: number) => value + 1, 0)
 
-  const filmstrip = React.useCallback(
-    (src: string): string[] => {
-      const known = strips.current.get(src)
-      if (known) return known
-      strips.current.set(src, [])
-      void (async () => {
-        const url = mediaUrl(absolute(workspaceRoot, src))
+  /** Decode a video once into evenly spaced frames; failures are retryable on a later render. */
+  const loadFilmstrip = React.useCallback(
+    (src: string) => {
+      if (strips.current.has(src) || stripLoads.current.has(src)) return
+      const job = (async () => {
         const video = document.createElement('video')
-        video.src = url
         video.muted = true
         video.preload = 'auto'
-        const meta = new Promise<void>((resolve) => {
-          video.onloadedmetadata = () => resolve()
-          video.onerror = () => resolve()
-        })
-        await meta
-        const duration = Number.isFinite(video.duration) ? video.duration : 0
-        if (!duration) return
-        const canvas = document.createElement('canvas')
-        canvas.width = 96
-        canvas.height = 54
-        const ctx = canvas.getContext('2d')
-        if (!ctx) return
-        const shots: string[] = []
-        const frames = 8
-        for (let index = 0; index < frames; index += 1) {
-          video.currentTime = (duration * (index + 0.5)) / frames
-          await new Promise<void>((resolve) => {
-            video.onseeked = () => resolve()
-            setTimeout(resolve, 400)
-          })
+        video.playsInline = true
+        // Attach off-screen: a detached custom-scheme video never reaches loadeddata reliably.
+        video.style.cssText =
+          'position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0;pointer-events:none'
+        document.body.appendChild(video)
+        const cleanup = () => {
           try {
-            ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-            shots.push(canvas.toDataURL('image/jpeg', 0.55))
+            video.pause()
+            video.removeAttribute('src')
+            video.load()
           } catch {
-            break
+            /* already torn down */
           }
+          video.remove()
         }
-        strips.current.set(src, shots)
-        bumpStrips()
+        try {
+          const url = mediaUrl(absolute(workspaceRoot, src))
+          await new Promise<void>((resolve, reject) => {
+            const ready = () => {
+              clearTimeout(timer)
+              video.removeEventListener('loadeddata', ready)
+              video.removeEventListener('error', failed)
+              resolve()
+            }
+            const failed = () => {
+              clearTimeout(timer)
+              video.removeEventListener('loadeddata', ready)
+              video.removeEventListener('error', failed)
+              reject(new Error('media decode failed'))
+            }
+            const timer = setTimeout(failed, 5000)
+            video.addEventListener('loadeddata', ready)
+            video.addEventListener('error', failed)
+            video.src = url
+            video.load()
+          })
+          const duration = Number.isFinite(video.duration) ? video.duration : 0
+          if (!duration || !video.videoWidth || !video.videoHeight) throw new Error('no video frames')
+          const canvas = document.createElement('canvas')
+          canvas.width = 96
+          canvas.height = 54
+          const ctx = canvas.getContext('2d')
+          if (!ctx) throw new Error('no 2d context')
+          const frames: string[] = []
+          const frameCount = 12
+          for (let index = 0; index < frameCount; index += 1) {
+            const at = Math.min(
+              Math.max(0, duration - 0.001),
+              (duration * (index + 0.5)) / frameCount,
+            )
+            await new Promise<void>((resolve) => {
+              let settled = false
+              const done = () => {
+                if (settled) return
+                settled = true
+                clearTimeout(timer)
+                video.removeEventListener('seeked', done)
+                resolve()
+              }
+              const timer = setTimeout(done, 1200)
+              video.addEventListener('seeked', done)
+              video.currentTime = at
+            })
+            if (!video.videoWidth || !video.videoHeight || video.readyState < 2) continue
+            try {
+              ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
+              frames.push(canvas.toDataURL('image/jpeg', 0.6))
+            } catch {
+              /* this sample failed; later ones may still decode */
+            }
+          }
+          if (frames.length === 0) throw new Error('no frames drawn')
+          strips.current.set(src, { duration, frames })
+          bumpStrips()
+        } catch {
+          /* leave it uncached so a later render can retry */
+        } finally {
+          stripLoads.current.delete(src)
+          cleanup()
+        }
       })()
-      return []
+      stripLoads.current.set(src, job.then(() => undefined))
     },
     [workspaceRoot],
+  )
+
+  /** The frames of one clip's source window, mapped onto the source's cached filmstrip. */
+  const filmstrip = React.useCallback(
+    (src: string, inPoint: number, duration: number): string[] => {
+      if (AUDIO.test(src) || IMAGE.test(src)) return []
+      const cached = strips.current.get(src)
+      if (!cached) {
+        loadFilmstrip(src)
+        return []
+      }
+      const { duration: total, frames } = cached
+      if (frames.length === 0 || total <= 0) return []
+      if (frames.length === 1) return [frames[0]!]
+      const start = Math.max(0, Math.min(total, inPoint))
+      const span = Math.max(0.05, Math.min(total - start, duration))
+      const samples = Math.max(2, Math.min(6, frames.length))
+      const picks: string[] = []
+      for (let index = 0; index < samples; index += 1) {
+        const time = Math.min(total - 0.001, start + ((index + 0.5) / samples) * span)
+        const frameIndex = Math.min(
+          frames.length - 1,
+          Math.max(0, Math.floor((time / total) * frames.length)),
+        )
+        const frame = frames[frameIndex]!
+        if (picks[picks.length - 1] !== frame) picks.push(frame)
+      }
+      return picks.length > 0 ? picks : [frames[0]!]
+    },
+    [loadFilmstrip],
   )
 
   /**
@@ -2008,7 +2980,12 @@ export function EditSurface({
     const found = new Set<string>()
     const current = docRef.current
     if (current) {
-      for (const clip of clipsOf(current)) found.add(absolute(workspaceRoot, clip.src))
+      for (const clip of clipsOf(current)) {
+        for (const src of takeSourcesOf(clip)) found.add(absolute(workspaceRoot, src))
+        for (const reference of clip.generation?.references ?? []) {
+          found.add(absolute(workspaceRoot, reference))
+        }
+      }
       for (const overlay of itemsOf(current)) {
         if (overlay.kind === 'media' && overlay.src) found.add(absolute(workspaceRoot, overlay.src))
       }
@@ -2191,6 +3168,75 @@ export function EditSurface({
       )
       setSelectedOverlay(overlayId)
       setTab('text')
+    },
+    [commit, playhead, t],
+  )
+
+  /** A basic shape on the graphics lane; its fill, border and rotation live in the inspector. */
+  const addShapeOverlay = React.useCallback(
+    (shape: ShapeKind) => {
+      const current = docRef.current
+      if (!current) return
+      const track = current.tracks.find((candidate) => candidate.kind === 'graphics')
+      if (track && overlappingItemsOnTrack(current, track.id, playhead, 4).length > 0) {
+        toast.error(t('edit.itemOverlap'))
+        return
+      }
+      const overlayId = newOverlayId()
+      const box =
+        shape === 'line' || shape === 'arrow'
+          ? { x: 0.3, y: 0.44, w: 0.4, h: 0.12 }
+          : { x: 0.32, y: 0.3, w: 0.36, h: 0.36 }
+      commit(
+        addOverlay(current, {
+          id: overlayId,
+          kind: 'shape',
+          shape,
+          start: playhead,
+          duration: 4,
+          box,
+          fill: '#ffffff',
+          ...(shape === 'rect' ? { radius: 0.08 } : {}),
+        }),
+      )
+      setSelectedOverlay(overlayId)
+      setTab('graphics')
+    },
+    [commit, playhead, t],
+  )
+
+  /** A built-in motion component on the graphics lane, with its manifest's default params. */
+  const addMotionOverlay = React.useCallback(
+    (componentId: string) => {
+      const current = docRef.current
+      if (!current) return
+      const source = builtinMotionSource(componentId)
+      if (!source) return
+      const manifest = source.manifest
+      const duration = manifest.defaultDuration ?? 4
+      const track = current.tracks.find((candidate) => candidate.kind === 'graphics')
+      if (track && overlappingItemsOnTrack(current, track.id, playhead, duration).length > 0) {
+        toast.error(t('edit.itemOverlap'))
+        return
+      }
+      const params: Record<string, MotionParamValue> = {}
+      for (const def of declaredMotionParams(manifest)) {
+        if (def.default !== undefined) params[def.key] = def.default
+      }
+      const overlayId = newOverlayId()
+      commit(
+        addOverlay(current, {
+          id: overlayId,
+          kind: 'motion',
+          componentId,
+          start: playhead,
+          duration,
+          box: manifest.defaultBox ?? { x: 0.25, y: 0.25, w: 0.5, h: 0.5 },
+          ...(Object.keys(params).length > 0 ? { params } : {}),
+        }),
+      )
+      setSelectedOverlay(overlayId)
+      setTab('graphics')
     },
     [commit, playhead, t],
   )
@@ -2545,6 +3591,55 @@ export function EditSurface({
     if (draft.warnings.length > 0) toast.message(draft.warnings.join('；'))
   }, [workspaceRoot, t])
 
+  /**
+   * A 剪映 OTIO package (.otioz), imported from 剪映专业版's 「导入外部剪映草稿」. The document is
+   * built here; main reads the media and writes the ZIP to the path the person picked.
+   */
+  const exportJianyingOtio = React.useCallback(async () => {
+    const current = docRef.current
+    if (!current) return
+    if (clipsOf(current).length === 0 && itemsOf(current).length === 0) {
+      toast.error(t('edit.projectEmpty'))
+      return
+    }
+    const api = window.electronAPI as unknown as {
+      editJianyingOtio?: (request: {
+        outPath: string
+        content: Record<string, unknown>
+        media: Array<{ srcPath: string; zipPath: string }>
+      }) => Promise<{ ok: boolean; path?: string; message?: string }>
+    }
+    if (!api.editJianyingOtio) {
+      toast.error(t('edit.jianyingOtioUnavailable'))
+      return
+    }
+    try {
+      const answer = await window.electronAPI.saveFileDialog({
+        title: t('edit.jianyingOtio'),
+        defaultPath: `${timelinesRoot}/exports/${current.name}.otioz`,
+        filters: [{ name: 'Jianying OTIO', extensions: ['otioz'] }],
+      })
+      if (answer.canceled || !answer.filePath) return
+      const pkg = toJianyingOtio(current, { name: current.name })
+      const result = await api.editJianyingOtio({
+        outPath: answer.filePath,
+        content: pkg.content,
+        media: pkg.media.map((file) => ({
+          srcPath: absolute(workspaceRoot, file.src),
+          zipPath: file.zipPath,
+        })),
+      })
+      if (!result.ok) {
+        toast.error(result.message ?? t('edit.jianyingOtioFailed'))
+        return
+      }
+      toast.success(t('edit.jianyingOtioDone'))
+      if (pkg.warnings.length > 0) toast.message(pkg.warnings.join('；'))
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+    }
+  }, [timelinesRoot, workspaceRoot, t])
+
   // ── Timeline gestures ────────────────────────────────────────────────────────────────────
   const [drag, setDrag] = React.useState<{
     id: string
@@ -2554,8 +3649,9 @@ export function EditSurface({
     scrollLeft: number
     origin: EditClip
   } | null>(null)
-  /** The live pointer x while dragging; the edge auto-scroll loop reads it. */
+  /** The live pointer x/y while dragging; auto-scroll and cross-track targeting read them. */
   const pointerX = React.useRef(0)
+  const pointerY = React.useRef(0)
   const applyDragAtRef = React.useRef<(clientX: number) => void>(() => {})
   /** Where the drag was caught by an edge (seconds), for the guide line. */
   const [snapGuide, setSnapGuide] = React.useState<number | null>(null)
@@ -2593,6 +3689,7 @@ export function EditSurface({
         : []
     gestureStart.current = docRef.current
     pointerX.current = event.clientX
+    pointerY.current = event.clientY
     setDrag({
       id: clip.id,
       mode,
@@ -2621,6 +3718,18 @@ export function EditSurface({
     },
     [playhead],
   )
+
+  /** The clip-track row under the pointer while moving a clip, if any. */
+  const trackIdAtY = (clientY: number): string | null => {
+    if (typeof document.elementsFromPoint !== 'function') return null
+    const row = document
+      .elementsFromPoint(pointerX.current, clientY)
+      .map((node) =>
+        node instanceof HTMLElement ? node.closest<HTMLElement>('[data-clip-track]') : null,
+      )
+      .find((node): node is HTMLElement => !!node)
+    return row?.dataset.clipTrack ?? null
+  }
 
   const applyDragAt = (clientX: number) => {
     if (!drag || !doc) return
@@ -2655,11 +3764,61 @@ export function EditSurface({
         start = tail - drag.origin.duration
         guide = tail
       }
-      next = moveClip(doc, drag.id, start)
+      let baseDoc = doc
+      let dragTrack = trackOfClip(baseDoc, drag.id)
+      // Dragging a clip onto another compatible, unlocked row moves the whole selection there,
+      // preserving each clip's relative track position within its own kind.
+      const hoveredId = trackIdAtY(pointerY.current)
+      if (hoveredId && dragTrack && hoveredId !== dragTrack.id) {
+        const destination = baseDoc.tracks.find((track) => track.id === hoveredId)
+        if (
+          destination &&
+          !destination.locked &&
+          !isItemTrackKind(destination.kind) &&
+          destination.kind === dragTrack.kind
+        ) {
+          const kindTracks = tracksOf(baseDoc, dragTrack.kind).filter(
+            (track) => !isItemTrackKind(track.kind),
+          )
+          const trackDelta =
+            kindTracks.findIndex((track) => track.id === destination.id) -
+            kindTracks.findIndex((track) => track.id === dragTrack!.id)
+          if (trackDelta !== 0) {
+            baseDoc = moveClipToTrack(baseDoc, drag.id, destination.id)
+            for (const companion of dragCompanions.current) {
+              if (clipLocked(baseDoc, companion.id)) continue
+              const fromTrack = trackOfClip(baseDoc, companion.id)
+              if (!fromTrack) continue
+              const siblingTracks = tracksOf(baseDoc, fromTrack.kind).filter(
+                (track) => !isItemTrackKind(track.kind),
+              )
+              const target = siblingTracks[siblingTracks.findIndex((track) => track.id === fromTrack.id) + trackDelta]
+              if (!target || target.locked || target.id === fromTrack.id) continue
+              baseDoc = moveClipToTrack(baseDoc, companion.id, target.id)
+            }
+            dragTrack = destination
+          }
+        }
+      }
+      const movedIds = new Set([drag.id, ...dragCompanions.current.map((companion) => companion.id)])
+      const freeStart = dragTrack
+        ? nearestFreeClipStart(baseDoc, dragTrack.id, movedIds, start, drag.origin.duration)
+        : start
+      if (freeStart !== start) guide = null
+      start = freeStart
+      next = moveClip(baseDoc, drag.id, start)
       const delta = start - drag.origin.start
       if (delta !== 0) {
         for (const companion of dragCompanions.current) {
-          next = moveClip(next, companion.id, Math.max(0, companion.start + delta))
+          if (clipLocked(next, companion.id)) continue
+          const moving = clipsOf(next).find((clip) => clip.id === companion.id)
+          if (!moving) continue
+          const track = trackOfClip(next, companion.id)
+          const desired = Math.max(0, companion.start + delta)
+          const free = track
+            ? nearestFreeClipStart(next, track.id, movedIds, desired, moving.duration)
+            : desired
+          next = moveClip(next, companion.id, free)
         }
       }
     }
@@ -2673,12 +3832,19 @@ export function EditSurface({
         ? -(drag.origin.duration - 0.05)
         : -(drag.origin.in / speed)
       const shift = Math.max(floor, Math.min(seconds, drag.origin.duration - 0.05))
-      let start = Math.max(0, drag.origin.start + shift)
+      const track = trackOfClip(doc, drag.id)
+      const previousEnd = track
+        ? track.clips
+            .filter((clip) => clip.id !== drag.id && clip.start + clip.duration <= drag.origin.start + 1e-6)
+            .reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0)
+        : 0
+      let start = Math.max(previousEnd, 0, drag.origin.start + shift)
       const caught = catchAt(start)
-      if (caught !== null) {
-        start = caught
+      if (caught !== null && caught >= previousEnd - 1e-6) {
+        start = Math.max(previousEnd, caught)
         guide = caught
       }
+      start = Math.max(previousEnd, start)
       const delta = start - drag.origin.start
       next = trimClip(doc, drag.id, {
         // Timeline seconds become source seconds at the clip's rate — a 2x piece walks two source
@@ -2697,23 +3863,27 @@ export function EditSurface({
         material === undefined
           ? Number.POSITIVE_INFINITY
           : drag.origin.start + Math.max(0.05, (material - drag.origin.in) / speed - 1e-6)
-      let end = Math.min(drag.origin.start + drag.origin.duration + seconds, maxEnd)
+      const track = trackOfClip(doc, drag.id)
+      const nextStart = track
+        ? track.clips
+            .filter(
+              (clip) => clip.id !== drag.id && clip.start >= drag.origin.start + drag.origin.duration - 1e-6,
+            )
+            .reduce((earliest, clip) => Math.min(earliest, clip.start), Number.POSITIVE_INFINITY)
+        : Number.POSITIVE_INFINITY
+      const limitEnd = Math.min(maxEnd, nextStart)
+      let end = Math.min(drag.origin.start + drag.origin.duration + seconds, limitEnd)
       const caught = catchAt(end)
-      if (caught !== null && caught <= maxEnd) {
+      if (caught !== null && caught <= limitEnd) {
         end = caught
         guide = caught
       }
-      end = Math.min(end, maxEnd)
+      end = Math.min(end, limitEnd)
       next = trimClip(doc, drag.id, { duration: Math.max(0.05, end - drag.origin.start) })
     }
 
     setSnapGuide(guide)
     setDoc(next)
-  }
-
-  const onDrag = (event: React.PointerEvent) => {
-    pointerX.current = event.clientX
-    applyDragAt(event.clientX)
   }
 
   // Holding a dragged clip near either edge pages the timeline, so a long cut can be crossed in
@@ -2774,6 +3944,30 @@ export function EditSurface({
     setSnapGuide(null)
     commitGesture(docRef.current)
   }
+  const endDragRef = React.useRef<() => void>(() => {})
+  React.useEffect(() => {
+    endDragRef.current = endDrag
+  })
+
+  // Listen on the window while a clip is held: dragging between tracks reparents the clip node,
+  // which drops its pointer capture, but the pointer stream still reaches the window.
+  React.useEffect(() => {
+    if (!drag) return
+    const move = (event: PointerEvent) => {
+      pointerX.current = event.clientX
+      pointerY.current = event.clientY
+      applyDragAtRef.current(event.clientX)
+    }
+    const up = () => endDragRef.current()
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', up)
+    return () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', up)
+    }
+  }, [drag])
 
   // ── Overlay track gestures ───────────────────────────────────────────────────────────────
   /** A subtitle block dragged along its lane: the window moves, the words stay. */
@@ -2781,14 +3975,29 @@ export function EditSurface({
     id: string
     x: number
     start: number
+    /** The scroller's position at press, so auto-scroll is part of the drag distance. */
+    scrollLeft: number
   } | null>(null)
+  const applyOverlayDragAtRef = React.useRef<(clientX: number) => void>(() => {})
+  /** Companions of the dragged overlay, snapshotted at press so a group moves by one delta. */
+  const overlayDragCompanions = React.useRef<Array<{ id: string; start: number }>>([])
 
   const beginOverlayDrag = (event: React.PointerEvent, overlay: EditOverlay) => {
     if (event.button !== 0) return
     event.stopPropagation()
     event.preventDefault()
-    gestureStart.current = docRef.current
-    setSelectedOverlay(overlay.id)
+    const additive = event.shiftKey || event.metaKey || event.ctrlKey
+    const already = selectedOverlays.includes(overlay.id)
+    if (additive && already) {
+      setSelectedOverlays(selectedOverlays.filter((id) => id !== overlay.id))
+      return
+    }
+    const selection = additive
+      ? [...selectedOverlays, overlay.id]
+      : already && selectedOverlays.length > 1
+        ? selectedOverlays
+        : [overlay.id]
+    setSelectedOverlays(selection)
     clearClipSelection()
     setPlaying(false)
     setTab(
@@ -2796,15 +4005,37 @@ export function EditSurface({
         ? 'graphics'
         : 'text',
     )
-    setOverlayDrag({ id: overlay.id, x: event.clientX, start: overlay.start })
+    const current = docRef.current
+    if (!current || overlayLocked(current, overlay.id)) return
+    overlayDragCompanions.current = selection
+      .filter((id) => id !== overlay.id)
+      .map((id) => {
+        const item = itemsOf(current).find((candidate) => candidate.id === id)
+        return item ? { id, start: item.start } : null
+      })
+      .filter((entry): entry is { id: string; start: number } => !!entry)
+    gestureStart.current = current
+    pointerX.current = event.clientX
+    setOverlayDrag({
+      id: overlay.id,
+      x: event.clientX,
+      start: overlay.start,
+      scrollLeft: timelineScrollRef.current?.scrollLeft ?? 0,
+    })
     ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   }
 
-  const onOverlayDrag = (event: React.PointerEvent) => {
+  const applyOverlayDragAt = (clientX: number) => {
     if (!overlayDrag) return
     const current = docRef.current
     if (!current) return
-    let start = Math.max(0, overlayDrag.start + (event.clientX - overlayDrag.x) / pxPerSecond)
+    const scrolled = (timelineScrollRef.current?.scrollLeft ?? 0) - overlayDrag.scrollLeft
+    const seconds = (viewportPxToOwnPx(clientX - overlayDrag.x) + scrolled) / pxPerSecond
+    let start = Math.max(0, overlayDrag.start + seconds)
+    const movedIds = new Set([
+      overlayDrag.id,
+      ...overlayDragCompanions.current.map((companion) => companion.id),
+    ])
     if (snap) {
       const threshold = 10 / pxPerSecond
       const targets = [
@@ -2812,7 +4043,7 @@ export function EditSurface({
         playhead,
         ...clipsOf(current).flatMap((clip) => [clip.start, clip.start + clip.duration]),
         ...itemsOf(current)
-          .filter((overlay) => overlay.id !== overlayDrag.id)
+          .filter((overlay) => !movedIds.has(overlay.id))
           .flatMap((overlay) => [overlay.start, overlay.start + overlay.duration]),
       ]
       let caught: number | null = null
@@ -2823,18 +4054,149 @@ export function EditSurface({
       if (caught !== null) start = caught
       setSnapGuide(caught)
     }
-    const dragged = itemsOf(current).find((overlay) => overlay.id === overlayDrag.id)
-    if (!dragged) return
-    // A lane holds one item at a time: slide to the nearest free edge instead of stacking.
-    const free = nearestFreeOverlayStart(current, dragged, start)
-    setDoc(updateOverlay(current, overlayDrag.id, { start: free }))
+    const delta = start - overlayDrag.start
+    let next = current
+    const members = [{ id: overlayDrag.id, start: overlayDrag.start }, ...overlayDragCompanions.current]
+    for (const member of members) {
+      const dragged = itemsOf(next).find((overlay) => overlay.id === member.id)
+      if (!dragged) continue
+      // A lane holds one item at a time: slide to the nearest free edge instead of stacking.
+      const free = nearestFreeOverlayStart(next, dragged, Math.max(0, member.start + delta), movedIds)
+      next = updateOverlay(next, member.id, { start: free })
+    }
+    setDoc(next)
+  }
+
+  React.useEffect(() => {
+    applyOverlayDragAtRef.current = applyOverlayDragAt
+  })
+
+  // Holding an overlay near either edge pages the timeline, the same gesture clips already have.
+  React.useEffect(() => {
+    if (!overlayDrag) return
+    let raf = 0
+    const tick = () => {
+      const scroller = timelineScrollRef.current
+      if (scroller) {
+        const rect = scroller.getBoundingClientRect()
+        const left = rect.left + 104
+        const x = pointerX.current
+        let delta = 0
+        if (x < left + 48) delta = -Math.min(18, 2 + (left + 48 - x) / 4)
+        else if (x > rect.right - 48) delta = Math.min(18, 2 + (x - rect.right + 48) / 4)
+        if (delta !== 0) {
+          const before = scroller.scrollLeft
+          scroller.scrollLeft = Math.max(0, before + delta)
+          if (scroller.scrollLeft !== before) applyOverlayDragAtRef.current(pointerX.current)
+        }
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [overlayDrag])
+
+  const onOverlayDrag = (event: React.PointerEvent) => {
+    if (!overlayDrag) return
+    pointerX.current = event.clientX
+    applyOverlayDragAt(event.clientX)
   }
 
   const endOverlayDrag = () => {
     if (!overlayDrag) return
+    overlayDragCompanions.current = []
     setOverlayDrag(null)
     setSnapGuide(null)
     commitGesture(docRef.current)
+  }
+
+  /** Resizing an overlay block by one of its edges; duration and start change together. */
+  const [overlayResize, setOverlayResize] = React.useState<{
+    id: string
+    edge: 'left' | 'right'
+    x: number
+    start: number
+    duration: number
+    scrollLeft: number
+  } | null>(null)
+
+  const beginOverlayResize = (
+    event: React.PointerEvent,
+    overlay: EditOverlay,
+    edge: 'left' | 'right',
+  ) => {
+    if (event.button !== 0) return
+    event.preventDefault()
+    setSelectedOverlay(overlay.id)
+    clearClipSelection()
+    setPlaying(false)
+    const current = docRef.current
+    if (!current || overlayLocked(current, overlay.id)) return
+    gestureStart.current = current
+    pointerX.current = event.clientX
+    setOverlayResize({
+      id: overlay.id,
+      edge,
+      x: event.clientX,
+      start: overlay.start,
+      duration: overlay.duration,
+      scrollLeft: timelineScrollRef.current?.scrollLeft ?? 0,
+    })
+    ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  }
+
+  const applyOverlayResizeAt = (clientX: number) => {
+    if (!overlayResize) return
+    const current = docRef.current
+    if (!current) return
+    const item = itemsOf(current).find((overlay) => overlay.id === overlayResize.id)
+    if (!item) return
+    const track = trackOfItem(current, item.id)
+    const others = track?.items.filter((other) => other.id !== item.id) ?? []
+    const scrolled = (timelineScrollRef.current?.scrollLeft ?? 0) - overlayResize.scrollLeft
+    const seconds = (viewportPxToOwnPx(clientX - overlayResize.x) + scrolled) / pxPerSecond
+    const minDuration = 0.1
+    const end = overlayResize.start + overlayResize.duration
+    if (overlayResize.edge === 'left') {
+      const previousEnd = others
+        .filter((other) => other.start + other.duration <= overlayResize.start + 1e-6)
+        .reduce((minimum, other) => Math.max(minimum, other.start + other.duration), 0)
+      const start = Math.max(
+        previousEnd,
+        0,
+        Math.min(end - minDuration, overlayResize.start + seconds),
+      )
+      setDoc(updateOverlay(current, overlayResize.id, { start, duration: end - start }))
+    } else {
+      const nextStart = others
+        .filter((other) => other.start >= overlayResize.start + overlayResize.duration - 1e-6)
+        .reduce((maximum, other) => Math.min(maximum, other.start), Number.POSITIVE_INFINITY)
+      const nextEnd = Math.min(
+        nextStart,
+        Math.max(overlayResize.start + minDuration, end + seconds),
+      )
+      setDoc(updateOverlay(current, overlayResize.id, { duration: nextEnd - overlayResize.start }))
+    }
+  }
+
+  const endOverlayResize = () => {
+    if (!overlayResize) return
+    setOverlayResize(null)
+    commitGesture(docRef.current)
+  }
+
+  const onOverlayPointerMove = (event: React.PointerEvent) => {
+    if (overlayResize) {
+      pointerX.current = event.clientX
+      applyOverlayResizeAt(event.clientX)
+      return
+    }
+    onOverlayDrag(event)
+  }
+
+  const endOverlayGesture = () => {
+    if (overlayResize) endOverlayResize()
+    else endOverlayDrag()
   }
 
   /** Clicking an empty part of an overlay lane moves the playhead there. */
@@ -2865,6 +4227,9 @@ export function EditSurface({
   const [clipMenu, setClipMenu] = React.useState<{ id: string; x: number; y: number } | null>(null)
   /** The overlay menu: the same idea for subtitles and graphics. */
   const [overlayMenu, setOverlayMenu] = React.useState<{ id: string; x: number; y: number } | null>(null)
+  /** The marker menu: rename or delete a marker without a browser prompt. */
+  const [markerMenu, setMarkerMenu] = React.useState<{ id: string; x: number; y: number } | null>(null)
+  const markerDrag = React.useRef<{ id: string; x: number; start: number } | null>(null)
 
   const openClipMenu = (event: React.MouseEvent, clip: EditClip) => {
     event.preventDefault()
@@ -2960,8 +4325,10 @@ export function EditSurface({
         .map((node) => node.dataset.overlay)
         .filter((id): id is string => !!id)
       selectClips(current.additive ? [...selectedIds, ...clipHits] : clipHits)
-      if (overlayHits.length > 0) setSelectedOverlay(overlayHits[overlayHits.length - 1]!)
-      else if (!current.additive) setSelectedOverlay(null)
+      setSelectedOverlays((previous) => {
+        const next = current.additive ? [...previous, ...overlayHits] : overlayHits
+        return Array.from(new Set(next))
+      })
     }
     const up = (pointer: PointerEvent) => end(pointer)
     const cancel = () => end(null)
@@ -2973,22 +4340,38 @@ export function EditSurface({
   const split = React.useCallback(() => {
     const doc = docRef.current
     if (!doc) return
-    const ids = selectedIds.length > 0 ? selectedIds : current?.clip.id ? [current.clip.id] : []
-    if (ids.length === 0) return
+    const wanted = selectedIds.length > 0 ? selectedIds : current?.clip.id ? [current.clip.id] : []
+    if (wanted.length === 0) return
+    const ids = wanted.filter((id) => !clipLocked(doc, id))
+    if (ids.length === 0) {
+      toast.error(t('edit.trackLocked'))
+      return
+    }
     let next = doc
     for (const id of ids) next = splitClip(next, id, playhead)
     if (next !== doc) commit(next)
-  }, [commit, current?.clip.id, playhead, selectedIds])
+  }, [commit, current?.clip.id, playhead, selectedIds, t])
 
   const removeSelected = React.useCallback(() => {
     const current = docRef.current
-    const ids = selectedIds.length > 0 ? selectedIds : selected ? [selected] : []
-    if (!current || ids.length === 0) return
+    const wanted = selectedIds.length > 0 ? selectedIds : selected ? [selected] : []
+    const wantedOverlays = selectedOverlays
+    if (!current || (wanted.length === 0 && wantedOverlays.length === 0)) return
+    const ids = wanted.filter((id) => !clipLocked(current, id))
+    const overlayIds = wantedOverlays.filter((id) => !overlayLocked(current, id))
+    if (ids.length === 0 && overlayIds.length === 0) {
+      toast.error(t('edit.trackLocked'))
+      return
+    }
     let next = current
     for (const id of ids) next = removeClip(next, id)
+    for (const id of overlayIds) next = removeOverlay(next, id)
     commit(next)
-    clearClipSelection()
-  }, [clearClipSelection, commit, selected, selectedIds])
+    if (ids.length > 0) clearClipSelection()
+    if (overlayIds.length > 0) {
+      setSelectedOverlays((previous) => previous.filter((id) => !overlayIds.includes(id)))
+    }
+  }, [clearClipSelection, commit, selected, selectedIds, selectedOverlays, t])
 
   const saveNow = React.useCallback(() => {
     const current = docRef.current
@@ -3000,64 +4383,178 @@ export function EditSurface({
   const copySelection = React.useCallback(
     (mode: 'copy' | 'cut') => {
       const current = docRef.current
+      if (!current) return
       const ids = selectedIds.length > 0 ? selectedIds : selected ? [selected] : []
-      if (!current || ids.length === 0) return
-      const picked: Array<{ clip: EditClip; trackId: string }> = []
+      const entries: ClipboardEntry[] = []
       for (const track of current.tracks) {
         for (const clip of track.clips) {
-          if (ids.includes(clip.id)) picked.push({ clip, trackId: track.id })
+          if (ids.includes(clip.id)) {
+            entries.push({
+              kind: 'clip',
+              trackId: track.id,
+              clip: { ...clip },
+              masks: masksForClip(current, clip.id).map((mask) => JSON.parse(JSON.stringify(mask)) as EditMask),
+            })
+          }
         }
       }
-      if (picked.length === 0) return
-      clipboard.current = picked.map((item) => ({
-        clip: { ...item.clip },
-        trackId: item.trackId,
-      }))
-      if (mode !== 'cut') return
+      for (const overlayId of selectedOverlays) {
+        const overlay = itemsOf(current).find((item) => item.id === overlayId)
+        const track = overlay ? trackOfItem(current, overlay.id) : undefined
+        if (overlay) {
+          entries.push({ kind: 'overlay', trackId: track?.id ?? '', overlay: cloneOverlay(overlay) })
+        }
+      }
+      if (entries.length === 0) return
+      if (mode !== 'cut') {
+        clipboard.current = entries
+        return
+      }
+      const removable = entries.filter((entry) =>
+        entry.kind === 'clip'
+          ? !clipLocked(current, entry.clip.id)
+          : !overlayLocked(current, entry.overlay.id),
+      )
+      if (removable.length === 0) {
+        toast.error(t('edit.trackLocked'))
+        return
+      }
+      clipboard.current = removable
       let next = current
-      for (const item of picked) next = removeClip(next, item.clip.id)
+      let cutClip = false
+      let cutOverlay = false
+      for (const entry of removable) {
+        if (entry.kind === 'clip') {
+          next = removeClip(next, entry.clip.id)
+          cutClip = true
+        } else {
+          next = removeOverlay(next, entry.overlay.id)
+          cutOverlay = true
+        }
+      }
       commit(next)
-      clearClipSelection()
+      if (cutClip) clearClipSelection()
+      if (cutOverlay) {
+        setSelectedOverlays((previous) =>
+          previous.filter((id) => itemsOf(next).some((item) => item.id === id)),
+        )
+      }
     },
-    [clearClipSelection, commit, selected, selectedIds],
+    [clearClipSelection, commit, selected, selectedIds, selectedOverlays, t],
   )
 
   const pasteClipboard = React.useCallback(() => {
     const current = docRef.current
     if (!current || clipboard.current.length === 0) return
-    const anchor = Math.min(...clipboard.current.map((item) => item.clip.start))
-    const created: string[] = []
+    const anchor = Math.min(
+      ...clipboard.current.map((entry) =>
+        entry.kind === 'clip' ? entry.clip.start : entry.overlay.start,
+      ),
+    )
+    const offset = playhead - anchor
     let next = current
-    for (const item of clipboard.current) {
-      const track =
-        next.tracks.find((candidate) => candidate.id === item.trackId) ??
-        next.tracks.find((candidate) => candidate.kind === 'video') ??
-        next.tracks[0]
-      if (!track) return
-      const pasted: EditClip = {
-        ...item.clip,
-        id: newClipId(),
-        start: Math.max(0, playhead + item.clip.start - anchor),
-      }
-      created.push(pasted.id)
-      next = {
-        ...next,
-        tracks: next.tracks.map((candidate) =>
-          candidate.id === track.id
-            ? { ...candidate, clips: [...candidate.clips, pasted] }
-            : candidate,
-        ),
+    const createdClips: string[] = []
+    const createdOverlays: string[] = []
+    for (const entry of clipboard.current) {
+      if (entry.kind === 'clip') {
+        const originalKind = current.tracks.find((track) => track.id === entry.trackId)?.kind
+        const kind =
+          originalKind === 'audio' || originalKind === 'video'
+            ? originalKind
+            : AUDIO.test(entry.clip.src)
+              ? 'audio'
+              : 'video'
+        const track =
+          next.tracks.find((candidate) => candidate.id === entry.trackId && !candidate.locked) ??
+          next.tracks.find((candidate) => candidate.kind === kind && !candidate.locked)
+        if (!track) continue
+        const pasted: EditClip = {
+          ...entry.clip,
+          id: newClipId(),
+          start: nearestFreeClipStart(
+            next,
+            track.id,
+            new Set(),
+            Math.max(0, entry.clip.start + offset),
+            entry.clip.duration,
+          ),
+        }
+        createdClips.push(pasted.id)
+        next = {
+          ...next,
+          tracks: next.tracks.map((candidate) =>
+            candidate.id === track.id ? { ...candidate, clips: [...candidate.clips, pasted] } : candidate,
+          ),
+          ...(entry.masks.length
+            ? {
+                masks: [
+                  ...masksOf(next),
+                  ...entry.masks.map((mask) => ({
+                    ...(JSON.parse(JSON.stringify(mask)) as EditMask),
+                    id: newMaskId(),
+                    clipId: pasted.id,
+                  })),
+                ],
+              }
+            : {}),
+        }
+      } else {
+        const originalKind = current.tracks.find((track) => track.id === entry.trackId)?.kind
+        const fits = (track: EditTrack) => !track.locked && itemFitsTrack(entry.overlay, track.kind)
+        const track =
+          next.tracks.find((candidate) => candidate.id === entry.trackId && fits(candidate)) ??
+          next.tracks.find((candidate) => candidate.kind === originalKind && fits(candidate)) ??
+          next.tracks.find(fits)
+        if (!track) continue
+        const id = newOverlayId()
+        const pasted: EditOverlay = {
+          ...cloneOverlay(entry.overlay),
+          id,
+          start: Math.max(0, entry.overlay.start + offset),
+        }
+        next = addOverlay(next, { ...pasted, trackId: track.id })
+        const added = itemsOf(next).find((item) => item.id === id)
+        if (added) {
+          const free = nearestFreeOverlayStart(next, added, added.start)
+          if (free !== added.start) next = updateOverlay(next, id, { start: free })
+        }
+        createdOverlays.push(id)
       }
     }
+    if (next === current) {
+      toast.error(t('edit.trackLocked'))
+      return
+    }
     commit(next)
-    selectClips(created)
-  }, [commit, playhead, selectClips])
+    if (createdClips.length > 0) {
+      selectClips(createdClips)
+      setSelectedOverlays([])
+    }
+    if (createdOverlays.length > 0) {
+      setSelectedOverlays(createdOverlays)
+      if (createdClips.length === 0) clearClipSelection()
+      const last = createdOverlays[createdOverlays.length - 1]!
+      const overlay = itemsOf(next).find((item) => item.id === last)
+      if (overlay) {
+        setTab(
+          overlay.kind === 'media' || overlay.kind === 'motion' || overlay.kind === 'shape'
+            ? 'graphics'
+            : 'text',
+        )
+      }
+    }
+  }, [clearClipSelection, commit, playhead, selectClips, t])
 
   const trimToPlayhead = React.useCallback(
     (edge: 'head' | 'tail') => {
       const current = docRef.current
-      const ids = selectedIds.length > 0 ? selectedIds : selected ? [selected] : []
-      if (!current || ids.length === 0) return
+      const wanted = selectedIds.length > 0 ? selectedIds : selected ? [selected] : []
+      if (!current || wanted.length === 0) return
+      const ids = wanted.filter((id) => !clipLocked(current, id))
+      if (ids.length === 0) {
+        toast.error(t('edit.trackLocked'))
+        return
+      }
       let next = current
       let changed = false
       for (const id of ids) {
@@ -3074,14 +4571,14 @@ export function EditSurface({
       }
       if (changed) commit(next)
     },
-    [commit, playhead, selected, selectedIds],
+    [commit, playhead, selected, selectedIds, t],
   )
 
   const selectAllClips = React.useCallback(() => {
     const current = docRef.current
     if (!current) return
     selectClips(clipsOf(current).map((clip) => clip.id))
-    setSelectedOverlay(null)
+    setSelectedOverlays(itemsOf(current).map((overlay) => overlay.id))
   }, [selectClips])
 
   const fitTimeline = React.useCallback(() => {
@@ -3113,17 +4610,18 @@ export function EditSurface({
       if (ownsKeys) return
       if (event.key === 'Escape') {
         event.preventDefault()
-        if (clipMenu || overlayMenu) {
+        if (clipMenu || overlayMenu || markerMenu) {
           setClipMenu(null)
           setOverlayMenu(null)
+          setMarkerMenu(null)
           return
         }
         if (shortcutsOpen) {
           setShortcutsOpen(false)
           return
         }
-        if (selectedOverlay) {
-          setSelectedOverlay(null)
+        if (selectedOverlays.length > 0) {
+          setSelectedOverlays([])
           return
         }
         clearClipSelection()
@@ -3229,6 +4727,37 @@ export function EditSurface({
         setPlaying((value) => !value)
         return
       }
+      // Alt + arrows nudge the selection by frame (Shift: one second) instead of moving the playhead.
+      if (event.altKey && !mod && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+        event.preventDefault()
+        const current = docRef.current
+        if (!current) return
+        const direction = event.key === 'ArrowRight' ? 1 : -1
+        const step = (event.shiftKey ? 1 : 1 / fps) * direction
+        let next = current
+        let changed = false
+        for (const id of selectedIds) {
+          if (clipLocked(next, id)) continue
+          const clip = clipsOf(next).find((candidate) => candidate.id === id)
+          if (!clip) continue
+          const start = Math.max(0, clip.start + step)
+          if (start === clip.start) continue
+          next = moveClip(next, id, start)
+          changed = true
+        }
+        for (const overlayId of selectedOverlays) {
+          if (overlayLocked(next, overlayId)) continue
+          const overlay = itemsOf(next).find((item) => item.id === overlayId)
+          if (!overlay) continue
+          const start = Math.max(0, overlay.start + step)
+          if (start !== overlay.start) {
+            next = updateOverlay(next, overlay.id, { start })
+            changed = true
+          }
+        }
+        if (changed) commit(next)
+        return
+      }
       if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
         event.preventDefault()
         setPlaying(false)
@@ -3282,44 +4811,68 @@ export function EditSurface({
         split()
         return
       }
-      if (mod && event.key.toLowerCase() === 'd' && selectedIds.length > 0) {
+      if (mod && event.key.toLowerCase() === 'd' && (selectedIds.length > 0 || selectedOverlays.length > 0)) {
         event.preventDefault()
         const current = docRef.current
         if (!current) return
         let next = current
         const created: string[] = []
         for (const id of selectedIds) {
+          if (clipLocked(next, id)) continue
           const before = new Set(clipsOf(next).map((clip) => clip.id))
-          next = duplicateClip(next, id)
+          next = duplicateClipSafe(next, id)
           for (const clip of clipsOf(next)) {
             if (!before.has(clip.id)) created.push(clip.id)
           }
         }
+        const duplicatedOverlays: string[] = []
+        for (const overlayId of selectedOverlays) {
+          if (overlayLocked(next, overlayId)) continue
+          const result = duplicateOverlaySafe(next, overlayId)
+          if (result.id) {
+            next = result.doc
+            duplicatedOverlays.push(result.id)
+          }
+        }
+        if (next === current) {
+          toast.error(t('edit.trackLocked'))
+          return
+        }
         commit(next)
-        selectClips(created)
+        if (created.length > 0) selectClips(created)
+        if (duplicatedOverlays.length > 0) {
+          setSelectedOverlays(duplicatedOverlays)
+          if (created.length === 0) clearClipSelection()
+        }
         return
       }
-      if (event.key === 'Delete' && event.shiftKey && (selectedIds.length > 0 || selected)) {
+      if (
+        (event.key === 'Delete' || event.key === 'Backspace') &&
+        (selectedOverlays.length > 0 || selectedIds.length > 0 || selected)
+      ) {
         event.preventDefault()
         const current = docRef.current
         if (!current) return
-        const ids = selectedIds.length > 0 ? selectedIds : [selected!]
+        const wantedClips = selectedIds.length > 0 ? selectedIds : selected ? [selected] : []
+        const clipIds = wantedClips.filter((id) => !clipLocked(current, id))
+        const overlayIds = selectedOverlays.filter((id) => !overlayLocked(current, id))
+        const blocked =
+          (wantedClips.length > 0 && clipIds.length === 0 && selectedOverlays.length === 0) ||
+          (selectedOverlays.length > 0 && overlayIds.length === 0 && wantedClips.length === 0)
+        if (clipIds.length === 0 && overlayIds.length === 0) {
+          if (blocked) toast.error(t('edit.trackLocked'))
+          return
+        }
         let next = current
-        for (const id of ids) next = rippleDelete(next, id)
+        for (const id of clipIds) next = event.shiftKey ? rippleDelete(next, id) : removeClip(next, id)
+        for (const id of overlayIds) next = removeOverlay(next, id)
         commit(next)
-        clearClipSelection()
-        return
-      }
-      if ((event.key === 'Delete' || event.key === 'Backspace') && selectedOverlay) {
-        event.preventDefault()
-        const current = docRef.current
-        if (current) commit(removeOverlay(current, selectedOverlay))
-        setSelectedOverlay(null)
-        return
-      }
-      if ((event.key === 'Delete' || event.key === 'Backspace') && (selectedIds.length > 0 || selected)) {
-        event.preventDefault()
-        removeSelected()
+        if (clipIds.length > 0) clearClipSelection()
+        if (overlayIds.length > 0) {
+          setSelectedOverlays((previous) =>
+            previous.filter((id) => !overlayIds.includes(id)),
+          )
+        }
         return
       }
       if (mod && event.key.toLowerCase() === 'z') {
@@ -3332,7 +4885,7 @@ export function EditSurface({
     if (!surface) return
     surface.addEventListener('keydown', onKey)
     return () => surface.removeEventListener('keydown', onKey)
-  }, [active, addTextOverlay, clearClipSelection, clipMenu, commit, copySelection, fitTimeline, fps, overlayMenu, pasteClipboard, pxPerSecond, redo, removeSelected, selectAllClips, selectClips, selected, selectedIds, selectedOverlay, shortcutsOpen, split, saveNow, trimToPlayhead, undo, zoomTo])
+  }, [active, addTextOverlay, clearClipSelection, clipMenu, commit, copySelection, fitTimeline, fps, markerMenu, overlayMenu, pasteClipboard, pxPerSecond, redo, removeSelected, selectAllClips, selectClips, selected, selectedIds, selectedOverlays, shortcutsOpen, split, saveNow, t, trimToPlayhead, undo, zoomTo])
 
   /**
    * The surface owns the keys, so it takes focus when this tab becomes active. Nothing is bound on
@@ -3348,12 +4901,13 @@ export function EditSurface({
   }, [active, path])
 
   /**
-   * Keyboard shortcuts belong to this surface, so a press on a non-interactive part of it moves
-   * focus into it. Controls keep their own focus (an input or a button is not hijacked).
+   * Keyboard shortcuts belong to this surface, so a pointer press on a non-text control moves
+   * focus back into it. Only fields that need to keep typing focus (inputs, textareas, selects,
+   * editors, sliders) are left alone — a clicked button should not swallow Space / S / Delete.
    */
   const focusSurface = (event: React.PointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null
-    if (target?.closest('input,textarea,select,button,[contenteditable="true"],[role="button"],[role="slider"]')) {
+    if (target?.closest('input,textarea,select,[contenteditable="true"],[role="slider"]')) {
       return
     }
     surfaceRef.current?.focus({ preventScroll: true })
@@ -3489,15 +5043,15 @@ export function EditSurface({
       <div className="flex h-full min-h-0 flex-col">
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border/60 px-3">
           <Film className="h-4 w-4 text-muted-foreground" />
-          <span className="min-w-0 truncate text-[13px] font-medium">{cutNameOf(path)}</span>
+          <span className="min-w-0 truncate text-[14px] font-medium">{cutNameOf(path)}</span>
         </div>
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
           <AlertTriangle className="h-6 w-6 text-destructive" />
           <p className="text-sm font-medium text-foreground">{t('edit.timelineBrokenTitle')}</p>
-          <pre className="max-h-64 max-w-[720px] overflow-auto whitespace-pre-wrap rounded border border-border/60 bg-foreground/[0.03] p-3 text-left text-[11px] leading-relaxed text-muted-foreground">
+          <pre className="max-h-64 max-w-[720px] overflow-auto whitespace-pre-wrap rounded border border-border/60 bg-foreground/[0.03] p-3 text-left text-[12px] leading-relaxed text-muted-foreground">
             {sourceError}
           </pre>
-          <p className="text-[11px] text-muted-foreground">{t('edit.timelineBrokenHint')}</p>
+          <p className="text-[12px] text-muted-foreground">{t('edit.timelineBrokenHint')}</p>
         </div>
       </div>
     )
@@ -3515,12 +5069,26 @@ export function EditSurface({
   const clipTracks = tracks.filter((track) => !isItemTrackKind(track.kind))
   const overlayTracks = tracks.filter((track) => isItemTrackKind(track.kind))
   const markers = markersOf(doc)
-  const textOverlays = itemsOf(doc).filter((overlay) => overlay.kind !== 'media')
-  const mediaOverlays = itemsOf(doc).filter((overlay) => overlay.kind === 'media')
+  const textOverlays = itemsOf(doc).filter(
+    (overlay) => overlay.kind === 'caption' || overlay.kind === 'text',
+  )
+  const graphicOverlays = itemsOf(doc).filter(
+    (overlay) => overlay.kind === 'media' || overlay.kind === 'motion' || overlay.kind === 'shape',
+  )
   const textSelected =
-    itemsOf(doc).find((overlay) => overlay.id === selectedOverlay && overlay.kind !== 'media') ?? null
-  const mediaSelected =
-    itemsOf(doc).find((overlay) => overlay.id === selectedOverlay && overlay.kind === 'media') ?? null
+    itemsOf(doc).find(
+      (overlay) =>
+        overlay.id === selectedOverlay && (overlay.kind === 'caption' || overlay.kind === 'text'),
+    ) ?? null
+  const graphicSelected =
+    itemsOf(doc).find(
+      (overlay) =>
+        overlay.id === selectedOverlay &&
+        (overlay.kind === 'media' || overlay.kind === 'motion' || overlay.kind === 'shape'),
+    ) ?? null
+  const textSelectedLocked = textSelected ? overlayLocked(doc, textSelected.id) : false
+  const graphicSelectedLocked = graphicSelected ? overlayLocked(doc, graphicSelected.id) : false
+  const mediaSelected = graphicSelected
   const shown = assets.filter((src) => !query || src.toLowerCase().includes(query.toLowerCase()))
   const ratio = doc.settings.width / doc.settings.height
   const aspectId =
@@ -3579,6 +5147,13 @@ export function EditSurface({
     maskKeyframes.find((frame) => Math.abs(frame.time - maskLocal) <= 0.02) ?? null
   const audioOnSoundTrack = audioClip ? trackOfClip(doc, audioClip.id)?.kind === 'audio' : false
   const audioLevel = audioClip ? clipVolume(audioClip) : 0
+  const audioLocked = audioClip ? clipLocked(doc, audioClip.id) : false
+  const selectionIds = selectedIds.length > 0 ? selectedIds : selected ? [selected] : []
+  const canRemoveSelection =
+    selectionIds.some((id) => !clipLocked(doc, id)) ||
+    selectedOverlays.some((id) => !overlayLocked(doc, id))
+  const splitIds = selectedIds.length > 0 ? selectedIds : current?.clip.id ? [current.clip.id] : []
+  const canSplitSelection = splitIds.some((id) => !clipLocked(doc, id))
 
   /** A track can trigger a duck only if it is not the one being ducked and it has sound. */
   const ownTrackId = audioClip ? trackOfClip(doc, audioClip.id)?.id : undefined
@@ -3902,6 +5477,30 @@ export function EditSurface({
     if (currentDoc) commit(currentDoc)
   }
 
+  const switchTake = (src: string) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip || src === audioClip.src) return
+    commit(setClipTake(currentDoc, audioClip.id, src))
+  }
+
+  const addTake = (src: string) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip || !src) return
+    commit(addClipTake(currentDoc, audioClip.id, src))
+  }
+
+  const removeTake = (src: string) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    commit(removeClipTake(currentDoc, audioClip.id, src))
+  }
+
+  const clearGeneration = () => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    commit(setClipGeneration(currentDoc, audioClip.id, null))
+  }
+
   /** Sliders repaint while dragging; the commit (one undo step) is `commitClipVisual`. */
   const updateCrop = (patch: Partial<CropRect>) => {
     const currentDoc = docRef.current
@@ -4122,6 +5721,38 @@ export function EditSurface({
     commit(setClipTransform(cleared, audioClip.id, { ...NEUTRAL_TRANSFORM, opacity: 1 }))
   }
 
+  const applyClipAnimationPreset = (preset: ClipAnimationPreset | null) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    commit(applyClipAnimation(currentDoc, audioClip.id, preset))
+  }
+
+  /** A clip marker lives in source seconds, so the playhead maps through the clip's window. */
+  const addMarkerAtPlayhead = () => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    if (playhead < audioClip.start - 1e-6 || playhead > audioClip.start + audioClip.duration + 1e-6) {
+      toast.error(t('edit.freezeOutside'))
+      return
+    }
+    const source = audioClip.freeze
+      ? audioClip.in
+      : audioClip.in + clipLocal * clipSpeed(audioClip)
+    commit(addClipMarker(currentDoc, audioClip.id, { time: Math.round(source * 1000) / 1000 }))
+  }
+
+  const changeClipMarker = (markerId: string, change: ClipMarkerChange) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    commit(updateClipMarker(currentDoc, audioClip.id, markerId, change))
+  }
+
+  const removeMarkerOfClip = (markerId: string) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    commit(removeClipMarker(currentDoc, audioClip.id, markerId))
+  }
+
   // ── Speed (the top of the "adjust" tab) ─────────────────────────────────────────────────────
   const changeSpeed = (speed: number) => {
     const currentDoc = docRef.current
@@ -4215,12 +5846,20 @@ export function EditSurface({
   const duplicateSelectedClip = () => {
     const currentDoc = docRef.current
     if (!currentDoc || !audioClip) return
-    commit(duplicateClip(currentDoc, audioClip.id))
+    if (clipLocked(currentDoc, audioClip.id)) {
+      toast.error(t('edit.trackLocked'))
+      return
+    }
+    commit(duplicateClipSafe(currentDoc, audioClip.id))
   }
 
   const rippleDeleteSelectedClip = () => {
     const currentDoc = docRef.current
     if (!currentDoc || !audioClip) return
+    if (clipLocked(currentDoc, audioClip.id)) {
+      toast.error(t('edit.trackLocked'))
+      return
+    }
     commit(rippleDelete(currentDoc, audioClip.id))
     clearClipSelection()
   }
@@ -4252,6 +5891,10 @@ export function EditSurface({
   const changeAudio = (change: { volume?: number; muted?: boolean }, undoable = true) => {
     const currentDoc = docRef.current
     if (!currentDoc || !audioClip) return
+    if (clipLocked(currentDoc, audioClip.id)) {
+      toast.error(t('edit.trackLocked'))
+      return
+    }
     commit(setClipAudio(currentDoc, audioClip.id, change), { undoable })
   }
 
@@ -4264,6 +5907,10 @@ export function EditSurface({
   const detachSelectedAudio = () => {
     const currentDoc = docRef.current
     if (!currentDoc || !audioClip) return
+    if (clipLocked(currentDoc, audioClip.id)) {
+      toast.error(t('edit.trackLocked'))
+      return
+    }
     const next = detachAudio(currentDoc, audioClip.id)
     if (next === currentDoc) {
       toast.error(t('edit.audioAlreadySeparated'))
@@ -4329,6 +5976,12 @@ export function EditSurface({
       toast.error(t('edit.lastVideoTrack'))
       return
     }
+    if (
+      (track.clips.length > 0 || track.items.length > 0) &&
+      !window.confirm(t('edit.deleteTrackConfirm', { name: track.name ?? track.id }))
+    ) {
+      return
+    }
     clearClipSelection()
     commit(removeTrack(currentDoc, trackId))
   }
@@ -4357,7 +6010,7 @@ export function EditSurface({
             onClick={(event) => event.stopPropagation()}
           >
             <div className="mb-3 flex items-center justify-between">
-              <span className="text-[13px] font-medium">{t('edit.shortcuts')}</span>
+              <span className="text-[14px] font-medium">{t('edit.shortcuts')}</span>
               <button
                 type="button"
                 onClick={() => setShortcutsOpen(false)}
@@ -4366,7 +6019,7 @@ export function EditSurface({
                 ×
               </button>
             </div>
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[11px]">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-[12px]">
               {SHORTCUT_ROWS.map(([keys, labelKey]) => (
                 <React.Fragment key={keys}>
                   <dt className="text-right font-mono text-muted-foreground">{keys}</dt>
@@ -4389,10 +6042,18 @@ export function EditSurface({
             if (event.key === 'Escape') setNameDraft(doc.name)
           }}
           title={t('edit.renameHint')}
-          className="min-w-0 max-w-[240px] truncate rounded border border-transparent bg-transparent px-1 py-0.5 text-[13px] font-medium outline-none hover:border-border/60 focus:border-foreground/40"
+          className="min-w-0 max-w-[240px] truncate rounded border border-transparent bg-transparent px-1 py-0.5 text-[14px] font-medium outline-none hover:border-border/60 focus:border-foreground/40"
         />
-        <span className="text-[11px] tabular-nums text-muted-foreground">{timecode(total, fps)}</span>
-        <span className="text-[11px] text-muted-foreground/70">
+        <button
+          type="button"
+          onClick={() => void duplicateTimeline()}
+          title={t('timelines.duplicateTimeline')}
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md border border-border/60 text-muted-foreground hover:bg-foreground/[0.05]"
+        >
+          <Copy className="h-3.5 w-3.5" />
+        </button>
+        <span className="text-[12px] tabular-nums text-muted-foreground">{timecode(total, fps)}</span>
+        <span className="text-[12px] text-muted-foreground/70">
           {save === 'saving'
             ? t('canvas.saving')
             : save === 'error'
@@ -4402,7 +6063,7 @@ export function EditSurface({
                 : ''}
         </span>
         {exportProgress !== null ? (
-          <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
             {t('edit.exporting')}
             <span className="h-1 w-16 overflow-hidden rounded bg-foreground/15">
               <span
@@ -4420,18 +6081,18 @@ export function EditSurface({
               setOutPoint(null)
             }}
             title={t('edit.clearRange')}
-            className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-amber-400/60 bg-amber-400/10 px-1.5 text-[10px] tabular-nums text-amber-600 hover:bg-amber-400/20"
+            className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-amber-400/60 bg-amber-400/10 px-1.5 text-[11px] tabular-nums text-amber-600 hover:bg-amber-400/20"
           >
             {`${(inPoint ?? 0).toFixed(2)}–${(outPoint ?? total).toFixed(2)}s`}
-            <span className="text-[12px] leading-none">×</span>
+            <span className="text-[13px] leading-none">×</span>
           </button>
         ) : null}
-        <label className="ml-auto flex items-center gap-1 text-[11px] text-muted-foreground">
+        <label className="ml-auto flex items-center gap-1 text-[12px] text-muted-foreground">
           {t('edit.aspect')}
           <select
             value={aspectId}
             onChange={(event) => changeAspect(event.target.value)}
-            className="h-7 rounded-md border border-border/60 bg-transparent px-1 text-[11px] tabular-nums outline-none"
+            className="h-7 rounded-md border border-border/60 bg-transparent px-1 text-[12px] tabular-nums outline-none"
             title={`${doc.settings.width}×${doc.settings.height}`}
           >
             {ASPECTS.map((entry) => (
@@ -4449,12 +6110,12 @@ export function EditSurface({
             <button
               type="button"
               title={t('edit.canvasSettings')}
-              className="h-7 shrink-0 rounded-md border border-border/60 px-2 text-[11px] text-muted-foreground hover:bg-foreground/[0.05]"
+              className="h-7 shrink-0 rounded-md border border-border/60 px-2 text-[12px] text-muted-foreground hover:bg-foreground/[0.05]"
             >
               {t('edit.canvas')}
             </button>
           </PopoverTrigger>
-          <PopoverContent align="end" className="w-64 space-y-2 text-[11px]">
+          <PopoverContent align="end" className="w-64 space-y-2 text-[12px]">
             <div className="flex items-center gap-2">
               <span className="w-14 shrink-0 text-muted-foreground">{t('edit.canvasWidth')}</span>
               <input
@@ -4501,7 +6162,7 @@ export function EditSurface({
             <button
               type="button"
               onClick={applyCanvas}
-              className="h-7 w-full rounded-md bg-foreground text-[11px] font-medium text-background hover:bg-foreground/90"
+              className="h-7 w-full rounded-md bg-foreground text-[12px] font-medium text-background hover:bg-foreground/90"
             >
               {t('edit.apply')}
             </button>
@@ -4511,7 +6172,7 @@ export function EditSurface({
           type="button"
           onClick={() => setShortcutsOpen(true)}
           title={t('edit.shortcuts')}
-          className="h-7 w-7 shrink-0 rounded-md border border-border/60 text-[11px] text-muted-foreground hover:bg-foreground/[0.05]"
+          className="h-7 w-7 shrink-0 rounded-md border border-border/60 text-[12px] text-muted-foreground hover:bg-foreground/[0.05]"
         >
           ?
         </button>
@@ -4519,7 +6180,7 @@ export function EditSurface({
           <DropdownMenuTrigger asChild>
             <button
               type="button"
-              className="flex h-7 items-center gap-1.5 rounded-md bg-foreground px-3 text-[12px] font-medium text-background hover:bg-foreground/90 disabled:opacity-40"
+              className="flex h-7 items-center gap-1.5 rounded-md bg-foreground px-3 text-[13px] font-medium text-background hover:bg-foreground/90 disabled:opacity-40"
               disabled={
                 (clipsOf(doc).length === 0 && itemsOf(doc).length === 0) || exportProgress !== null
               }
@@ -4570,7 +6231,7 @@ export function EditSurface({
                   >
                     <div className="flex min-w-0 flex-col">
                       <span>{preset.label}</span>
-                      <span className="whitespace-normal text-[11px] leading-snug text-muted-foreground">
+                      <span className="whitespace-normal text-[12px] leading-snug text-muted-foreground">
                         {preset.hint}
                       </span>
                     </div>
@@ -4595,8 +6256,21 @@ export function EditSurface({
               <Clapperboard className="mt-0.5 h-4 w-4" />
               <div className="flex min-w-0 flex-col">
                 <span>{t('edit.jianying')}</span>
-                <span className="whitespace-normal text-[11px] leading-snug text-muted-foreground">
+                <span className="whitespace-normal text-[12px] leading-snug text-muted-foreground">
                   {t('edit.jianyingHint')}
+                </span>
+              </div>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="items-start"
+              disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
+              onSelect={() => void exportJianyingOtio()}
+            >
+              <Package className="mt-0.5 h-4 w-4" />
+              <div className="flex min-w-0 flex-col">
+                <span>{t('edit.jianyingOtio')}</span>
+                <span className="whitespace-normal text-[12px] leading-snug text-muted-foreground">
+                  {t('edit.jianyingOtioHint')}
                 </span>
               </div>
             </DropdownMenuItem>
@@ -4608,7 +6282,7 @@ export function EditSurface({
               <FileCode className="mt-0.5 h-4 w-4" />
               <div className="flex min-w-0 flex-col">
                 <span>{t('edit.exportProject')}</span>
-                <span className="whitespace-normal text-[11px] leading-snug text-muted-foreground">
+                <span className="whitespace-normal text-[12px] leading-snug text-muted-foreground">
                   {t('edit.exportProjectHint')}
                 </span>
               </div>
@@ -4620,7 +6294,7 @@ export function EditSurface({
       {external !== null ? (
         <button
           type="button"
-          className="flex h-8 shrink-0 items-center gap-2 border-b border-border/60 bg-foreground/[0.04] px-3 text-[11px] hover:bg-foreground/[0.07]"
+          className="flex h-8 shrink-0 items-center gap-2 border-b border-border/60 bg-foreground/[0.04] px-3 text-[12px] hover:bg-foreground/[0.07]"
           onClick={() => {
             void window.electronAPI
               .readFile(path)
@@ -4644,7 +6318,7 @@ export function EditSurface({
                 key={entry.id}
                 type="button"
                 onClick={() => setTab(entry.id)}
-                className={`flex h-12 w-full flex-col items-center justify-center gap-1 rounded-md text-[10px] ${
+                className={`flex h-12 w-full flex-col items-center justify-center gap-1 rounded-md text-[11px] ${
                   tab === entry.id
                     ? 'bg-foreground/[0.08] text-foreground'
                     : 'text-muted-foreground hover:bg-foreground/[0.04]'
@@ -4659,7 +6333,7 @@ export function EditSurface({
           {tab === 'media' ? (
             <>
               <div className="flex shrink-0 items-center gap-1.5 px-2 py-2">
-                <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/60 px-2 text-[11px] text-muted-foreground">
+                <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/60 px-2 text-[12px] text-muted-foreground">
                   <Search className="h-3 w-3 shrink-0" />
                   <input
                     value={query}
@@ -4681,13 +6355,18 @@ export function EditSurface({
               {/* The selected clip's own sound. A video carries it inside the file; separating it
                   moves it to an audio track so picture and sound can be trimmed apart. */}
               {audioClip && !IMAGE.test(audioClip.src) ? (
-                <div className="shrink-0 space-y-1.5 border-b border-border/60 px-2 pb-2 text-[11px]">
+                <div
+                  className={`shrink-0 space-y-1.5 border-b border-border/60 px-2 pb-2 text-[12px] ${
+                    audioLocked ? 'pointer-events-none opacity-50' : ''
+                  }`}
+                  title={audioLocked ? t('edit.trackLocked') : undefined}
+                >
                   <div className="flex items-center gap-1.5">
                     <span className="min-w-0 flex-1 truncate" title={audioClip.src}>
                       {nameOf(audioClip.src)}
                     </span>
                     {audioOnSoundTrack ? (
-                      <span className="shrink-0 rounded bg-foreground/[0.06] px-1.5 py-0.5 text-[9px] text-muted-foreground">
+                      <span className="shrink-0 rounded bg-foreground/[0.06] px-1.5 py-0.5 text-[11px] text-muted-foreground">
                         {t('edit.audioClip')}
                       </span>
                     ) : (
@@ -4755,7 +6434,7 @@ export function EditSurface({
                       title={t('edit.fadeOut')}
                       className={`${inputClass} w-12`}
                     />
-                    <span className="shrink-0 text-[9px] text-muted-foreground">s</span>
+                    <span className="shrink-0 text-[11px] text-muted-foreground">s</span>
                   </div>
                   {/* Ducking: analyse the chosen track, bake the result as keyframes. */}
                   {duckingCandidates.length > 0 ? (
@@ -4791,7 +6470,7 @@ export function EditSurface({
                           type="button"
                           disabled={duckingBusy || !duckingSourceId}
                           onClick={() => void applyDucking()}
-                          className="flex h-6 items-center gap-1 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05] disabled:opacity-40"
+                          className="flex h-6 items-center gap-1 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05] disabled:opacity-40"
                         >
                           {duckingBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
                           {audioClip.ducking ? t('edit.duckingRedo') : t('edit.duckingApply')}
@@ -4800,7 +6479,7 @@ export function EditSurface({
                           <button
                             type="button"
                             onClick={clearDucking}
-                            className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                            className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                           >
                             {t('edit.duckingClear')}
                           </button>
@@ -4816,7 +6495,7 @@ export function EditSurface({
                     <button
                       type="button"
                       onClick={recordAutomationPoint}
-                      className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                      className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                     >
                       {t('edit.volumePointAdd')}
                     </button>
@@ -4824,12 +6503,12 @@ export function EditSurface({
                       <button
                         type="button"
                         onClick={() => commitAutomation(undefined)}
-                        className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                        className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                       >
                         {t('edit.volumePointClear')}
                       </button>
                     ) : null}
-                    <span className="text-[9px] tabular-nums text-muted-foreground">
+                    <span className="text-[11px] tabular-nums text-muted-foreground">
                       {automationPoints.length} pts
                     </span>
                   </div>
@@ -4838,7 +6517,7 @@ export function EditSurface({
                       {automationPoints.map((point) => (
                         <span
                           key={point.time}
-                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] tabular-nums ${
+                          className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] tabular-nums ${
                             Math.abs(point.time - clipLocal) <= 0.02
                               ? 'border-foreground/60 bg-foreground/[0.08]'
                               : 'border-border/60'
@@ -4889,7 +6568,7 @@ export function EditSurface({
                       type="button"
                       disabled={beatBusy}
                       onClick={() => void cutOnBeats()}
-                      className="flex h-6 items-center gap-1 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05] disabled:opacity-40"
+                      className="flex h-6 items-center gap-1 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05] disabled:opacity-40"
                       title={t('edit.beatsHint')}
                     >
                       {beatBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
@@ -4907,7 +6586,7 @@ export function EditSurface({
                       type="button"
                       disabled={beatBusy}
                       onClick={() => void arrangeOnBeats()}
-                      className="flex h-6 items-center gap-1 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05] disabled:opacity-40"
+                      className="flex h-6 items-center gap-1 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05] disabled:opacity-40"
                       title={t('edit.arrangeHint')}
                     >
                       {t('edit.arrangeApply')}
@@ -4923,12 +6602,12 @@ export function EditSurface({
                       <Film className="h-5 w-5" />
                     </div>
                     <div className="space-y-1">
-                      <div className="text-[12px]">{t('edit.noMedia')}</div>
-                      <div className="text-[10px] leading-relaxed text-muted-foreground">{t('edit.dropHint')}</div>
+                      <div className="text-[13px]">{t('edit.noMedia')}</div>
+                      <div className="text-[11px] leading-relaxed text-muted-foreground">{t('edit.dropHint')}</div>
                     </div>
                     <button
                       type="button"
-                      className="h-7 rounded-md border border-border/60 px-3 text-[11px] hover:bg-foreground/[0.05]"
+                      className="h-7 rounded-md border border-border/60 px-3 text-[12px] hover:bg-foreground/[0.05]"
                       onClick={() => void pickMedia()}
                     >
                       {t('edit.importMedia')}
@@ -4958,7 +6637,7 @@ export function EditSurface({
                               {AUDIO.test(src) ? <Music2 className="h-4 w-4" /> : <Film className="h-4 w-4" />}
                             </span>
                           )}
-                          <span className="absolute inset-x-0 bottom-0 truncate bg-black/55 px-1 py-0.5 text-left text-[9px] text-white">
+                          <span className="absolute inset-x-0 bottom-0 truncate bg-black/55 px-1 py-0.5 text-left text-[11px] text-white">
                             {nameOf(src)}
                           </span>
                         </button>
@@ -4982,7 +6661,7 @@ export function EditSurface({
                     key={preset}
                     type="button"
                     onClick={() => addTextOverlay(preset)}
-                    className="h-7 rounded-md border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                    className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05]"
                   >
                     + {label}
                   </button>
@@ -4991,14 +6670,14 @@ export function EditSurface({
                 <button
                   type="button"
                   onClick={() => srtInput.current?.click()}
-                  className="h-7 rounded-md border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                  className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05]"
                 >
                   {t('edit.importSrt')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void exportSubtitles()}
-                  className="h-7 rounded-md border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                  className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05]"
                 >
                   {t('edit.exportSubtitles')}
                 </button>
@@ -5008,7 +6687,7 @@ export function EditSurface({
                   onClick={() => void autoCaption()}
                   disabled={captionBusy}
                   title={t('edit.autoCaptionHint')}
-                  className="h-7 rounded-md border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05] disabled:opacity-50"
+                  className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05] disabled:opacity-50"
                 >
                   {captionBusy ? t('edit.captionBusy') : t('edit.autoCaption')}
                 </button>
@@ -5017,27 +6696,27 @@ export function EditSurface({
                     <button
                       type="button"
                       title={t('edit.voiceHint')}
-                      className="h-7 rounded-md border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                      className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05]"
                     >
                       {t('edit.voiceOver')}
                     </button>
                   </PopoverTrigger>
                   <PopoverContent align="start" className="w-80 space-y-2 p-3">
-                    <div className="text-[12px] font-medium">{t('edit.voiceTitle')}</div>
+                    <div className="text-[13px] font-medium">{t('edit.voiceTitle')}</div>
                     <textarea
                       value={voiceText}
                       onChange={(event) => setVoiceText(event.target.value)}
                       placeholder={t('edit.voicePlaceholder')}
                       rows={3}
-                      className="w-full resize-y rounded-md border border-border/60 bg-transparent px-2 py-1.5 text-[12px] outline-none placeholder:text-muted-foreground/70"
+                      className="w-full resize-y rounded-md border border-border/60 bg-transparent px-2 py-1.5 text-[13px] outline-none placeholder:text-muted-foreground/70"
                     />
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
                       <span className="text-muted-foreground">{t('edit.voiceVoice')}</span>
                       {ttsProviderId === 'bailian' ? (
                         <select
                           value={voiceId}
                           onChange={(event) => setVoiceId(event.target.value)}
-                          className="max-w-[150px] rounded border border-border/60 bg-transparent px-1 py-0.5 text-[11px] outline-none"
+                          className="max-w-[150px] rounded border border-border/60 bg-transparent px-1 py-0.5 text-[12px] outline-none"
                         >
                           {bailianVoices(ttsModel).map((voice) => (
                             <option key={voice.id} value={voice.id}>
@@ -5053,13 +6732,13 @@ export function EditSurface({
                           value={voiceId}
                           onChange={(event) => setVoiceId(event.target.value)}
                           placeholder="alloy"
-                          className="w-[110px] rounded border border-border/60 bg-transparent px-1 py-0.5 text-[11px] outline-none"
+                          className="w-[110px] rounded border border-border/60 bg-transparent px-1 py-0.5 text-[12px] outline-none"
                         />
                       ) : (
                         <select
                           value={voiceId}
                           onChange={(event) => setVoiceId(event.target.value)}
-                          className="max-w-[150px] rounded border border-border/60 bg-transparent px-1 py-0.5 text-[11px] outline-none"
+                          className="max-w-[150px] rounded border border-border/60 bg-transparent px-1 py-0.5 text-[12px] outline-none"
                         >
                           {TTS_VOICES.map((voice) => (
                             <option key={voice.id} value={voice.id}>
@@ -5072,7 +6751,7 @@ export function EditSurface({
                       <select
                         value={voiceSpeed}
                         onChange={(event) => setVoiceSpeed(event.target.value)}
-                        className="rounded border border-border/60 bg-transparent px-1 py-0.5 text-[11px] outline-none"
+                        className="rounded border border-border/60 bg-transparent px-1 py-0.5 text-[12px] outline-none"
                       >
                         {['0.8', '0.9', '1', '1.1', '1.2', '1.5', '1.8'].map((speed) => (
                           <option key={speed} value={speed}>
@@ -5085,7 +6764,7 @@ export function EditSurface({
                       type="button"
                       onClick={() => void generateVoice()}
                       disabled={voiceBusy || !voiceText.trim()}
-                      className="h-7 w-full rounded-md bg-foreground px-2 text-[12px] font-medium text-background hover:bg-foreground/90 disabled:opacity-40"
+                      className="h-7 w-full rounded-md bg-foreground px-2 text-[13px] font-medium text-background hover:bg-foreground/90 disabled:opacity-40"
                     >
                       {voiceBusy ? t('edit.voiceBusy') : t('edit.voiceGenerate')}
                     </button>
@@ -5125,7 +6804,7 @@ export function EditSurface({
                 ))}
               </div>
               {/* Subtitle batches: shift, find/replace, dedupe and one style for every line. */}
-              <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 pb-1 text-[10px]">
+              <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 pb-1 text-[11px]">
                 <input
                   value={subtitleFrom}
                   onChange={(event) => setSubtitleFrom(event.target.value)}
@@ -5198,7 +6877,7 @@ export function EditSurface({
               </div>
               <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
                 {textOverlays.length === 0 ? (
-                  <div className="px-2 py-6 text-center text-[11px] text-muted-foreground">
+                  <div className="px-2 py-6 text-center text-[12px] text-muted-foreground">
                     {t('edit.noOverlays')}
                   </div>
                 ) : (
@@ -5211,14 +6890,14 @@ export function EditSurface({
                       onKeyDown={(event) => {
                         if (event.key === 'Enter' || event.key === ' ') setSelectedOverlay(overlay.id)
                       }}
-                      className={`mt-1 cursor-pointer rounded-md border px-2 py-1.5 text-[11px] ${
-                        selectedOverlay === overlay.id
+                      className={`mt-1 cursor-pointer rounded-md border px-2 py-1.5 text-[12px] ${
+                        selectedOverlays.includes(overlay.id)
                           ? 'border-foreground/40 bg-foreground/[0.08]'
                           : 'border-border/60 hover:bg-foreground/[0.04]'
                       }`}
                     >
                       <div className="truncate">{overlay.text || t('edit.overlayText')}</div>
-                      <div className="text-[9px] tabular-nums text-muted-foreground">
+                      <div className="text-[11px] tabular-nums text-muted-foreground">
                         {overlay.start.toFixed(2)}s · {overlay.duration.toFixed(2)}s
                         {overlay.preset ? ` · ${TEXT_PRESETS[overlay.preset].label}` : ''}
                       </div>
@@ -5226,18 +6905,32 @@ export function EditSurface({
                   ))
                 )}
                 {textSelected ? (
-                  <OverlayInspector
-                    overlay={textSelected}
-                    onChange={(patch) => {
-                      const current = docRef.current
-                      if (current) commit(updateOverlay(current, textSelected.id, patch))
-                    }}
-                    onRemove={() => {
-                      const current = docRef.current
-                      if (current) commit(removeOverlay(current, textSelected.id))
-                      setSelectedOverlay(null)
-                    }}
-                  />
+                  textSelectedLocked ? (
+                    <div className="mt-2 rounded-md border border-border/60 bg-foreground/[0.02] px-2 py-2 text-[12px] text-muted-foreground">
+                      {t('edit.trackLocked')}
+                    </div>
+                  ) : (
+                    <OverlayInspector
+                      overlay={textSelected}
+                      inheritedStyle={trackOfItem(doc, textSelected.id)?.style}
+                      onChange={(patch) => {
+                        const current = docRef.current
+                        if (current && !overlayLocked(current, textSelected.id)) {
+                          commit(updateOverlay(current, textSelected.id, patch))
+                        }
+                      }}
+                      onRemove={() => {
+                        const current = docRef.current
+                        if (!current) return
+                        if (overlayLocked(current, textSelected.id)) {
+                          toast.error(t('edit.trackLocked'))
+                          return
+                        }
+                        commit(removeOverlay(current, textSelected.id))
+                        setSelectedOverlay(null)
+                      }}
+                    />
+                  )
                 ) : null}
               </div>
             </>
@@ -5247,7 +6940,7 @@ export function EditSurface({
                 <select
                   value={pipSource}
                   onChange={(event) => setPipSource(event.target.value)}
-                  className="h-7 min-w-0 flex-1 rounded-md border border-border/60 bg-transparent px-1 text-[11px] outline-none"
+                  className="h-7 min-w-0 flex-1 rounded-md border border-border/60 bg-transparent px-1 text-[12px] outline-none"
                 >
                   {assets
                     .filter((src) => VIDEO.test(src) || IMAGE.test(src))
@@ -5261,18 +6954,54 @@ export function EditSurface({
                   type="button"
                   disabled={!pipSource}
                   onClick={() => addPipOverlay(pipSource)}
-                  className="h-7 shrink-0 rounded-md border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05] disabled:opacity-40"
+                  className="h-7 shrink-0 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05] disabled:opacity-40"
                 >
                   + {t('edit.pip')}
                 </button>
               </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 pb-2">
+                {(
+                  [
+                    ['rect', 'edit.shapeRect'],
+                    ['ellipse', 'edit.shapeEllipse'],
+                    ['line', 'edit.shapeLine'],
+                    ['arrow', 'edit.shapeArrow'],
+                  ] as const
+                ).map(([kind, label]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => addShapeOverlay(kind)}
+                    className="h-6 rounded border border-border/60 px-1.5 text-[11px] hover:bg-foreground/[0.05]"
+                  >
+                    + {t(label)}
+                  </button>
+                ))}
+                <select
+                  value=""
+                  onChange={(event) => {
+                    if (event.target.value) addMotionOverlay(event.target.value)
+                  }}
+                  className={`${inputClass} ml-auto w-[110px]`}
+                  title={t('edit.addMotion')}
+                >
+                  <option value="" disabled>
+                    + {t('edit.addMotion')}
+                  </option>
+                  {BUILTIN_MOTION_IDS.map((id) => (
+                    <option key={id} value={id}>
+                      {id.replace(/^builtin\//, '')}
+                    </option>
+                  ))}
+                </select>
+              </div>
               <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
-                {mediaOverlays.length === 0 ? (
-                  <div className="px-2 py-6 text-center text-[11px] text-muted-foreground">
+                {graphicOverlays.length === 0 ? (
+                  <div className="px-2 py-6 text-center text-[12px] text-muted-foreground">
                     {t('edit.noPip')}
                   </div>
                 ) : (
-                  mediaOverlays.map((overlay) => (
+                  graphicOverlays.map((overlay) => (
                     <div
                       key={overlay.id}
                       role="button"
@@ -5281,42 +7010,64 @@ export function EditSurface({
                       onKeyDown={(event) => {
                         if (event.key === 'Enter' || event.key === ' ') setSelectedOverlay(overlay.id)
                       }}
-                      className={`mt-1 cursor-pointer rounded-md border px-2 py-1.5 text-[11px] ${
-                        selectedOverlay === overlay.id
+                      className={`mt-1 cursor-pointer rounded-md border px-2 py-1.5 text-[12px] ${
+                        selectedOverlays.includes(overlay.id)
                           ? 'border-foreground/40 bg-foreground/[0.08]'
                           : 'border-border/60 hover:bg-foreground/[0.04]'
                       }`}
                     >
-                      <div className="truncate">{nameOf(overlay.src ?? '')}</div>
-                      <div className="text-[9px] tabular-nums text-muted-foreground">
+                      <div className="truncate">
+                        {overlay.kind === 'media'
+                          ? nameOf(overlay.src ?? '')
+                          : overlay.kind === 'motion'
+                            ? `Motion · ${overlay.componentId ?? ''}`
+                            : overlay.kind === 'shape'
+                              ? overlay.shape ?? t('edit.overlayTrack')
+                              : nameOf(overlay.src ?? '')}
+                      </div>
+                      <div className="text-[11px] tabular-nums text-muted-foreground">
                         {overlay.start.toFixed(2)}s · {overlay.duration.toFixed(2)}s
                       </div>
                     </div>
                   ))
                 )}
                 {mediaSelected ? (
-                  <OverlayInspector
-                    overlay={mediaSelected}
-                    onChange={(patch) => {
-                      const current = docRef.current
-                      if (current) commit(updateOverlay(current, mediaSelected.id, patch))
-                    }}
-                    onLiveChange={(patch) => {
-                      const current = docRef.current
-                      if (!current) return
-                      if (!gestureStart.current) gestureStart.current = current
-                      setDoc(updateOverlay(current, mediaSelected.id, patch))
-                    }}
-                    onLiveEnd={() => {
-                      const current = docRef.current
-                      if (current) commit(current)
-                    }}
-                    onRemove={() => {
-                      const current = docRef.current
-                      if (current) commit(removeOverlay(current, mediaSelected.id))
-                      setSelectedOverlay(null)
-                    }}
-                  />
+                  graphicSelectedLocked ? (
+                    <div className="mt-2 rounded-md border border-border/60 bg-foreground/[0.02] px-2 py-2 text-[12px] text-muted-foreground">
+                      {t('edit.trackLocked')}
+                    </div>
+                  ) : (
+                    <OverlayInspector
+                      overlay={mediaSelected}
+                      inheritedStyle={trackOfItem(doc, mediaSelected.id)?.style}
+                      onChange={(patch) => {
+                        const current = docRef.current
+                        if (current && !overlayLocked(current, mediaSelected.id)) {
+                          commit(updateOverlay(current, mediaSelected.id, patch))
+                        }
+                      }}
+                      onLiveChange={(patch) => {
+                        const current = docRef.current
+                        if (!current || overlayLocked(current, mediaSelected.id)) return
+                        if (!gestureStart.current) gestureStart.current = current
+                        setDoc(updateOverlay(current, mediaSelected.id, patch))
+                      }}
+                      onLiveEnd={() => {
+                        const current = docRef.current
+                        if (current) commit(current)
+                      }}
+                      onRemove={() => {
+                        const current = docRef.current
+                        if (!current) return
+                        if (overlayLocked(current, mediaSelected.id)) {
+                          toast.error(t('edit.trackLocked'))
+                          return
+                        }
+                        commit(removeOverlay(current, mediaSelected.id))
+                        setSelectedOverlay(null)
+                      }}
+                    />
+                  )
                 ) : null}
               </div>
             </>
@@ -5324,8 +7075,8 @@ export function EditSurface({
         </div>
 
         {/* Player over its transport bar. */}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex h-8 shrink-0 items-center border-b border-border/60 px-3 text-[11px] text-muted-foreground">
+        <div ref={playerRef} className="flex min-w-0 flex-1 flex-col bg-background">
+          <div className="flex h-8 shrink-0 items-center border-b border-border/60 px-3 text-[12px] text-muted-foreground">
             {t('edit.player')}
           </div>
           <div className="flex min-h-0 flex-1 items-center justify-center bg-black/50 p-3">
@@ -5341,6 +7092,7 @@ export function EditSurface({
                 playing={playing}
                 urlOf={urlOf}
                 selectedOverlay={selectedOverlay}
+                selectedOverlays={selectedOverlays}
                 onSelectOverlay={setSelectedOverlay}
                 motionOf={motionOf}
                 onOverlayBox={(id, box) => {
@@ -5352,7 +7104,7 @@ export function EditSurface({
                 onOverlayBoxEnd={() => commitGesture(docRef.current)}
               />
               {total === 0 ? (
-                <div className="pointer-events-none absolute inset-0 grid place-items-center text-[11px] text-muted-foreground">
+                <div className="pointer-events-none absolute inset-0 grid place-items-center text-[12px] text-muted-foreground">
                   {t('edit.importToStart')}
                 </div>
               ) : null}
@@ -5360,8 +7112,8 @@ export function EditSurface({
           </div>
 
           <div className="flex h-12 shrink-0 items-center gap-3 border-t border-border/60 px-3">
-            <span className="text-[11px] tabular-nums text-foreground/80">{timecode(playhead, fps)}</span>
-            <span className="text-[11px] tabular-nums text-muted-foreground">/ {timecode(total, fps)}</span>
+            <span className="text-[12px] tabular-nums text-foreground/80">{timecode(playhead, fps)}</span>
+            <span className="text-[12px] tabular-nums text-muted-foreground">/ {timecode(total, fps)}</span>
             <div className="mx-auto flex items-center gap-1">
               <button
                 type="button"
@@ -5388,9 +7140,38 @@ export function EditSurface({
               </button>
             </div>
             <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
-              <Volume2 className="h-3.5 w-3.5" />
-              <button type="button" className="grid h-7 w-7 place-items-center rounded hover:bg-foreground/[0.06]" title={t('edit.fullscreen')}>
-                <Maximize2 className="h-3.5 w-3.5" />
+              <button
+                type="button"
+                onClick={togglePreviewMute}
+                className="grid h-7 w-7 place-items-center rounded hover:bg-foreground/[0.06]"
+                title={previewVolume > 0 ? t('edit.mute') : t('edit.unmute')}
+              >
+                {previewVolume > 0 ? (
+                  <Volume2 className="h-3.5 w-3.5" />
+                ) : (
+                  <VolumeX className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={Math.round(previewVolume * 100)}
+                onChange={(event) => {
+                  const next = Number(event.target.value) / 100
+                  if (next > 0) lastPreviewVolume.current = next
+                  setPreviewVolume(next)
+                }}
+                title={t('edit.volume')}
+                className="h-1 w-16 accent-foreground"
+              />
+              <button
+                type="button"
+                onClick={toggleFullscreen}
+                className="grid h-7 w-7 place-items-center rounded hover:bg-foreground/[0.06]"
+                title={isFullscreen ? t('edit.exitFullscreen') : t('edit.fullscreen')}
+              >
+                {isFullscreen ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
               </button>
             </div>
           </div>
@@ -5404,7 +7185,7 @@ export function EditSurface({
                 key={entry.id}
                 type="button"
                 onClick={() => setInspectorTab(entry.id)}
-                className={`flex h-12 w-full flex-col items-center justify-center gap-1 rounded-md text-[10px] ${
+                className={`flex h-12 w-full flex-col items-center justify-center gap-1 rounded-md text-[11px] ${
                   inspectorTab === entry.id
                     ? 'bg-foreground/[0.08] text-foreground'
                     : 'text-muted-foreground hover:bg-foreground/[0.04]'
@@ -5416,19 +7197,48 @@ export function EditSurface({
             ))}
           </div>
 
-          {inspectorTab === 'adjust' ? (
+          {audioLocked && !selectedMotionOverlay ? (
+            <div className="flex flex-1 items-center justify-center px-4 text-center text-[12px] leading-relaxed text-muted-foreground">
+              {t('edit.trackLocked')}
+            </div>
+          ) : inspectorTab === 'adjust' ? (
             <div className="flex min-h-0 flex-1 flex-col">
               {selectedMotionOverlay ? (
                 <div className="flex min-h-0 flex-1 flex-col">
-                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2 py-2 text-[11px]">
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2 py-2 text-[12px]">
                     <span className="min-w-0 truncate">Motion · {selectedMotionOverlay.componentId}</span>
                     {selectedMotionOverlay.params ? (
-                      <span className="shrink-0 text-[10px] text-muted-foreground">
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
                         {Object.keys(selectedMotionOverlay.params).length} 参数
                       </span>
                     ) : null}
                   </div>
-                  <div className="min-h-0 flex-1 space-y-2 overflow-auto px-3 py-2 text-[11px]">
+                  <div className="min-h-0 flex-1 space-y-2 overflow-auto px-3 py-2 text-[12px]">
+                    <label className="flex items-center gap-2">
+                      <span className="w-20 shrink-0 text-muted-foreground">{t('edit.blendMode')}</span>
+                      <select
+                        value={selectedMotionOverlay.blendMode ?? 'normal'}
+                        onChange={(event) => {
+                          const currentDoc = docRef.current
+                          if (!currentDoc) return
+                          commit(
+                            updateOverlay(currentDoc, selectedMotionOverlay.id, {
+                              blendMode:
+                                event.target.value === 'normal'
+                                  ? undefined
+                                  : (event.target.value as BlendMode),
+                            }),
+                          )
+                        }}
+                        className={`${inputClass} min-w-0 flex-1`}
+                      >
+                        {(Object.keys(BLEND_MODES) as BlendMode[]).map((mode) => (
+                          <option key={mode} value={mode}>
+                            {t(`edit.blend.${mode}`)}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
                     {!selectedMotionManifest ? (
                       <p className="text-muted-foreground">组件 manifest 未找到，检查 templates/{selectedMotionOverlay.componentId}/component.json。</p>
                     ) : (
@@ -5439,6 +7249,10 @@ export function EditSurface({
                           const parsed = parseMotionParamValue(def, next)
                           if (parsed.error || parsed.value === undefined) return
                           const currentDoc = docRef.current ?? doc
+                          if (overlayLocked(currentDoc, selectedMotionOverlay.id)) {
+                            toast.error(t('edit.trackLocked'))
+                            return
+                          }
                           commit(
                             updateOverlay(currentDoc, selectedMotionOverlay.id, {
                               params: { ...(selectedMotionOverlay.params ?? {}), [def.key]: parsed.value },
@@ -5484,7 +7298,7 @@ export function EditSurface({
                                 defaultValue={def.type === 'list' && Array.isArray(value) ? JSON.stringify(value) : String(value)}
                                 rows={def.type === 'list' ? 3 : 2}
                                 onBlur={(event) => commitValue(event.target.value)}
-                                className="w-full resize-y rounded border border-border/60 bg-transparent px-2 py-1 text-[11px] outline-none focus:border-foreground/40"
+                                className="w-full resize-y rounded border border-border/60 bg-transparent px-2 py-1 text-[12px] outline-none focus:border-foreground/40"
                               />
                             </label>
                           )
@@ -5542,19 +7356,269 @@ export function EditSurface({
                 </div>
               ) : audioClip ? (
                 <>
-                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2 py-2 text-[11px]">
+                  <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2 py-2 text-[12px]">
                     <span className="min-w-0 truncate" title={audioClip.src}>
                       {nameOf(audioClip.src)}
                     </span>
                     <button
                       type="button"
                       onClick={resetTransform}
-                      className="shrink-0 rounded border border-border/60 px-1.5 py-0.5 text-[10px] hover:bg-foreground/[0.05]"
+                      className="shrink-0 rounded border border-border/60 px-1.5 py-0.5 text-[11px] hover:bg-foreground/[0.05]"
                     >
                       {t('edit.resetTransform')}
                     </button>
                   </div>
                   <div className="min-h-0 flex-1 space-y-2 overflow-auto px-3 py-2">
+                    <div className="flex items-center gap-2">
+                      <span className="w-16 shrink-0 text-muted-foreground">{t('edit.blendMode')}</span>
+                      <select
+                        value={audioClip.blendMode ?? 'normal'}
+                        onChange={(event) => {
+                          const currentDoc = docRef.current
+                          if (!currentDoc || !audioClip) return
+                          commit(
+                            setClipBlendMode(
+                              currentDoc,
+                              audioClip.id,
+                              event.target.value === 'normal'
+                                ? undefined
+                                : (event.target.value as BlendMode),
+                            ),
+                          )
+                        }}
+                        className={inputClass}
+                      >
+                        {(Object.keys(BLEND_MODES) as BlendMode[]).map((mode) => (
+                          <option key={mode} value={mode}>
+                            {t(`edit.blend.${mode}`)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {takeSourcesOf(audioClip).length > 1 || assets.length > 0 ? (
+                      <div className="space-y-1 rounded border border-border/50 p-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">{t('edit.takes')}</span>
+                          <select
+                            value=""
+                            onChange={(event) => {
+                              const src = event.target.value
+                              if (!src) return
+                              addTake(src)
+                            }}
+                            className={`${inputClass} w-24`}
+                          >
+                            <option value="">{t('edit.addTake')}</option>
+                            {assets
+                              .filter(
+                                (asset) =>
+                                  !takeSourcesOf(audioClip).some(
+                                    (src) => absolute(workspaceRoot, src) === asset,
+                                  ),
+                              )
+                              .map((asset) => (
+                                <option key={asset} value={asset}>
+                                  {nameOf(asset)}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                        <div className="space-y-1">
+                          {takeSourcesOf(audioClip).map((src) => {
+                            const active = src === audioClip.src
+                            return (
+                              <div
+                                key={src}
+                                className={`flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] ${
+                                  active
+                                    ? 'border-foreground/50 bg-foreground/[0.06]'
+                                    : 'border-border/50'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => switchTake(src)}
+                                  disabled={active}
+                                  title={src}
+                                  className="min-w-0 flex-1 truncate text-left disabled:cursor-default"
+                                >
+                                  {nameOf(src)}
+                                </button>
+                                {active ? (
+                                  <span className="shrink-0 text-muted-foreground">
+                                    {t('edit.takeActive')}
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => removeTake(src)}
+                                    title={t('edit.takeRemove')}
+                                    className="shrink-0 text-muted-foreground hover:text-foreground"
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    ) : null}
+                    {audioClip.generation ? (
+                      <div className="space-y-1 rounded border border-border/50 p-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-muted-foreground">{t('edit.generation')}</span>
+                          <button
+                            type="button"
+                            onClick={clearGeneration}
+                            className="text-[11px] text-muted-foreground hover:underline"
+                          >
+                            {t('edit.clear')}
+                          </button>
+                        </div>
+                        {audioClip.generation.model ? (
+                          <div className="truncate text-[11px]" title={audioClip.generation.model}>
+                            <span className="text-muted-foreground">
+                              {t('edit.generationModel')}
+                            </span>{' '}
+                            {audioClip.generation.model}
+                          </div>
+                        ) : null}
+                        {audioClip.generation.prompt ? (
+                          <div className="max-h-24 overflow-auto whitespace-pre-wrap text-[11px] leading-snug">
+                            {audioClip.generation.prompt}
+                          </div>
+                        ) : null}
+                        {audioClip.generation.params &&
+                        Object.keys(audioClip.generation.params).length > 0 ? (
+                          <div
+                            className="truncate font-mono text-[10px] text-muted-foreground"
+                            title={JSON.stringify(audioClip.generation.params)}
+                          >
+                            {JSON.stringify(audioClip.generation.params)}
+                          </div>
+                        ) : null}
+                        {audioClip.generation.references?.length ? (
+                          <div
+                            className="truncate text-[11px] text-muted-foreground"
+                            title={audioClip.generation.references.join(', ')}
+                          >
+                            {t('edit.generationReferences')}:{' '}
+                            {audioClip.generation.references.map((ref) => nameOf(ref)).join(', ')}
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    {/* Clip markers: notes pinned to source time, independent of where the clip sits. */}
+                    <div className="space-y-1 rounded border border-border/50 p-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-muted-foreground">{t('edit.clipMarkers')}</span>
+                        <button
+                          type="button"
+                          onClick={addMarkerAtPlayhead}
+                          className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                        >
+                          + {t('edit.clipMarkerAdd')}
+                        </button>
+                      </div>
+                      {clipMarkersOf(audioClip).length > 0 ? (
+                        <div className="space-y-1">
+                          {clipMarkersOf(audioClip).map((marker) => (
+                            <div key={marker.id} className="space-y-1 rounded border border-border/50 p-1">
+                              <div className="flex items-center gap-1">
+                                <select
+                                  value={marker.color ?? ''}
+                                  onChange={(event) =>
+                                    changeClipMarker(marker.id, {
+                                      color:
+                                        event.target.value === ''
+                                          ? null
+                                          : (event.target.value as ClipMarkerColor),
+                                    })
+                                  }
+                                  className={`${inputClass} w-16`}
+                                  title={t('edit.clipMarkerColor')}
+                                >
+                                  <option value="">{t('edit.clipMarkerNoColor')}</option>
+                                  {CLIP_MARKER_COLORS.map((color) => (
+                                    <option key={color} value={color}>
+                                      {t(`edit.markerColor.${color}`)}
+                                    </option>
+                                  ))}
+                                </select>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={0.1}
+                                  key={`${marker.id}-${marker.time}`}
+                                  defaultValue={marker.time}
+                                  onBlur={(event) => {
+                                    const value = Number(event.target.value)
+                                    if (Number.isFinite(value) && value >= 0 && value !== marker.time) {
+                                      changeClipMarker(marker.id, { time: value })
+                                    }
+                                  }}
+                                  className={`${inputClass} w-14`}
+                                  title={t('edit.clipMarkerTime')}
+                                />
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={0.1}
+                                  key={`${marker.id}-d-${marker.duration ?? ''}`}
+                                  defaultValue={marker.duration ?? ''}
+                                  placeholder="—"
+                                  onBlur={(event) => {
+                                    const raw = event.target.value.trim()
+                                    const next = raw === '' ? null : Number(raw)
+                                    if (next !== null && (!Number.isFinite(next) || next <= 0)) return
+                                    if (next !== (marker.duration ?? null)) {
+                                      changeClipMarker(marker.id, { duration: next })
+                                    }
+                                  }}
+                                  className={`${inputClass} w-14`}
+                                  title={t('edit.clipMarkerDuration')}
+                                />
+                                <input
+                                  type="text"
+                                  key={`${marker.id}-n-${marker.name ?? ''}`}
+                                  defaultValue={marker.name ?? ''}
+                                  placeholder={t('edit.clipMarkerName')}
+                                  onBlur={(event) => {
+                                    const value = event.target.value.trim()
+                                    if (value !== (marker.name ?? '')) {
+                                      changeClipMarker(marker.id, { name: value || null })
+                                    }
+                                  }}
+                                  className={`${inputClass} min-w-0 flex-1`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => removeMarkerOfClip(marker.id)}
+                                  title={t('edit.clipMarkerRemove')}
+                                  className="shrink-0 text-muted-foreground hover:text-foreground"
+                                >
+                                  ×
+                                </button>
+                              </div>
+                              <input
+                                type="text"
+                                key={`${marker.id}-c-${marker.comment ?? ''}`}
+                                defaultValue={marker.comment ?? ''}
+                                placeholder={t('edit.clipMarkerComment')}
+                                onBlur={(event) => {
+                                  const value = event.target.value.trim()
+                                  if (value !== (marker.comment ?? '')) {
+                                    changeClipMarker(marker.id, { comment: value || null })
+                                  }
+                                }}
+                                className={`${inputClass} w-full`}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
                     <ClipSlider
                       label={t('edit.positionX')}
                       value={editTransform.x}
@@ -5620,7 +7684,7 @@ export function EditSurface({
                       <button
                         type="button"
                         onClick={() => updateClipVisual({ flipX: editTransform.flipX !== true })}
-                        className={`h-6 rounded border px-2 text-[10px] ${
+                        className={`h-6 rounded border px-2 text-[11px] ${
                           editTransform.flipX
                             ? 'border-foreground/60 bg-foreground/[0.08]'
                             : 'border-border/60 hover:bg-foreground/[0.05]'
@@ -5636,7 +7700,7 @@ export function EditSurface({
                       <button
                         type="button"
                         onClick={toggleCrop}
-                        className={`h-6 rounded border px-2 text-[10px] ${
+                        className={`h-6 rounded border px-2 text-[11px] ${
                           audioClip.crop
                             ? 'border-foreground/60 bg-foreground/[0.08]'
                             : 'border-border/60 hover:bg-foreground/[0.05]'
@@ -5697,7 +7761,7 @@ export function EditSurface({
                       <button
                         type="button"
                         onClick={() => (selectedMask ? removeMask() : addMask('rectangle'))}
-                        className={`h-6 rounded border px-2 text-[10px] ${
+                        className={`h-6 rounded border px-2 text-[11px] ${
                           selectedMask
                             ? 'border-foreground/60 bg-foreground/[0.08]'
                             : 'border-border/60 hover:bg-foreground/[0.05]'
@@ -5720,7 +7784,7 @@ export function EditSurface({
                               key={shape}
                               type="button"
                               onClick={() => addMask(shape)}
-                              className={`h-6 rounded border px-2 text-[10px] ${
+                              className={`h-6 rounded border px-2 text-[11px] ${
                                 selectedMask.shape === shape
                                   ? 'border-foreground/60 bg-foreground/[0.08]'
                                   : 'border-border/60 hover:bg-foreground/[0.05]'
@@ -5729,7 +7793,7 @@ export function EditSurface({
                               {t(label)}
                             </button>
                           ))}
-                          <label className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                          <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
                             <input
                               type="checkbox"
                               checked={selectedMask.inverted}
@@ -5744,7 +7808,7 @@ export function EditSurface({
                         </div>
                         {selectedMask.shape === 'polygon' ? (
                           <div className="space-y-1">
-                            <span className="text-[10px] text-muted-foreground">{t('edit.maskPoints')}</span>
+                            <span className="text-[11px] text-muted-foreground">{t('edit.maskPoints')}</span>
                             <textarea
                               key={`mask-points-${selectedMask.id}-${JSON.stringify(selectedMask.points ?? [])}`}
                               defaultValue={(selectedMask.points ?? [])
@@ -5766,7 +7830,7 @@ export function EditSurface({
                               }}
                               rows={3}
                               placeholder={t('edit.maskPointsHint')}
-                              className="w-full resize-none rounded border border-border/60 bg-transparent px-1.5 py-1 font-mono text-[10px] leading-relaxed outline-none focus:border-foreground/40"
+                              className="w-full resize-none rounded border border-border/60 bg-transparent px-1.5 py-1 font-mono text-[11px] leading-relaxed outline-none focus:border-foreground/40"
                             />
                           </div>
                         ) : null}
@@ -5776,7 +7840,7 @@ export function EditSurface({
                           <button
                             type="button"
                             onClick={recordMaskKeyframe}
-                            className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                            className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                           >
                             {t('edit.maskAddKeyframe')}
                           </button>
@@ -5785,11 +7849,11 @@ export function EditSurface({
                               <button
                                 type="button"
                                 onClick={clearMaskAnimation}
-                                className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                                className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                               >
                                 {t('edit.maskClearAnimation')}
                               </button>
-                              <span className="text-[10px] tabular-nums text-muted-foreground">
+                              <span className="text-[11px] tabular-nums text-muted-foreground">
                                 {t('edit.maskKeyframeCount', {
                                   count: selectedMask.keyframes.length,
                                 })}
@@ -5803,7 +7867,7 @@ export function EditSurface({
                               {maskKeyframes.map((frame) => (
                                 <span
                                   key={frame.time}
-                                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] tabular-nums ${
+                                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] tabular-nums ${
                                     Math.abs(frame.time - maskLocal) <= 0.02
                                       ? 'border-foreground/60 bg-foreground/[0.08]'
                                       : 'border-border/60'
@@ -5931,11 +7995,11 @@ export function EditSurface({
                         onChange={(event) => setFreezeSeconds(event.target.value)}
                         className={`${inputClass} w-14`}
                       />
-                      <span className="shrink-0 text-[9px] text-muted-foreground">s</span>
+                      <span className="shrink-0 text-[11px] text-muted-foreground">s</span>
                       <button
                         type="button"
                         onClick={insertFreezeAtPlayhead}
-                        className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                        className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                       >
                         {t('edit.freezeInsert')}
                       </button>
@@ -5947,7 +8011,7 @@ export function EditSurface({
                       <button
                         type="button"
                         onClick={toggleKeyframes}
-                        className={`h-6 rounded border px-2 text-[10px] ${
+                        className={`h-6 rounded border px-2 text-[11px] ${
                           clipKeyframes.length
                             ? 'border-foreground/60 bg-foreground/[0.08]'
                             : 'border-border/60 hover:bg-foreground/[0.05]'
@@ -5961,7 +8025,7 @@ export function EditSurface({
                         {clipKeyframes.map((frame) => (
                           <span
                             key={frame.time}
-                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] tabular-nums ${
+                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] tabular-nums ${
                               Math.abs(frame.time - clipLocal) <= 0.02
                                 ? 'border-foreground/60 bg-foreground/[0.08]'
                                 : 'border-border/60'
@@ -5987,7 +8051,7 @@ export function EditSurface({
                       </div>
                     ) : null}
                     {clipKeyframes.length ? (
-                      <div className="flex items-center gap-1.5 text-[11px]">
+                      <div className="flex items-center gap-1.5 text-[12px]">
                         <span className="w-16 shrink-0 text-muted-foreground">
                           {t('edit.keyframeEasing')}
                         </span>
@@ -6002,25 +8066,47 @@ export function EditSurface({
                             </option>
                           ))}
                         </select>
-                        <span className="min-w-0 flex-1 truncate text-[9px] text-muted-foreground">
+                        <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">
                           {t('edit.keyframeEasingHint')}
                         </span>
                       </div>
                     ) : null}
-                    <p className="text-[9px] leading-snug text-muted-foreground">
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <span className="w-16 shrink-0 text-muted-foreground">
+                        {t('edit.clipAnimation')}
+                      </span>
+                      <select
+                        value=""
+                        onChange={(event) => {
+                          const value = event.target.value
+                          if (value === 'none') applyClipAnimationPreset(null)
+                          else if (value) applyClipAnimationPreset(value as ClipAnimationPreset)
+                        }}
+                        className={inputClass}
+                      >
+                        <option value="">{t('edit.clipAnimationChoose')}</option>
+                        {(Object.keys(CLIP_ANIMATION_PRESETS) as ClipAnimationPreset[]).map((preset) => (
+                          <option key={preset} value={preset}>
+                            {CLIP_ANIMATION_PRESETS[preset].label}
+                          </option>
+                        ))}
+                        <option value="none">{t('edit.clipAnimationNone')}</option>
+                      </select>
+                    </div>
+                    <p className="text-[11px] leading-snug text-muted-foreground">
                       {t('edit.keyframesHint')}
                     </p>
                     {/* Speed changes the picture and its own sound together; stills and held
                         frames have no rate, so the row is only there for time-based media. */}
                     {!IMAGE.test(audioClip.src) && !audioClip.freeze ? (
-                      <div className="flex items-center gap-1.5 pt-1 text-[11px]">
+                      <div className="flex items-center gap-1.5 pt-1 text-[12px]">
                         <span className="w-16 shrink-0 text-muted-foreground">{t('edit.speed')}</span>
                         {[0.5, 1, 1.5, 2, 4].map((rate) => (
                           <button
                             key={rate}
                             type="button"
                             onClick={() => changeSpeed(rate)}
-                            className={`h-6 rounded border px-1.5 text-[10px] tabular-nums ${
+                            className={`h-6 rounded border px-1.5 text-[11px] tabular-nums ${
                               Math.abs(clipSpeed(audioClip) - rate) < 1e-6
                                 ? 'border-foreground/60 bg-foreground/[0.08]'
                                 : 'border-border/60 hover:bg-foreground/[0.05]'
@@ -6045,28 +8131,28 @@ export function EditSurface({
                       <button
                         type="button"
                         onClick={duplicateSelectedClip}
-                        className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                        className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                       >
                         {t('edit.duplicateClip')}
                       </button>
                       <button
                         type="button"
                         onClick={rippleDeleteSelectedClip}
-                        className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                        className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                       >
                         {t('edit.rippleDelete')}
                       </button>
                       <button
                         type="button"
                         onClick={closeSelectedGap}
-                        className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                        className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                       >
                         {t('edit.closeGap')}
                       </button>
                       <button
                         type="button"
                         onClick={removeAllGaps}
-                        className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                        className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                       >
                         {t('edit.removeGaps')}
                       </button>
@@ -6074,14 +8160,14 @@ export function EditSurface({
                   </div>
                 </>
               ) : (
-                <div className="flex flex-1 items-center justify-center px-4 text-center text-[11px] leading-relaxed text-muted-foreground">
+                <div className="flex flex-1 items-center justify-center px-4 text-center text-[12px] leading-relaxed text-muted-foreground">
                   {t('edit.selectClip')}
                 </div>
               )}
             </div>
           ) : inspectorTab === 'effects' ? (
             audioClip ? (
-              <div className="min-h-0 flex-1 space-y-3 overflow-auto px-3 py-2 text-[11px]">
+              <div className="min-h-0 flex-1 space-y-3 overflow-auto px-3 py-2 text-[12px]">
                 <div className="truncate text-muted-foreground" title={audioClip.src}>
                   {nameOf(audioClip.src)}
                 </div>
@@ -6120,7 +8206,7 @@ export function EditSurface({
                 <button
                   type="button"
                   onClick={() => applyEffectPreset('none')}
-                  className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                  className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                 >
                   {t('edit.effectReset')}
                 </button>
@@ -6133,7 +8219,7 @@ export function EditSurface({
                     <button
                       type="button"
                       onClick={addRegion}
-                      className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                      className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                     >
                       {t('edit.regionAdd')}
                     </button>
@@ -6144,7 +8230,7 @@ export function EditSurface({
                           writeRegions([])
                           commitRegions()
                         }}
-                        className="h-6 rounded border border-border/60 px-2 text-[10px] hover:bg-foreground/[0.05]"
+                        className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
                       >
                         {t('edit.regionClear')}
                       </button>
@@ -6171,7 +8257,7 @@ export function EditSurface({
                       <button
                         type="button"
                         onClick={() => removeRegion(index)}
-                        className="ml-auto h-6 rounded border border-border/60 px-1.5 text-[10px] hover:bg-foreground/[0.05]"
+                        className="ml-auto h-6 rounded border border-border/60 px-1.5 text-[11px] hover:bg-foreground/[0.05]"
                       >
                         ×
                       </button>
@@ -6185,7 +8271,7 @@ export function EditSurface({
                           ['h', 'edit.regionH'],
                         ] as const
                       ).map(([key, label]) => (
-                        <label key={key} className="flex flex-col gap-0.5 text-[9px] text-muted-foreground">
+                        <label key={key} className="flex flex-col gap-0.5 text-[11px] text-muted-foreground">
                           <span>{t(label)}</span>
                           <input
                             type="number"
@@ -6218,7 +8304,7 @@ export function EditSurface({
                 <div className="h-px bg-border/60" />
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">{t('edit.audioTone')}</span>
-                  <label className="flex items-center gap-1.5 text-[10px] text-muted-foreground">
+                  <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
                     <input
                       type="checkbox"
                       checked={audioEffectValues.compress}
@@ -6228,7 +8314,7 @@ export function EditSurface({
                     {t('edit.compress')}
                   </label>
                 </div>
-                <div className="flex flex-wrap items-center gap-3 text-[10px] text-muted-foreground">
+                <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
                   <label className="flex items-center gap-1.5">
                     <input
                       type="checkbox"
@@ -6248,7 +8334,7 @@ export function EditSurface({
                     {t('edit.denoise')}
                   </label>
                 </div>
-                <div className="flex items-center gap-2 text-[11px]">
+                <div className="flex items-center gap-2 text-[12px]">
                   <span className="w-16 shrink-0 text-muted-foreground">{t('edit.highpass')}</span>
                   <input
                     type="number"
@@ -6262,7 +8348,7 @@ export function EditSurface({
                     }
                     className={`${inputClass} w-16`}
                   />
-                  <span className="text-[9px] text-muted-foreground">Hz · 0 = {t('edit.off')}</span>
+                  <span className="text-[11px] text-muted-foreground">Hz · 0 = {t('edit.off')}</span>
                 </div>
                 {(
                   [
@@ -6285,7 +8371,7 @@ export function EditSurface({
                 ))}
               </div>
             ) : (
-              <div className="flex flex-1 items-center justify-center px-4 text-center text-[11px] leading-relaxed text-muted-foreground">
+              <div className="flex flex-1 items-center justify-center px-4 text-center text-[12px] leading-relaxed text-muted-foreground">
                 {t('edit.selectClip')}
               </div>
             )
@@ -6299,7 +8385,7 @@ export function EditSurface({
                 onClear={removeTransition}
               />
             ) : (
-              <div className="flex flex-1 items-center justify-center px-4 text-center text-[11px] leading-relaxed text-muted-foreground">
+              <div className="flex flex-1 items-center justify-center px-4 text-center text-[12px] leading-relaxed text-muted-foreground">
                 {t('edit.selectClip')}
               </div>
             )
@@ -6379,7 +8465,7 @@ export function EditSurface({
         <button
           type="button"
           className="grid h-8 w-8 place-items-center rounded text-muted-foreground hover:bg-foreground/[0.06] disabled:opacity-30"
-          disabled={!selected && !current}
+          disabled={!canSplitSelection}
           onClick={split}
           title={t('edit.split')}
         >
@@ -6388,7 +8474,7 @@ export function EditSurface({
         <button
           type="button"
           className="grid h-8 w-8 place-items-center rounded text-muted-foreground hover:bg-foreground/[0.06] disabled:opacity-30"
-          disabled={!selected}
+          disabled={!canRemoveSelection}
           onClick={removeSelected}
           title={t('edit.removeClip')}
         >
@@ -6397,7 +8483,7 @@ export function EditSurface({
         <button
           type="button"
           className="grid h-8 w-8 place-items-center rounded text-muted-foreground hover:bg-foreground/[0.06] disabled:opacity-30"
-          disabled={!audioClip || audioOnSoundTrack || IMAGE.test(audioClip.src)}
+          disabled={!audioClip || audioLocked || audioOnSoundTrack || IMAGE.test(audioClip.src)}
           onClick={detachSelectedAudio}
           title={t('edit.detachAudio')}
         >
@@ -6406,11 +8492,23 @@ export function EditSurface({
         <button
           type="button"
           className="grid h-8 w-8 place-items-center rounded text-muted-foreground hover:bg-foreground/[0.06] disabled:opacity-30"
-          disabled={!audioClip || IMAGE.test(audioClip.src)}
+          disabled={!audioClip || audioLocked || IMAGE.test(audioClip.src)}
           onClick={toggleMute}
           title={audioClip?.muted ? t('edit.unmute') : t('edit.mute')}
         >
           {audioClip?.muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+        </button>
+        <button
+          type="button"
+          className="grid h-8 w-8 place-items-center rounded text-muted-foreground hover:bg-foreground/[0.06]"
+          onClick={() => {
+            const currentDoc = docRef.current
+            if (!currentDoc) return
+            commit(addMarker(currentDoc, { time: playhead }))
+          }}
+          title={t('edit.addMarker')}
+        >
+          <Flag className="h-4 w-4" />
         </button>
         <span className="h-4 w-px bg-border" />
         <button
@@ -6451,21 +8549,36 @@ export function EditSurface({
             {[...overlayTracks].reverse().map((track) => {
               const index =
                 overlayTracks.filter((candidate) => candidate.kind === track.kind).indexOf(track) + 1
-              const label = track.name ?? `${track.kind === 'caption' ? 'S' : track.kind === 'text' ? 'T' : 'G'}${index}`
+              const overlayIndex = overlayTracks.findIndex((candidate) => candidate.id === track.id)
+              const moveOverlayTrack = (direction: 1 | -1) => {
+                const target = overlayTracks[overlayIndex + direction]
+                if (!target) return
+                moveTrackTo(track.id, tracks.indexOf(target))
+              }
+              const tone = trackToneOf(tracks, track.id)
+              const baseLabel =
+                track.name ?? `${track.kind === 'caption' ? 'S' : track.kind === 'text' ? 'T' : 'G'}${index}`
+              const label = track.language ? `${baseLabel} · ${track.language}` : baseLabel
+              const styleKeys = track.style ? Object.keys(track.style) : []
+              const trackHint = [
+                t('edit.renameTrack'),
+                ...(track.language ? [`${t('edit.trackLanguage')}: ${track.language}`] : []),
+                ...(styleKeys.length > 0 ? [`${t('edit.trackStyle')}: ${styleKeys.join(', ')}`] : []),
+              ].join(' · ')
               return (
                 <div
                   key={track.id}
-                  className={`flex h-12 flex-col justify-center gap-0.5 border-b border-border/40 px-2 text-[10px] ${
+                  className={`flex h-12 flex-col justify-center gap-0.5 border-b border-l-2 border-border/40 px-2 text-[11px] ${tone.header} ${tone.edge} ${
                     track.hidden ? 'text-muted-foreground/50' : 'text-muted-foreground'
                   }`}
                 >
                   <div className="flex items-center gap-1">
                     {track.kind === 'caption' ? (
-                      <Captions className="h-3 w-3 shrink-0" />
+                      <Captions className={`h-3 w-3 shrink-0 ${tone.text}`} />
                     ) : track.kind === 'text' ? (
-                      <Type className="h-3 w-3 shrink-0" />
+                      <Type className={`h-3 w-3 shrink-0 ${tone.text}`} />
                     ) : (
-                      <Sparkles className="h-3 w-3 shrink-0" />
+                      <Sparkles className={`h-3 w-3 shrink-0 ${tone.text}`} />
                     )}
                     {renamingTrack === track.id ? (
                       <input
@@ -6482,7 +8595,7 @@ export function EditSurface({
                             setRenamingTrack(null)
                           }
                         }}
-                        className="h-4 w-full min-w-0 rounded border border-border/60 bg-transparent px-0.5 text-[10px] text-foreground outline-none focus:border-foreground/40"
+                        className="h-4 w-full min-w-0 rounded border border-border/60 bg-transparent px-0.5 text-[11px] text-foreground outline-none focus:border-foreground/40"
                       />
                     ) : (
                       <button
@@ -6492,12 +8605,36 @@ export function EditSurface({
                           setRenamingTrack(track.id)
                           setTrackNameDraft(track.name ?? '')
                         }}
-                        title={t('edit.renameTrack')}
+                        title={trackHint}
                         className="min-w-0 flex-1 truncate text-left hover:text-foreground"
                       >
                         {label}
                       </button>
                     )}
+                    {styleKeys.length > 0 ? (
+                      <span
+                        title={`${t('edit.trackStyle')}: ${styleKeys.join(', ')}`}
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${tone.text} opacity-80`}
+                      />
+                    ) : null}
+                    <button
+                      type="button"
+                      disabled={overlayIndex === overlayTracks.length - 1}
+                      onClick={() => moveOverlayTrack(1)}
+                      title={t('edit.moveTrack')}
+                      className="grid h-4 w-3.5 shrink-0 place-items-center rounded hover:bg-foreground/[0.08] disabled:opacity-25"
+                    >
+                      <ArrowUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={overlayIndex === 0}
+                      onClick={() => moveOverlayTrack(-1)}
+                      title={t('edit.moveTrack')}
+                      className="grid h-4 w-3.5 shrink-0 place-items-center rounded hover:bg-foreground/[0.08] disabled:opacity-25"
+                    >
+                      <ArrowDown className="h-3 w-3" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => deleteTrack(track.id)}
@@ -6534,16 +8671,28 @@ export function EditSurface({
               const index =
                 clipTracks.filter((candidate) => candidate.kind === track.kind).indexOf(track) + 1
               const globalIndex = tracks.indexOf(track)
-              const label = track.name ?? `${track.kind === 'audio' ? 'A' : 'V'}${index}`
+              const tone = trackToneOf(tracks, track.id)
+              const baseLabel = track.name ?? `${track.kind === 'audio' ? 'A' : 'V'}${index}`
+              const label = track.language ? `${baseLabel} · ${track.language}` : baseLabel
+              const styleKeys = track.style ? Object.keys(track.style) : []
+              const trackHint = [
+                t('edit.renameTrack'),
+                ...(track.language ? [`${t('edit.trackLanguage')}: ${track.language}`] : []),
+                ...(styleKeys.length > 0 ? [`${t('edit.trackStyle')}: ${styleKeys.join(', ')}`] : []),
+              ].join(' · ')
               return (
                 <div
                   key={track.id}
-                  className={`flex h-20 flex-col justify-center gap-1 border-b border-border/40 px-2 text-[10px] ${
+                  className={`flex h-20 flex-col justify-center gap-1 border-b border-l-2 border-border/40 px-2 text-[11px] ${tone.header} ${tone.edge} ${
                     track.hidden ? 'text-muted-foreground/50' : 'text-muted-foreground'
                   }`}
                 >
                   <div className="flex items-center gap-1">
-                    {track.kind === 'audio' ? <Music2 className="h-3 w-3 shrink-0" /> : <Film className="h-3 w-3 shrink-0" />}
+                    {track.kind === 'audio' ? (
+                      <Music2 className={`h-3 w-3 shrink-0 ${tone.text}`} />
+                    ) : (
+                      <Film className={`h-3 w-3 shrink-0 ${tone.text}`} />
+                    )}
                     {renamingTrack === track.id ? (
                       <input
                         autoFocus
@@ -6559,7 +8708,7 @@ export function EditSurface({
                             setRenamingTrack(null)
                           }
                         }}
-                        className="h-4 w-full min-w-0 rounded border border-border/60 bg-transparent px-0.5 text-[10px] text-foreground outline-none focus:border-foreground/40"
+                        className="h-4 w-full min-w-0 rounded border border-border/60 bg-transparent px-0.5 text-[11px] text-foreground outline-none focus:border-foreground/40"
                       />
                     ) : (
                       <button
@@ -6569,12 +8718,18 @@ export function EditSurface({
                           setRenamingTrack(track.id)
                           setTrackNameDraft(track.name ?? '')
                         }}
-                        title={t('edit.renameTrack')}
+                        title={trackHint}
                         className="min-w-0 flex-1 truncate text-left hover:text-foreground"
                       >
                         {label}
                       </button>
                     )}
+                    {styleKeys.length > 0 ? (
+                      <span
+                        title={`${t('edit.trackStyle')}: ${styleKeys.join(', ')}`}
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${tone.text} opacity-80`}
+                      />
+                    ) : null}
                     <button
                       type="button"
                       disabled={globalIndex === 0}
@@ -6614,7 +8769,7 @@ export function EditSurface({
                       type="button"
                       onClick={() => toggleTrackAudio(track.id, 'muted')}
                       title={t('edit.muteTrack')}
-                      className={`h-4 w-4 rounded text-[8px] leading-4 ${
+                      className={`h-4 w-4 rounded text-[11px] leading-4 ${
                         track.muted ? 'bg-foreground text-background' : 'hover:bg-foreground/[0.08]'
                       }`}
                     >
@@ -6624,7 +8779,7 @@ export function EditSurface({
                       type="button"
                       onClick={() => toggleTrackAudio(track.id, 'solo')}
                       title={t('edit.soloTrack')}
-                      className={`h-4 w-4 rounded text-[8px] leading-4 ${
+                      className={`h-4 w-4 rounded text-[11px] leading-4 ${
                         track.solo ? 'bg-amber-400 text-black' : 'hover:bg-foreground/[0.08]'
                       }`}
                     >
@@ -6664,7 +8819,7 @@ export function EditSurface({
             {/* Ruler: a label every five seconds, a tick every second. */}
             <div
               ref={rulerRef}
-              className="relative h-6 cursor-grab border-b border-border/60 text-[9px] tabular-nums text-muted-foreground/70 active:cursor-grabbing"
+              className="relative h-6 cursor-grab border-b border-border/60 text-[11px] tabular-nums text-muted-foreground/70 active:cursor-grabbing"
               onPointerDown={(event) => beginScrub(event, 'absolute')}
             >
               {/* In/out range: the part `runExport` renders when it is set. */}
@@ -6682,7 +8837,41 @@ export function EditSurface({
                 <button
                   key={marker.id}
                   type="button"
-                  onPointerDown={(event) => event.stopPropagation()}
+                  onPointerDown={(event) => {
+                    event.stopPropagation()
+                    if (event.button !== 0) return
+                    const current = docRef.current
+                    const target = current ? findMarker(current, marker.id) : undefined
+                    if (!current || !target) return
+                    gestureStart.current = current
+                    markerDrag.current = { id: marker.id, x: event.clientX, start: target.time }
+                    event.currentTarget.setPointerCapture(event.pointerId)
+                  }}
+                  onPointerMove={(event) => {
+                    const held = markerDrag.current
+                    if (!held || held.id !== marker.id) return
+                    const current = docRef.current
+                    if (!current) return
+                    const delta = viewportPxToOwnPx(event.clientX - held.x) / pxPerSecond
+                    const time = Math.max(0, held.start + delta)
+                    const markers = markersOf(current)
+                      .map((entry) => (entry.id === held.id ? { ...entry, time } : entry))
+                      .sort((left, right) => left.time - right.time)
+                    setDoc({ ...current, markers })
+                  }}
+                  onPointerUp={(event) => {
+                    if (!markerDrag.current) return
+                    markerDrag.current = null
+                    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                      event.currentTarget.releasePointerCapture(event.pointerId)
+                    }
+                    commitGesture(docRef.current)
+                  }}
+                  onPointerCancel={() => {
+                    if (!markerDrag.current) return
+                    markerDrag.current = null
+                    commitGesture(docRef.current)
+                  }}
                   onClick={(event) => {
                     event.stopPropagation()
                     setPlaying(false)
@@ -6691,11 +8880,13 @@ export function EditSurface({
                   onContextMenu={(event) => {
                     event.preventDefault()
                     event.stopPropagation()
-                    const name = window.prompt(t('edit.markerName'), marker.name ?? '')
-                    if (name === null) return
-                    const current = docRef.current
-                    if (!current) return
-                    commit(renameMarker(current, marker.id, name))
+                    setClipMenu(null)
+                    setOverlayMenu(null)
+                    setMarkerMenu({
+                      id: marker.id,
+                      x: Math.min(event.clientX, window.innerWidth - 190),
+                      y: Math.min(event.clientY, window.innerHeight - 150),
+                    })
                   }}
                   title={marker.name ?? t('edit.marker')}
                   className="absolute top-0.5 z-20 -translate-x-1/2 text-amber-500 hover:text-amber-400"
@@ -6728,25 +8919,30 @@ export function EditSurface({
                 <OverlayLane
                   key={track.id}
                   overlays={track.items}
-                  selected={selectedOverlay}
+                  selected={selectedOverlays}
                   pxPerSecond={pxPerSecond}
                   label={track.name ?? `${track.kind === 'caption' ? 'S' : track.kind === 'text' ? 'T' : 'G'}${index}`}
+                  tone={trackToneOf(tracks, track.id)}
                   locked={track.locked}
                   hidden={track.hidden}
                   onSeek={seekOverlayLane}
                   onPick={beginOverlayDrag}
-                  onMove={onOverlayDrag}
-                  onEnd={endOverlayDrag}
+                  onResize={beginOverlayResize}
+                  onMove={onOverlayPointerMove}
+                  onEnd={endOverlayGesture}
                   onMenu={openOverlayMenu}
                 />
               )
             })}
 
             {/* One row per track; a drop lands on the row it was aimed at. */}
-            {clipTracks.map((track) => (
+            {clipTracks.map((track) => {
+              const tone = trackToneOf(tracks, track.id)
+              return (
               <div
                 key={track.id}
-                className={`relative h-20 border-b border-border/40 bg-foreground/[0.02] ${
+                data-clip-track={track.id}
+                className={`relative h-20 border-b border-border/40 ${tone.lane} ${
                   track.locked ? 'bg-foreground/[0.05]' : ''
                 } ${track.hidden ? 'opacity-55' : ''}`}
                 onDragOver={(event) => {
@@ -6800,7 +8996,18 @@ export function EditSurface({
                     } else if (!audio && track.kind !== 'video') {
                       trackId = primaryTrack(current).id
                     }
-                    commit(addClip(current, { src, duration, start: at ?? undefined, trackId }))
+                    const start =
+                      at === null
+                        ? undefined
+                        : nearestFreeClipStart(current, trackId, new Set(), at, duration)
+                    commit(
+                      addClip(current, {
+                        src,
+                        duration,
+                        ...(start !== undefined ? { start } : {}),
+                        trackId,
+                      }),
+                    )
                   })()
                 }}
                 onPointerDown={(event) => {
@@ -6810,22 +9017,40 @@ export function EditSurface({
                   seekPlayhead(Math.max(0, (event.clientX - rect.left) / pxPerSecond))
                   clearClipSelection()
                 }}
-                onPointerMove={onDrag}
-                onPointerUp={endDrag}
-                onPointerCancel={endDrag}
               >
                 {track.clips.map((clip) => {
                   const active = selectedIds.includes(clip.id)
                   const preview = IMAGE.test(clip.src) ? urlOf(clip.src) : null
-                  const strip = preview ? [] : filmstrip(clip.src)
+                  const strip = preview
+                    ? []
+                    : filmstrip(clip.src, clip.in, clip.duration * clipSpeed(clip))
                   return (
                     <div
                       key={clip.id}
                       data-clip={clip.id}
+                      title={[
+                        clip.src,
+                        ...(clip.takes?.length ? [`${t('edit.takes')}: ${clip.takes.length}`] : []),
+                        ...(clip.generation?.model
+                          ? [`${t('edit.generationModel')}: ${clip.generation.model}`]
+                          : []),
+                        ...(clip.blendMode
+                          ? [`${t('edit.blendMode')}: ${t(`edit.blend.${clip.blendMode}`)}`]
+                          : []),
+                        ...(clipMarkersOf(clip).length
+                          ? [
+                              `${t('edit.clipMarkers')}: ${clipMarkersOf(clip)
+                                .map((marker) =>
+                                  marker.name ? marker.name : `${marker.time.toFixed(2)}s`,
+                                )
+                                .join(', ')}`,
+                            ]
+                          : []),
+                      ].join('\n')}
                       className={`absolute top-1 h-[72px] overflow-hidden rounded border ${
                         active
                           ? 'border-foreground/80 bg-foreground/[0.18]'
-                          : 'border-border/70 bg-foreground/[0.08] hover:border-foreground/40'
+                          : `${tone.block} hover:border-foreground/40`
                       }`}
                       style={{ left: clip.start * pxPerSecond, width: Math.max(clip.duration * pxPerSecond, 4) }}
                       onPointerDown={(event) => {
@@ -6860,25 +9085,96 @@ export function EditSurface({
                       {preview ? (
                         <img src={preview} alt="" className="absolute inset-0 h-full w-full object-cover opacity-45" />
                       ) : strip.length > 0 ? (
-                        <div className="absolute inset-0 flex opacity-45">
+                        <div className="absolute inset-0 flex opacity-60">
                           {strip.map((shot, index) => (
                             <img key={index} src={shot} alt="" className="h-full min-w-0 flex-1 object-cover" />
                           ))}
                         </div>
                       ) : null}
-                      <div className="relative px-1.5 pt-1 text-[10px] text-foreground/90">
+                      <div className="relative px-1.5 pt-1 text-[11px] text-foreground/90">
                         <span className="block truncate">{nameOf(clip.src)}</span>
-                        <span className="block text-[9px] tabular-nums text-muted-foreground">
+                        <span className="block text-[11px] tabular-nums text-muted-foreground">
                           {clip.duration.toFixed(2)}s · in {clip.in.toFixed(2)}s
                         </span>
                       </div>
                       {clipSpeed(clip) !== 1 ? (
-                        <span className="absolute right-1.5 top-1 rounded bg-foreground/85 px-1 text-[9px] font-medium tabular-nums text-background">
+                        <span className="absolute right-1.5 top-1 rounded bg-foreground/85 px-1 text-[11px] font-medium tabular-nums text-background">
                           {clipSpeed(clip)}x
                         </span>
                       ) : null}
                       {/* Every placement keyframe, at its own moment in the clip; clicking one
                           moves the playhead there, and the title names its easing. */}
+                      {/* Clip markers live in source seconds: map the source window onto the block. */}
+                      {clipMarkersOf(clip).map((marker) => {
+                        const speed = clipSpeed(clip)
+                        const sourceEnd = clip.freeze ? clip.in : clip.in + clip.duration * speed
+                        const markerEnd = marker.time + (marker.duration ?? 0)
+                        if (markerEnd < clip.in - 1e-6 || marker.time > sourceEnd + 1e-6) return null
+                        const localStart = clip.freeze
+                          ? 0
+                          : Math.max(0, (marker.time - clip.in) / speed)
+                        const localEnd = clip.freeze
+                          ? 0
+                          : Math.min(
+                              clip.duration,
+                              Math.max(localStart, (Math.min(sourceEnd, markerEnd) - clip.in) / speed),
+                            )
+                        const blockWidth = clip.duration * pxPerSecond
+                        const left = Math.min(
+                          Math.max(0, localStart * pxPerSecond),
+                          Math.max(0, blockWidth - 2),
+                        )
+                        const width = marker.duration
+                          ? Math.max(4, (localEnd - localStart) * pxPerSecond)
+                          : 8
+                        const color = marker.color ? CLIP_MARKER_CSS[marker.color] : '#f59e0b'
+                        const markerTitle = [
+                          marker.name ?? t('edit.clipMarkers'),
+                          marker.comment,
+                          `${t('edit.clipMarkerTime')}: ${marker.time.toFixed(2)}s`,
+                          marker.color ? t(`edit.markerColor.${marker.color}`) : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                        return (
+                          <button
+                            key={`cm-${marker.id}`}
+                            type="button"
+                            tabIndex={-1}
+                            title={markerTitle}
+                            aria-label={markerTitle}
+                            onPointerDown={(event) => event.stopPropagation()}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              setPlaying(false)
+                              seekPlayhead(clip.start + localStart)
+                            }}
+                            className="absolute bottom-0 top-0 z-10 cursor-pointer border-0 bg-transparent p-0"
+                            style={{ left, width }}
+                          >
+                            {marker.duration ? (
+                              <span
+                                className="absolute inset-0 opacity-30"
+                                style={{ backgroundColor: color }}
+                              />
+                            ) : null}
+                            <span
+                              className="absolute bottom-0 left-0 top-0 w-[2px]"
+                              style={{
+                                backgroundColor: color,
+                                boxShadow: '0 0 0 1px rgba(0,0,0,0.28)',
+                              }}
+                            />
+                            <span
+                              className="absolute left-0 top-0 h-2 w-1.5 rounded-br-sm"
+                              style={{
+                                backgroundColor: color,
+                                boxShadow: '0 0 0 1px rgba(0,0,0,0.28)',
+                              }}
+                            />
+                          </button>
+                        )
+                      })}
                       {clip.keyframes?.map((frame) => (
                         <span
                           key={`kf-${frame.time}`}
@@ -6908,10 +9204,11 @@ export function EditSurface({
                   )
                 })}
                 {track.clips.length === 0 ? (
-                  <div className="grid h-full place-items-center text-[11px] text-muted-foreground">{t('edit.empty')}</div>
+                  <div className="grid h-full place-items-center text-[12px] text-muted-foreground">{t('edit.empty')}</div>
                 ) : null}
               </div>
-            ))}
+              )
+            })}
 
             {dropAt !== null ? (
               <div
@@ -6992,15 +9289,24 @@ export function EditSurface({
             if (!target) return null
             const inside =
               playhead > target.start + 0.001 && playhead < target.start + target.duration - 0.001
+            const sourceDoc = docRef.current ?? emptyDocument('x')
+            const locked = clipLocked(sourceDoc, target.id)
+            const sourceTrackId = trackOfClip(sourceDoc, target.id)?.id
             const close = () => setClipMenu(null)
             const edit = (change: (current: EditDocument, id: string) => EditDocument) => {
               const current = docRef.current
               if (!current) return
+              if (clipLocked(current, target.id)) {
+                toast.error(t('edit.trackLocked'))
+                close()
+                return
+              }
               const next = change(current, target.id)
               if (next !== current) commit(next)
               close()
             }
             const isVideo = !IMAGE.test(target.src) && !AUDIO.test(target.src)
+            const wantsAudio = AUDIO.test(target.src)
             return (
               <>
                 <div
@@ -7013,13 +9319,13 @@ export function EditSurface({
                 />
                 <div
                   role="menu"
-                  className="popover-styled fixed z-50 min-w-[176px] p-1 text-[12px]"
+                  className="popover-styled fixed z-50 min-w-[176px] p-1 text-[13px]"
                   style={{ left: clipMenu.x, top: clipMenu.y }}
                 >
                   <button
                     type="button"
                     role="menuitem"
-                    disabled={!inside}
+                    disabled={!inside || locked}
                     className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5 disabled:opacity-40"
                     onClick={() => edit((current, id) => splitClip(current, id, playhead))}
                   >
@@ -7029,8 +9335,9 @@ export function EditSurface({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5"
-                    onClick={() => edit((current, id) => duplicateClip(current, id))}
+                    disabled={locked}
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5 disabled:opacity-40"
+                    onClick={() => edit((current, id) => duplicateClipSafe(current, id))}
                   >
                     <Copy className="h-3.5 w-3.5" />
                     {t('edit.duplicateClip')}
@@ -7039,21 +9346,61 @@ export function EditSurface({
                     <button
                       type="button"
                       role="menuitem"
-                      className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5"
+                      disabled={locked}
+                      className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5 disabled:opacity-40"
                       onClick={() => edit((current, id) => detachAudio(current, id))}
                     >
                       <AudioLines className="h-3.5 w-3.5" />
                       {t('edit.detachAudio')}
                     </button>
                   ) : null}
+                  {sourceDoc.tracks
+                    .filter(
+                      (track) =>
+                        !isItemTrackKind(track.kind) &&
+                        track.kind === (wantsAudio ? 'audio' : 'video') &&
+                        track.id !== sourceTrackId &&
+                        !track.locked,
+                    )
+                    .map((track) => (
+                      <button
+                        key={track.id}
+                        type="button"
+                        role="menuitem"
+                        disabled={locked}
+                        className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5 disabled:opacity-40"
+                        onClick={() =>
+                          edit((current, id) => {
+                            const clip = findClip(current, id)
+                            if (!clip) return current
+                            const free = nearestFreeClipStart(
+                              current,
+                              track.id,
+                              new Set([id]),
+                              clip.start,
+                              clip.duration,
+                            )
+                            return moveClip(moveClipToTrack(current, id, track.id), id, free)
+                          })
+                        }
+                      >
+                        {wantsAudio ? (
+                          <Music2 className="h-3.5 w-3.5" />
+                        ) : (
+                          <Film className="h-3.5 w-3.5" />
+                        )}
+                        {t('edit.moveOverlayTo', { name: track.name ?? track.id })}
+                      </button>
+                    ))}
                   <div className="my-1 h-px bg-border" />
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5"
+                    disabled={locked}
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5 disabled:opacity-40"
                     onClick={() => {
                       edit((current, id) => rippleDelete(current, id))
-                      clearClipSelection()
+                      if (!locked) clearClipSelection()
                     }}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -7062,14 +9409,75 @@ export function EditSurface({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-destructive hover:bg-destructive/10"
+                    disabled={locked}
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-destructive hover:bg-destructive/10 disabled:opacity-40"
                     onClick={() => {
                       edit((current, id) => removeClip(current, id))
-                      clearClipSelection()
+                      if (!locked) clearClipSelection()
                     }}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     {t('edit.removeClip')}
+                  </button>
+                </div>
+              </>
+            )
+          })()
+        : null}
+
+      {markerMenu
+        ? (() => {
+            const current = docRef.current
+            const target = current ? findMarker(current, markerMenu.id) : undefined
+            if (!current || !target) return null
+            const close = () => setMarkerMenu(null)
+            const commitName = (raw: string) => {
+              const name = raw.trim()
+              if (name !== (target.name ?? '')) commit(renameMarker(current, target.id, name))
+            }
+            return (
+              <>
+                <div
+                  className="fixed inset-0 z-40"
+                  onPointerDown={close}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    close()
+                  }}
+                />
+                <div
+                  role="menu"
+                  className="popover-styled fixed z-50 min-w-[176px] space-y-1 p-1 text-[13px]"
+                  style={{ left: markerMenu.x, top: markerMenu.y }}
+                >
+                  <input
+                    autoFocus
+                    defaultValue={target.name ?? ''}
+                    placeholder={t('edit.markerName')}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        commitName(event.currentTarget.value)
+                        close()
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault()
+                        close()
+                      }
+                    }}
+                    onBlur={(event) => commitName(event.currentTarget.value)}
+                    className="h-7 w-full rounded-sm border border-border/60 bg-transparent px-2 text-[12px] outline-none focus:border-foreground/40"
+                  />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-destructive hover:bg-destructive/10"
+                    onClick={() => {
+                      commit(removeMarker(current, target.id))
+                      close()
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    {t('edit.removeMarker')}
                   </button>
                 </div>
               </>
@@ -7082,6 +9490,7 @@ export function EditSurface({
             const current = docRef.current
             const target = current ? itemsOf(current).find((overlay) => overlay.id === overlayMenu.id) : undefined
             if (!current || !target) return null
+            const locked = overlayLocked(current, target.id)
             const close = () => setOverlayMenu(null)
             return (
               <>
@@ -7095,25 +9504,18 @@ export function EditSurface({
                 />
                 <div
                   role="menu"
-                  className="popover-styled fixed z-50 min-w-[176px] p-1 text-[12px]"
+                  className="popover-styled fixed z-50 min-w-[176px] p-1 text-[13px]"
                   style={{ left: overlayMenu.x, top: overlayMenu.y }}
                 >
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5"
+                    disabled={locked}
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5 disabled:opacity-40"
                     onClick={() => {
-                      const before = new Set(itemsOf(current).map((overlay) => overlay.id))
-                      const { id: _id, ...rest } = target
-                      const sourceTrack = trackOfItem(current, target.id)
-                      const next = addOverlay(current, {
-                        ...rest,
-                        start: target.start + 0.25,
-                        ...(sourceTrack ? { trackId: sourceTrack.id } : {}),
-                      })
-                      commit(next)
-                      const added = itemsOf(next).find((overlay) => !before.has(overlay.id))
-                      if (added) setSelectedOverlay(added.id)
+                      const result = duplicateOverlaySafe(current, target.id)
+                      if (result.doc !== current) commit(result.doc)
+                      if (result.id) setSelectedOverlay(result.id)
                       close()
                     }}
                   >
@@ -7124,6 +9526,7 @@ export function EditSurface({
                     .filter(
                       (track) =>
                         isItemTrackKind(track.kind) &&
+                        !track.locked &&
                         itemFitsTrack(target, track.kind) &&
                         trackOfItem(current, target.id)?.id !== track.id,
                     )
@@ -7132,7 +9535,8 @@ export function EditSurface({
                         key={track.id}
                         type="button"
                         role="menuitem"
-                        className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5"
+                        disabled={locked}
+                        className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left hover:bg-foreground/5 disabled:opacity-40"
                         onClick={() => {
                           commit(updateOverlay(current, target.id, { trackId: track.id }))
                           close()
@@ -7146,7 +9550,8 @@ export function EditSurface({
                   <button
                     type="button"
                     role="menuitem"
-                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-destructive hover:bg-destructive/10"
+                    disabled={locked}
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-destructive hover:bg-destructive/10 disabled:opacity-40"
                     onClick={() => {
                       commit(removeOverlay(current, target.id))
                       setSelectedOverlay(null)

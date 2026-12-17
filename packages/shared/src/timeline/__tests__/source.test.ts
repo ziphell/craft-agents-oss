@@ -251,6 +251,10 @@ describe('timeline-source expresses every EditDocument field', () => {
             in: 1.25,
             duration: 3.3333333333333335,
             speed: 1.5,
+            markers: [
+              { id: 'cm-1', time: 1.5, name: '回头', comment: '再收紧', color: 'red' },
+              { id: 'cm-2', time: 3, duration: 1.2, color: 'blue' },
+            ],
             volume: 0.42,
             muted: true,
             fade: { fadeIn: 0.25, fadeOut: 0.75 },
@@ -359,6 +363,7 @@ describe('timeline-source expresses every EditDocument field', () => {
             style: {
               fontWeight: 800,
               letterSpacing: 4,
+              typesetting: 'vertical',
               gradient: { angle: 180, colors: ['#ffde59', '#ff7a00'], stops: [0, 1] },
               backgroundGradient: { angle: 90, colors: ['#111', '#222'] },
               backgroundRadius: 16,
@@ -495,6 +500,11 @@ describe('timeline-source expresses every EditDocument field', () => {
     expect(printed).toContain('<point x="0.5" y="0"/>')
     expect(printed).toContain('<mask-keyframe at="0.75s"')
     expect(printed).toContain('<marker id="m2" at="0.25s"/>')
+    expect(printed).toContain(
+      '<clip-marker id="cm-1" at="1.5s" name="回头" comment="再收紧" color="red"/>',
+    )
+    expect(printed).toContain('<clip-marker id="cm-2" at="3s" for="1.2s" color="blue"/>')
+    expect(printed).toContain('typesetting="vertical"')
   })
 
   test('validation still rejects misspelled fields on the new elements', () => {

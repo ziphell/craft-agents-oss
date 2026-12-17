@@ -8,7 +8,7 @@
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { Clapperboard, Film, Plus, Sparkles, Trash2 } from 'lucide-react'
+import { Clapperboard, Copy, Film, Plus, Sparkles, Trash2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { EntityRow } from '@/components/ui/entity-row'
@@ -23,6 +23,7 @@ export interface TimelinesListPanelProps {
   onNew: () => void
   /** Opens a conversation with this clip already referenced. */
   onAskAgent: (path: string, name: string) => void
+  onDuplicate: (path: string, name: string) => void
   onDelete: (path: string, name: string) => void
   className?: string
 }
@@ -33,6 +34,7 @@ export function TimelinesListPanel({
   onSelect,
   onNew,
   onAskAgent,
+  onDuplicate,
   onDelete,
   className,
 }: TimelinesListPanelProps) {
@@ -75,6 +77,7 @@ export function TimelinesListPanel({
                 isFirst={index === 0}
                 onSelect={() => onSelect(timeline.path)}
                 onAskAgent={() => onAskAgent(timeline.path, timeline.name)}
+                onDuplicate={() => onDuplicate(timeline.path, timeline.name)}
                 onDelete={() => onDelete(timeline.path, timeline.name)}
               />
             ))}
@@ -91,10 +94,11 @@ interface TimelineRowProps {
   isFirst: boolean
   onSelect: () => void
   onAskAgent: () => void
+  onDuplicate: () => void
   onDelete: () => void
 }
 
-function TimelineRow({ timeline, isSelected, isFirst, onSelect, onAskAgent, onDelete }: TimelineRowProps) {
+function TimelineRow({ timeline, isSelected, isFirst, onSelect, onAskAgent, onDuplicate, onDelete }: TimelineRowProps) {
   return (
     <EntityRow
       showSeparator={!isFirst}
@@ -106,12 +110,20 @@ function TimelineRow({ timeline, isSelected, isFirst, onSelect, onAskAgent, onDe
       icon={<Film className="h-3.5 w-3.5 text-foreground/60" />}
       title={timeline.name}
       // EntityRow renders this in both the hover `…` dropdown and the right-click menu.
-      menuContent={<TimelineRowMenu onAskAgent={onAskAgent} onDelete={onDelete} />}
+      menuContent={<TimelineRowMenu onAskAgent={onAskAgent} onDuplicate={onDuplicate} onDelete={onDelete} />}
     />
   )
 }
 
-function TimelineRowMenu({ onAskAgent, onDelete }: { onAskAgent: () => void; onDelete: () => void }) {
+function TimelineRowMenu({
+  onAskAgent,
+  onDuplicate,
+  onDelete,
+}: {
+  onAskAgent: () => void
+  onDuplicate: () => void
+  onDelete: () => void
+}) {
   const { t } = useTranslation()
   const { MenuItem, Separator } = useMenuComponents()
   return (
@@ -119,6 +131,10 @@ function TimelineRowMenu({ onAskAgent, onDelete }: { onAskAgent: () => void; onD
       <MenuItem onClick={onAskAgent}>
         <Sparkles className="h-3.5 w-3.5" />
         <span className="flex-1">{t('timelines.askAgent')}</span>
+      </MenuItem>
+      <MenuItem onClick={onDuplicate}>
+        <Copy className="h-3.5 w-3.5" />
+        <span className="flex-1">{t('timelines.duplicateTimeline')}</span>
       </MenuItem>
       <Separator />
       <MenuItem onClick={onDelete} variant="destructive">

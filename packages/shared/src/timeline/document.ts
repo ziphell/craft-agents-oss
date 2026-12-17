@@ -15,6 +15,9 @@
  */
 
 import { normalizeOverlay, type EditOverlay, type OverlayFrame, type TextStyle } from './overlay.ts'
+import { isBlendMode, type BlendMode } from './blend.ts'
+
+export { BLEND_MODES, isBlendMode, type BlendMode } from './blend.ts'
 import { automationGainAt, type DuckingSettings, type VolumePoint } from './ducking.ts'
 import { normalizeEffect, type ClipEffect } from './effects.ts'
 import { normalizeAudioEffect, type AudioEffect } from './audio-effects.ts'
@@ -29,10 +32,72 @@ export type ItemTrackKind = (typeof ITEM_TRACK_KINDS)[number]
 export const isItemTrackKind = (kind: TrackKind): kind is ItemTrackKind =>
   kind === 'caption' || kind === 'text' || kind === 'graphics'
 
+/** How a source was generated, when it came from a model rather than a camera or a file. */
+export interface ClipGeneration {
+  /** The prompt the source was generated from. */
+  prompt?: string
+  /** Model identifier, as the provider names it. */
+  model?: string
+  /** The model's own parameters (seed, steps, duration…), kept as plain JSON. */
+  params?: Record<string, unknown>
+  /** Source files used as inputs (a first frame, a reference image…). */
+  references?: string[]
+}
+
+/** Marker colours, the same names OpenTimelineIO knows (`Marker.color`). */
+export const CLIP_MARKER_COLORS = [
+  'red',
+  'orange',
+  'yellow',
+  'green',
+  'cyan',
+  'blue',
+  'purple',
+  'pink',
+  'magenta',
+  'black',
+  'white',
+] as const
+
+export type ClipMarkerColor = (typeof CLIP_MARKER_COLORS)[number]
+
+const CLIP_MARKER_COLOR_SET = new Set<string>(CLIP_MARKER_COLORS)
+export const isClipMarkerColor = (value: unknown): value is ClipMarkerColor =>
+  typeof value === 'string' && CLIP_MARKER_COLOR_SET.has(value)
+
+/**
+ * A note pinned to a moment of a clip's **source**.
+ *
+ * `time` (and a range's `duration`) are seconds into the source file, not the timeline: moving,
+ * trimming or splitting the clip leaves the mark on the frame it was put on. A marker only shows
+ * while its moment is inside the piece of source the clip uses.
+ */
+export interface ClipMarker {
+  id: string
+  /** Source seconds where the mark starts. */
+  time: number
+  /** Source seconds the mark covers; omitted means a point. */
+  duration?: number
+  name?: string
+  comment?: string
+  color?: ClipMarkerColor
+}
+
 export interface EditClip {
   id: string
   /** Absolute path to the media file (`/Users/me/clips/a.mp4`). */
   src: string
+  /**
+   * Other takes of this shot, as source paths. `src` is the active one; switching swaps a take in
+   * and keeps the previous active as another take. Omitted when there is only one take.
+   */
+  takes?: string[]
+  /** Notes pinned to moments of the source, kept in source-time order. */
+  markers?: ClipMarker[]
+  /** Where this clip's picture blends with the tracks below it. Omitted means normal. */
+  blendMode?: BlendMode
+  /** Provenance of a generated source; omitted for ordinary footage. */
+  generation?: ClipGeneration
   /** Seconds into the track where this piece begins. */
   start: number
   /** Seconds into the source where the piece begins. */
@@ -1084,6 +1149,94 @@ const readDucking = (raw: unknown): DuckingSettings | undefined => {
   }
 }
 
+const readBlendMode = (raw: unknown): BlendMode | undefined =>
+  isBlendMode(raw) && raw !== 'normal' ? raw : undefined
+
+/** Alternate takes: non-empty source paths, unique, never the active `src`. */
+const readTakes = (raw: unknown, activeSrc: string): string[] | undefined => {
+  if (!Array.isArray(raw)) return undefined
+  const seen = new Set<string>()
+  const takes: string[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'string') continue
+    const src = entry.trim()
+    if (!src || src === activeSrc || seen.has(src)) continue
+    seen.add(src)
+    takes.push(src)
+  }
+  return takes.length > 0 ? takes : undefined
+}
+
+/** Clip markers: source-time moments, unique ids, sorted and with empty fields dropped. */
+const readClipMarkers = (raw: unknown): ClipMarker[] | undefined => {
+  if (!Array.isArray(raw)) return undefined
+  const seen = new Set<string>()
+  const markers: ClipMarker[] = []
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue
+    const value = entry as Record<string, unknown>
+    const time = Number(value.time)
+    if (!Number.isFinite(time) || time < 0) continue
+    const duration = Number(value.duration)
+    const name = typeof value.name === 'string' && value.name.trim() ? value.name.trim() : undefined
+    const comment =
+      typeof value.comment === 'string' && value.comment.trim() ? value.comment.trim() : undefined
+    const color = isClipMarkerColor(value.color) ? value.color : undefined
+    let markerId =
+      typeof value.id === 'string' && value.id.trim() ? value.id.trim() : `cm-${markers.length + 1}`
+    while (seen.has(markerId)) markerId = `${markerId}-${markers.length + 1}`
+    seen.add(markerId)
+    markers.push({
+      id: markerId,
+      time,
+      ...(Number.isFinite(duration) && duration > 0 ? { duration } : {}),
+      ...(name ? { name } : {}),
+      ...(comment ? { comment } : {}),
+      ...(color ? { color } : {}),
+    })
+  }
+  return markers.length > 0
+    ? markers.sort((left, right) => left.time - right.time)
+    : undefined
+}
+
+/** Generation provenance: plain JSON only, and only when it says something. */
+const readGeneration = (raw: unknown): ClipGeneration | undefined => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const value = raw as Record<string, unknown>
+  const prompt =
+    typeof value.prompt === 'string' && value.prompt.trim() ? value.prompt.trim() : undefined
+  const model =
+    typeof value.model === 'string' && value.model.trim() ? value.model.trim() : undefined
+  let params: Record<string, unknown> | undefined
+  if (value.params && typeof value.params === 'object' && !Array.isArray(value.params)) {
+    try {
+      const parsed = JSON.parse(JSON.stringify(value.params)) as unknown
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>
+        if (Object.keys(record).length > 0) params = record
+      }
+    } catch {
+      // A non-JSON value is dropped; provenance must survive a round-trip through the source.
+    }
+  }
+  const references = Array.isArray(value.references)
+    ? [...new Set(
+        value.references
+          .filter((entry): entry is string => typeof entry === 'string')
+          .map((entry) => entry.trim())
+          .filter((entry) => entry.length > 0),
+      )]
+    : undefined
+  const generation: ClipGeneration = {
+    ...(prompt ? { prompt } : {}),
+    ...(model ? { model } : {}),
+    ...(params ? { params } : {}),
+    ...(references && references.length > 0 ? { references } : {}),
+  }
+  return Object.keys(generation).length > 0 ? generation : undefined
+}
+
 /** The document as the editor should hold it, whatever the file on disk actually says. */
 export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocument => {
   const base = emptyDocument(fallbackName)
@@ -1117,12 +1270,21 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
             .map((clip) => {
               const duration = Math.max(MIN_CLIP, Number(clip.duration) || 0)
               const keyframes = readKeyframes(clip.keyframes, duration)
+              const src = typeof clip.src === 'string' ? clip.src : ''
+              const takes = readTakes(clip.takes, src)
+              const markers = readClipMarkers(clip.markers)
+              const blendMode = readBlendMode(clip.blendMode)
+              const generation = readGeneration(clip.generation)
               return {
                 id: typeof clip.id === 'string' ? clip.id : id('clip'),
-                src: typeof clip.src === 'string' ? clip.src : '',
+                src,
                 start: Math.max(0, Number(clip.start) || 0),
                 in: Math.max(0, Number(clip.in) || 0),
                 duration,
+                ...(takes ? { takes } : {}),
+                ...(markers ? { markers } : {}),
+                ...(blendMode ? { blendMode } : {}),
+                ...(generation ? { generation } : {}),
                 ...(Number.isFinite(Number(clip.speed)) &&
                 Math.min(MAX_SPEED, Math.max(MIN_SPEED, Number(clip.speed))) !== 1
                   ? { speed: Math.min(MAX_SPEED, Math.max(MIN_SPEED, Number(clip.speed))) }
@@ -1273,6 +1435,25 @@ const withClip = (doc: EditDocument, clipId: string, change: (clip: EditClip) =>
 
 export const moveClip = (doc: EditDocument, clipId: string, start: number): EditDocument =>
   withClip(doc, clipId, (clip) => ({ ...clip, start: Math.max(0, start) }))
+
+/** Move a clip to another media track. The clip keeps its timing, source window and masks. */
+export const moveClipToTrack = (doc: EditDocument, clipId: string, trackId: string): EditDocument => {
+  const fromTrack = trackOfClip(doc, clipId)
+  const toTrack = doc.tracks.find((track) => track.id === trackId)
+  if (!fromTrack || !toTrack || fromTrack.id === toTrack.id || isItemTrackKind(toTrack.kind)) return doc
+  const clip = fromTrack.clips.find((candidate) => candidate.id === clipId)
+  if (!clip) return doc
+  return {
+    ...doc,
+    tracks: doc.tracks.map((track) => {
+      if (track.id === fromTrack.id) {
+        return { ...track, clips: track.clips.filter((candidate) => candidate.id !== clipId) }
+      }
+      if (track.id === toTrack.id) return { ...track, clips: [...track.clips, { ...clip }] }
+      return track
+    }),
+  }
+}
 
 /** Trim either edge: `in` moves the head, `duration` the tail. */
 export const trimClip = (
@@ -1702,6 +1883,182 @@ export const setOverlayFrame = (
   })),
 })
 
+/** Every source a clip can show: the active one first, then the alternate takes. */
+export const takeSourcesOf = (clip: Pick<EditClip, 'src' | 'takes'>): string[] => [
+  clip.src,
+  ...(clip.takes ?? []),
+]
+
+/** How a clip's picture blends with the tracks beneath it; `undefined` restores normal. */
+export const setClipBlendMode = (
+  doc: EditDocument,
+  clipId: string,
+  blendMode: BlendMode | undefined,
+): EditDocument =>
+  withClip(doc, clipId, (clip) => {
+    const { blendMode: _previous, ...rest } = clip
+    const next = readBlendMode(blendMode)
+    return next ? { ...rest, blendMode: next } : rest
+  })
+
+/** Add another take of a shot, without making it active. Adding the active source is a no-op. */
+export const addClipTake = (doc: EditDocument, clipId: string, src: string): EditDocument => {
+  const trimmed = src.trim()
+  if (!trimmed) return doc
+  return withClip(doc, clipId, (clip) => {
+    if (trimmed === clip.src || clip.takes?.includes(trimmed)) return clip
+    return { ...clip, takes: [...(clip.takes ?? []), trimmed] }
+  })
+}
+
+/**
+ * Switch a clip to another take. The previous active source becomes an alternate take, so
+ * switching back never loses it; a source that was not listed yet is added as the new active.
+ */
+export const setClipTake = (doc: EditDocument, clipId: string, src: string): EditDocument => {
+  const trimmed = src.trim()
+  if (!trimmed) return doc
+  return withClip(doc, clipId, (clip) => {
+    if (trimmed === clip.src) return clip
+    const takes = clip.takes ?? []
+    const index = takes.indexOf(trimmed)
+    if (index >= 0) {
+      const nextTakes = [...takes]
+      nextTakes[index] = clip.src
+      return { ...clip, src: trimmed, takes: nextTakes }
+    }
+    return { ...clip, src: trimmed, takes: [...takes, clip.src] }
+  })
+}
+
+/** Drop an alternate take; the active source is never removed this way. */
+export const removeClipTake = (doc: EditDocument, clipId: string, src: string): EditDocument =>
+  withClip(doc, clipId, (clip) => {
+    if (!clip.takes?.includes(src)) return clip
+    const remaining = clip.takes.filter((entry) => entry !== src)
+    if (remaining.length > 0) return { ...clip, takes: remaining }
+    const { takes: _takes, ...rest } = clip
+    return rest
+  })
+
+/** Record how a generated source was made; `null` clears the record. */
+export const setClipGeneration = (
+  doc: EditDocument,
+  clipId: string,
+  generation: ClipGeneration | null,
+): EditDocument =>
+  withClip(doc, clipId, (clip) => {
+    const { generation: _previous, ...rest } = clip
+    const next = readGeneration(generation)
+    return next ? { ...rest, generation: next } : rest
+  })
+
+/** The notes pinned to a clip's source, in source-time order — empty when there are none. */
+export const clipMarkersOf = (clip: Pick<EditClip, 'markers'>): ClipMarker[] => clip.markers ?? []
+
+export interface ClipMarkerInput {
+  /** Source seconds where the mark starts. */
+  time: number
+  /** Source seconds the mark covers; a point when omitted. */
+  duration?: number
+  name?: string
+  comment?: string
+  color?: ClipMarkerColor
+}
+
+export interface ClipMarkerChange {
+  time?: number
+  /** `null` turns a range back into a point. */
+  duration?: number | null
+  name?: string | null
+  comment?: string | null
+  color?: ClipMarkerColor | null
+}
+
+const sortClipMarkers = (markers: ClipMarker[]): ClipMarker[] =>
+  [...markers].sort((left, right) => left.time - right.time)
+
+/** Pin a note to a moment of a clip's source. Invalid times are ignored rather than stored. */
+export const addClipMarker = (doc: EditDocument, clipId: string, input: ClipMarkerInput): EditDocument => {
+  if (!Number.isFinite(input.time) || input.time < 0) return doc
+  const name = typeof input.name === 'string' ? input.name.trim() : ''
+  const comment = typeof input.comment === 'string' ? input.comment.trim() : ''
+  const marker: ClipMarker = {
+    id: id('cm'),
+    time: input.time,
+    ...(input.duration !== undefined && Number.isFinite(input.duration) && input.duration > 0
+      ? { duration: input.duration }
+      : {}),
+    ...(name ? { name } : {}),
+    ...(comment ? { comment } : {}),
+    ...(isClipMarkerColor(input.color) ? { color: input.color } : {}),
+  }
+  return withClip(doc, clipId, (clip) => ({
+    ...clip,
+    markers: sortClipMarkers([...clipMarkersOf(clip), marker]),
+  }))
+}
+
+/** Change a clip marker; fields passed as `null` are cleared. */
+export const updateClipMarker = (
+  doc: EditDocument,
+  clipId: string,
+  markerId: string,
+  change: ClipMarkerChange,
+): EditDocument =>
+  withClip(doc, clipId, (clip) => {
+    const markers = clipMarkersOf(clip)
+    const current = markers.find((marker) => marker.id === markerId)
+    if (!current) return clip
+    const next: ClipMarker = {
+      id: current.id,
+      time:
+        change.time !== undefined && Number.isFinite(change.time) && change.time >= 0
+          ? change.time
+          : current.time,
+    }
+    const duration = change.duration === null ? undefined : change.duration ?? current.duration
+    if (duration !== undefined && Number.isFinite(duration) && duration > 0) next.duration = duration
+    const name =
+      change.name === null
+        ? undefined
+        : change.name !== undefined
+          ? change.name.trim() || undefined
+          : current.name
+    if (name) next.name = name
+    const comment =
+      change.comment === null
+        ? undefined
+        : change.comment !== undefined
+          ? change.comment.trim() || undefined
+          : current.comment
+    if (comment) next.comment = comment
+    const color =
+      change.color === null
+        ? undefined
+        : change.color !== undefined
+          ? isClipMarkerColor(change.color)
+            ? change.color
+            : undefined
+          : current.color
+    if (color) next.color = color
+    return {
+      ...clip,
+      markers: sortClipMarkers(markers.map((marker) => (marker.id === markerId ? next : marker))),
+    }
+  })
+
+/** Drop one clip marker; removing the last one clears the field. */
+export const removeClipMarker = (doc: EditDocument, clipId: string, markerId: string): EditDocument =>
+  withClip(doc, clipId, (clip) => {
+    const markers = clipMarkersOf(clip)
+    if (!markers.some((marker) => marker.id === markerId)) return clip
+    const remaining = markers.filter((marker) => marker.id !== markerId)
+    if (remaining.length > 0) return { ...clip, markers: remaining }
+    const { markers: _markers, ...rest } = clip
+    return rest
+  })
+
 /**
  * Replace a clip's colour grade. `null` clears it; a preset on its own means "the preset's own
  * numbers", and explicit values pin the look regardless of what the preset says.
@@ -1738,7 +2095,14 @@ export const duplicateClip = (doc: EditDocument, clipId: string): EditDocument =
   const track = trackOfClip(doc, clipId)
   const clip = track?.clips.find((candidate) => candidate.id === clipId)
   if (!track || !clip) return doc
-  const copy: EditClip = { ...clip, id: id('clip'), start: clip.start + clip.duration }
+  const copy: EditClip = {
+    ...clip,
+    id: id('clip'),
+    start: clip.start + clip.duration,
+    ...(clip.markers?.length
+      ? { markers: clip.markers.map((marker) => ({ ...marker, id: id('cm') })) }
+      : {}),
+  }
   const copiedMasks = masksForClip(doc, clipId).map((mask) => ({
     ...mask,
     id: id('mask'),
@@ -2021,6 +2385,8 @@ export const detachAudio = (doc: EditDocument, clipId: string): EditDocument => 
   const detached: EditClip = {
     id: id('clip'),
     src: clip.src,
+    ...(clip.takes ? { takes: [...clip.takes] } : {}),
+    ...(clip.generation ? { generation: { ...clip.generation } } : {}),
     start: clip.start,
     in: clip.in,
     duration: clip.duration,
@@ -2056,7 +2422,11 @@ const splitAt = (clip: EditClip, at: number): [EditClip, EditClip] | null => {
   const speed = clipSpeed(clip)
   const fadeIn = Math.min(clip.fade?.fadeIn ?? 0, offset)
   const fadeOut = Math.min(clip.fade?.fadeOut ?? 0, clip.duration - offset)
-  const { automation, fade: _fade, transition, keyframes: _keyframes, ...rest } = clip
+  const { automation, fade: _fade, transition, keyframes: _keyframes, markers, ...rest } = clip
+  // Markers are source-time, so the cut point divides them by their source moment.
+  const cutSource = clip.freeze ? clip.in : clip.in + offset * speed
+  const headMarkers = markers?.filter((marker) => marker.time < cutSource - 1e-9)
+  const tailMarkers = markers?.filter((marker) => marker.time >= cutSource - 1e-9)
   const boundary = automation?.length ? automationGainAt(automation, offset) : 0
   const headPoints = automation?.filter((point) => point.time < offset - 1e-6) ?? []
   const tailPoints = (automation ?? [])
@@ -2097,6 +2467,7 @@ const splitAt = (clip: EditClip, at: number): [EditClip, EditClip] | null => {
       : {}),
     ...(transition ? { transition } : {}),
     ...(headFrames ? { keyframes: headFrames } : {}),
+    ...(headMarkers?.length ? { markers: headMarkers } : {}),
   }
   const tail: EditClip = {
     ...rest,
@@ -2111,6 +2482,7 @@ const splitAt = (clip: EditClip, at: number): [EditClip, EditClip] | null => {
       ? { automation: [{ time: 0, value: boundary }, ...tailPoints] }
       : {}),
     ...(tailFrames ? { keyframes: tailFrames } : {}),
+    ...(tailMarkers?.length ? { markers: tailMarkers } : {}),
   }
   return [head, tail]
 }

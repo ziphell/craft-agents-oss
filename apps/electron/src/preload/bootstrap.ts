@@ -276,6 +276,17 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
 }): Promise<{ ok: boolean; path?: string; message?: string; code?: string }> =>
   ipcRenderer.invoke('edit-jianying:install', request)
 
+/**
+ * A 剪映 OTIO exchange package. The renderer builds `content.otio` and the media manifest; main
+ * zips them into the chosen `.otioz`, because reading media and writing bytes need a filesystem.
+ */
+;(api as any).editJianyingOtio = (request: {
+  outPath: string
+  content: Record<string, unknown>
+  media: Array<{ srcPath: string; zipPath: string }>
+}): Promise<{ ok: boolean; path?: string; message?: string; code?: string }> =>
+  ipcRenderer.invoke('edit-jianying-otio:export', request)
+
 // A window on a hub lists **the hub's** workspaces; a local one lists this machine's. Read from
 // the current target, not from the one this window was created with — a window can move between
 // the two without reloading.

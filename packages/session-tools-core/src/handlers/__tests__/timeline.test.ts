@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
+import { strFromU8, unzipSync } from 'fflate'
 import { tmpdir } from 'os'
 import { dirname, join } from 'path'
 import { formatSrt } from '@craft-agent/shared/timeline/srt'
@@ -2502,6 +2503,328 @@ describe('timeline_tool jianying — a 剪映 / CapCut draft', () => {
     const result = await handleTimelineTool(ctx(project), { command: 'jianying' })
     expect(result.isError).toBeFalsy()
     expect(textOf(result)).toContain('no clips')
+  })
+})
+
+describe('timeline_tool jianying-otio — a 剪映 OTIO package', () => {
+  const withMedia = async () => {
+    mkdirSync(join(sessionOf(), 'assets'), { recursive: true })
+    writeFileSync(join(sessionOf(), 'assets', 'a.mp4'), new Uint8Array([1, 2, 3, 4]))
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
+    })
+  }
+
+  test('writes content.otio and media into an otioz and reports where it landed', async () => {
+    await withMedia()
+    const out = join(sessionOf(), 'exports', '预告.otioz')
+    const result = await handleTimelineTool(ctx(project), { command: ['jianying-otio', '--out', out] })
+    expect(result.isError).toBeFalsy()
+    expect(existsSync(out)).toBe(true)
+
+    const entries = unzipSync(new Uint8Array(readFileSync(out)))
+    expect(Object.keys(entries).sort()).toEqual(['content.otio', 'media/a.mp4'])
+    const content = JSON.parse(strFromU8(entries['content.otio']!)) as {
+      OTIO_SCHEMA: string
+      metadata: { jianying: { canvas: { width: number; height: number } } }
+      tracks: { children: Array<{ kind: string; children: Array<Record<string, any>> }> }
+    }
+    expect(content.OTIO_SCHEMA).toBe('Timeline.1')
+    expect(content.metadata.jianying.canvas).toMatchObject({ width: 1920, height: 1080 })
+    expect(content.tracks.children[0]!.children[0]!.media_reference.target_url).toBe('media/a.mp4')
+    expect(textOf(result)).toContain(out)
+    expect(textOf(result)).toContain('剪映')
+  })
+
+  test('defaults to timelines/exports/<name>.otioz', async () => {
+    await withMedia()
+    const result = await handleTimelineTool(ctx(project), { command: 'jianying-otio' })
+    expect(result.isError).toBeFalsy()
+    const out = join(timelinesOf(), 'exports', '预告.otioz')
+    expect(existsSync(out)).toBe(true)
+    expect(textOf(result)).toContain(out)
+  })
+
+  test('a missing source file fails in words instead of writing an incomplete package', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/missing.mp4","duration":4}]'],
+    })
+    const out = join(sessionOf(), 'exports', 'missing.otioz')
+    const result = await handleTimelineTool(ctx(project), { command: ['jianying-otio', '--out', out] })
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toContain('Could not write')
+    expect(existsSync(out)).toBe(false)
+  })
+
+  test('an empty cut is said plainly rather than written as a blank package', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const result = await handleTimelineTool(ctx(project), { command: 'jianying-otio' })
+    expect(result.isError).toBeFalsy()
+    expect(textOf(result)).toContain('no clips')
+  })
+})
+
+describe('timeline_tool blend, takes and generation', () => {
+  const stateDoc = async (): Promise<EditDocument> =>
+    JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+
+  test('sets blend modes on clips and overlays, and normal clears them', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_clip', src: 'assets/a.mp4', duration: 4 },
+          { op: 'add_overlay', overlay: { kind: 'text', id: 'title-1', text: '标题', start: 0, duration: 2 } },
+        ]),
+      ],
+    })
+    const first = await stateDoc()
+    const clipId = first.tracks[0]!.clips[0]!.id
+
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'set_blend_mode', id: clipId, mode: 'screen' },
+          { op: 'set_blend_mode', id: 'title-1', mode: 'difference' },
+        ]),
+      ],
+    })
+    const screened = await stateDoc()
+    expect(screened.tracks[0]!.clips[0]!.blendMode).toBe('screen')
+    expect(itemsOf(screened)[0]!.blendMode).toBe('difference')
+
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'set_blend_mode', id: clipId, mode: 'normal' },
+          { op: 'set_blend_mode', id: 'title-1', mode: 'normal' },
+        ]),
+      ],
+    })
+    const cleared = await stateDoc()
+    expect(cleared.tracks[0]!.clips[0]!.blendMode).toBeUndefined()
+    expect(itemsOf(cleared)[0]!.blendMode).toBeUndefined()
+
+    const bad = await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_blend_mode","id":"${clipId}","mode":"melt"}]`],
+    })
+    expect(bad.isError).toBe(true)
+    expect(textOf(bad)).toContain('set_blend_mode.mode')
+  })
+
+  test('adds, switches and removes clip takes without touching timing', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4,"start":1}]'],
+    })
+    const clipId = (await stateDoc()).tracks[0]!.clips[0]!.id
+
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_clip_take', id: clipId, src: 'assets/b.mp4' },
+          { op: 'set_clip_take', id: clipId, src: 'assets/b.mp4' },
+        ]),
+      ],
+    })
+    const swapped = (await stateDoc()).tracks[0]!.clips[0]!
+    expect(swapped.src).toBe(join(sessionOf(), 'assets', 'b.mp4'))
+    expect(swapped.takes).toEqual([join(sessionOf(), 'assets', 'a.mp4')])
+    expect(swapped.start).toBe(1)
+    expect(swapped.duration).toBe(4)
+
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'remove_clip_take', id: clipId, src: 'assets/a.mp4' }]),
+      ],
+    })
+    expect((await stateDoc()).tracks[0]!.clips[0]!.takes).toBeUndefined()
+  })
+
+  test('records and clears generation provenance', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
+    })
+    const clipId = (await stateDoc()).tracks[0]!.clips[0]!.id
+
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          {
+            op: 'set_generation',
+            id: clipId,
+            prompt: '海边日落',
+            model: 'seedream-4.0',
+            params: { seed: 42 },
+            references: ['assets/ref.png'],
+          },
+        ]),
+      ],
+    })
+    const recorded = (await stateDoc()).tracks[0]!.clips[0]!.generation!
+    expect(recorded).toEqual({
+      prompt: '海边日落',
+      model: 'seedream-4.0',
+      params: { seed: 42 },
+      references: [join(sessionOf(), 'assets', 'ref.png')],
+    })
+
+    const bad = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'set_generation', id: clipId, params: ['not', 'object'] }]),
+      ],
+    })
+    expect(bad.isError).toBe(true)
+
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', JSON.stringify([{ op: 'set_generation', id: clipId, clear: true }])],
+    })
+    expect((await stateDoc()).tracks[0]!.clips[0]!.generation).toBeUndefined()
+  })
+})
+
+describe('timeline_tool clip markers and animation presets', () => {
+  const stateDoc = async (): Promise<EditDocument> =>
+    JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+
+  test('adds, updates, lists and removes source-time clip markers', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4,"in":10}]'],
+    })
+    const clipId = (await stateDoc()).tracks[0]!.clips[0]!.id
+
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          {
+            op: 'add_clip_marker',
+            id: clipId,
+            time: 12.5,
+            name: '回头',
+            comment: '再收紧',
+            color: 'red',
+          },
+          { op: 'add_clip_marker', id: clipId, time: 11, duration: 1.5, name: '口播' },
+        ]),
+      ],
+    })
+    const added = (await stateDoc()).tracks[0]!.clips[0]!.markers!
+    expect(added.map((marker) => [marker.time, marker.name])).toEqual([
+      [11, '口播'],
+      [12.5, '回头'],
+    ])
+    expect(added[0]!.duration).toBe(1.5)
+    const markerId = added[1]!.id
+
+    // State lists each marker with its id so update/remove can address it.
+    const state = textOf(await handleTimelineTool(ctx(project), { command: 'state' }))
+    expect(state).toContain(markerId)
+    expect(state).toContain('marker')
+
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          {
+            op: 'update_clip_marker',
+            id: clipId,
+            markerId,
+            time: 7,
+            duration: null,
+            name: '最佳镜头',
+            color: 'blue',
+          },
+        ]),
+      ],
+    })
+    const updated = (await stateDoc()).tracks[0]!.clips[0]!.markers!
+    const changed = updated.find((marker) => marker.id === markerId)!
+    expect(changed).toMatchObject({ time: 7, name: '最佳镜头', comment: '再收紧', color: 'blue' })
+    expect(changed.duration).toBeUndefined()
+
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'remove_clip_marker', id: clipId, markerId }]),
+      ],
+    })
+    expect((await stateDoc()).tracks[0]!.clips[0]!.markers).toHaveLength(1)
+
+    const bad = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_clip_marker', id: clipId, time: 1, color: 'melt' },
+          { op: 'remove_clip_marker', id: clipId, markerId: 'nope' },
+        ]),
+      ],
+    })
+    expect(bad.isError).toBe(true)
+  })
+
+  test('applies and clears animation presets as ordinary keyframes', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
+    })
+    const clipId = (await stateDoc()).tracks[0]!.clips[0]!.id
+
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'set_clip_animation', id: clipId, preset: 'fade-in', inDuration: 0.5 },
+        ]),
+      ],
+    })
+    const frames = (await stateDoc()).tracks[0]!.clips[0]!.keyframes!
+    expect(frames).toHaveLength(2)
+    expect(frames[0]).toMatchObject({ time: 0, opacity: 0 })
+    expect(frames[1]).toMatchObject({ opacity: 1, easing: 'ease-out' })
+
+    // `none` removes the animation but leaves the static transform alone.
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'set_clip_animation', id: clipId, preset: 'none' }]),
+      ],
+    })
+    expect((await stateDoc()).tracks[0]!.clips[0]!.keyframes).toBeUndefined()
+
+    const bad = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'set_clip_animation', id: clipId, preset: 'explode' }]),
+      ],
+    })
+    expect(bad.isError).toBe(true)
+    expect(textOf(bad)).toContain('set_clip_animation.preset')
   })
 })
 

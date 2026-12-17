@@ -1,8 +1,8 @@
-import { readFile, writeFile, unlink, mkdir, readdir, rm, stat, open, realpath } from 'fs/promises'
-import { isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
+import { readFile, writeFile, unlink, mkdir, readdir, rm, stat, open, realpath, copyFile } from 'fs/promises'
+import { basename, isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
 import { homedir } from 'os'
 import { validatePathFormat, isValidWorkingDirectory } from '../../utils/path-validation'
-import { randomUUID } from 'crypto'
+import { randomBytes, randomUUID } from 'crypto'
 import { RPC_CHANNELS, type FileAttachment, type DirectoryListingResult } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS, expandPath } from '@craft-agent/shared/utils'
@@ -26,6 +26,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.file.WRITE_BINARY,
   RPC_CHANNELS.file.DELETE_EDIT,
   RPC_CHANNELS.timelines.ALLOW_MEDIA,
+  RPC_CHANNELS.timelines.DUPLICATE,
   RPC_CHANNELS.file.OPEN_DIALOG,
   RPC_CHANNELS.file.SAVE_DIALOG,
   RPC_CHANNELS.file.READ_ATTACHMENT,
@@ -64,6 +65,25 @@ async function normalizeImageBytes(
     return null
   } finally {
     await Promise.all([unlink(input).catch(() => {}), unlink(output).catch(() => {})])
+  }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await stat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function copyBundleDir(sourceDir: string, destDir: string): Promise<void> {
+  await mkdir(destDir, { recursive: true })
+  for (const entry of await readdir(sourceDir, { withFileTypes: true })) {
+    const from = join(sourceDir, entry.name)
+    const to = join(destDir, entry.name)
+    if (entry.isDirectory()) await copyBundleDir(from, to)
+    else if (entry.isFile()) await copyFile(from, to)
   }
 }
 
@@ -173,6 +193,69 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // clip reference `<somewhere>/music.mp3` by absolute path without copying it.
   server.handle(RPC_CHANNELS.timelines.ALLOW_MEDIA, async (_ctx, paths: string[]) => {
     allowTimelineMedia(Array.isArray(paths) ? paths : [])
+  })
+
+  // Copy a timeline bundle to a sibling folder so the copy is a project of its own: fresh id, slug
+  // and title, revision reset to 0. Everything else in the folder (assets, templates, runtime) is
+  // copied verbatim; media referenced by absolute path stays shared with the original. Narrow like
+  // DELETE_EDIT: only a bundle's `index.tlml.html` is accepted.
+  server.handle(RPC_CHANNELS.timelines.DUPLICATE, async (ctx, path: string, title?: string) => {
+    try {
+      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
+      if (!/(^|[\\/])index\.tlml\.html$/i.test(safePath)) {
+        throw new Error(`Not a timeline source: ${safePath}`)
+      }
+      const sourceDir = dirname(safePath)
+      const parentDir = dirname(sourceDir)
+      const sourceSlug = basename(sourceDir)
+      let slug = `${sourceSlug}-copy`
+      let index = 2
+      while (await pathExists(join(parentDir, slug))) {
+        slug = `${sourceSlug}-copy-${index}`
+        index += 1
+      }
+      const destDir = join(parentDir, slug)
+      await copyBundleDir(sourceDir, destDir)
+      try {
+        const sourcePath = join(destDir, 'index.tlml.html')
+        const text = await readFile(sourcePath, 'utf-8')
+        const fallbackTitle = /<title>([\s\S]*?)<\/title>/i.exec(text)?.[1]?.trim() || sourceSlug
+        const nextTitle = title?.trim() || `${fallbackTitle} 副本`
+        const escaped = nextTitle.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        const rewritten = text
+          .replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escaped}</title>`)
+          .replace(/<timeline\b[^>]*>/, (tag) => tag.replace(/\s+revision="[^"]*"/, ''))
+        await writeFile(sourcePath, rewritten, 'utf-8')
+        const now = Date.now()
+        await writeFile(
+          join(destDir, 'tl.json'),
+          `${JSON.stringify(
+            {
+              format: 'tl.project@1',
+              id: `tl_${randomBytes(4).toString('hex')}`,
+              slug,
+              title: nextTitle,
+              createdAt: now,
+              updatedAt: now,
+              revision: 0,
+            },
+            null,
+            2,
+          )}\n`,
+          'utf-8',
+        )
+        deps.platform.logger.debug('duplicateTimeline: copied bundle', sourceDir, '->', destDir)
+        return { path: sourcePath, name: nextTitle }
+      } catch (error) {
+        await rm(destDir, { recursive: true, force: true }).catch(() => {})
+        throw error
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error'
+      deps.platform.logger.error('duplicateTimeline error:', path, message)
+      throw new Error(`Failed to duplicate timeline: ${message}`)
+    }
   })
 
   // The binary half of `file:write`.

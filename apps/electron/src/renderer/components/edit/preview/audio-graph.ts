@@ -225,6 +225,11 @@ export class RealtimeAudioGraph {
     this.tick()
   }
 
+  /** Preview loudness only — it never touches the document or the export. */
+  setVolume(volume: number): void {
+    this.ramp(this.master.gain, Math.min(1, Math.max(0, volume)))
+  }
+
   dispose(): void {
     this.pause()
     for (const gain of this.trackGains.values()) gain.disconnect()

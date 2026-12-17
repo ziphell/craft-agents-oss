@@ -1150,6 +1150,7 @@ function AppShellContent({
     select: selectTimeline,
     refresh: refreshTimelines,
     create: createTimeline,
+    duplicate: duplicateTimeline,
     remove: deleteTimeline,
   } = useTimelines(activeWorkspace?.rootPath)
 
@@ -3999,6 +4000,11 @@ function AppShellContent({
                 onAskAgent={(path, name) =>
                   navigate(routes.action.newSession({ input: t('timelines.askAgentPrompt', { name, path }) }))
                 }
+                onDuplicate={(path, name) => {
+                  void duplicateTimeline(path, t('timelines.duplicateName', { name })).catch(() => {
+                    toast.error(t('timelines.duplicateFailed'))
+                  })
+                }}
                 onDelete={(path, name) => {
                   if (!window.confirm(t('timelines.deleteConfirm', { name }))) return
                   void deleteTimeline(path)

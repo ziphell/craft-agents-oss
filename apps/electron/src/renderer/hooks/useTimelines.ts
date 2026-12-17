@@ -32,6 +32,8 @@ export interface UseTimelinesResult {
   refresh: () => Promise<void>
   /** Create `<workspace>/timelines/<slug>/index.tlml.html` and put it in front. */
   create: () => Promise<string | null>
+  /** Copy a timeline bundle beside the original and put the copy in front. */
+  duplicate: (path: string, title: string) => Promise<string>
   /** Remove a timeline and refresh the list. */
   remove: (path: string) => Promise<void>
 }
@@ -128,6 +130,16 @@ export function useTimelines(workspaceRootPath: string | null | undefined): UseT
     return sourcePath
   }, [timelines, refresh, setSelectedPath, workspaceRootPath])
 
+  const duplicate = React.useCallback(
+    async (path: string, title: string) => {
+      const created = await window.electronAPI.duplicateTimeline(path, title)
+      await refresh()
+      setSelectedPath(created.path)
+      return created.path
+    },
+    [refresh, setSelectedPath],
+  )
+
   const remove = React.useCallback(
     async (path: string) => {
       await window.electronAPI.deleteEdit(path)
@@ -137,5 +149,5 @@ export function useTimelines(workspaceRootPath: string | null | undefined): UseT
     [refresh, selectedPath, setSelectedPath],
   )
 
-  return { timelines, selectedPath, select: setSelectedPath, refresh, create, remove }
+  return { timelines, selectedPath, select: setSelectedPath, refresh, create, duplicate, remove }
 }

@@ -29,10 +29,12 @@ import {
   resolveTextStyle,
   textAnimationAt,
   type EditOverlay,
+  type TextAnimationFrame,
   type TextGradient,
   type TextStyle,
 } from './overlay.ts'
 import { effectFilter, resolveEffect, type BlurRegion, type ClipEffect } from './effects.ts'
+import { blendModeOperation } from './blend.ts'
 import type { RenderClip } from './render-clips.ts'
 
 /** The clip fields the painter needs — declared in `render-clips` so a Node host can name them. */
@@ -87,6 +89,7 @@ export function drawPicture(
 
   ctx.save()
   ctx.globalAlpha = Math.min(1, Math.max(0, clip.opacity ?? 1)) * Math.min(1, Math.max(0, alphaScale))
+  ctx.globalCompositeOperation = blendModeOperation(clip.blendMode)
   // Canvas accepts the same filter functions CSS does, so a graded frame matches the preview.
   const filter = effectFilter(resolveEffect(clip.effect))
   if (filter !== 'none') ctx.filter = filter
@@ -406,6 +409,131 @@ function gradientFill(
   return canvasGradient
 }
 
+/**
+ * Paint a vertical (竖排) text overlay: characters stack top-to-bottom and columns run
+ * right-to-left. Font size shrinks to fit the box when the words would overflow, the same rule
+ * horizontal text follows.
+ */
+function drawVerticalText(
+  ctx: CanvasRenderingContext2D,
+  overlay: EditOverlay,
+  style: TextStyle,
+  animation: TextAnimationFrame,
+  box: { x: number; y: number; width: number; height: number; padding: number },
+): void {
+  const { x, y, width, height, padding } = box
+  const baseFont = style.fontSize ?? 48
+  const columns = (overlay.text ?? '')
+    .split('\n')
+    .map((line) => Array.from(line))
+    .filter((column) => column.length > 0)
+  if (columns.length === 0) return
+
+  const maxChars = Math.max(...columns.map((column) => column.length))
+  const stepRatio = Math.max(0.6, 1 + (style.letterSpacing ?? 0) / baseFont)
+  const columnRatio = Math.max(0.8, style.lineHeight ?? 1.3)
+  const innerWidth = Math.max(1, width - padding * 2)
+  const innerHeight = Math.max(1, height - padding * 2)
+  const fit = Math.min(
+    1,
+    innerHeight / (baseFont * maxChars * stepRatio),
+    innerWidth / (baseFont * columns.length * columnRatio),
+  )
+  const fontSize = Math.max(6, baseFont * fit)
+  const stepY = fontSize * stepRatio
+  const columnStep = fontSize * columnRatio
+  const blockHeight = maxChars * stepY
+  const blockWidth = columns.length * columnStep
+  const blockTop = y + (height - blockHeight) / 2
+  const blockLeft =
+    style.align === 'left'
+      ? x + padding
+      : style.align === 'right'
+        ? x + width - padding - blockWidth
+        : x + (width - blockWidth) / 2
+
+  const weight = style.fontWeight ?? (style.bold ? 700 : 400)
+  ctx.font = `${style.italic ? 'italic ' : ''}${weight} ${fontSize}px ${style.fontFamily ?? DEFAULT_FONT_FAMILY}`
+  const spacingHost = ctx as CanvasRenderingContext2D & { letterSpacing?: string }
+  if ('letterSpacing' in ctx || spacingHost.letterSpacing !== undefined) spacingHost.letterSpacing = '0px'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+
+  if (style.backgroundColor || style.backgroundGradient) {
+    const fullWidth = style.backgroundFit === 'box'
+    const backgroundWidth = fullWidth ? width : Math.min(width, blockWidth + padding * 2)
+    const backgroundHeight = blockHeight + padding * 2
+    const backgroundX = fullWidth
+      ? x
+      : style.align === 'left'
+        ? x
+        : style.align === 'right'
+          ? x + width - backgroundWidth
+          : x + (width - backgroundWidth) / 2
+    const backgroundY = y + (height - backgroundHeight) / 2
+    const radius = style.backgroundRadius ?? Math.min(14, padding)
+    ctx.fillStyle = style.backgroundGradient
+      ? gradientFill(ctx, style.backgroundGradient, backgroundX, backgroundY, backgroundWidth, backgroundHeight)
+      : style.backgroundColor ?? 'transparent'
+    roundedRect(ctx, backgroundX, backgroundY, backgroundWidth, backgroundHeight, radius)
+    ctx.fill()
+    if (style.backgroundStroke) {
+      roundedRect(ctx, backgroundX, backgroundY, backgroundWidth, backgroundHeight, radius)
+      ctx.lineWidth = style.backgroundStroke.width
+      ctx.strokeStyle = style.backgroundStroke.color
+      ctx.stroke()
+    }
+  }
+
+  if (style.shadowColor) {
+    ctx.shadowColor = style.shadowColor
+    ctx.shadowBlur = style.shadowBlur ?? 12
+    ctx.shadowOffsetX = style.shadowOffsetX ?? 0
+    ctx.shadowOffsetY = style.shadowOffsetY ?? 0
+  }
+
+  const textFill = style.gradient
+    ? gradientFill(ctx, style.gradient, x, y, width, height)
+    : style.color ?? '#ffffff'
+  let remaining = Math.max(0, Math.floor(animation.visible))
+  const underlineWidth = style.underline?.width ?? Math.max(2, fontSize * 0.08)
+  const underlineOffset = style.underline?.offset ?? 0
+  for (let columnIndex = 0; columnIndex < columns.length; columnIndex += 1) {
+    const column = columns[columnIndex]!
+    const shown = Math.max(0, Math.min(column.length, remaining))
+    remaining -= column.length
+    if (shown <= 0) continue
+    // First column sits on the right: traditional vertical reading runs right-to-left.
+    const centreX = blockLeft + blockWidth - (columnIndex + 0.5) * columnStep
+    for (let charIndex = 0; charIndex < shown; charIndex += 1) {
+      const char = column[charIndex]!
+      const centreY = blockTop + charIndex * stepY + fontSize / 2
+      if (style.strokeWidth) {
+        ctx.lineWidth = style.strokeWidth
+        ctx.strokeStyle = style.strokeColor ?? '#000000'
+        ctx.strokeText(char, centreX, centreY)
+      }
+      ctx.fillStyle = textFill
+      ctx.fillText(char, centreX, centreY)
+    }
+    if (style.underline) {
+      // In a vertical column the underline runs along the right side of the characters.
+      const underlineX = centreX + fontSize * 0.55 + underlineOffset
+      const underlineStart = blockTop + (stepY - fontSize) / 2
+      const underlineEnd = blockTop + shown * stepY - (stepY - fontSize) / 2
+      ctx.save()
+      ctx.shadowColor = 'transparent'
+      ctx.beginPath()
+      ctx.moveTo(underlineX, underlineStart)
+      ctx.lineTo(underlineX, underlineEnd)
+      ctx.lineWidth = underlineWidth
+      ctx.strokeStyle = style.underline.color ?? style.color ?? '#ffffff'
+      ctx.stroke()
+      ctx.restore()
+    }
+  }
+}
+
 /** Paint one text overlay: background band, stroke, glow, then the words. */
 export function drawTextOverlay(
   ctx: CanvasRenderingContext2D,
@@ -420,13 +548,17 @@ export function drawTextOverlay(
   const y = box.y * canvas.height
   const width = box.w * canvas.width
   const height = box.h * canvas.height
+  const vertical = style.typesetting === 'vertical'
   // Captions and subtitles prefer two lines; titles may use as many as the box holds.
   const preferredLines = overlay.kind === 'caption' || overlay.preset === 'subtitle' ? 2 : undefined
-  const layout = layoutText(ctx, overlay.text ?? '', style, { width, height }, preferredLines)
-  const padding = layout.padding
+  const layout = vertical
+    ? null
+    : layoutText(ctx, overlay.text ?? '', style, { width, height }, preferredLines)
+  const padding = layout ? layout.padding : Math.max(8, Math.min(width, height) * 0.06)
 
   ctx.save()
   ctx.globalAlpha = (overlay.opacity ?? 1) * animation.opacity
+  ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
   // The arrival motion is applied about the box centre, exactly as the preview does.
   if (animation.offsetX !== 0 || animation.offsetY !== 0 || animation.scale !== 1) {
     const centreX = x + width / 2
@@ -442,8 +574,14 @@ export function drawTextOverlay(
     ctx.rotate((style.rotate * Math.PI) / 180)
     ctx.translate(-centreX, -centreY)
   }
+  if (vertical) {
+    drawVerticalText(ctx, overlay, style, animation, { x, y, width, height, padding })
+    ctx.restore()
+    return
+  }
+  const horizontalLayout = layout!
   const weight = style.fontWeight ?? (style.bold ? 700 : 400)
-  ctx.font = `${style.italic ? 'italic ' : ''}${weight} ${layout.fontSize}px ${
+  ctx.font = `${style.italic ? 'italic ' : ''}${weight} ${horizontalLayout.fontSize}px ${
     style.fontFamily ?? DEFAULT_FONT_FAMILY
   }`
   if ('letterSpacing' in ctx || style.letterSpacing) {
@@ -457,17 +595,17 @@ export function drawTextOverlay(
   // A typewriter reveals characters across the layout computed for the full text, so lines never
   // jump while the words arrive.
   let remaining = Math.max(0, Math.floor(animation.visible))
-  const lines = layout.lines.map((line) => {
+  const lines = horizontalLayout.lines.map((line) => {
     if (remaining <= 0) return ''
     const chars = Array.from(line)
     const shown = chars.slice(0, remaining).join('')
     remaining -= chars.length
     return shown
   })
-  const lineHeight = layout.lineHeight
-  const blockHeight = Math.max(lineHeight, layout.lines.length * lineHeight)
+  const lineHeight = horizontalLayout.lineHeight
+  const blockHeight = Math.max(lineHeight, horizontalLayout.lines.length * lineHeight)
   const blockWidth = Math.min(
-    layout.maxWidth,
+    horizontalLayout.maxWidth,
     Math.max(0, ...lines.map((line) => ctx.measureText(line).width)),
   )
   const top = y + (height - blockHeight) / 2
@@ -521,10 +659,10 @@ export function drawTextOverlay(
     ctx.fillText(line, left, lineY)
     if (style.underline && line) {
       const lineWidth = ctx.measureText(line).width
-      const underlineWidth = style.underline.width ?? Math.max(2, layout.fontSize * 0.08)
+      const underlineWidth = style.underline.width ?? Math.max(2, horizontalLayout.fontSize * 0.08)
       const underlineX =
         style.align === 'left' ? left : style.align === 'right' ? left - lineWidth : left - lineWidth / 2
-      const underlineY = lineY + layout.fontSize + (style.underline.offset ?? 0)
+      const underlineY = lineY + horizontalLayout.fontSize + (style.underline.offset ?? 0)
       ctx.save()
       ctx.shadowColor = 'transparent'
       ctx.beginPath()
@@ -561,6 +699,7 @@ export function drawShapeOverlay(
 
   ctx.save()
   ctx.globalAlpha = opacity
+  ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
   if (overlay.rotate) {
     const cx = x + width / 2
     const cy = y + height / 2
@@ -629,6 +768,7 @@ export function drawOverlayPicture(
 
   ctx.save()
   ctx.globalAlpha = alpha
+  ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
   if (frame) {
     // A frame implies a matte: the box is filled black behind the picture, so a 16:9 clip in a
     // square box reads as a framed window rather than a picture floating over the film.
@@ -646,6 +786,7 @@ export function drawOverlayPicture(
     const inset = Math.min(frame.width / 2, width / 2, height / 2)
     ctx.save()
     ctx.globalAlpha = alpha
+    ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
     ctx.strokeStyle = frame.color
     ctx.lineWidth = frame.width
     roundedRect(

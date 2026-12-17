@@ -190,6 +190,7 @@ import { setTimelineCraftOriginResolver, setTimelinePreviewOriginResolver } from
 import { setXmindRender } from '@craft-agent/shared/xmind'
 import { renderXmindPoster } from './xmind-render'
 import { installJianyingDraft, registerJianyingIpc } from './jianying-draft'
+import { registerJianyingOtioIpc } from './jianying-otio-export'
 import { registerDefaultZoomIpc } from './zoom'
 import { createWebuiHandler, nodeHttpAdapter, validateSession, deriveWebuiSessionKey, type WebuiHandler } from '@craft-agent/server-core/webui'
 
@@ -1098,6 +1099,7 @@ app.whenReady().then(async () => {
     // prompt — that waits for the first actual command).
     registerEditExportIpc()
     registerJianyingIpc()
+    registerJianyingOtioIpc()
     registerDefaultZoomIpc(() => (windowManager ? windowManager.getAllWindows().map((managed) => managed.window) : []))
     ipcMain.handle('computer-use:set-enabled', async (_event, enabled: unknown) => {
       if (!computerUseManager) return

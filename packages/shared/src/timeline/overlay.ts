@@ -13,6 +13,7 @@ import {
   normalizeMotionParamRecord,
   type MotionParamValue,
 } from './motion-component.ts'
+import { isBlendMode, type BlendMode } from './blend.ts'
 
 export type { MotionParamValue }
 
@@ -84,6 +85,9 @@ export interface TextUnderline {
 /** Basic shapes a graphics track can carry. */
 export type ShapeKind = 'rect' | 'ellipse' | 'line' | 'arrow'
 
+/** Horizontal text reads left-to-right; vertical stacks characters top-to-bottom, columns right-to-left. */
+export type TextTypesetting = 'horizontal' | 'vertical'
+
 export interface TextStyle {
   fontFamily?: string
   /** Pixels at the composition's own resolution. */
@@ -120,6 +124,8 @@ export interface TextStyle {
   rotate?: number
   underline?: TextUnderline
   lineHeight?: number
+  /** `vertical` sets the text in columns (竖排); omitted means horizontal. */
+  typesetting?: TextTypesetting
 }
 
 export interface EditOverlay {
@@ -156,6 +162,8 @@ export interface EditOverlay {
   style?: TextStyle
   /** 0..1; omitted means fully opaque. */
   opacity?: number
+  /** How the item blends with what is below it; omitted means normal. */
+  blendMode?: BlendMode
   /** 0..1 for a media overlay's sound. Omitted means 1. */
   volume?: number
   /**
@@ -580,6 +588,7 @@ function normalizeStyle(raw: unknown): TextStyle | undefined {
   }
   const lineHeight = finite(value.lineHeight)
   if (lineHeight !== undefined && lineHeight > 0) style.lineHeight = lineHeight
+  if (value.typesetting === 'vertical') style.typesetting = 'vertical'
   return Object.keys(style).length > 0 ? style : undefined
 }
 
@@ -670,6 +679,7 @@ export function normalizeOverlay(
   const animation = normalizeAnimation(value.animation)
   const offset = finite(value.in)
   const opacity = finite(value.opacity)
+  const blendMode = isBlendMode(value.blendMode) && value.blendMode !== 'normal' ? value.blendMode : undefined
   const volume = finite(value.volume)
   if (kind === 'motion') {
     const params = normalizeMotionParamRecord(value.params)
@@ -689,6 +699,7 @@ export function normalizeOverlay(
       ...(offset !== undefined ? { in: Math.max(0, offset) } : {}),
       ...(box ? { box } : {}),
       ...(opacity !== undefined ? { opacity: clamp(opacity, 0, 1) } : {}),
+      ...(blendMode ? { blendMode } : {}),
     }
   }
   if (kind === 'shape') {
@@ -714,6 +725,7 @@ export function normalizeOverlay(
       ...(radius !== undefined ? { radius: clamp(radius, 0, 0.5) } : {}),
       ...(rotate !== undefined ? { rotate: Math.min(360, Math.max(-360, rotate)) } : {}),
       ...(opacity !== undefined ? { opacity: clamp(opacity, 0, 1) } : {}),
+      ...(blendMode ? { blendMode } : {}),
     }
   }
   return {
@@ -730,6 +742,7 @@ export function normalizeOverlay(
       : {}),
     ...(style ? { style } : {}),
     ...(opacity !== undefined ? { opacity: clamp(opacity, 0, 1) } : {}),
+    ...(blendMode ? { blendMode } : {}),
     ...(volume !== undefined ? { volume: clamp(volume, 0, 1) } : {}),
     ...(typeof value.muted === 'boolean' ? { muted: value.muted } : {}),
     ...(kind !== 'media' && animation ? { animation } : {}),
