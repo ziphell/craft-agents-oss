@@ -56,19 +56,69 @@ export interface TextAnimation {
   outDuration?: number
 }
 
+/** A linear gradient: colours (and optional 0..1 stops) across a CSS-style angle. */
+export interface TextGradient {
+  /** Degrees; 180 (default) is top-to-bottom, 90 is left-to-right, 0 is bottom-to-top. */
+  angle?: number
+  /** Two to eight CSS colours. */
+  colors: string[]
+  /** Optional 0..1 offsets matching `colors`; omitted means evenly spaced. */
+  stops?: number[]
+}
+
+/** A border drawn around the text background band, in composition pixels. */
+export interface TextBackgroundStroke {
+  width: number
+  color: string
+}
+
+/** A line drawn under each line of text. */
+export interface TextUnderline {
+  color?: string
+  /** Pixels; default is 8% of the font size. */
+  width?: number
+  /** Extra downward offset in pixels; may be negative. */
+  offset?: number
+}
+
+/** Basic shapes a graphics track can carry. */
+export type ShapeKind = 'rect' | 'ellipse' | 'line' | 'arrow'
+
 export interface TextStyle {
   fontFamily?: string
   /** Pixels at the composition's own resolution. */
   fontSize?: number
+  /** 100..900; overrides `bold` when set. */
+  fontWeight?: number
+  /** Extra spacing between characters in composition pixels; may be negative. */
+  letterSpacing?: number
   color?: string
   align?: TextAlign
   bold?: boolean
   italic?: boolean
   strokeColor?: string
   strokeWidth?: number
+  /** Gradient fill for the words; overrides `color` when set. */
+  gradient?: TextGradient
   backgroundColor?: string
+  /** Gradient behind the words; overrides `backgroundColor` when set. */
+  backgroundGradient?: TextGradient
+  /** Corner radius of the background band, in composition pixels. */
+  backgroundRadius?: number
+  /** Border around the background band. */
+  backgroundStroke?: TextBackgroundStroke
+  /** `text` (default) hugs the words; `box` stretches the band across the whole box. */
+  backgroundFit?: 'text' | 'box'
+  /** Overrides the automatic background padding in composition pixels. */
+  backgroundPadding?: number
   shadowColor?: string
   shadowBlur?: number
+  /** Hard shadow offset in pixels; both default to 0. */
+  shadowOffsetX?: number
+  shadowOffsetY?: number
+  /** Rotation of the whole text block around its box centre, in degrees. */
+  rotate?: number
+  underline?: TextUnderline
   lineHeight?: number
 }
 
@@ -78,7 +128,7 @@ export interface EditOverlay {
    * What the item is: `caption` is a dialogue cue, `text` is a free-positioned title or 花字,
    * `media` is a picture-in-picture box, `motion` is a code-rendered motion component.
    */
-  kind: 'caption' | 'text' | 'media' | 'motion'
+  kind: 'caption' | 'text' | 'media' | 'motion' | 'shape'
   text?: string
   /** Project-relative path for `media`. */
   src?: string
@@ -116,6 +166,18 @@ export interface EditOverlay {
   muted?: boolean
   /** Words arriving and leaving; a media overlay ignores it. */
   animation?: TextAnimation
+  /** Shape overlays: geometry drawn inside `box`. */
+  shape?: ShapeKind
+  /** Shape fill colour (overridden by `gradient` when set). */
+  fill?: string
+  /** Shape fill gradient. */
+  gradient?: TextGradient
+  /** Shape border. */
+  stroke?: TextBackgroundStroke
+  /** Rect corner radius as a fraction of its smaller side, 0..0.5. */
+  radius?: number
+  /** Shape rotation in degrees around its box centre. */
+  rotate?: number
 }
 
 export interface TextPresetDefinition {
@@ -218,7 +280,9 @@ export function resolveOverlayBox(overlay: EditOverlay): OverlayBox {
       ? { x: 0.68, y: 0.06, w: 0.28, h: 0.28 }
       : overlay.kind === 'motion'
         ? { x: 0, y: 0, w: 1, h: 1 }
-        : { x: 0.08, y: 0.78, w: 0.84, h: 0.16 })
+        : overlay.kind === 'shape'
+          ? { x: 0.1, y: 0.3, w: 0.8, h: 0.4 }
+          : { x: 0.08, y: 0.78, w: 0.84, h: 0.16 })
   return {
     x: clamp(box.x, 0, 1),
     y: clamp(box.y, 0, 1),
@@ -328,6 +392,126 @@ export function overlaysAt(overlays: readonly EditOverlay[], time: number): Edit
   return overlays.filter((overlay) => time >= overlay.start && time < overlay.start + overlay.duration)
 }
 
+function normalizeGradient(raw: unknown): TextGradient | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const value = raw as { angle?: unknown; colors?: unknown; stops?: unknown }
+  if (!Array.isArray(value.colors)) return undefined
+  const colors = value.colors
+    .filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+    .map((entry) => entry.trim())
+    .slice(0, 8)
+  if (colors.length < 2) return undefined
+  const angle = finite(value.angle)
+  let stops: number[] | undefined
+  if (Array.isArray(value.stops) && value.stops.length === colors.length) {
+    const parsed = value.stops.map((entry) => finite(entry))
+    if (parsed.every((entry): entry is number => entry !== undefined)) {
+      stops = parsed.map((entry) => Math.min(1, Math.max(0, entry)))
+    }
+  }
+  return {
+    ...(angle !== undefined ? { angle } : {}),
+    colors,
+    ...(stops ? { stops } : {}),
+  }
+}
+
+function splitTopLevelCommas(input: string): string[] {
+  const parts: string[] = []
+  let current = ''
+  let depth = 0
+  let quote: string | null = null
+  for (const char of input) {
+    if (quote) {
+      current += char
+      if (char === quote) quote = null
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      current += char
+      continue
+    }
+    if (char === '(') depth += 1
+    else if (char === ')') depth = Math.max(0, depth - 1)
+    if (char === ',' && depth === 0) {
+      parts.push(current)
+      current = ''
+    } else {
+      current += char
+    }
+  }
+  parts.push(current)
+  return parts
+}
+
+/** `linear-gradient(180deg, #ffde59, #ff7a00)` — the TLML attribute form of a gradient. */
+export function formatTextGradient(gradient: TextGradient): string {
+  const angle = gradient.angle ?? 180
+  const stops = gradient.colors.map((color, index) => {
+    const offset = gradient.stops?.[index]
+    const position =
+      offset === undefined ? '' : ` ${Math.round(Math.min(1, Math.max(0, offset)) * 1000) / 10}%`
+    return `${color}${position}`
+  })
+  return `linear-gradient(${angle}deg, ${stops.join(', ')})`
+}
+
+export function parseTextGradient(raw: string): TextGradient | undefined {
+  const text = raw.trim()
+  const match = /^linear-gradient\((.*)\)$/i.exec(text)
+  if (!match) return undefined
+  const parts = splitTopLevelCommas(match[1] ?? '').map((part) => part.trim())
+  let angle: number | undefined
+  let first = 0
+  const angleMatch = /^(-?\d+(?:\.\d+)?)deg$/i.exec(parts[0] ?? '')
+  if (angleMatch) {
+    angle = Number(angleMatch[1])
+    first = 1
+  }
+  const colors: string[] = []
+  const explicitStops: Array<number | undefined> = []
+  let hasStops = false
+  for (const part of parts.slice(first)) {
+    if (!part) continue
+    const stopMatch = /^(.*?)\s+(-?\d+(?:\.\d+)?)%$/.exec(part)
+    if (stopMatch && stopMatch[1]?.trim()) {
+      colors.push(stopMatch[1].trim())
+      explicitStops.push(Math.min(1, Math.max(0, Number(stopMatch[2]) / 100)))
+      hasStops = true
+    } else {
+      colors.push(part)
+      explicitStops.push(undefined)
+    }
+  }
+  if (colors.length < 2) return undefined
+  const kept = colors.slice(0, 8)
+  const stops = hasStops
+    ? kept.map((_, index) =>
+        explicitStops[index] ?? (kept.length > 1 ? index / (kept.length - 1) : 0),
+      )
+    : undefined
+  return {
+    ...(angle !== undefined ? { angle } : {}),
+    colors: kept,
+    ...(stops ? { stops } : {}),
+  }
+}
+
+/** `2px #ffffff` — the TLML attribute form of a background border. */
+export function formatBackgroundStroke(stroke: TextBackgroundStroke): string {
+  return `${stroke.width}px ${stroke.color}`
+}
+
+export function parseBackgroundStroke(raw: string): TextBackgroundStroke | undefined {
+  const match = /^\s*(\d+(?:\.\d+)?)(?:px)?\s+(.+)$/.exec(raw)
+  if (!match) return undefined
+  const width = Number(match[1])
+  const color = match[2]?.trim()
+  if (!(width > 0) || !color) return undefined
+  return { width, color }
+}
+
 function normalizeStyle(raw: unknown): TextStyle | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const value = raw as Record<string, unknown>
@@ -335,6 +519,14 @@ function normalizeStyle(raw: unknown): TextStyle | undefined {
   if (typeof value.fontFamily === 'string' && value.fontFamily.trim()) style.fontFamily = value.fontFamily.trim()
   const fontSize = finite(value.fontSize)
   if (fontSize !== undefined && fontSize > 0) style.fontSize = fontSize
+  const fontWeight = finite(value.fontWeight)
+  if (fontWeight !== undefined && fontWeight >= 100 && fontWeight <= 900) {
+    style.fontWeight = Math.round(fontWeight / 100) * 100
+  }
+  const letterSpacing = finite(value.letterSpacing)
+  if (letterSpacing !== undefined) {
+    style.letterSpacing = Math.min(200, Math.max(-50, letterSpacing))
+  }
   if (typeof value.color === 'string' && value.color.trim()) style.color = value.color.trim()
   if (value.align === 'left' || value.align === 'center' || value.align === 'right') style.align = value.align
   if (typeof value.bold === 'boolean') style.bold = value.bold
@@ -342,15 +534,62 @@ function normalizeStyle(raw: unknown): TextStyle | undefined {
   if (typeof value.strokeColor === 'string' && value.strokeColor.trim()) style.strokeColor = value.strokeColor.trim()
   const strokeWidth = finite(value.strokeWidth)
   if (strokeWidth !== undefined && strokeWidth >= 0) style.strokeWidth = strokeWidth
+  const gradient = normalizeGradient(value.gradient)
+  if (gradient) style.gradient = gradient
   if (typeof value.backgroundColor === 'string' && value.backgroundColor.trim()) {
     style.backgroundColor = value.backgroundColor.trim()
+  }
+  const backgroundGradient = normalizeGradient(value.backgroundGradient)
+  if (backgroundGradient) style.backgroundGradient = backgroundGradient
+  const backgroundRadius = finite(value.backgroundRadius)
+  if (backgroundRadius !== undefined && backgroundRadius >= 0) {
+    style.backgroundRadius = Math.min(400, backgroundRadius)
+  }
+  const backgroundStroke = normalizeStroke(value.backgroundStroke)
+  if (backgroundStroke) style.backgroundStroke = backgroundStroke
+  if (value.backgroundFit === 'text' || value.backgroundFit === 'box') {
+    style.backgroundFit = value.backgroundFit
+  }
+  const backgroundPadding = finite(value.backgroundPadding)
+  if (backgroundPadding !== undefined && backgroundPadding >= 0) {
+    style.backgroundPadding = Math.min(200, backgroundPadding)
   }
   if (typeof value.shadowColor === 'string' && value.shadowColor.trim()) style.shadowColor = value.shadowColor.trim()
   const shadowBlur = finite(value.shadowBlur)
   if (shadowBlur !== undefined && shadowBlur >= 0) style.shadowBlur = shadowBlur
+  const shadowOffsetX = finite(value.shadowOffsetX)
+  if (shadowOffsetX !== undefined) style.shadowOffsetX = Math.min(300, Math.max(-300, shadowOffsetX))
+  const shadowOffsetY = finite(value.shadowOffsetY)
+  if (shadowOffsetY !== undefined) style.shadowOffsetY = Math.min(300, Math.max(-300, shadowOffsetY))
+  const rotate = finite(value.rotate)
+  if (rotate !== undefined) style.rotate = Math.min(360, Math.max(-360, rotate))
+  if (value.underline && typeof value.underline === 'object' && !Array.isArray(value.underline)) {
+    const rawUnderline = value.underline as { color?: unknown; width?: unknown; offset?: unknown }
+    const color =
+      typeof rawUnderline.color === 'string' && rawUnderline.color.trim()
+        ? rawUnderline.color.trim()
+        : undefined
+    const width = finite(rawUnderline.width)
+    const offset = finite(rawUnderline.offset)
+    const underline: TextUnderline = {
+      ...(color ? { color } : {}),
+      ...(width !== undefined && width > 0 ? { width: Math.min(50, width) } : {}),
+      ...(offset !== undefined ? { offset: Math.min(100, Math.max(-50, offset)) } : {}),
+    }
+    if (Object.keys(underline).length > 0) style.underline = underline
+  }
   const lineHeight = finite(value.lineHeight)
   if (lineHeight !== undefined && lineHeight > 0) style.lineHeight = lineHeight
   return Object.keys(style).length > 0 ? style : undefined
+}
+
+function normalizeStroke(raw: unknown): TextBackgroundStroke | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const value = raw as { width?: unknown; color?: unknown }
+  const width = finite(value.width)
+  const color = typeof value.color === 'string' ? value.color.trim() : ''
+  if (width === undefined || width <= 0 || !color) return undefined
+  return { width: Math.min(100, width), color }
 }
 
 /** A hand-written animation becomes a usable one, or nothing at all. */
@@ -407,11 +646,13 @@ export function normalizeOverlay(
       ? 'motion'
       : value.kind === 'media'
         ? 'media'
-        : value.kind === 'caption'
-          ? 'caption'
-          : value.kind === 'text'
-            ? 'text'
-            : defaultKind
+        : value.kind === 'shape'
+          ? 'shape'
+          : value.kind === 'caption'
+            ? 'caption'
+            : value.kind === 'text'
+              ? 'text'
+              : defaultKind
   const text = typeof value.text === 'string' ? value.text : undefined
   const src = typeof value.src === 'string' && value.src.trim() ? value.src.trim() : undefined
   const componentId =
@@ -447,6 +688,31 @@ export function normalizeOverlay(
       duration,
       ...(offset !== undefined ? { in: Math.max(0, offset) } : {}),
       ...(box ? { box } : {}),
+      ...(opacity !== undefined ? { opacity: clamp(opacity, 0, 1) } : {}),
+    }
+  }
+  if (kind === 'shape') {
+    const shape: ShapeKind =
+      value.shape === 'ellipse' || value.shape === 'line' || value.shape === 'arrow'
+        ? value.shape
+        : 'rect'
+    const fill = typeof value.fill === 'string' && value.fill.trim() ? value.fill.trim() : undefined
+    const gradient = normalizeGradient(value.gradient)
+    const stroke = normalizeStroke(value.stroke)
+    const radius = finite(value.radius)
+    const rotate = finite(value.rotate)
+    return {
+      id,
+      kind: 'shape',
+      shape,
+      start,
+      duration,
+      box: box ?? { x: 0.1, y: 0.3, w: 0.8, h: 0.4 },
+      ...(fill ? { fill } : {}),
+      ...(gradient ? { gradient } : {}),
+      ...(stroke ? { stroke } : {}),
+      ...(radius !== undefined ? { radius: clamp(radius, 0, 0.5) } : {}),
+      ...(rotate !== undefined ? { rotate: Math.min(360, Math.max(-360, rotate)) } : {}),
       ...(opacity !== undefined ? { opacity: clamp(opacity, 0, 1) } : {}),
     }
   }

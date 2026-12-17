@@ -26,5 +26,21 @@ describe('花字 catalog', () => {
     }
     expect(textTemplateOf('impact')?.label).toBe('冲击大字')
     expect(textTemplateOf('nope')).toBeUndefined()
+    expect(TEXT_TEMPLATES).toHaveLength(46)
+    expect(TEXT_TEMPLATES.some((template) => template.id === 'bilingual-main')).toBe(true)
+    expect(TEXT_TEMPLATES.some((template) => template.id === 'mono-tag')).toBe(true)
+    expect(TEXT_TEMPLATES.some((template) => template.id === 'sticker-tilt')).toBe(true)
+    expect(TEXT_TEMPLATES.some((template) => template.style.backgroundFit === 'box')).toBe(true)
+    expect(TEXT_TEMPLATES.some((template) => template.style.shadowOffsetX)).toBe(true)
+    expect(TEXT_TEMPLATES.some((template) => template.style.underline)).toBe(true)
+    expect(TEXT_TEMPLATES.some((template) => template.style.rotate)).toBe(true)
+    for (const template of TEXT_TEMPLATES) {
+      expect(template.category).toBeTruthy()
+      expect((template.tags ?? []).length).toBeGreaterThan(0)
+      expect(template.when).toBeTruthy()
+    }
+    expect(TEXT_TEMPLATES.some((template) => template.style.gradient)).toBe(true)
+    expect(TEXT_TEMPLATES.some((template) => template.style.backgroundGradient)).toBe(true)
+    expect(TEXT_TEMPLATES.some((template) => (template.style.fontWeight ?? 400) >= 800)).toBe(true)
   })
 })

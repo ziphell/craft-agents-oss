@@ -67,6 +67,7 @@ import {
   moveTrack,
   normalizeFrameRate,
   NEUTRAL_TRANSFORM,
+  overlappingItemsOnTrack,
   removeClip,
   removeGaps,
   removeMarker,
@@ -133,12 +134,26 @@ import {
   parseSrt,
   type SubtitleCue,
 } from '@craft-agent/shared/timeline/srt'
+import {
+  DEFAULT_SAFE_FONT_ID,
+  SAFE_FONTS,
+  installedFamilyOf,
+  isRestrictedFontFamily,
+  restrictedFontError,
+} from '@craft-agent/shared/timeline/fonts'
+import { timelineFontProbe } from '@craft-agent/shared/timeline/font-host'
 import { timelineTranscriber } from '@craft-agent/shared/timeline/transcribe-host'
 import { timelineSynthesizer } from '@craft-agent/shared/timeline/synth-host'
 import { toFcpxml } from '@craft-agent/shared/timeline/fcpxml'
 import { toJianyingDraft, type JianyingFlavor } from '@craft-agent/shared/timeline/jianying'
 import { timelineJianyingHost } from '@craft-agent/shared/timeline/jianying-host'
-import { TEXT_TEMPLATE_IDS, textTemplateOf } from '@craft-agent/shared/timeline/text-templates'
+import {
+  TEXT_TEMPLATES,
+  TEXT_TEMPLATE_CATEGORIES,
+  TEXT_TEMPLATE_IDS,
+  templateFontNeeds,
+  textTemplateOf,
+} from '@craft-agent/shared/timeline/text-templates'
 import {
   declaredMotionParams,
   parseMotionComponentManifest,
@@ -225,6 +240,8 @@ const HELP = [
   '  component list [--file <path>] [--json]',
   '                                        motion components here: contentParams/params schemas, assets',
   '  vocabulary [--json]                   the names this format uses (tracks, ops, presets…)',
+  '  fonts [--json]                        commercial-safe font catalog with installed status on this host',
+  '  templates [--category <c>] [--json]   text/caption looks with category, usage hint and required fonts',
   '  preview [--file <bundle|source>] [--json]',
   '                                        make a timeline playable in a browser (timeline-runtime.js + path)',
   '  poster [--at <s>] [--out <path>]      one cover frame (alias of snapshot; at defaults to 0s)',
@@ -244,9 +261,10 @@ const HELP = [
   '  apply --ops <json|@file> [--expected-revision N] [--label "…"]',
   '                                        1–50 ops, applied whole or not at all',
   '  voice --text "…" | --text-file <path> [--voice <id>] [--language zh-CN|…] [--speed 0.5-2]',
-  '         [--instructions "温柔自然,热情"] [--track <id>] [--at <s>] [--subtitles [--replace]]',
-  '         [--srt [<path>]] [--json]',
+  '         [--instructions "温柔自然,热情"] [--track <id>] [--at <s>]',
+  '         [--subtitles [--replace]] [--subtitle-track <id|new>] [--srt [<path>]] [--json]',
   '                                        火山 Seed TTS → an audio track, optionally with captions;',
+  '                                        --subtitle-track picks a caption lane (or creates one);',
   '                                        --srt writes the cues beside the audio (or at <path>);',
   '                                        --json returns start, duration, end, clip id, cues and srt',
   '',
@@ -286,16 +304,23 @@ const HELP = [
   '  clears that caption track first. A host without a recogniser can still do it in two:',
   '  `asr_tool transcribe <file> --format srt --out x.srt`, then `apply add_subtitles`.',
   '  Captions live on caption tracks; titles/花字 live on text tracks; PiP on graphics tracks.',
+  '  One track is one lane: items on the same track cannot overlap in time (a colliding write is',
+  '  refused; hand-edited overlaps are reported by `check` as `item-overlap`). Put simultaneous',
+  '  subtitles on separate caption tracks and give them different `box` positions.',
   '  `add_track { kind: "caption" }` adds a second language; `--track` / `trackId` scopes a',
   '  caption batch to one track, and each track exports its own SRT.',
   '  Voice-over: `voice --text "…" [--voice <id>] [--speed 1.0] [--instructions "温柔自然"]`',
   '  — 火山 Seed TTS writes the file and places it on an audio track; `--subtitles` also lays',
-  '  the script down; `--srt [<path>]` writes a local .srt; `--json` returns start/duration/end,',
-  '  clip id and cues. Duck the music under it with `apply_ducking` afterwards.',
+  '  the script down; `--subtitle-track <id|new>` picks or adds the caption lane (`--replace`',
+  '  clears only that lane); `--srt [<path>]` writes a local .srt; `--json` returns',
+  '  start/duration/end, clip id and cues. Duck the music under it with `apply_ducking` afterwards.',
   '  Text overlays wrap and shrink themselves: balanced lines (no orphan character, no split',
   '  Latin word, no closing punctuation at a line start), captions and the subtitle preset at',
   '  most 2 lines, font shrinking from the declared size down to 60% only when the box cannot',
   '  hold the text. Write full sentences and pick a box/style; do not hand-wrap lines.',
+  '  fontFamily must be a commercial-safe installed font; default 思源黑体 (Noto Sans SC), also',
+  '  阿里巴巴普惠体, 得意黑, 霞鹜文楷…; proprietary fonts (微软雅黑, 苹方, 方正, 汉仪…) are',
+  '  refused on writes and reported by `check` as `restricted-font`. Run `fonts` for installed ones.',
   '',
   'Time',
   '  Times are seconds (float), never frames. A batch snaps timeline values — clip start,',
@@ -361,6 +386,10 @@ const HELP_DETAIL = [
   '  component list [--file <path>] [--json]',
   '                                        motion components in this bundle: contentParams/params schemas and asset checks',
   '  vocabulary [--json]                   the names this format uses (tracks, transitions, presets, ops…)',
+  '  fonts [--json]                        commercial-safe font catalog; installed says whether this host has it',
+  '  templates [--category subtitle|title|label|promo|utility] [--json]',
+  '                                        text/caption looks with label, tags, when-to-use, sample, box and',
+  '                                        required fonts; categories are hints, not restrictions',
   '  preview [--file <dir|index.tlml.html>] [--json]',
   '                                        validate the source, place timeline-runtime.js beside it and answer the path',
   '  poster [--file <path>] [--at <seconds>] [--out <path>]',
@@ -394,12 +423,14 @@ const HELP_DETAIL = [
   '                                        source seconds through that clip’s window and speed',
   '  voice --text "…" | --text-file <path> [--voice <id>] [--language zh-CN|…]',
   '        [--speed 0.5-2] [--instructions "温柔自然,…"] [--track <id>] [--at <s>]',
-  '        [--subtitles [--replace]] [--srt [<path>]] [--json]',
+  '        [--subtitles [--replace]] [--subtitle-track <id|new>] [--srt [<path>]] [--json]',
   '                                        synthesize with 火山 Seed TTS, write the mp3 under',
   '                                        timelines/assets, and place it on an audio track; --subtitles',
   '                                        lays cues on the speech clocks (word alignment when the',
-  '                                        provider returns it); --srt writes those cues to a local',
-  '                                        .srt; --json returns start/duration/end, cues and srt',
+  '                                        provider returns it); --subtitle-track targets a caption lane',
+  '                                        (or `new` to add one; --replace clears only that lane);',
+  '                                        --srt writes those cues to a local .srt; --json returns',
+  '                                        start/duration/end, cues and srt',
   '  fcpxml [--file <path>] [--out <path>]',
   '                                        the timeline as FCPXML for FCP / Resolve / Premiere',
   '  jianying [--file <path>] [--flavor jianying|capcut] [--name <draft>] [--json]',
@@ -450,8 +481,13 @@ const HELP_DETAIL = [
   'holds dialogue cues; a text track holds titles and 花字; a graphics track holds picture-in-picture',
   'boxes. Items are contained by their lane, so a track\'s `hidden` / `locked` flags apply to them.',
   'Subtitles usually arrive from speech recognition as SRT; `add_subtitles` turns cues into one',
-  'caption per line on the named (or first) caption track. Add a second language with',
-  '`add_track { kind: "caption" }`, then place its cues with `trackId`.',
+  'caption per line on the named (or first) caption track, and accepts shared overlay fields',
+  '(`box`, `animation`, `opacity`, `style`, `preset`) so a second lane can be positioned in one call.',
+  'It can also start from a 花字 `template` (e.g. bilingual-main / bilingual-sub), with explicit',
+  'fields overriding the template defaults.',
+  'Add a second language with `add_track { kind: "caption", language?, style?, name? }`, then place',
+  'its cues with `trackId`; `set_track` can change language/style/flags later, and a track style is',
+  'merged into every item on the lane.',
   'A batch can tidy one transcript without touching titles or 花字: `shift_subtitles` moves every',
   'caption by `by` seconds, `replace_subtitle_text` rewords them, `dedupe_subtitles` drops the',
   'shorter copy of a repeated line, and `style_subtitles` merges one style into all of them. Each',
@@ -459,6 +495,10 @@ const HELP_DETAIL = [
   'is `clear_subtitles` (same range/track) followed by `add_subtitles`, so the old lines do not stack.',
   '`move_overlay` moves an item to another matching lane; `add_overlay.trackId` picks one at',
   'creation. A track paints above the ones before it, and `state` names each item\'s lane.',
+  'One lane holds one item at a time: `add_overlay`, `add_subtitles`, `update_overlay`,',
+  '`move_overlay` and `voice --subtitles` refuse an item whose window overlaps another on the same',
+  'track (use a second caption/text/graphics track for simultaneous content; `check` reports',
+  'hand-edited overlaps as `item-overlap`).',
   'A text overlay can arrive and leave — `animation: { preset, inDuration?, outDuration? }` with',
   'fade / slide-left / slide-right / slide-up / slide-down / scale / typewriter — and `state` prints',
   'the preset it carries. Preview and export evaluate the same formula.',
@@ -467,9 +507,23 @@ const HELP_DETAIL = [
   'lines; the font shrinks from `style.fontSize` down to 60% only when the box cannot hold the',
   'text, and past that the last line is ellipsized. Preview, snapshot and export share this, so',
   'write whole sentences and choose the box/font rather than hand-inserting line breaks.',
+  '`fontFamily` accepts installed commercial-safe fonts; 思源黑体 / Noto Sans SC is the default,',
+  'and 阿里巴巴普惠体 / Alibaba PuHuiTi, 得意黑 / Smiley Sans, 霞鹜文楷 / LXGW WenKai are also',
+  'safe choices (`fonts --json` lists what is installed). Proprietary system/foundry fonts (Microsoft YaHei /',
+  '微软雅黑, PingFang / 苹方, 方正, 汉仪, 华文, 宋体/黑体/楷体 system faces) are refused on',
+  'style writes (`add_overlay`, `add_subtitles`, `update_overlay`, `style_subtitles`, `add_track`,',
+  '`set_track`) and flagged by `check` as `restricted-font`.',
   'A text overlay may also name a 花字 template instead of hand-writing a style: `add_overlay` with',
-  '"template": "<id>" (neon, impact, badge, lower-third, quote, bar, stamp, glow). The catalog is',
+  `"template": "<id>" (${TEXT_TEMPLATE_IDS.join(', ')}). The catalog is`,
   'shared with the panel gallery, so both produce the same overlay; stated fields win.',
+  'Text style primitives: `fontWeight` (100–900, overrides `bold`), `letterSpacing` (px),',
+  '`gradient` (text fill: { angle?, colors, stops? }), `backgroundGradient`, `backgroundRadius`,',
+  '`backgroundStroke` ({ width, color }), `backgroundFit` ("text"|"box"), `backgroundPadding`,',
+  '`shadowOffsetX/Y` (hard shadow), `rotate` (degrees), `underline` ({ color?, width?, offset? }).',
+  'Preview, snapshot, export and runtime all render them.',
+  'Shape overlays (`graphics` track): `add_overlay` with `{ kind: "shape", shape: "rect"|"ellipse"|"line"|"arrow",',
+  'box, fill?, gradient?, stroke?: { width, color }, radius? (0..0.5), rotate?, opacity? }` —',
+  'annotations, highlight bars, arrows and solid panels; they follow the same one-item-per-lane rule.',
   '',
   'Every clip carries its own sound: `volume` (0..1) and `muted` apply to that clip alone. A video',
   'clip can hand its sound to an audio clip with `detach_audio`; the picture is then muted so the',
@@ -583,7 +637,7 @@ const HELP_DETAIL = [
   '`flipX: true` to mirror the picture horizontally (a keyframed flip switches halfway through).',
   '',
   'Operations (a batch of 1–50):',
-  '  { "op": "add_track",   "kind": "video" | "audio" | "caption" | "text" | "graphics" }',
+  '  { "op": "add_track",   "kind": "video" | "audio" | "caption" | "text" | "graphics", "name"?: "…", "language"?: "zh-CN", "style"?: { "fontSize": 46 } }',
   '  { "op": "add_clip",    "src": "assets/a.mp4", "duration": 4.2, "in": 0, "start": 0, "trackId": "video-1", "volume": 0.8 }',
   '  { "op": "move_clip",   "id": "clip-1", "start": 4.5 }',
   '  { "op": "trim_clip",   "id": "clip-1", "head": 1.2, "tail": 0.8 }',
@@ -599,9 +653,12 @@ const HELP_DETAIL = [
   '  { "op": "add_overlay", "overlay": { "kind": "caption", "text": "你好", "start": 0, "duration": 2, "preset": "subtitle", "trackId": "caption-1" } }',
   '  { "op": "add_overlay", "overlay": { "template": "impact", "text": "第 1 集", "start": 0, "duration": 3 } }',
   '  { "op": "add_overlay", "overlay": { "kind": "media", "src": "assets/face.mp4", "start": 1, "duration": 4, "box": { "x": 0.7, "y": 0.06, "w": 0.26, "h": 0.26 } } }',
+  '  { "op": "add_overlay", "overlay": { "kind": "shape", "shape": "arrow", "start": 1, "duration": 2, "box": { "x": 0.2, "y": 0.5, "w": 0.3, "h": 0.08 }, "stroke": { "width": 8, "color": "#ff3b30" }, "rotate": -15 } }',
+  '  { "op": "add_overlay", "overlay": { "kind": "shape", "shape": "ellipse", "start": 1, "duration": 2, "box": { "x": 0.3, "y": 0.3, "w": 0.4, "h": 0.4 }, "fill": "#ffe066", "stroke": { "width": 4, "color": "#111111" }, "opacity": 0.9 } }',
   '  { "op": "add_subtitles", "path": "assets/voice.srt", "trackId": "subtitle-1" }',
   '  { "op": "add_subtitles", "srt": "1\\n00:00:01,000 --> 00:00:03,000\\n你好\\n" }',
-  '  { "op": "add_subtitles", "cues": [{ "start": 1, "end": 3, "text": "你好" }], "style": { "fontSize": 54 } }',
+  '  { "op": "add_subtitles", "cues": [{ "start": 1, "end": 3, "text": "你好" }], "style": { "fontSize": 54 },',
+  '      "box": { "x": 0.08, "y": 0.78, "w": 0.84, "h": 0.16 }, "animation": { "preset": "fade" } }',
   '  { "op": "shift_subtitles", "by": 0.4, "trackId": "subtitle-1" }',
   '  { "op": "clear_subtitles" }',
   '  { "op": "clear_subtitles", "from": 10, "to": 20 }',
@@ -616,6 +673,7 @@ const HELP_DETAIL = [
   '  { "op": "set_fade",    "id": "clip-1", "fadeIn": 0.5, "fadeOut": 0.8 }',
   '  { "op": "set_track_audio", "trackId": "audio-1", "muted": false, "solo": true }',
   '  { "op": "set_track",   "trackId": "video-1", "name": "主画面", "locked": false, "hidden": false }',
+  '  { "op": "set_track",   "trackId": "caption-2", "language": "en", "style": { "fontSize": 38, "color": "#ffe066" } }',
   '  { "op": "move_track",  "trackId": "video-2", "index": 0 }',
   '  { "op": "remove_track", "trackId": "video-2" }',
   '  { "op": "set_automation", "id": "clip-1", "points": [{ "time": 0, "value": 1 }, { "time": 4.2, "value": 0.35 }] }',
@@ -671,6 +729,8 @@ const VERBS = new Set([
   'list',
   'create',
   'state',
+  'fonts',
+  'templates',
   'probe',
   'beats',
   'snapshot',
@@ -1242,6 +1302,13 @@ function appendOverlay(doc: EditDocument, raw: unknown): EditDocument {
   if (!normalized) {
     throw new Error('an overlay needs text (caption|text), src (media), or componentId (motion)')
   }
+  const targetTrack = requestedTrack
+    ? doc.tracks.find((track) => track.id === requestedTrack)
+    : doc.tracks.find((track) => itemFitsTrack(normalized, track.kind))
+  if (targetTrack) {
+    const conflict = overlaySlotConflict(doc, targetTrack.id, normalized.start, normalized.duration)
+    if (conflict) throw new Error(conflict)
+  }
   const used = new Set(all.map((overlay) => overlay.id))
   let overlayId = normalized.id
   let suffix = 2
@@ -1254,6 +1321,33 @@ function appendOverlay(doc: EditDocument, raw: unknown): EditDocument {
     id: overlayId,
     ...(requestedTrack ? { trackId: requestedTrack } : {}),
   })
+}
+
+/** Refuse a restricted (proprietary) font named in an overlay or track style. */
+function checkTextStyle(style: unknown, where: string): void {
+  if (!style || typeof style !== 'object' || Array.isArray(style)) return
+  const family = (style as { fontFamily?: unknown }).fontFamily
+  if (typeof family === 'string' && isRestrictedFontFamily(family)) {
+    throw new Error(`${where}: ${restrictedFontError(family)}`)
+  }
+}
+
+/** Why a new/moved item cannot sit in this lane window, or null when the slot is free. */
+function overlaySlotConflict(
+  doc: EditDocument,
+  trackId: string,
+  start: number,
+  duration: number,
+  excludeIds: ReadonlySet<string> = new Set(),
+): string | null {
+  const conflict = overlappingItemsOnTrack(doc, trackId, start, duration, excludeIds)[0]
+  if (!conflict) return null
+  return (
+    `${trackId} already has "${conflict.id}" at ${conflict.start.toFixed(2)}–${(
+      conflict.start + conflict.duration
+    ).toFixed(2)}s; items on one track cannot overlap. ` +
+    'Trim or shift one of them, or put this on another track (add_track).'
+  )
 }
 
 /** The optional `from` / `to` window a subtitle batch may carry. */
@@ -1324,6 +1418,7 @@ function timelineVocabulary() {
     textPresets: Object.keys(TEXT_PRESETS),
     textAnimations: Object.keys(TEXT_ANIMATIONS),
     textTemplates: [...TEXT_TEMPLATE_IDS],
+    textTemplateCategories: [...TEXT_TEMPLATE_CATEGORIES],
     effectPresets: Object.keys(EFFECT_PRESETS),
     duckingPresets: Object.entries(DUCKING_PRESETS).map(([id, value]) => ({ id, label: value.label })),
     exportPresets: EXPORT_PRESETS.map((preset) => ({ id: preset.id, label: preset.label, hint: preset.hint })),
@@ -1672,6 +1767,25 @@ function checkTimelineFile(file: string): TimelineCheckReport {
       }
     }
 
+    const orderedItems = [...track.items].sort((left, right) => left.start - right.start || left.duration - right.duration)
+    for (let index = 1; index < orderedItems.length; index += 1) {
+      const previous = orderedItems[index - 1]!
+      const current = orderedItems[index]!
+      if (current.start < previous.start + previous.duration - eps) {
+        add({ severity: 'warning', code: 'item-overlap', path: `${trackWhere} (${previous.id} → ${current.id})`, message: `Item "${current.id}" starts at ${current.start}s, inside "${previous.id}" (ends at ${previous.start + previous.duration}s).`, hint: 'Move one to another track, or shift/trim them; items on one track cannot share the same moment.' })
+      }
+    }
+
+    if (track.style?.fontFamily && isRestrictedFontFamily(track.style.fontFamily)) {
+      add({
+        severity: 'error',
+        code: 'restricted-font',
+        path: `${trackWhere}.style.fontFamily`,
+        message: restrictedFontError(track.style.fontFamily),
+        hint: 'Install and choose a commercial-safe font: default 思源黑体 / Noto Sans SC; also 阿里巴巴普惠体 / Alibaba PuHuiTi, 得意黑 / Smiley Sans, 霞鹜文楷 / LXGW WenKai.',
+      })
+    }
+
     track.items.forEach((item, itemIndex) => {
       const itemWhere = `${trackWhere}.items[${itemIndex}] (${item.id})`
       claimId(item.id, itemWhere)
@@ -1688,6 +1802,15 @@ function checkTimelineFile(file: string): TimelineCheckReport {
       }
       if (isTextOverlay(item) && typeof item.text === 'string' && item.text.trim().length === 0) {
         add({ severity: 'warning', code: 'empty-text', path: itemWhere, message: 'Text item has no text.' })
+      }
+      if (item.style?.fontFamily && isRestrictedFontFamily(item.style.fontFamily)) {
+        add({
+          severity: 'error',
+          code: 'restricted-font',
+          path: `${itemWhere}.style.fontFamily`,
+          message: restrictedFontError(item.style.fontFamily),
+          hint: 'Install and choose a commercial-safe font: default 思源黑体 / Noto Sans SC; also 阿里巴巴普惠体 / Alibaba PuHuiTi, 得意黑 / Smiley Sans, 霞鹜文楷 / LXGW WenKai.',
+        })
       }
       if (item.kind === 'motion' && item.componentId && !builtinMotionSource(item.componentId)) {
         const component = motion.components[item.componentId]
@@ -1848,6 +1971,142 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   }
 
   // Vocabulary is a pure description of the format — it needs no workspace or timeline.
+  // Commercial-safe fonts the render host actually has installed: the agent picks `family` from a
+  // row with `installed: true`, never a proprietary system/foundry font.
+  if (verb === 'fonts') {
+    const probe = timelineFontProbe()
+    let installed: string[] | null = null
+    let unavailable: string | undefined
+    if (!probe) {
+      unavailable = '这个宿主不能检查已安装字体；请让用户确认已安装再使用 family 名称。'
+    } else {
+      try {
+        const result = await probe()
+        if (result.available) installed = result.families
+        else unavailable = result.message ?? '这个宿主不能检查已安装字体。'
+      } catch (error) {
+        unavailable = `无法检查已安装字体：${error instanceof Error ? error.message : String(error)}`
+      }
+    }
+    const fonts = SAFE_FONTS.map((font) => {
+      const installedFamily = installed ? installedFamilyOf(font, installed) : undefined
+      return {
+        id: font.id,
+        label: font.label,
+        family: font.family,
+        aliases: font.aliases,
+        license: font.license,
+        category: font.category,
+        default: font.id === DEFAULT_SAFE_FONT_ID,
+        installed: installed ? Boolean(installedFamily) : null,
+        ...(installedFamily ? { installedFamily } : {}),
+      }
+    })
+    if (flags.has('json')) {
+      return text(
+        JSON.stringify(
+          {
+            available: installed !== null,
+            ...(unavailable ? { message: unavailable } : {}),
+            fonts,
+          },
+          null,
+          2,
+        ),
+      )
+    }
+    const lines = [
+      unavailable
+        ? `Note: ${unavailable}`
+        : 'Commercial-safe fonts on this render host (use installedFamily when present, otherwise family, in style.fontFamily):',
+    ]
+    for (const font of fonts) {
+      const state =
+        font.installed === null
+          ? 'unknown'
+          : font.installed
+            ? `installed${font.installedFamily && font.installedFamily !== font.family ? ` as ${font.installedFamily}` : ''}`
+            : 'not installed — install it first'
+      lines.push(
+        `  ${font.label} (${font.family})${font.default ? ' [default]' : ''} — ${state} · ${font.license}`,
+      )
+    }
+    return text(lines.join('\n'))
+  }
+  // Text/caption looks with enough metadata to choose between them. Classes are advisory: any
+  // template still works anywhere an overlay is accepted, and stated fields override its defaults.
+  if (verb === 'templates') {
+    const categoryFlag = (flags.get('category') ?? '').trim().toLowerCase()
+    if (
+      categoryFlag &&
+      !TEXT_TEMPLATE_CATEGORIES.includes(categoryFlag as (typeof TEXT_TEMPLATE_CATEGORIES)[number])
+    ) {
+      return fail(
+        `Unknown template category "${categoryFlag}". Use one of: ${TEXT_TEMPLATE_CATEGORIES.join(', ')}.`,
+      )
+    }
+    const list = TEXT_TEMPLATES.filter(
+      (template) => !categoryFlag || template.category === categoryFlag,
+    )
+    const templates = list.map((template) => ({
+      id: template.id,
+      label: template.label,
+      category: template.category ?? 'utility',
+      tags: template.tags ?? [],
+      when: template.when ?? '',
+      sample: template.sample,
+      requiresFont: templateFontNeeds(template),
+      ...(template.preset ? { preset: template.preset } : {}),
+      box: template.box,
+      ...(template.animation
+        ? {
+            animation: {
+              preset: template.animation.preset,
+              ...(template.animation.inDuration !== undefined
+                ? { inDuration: template.animation.inDuration }
+                : {}),
+              ...(template.animation.outDuration !== undefined
+                ? { outDuration: template.animation.outDuration }
+                : {}),
+            },
+          }
+        : {}),
+    }))
+    const note =
+      'Categories are hints, not restrictions: any template may be used on any text or caption item, and stated style/box/preset/animation fields override the template defaults.'
+    if (flags.has('json')) {
+      return text(
+        JSON.stringify(
+          {
+            categories: [...TEXT_TEMPLATE_CATEGORIES],
+            note,
+            templates,
+          },
+          null,
+          2,
+        ),
+      )
+    }
+    const lines = [
+      `Text templates — ${note}`,
+      'Use: add_overlay { overlay: { template: "<id>", text, start, duration, … } } for a text track, or add_subtitles { template: "<id>", cues/path, trackId } for a caption track.',
+    ]
+    for (const category of TEXT_TEMPLATE_CATEGORIES) {
+      const inCategory = templates.filter((template) => template.category === category)
+      if (inCategory.length === 0) continue
+      lines.push('', `[${category}]`)
+      for (const template of inCategory) {
+        const tags = template.tags.length > 0 ? ` · ${template.tags.join('/')}` : ''
+        const fonts =
+          template.requiresFont.length > 0 ? ` · fonts: ${template.requiresFont.join(' / ')}` : ''
+        const sample = template.sample.replace(/\s*\n\s*/g, ' / ')
+        lines.push(
+          `  ${template.id} — ${template.label} · ${template.when} · 示例「${sample}」${tags}${fonts}`,
+        )
+      }
+    }
+    return text(lines.join('\n'))
+  }
   if (verb === 'vocabulary') {
     const vocabulary = timelineVocabulary()
     return text(flags.has('json') ? JSON.stringify(vocabulary, null, 2) : formatTimelineVocabulary(vocabulary))
@@ -2858,6 +3117,19 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
 
     const wantsSubtitles = flags.has('subtitles')
     const wantsSrt = flags.has('srt')
+    const subtitleTrackFlag = (flags.get('subtitle-track') ?? '').trim()
+    if (subtitleTrackFlag && !wantsSubtitles) return fail('--subtitle-track needs --subtitles.')
+    const newSubtitleTrack = subtitleTrackFlag === 'new'
+    const namedCaptionTrack =
+      subtitleTrackFlag && !newSubtitleTrack
+        ? doc.tracks.find((candidate) => candidate.id === subtitleTrackFlag)
+        : undefined
+    if (subtitleTrackFlag && !newSubtitleTrack) {
+      if (!namedCaptionTrack) return fail(`No track ${subtitleTrackFlag} in this timeline.`)
+      if (namedCaptionTrack.kind !== 'caption') {
+        return fail(`${namedCaptionTrack.id} is a ${namedCaptionTrack.kind} track; subtitles need a caption track.`)
+      }
+    }
     let srtPath: string | undefined
     if (wantsSrt) {
       const srtFlag = (flags.get('srt') ?? '').trim()
@@ -2918,15 +3190,26 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
 
     let subtitleTrackId: string | undefined
     if (wantsSubtitles) {
-      const subtitleTrack = next.tracks.find((candidate) => candidate.kind === 'caption')?.id
+      let subtitleTrack = namedCaptionTrack?.id
+      if (!subtitleTrack && newSubtitleTrack) {
+        next = addTrack(next, 'caption')
+        subtitleTrack = next.tracks[next.tracks.length - 1]!.id
+      }
+      if (!subtitleTrack) {
+        subtitleTrack = next.tracks.find((candidate) => candidate.kind === 'caption')?.id
+      }
       if (flags.has('replace')) {
         next = clearSubtitles(next, subtitleTrack ? { trackId: subtitleTrack } : undefined)
       }
       const captionSizes = new Map(
         next.tracks.filter((candidate) => candidate.kind === 'caption').map((candidate) => [candidate.id, candidate.items.length]),
       )
-      for (const overlay of overlaysFromCues(cues)) {
-        next = addOverlay(next, subtitleTrack ? { ...overlay, trackId: subtitleTrack } : overlay)
+      try {
+        for (const overlay of overlaysFromCues(cues)) {
+          next = appendOverlay(next, subtitleTrack ? { ...overlay, trackId: subtitleTrack } : overlay)
+        }
+      } catch (error) {
+        return fail((error as Error).message)
       }
       subtitleTrackId = next.tracks.find(
         (candidate) =>
@@ -3199,7 +3482,21 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           if (!kind) {
             throw new Error('add_track needs kind: "video", "audio", "caption", "text" or "graphics"')
           }
-          next = addTrack(next, kind)
+          if (
+            op.style !== undefined &&
+            (op.style === null || typeof op.style !== 'object' || Array.isArray(op.style))
+          ) {
+            throw new Error('add_track.style must be a style object')
+          }
+          const name = typeof op.name === 'string' ? op.name.trim() : undefined
+          const language = typeof op.language === 'string' ? op.language.trim() : undefined
+          checkTextStyle(op.style, 'add_track.style')
+          const style = op.style && typeof op.style === 'object' ? (op.style as TextStyle) : undefined
+          next = addTrack(next, kind, {
+            ...(name ? { name } : {}),
+            ...(language ? { language } : {}),
+            ...(style ? { style } : {}),
+          })
           break
         }
         case 'add_clip': {
@@ -3505,7 +3802,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
         case 'add_overlay': {
           const raw = op.overlay
           if (!raw || typeof raw !== 'object') {
-            throw new Error('add_overlay needs an overlay object (kind caption|text|media|motion, start, duration; text, src or componentId)')
+            throw new Error('add_overlay needs an overlay object (kind caption|text|media|motion|shape, start, duration; text, src, componentId or shape)')
           }
           const input = raw as Record<string, unknown>
           const templateId = typeof input.template === 'string' ? input.template : ''
@@ -3536,19 +3833,26 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             : rest
           // A caller that names no kind gets the obvious one: a source is a picture-in-picture,
           // the subtitle preset is dialogue, anything else is a title.
+          checkTextStyle(
+            (overlay as { style?: unknown }).style,
+            'add_overlay.overlay.style',
+          )
           const statedKind = (overlay as { kind?: string }).kind
           if (!template && statedKind === undefined) {
             const source = (overlay as { src?: unknown }).src
             const component = (overlay as { componentId?: unknown }).componentId
             const preset = (overlay as { preset?: unknown }).preset
+            const shape = (overlay as { shape?: unknown }).shape
             ;(overlay as { kind: string }).kind =
               typeof component === 'string' && component.trim()
                 ? 'motion'
                 : typeof source === 'string' && source.trim()
                   ? 'media'
-                  : preset === 'subtitle'
-                    ? 'caption'
-                    : 'text'
+                  : typeof shape === 'string' && shape.trim()
+                    ? 'shape'
+                    : preset === 'subtitle'
+                      ? 'caption'
+                      : 'text'
           }
           const statedTrackId =
             typeof (overlay as Record<string, unknown>).trackId === 'string'
@@ -3564,10 +3868,12 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
                   ? 'caption'
                   : (overlay as { kind?: string }).kind === 'motion'
                     ? 'motion'
-                    : 'text'
+                    : (overlay as { kind?: string }).kind === 'shape'
+                      ? 'shape'
+                      : 'text'
             if (!itemFitsTrack({ kind }, track.kind)) {
               throw new Error(
-                `overlay kind ${kind} cannot sit on ${track.id} (${track.kind}); use a ${kind === 'media' || kind === 'motion' ? 'graphics' : kind} track`,
+                `overlay kind ${kind} cannot sit on ${track.id} (${track.kind}); use a ${kind === 'media' || kind === 'motion' || kind === 'shape' ? 'graphics' : kind} track`,
               )
             }
           }
@@ -3591,12 +3897,43 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             )
           }
           const trackId = subtitleTrackId(next, op, true)
-          const style = op.style && typeof op.style === 'object' ? (op.style as TextStyle) : undefined
+          const templateId = typeof op.template === 'string' ? op.template.trim() : ''
+          const template = templateId ? textTemplateOf(templateId) : undefined
+          if (templateId && !template) {
+            throw new Error(`unknown text template ${templateId} (${TEXT_TEMPLATE_IDS.join(', ')})`)
+          }
+          const explicitStyle =
+            op.style && typeof op.style === 'object' && !Array.isArray(op.style)
+              ? (op.style as TextStyle)
+              : undefined
+          const style: TextStyle | undefined =
+            template || explicitStyle
+              ? { ...(template?.style ?? {}), ...(explicitStyle ?? {}) }
+              : undefined
+          checkTextStyle(style, 'add_subtitles.style')
+          const extra = {
+            ...(op.box && typeof op.box === 'object' && !Array.isArray(op.box)
+              ? { box: op.box }
+              : template?.box
+                ? { box: template.box }
+                : {}),
+            ...(op.animation && typeof op.animation === 'object' && !Array.isArray(op.animation)
+              ? { animation: op.animation }
+              : template?.animation
+                ? { animation: template.animation }
+                : {}),
+            ...(typeof op.opacity === 'number' ? { opacity: op.opacity } : {}),
+          }
           for (const overlay of overlaysFromCues(cues, {
-            ...(typeof op.preset === 'string' ? { preset: op.preset as TextPreset } : {}),
+            ...(typeof op.preset === 'string'
+              ? { preset: op.preset as TextPreset }
+              : template?.preset
+                ? { preset: template.preset }
+                : {}),
             ...(style ? { style } : {}),
           })) {
-            next = appendOverlay(next, trackId ? { ...overlay, trackId } : overlay)
+            const merged = { ...overlay, ...extra }
+            next = appendOverlay(next, trackId ? { ...merged, trackId } : merged)
           }
           break
         }
@@ -3662,6 +3999,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           if (op.preset !== undefined && !isTextPreset(op.preset)) {
             throw new Error(`style_subtitles.preset must be one of ${Object.keys(TEXT_PRESETS).join(', ')}`)
           }
+          checkTextStyle(op.style, 'style_subtitles.style')
           next = styleSubtitles(next, op.style as TextStyle, {
             ...(op.preset === undefined ? {} : { preset: op.preset }),
             range,
@@ -3691,6 +4029,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             itemsOf(next).indexOf(existing),
           )
           if (!merged) throw new Error('update_overlay produced an invalid overlay')
+          checkTextStyle(merged.style, 'update_overlay.style')
           const trackIdChange =
             typeof (change as Record<string, unknown>).trackId === 'string'
               ? String((change as Record<string, unknown>).trackId).trim()
@@ -3701,6 +4040,20 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             if (!itemFitsTrack(merged, track.kind)) {
               throw new Error(`overlay ${id} cannot sit on ${track.id} (${track.kind})`)
             }
+          }
+          const sourceTrack = next.tracks.find((candidate) =>
+            candidate.items.some((item) => item.id === id),
+          )
+          const destinationTrackId = trackIdChange ?? sourceTrack?.id
+          if (destinationTrackId) {
+            const conflict = overlaySlotConflict(
+              next,
+              destinationTrackId,
+              merged.start,
+              merged.duration,
+              new Set([id]),
+            )
+            if (conflict) throw new Error(conflict)
           }
           next = updateOverlay(next, id, {
             ...absoluteOverlaySource(merged, roots),
@@ -3718,6 +4071,14 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           if (!itemFitsTrack(overlay, track.kind)) {
             throw new Error(`overlay ${id} (${overlay.kind}) cannot sit on ${track.id} (${track.kind})`)
           }
+          const conflict = overlaySlotConflict(
+            next,
+            track.id,
+            overlay.start,
+            overlay.duration,
+            new Set([id]),
+          )
+          if (conflict) throw new Error(conflict)
           next = updateOverlay(next, id, { trackId: track.id })
           break
         }
@@ -3796,13 +4157,28 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             hidden?: boolean
             muted?: boolean
             solo?: boolean
+            language?: string | null
+            style?: TextStyle | null
           } = {}
           if (op.name !== undefined) change.name = op.name === null ? null : String(op.name)
+          if (op.language !== undefined) {
+            change.language = op.language === null ? null : String(op.language)
+          }
+          if (op.style !== undefined) {
+            if (op.style === null) {
+              change.style = null
+            } else if (typeof op.style === 'object' && !Array.isArray(op.style)) {
+              checkTextStyle(op.style, 'set_track.style')
+              change.style = op.style as TextStyle
+            } else {
+              throw new Error('set_track.style must be a style object or null')
+            }
+          }
           for (const key of ['locked', 'hidden', 'muted', 'solo'] as const) {
             if (typeof op[key] === 'boolean') change[key] = op[key] as boolean
           }
           if (Object.keys(change).length === 0) {
-            throw new Error('set_track needs a name, locked, hidden, muted or solo')
+            throw new Error('set_track needs a name, language, style, locked, hidden, muted or solo')
           }
           next = setTrack(next, trackId, change)
           break

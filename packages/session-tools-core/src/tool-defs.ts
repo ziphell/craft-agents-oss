@@ -897,7 +897,7 @@ the end is reported to you later; with it, the answer already lists the files.`,
 
   timeline_tool: `The workspace's timelines — documents the person and you both edit, stored at <workspace>/timelines/<slug>/index.tlml.html. All conversations share them.
 
-Commands: list · check · vocabulary · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] · storyboard · poster · preview · export [--preset <id[,id]>] [--status] · subtitles [--track <id>] [--out <path>] · subtitles --auto [--clip <id>|--src <path>] · voice --text "…" [--subtitles] [--srt] [--json] (TTS) · fcpxml [--out <path>] · apply --ops <json|@file>.
+Commands: list · check · vocabulary · fonts [--json] · templates [--json] · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] · storyboard · poster · preview · export [--preset <id[,id]>] [--status] · subtitles [--track <id>] [--out <path>] · subtitles --auto [--clip <id>|--src <path>] · voice --text "…" [--subtitles] [--srt] [--json] (TTS) · fcpxml [--out <path>] · apply --ops <json|@file>.
 
 A clip is { id, src, start, in, duration }: src is absolute (relative paths resolve against the conversation folder), start is its timeline position, in/duration the source window; omit duration and the host reads it. Tracks are video/audio/caption/text/graphics; the last three own items (caption cues, titles/花字, PiP), and later tracks paint above earlier ones.
 

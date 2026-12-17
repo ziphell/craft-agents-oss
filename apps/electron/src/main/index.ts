@@ -184,6 +184,8 @@ import { setTimelineAudio } from '@craft-agent/shared/timeline/audio'
 import { setTimelineJianyingHost } from '@craft-agent/shared/timeline/jianying-host'
 import { setTimelineExportHost } from '@craft-agent/shared/timeline/export-host'
 import { setTimelineProbe } from '@craft-agent/shared/timeline/probe'
+import { setTimelineFontProbe } from '@craft-agent/shared/timeline/font-host'
+import { listInstalledFontFamilies } from '@craft-agent/shared/timeline/fonts-node'
 import { setTimelineCraftOriginResolver, setTimelinePreviewOriginResolver } from '@craft-agent/shared/timeline/preview-host'
 import { setXmindRender } from '@craft-agent/shared/xmind'
 import { renderXmindPoster } from './xmind-render'
@@ -643,6 +645,9 @@ setTimelineExportHost(timelineExportJobs)
 // `add_clip` may omit a duration; the host reads it from the container. Plain Node + MediaBunny,
 // so a batch of ten sources costs ten header reads instead of ten hidden windows.
 setTimelineProbe(probeTimelineSources)
+// `timeline_tool fonts` asks which commercial-safe fonts the person actually installed; the main
+// process owns the OS font list, not the renderer.
+setTimelineFontProbe(listInstalledFontFamilies)
 // `timeline_tool beats` needs a decoder: a hidden window decodes the sound and answers a level
 // envelope. The beat rule itself stays in shared code, so every host agrees on the grid.
 setTimelineAudio(readTimelineAudio)

@@ -63,7 +63,11 @@ import {
 import {
   TEXT_ANIMATIONS,
   TEXT_PRESETS,
+  formatBackgroundStroke,
+  formatTextGradient,
   isTextPreset,
+  parseBackgroundStroke,
+  parseTextGradient,
   type OverlayBox,
   type OverlayFrame,
   type TextAnimation,
@@ -256,7 +260,7 @@ export interface SourceClip {
 }
 
 export interface SourceTextItem {
-  type: 'cue' | 'title' | 'media'
+  type: 'cue' | 'title' | 'media' | 'shape'
   attrs: Record<string, string>
   text: string
   line: number
@@ -322,15 +326,29 @@ const TIMELINE_ATTRS = new Set(['width', 'height', 'fps', 'revision'])
 const STYLE_ATTRS = [
   'font-family',
   'font-size',
+  'font-weight',
+  'letter-spacing',
   'color',
   'align',
   'bold',
   'italic',
   'stroke-color',
   'stroke-width',
+  'gradient',
   'background-color',
+  'background-gradient',
+  'background-radius',
+  'background-stroke',
+  'background-fit',
+  'background-padding',
   'shadow-color',
   'shadow-blur',
+  'shadow-offset-x',
+  'shadow-offset-y',
+  'rotate',
+  'underline-color',
+  'underline-width',
+  'underline-offset',
   'line-height',
 ]
 const TRACK_ATTRS = new Set(['kind', 'id', 'name', 'lang', 'muted', 'solo', 'locked', 'hidden', ...STYLE_ATTRS])
@@ -349,6 +367,9 @@ const OVERLAY_ATTRS_LIST = [
 const CUE_ATTRS = new Set(OVERLAY_ATTRS_LIST)
 const TITLE_ATTRS = new Set(OVERLAY_ATTRS_LIST)
 const MEDIA_ATTRS = new Set([...OVERLAY_ATTRS_LIST, 'src'])
+const SHAPE_ATTRS = new Set([
+  'id', 'at', 'for', 'x', 'y', 'w', 'h', 'shape', 'fill', 'gradient', 'stroke', 'radius', 'rotate', 'opacity',
+])
 const MOTION_ATTRS = new Set(['id', 'component', 'version', 'at', 'for', 'in', 'x', 'y', 'w', 'h', 'opacity', 'seed'])
 const PARAM_ATTRS = new Set(['name', 'value'])
 const AUTOMATION_ATTRS = new Set<string>([])
@@ -364,7 +385,7 @@ const MASK_KEYFRAME_ATTRS = new Set(['at', 'x', 'y', 'w', 'h', 'opacity', 'easin
 const TRACK_KINDS = new Set<TrackKind>(['video', 'audio', 'caption', 'text', 'graphics'])
 
 const VOCABULARY_HINT =
-  'Inside <timeline>: <track>, <marker>, <mask>. Inside <track>: <clip>, <cue>, <title>, <media>, <motion>. ' +
+  'Inside <timeline>: <track>, <marker>, <mask>. Inside <track>: <clip>, <cue>, <title>, <media>, <motion>, <shape>. ' +
   'Inside <motion>: <param>. Inside <clip>: <keyframe>, <automation>, <ducking>, <effect>, <audio-effect>.'
 
 function checkAttrs(
@@ -517,7 +538,7 @@ export function parseTimelineSource(html: string): SourceParseResult {
         continue
       }
       if (
-        name === 'media' || name === 'keyframe' || name === 'region' || name === 'gain' ||
+        name === 'media' || name === 'shape' || name === 'keyframe' || name === 'region' || name === 'gain' ||
         name === 'point' || name === 'mask-keyframe' || name === 'ducking' || name === 'audio-effect' || name === 'marker'
       ) {
         continue
@@ -707,7 +728,7 @@ export function parseTimelineSource(html: string): SourceParseResult {
       continue
     }
 
-    if (name === 'clip' || name === 'cue' || name === 'title' || name === 'media') {
+    if (name === 'clip' || name === 'cue' || name === 'title' || name === 'media' || name === 'shape') {
       if (!track) {
         issues.push({ severity: 'error', code: 'element-outside-track', line: tag.line, message: `<${name}> belongs inside a <track>.` })
         continue
@@ -739,7 +760,8 @@ export function parseTimelineSource(html: string): SourceParseResult {
         continue
       }
 
-      const attrSet = name === 'cue' ? CUE_ATTRS : name === 'title' ? TITLE_ATTRS : MEDIA_ATTRS
+      const attrSet =
+        name === 'cue' ? CUE_ATTRS : name === 'title' ? TITLE_ATTRS : name === 'shape' ? SHAPE_ATTRS : MEDIA_ATTRS
       checkAttrs(name, tag.attrs, attrSet, tag.line, issues)
       if (name === 'cue' && track.kind !== 'caption') {
         issues.push({ severity: 'error', code: 'cue-on-wrong-track', line: tag.line, message: '<cue> belongs on a caption track.', hint: '<track kind="caption">…</track>' })
@@ -749,6 +771,9 @@ export function parseTimelineSource(html: string): SourceParseResult {
       }
       if (name === 'media' && track.kind !== 'graphics') {
         issues.push({ severity: 'error', code: 'media-on-wrong-track', line: tag.line, message: '<media> belongs on a graphics track.', hint: '<track kind="graphics">…</track>' })
+      }
+      if (name === 'shape' && track.kind !== 'graphics') {
+        issues.push({ severity: 'error', code: 'shape-on-wrong-track', line: tag.line, message: '<shape> belongs on a graphics track.', hint: '<track kind="graphics">…</track>' })
       }
       if (!tag.attrs.for) {
         issues.push({ severity: 'error', code: 'item-duration-required', line: tag.line, message: `<${name}> needs for="…" (how long it stays on screen).`, example: `<${name} at="0s" for="2s">…</${name}>` })
@@ -761,6 +786,13 @@ export function parseTimelineSource(html: string): SourceParseResult {
           issues.push({ severity: 'error', code: 'overlay-src-required', line: tag.line, message: '<media> needs a src="…" file.', example: '<media src="assets/pip.mp4" at="0s" for="3s" x="0.7" y="0.05" w="0.25" h="0.25"/>' })
         }
         track.items.push({ type: 'media', attrs: tag.attrs, text: '', line: tag.line })
+        continue
+      }
+      if (name === 'shape') {
+        if (tag.attrs.shape !== undefined && !['rect', 'ellipse', 'line', 'arrow'].includes(tag.attrs.shape)) {
+          issues.push({ severity: 'error', code: 'bad-shape', line: tag.line, message: `shape="${tag.attrs.shape}" must be rect, ellipse, line or arrow.` })
+        }
+        track.items.push({ type: 'shape', attrs: tag.attrs, text: '', line: tag.line })
         continue
       }
       const pendingType: 'cue' | 'title' = name === 'cue' ? 'cue' : 'title'
@@ -1149,6 +1181,10 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
     if (attrs['font-family'] !== undefined) style.fontFamily = attrs['font-family']!
     const fontSize = positiveAttr(attrs, 'font-size', line)
     if (fontSize !== undefined) style.fontSize = fontSize
+    const fontWeight = numAttr(attrs, 'font-weight', line, 100, 900)
+    if (fontWeight !== undefined) style.fontWeight = Math.round(fontWeight / 100) * 100
+    const letterSpacing = numAttr(attrs, 'letter-spacing', line, -50, 200)
+    if (letterSpacing !== undefined) style.letterSpacing = letterSpacing
     if (attrs.color !== undefined) style.color = attrs.color!
     if (attrs.align !== undefined) {
       if (attrs.align === 'left' || attrs.align === 'center' || attrs.align === 'right') {
@@ -1164,10 +1200,58 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
     if (attrs['stroke-color'] !== undefined) style.strokeColor = attrs['stroke-color']!
     const strokeWidth = numAttr(attrs, 'stroke-width', line, 0)
     if (strokeWidth !== undefined) style.strokeWidth = strokeWidth
+    if (attrs.gradient !== undefined) {
+      const gradient = parseTextGradient(attrs.gradient)
+      if (gradient) style.gradient = gradient
+      else {
+        add({ severity: 'error', code: 'bad-gradient', line, message: `gradient="${attrs.gradient}" is not a linear gradient.`, example: 'gradient="linear-gradient(180deg, #ffde59, #ff7a00)"' })
+      }
+    }
     if (attrs['background-color'] !== undefined) style.backgroundColor = attrs['background-color']!
+    if (attrs['background-gradient'] !== undefined) {
+      const backgroundGradient = parseTextGradient(attrs['background-gradient'])
+      if (backgroundGradient) style.backgroundGradient = backgroundGradient
+      else {
+        add({ severity: 'error', code: 'bad-gradient', line, message: `background-gradient="${attrs['background-gradient']}" is not a linear gradient.`, example: 'background-gradient="linear-gradient(180deg, #1f2937, #111827)"' })
+      }
+    }
+    const backgroundRadius = numAttr(attrs, 'background-radius', line, 0, 400)
+    if (backgroundRadius !== undefined) style.backgroundRadius = backgroundRadius
+    if (attrs['background-stroke'] !== undefined) {
+      const backgroundStroke = parseBackgroundStroke(attrs['background-stroke'])
+      if (backgroundStroke) style.backgroundStroke = backgroundStroke
+      else {
+        add({ severity: 'error', code: 'bad-background-stroke', line, message: `background-stroke="${attrs['background-stroke']}" must be "<width>px <colour>".`, example: 'background-stroke="2px #ffffff"' })
+      }
+    }
+    if (attrs['background-fit'] !== undefined) {
+      if (attrs['background-fit'] === 'text' || attrs['background-fit'] === 'box') {
+        style.backgroundFit = attrs['background-fit']
+      } else {
+        add({ severity: 'error', code: 'bad-background-fit', line, message: `background-fit="${attrs['background-fit']}" must be text or box.` })
+      }
+    }
+    const backgroundPadding = numAttr(attrs, 'background-padding', line, 0, 200)
+    if (backgroundPadding !== undefined) style.backgroundPadding = backgroundPadding
     if (attrs['shadow-color'] !== undefined) style.shadowColor = attrs['shadow-color']!
     const shadowBlur = numAttr(attrs, 'shadow-blur', line, 0)
     if (shadowBlur !== undefined) style.shadowBlur = shadowBlur
+    const shadowOffsetX = numAttr(attrs, 'shadow-offset-x', line, -300, 300)
+    if (shadowOffsetX !== undefined) style.shadowOffsetX = shadowOffsetX
+    const shadowOffsetY = numAttr(attrs, 'shadow-offset-y', line, -300, 300)
+    if (shadowOffsetY !== undefined) style.shadowOffsetY = shadowOffsetY
+    const rotate = angleAttr(attrs, 'rotate', line, -360, 360)
+    if (rotate !== undefined) style.rotate = rotate
+    const underlineColor = attrs['underline-color']?.trim()
+    const underlineWidth = numAttr(attrs, 'underline-width', line, 0.5, 50)
+    const underlineOffset = numAttr(attrs, 'underline-offset', line, -50, 100)
+    if (underlineColor || underlineWidth !== undefined || underlineOffset !== undefined) {
+      style.underline = {
+        ...(underlineColor ? { color: underlineColor } : {}),
+        ...(underlineWidth !== undefined ? { width: underlineWidth } : {}),
+        ...(underlineOffset !== undefined ? { offset: underlineOffset } : {}),
+      }
+    }
     const lineHeight = positiveAttr(attrs, 'line-height', line)
     if (lineHeight !== undefined) style.lineHeight = lineHeight
     return Object.keys(style).length > 0 ? style : undefined
@@ -1735,7 +1819,14 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
         usedIds.add(overlayId)
       }
 
-      const kind: 'caption' | 'text' | 'media' = node.type === 'cue' ? 'caption' : node.type === 'media' ? 'media' : 'text'
+      const kind: 'caption' | 'text' | 'media' | 'shape' =
+        node.type === 'cue'
+          ? 'caption'
+          : node.type === 'media'
+            ? 'media'
+            : node.type === 'shape'
+              ? 'shape'
+              : 'text'
 
       let box: OverlayBox | undefined
       if (['x', 'y', 'w', 'h'].some((name) => attrs[name] !== undefined)) {
@@ -1814,27 +1905,71 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
         }
       }
 
+      let shapeName: 'rect' | 'ellipse' | 'line' | 'arrow' = 'rect'
+      let shapeFill: string | undefined
+      let shapeGradient: ReturnType<typeof parseTextGradient>
+      let shapeStroke: ReturnType<typeof parseBackgroundStroke>
+      let shapeRadius: number | undefined
+      let shapeRotate: number | undefined
+      if (kind === 'shape') {
+        if (attrs.shape === 'ellipse' || attrs.shape === 'line' || attrs.shape === 'arrow') {
+          shapeName = attrs.shape
+        }
+        shapeFill = attrs.fill?.trim() || undefined
+        if (attrs.gradient !== undefined) {
+          shapeGradient = parseTextGradient(attrs.gradient)
+          if (!shapeGradient) {
+            add({ severity: 'error', code: 'bad-gradient', line: oline, message: `gradient="${attrs.gradient}" is not a linear gradient.` })
+          }
+        }
+        if (attrs.stroke !== undefined) {
+          shapeStroke = parseBackgroundStroke(attrs.stroke)
+          if (!shapeStroke) {
+            add({ severity: 'error', code: 'bad-shape-stroke', line: oline, message: `stroke="${attrs.stroke}" must be "<width>px <colour>".`, example: 'stroke="6px #ffffff"' })
+          }
+        }
+        shapeRadius = numAttr(attrs, 'radius', oline, 0, 0.5)
+        shapeRotate = angleAttr(attrs, 'rotate', oline, -360, 360)
+      }
+
       if (totalErrors > before) continue
 
       const src = kind === 'media' ? (attrs.src ? resolveSrc(attrs.src) : undefined) : undefined
       if (kind === 'media' && !src) continue // parser reported overlay-src-required
 
-      items.push({
-        id: overlayId,
-        kind,
-        ...(kind === 'media' ? { src } : { text: node.text }),
-        start,
-        duration,
-        ...(inPoint !== undefined ? { in: inPoint } : {}),
-        ...(box ? { box } : {}),
-        ...(frame ? { frame } : {}),
-        ...(preset ? { preset } : {}),
-        ...(style ? { style } : {}),
-        ...(opacity !== undefined ? { opacity } : {}),
-        ...(volume !== undefined ? { volume } : {}),
-        ...(muted !== undefined ? { muted } : {}),
-        ...(animation ? { animation } : {}),
-      })
+      if (kind === 'shape') {
+        items.push({
+          id: overlayId,
+          kind: 'shape',
+          shape: shapeName,
+          start,
+          duration,
+          ...(box ? { box } : {}),
+          ...(shapeFill ? { fill: shapeFill } : {}),
+          ...(shapeGradient ? { gradient: shapeGradient } : {}),
+          ...(shapeStroke ? { stroke: shapeStroke } : {}),
+          ...(shapeRadius !== undefined ? { radius: shapeRadius } : {}),
+          ...(shapeRotate !== undefined ? { rotate: shapeRotate } : {}),
+          ...(opacity !== undefined ? { opacity } : {}),
+        })
+      } else {
+        items.push({
+          id: overlayId,
+          kind,
+          ...(kind === 'media' ? { src } : { text: node.text }),
+          start,
+          duration,
+          ...(inPoint !== undefined ? { in: inPoint } : {}),
+          ...(box ? { box } : {}),
+          ...(frame ? { frame } : {}),
+          ...(preset ? { preset } : {}),
+          ...(style ? { style } : {}),
+          ...(opacity !== undefined ? { opacity } : {}),
+          ...(volume !== undefined ? { volume } : {}),
+          ...(muted !== undefined ? { muted } : {}),
+          ...(animation ? { animation } : {}),
+        })
+      }
     }
 
     rawTracks.push({
@@ -2004,15 +2139,29 @@ function styleAttrPairs(style: TextStyle | undefined): string[] {
   }
   push('font-family', style.fontFamily)
   push('font-size', style.fontSize)
+  push('font-weight', style.fontWeight)
+  push('letter-spacing', style.letterSpacing)
   push('color', style.color)
   push('align', style.align)
   push('bold', style.bold)
   push('italic', style.italic)
   push('stroke-color', style.strokeColor)
   push('stroke-width', style.strokeWidth)
+  push('gradient', style.gradient ? formatTextGradient(style.gradient) : undefined)
   push('background-color', style.backgroundColor)
+  push('background-gradient', style.backgroundGradient ? formatTextGradient(style.backgroundGradient) : undefined)
+  push('background-radius', style.backgroundRadius)
+  push('background-stroke', style.backgroundStroke ? formatBackgroundStroke(style.backgroundStroke) : undefined)
+  push('background-fit', style.backgroundFit)
+  push('background-padding', style.backgroundPadding)
   push('shadow-color', style.shadowColor)
   push('shadow-blur', style.shadowBlur)
+  push('shadow-offset-x', style.shadowOffsetX)
+  push('shadow-offset-y', style.shadowOffsetY)
+  push('rotate', style.rotate !== undefined ? `${formatNumber(style.rotate)}deg` : undefined)
+  push('underline-color', style.underline?.color)
+  push('underline-width', style.underline?.width)
+  push('underline-offset', style.underline?.offset)
   push('line-height', style.lineHeight)
   return pairs
 }
@@ -2156,6 +2305,28 @@ function printOverlay(item: EditDocument['tracks'][number]['items'][number], ind
         `${indent}  <param name="${escapeAttr(name)}" value="${escapeAttr(motionParamText(value))}"/>`,
     )
     return [`${open}>`, ...paramLines, `${indent}</motion>`]
+  }
+  if (item.kind === 'shape') {
+    const attrs: string[] = []
+    const push = (name: string, value: string | number | boolean) => {
+      attrs.push(`${name}="${escapeAttr(String(value))}"`)
+    }
+    if (item.id) push('id', item.id)
+    push('at', formatTime(item.start))
+    push('for', formatTime(item.duration))
+    const box = item.box ?? { x: 0.1, y: 0.3, w: 0.8, h: 0.4 }
+    push('x', formatNumber(box.x))
+    push('y', formatNumber(box.y))
+    push('w', formatNumber(box.w))
+    push('h', formatNumber(box.h))
+    if (item.shape && item.shape !== 'rect') push('shape', item.shape)
+    if (item.fill) push('fill', item.fill)
+    if (item.gradient) push('gradient', formatTextGradient(item.gradient))
+    if (item.stroke) push('stroke', formatBackgroundStroke(item.stroke))
+    if (item.radius !== undefined) push('radius', formatNumber(item.radius))
+    if (item.rotate !== undefined) push('rotate', `${formatNumber(item.rotate)}deg`)
+    if (item.opacity !== undefined) push('opacity', formatNumber(item.opacity))
+    return [`${indent}<shape ${attrs.join(' ')}/>`]
   }
   const tag = item.kind === 'caption' ? 'cue' : item.kind === 'text' ? 'title' : 'media'
   const attrs: string[] = []

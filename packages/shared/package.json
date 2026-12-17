@@ -205,6 +205,18 @@
       "types": "./src/timeline/render-clips.ts",
       "import": "./src/timeline/render-clips.ts"
     },
+    "./timeline/fonts": {
+      "types": "./src/timeline/fonts.ts",
+      "import": "./src/timeline/fonts.ts"
+    },
+    "./timeline/font-host": {
+      "types": "./src/timeline/font-host.ts",
+      "import": "./src/timeline/font-host.ts"
+    },
+    "./timeline/fonts-node": {
+      "types": "./src/timeline/fonts-node.ts",
+      "import": "./src/timeline/fonts-node.ts"
+    },
     "./timeline/fidelity": {
       "types": "./src/timeline/fidelity.ts",
       "import": "./src/timeline/fidelity.ts"

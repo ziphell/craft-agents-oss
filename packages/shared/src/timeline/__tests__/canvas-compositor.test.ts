@@ -1,0 +1,474 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  drawComposition,
+  drawShapeOverlay,
+  drawTextOverlay,
+  layoutText,
+  wrapLines,
+} from '../canvas-compositor.ts'
+import type { EditOverlay, TextStyle } from '../overlay.ts'
+
+/** Records the words painted, which is all a text overlay is asked to produce. */
+function fakeContext() {
+  const drawn: string[] = []
+  const ctx = {
+    save() {},
+    restore() {},
+    fillRect() {},
+    translate() {},
+    scale() {},
+    rotate() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    quadraticCurveTo() {},
+    closePath() {},
+    clip() {},
+    fill() {},
+    stroke() {},
+    measureText(text: string) {
+      return { width: text.length * 10 }
+    },
+    fillText(text: string) {
+      drawn.push(text)
+    },
+    strokeText() {},
+  }
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, drawn }
+}
+
+async function paint(overlay: EditOverlay): Promise<string[]> {
+  const { ctx, drawn } = fakeContext()
+  await drawComposition({
+    ctx,
+    canvas: { width: 1080, height: 1920 },
+    clips: [],
+    overlays: [overlay],
+    time: 0.5,
+    pictureOf: () => null,
+    overlayPictureOf: () => null,
+  })
+  return drawn
+}
+
+describe('drawComposition overlays', () => {
+  test('paints a caption cue as text', async () => {
+    const drew = await paint({
+      id: 'caption-1',
+      kind: 'caption',
+      text: '字幕',
+      start: 0,
+      duration: 2,
+      preset: 'subtitle',
+    })
+    expect(drew).toEqual(['字幕'])
+  })
+
+  test('still paints a text overlay', async () => {
+    const drew = await paint({
+      id: 'text-1',
+      kind: 'text',
+      text: '标题',
+      start: 0,
+      duration: 2,
+      preset: 'subtitle',
+    })
+    expect(drew).toEqual(['标题'])
+  })
+})
+
+/** A context whose text is half the current font size per character, and that records painted lines. */
+function measuredContext() {
+  let font = ''
+  const painted: string[] = []
+  const ctx = {
+    get font() {
+      return font
+    },
+    set font(value: string) {
+      font = value
+    },
+    save() {},
+    restore() {},
+    fillRect() {},
+    translate() {},
+    scale() {},
+    rotate() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    quadraticCurveTo() {},
+    closePath() {},
+    clip() {},
+    fill() {},
+    measureText(text: string) {
+      const size = Number(/(\d+(?:\.\d+)?)px/.exec(font)?.[1] ?? 20)
+      return { width: text.length * size * 0.5 }
+    },
+    fillText(text: string) {
+      painted.push(text)
+    },
+    strokeText() {},
+  }
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, painted }
+}
+
+describe('text autofit', () => {
+  test('balanced wrapping keeps the last line from being a single orphan character', () => {
+    const { ctx } = measuredContext()
+    const lines = wrapLines(ctx, '甲乙丙丁戊己庚辛壬癸子丑寅', 120)
+    expect(lines).toEqual(['甲乙丙丁戊己庚', '辛壬癸子丑寅'])
+  })
+
+  test('never splits a Latin word across lines', () => {
+    const { ctx } = measuredContext()
+    expect(wrapLines(ctx, 'hello world', 55)).toEqual(['hello', 'world'])
+  })
+
+  test('shrinks the font only when the text would overflow the box height', () => {
+    const { ctx } = measuredContext()
+    const style: TextStyle = { fontSize: 100, lineHeight: 1.2, color: '#fff' }
+    const layout = layoutText(ctx, '一二三四五六七八', style, { width: 200, height: 160 })
+    expect(layout.fontSize).toBeLessThan(100)
+    expect(layout.fontSize).toBeGreaterThanOrEqual(60)
+    expect(layout.lines.join('')).toBe('一二三四五六七八')
+    expect(layout.lines.length * layout.lineHeight).toBeLessThanOrEqual(160.01)
+  })
+
+  test('prefers two lines for subtitles, shrinking to fit them', () => {
+    const { ctx } = measuredContext()
+    const style: TextStyle = { fontSize: 50, lineHeight: 1.2, color: '#fff' }
+    const text = '字幕内容比较长需要自动缩小字号并均衡断行'
+    const layout = layoutText(ctx, text, style, { width: 200, height: 600 }, 2)
+    expect(layout.lines.length).toBe(2)
+    expect(layout.fontSize).toBeLessThan(50)
+    expect(layout.lines.join('')).toBe(text)
+  })
+
+  test('text without a fontFamily defaults to 思源黑体 (Noto Sans SC)', () => {
+    const { ctx } = measuredContext()
+    drawTextOverlay(
+      ctx,
+      { id: 'text-1', kind: 'text', text: '标题', start: 0, duration: 2 },
+      { width: 1080, height: 1920 },
+      0,
+    )
+    expect(ctx.font).toContain('Noto Sans SC')
+  })
+
+  test('renders fontWeight, letterSpacing, gradient fill and background primitives', () => {
+    const stops: Array<Array<[number, string]>> = []
+    const fills: unknown[] = []
+    const strokes: string[] = []
+    let font = ''
+    let letterSpacing = ''
+    let fillStyle: unknown = ''
+    let strokeStyle = ''
+    const ctx = {
+      get font() {
+        return font
+      },
+      set font(value: string) {
+        font = value
+      },
+      get letterSpacing() {
+        return letterSpacing
+      },
+      set letterSpacing(value: string) {
+        letterSpacing = value
+      },
+      get fillStyle() {
+        return fillStyle
+      },
+      set fillStyle(value: unknown) {
+        fillStyle = value
+      },
+      get strokeStyle() {
+        return strokeStyle
+      },
+      set strokeStyle(value: string) {
+        strokeStyle = value
+      },
+      save() {},
+      restore() {},
+      fillRect() {},
+      translate() {},
+      scale() {},
+      rotate() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      quadraticCurveTo() {},
+      closePath() {},
+      clip() {},
+      fill() {
+        fills.push(fillStyle)
+      },
+      stroke() {
+        strokes.push(strokeStyle)
+      },
+      measureText(text: string) {
+        return { width: text.length * 20 }
+      },
+      fillText() {},
+      strokeText() {},
+      createLinearGradient() {
+        const record: Array<[number, string]> = []
+        stops.push(record)
+        return {
+          addColorStop(offset: number, color: string) {
+            record.push([offset, color])
+          },
+        }
+      },
+    } as unknown as CanvasRenderingContext2D
+    drawTextOverlay(
+      ctx,
+      {
+        id: 'styled',
+        kind: 'text',
+        text: '花字',
+        start: 0,
+        duration: 2,
+        preset: 'title',
+        style: {
+          fontWeight: 900,
+          letterSpacing: 4,
+          gradient: { angle: 180, colors: ['#fff', '#000'] },
+          backgroundGradient: { angle: 90, colors: ['#111', '#222'] },
+          backgroundRadius: 18,
+          backgroundStroke: { width: 3, color: '#ff0000' },
+        },
+      },
+      { width: 1080, height: 1920 },
+      0,
+    )
+    expect(ctx.font).toContain('900 96px')
+    expect(ctx.letterSpacing).toBe('4px')
+    expect(stops).toHaveLength(2)
+    expect(stops).toContainEqual([
+      [0, '#fff'],
+      [1, '#000'],
+    ])
+    expect(stops).toContainEqual([
+      [0, '#111'],
+      [1, '#222'],
+    ])
+    expect(strokes).toContain('#ff0000')
+    expect(fills.every((value) => typeof value === 'object' && value !== null)).toBe(true)
+  })
+
+  test('applies block rotation, hard shadow offsets and underline', () => {
+    const rotations: number[] = []
+    const strokes: string[] = []
+    let fillCount = 0
+    let shadowX = 0
+    let shadowY = 0
+    let strokeStyle = ''
+    const ctx = {
+      font: '',
+      letterSpacing: '',
+      fillStyle: '',
+      get strokeStyle() {
+        return strokeStyle
+      },
+      set strokeStyle(value: string) {
+        strokeStyle = value
+      },
+      shadowColor: '',
+      shadowBlur: 0,
+      get shadowOffsetX() {
+        return shadowX
+      },
+      set shadowOffsetX(value: number) {
+        shadowX = value
+      },
+      get shadowOffsetY() {
+        return shadowY
+      },
+      set shadowOffsetY(value: number) {
+        shadowY = value
+      },
+      save() {},
+      restore() {},
+      fillRect() {},
+      fill() {},
+      translate() {},
+      scale() {},
+      rotate(angle: number) {
+        rotations.push(angle)
+      },
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      quadraticCurveTo() {},
+      closePath() {},
+      clip() {},
+      measureText(text: string) {
+        return { width: text.length * 20 }
+      },
+      fillText() {
+        fillCount += 1
+      },
+      strokeText() {},
+      stroke() {
+        strokes.push(strokeStyle)
+      },
+    } as unknown as CanvasRenderingContext2D
+    drawTextOverlay(
+      ctx,
+      {
+        id: 'styled-text',
+        kind: 'text',
+        text: 'AB',
+        start: 0,
+        duration: 2,
+        preset: 'title',
+        style: {
+          rotate: -4,
+          shadowColor: '#000',
+          shadowBlur: 0,
+          shadowOffsetX: 3,
+          shadowOffsetY: 4,
+          underline: { color: '#ff0', width: 2 },
+        },
+      },
+      { width: 1080, height: 1920 },
+      0,
+    )
+    expect(fillCount).toBe(1)
+    expect(rotations).toHaveLength(1)
+    expect(rotations[0]).toBeCloseTo((-4 * Math.PI) / 180, 6)
+    expect([shadowX, shadowY]).toEqual([3, 4])
+    expect(strokes).toContain('#ff0')
+  })
+
+  test('draws rect, ellipse, line and arrow shapes with fill/stroke/opacity', () => {
+    const make = () => {
+      const ops: string[] = []
+      const ctx = {
+        globalAlpha: 1,
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        save() {},
+        restore() {},
+        translate() {},
+        rotate() {
+          ops.push('rotate')
+        },
+        beginPath() {
+          ops.push('begin')
+        },
+        moveTo() {
+          ops.push('move')
+        },
+        lineTo() {
+          ops.push('line')
+        },
+        quadraticCurveTo() {},
+        closePath() {},
+        clip() {},
+        ellipse() {
+          ops.push('ellipse')
+        },
+        fill() {
+          ops.push('fill')
+        },
+        stroke() {
+          ops.push(`stroke:${ctx.strokeStyle}:${ctx.lineWidth}`)
+        },
+      } as unknown as CanvasRenderingContext2D
+      return { ctx, ops }
+    }
+    const rect = make()
+    drawShapeOverlay(
+      rect.ctx,
+      {
+        id: 's1',
+        kind: 'shape',
+        shape: 'rect',
+        start: 0,
+        duration: 2,
+        box: { x: 0.1, y: 0.1, w: 0.5, h: 0.2 },
+        fill: '#f00',
+        stroke: { width: 4, color: '#fff' },
+        radius: 0.1,
+        rotate: 10,
+      },
+      { width: 1000, height: 1000 },
+    )
+    expect(rect.ops).toContain('rotate')
+    expect(rect.ops).toContain('fill')
+    expect(rect.ops).toContain('stroke:#fff:4')
+
+    const ellipse = make()
+    drawShapeOverlay(
+      ellipse.ctx,
+      {
+        id: 's2',
+        kind: 'shape',
+        shape: 'ellipse',
+        start: 0,
+        duration: 2,
+        box: { x: 0.2, y: 0.2, w: 0.4, h: 0.4 },
+        gradient: { angle: 180, colors: ['#fff', '#000'] },
+      },
+      { width: 1000, height: 1000 },
+    )
+    expect(ellipse.ops).toContain('ellipse')
+    expect(ellipse.ops).toContain('fill')
+
+    const arrow = make()
+    drawShapeOverlay(
+      arrow.ctx,
+      {
+        id: 's3',
+        kind: 'shape',
+        shape: 'arrow',
+        start: 0,
+        duration: 2,
+        box: { x: 0.1, y: 0.4, w: 0.5, h: 0.1 },
+        stroke: { width: 6, color: '#ff3b30' },
+      },
+      { width: 1000, height: 1000 },
+    )
+    expect(arrow.ops.filter((op) => op === 'line').length).toBeGreaterThanOrEqual(3)
+    expect(arrow.ops).toContain('stroke:#ff3b30:6')
+  })
+
+  test('short text keeps its requested size', () => {
+    const { ctx } = measuredContext()
+    const layout = layoutText(
+      ctx,
+      '短字幕',
+      { fontSize: 46, lineHeight: 1.3, color: '#fff' },
+      { width: 900, height: 300 },
+      2,
+    )
+    expect(layout.fontSize).toBe(46)
+    expect(layout.lines).toEqual(['短字幕'])
+  })
+
+  test('a typewriter keeps the same lines while characters arrive', () => {
+    const overlay: EditOverlay = {
+      id: 'text-1',
+      kind: 'caption',
+      text: '甲乙丙丁戊己庚辛壬癸子丑寅',
+      start: 0,
+      duration: 2,
+      box: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+      style: { fontSize: 50, lineHeight: 1.3, color: '#fff' },
+      animation: { preset: 'typewriter', inDuration: 1, outDuration: 0 },
+    }
+    const early = measuredContext()
+    drawTextOverlay(early.ctx, overlay, { width: 1000, height: 1000 }, 0.25)
+    const late = measuredContext()
+    drawTextOverlay(late.ctx, overlay, { width: 1000, height: 1000 }, 0.75)
+    expect(early.painted).toHaveLength(2)
+    expect(late.painted).toHaveLength(2)
+    expect(late.painted[0]!.length + late.painted[1]!.length).toBeGreaterThan(
+      early.painted[0]!.length + early.painted[1]!.length,
+    )
+  })
+})

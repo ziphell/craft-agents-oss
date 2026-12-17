@@ -293,7 +293,9 @@ window.__render = async (job: ExportJob) => {
         if (decoded.has(sound.path)) continue
         try {
           const bytes = await bytesOf(sound.path)
-          decoded.set(sound.path, await decoding.decodeAudioData(bytes.buffer))
+          // `decodeAudioData` detaches the buffer it is given; pass a copy so the cached bytes
+          // stay readable for the picture loop below.
+          decoded.set(sound.path, await decoding.decodeAudioData(bytes.slice().buffer))
         } catch {
           // A source without a decodable audio track is silent, not a failed export.
         }

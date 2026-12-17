@@ -21,12 +21,16 @@ import {
   type TransitionKind,
 } from './document.ts'
 import { traceMaskShape } from './masks.ts'
+import { DEFAULT_FONT_FAMILY } from './fonts.ts'
 import {
+  isTextOverlay,
   overlaysAt,
   resolveOverlayBox,
   resolveTextStyle,
   textAnimationAt,
   type EditOverlay,
+  type TextGradient,
+  type TextStyle,
 } from './overlay.ts'
 import { effectFilter, resolveEffect, type BlurRegion, type ClipEffect } from './effects.ts'
 import type { RenderClip } from './render-clips.ts'
@@ -152,31 +156,254 @@ export function roundedRect(
   ctx.closePath()
 }
 
-/** Break words the way the preview does: per character, honouring explicit newlines. */
+const CLOSING_PUNCTUATION = new Set(Array.from('。，、！？；：,.!?;:)]}」』”’》】）》…％%'))
+const OPENING_PUNCTUATION = new Set(Array.from('（「『“‘《【([{'))
+const WORD_CHAR = /[A-Za-z0-9]/
+
+/** Where a line may end without stranding punctuation or splitting a Latin word. */
+function canBreakAt(text: string, index: number): boolean {
+  if (index <= 0 || index >= text.length) return true
+  const previous = text[index - 1]!
+  const next = text[index]!
+  if (next === ' ' || next === '\t') return false
+  if (CLOSING_PUNCTUATION.has(next)) return false
+  if (OPENING_PUNCTUATION.has(previous)) return false
+  if (WORD_CHAR.test(previous) && WORD_CHAR.test(next)) return false
+  return true
+}
+
+/** Greedy wrap at `maxWidth`; fitting is left to the caller, this gives the fewest lines. */
+function wrapGreedy(
+  text: string,
+  maxWidth: number,
+  measure: (value: string) => number,
+): string[] {
+  const lines: string[] = []
+  const length = text.length
+  let start = 0
+  while (start < length) {
+    while (start < length && text[start] === ' ') start += 1
+    if (start >= length) break
+    if (measure(text.slice(start).trimEnd()) <= maxWidth) {
+      lines.push(text.slice(start).trimEnd())
+      break
+    }
+    let end = start
+    let lastFit = start
+    let lastBreak = -1
+    while (end < length) {
+      const candidate = text.slice(start, end + 1).trimEnd()
+      if (measure(candidate) > maxWidth) break
+      lastFit = end + 1
+      const boundary = end + 1
+      if (boundary < length && canBreakAt(text, boundary)) lastBreak = boundary
+      end += 1
+    }
+    if (lastFit >= length) {
+      lines.push(text.slice(start).trimEnd())
+      break
+    }
+    const cut = lastBreak > start ? lastBreak : Math.max(start + 1, lastFit)
+    const line = text.slice(start, cut).trimEnd()
+    if (line) lines.push(line)
+    start = cut
+  }
+  return lines.length > 0 ? lines : ['']
+}
+
+/**
+ * Wrap one paragraph into the fewest lines, then shrink the target width until adding another
+ * line would be needed: the result keeps every line close to the same width instead of leaving an
+ * orphan character on the last one.
+ */
+function wrapBalanced(
+  text: string,
+  maxWidth: number,
+  measure: (value: string) => number,
+): string[] {
+  const lines = wrapGreedy(text, maxWidth, measure)
+  const count = lines.length
+  if (count <= 1) return lines
+  let low = 0
+  let high = maxWidth
+  let best = lines
+  for (let step = 0; step < 12; step += 1) {
+    const mid = (low + high) / 2
+    if (!(mid > 0)) break
+    const attempt = wrapGreedy(text, mid, measure)
+    if (attempt.length <= count) {
+      high = mid
+      if (attempt.length === count) best = attempt
+    } else {
+      low = mid
+    }
+  }
+  return best
+}
+
+function wrapParagraphs(
+  text: string,
+  maxWidth: number,
+  measure: (value: string) => number,
+): string[] {
+  const lines: string[] = []
+  for (const paragraph of text.split('\n')) {
+    if (!paragraph.trim()) {
+      lines.push('')
+      continue
+    }
+    lines.push(...wrapBalanced(paragraph, maxWidth, measure))
+  }
+  return lines.length > 0 ? lines : ['']
+}
+
+/** Break words the way the preview does, honouring explicit newlines and balancing line widths. */
 export function wrapLines(
   ctx: CanvasRenderingContext2D,
   text: string,
   maxWidth: number,
 ): string[] {
-  const lines: string[] = []
-  for (const paragraph of text.split('\n')) {
-    if (!paragraph) {
-      lines.push('')
-      continue
-    }
-    let line = ''
-    for (const char of Array.from(paragraph)) {
-      const candidate = line + char
-      if (line && ctx.measureText(candidate).width > maxWidth) {
-        lines.push(line)
-        line = char
-      } else {
-        line = candidate
-      }
-    }
-    lines.push(line)
+  return wrapParagraphs(text, maxWidth, (value) => ctx.measureText(value).width)
+}
+
+export interface TextLayout {
+  fontSize: number
+  lineHeight: number
+  lines: string[]
+  padding: number
+  maxWidth: number
+}
+
+/**
+ * Fit words into a text box: keep the requested size when the balanced wrap fits, shrink only as
+ * far as needed (never below 60%), and as a last resort use the box's height and ellipsize. The
+ * result is pure measurement, so preview, snapshot, export and the browser runtime all agree.
+ */
+export function layoutText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  style: TextStyle,
+  box: { width: number; height: number },
+  preferredLines?: number,
+): TextLayout {
+  const baseSize = Math.max(1, style.fontSize ?? 48)
+  const minSize = Math.max(8, Math.round(baseSize * 0.6))
+  const lineHeightOf = (size: number) => size * (style.lineHeight ?? 1.3)
+  const weightOf = style.fontWeight ?? (style.bold ? 700 : 400)
+  const spacingOf = style.letterSpacing ?? 0
+  const fontOf = (size: number) =>
+    `${style.italic ? 'italic ' : ''}${weightOf} ${size}px ${style.fontFamily ?? DEFAULT_FONT_FAMILY}`
+  const paddingOf = (size: number) =>
+    style.backgroundColor || style.backgroundGradient
+      ? (style.backgroundPadding ?? Math.max(6, size * 0.3))
+      : 0
+
+  interface Candidate {
+    size: number
+    lines: string[]
+    lineHeight: number
+    padding: number
+    maxWidth: number
+    usableHeight: number
   }
-  return lines.length > 0 ? lines : ['']
+
+  const atSize = (size: number): Candidate => {
+    const padding = paddingOf(size)
+    const maxWidth = Math.max(10, box.width - padding * 2)
+    const usableHeight = Math.max(1, box.height - padding * 2)
+    ctx.font = fontOf(size)
+    if ('letterSpacing' in ctx || spacingOf !== 0) {
+      ;(ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${spacingOf}px`
+    }
+    const measure = (value: string) => ctx.measureText(value).width
+    return {
+      size,
+      lines: wrapParagraphs(text, maxWidth, measure),
+      lineHeight: lineHeightOf(size),
+      padding,
+      maxWidth,
+      usableHeight,
+    }
+  }
+
+  const fits = (candidate: Candidate): boolean =>
+    candidate.lines.length <= (preferredLines ?? Number.POSITIVE_INFINITY) &&
+    candidate.lines.length * candidate.lineHeight <= candidate.usableHeight + 0.01
+
+  const atBase = atSize(baseSize)
+  let chosen: Candidate
+  if (fits(atBase)) {
+    chosen = atBase
+  } else {
+    const atMin = atSize(minSize)
+    if (minSize < baseSize && fits(atMin)) {
+      let low = minSize
+      let high = baseSize
+      let best = atMin
+      while (high - low > 1) {
+        const mid = Math.floor((low + high) / 2)
+        const attempt = atSize(mid)
+        if (fits(attempt)) {
+          low = mid
+          best = attempt
+        } else {
+          high = mid
+        }
+      }
+      chosen = best
+    } else {
+      // The floor size still overflows: allow the box's full height, then ellipsize the last line.
+      const maxLinesByHeight = Math.max(1, Math.floor(atMin.usableHeight / atMin.lineHeight))
+      let lines = atMin.lines
+      if (lines.length > maxLinesByHeight) {
+        lines = lines.slice(0, maxLinesByHeight)
+        ctx.font = fontOf(minSize)
+        const last = Array.from(lines[lines.length - 1] ?? '')
+        while (last.length > 1 && ctx.measureText(`${last.join('')}…`).width > atMin.maxWidth) {
+          last.pop()
+        }
+        lines[lines.length - 1] = `${last.join('')}…`
+      }
+      chosen = { ...atMin, lines }
+    }
+  }
+  ctx.font = fontOf(chosen.size)
+  return {
+    fontSize: chosen.size,
+    lineHeight: chosen.lineHeight,
+    lines: chosen.lines,
+    padding: chosen.padding,
+    maxWidth: chosen.maxWidth,
+  }
+}
+
+function gradientFill(
+  ctx: CanvasRenderingContext2D,
+  gradient: TextGradient,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): string | CanvasGradient {
+  if (typeof ctx.createLinearGradient !== 'function') return gradient.colors[0] ?? '#ffffff'
+  const angle = ((gradient.angle ?? 180) * Math.PI) / 180
+  const dx = Math.sin(angle)
+  const dy = -Math.cos(angle)
+  const cx = x + width / 2
+  const cy = y + height / 2
+  const half = (Math.abs(width * dx) + Math.abs(height * dy)) / 2
+  const canvasGradient = ctx.createLinearGradient(
+    cx - dx * half,
+    cy - dy * half,
+    cx + dx * half,
+    cy + dy * half,
+  )
+  const count = gradient.colors.length
+  gradient.colors.forEach((color, index) => {
+    const offset = gradient.stops?.[index] ?? (count > 1 ? index / (count - 1) : 0)
+    canvasGradient.addColorStop(Math.min(1, Math.max(0, offset)), color)
+  })
+  return canvasGradient
 }
 
 /** Paint one text overlay: background band, stroke, glow, then the words. */
@@ -193,7 +420,10 @@ export function drawTextOverlay(
   const y = box.y * canvas.height
   const width = box.w * canvas.width
   const height = box.h * canvas.height
-  const padding = style.backgroundColor ? Math.max(6, style.fontSize * 0.3) : 0
+  // Captions and subtitles prefer two lines; titles may use as many as the box holds.
+  const preferredLines = overlay.kind === 'caption' || overlay.preset === 'subtitle' ? 2 : undefined
+  const layout = layoutText(ctx, overlay.text ?? '', style, { width, height }, preferredLines)
+  const padding = layout.padding
 
   ctx.save()
   ctx.globalAlpha = (overlay.opacity ?? 1) * animation.opacity
@@ -205,50 +435,81 @@ export function drawTextOverlay(
     ctx.scale(animation.scale, animation.scale)
     ctx.translate(-centreX, -centreY)
   }
-  ctx.font = `${style.italic ? 'italic ' : ''}${style.bold ? '700' : '400'} ${style.fontSize}px ${
-    style.fontFamily ?? 'system-ui, sans-serif'
+  if (style.rotate) {
+    const centreX = x + width / 2
+    const centreY = y + height / 2
+    ctx.translate(centreX, centreY)
+    ctx.rotate((style.rotate * Math.PI) / 180)
+    ctx.translate(-centreX, -centreY)
+  }
+  const weight = style.fontWeight ?? (style.bold ? 700 : 400)
+  ctx.font = `${style.italic ? 'italic ' : ''}${weight} ${layout.fontSize}px ${
+    style.fontFamily ?? DEFAULT_FONT_FAMILY
   }`
+  if ('letterSpacing' in ctx || style.letterSpacing) {
+    ;(ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${
+      style.letterSpacing ?? 0
+    }px`
+  }
   ctx.textBaseline = 'top'
   ctx.textAlign = style.align
 
-  // A typewriter shows only the characters it has typed so far.
-  const words = (overlay.text ?? '').slice(0, animation.visible)
-  const lines = wrapLines(ctx, words, Math.max(10, width - padding * 2))
-  const lineHeight = style.fontSize * (style.lineHeight ?? 1.3)
-  const blockHeight = Math.max(lineHeight, lines.length * lineHeight)
+  // A typewriter reveals characters across the layout computed for the full text, so lines never
+  // jump while the words arrive.
+  let remaining = Math.max(0, Math.floor(animation.visible))
+  const lines = layout.lines.map((line) => {
+    if (remaining <= 0) return ''
+    const chars = Array.from(line)
+    const shown = chars.slice(0, remaining).join('')
+    remaining -= chars.length
+    return shown
+  })
+  const lineHeight = layout.lineHeight
+  const blockHeight = Math.max(lineHeight, layout.lines.length * lineHeight)
   const blockWidth = Math.min(
-    Math.max(10, width - padding * 2),
+    layout.maxWidth,
     Math.max(0, ...lines.map((line) => ctx.measureText(line).width)),
   )
   const top = y + (height - blockHeight) / 2
   const left =
     style.align === 'left' ? x + padding : style.align === 'right' ? x + width - padding : x + width / 2
 
-  if (style.backgroundColor) {
-    const backgroundWidth = Math.min(width, blockWidth + padding * 2)
-    const backgroundX =
-      style.align === 'left'
+  if (style.backgroundColor || style.backgroundGradient) {
+    const fullWidth = style.backgroundFit === 'box'
+    const backgroundWidth = fullWidth ? width : Math.min(width, blockWidth + padding * 2)
+    const backgroundHeight = blockHeight + padding * 2
+    const backgroundX = fullWidth
+      ? x
+      : style.align === 'left'
         ? x
         : style.align === 'right'
           ? x + width - backgroundWidth
           : x + (width - backgroundWidth) / 2
-    ctx.fillStyle = style.backgroundColor
-    roundedRect(
-      ctx,
-      backgroundX,
-      y + (height - blockHeight - padding * 2) / 2,
-      backgroundWidth,
-      blockHeight + padding * 2,
-      Math.min(14, padding),
-    )
+    const backgroundY = y + (height - backgroundHeight) / 2
+    const radius = style.backgroundRadius ?? Math.min(14, padding)
+    ctx.fillStyle = style.backgroundGradient
+      ? gradientFill(ctx, style.backgroundGradient, backgroundX, backgroundY, backgroundWidth, backgroundHeight)
+      : style.backgroundColor ?? 'transparent'
+    roundedRect(ctx, backgroundX, backgroundY, backgroundWidth, backgroundHeight, radius)
     ctx.fill()
+    if (style.backgroundStroke) {
+      roundedRect(ctx, backgroundX, backgroundY, backgroundWidth, backgroundHeight, radius)
+      ctx.lineWidth = style.backgroundStroke.width
+      ctx.strokeStyle = style.backgroundStroke.color
+      ctx.stroke()
+    }
   }
 
   if (style.shadowColor) {
     ctx.shadowColor = style.shadowColor
     ctx.shadowBlur = style.shadowBlur ?? 12
+    ctx.shadowOffsetX = style.shadowOffsetX ?? 0
+    ctx.shadowOffsetY = style.shadowOffsetY ?? 0
   }
 
+  const textFill = style.gradient
+    ? gradientFill(ctx, style.gradient, x, y, width, height)
+    : style.color
   lines.forEach((line, index) => {
     const lineY = top + index * lineHeight
     if (style.strokeWidth) {
@@ -256,9 +517,94 @@ export function drawTextOverlay(
       ctx.strokeStyle = style.strokeColor ?? '#000000'
       ctx.strokeText(line, left, lineY)
     }
-    ctx.fillStyle = style.color
+    ctx.fillStyle = textFill
     ctx.fillText(line, left, lineY)
+    if (style.underline && line) {
+      const lineWidth = ctx.measureText(line).width
+      const underlineWidth = style.underline.width ?? Math.max(2, layout.fontSize * 0.08)
+      const underlineX =
+        style.align === 'left' ? left : style.align === 'right' ? left - lineWidth : left - lineWidth / 2
+      const underlineY = lineY + layout.fontSize + (style.underline.offset ?? 0)
+      ctx.save()
+      ctx.shadowColor = 'transparent'
+      ctx.beginPath()
+      ctx.moveTo(underlineX, underlineY)
+      ctx.lineTo(underlineX + lineWidth, underlineY)
+      ctx.lineWidth = underlineWidth
+      ctx.strokeStyle = style.underline.color ?? style.color
+      ctx.stroke()
+      ctx.restore()
+    }
   })
+  ctx.restore()
+}
+
+/** Paint one basic shape: a filled/stroked box, ellipse, line or arrow. */
+export function drawShapeOverlay(
+  ctx: CanvasRenderingContext2D,
+  overlay: EditOverlay,
+  canvas: { width: number; height: number },
+): void {
+  const box = overlay.box ?? { x: 0.1, y: 0.3, w: 0.8, h: 0.4 }
+  const x = box.x * canvas.width
+  const y = box.y * canvas.height
+  const width = box.w * canvas.width
+  const height = box.h * canvas.height
+  const opacity = overlay.opacity ?? 1
+  if (!(opacity > 0) || !(width > 0) || !(height > 0)) return
+  const shape = overlay.shape ?? 'rect'
+  const stroke = overlay.stroke
+  const hasFill = Boolean(overlay.gradient || overlay.fill)
+  const fill = overlay.gradient
+    ? gradientFill(ctx, overlay.gradient, x, y, width, height)
+    : (overlay.fill ?? '#ffffff')
+
+  ctx.save()
+  ctx.globalAlpha = opacity
+  if (overlay.rotate) {
+    const cx = x + width / 2
+    const cy = y + height / 2
+    ctx.translate(cx, cy)
+    ctx.rotate((overlay.rotate * Math.PI) / 180)
+    ctx.translate(-cx, -cy)
+  }
+  if (shape === 'rect' || shape === 'ellipse') {
+    if (shape === 'ellipse') {
+      ctx.beginPath()
+      ctx.ellipse(x + width / 2, y + height / 2, width / 2, height / 2, 0, 0, Math.PI * 2)
+      ctx.closePath()
+    } else {
+      roundedRect(ctx, x, y, width, height, (overlay.radius ?? 0) * Math.min(width, height))
+    }
+    if (hasFill || !stroke) {
+      ctx.fillStyle = fill
+      ctx.fill()
+    }
+    if (stroke) {
+      ctx.lineWidth = stroke.width
+      ctx.strokeStyle = stroke.color
+      ctx.stroke()
+    }
+  } else {
+    const cy = y + height / 2
+    const startX = x
+    const endX = x + width
+    const lineWidth = stroke?.width ?? Math.max(2, Math.min(width, height) * 0.06)
+    const color = stroke?.color ?? overlay.fill ?? '#ffffff'
+    ctx.beginPath()
+    ctx.moveTo(startX, cy)
+    ctx.lineTo(endX, cy)
+    if (shape === 'arrow') {
+      const head = Math.min(Math.max(6, lineWidth * 4), height / 2, width / 2)
+      ctx.moveTo(endX, cy)
+      ctx.lineTo(endX - head, cy - head * 0.7)
+      ctx.moveTo(endX, cy)
+      ctx.lineTo(endX - head, cy + head * 0.7)
+    }
+    ctx.lineWidth = lineWidth
+    ctx.strokeStyle = color
+    ctx.stroke()
+  }
   ctx.restore()
 }
 
@@ -676,8 +1022,12 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
   // Overlays are painted back to front: words, then boxes with a picture.
   for (const overlay of overlaysAt(overlays, time)) {
     const local = time - overlay.start
-    if (overlay.kind === 'text') {
+    if (isTextOverlay(overlay)) {
       drawTextOverlay(ctx, overlay, canvas, local)
+      continue
+    }
+    if (overlay.kind === 'shape') {
+      drawShapeOverlay(ctx, overlay, canvas)
       continue
     }
     if (overlay.kind === 'motion') {

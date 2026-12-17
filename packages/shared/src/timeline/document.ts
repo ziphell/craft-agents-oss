@@ -481,13 +481,34 @@ export const itemsOf = (doc: EditDocument): EditOverlay[] => doc.tracks.flatMap(
 export const findOverlay = (doc: EditDocument, overlayId: string): EditOverlay | undefined =>
   itemsOf(doc).find((item) => item.id === overlayId)
 
+const OVERLAP_EPS = 1e-6
+
+/** Items on one track whose window overlaps [start, start + duration), ignoring `excludeIds`. */
+export const overlappingItemsOnTrack = (
+  doc: EditDocument,
+  trackId: string,
+  start: number,
+  duration: number,
+  excludeIds: ReadonlySet<string> = new Set(),
+): EditOverlay[] =>
+  (doc.tracks.find((track) => track.id === trackId)?.items ?? []).filter(
+    (item) =>
+      !excludeIds.has(item.id) &&
+      item.start < start + duration - OVERLAP_EPS &&
+      item.start + item.duration > start + OVERLAP_EPS,
+  )
+
 /** The lane an item lives on. */
 export const trackOfItem = (doc: EditDocument, itemId: string): EditTrack | undefined =>
   doc.tracks.find((track) => track.items.some((item) => item.id === itemId))
 
 /** A caption belongs on a caption track; a title on a text track; PiP and motion components on a graphics track. */
 const defaultItemTrackKind = (item: Pick<EditOverlay, 'kind'>): ItemTrackKind =>
-  item.kind === 'caption' ? 'caption' : item.kind === 'media' || item.kind === 'motion' ? 'graphics' : 'text'
+  item.kind === 'caption'
+    ? 'caption'
+    : item.kind === 'media' || item.kind === 'motion' || item.kind === 'shape'
+      ? 'graphics'
+      : 'text'
 
 /** Whether an item may sit on a track of this kind. */
 export const itemFitsTrack = (item: Pick<EditOverlay, 'kind'>, kind: TrackKind): boolean =>
@@ -538,7 +559,11 @@ export const clipAt = (doc: EditDocument, time: number): ClipPlacement | null =>
   videoClipAt(doc, time)
 
 /** One more track of a kind, with an id no other track already uses. */
-export const addTrack = (doc: EditDocument, kind: TrackKind): EditDocument => {
+export const addTrack = (
+  doc: EditDocument,
+  kind: TrackKind,
+  options: { name?: string; language?: string; style?: TextStyle } = {},
+): EditDocument => {
   const used = new Set(doc.tracks.map((track) => track.id))
   let index = doc.tracks.filter((track) => track.kind === kind).length + 1
   let id = `${kind}-${index}`
@@ -546,7 +571,24 @@ export const addTrack = (doc: EditDocument, kind: TrackKind): EditDocument => {
     index += 1
     id = `${kind}-${index}`
   }
-  return { ...doc, tracks: [...doc.tracks, { id, kind, clips: [], items: [] }] }
+  const name = options.name?.trim()
+  const language = options.language?.trim()
+  const style = options.style && Object.keys(options.style).length > 0 ? options.style : undefined
+  return {
+    ...doc,
+    tracks: [
+      ...doc.tracks,
+      {
+        id,
+        kind,
+        clips: [],
+        items: [],
+        ...(name ? { name } : {}),
+        ...(language ? { language } : {}),
+        ...(style ? { style } : {}),
+      },
+    ],
+  }
 }
 
 /**
@@ -1891,6 +1933,10 @@ export const setTrack = (
     hidden?: boolean
     muted?: boolean
     solo?: boolean
+    /** Caption tracks: the language these cues are in. `null` clears it. */
+    language?: string | null
+    /** Default look for items on the track; merges into the existing default. `null` clears it. */
+    style?: TextStyle | null
   },
 ): EditDocument => ({
   ...doc,
@@ -1901,6 +1947,23 @@ export const setTrack = (
       const name = typeof change.name === 'string' ? change.name.trim() : ''
       if (name) next.name = name
       else delete next.name
+    }
+    if (change.language !== undefined) {
+      const language = typeof change.language === 'string' ? change.language.trim() : ''
+      if (language) next.language = language
+      else delete next.language
+    }
+    if (change.style !== undefined) {
+      if (change.style === null) {
+        delete next.style
+      } else {
+        const merged: TextStyle = { ...(track.style ?? {}), ...change.style }
+        for (const key of Object.keys(merged) as Array<keyof TextStyle>) {
+          if (merged[key] === undefined) delete merged[key]
+        }
+        if (Object.keys(merged).length > 0) next.style = merged
+        else delete next.style
+      }
     }
     for (const key of ['locked', 'hidden', 'muted', 'solo'] as const) {
       const value = change[key]

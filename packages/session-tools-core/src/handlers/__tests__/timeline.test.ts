@@ -8,6 +8,7 @@ import { setTimelineSnapshot } from '@craft-agent/shared/timeline/snapshot'
 import { setTimelineExportHost, type TimelineExportJob } from '@craft-agent/shared/timeline/export-host'
 import { setTimelineCraftOriginResolver, setTimelinePreviewOriginResolver } from '@craft-agent/shared/timeline/preview-host'
 import { setTimelineProbe } from '@craft-agent/shared/timeline/probe'
+import { setTimelineFontProbe } from '@craft-agent/shared/timeline/font-host'
 import { setTimelineAudio } from '@craft-agent/shared/timeline/audio'
 import { setTimelineJianyingHost } from '@craft-agent/shared/timeline/jianying-host'
 import { setTimelineTranscriber } from '@craft-agent/shared/timeline/transcribe-host'
@@ -1021,25 +1022,19 @@ describe('timeline_tool subtitle batches', () => {
 
   test('dedupe keeps the longer copy and style applies to every subtitle', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
-    await handleTimelineTool(ctx(project), {
-      command: [
-        'apply',
-        '--ops',
-        JSON.stringify([
-          {
-            op: 'add_subtitles',
-            cues: [
-              { start: 1, end: 2, text: '重复' },
-              { start: 1.01, end: 1.41, text: '重复' },
-            ],
-          },
-          {
-            op: 'add_overlay',
-            overlay: { kind: 'text', text: '标题', start: 0, duration: 2, preset: 'title' },
-          },
-        ]),
-      ],
-    })
+    // Overlaps come from an older file (writes now refuse them): hand the source a duplicate pair
+    // to prove the cleanup op still repairs existing documents.
+    writeFileSync(
+      join(timelinesOf(), '预告', 'index.tlml.html'),
+      '<timeline width="1080" height="1920" fps="30">' +
+        '<track kind="video"></track>' +
+        '<track kind="caption">' +
+        '<cue preset="subtitle" at="1s" for="1s">重复</cue>' +
+        '<cue preset="subtitle" at="1.01s" for="0.4s">重复</cue>' +
+        '</track>' +
+        '<track kind="text"><title at="0s" for="2s" preset="title">标题</title></track>' +
+        '</timeline>',
+    )
 
     const applied = await handleTimelineTool(ctx(project), {
       command: [
@@ -1071,7 +1066,7 @@ describe('timeline_tool subtitle batches', () => {
         JSON.stringify([
           { op: 'add_track', kind: 'caption' },
           { op: 'add_subtitles', cues: [{ start: 0, end: 2, text: '你好' }] },
-          { op: 'add_subtitles', trackId: 'caption-2', cues: [{ start: 0, end: 2, text: 'Hello' }] },
+          { op: 'add_subtitles', trackId: 'caption-2', cues: [{ start: 3, end: 5, text: 'Hello' }] },
         ]),
       ],
     })
@@ -2772,6 +2767,77 @@ describe('timeline_tool voice', () => {
     expect(readFileSync(json.srt, 'utf8')).toContain('00:00:01,500 --> 00:00:04,000')
   })
 
+  test('--subtitles refuses cues overlapping an existing caption on the same track', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_overlay', overlay: { kind: 'caption', text: '已有字幕', start: 0, duration: 2 } },
+        ]),
+      ],
+    })
+    installVoice({ duration: 4, cues: [{ start: 0, end: 4, text: '新字幕' }] })
+
+    const result = await handleTimelineTool(ctx(project), {
+      command: 'voice --text "新字幕" --subtitles --at 0',
+    })
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toContain('cannot overlap')
+    const doc = await readDoc()
+    expect(doc.tracks.find((track) => track.kind === 'audio')).toBeUndefined()
+    expect(itemsOf(doc).map((item) => item.text)).toEqual(['已有字幕'])
+  })
+
+  test('--subtitle-track targets or creates a caption lane', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_track","kind":"caption","language":"en","style":{"fontSize":36}}]'],
+    })
+    installVoice({ duration: 2, cues: [{ start: 0, end: 2, text: 'Hello' }] })
+    const onSecond = await handleTimelineTool(ctx(project), {
+      command: 'voice --text "Hello" --subtitles --subtitle-track caption-2 --json',
+    })
+    expect(onSecond.isError).toBeFalsy()
+    const second = JSON.parse(textOf(onSecond))
+    expect(second.subtitleTrackId).toBe('caption-2')
+    let doc = await readDoc()
+    expect(doc.tracks.find((track) => track.id === 'caption-2')?.items.map((item) => item.text)).toEqual(['Hello'])
+    expect(doc.tracks.find((track) => track.id === 'caption-1')?.items).toEqual([])
+
+    installVoice({ duration: 2, cues: [{ start: 0, end: 2, text: 'Third' }] })
+    const onNew = await handleTimelineTool(ctx(project), {
+      command: 'voice --text "Third" --subtitles --subtitle-track new --json',
+    })
+    expect(onNew.isError).toBeFalsy()
+    const created = JSON.parse(textOf(onNew))
+    expect(created.subtitleTrackId).toBe('caption-3')
+    doc = await readDoc()
+    expect(doc.tracks.find((track) => track.id === 'caption-3')?.items.map((item) => item.text)).toEqual(['Third'])
+  })
+
+  test('--subtitle-track refuses a missing/wrong lane before synthesis', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const asked = installVoice({ duration: 2, cues: [{ start: 0, end: 2, text: 'x' }] })
+    const without = await handleTimelineTool(ctx(project), {
+      command: 'voice --text "x" --subtitle-track caption-1',
+    })
+    expect(without.isError).toBe(true)
+    expect(textOf(without)).toContain('--subtitles')
+    const wrong = await handleTimelineTool(ctx(project), {
+      command: 'voice --text "x" --subtitles --subtitle-track video-1',
+    })
+    expect(wrong.isError).toBe(true)
+    expect(textOf(wrong)).toContain('caption track')
+    const missing = await handleTimelineTool(ctx(project), {
+      command: 'voice --text "x" --subtitles --subtitle-track caption-9',
+    })
+    expect(missing.isError).toBe(true)
+    expect(textOf(missing)).toContain('No track caption-9')
+    expect(asked).toHaveLength(0)
+  })
+
   test('a failed synthesis leaves the timeline untouched', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
     installVoice({ ok: false, message: '合成失败' })
@@ -2841,6 +2907,421 @@ describe('timeline_tool check and vocabulary', () => {
     expect(report.ok).toBe(false)
     expect(report.issues[0].code).toBe('unknown-element')
     expect(report.issues[0].hint).toBeTruthy()
+  })
+
+  test('check flags overlapping items on one item track', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    writeFileSync(
+      join(timelinesOf(), '预告', 'index.tlml.html'),
+      '<timeline width="1080" height="1920" fps="30">' +
+        '<track kind="video"></track>' +
+        '<track kind="caption">' +
+        '<cue at="0s" for="2s">第一句</cue><cue at="1s" for="2s">第二句</cue>' +
+        '</track>' +
+        '</timeline>',
+    )
+    const report = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'check --json' })))
+    const issue = report.issues.find((item: { code: string }) => item.code === 'item-overlap')
+    expect(issue).toBeDefined()
+    expect(issue.severity).toBe('warning')
+    expect(issue.hint).toContain('another track')
+  })
+
+  test('writes refuse items that overlap on the same track', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const addTwo = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_overlay', overlay: { kind: 'caption', text: '一', start: 0, duration: 2 } },
+          { op: 'add_overlay', overlay: { kind: 'caption', text: '二', start: 1, duration: 2 } },
+        ]),
+      ],
+    })
+    expect(addTwo.isError).toBe(true)
+    expect(textOf(addTwo)).toContain('cannot overlap')
+    let doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(itemsOf(doc)).toHaveLength(0)
+
+    const added = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_overlay', overlay: { kind: 'caption', id: 'c1', text: '一', start: 0, duration: 2 } },
+          { op: 'add_overlay', overlay: { kind: 'caption', id: 'c2', text: '三', start: 3, duration: 2 } },
+          { op: 'add_overlay', overlay: { kind: 'text', id: 't1', text: '二', start: 0, duration: 2 } },
+          { op: 'add_track', kind: 'caption' },
+        ]),
+      ],
+    })
+    expect(added.isError).toBeFalsy()
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+
+    const movedInto = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'update_overlay', id: 'c1', change: { start: 2.5 } }]),
+      ],
+    })
+    expect(movedInto.isError).toBe(true)
+    expect(textOf(movedInto)).toContain('cannot overlap')
+
+    const placedOther = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_overlay', overlay: { kind: 'caption', id: 'c3', text: '四', start: 0, duration: 2, trackId: 'caption-2' } },
+        ]),
+      ],
+    })
+    expect(placedOther.isError).toBeFalsy()
+    const movedTrack = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'move_overlay', id: 'c1', trackId: 'caption-2' }]),
+      ],
+    })
+    expect(movedTrack.isError).toBe(true)
+    expect(textOf(movedTrack)).toContain('cannot overlap')
+  })
+
+  test('fonts lists the commercial-safe catalog with installed status', async () => {
+    const withoutHost = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: 'fonts --json' })),
+    )
+    expect(withoutHost.available).toBe(false)
+    expect(withoutHost.message).toBeTruthy()
+    expect(withoutHost.fonts.some((font: { id: string }) => font.id === 'smiley-sans')).toBe(true)
+    expect(
+      withoutHost.fonts.find((font: { id: string }) => font.id === 'noto-sans-sc')?.default,
+    ).toBe(true)
+    expect(withoutHost.fonts.some((font: { id: string }) => font.id === 'alibaba-puhuiti')).toBe(
+      true,
+    )
+    expect(
+      withoutHost.fonts.every(
+        (font: { installed: boolean | null }) => font.installed === null,
+      ),
+    ).toBe(true)
+
+    setTimelineFontProbe(async () => ({
+      available: true,
+      families: ['Noto Sans SC', 'Smiley Sans', 'Microsoft YaHei'],
+    }))
+    const report = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: 'fonts --json' })),
+    )
+    expect(report.available).toBe(true)
+    const byId = new Map(
+      report.fonts.map((font: { id: string; installed: boolean }) => [font.id, font.installed]),
+    )
+    expect(byId.get('noto-sans-sc')).toBe(true)
+    expect(byId.get('smiley-sans')).toBe(true)
+    expect(byId.get('lxgw-wenkai')).toBe(false)
+    expect(report.fonts.some((font: { family: string }) => font.family === 'Microsoft YaHei')).toBe(
+      false,
+    )
+    const human = textOf(await handleTimelineTool(ctx(project), { command: 'fonts' }))
+    expect(human).toContain('思源黑体')
+    expect(human).toContain('installed')
+    setTimelineFontProbe(null)
+  })
+
+  test('templates lists looks with categories, usage hints and font needs', async () => {
+    const report = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: 'templates --json' })),
+    )
+    expect(report.categories).toEqual(['subtitle', 'title', 'label', 'promo', 'utility'])
+    expect(report.templates).toHaveLength(46)
+    const sticker = report.templates.find((template: { id: string }) => template.id === 'sticker-tilt')
+    expect(sticker).toMatchObject({
+      label: '倾斜贴纸标签',
+      category: 'label',
+    })
+    expect(sticker.when).toContain('贴纸')
+    expect(sticker.requiresFont).toContain('Alibaba PuHuiTi 3.0')
+    expect(sticker.tags).toContain('促销')
+
+    const subtitles = JSON.parse(
+      textOf(
+        await handleTimelineTool(ctx(project), {
+          command: 'templates --category subtitle --json',
+        }),
+      ),
+    )
+    expect(subtitles.templates.length).toBeGreaterThan(0)
+    expect(
+      subtitles.templates.every(
+        (template: { category: string }) => template.category === 'subtitle',
+      ),
+    ).toBe(true)
+
+    const human = textOf(await handleTimelineTool(ctx(project), { command: 'templates' }))
+    expect(human).toContain('[subtitle]')
+    expect(human).toContain('clean-sub')
+    expect(human).toContain('add_subtitles')
+
+    const bad = await handleTimelineTool(ctx(project), { command: 'templates --category nope' })
+    expect(bad.isError).toBe(true)
+    expect(textOf(bad)).toContain('Unknown template category')
+  })
+
+  test('restricted fonts are refused on writes and flagged by check', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const overlay = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          {
+            op: 'add_overlay',
+            overlay: {
+              kind: 'text',
+              text: '标题',
+              start: 0,
+              duration: 2,
+              style: { fontFamily: 'Microsoft YaHei' },
+            },
+          },
+        ]),
+      ],
+    })
+    expect(overlay.isError).toBe(true)
+    expect(textOf(overlay)).toContain('restricted')
+
+    const subtitles = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          {
+            op: 'add_subtitles',
+            cues: [{ start: 0, end: 2, text: '你好' }],
+            style: { fontFamily: '苹方-简' },
+          },
+        ]),
+      ],
+    })
+    expect(subtitles.isError).toBe(true)
+    expect(textOf(subtitles)).toContain('restricted')
+
+    const track = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_track', kind: 'caption', style: { fontFamily: 'FZLanTingHeiS-R-GB' } },
+        ]),
+      ],
+    })
+    expect(track.isError).toBe(true)
+
+    writeFileSync(
+      join(timelinesOf(), '预告', 'index.tlml.html'),
+      '<timeline width="1080" height="1920" fps="30">' +
+        '<track kind="video"></track>' +
+        '<track kind="caption">' +
+        '<cue preset="subtitle" at="0s" for="2s" font-family="Microsoft YaHei">你好</cue>' +
+        '</track>' +
+        '</timeline>',
+    )
+    const report = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'check --json' })))
+    const issue = report.issues.find((item: { code: string }) => item.code === 'restricted-font')
+    expect(issue).toBeDefined()
+    expect(issue.severity).toBe('error')
+    expect(issue.path).toContain('style.fontFamily')
+  })
+
+  test('add_track/set_track carry language and style, and add_subtitles carries box/animation', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const readDoc = async (): Promise<EditDocument> =>
+      JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    const added = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          {
+            op: 'add_track',
+            kind: 'caption',
+            name: 'English',
+            language: 'en',
+            style: { fontSize: 36, color: '#ffe066' },
+          },
+          {
+            op: 'add_subtitles',
+            trackId: 'caption-2',
+            cues: [{ start: 0, end: 2, text: 'Hello' }],
+            box: { x: 0.08, y: 0.88, w: 0.84, h: 0.08 },
+            animation: { preset: 'fade' },
+            opacity: 0.9,
+          },
+        ]),
+      ],
+    })
+    expect(added.isError).toBeFalsy()
+    let doc = await readDoc()
+    let track = doc.tracks.find((candidate) => candidate.id === 'caption-2')
+    expect(track).toMatchObject({
+      name: 'English',
+      language: 'en',
+      style: { fontSize: 36, color: '#ffe066' },
+    })
+    expect(track?.items[0]).toMatchObject({
+      text: 'Hello',
+      box: { x: 0.08, y: 0.88, w: 0.84, h: 0.08 },
+      animation: { preset: 'fade' },
+      opacity: 0.9,
+    })
+
+    const changed = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'set_track', trackId: 'caption-2', language: 'zh', style: { fontSize: 44 } },
+        ]),
+      ],
+    })
+    expect(changed.isError).toBeFalsy()
+    doc = await readDoc()
+    track = doc.tracks.find((candidate) => candidate.id === 'caption-2')
+    expect(track).toMatchObject({
+      language: 'zh',
+      style: { fontSize: 44, color: '#ffe066' },
+    })
+
+    const cleared = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'set_track', trackId: 'caption-2', language: null, style: null }]),
+      ],
+    })
+    expect(cleared.isError).toBeFalsy()
+    doc = await readDoc()
+    track = doc.tracks.find((candidate) => candidate.id === 'caption-2')
+    expect(track?.language).toBeUndefined()
+    expect(track?.style).toBeUndefined()
+  })
+
+  test('shape overlays land on graphics and follow the same one-item-per-lane rule', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const readDoc = async (): Promise<EditDocument> =>
+      JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    const added = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          {
+            op: 'add_overlay',
+            overlay: {
+              id: 'arrow-1',
+              kind: 'shape',
+              shape: 'arrow',
+              start: 0,
+              duration: 2,
+              box: { x: 0.2, y: 0.5, w: 0.3, h: 0.08 },
+              fill: '#ff3b30',
+              stroke: { width: 6, color: '#ffffff' },
+              rotate: -15,
+            },
+          },
+        ]),
+      ],
+    })
+    expect(added.isError).toBeFalsy()
+    const doc = await readDoc()
+    const graphics = doc.tracks.find((track) => track.kind === 'graphics')
+    expect(graphics?.items[0]).toMatchObject({
+      id: 'arrow-1',
+      kind: 'shape',
+      shape: 'arrow',
+      box: { x: 0.2, y: 0.5, w: 0.3, h: 0.08 },
+      fill: '#ff3b30',
+      stroke: { width: 6, color: '#ffffff' },
+      rotate: -15,
+    })
+
+    const overlap = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          {
+            op: 'add_overlay',
+            overlay: {
+              kind: 'shape',
+              shape: 'rect',
+              start: 1,
+              duration: 2,
+              box: { x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+            },
+          },
+        ]),
+      ],
+    })
+    expect(overlap.isError).toBe(true)
+    expect(textOf(overlap)).toContain('cannot overlap')
+  })
+
+  test('add_subtitles can start from a template and override it', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const result = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          {
+            op: 'add_subtitles',
+            template: 'bilingual-sub',
+            cues: [{ start: 0, end: 2, text: 'Hello' }],
+            style: { color: '#ffe066' },
+          },
+        ]),
+      ],
+    })
+    expect(result.isError).toBeFalsy()
+    const doc = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })),
+    ) as EditDocument
+    const cue = itemsOf(doc).find((item) => item.text === 'Hello')
+    expect(cue).toMatchObject({
+      kind: 'caption',
+      preset: 'subtitle',
+      box: { x: 0.08, y: 0.86, w: 0.84, h: 0.09 },
+      style: { fontSize: 32, color: '#ffe066' },
+      animation: { preset: 'fade' },
+    })
+  })
+
+  test('add_subtitles rejects a transcript whose cues overlap on one track', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const result = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          {
+            op: 'add_subtitles',
+            cues: [
+              { start: 0, end: 2, text: '第一句' },
+              { start: 1, end: 3, text: '第二句' },
+            ],
+          },
+        ]),
+      ],
+    })
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toContain('cannot overlap')
+    const doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(itemsOf(doc)).toHaveLength(0)
   })
 
   test('check flags overlapping clips on one track', async () => {

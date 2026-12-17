@@ -28,6 +28,8 @@ import {
 import { exportPlanOf, type TimelineExportPlan } from '@craft-agent/shared/timeline/export-job'
 import { setTimelineProbe } from '@craft-agent/shared/timeline/probe'
 import { probeTimelineSources } from '@craft-agent/shared/timeline/probe-node'
+import { setTimelineFontProbe } from '@craft-agent/shared/timeline/font-host'
+import { listInstalledFontFamilies } from '@craft-agent/shared/timeline/fonts-node'
 import { setTimelineSnapshot, type TimelineSnapshotInput, type TimelineSnapshotResult } from '@craft-agent/shared/timeline/snapshot'
 
 /** The launcher on the hub (`resources/render-host/craft-headless-export`). */
@@ -80,12 +82,14 @@ export function installRenderHostTimelineHosts(options: RenderHostTimelineOption
   }
 
   setTimelineProbe(probeTimelineSources)
+  setTimelineFontProbe(listInstalledFontFamilies)
   setTimelineSnapshot((input) => snapshotViaHost(launcher, input))
   setTimelineAudio(createAudioReader(launcher))
   setTimelineExportHost(createExportHost(launcher, options.exportTimeoutMs ?? DEFAULT_EXPORT_TIMEOUT_MS))
 
   return () => {
     setTimelineProbe(null)
+    setTimelineFontProbe(null)
     setTimelineSnapshot(null)
     setTimelineAudio(null)
     setTimelineExportHost(null)

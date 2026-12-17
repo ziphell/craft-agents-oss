@@ -24,6 +24,7 @@ import {
   Clapperboard,
   Copy,
   Download,
+  Captions,
   Eye,
   EyeOff,
   FileCode,
@@ -79,6 +80,7 @@ import {
   moveTrack,
   NEUTRAL_TRANSFORM,
   normalizeDocument,
+  overlappingItemsOnTrack,
   primaryTrack,
   removeClip,
   removeGaps,
@@ -141,6 +143,7 @@ import {
   type TransitionKind,
 } from '@craft-agent/shared/timeline/document'
 import {
+  isTextOverlay,
   resolveOverlayBox,
   resolveOverlayVolume,
   resolveTextStyle,
@@ -150,6 +153,7 @@ import {
   type TextAnimationPreset,
   type TextPreset,
 } from '@craft-agent/shared/timeline/overlay'
+import { isRestrictedFontFamily, restrictedFontError } from '@craft-agent/shared/timeline/fonts'
 import {
   cuesFromOverlays,
   formatSrt,
@@ -310,6 +314,27 @@ const hexColor = (value: string | undefined, fallback: string): string =>
 const newClipId = () =>
   `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 
+/** The closest start where an overlay does not share its lane window with another item. */
+function nearestFreeOverlayStart(doc: EditDocument, overlay: EditOverlay, desired: number): number {
+  const track = doc.tracks.find((candidate) => candidate.items.some((item) => item.id === overlay.id))
+  if (!track) return desired
+  const others = track.items.filter((item) => item.id !== overlay.id)
+  const overlaps = (start: number) =>
+    others.some(
+      (item) =>
+        start < item.start + item.duration - 1e-6 && start + overlay.duration > item.start + 1e-6,
+    )
+  if (!overlaps(desired)) return desired
+  const candidates = [
+    0,
+    ...others.flatMap((item) => [item.start - overlay.duration, item.start + item.duration]),
+  ].filter((candidate) => candidate >= 0 && !overlaps(candidate))
+  if (candidates.length === 0) return overlay.start
+  return candidates.reduce((best, candidate) =>
+    Math.abs(candidate - desired) < Math.abs(best - desired) ? candidate : best,
+  )
+}
+
 /** The fields for one overlay. Drafts are local and written on blur, so typing is one undo step. */
 function OverlayInspector({
   overlay,
@@ -352,7 +377,7 @@ function OverlayInspector({
 
   return (
     <div className="mt-2 space-y-2 rounded-md border border-border/60 bg-foreground/[0.02] p-2 text-[11px]">
-      {overlay.kind === 'text' ? (
+      {isTextOverlay(overlay) ? (
         <>
           <textarea
             value={text}
@@ -447,9 +472,15 @@ function OverlayInspector({
             <input
               defaultValue={style.fontFamily ?? ''}
               key={`font-${overlay.id}-${style.fontFamily ?? ''}`}
-              onBlur={(event) =>
-                onChange({ style: { ...overlay.style, fontFamily: event.target.value.trim() || undefined } })
-              }
+              onBlur={(event) => {
+                const family = event.target.value.trim()
+                if (family && isRestrictedFontFamily(family)) {
+                  toast.error(restrictedFontError(family))
+                  event.target.value = style.fontFamily ?? ''
+                  return
+                }
+                onChange({ style: { ...overlay.style, fontFamily: family || undefined } })
+              }}
               placeholder={t('edit.fontFamilyPlaceholder')}
               className={`${inputClass} min-w-0 flex-1`}
             />
@@ -2084,11 +2115,17 @@ export function EditSurface({
     (preset: TextPreset) => {
       const current = docRef.current
       if (!current) return
+      const kind = preset === 'subtitle' ? 'caption' : 'text'
+      const track = current.tracks.find((candidate) => candidate.kind === kind)
+      if (track && overlappingItemsOnTrack(current, track.id, playhead, 2.5).length > 0) {
+        toast.error(t('edit.itemOverlap'))
+        return
+      }
       const overlayId = `ov-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
       commit(
         addOverlay(current, {
           id: overlayId,
-          kind: preset === 'subtitle' ? 'caption' : 'text',
+          kind,
           text: preset === 'subtitle' ? '字幕' : preset === 'title' ? '标题' : '花字',
           start: playhead,
           duration: 2.5,
@@ -2098,13 +2135,18 @@ export function EditSurface({
       setSelectedOverlay(overlayId)
       setTab('text')
     },
-    [commit, playhead],
+    [commit, playhead, t],
   )
 
   const addPipOverlay = React.useCallback(
     (src: string) => {
       const current = docRef.current
       if (!current || !src) return
+      const track = current.tracks.find((candidate) => candidate.kind === 'graphics')
+      if (track && overlappingItemsOnTrack(current, track.id, playhead, 5).length > 0) {
+        toast.error(t('edit.itemOverlap'))
+        return
+      }
       const overlayId = `ov-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
       commit(
         addOverlay(current, {
@@ -2120,7 +2162,7 @@ export function EditSurface({
       setSelectedOverlay(overlayId)
       setTab('graphics')
     },
-    [commit, playhead],
+    [commit, playhead, t],
   )
 
   /** A catalog template — the same overlay the agent writes with `add_overlay.template`. */
@@ -2128,6 +2170,11 @@ export function EditSurface({
     (template: TextTemplate) => {
       const current = docRef.current
       if (!current) return
+      const track = current.tracks.find((candidate) => candidate.kind === 'text')
+      if (track && overlappingItemsOnTrack(current, track.id, playhead, 2.5).length > 0) {
+        toast.error(t('edit.itemOverlap'))
+        return
+      }
       const overlayId = `ov-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`
       commit(
         addOverlay(current, {
@@ -2145,7 +2192,7 @@ export function EditSurface({
       setSelectedOverlay(overlayId)
       setTab('text')
     },
-    [commit, playhead],
+    [commit, playhead, t],
   )
 
   // ── Subtitle batches ────────────────────────────────────────────────────────────────────
@@ -2744,7 +2791,11 @@ export function EditSurface({
     setSelectedOverlay(overlay.id)
     clearClipSelection()
     setPlaying(false)
-    setTab(overlay.kind === 'media' ? 'graphics' : 'text')
+    setTab(
+      overlay.kind === 'media' || overlay.kind === 'motion' || overlay.kind === 'shape'
+        ? 'graphics'
+        : 'text',
+    )
     setOverlayDrag({ id: overlay.id, x: event.clientX, start: overlay.start })
     ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
   }
@@ -2772,7 +2823,11 @@ export function EditSurface({
       if (caught !== null) start = caught
       setSnapGuide(caught)
     }
-    setDoc(updateOverlay(current, overlayDrag.id, { start }))
+    const dragged = itemsOf(current).find((overlay) => overlay.id === overlayDrag.id)
+    if (!dragged) return
+    // A lane holds one item at a time: slide to the nearest free edge instead of stacking.
+    const free = nearestFreeOverlayStart(current, dragged, start)
+    setDoc(updateOverlay(current, overlayDrag.id, { start: free }))
   }
 
   const endOverlayDrag = () => {
@@ -2831,7 +2886,11 @@ export function EditSurface({
     setSelectedOverlay(overlay.id)
     clearClipSelection()
     setClipMenu(null)
-    setTab(overlay.kind === 'media' ? 'graphics' : 'text')
+    setTab(
+      overlay.kind === 'media' || overlay.kind === 'motion' || overlay.kind === 'shape'
+        ? 'graphics'
+        : 'text',
+    )
     setOverlayMenu({
       id: overlay.id,
       x: Math.min(event.clientX, window.innerWidth - 190),
@@ -6299,7 +6358,7 @@ export function EditSurface({
           onClick={() => commit(addTrack(docRef.current ?? doc, 'caption'))}
           title={t('edit.addSubtitleTrack')}
         >
-          <Type className="h-4 w-4" />
+          <Captions className="h-4 w-4" />
         </button>
         <button
           type="button"
@@ -6307,7 +6366,7 @@ export function EditSurface({
           onClick={() => commit(addTrack(docRef.current ?? doc, 'text'))}
           title={t('edit.addTextTrack')}
         >
-          <Sparkles className="h-4 w-4" />
+          <Type className="h-4 w-4" />
         </button>
         <button
           type="button"
@@ -6315,7 +6374,7 @@ export function EditSurface({
           onClick={() => commit(addTrack(docRef.current ?? doc, 'graphics'))}
           title={t('edit.addGraphicsTrack')}
         >
-          <Film className="h-4 w-4" />
+          <Sparkles className="h-4 w-4" />
         </button>
         <button
           type="button"
@@ -6402,11 +6461,11 @@ export function EditSurface({
                 >
                   <div className="flex items-center gap-1">
                     {track.kind === 'caption' ? (
-                      <Type className="h-3 w-3 shrink-0" />
+                      <Captions className="h-3 w-3 shrink-0" />
                     ) : track.kind === 'text' ? (
-                      <Sparkles className="h-3 w-3 shrink-0" />
+                      <Type className="h-3 w-3 shrink-0" />
                     ) : (
-                      <Film className="h-3 w-3 shrink-0" />
+                      <Sparkles className="h-3 w-3 shrink-0" />
                     )}
                     {renamingTrack === track.id ? (
                       <input

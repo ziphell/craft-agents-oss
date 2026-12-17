@@ -220,15 +220,27 @@ describe('timeline-source expresses every EditDocument field', () => {
         style: {
           fontFamily: 'Inter',
           fontSize: 32,
+          fontWeight: 900,
+          letterSpacing: 3,
           color: '#fff',
           align: 'left',
           bold: true,
           italic: false,
           strokeColor: '#000',
           strokeWidth: 2,
+          gradient: { angle: 180, colors: ['#fff', '#000'], stops: [0, 1] },
           backgroundColor: '#00000080',
+          backgroundGradient: { angle: 90, colors: ['#111', '#222'] },
+          backgroundRadius: 12,
+          backgroundStroke: { width: 2, color: '#f00' },
+          backgroundFit: 'box',
+          backgroundPadding: 18,
           shadowColor: '#111',
           shadowBlur: 4,
+          shadowOffsetX: 3,
+          shadowOffsetY: 4,
+          rotate: -4,
+          underline: { color: '#ff0', width: 2, offset: 2 },
           lineHeight: 1.4,
         },
         clips: [
@@ -344,6 +356,14 @@ describe('timeline-source expresses every EditDocument field', () => {
             duration: 2,
             box: { x: 0.1, y: 0.12, w: 0.8, h: 0.18 },
             preset: 'neon',
+            style: {
+              fontWeight: 800,
+              letterSpacing: 4,
+              gradient: { angle: 180, colors: ['#ffde59', '#ff7a00'], stops: [0, 1] },
+              backgroundGradient: { angle: 90, colors: ['#111', '#222'] },
+              backgroundRadius: 16,
+              backgroundStroke: { width: 2, color: '#ffffff' },
+            },
             opacity: 1,
             animation: { preset: 'slide-up', inDuration: 0.2, outDuration: 0.3 },
           },
@@ -368,6 +388,20 @@ describe('timeline-source expresses every EditDocument field', () => {
             opacity: 0.85,
             volume: 0.5,
             muted: false,
+          },
+          {
+            id: 'shape-1',
+            kind: 'shape',
+            shape: 'arrow',
+            start: 0.5,
+            duration: 1.5,
+            box: { x: 0.2, y: 0.5, w: 0.3, h: 0.08 },
+            fill: '#ff3b30',
+            gradient: { angle: 180, colors: ['#fff', '#000'] },
+            stroke: { width: 6, color: '#ffffff' },
+            radius: 0.2,
+            rotate: -15,
+            opacity: 0.9,
           },
         ],
       },
@@ -443,6 +477,10 @@ describe('timeline-source expresses every EditDocument field', () => {
   test('the printed source uses the new vocabulary and compiles back from raw markup', () => {
     const normalized = normalizeDocument(FULL_DOC, 'full')
     const printed = printTimelineSource(normalized)
+    expect(printed).toContain('gradient="linear-gradient(180deg, #ffde59 0%, #ff7a00 100%)"')
+    expect(printed).toContain('background-stroke="2px #ffffff"')
+    expect(printed).toContain('<shape id="shape-1"')
+    expect(printed).toContain('shape="arrow"')
     // The markup lives inside a raw-text script block so the browser cannot rewrite <track>/<clip>.
     expect(printed).toContain('<script type="text/tlml" id="timeline-source">')
     expect(printed).toContain('</script>\n')
