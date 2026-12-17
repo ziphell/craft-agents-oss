@@ -97,6 +97,7 @@ describe('audio_tool', () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-audio-ref-'))
     try {
       writeFileSync(join(dir, 'voice.wav'), Buffer.from([0, 1, 2]))
+      writeFileSync(join(dir, 'voice.mp3'), Buffer.from([3, 4, 5]))
       let body: Record<string, unknown> = {}
       const fetchImpl = async (url: string, init?: RequestInit) => {
         if (String(url).endsWith('/contents/generations')) {
@@ -117,6 +118,8 @@ describe('audio_tool', () => {
           'zh_female_vv_uranus_bigtts',
           '--ref-audio',
           'voice.wav',
+          '--ref-audio',
+          'voice.mp3',
         ],
         sessionWorkingDirectory: dir,
         config: DEFAULT_AUDIO_CONFIG,
@@ -133,6 +136,9 @@ describe('audio_tool', () => {
       })
       expect((content[2] as { audio_url: { url: string } }).audio_url.url).toStartWith(
         'data:audio/wav;base64,',
+      )
+      expect((content[3] as { audio_url: { url: string } }).audio_url.url).toStartWith(
+        'data:audio/mp3;base64,',
       )
     } finally {
       rmSync(dir, { recursive: true, force: true })

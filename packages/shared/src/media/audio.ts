@@ -91,7 +91,8 @@ function audioDataUri(source: string, maxBytes: number, label: string): string {
       `${label} 超过 ${Math.round(maxBytes / 1024 / 1024)} MB 上限：${trimmed}。`,
     )
   }
-  const mime = ext === '.wav' ? 'audio/wav' : 'audio/mpeg'
+  // The API accepts `wav` and `mp3` subtypes only — `audio/mpeg` is rejected as unsupported.
+  const mime = ext === '.wav' ? 'audio/wav' : 'audio/mp3'
   return `data:${mime};base64,${bytes.toString('base64')}`
 }
 
