@@ -239,7 +239,13 @@ export function DrawioOverlay({
             view={view}
             onProblem={setDrawProblem}
           />
-        ) : null}
+        ) : problem ? null : (
+          /* The origin is handed out asynchronously; say so instead of showing an empty box for a
+             frame and then a loading line, which reads as two jumps before the drawing. */
+          <div className="flex-1 flex items-center justify-center text-muted-foreground text-[13px]">
+            {t('common.loading')}
+          </div>
+        )}
       </div>
     </PreviewOverlay>
   )

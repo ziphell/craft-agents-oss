@@ -1,5 +1,5 @@
 /**
- * A source's level envelope, for `reel_tool beats`.
+ * A source's level envelope, for `timeline_tool beats`.
  *
  * The same hidden-window route `snapshot` takes, for the same reason: decoding needs a browser,
  * and the tool layer does not have one. The window is created per call and destroyed in `finally`
@@ -13,7 +13,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { ReelAudioReader, ReelAudioResult } from '@craft-agent/shared/reel/audio'
+import type { TimelineAudioReader, TimelineAudioResult } from '@craft-agent/shared/timeline/audio'
 
 /** Long enough for a ten-minute track to decode, short enough that a hang is not forever. */
 const AUDIO_TIMEOUT_MS = 30_000
@@ -26,7 +26,7 @@ interface AudioAnswer {
   message?: string
 }
 
-export const readReelAudio: ReelAudioReader = async (path, options): Promise<ReelAudioResult> => {
+export const readTimelineAudio: TimelineAudioReader = async (path, options): Promise<TimelineAudioResult> => {
   const pageScript = join(__dirname, 'edit-audio-page.js')
   if (!existsSync(pageScript)) {
     return { ok: false, message: 'the audio page is missing from this build' }

@@ -36,6 +36,7 @@ type ApiToChannelMapKeys = Exclude<
   | 'listRemoteWorkspaces' // direct IPC — the server's workspaces for the dropdown
   | 'getRemoteConnectionStatuses' // direct IPC — app-level link state, not the window's
   | 'setWindowTitle' // direct IPC — per-window title, not a WS call
+  | 'fileWindowReady' // direct IPC — the reference that lets main show its own file window
   | 'onRemoteTargetChanged' // preload-local listener — the edited server target
   | 'checkRemoteWorkspaceSlug' // direct IPC — workspace creation targeted at that server
   | 'createRemoteWorkspace' // direct IPC — registered on that server, not through the window

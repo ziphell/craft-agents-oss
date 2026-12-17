@@ -33,7 +33,7 @@ import {
   isAutomationsNavigation,
   isProjectsNavigation,
   isTweaksNavigation,
-  isReelsNavigation,
+  isTimelinesNavigation,
   isCreationsNavigation,
   isBotNavigation,
 } from '@/contexts/NavigationContext'
@@ -48,7 +48,7 @@ import { AutomationInfoPage } from '../automations/AutomationInfoPage'
 import ProjectInfoPage from '@/pages/ProjectInfoPage'
 import { KanbanBoardContainer } from './kanban/KanbanBoardContainer'
 import { TweakView } from '../tweaks/TweakView'
-import { ReelStudio } from '../reels/ReelStudio'
+import { TimelineStudio } from '../timelines/TimelineStudio'
 import { CreationsHome } from '../creations/CreationsHome'
 import { BotPage } from '@/pages/BotPage'
 import type { ExecutionEntry } from '../automations/types'
@@ -385,13 +385,13 @@ export function MainContentPanel({
     )
   }
 
-  // 剪辑 navigator — one cut's timeline. The selected file is view state (the navigator's rows),
+  // 时间线 navigator — one cut's timeline. The selected file is view state (the navigator's rows),
   // not a route, because a cut's name is not a URL segment.
-  if (isReelsNavigation(navState)) {
+  if (isTimelinesNavigation(navState)) {
     const workspaceRoot = workspaces.find((workspace) => workspace.id === activeWorkspaceId)?.rootPath
     return wrapWithStoplight(
       <Panel variant="grow" className={className}>
-        <ReelStudio workspaceRootPath={workspaceRoot} />
+        <TimelineStudio workspaceRootPath={workspaceRoot} />
       </Panel>
     )
   }

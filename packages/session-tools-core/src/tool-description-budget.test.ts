@@ -30,9 +30,9 @@ const BUDGETS: Record<string, number> = {
   recording_tool: 450,
   // `understand_tool` is the one model question about a recording, and its own door.
   understand_tool: 300,
-  // `reel_tool` is a timeline door. The op list and document shape live in `reel_tool help`,
+  // `timeline_tool` is a timeline door. The op list and document shape live in `timeline_tool help`,
   // read once and only by sessions that cut; the brief stays an index.
-  reel_tool: 300,
+  timeline_tool: 300,
 }
 
 /** Words-and-symbols, ×1.33 — the same estimate the repo uses when it talks about prompt cost. */

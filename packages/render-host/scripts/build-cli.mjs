@@ -39,7 +39,7 @@ await writeFile(
 await chmod(launcher, 0o755)
 
 /**
- * The three reel pages, bundled beside the launcher.
+ * The three timeline pages, bundled beside the launcher.
  *
  * Their sources live with the desktop app because that is where they were written, and the hub
  * runs the *same* bundle — a cut must render identically wherever it is asked for. MediaBunny and
@@ -47,9 +47,9 @@ await chmod(launcher, 0o755)
  * into the page, so the server image needs no extra runtime packages for them.
  */
 const PAGE_SOURCES = [
-  { entry: 'edit-export-page.ts', naming: 'reel-export-page.js' },
-  { entry: 'edit-snapshot-page.ts', naming: 'reel-snapshot-page.js' },
-  { entry: 'edit-audio-page.ts', naming: 'reel-audio-page.js' },
+  { entry: 'edit-export-page.ts', naming: 'timeline-export-page.js' },
+  { entry: 'edit-snapshot-page.ts', naming: 'timeline-snapshot-page.js' },
+  { entry: 'edit-audio-page.ts', naming: 'timeline-audio-page.js' },
 ]
 
 for (const page of PAGE_SOURCES) {

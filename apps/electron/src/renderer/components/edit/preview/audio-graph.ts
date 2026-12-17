@@ -29,16 +29,16 @@ import {
   type EditClip,
   type EditDocument,
   type EditTrack,
-} from '@craft-agent/shared/reel/document'
-import { resolveOverlayVolume } from '@craft-agent/shared/reel/overlay'
-import type { AudioEffect } from '@craft-agent/shared/reel/audio-effects'
+} from '@craft-agent/shared/timeline/document'
+import { resolveOverlayVolume } from '@craft-agent/shared/timeline/overlay'
+import type { AudioEffect } from '@craft-agent/shared/timeline/audio-effects'
 import {
   audioRms,
   gateWindowCurve,
   noiseGateCurve,
   normalizationGain,
-} from '@craft-agent/shared/reel/audio-mastering'
-import { createAudioEffectChain, type AudioEffectChain } from '@craft-agent/shared/reel/audio-effects-web'
+} from '@craft-agent/shared/timeline/audio-mastering'
+import { createAudioEffectChain, type AudioEffectChain } from '@craft-agent/shared/timeline/audio-effects-web'
 import type { MasterTimelineClock } from './master-clock'
 
 const IMAGE = /\.(png|jpe?g|webp|gif|avif|bmp|tiff?)$/i

@@ -13,7 +13,7 @@
 import { useState, useCallback, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import * as ContextMenu from '@radix-ui/react-context-menu'
-import { Check, Copy, ExternalLink, FolderOpen, type LucideIcon } from 'lucide-react'
+import { AppWindow, Check, Copy, ExternalLink, FolderOpen, type LucideIcon } from 'lucide-react'
 import { PreviewHeader, PreviewHeaderBadge, type PreviewBadgeVariant } from '../ui/PreviewHeader'
 import {
   DropdownMenu,
@@ -114,6 +114,7 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
   const { t } = useTranslation()
   const {
     onOpenFileExternal,
+    onOpenFileInWindow,
     onOpenFileInAppBrowser,
     onOpenFileInSystemBrowser,
     onRevealInFinder,
@@ -133,6 +134,10 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
     }
     onOpenFileExternal?.(filePath)
   }, [onOpenInBrowser, onOpenFileExternal, filePath])
+
+  const handleOpenInWindow = useCallback(() => {
+    onOpenFileInWindow?.(filePath)
+  }, [onOpenFileInWindow, filePath])
 
   const handleReveal = useCallback(() => {
     onRevealInFinder?.(filePath)
@@ -173,6 +178,12 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
           {t('common.open')}
         </StyledDropdownMenuItem>
       )}
+      {onOpenFileInWindow && (
+        <StyledDropdownMenuItem onSelect={handleOpenInWindow}>
+          <AppWindow />
+          {t('preview.openInWindow')}
+        </StyledDropdownMenuItem>
+      )}
       {onOpenFileInAppBrowser && (
         <StyledDropdownMenuItem onSelect={handleAppBrowser}>
           {appBrowserLabel}
@@ -210,6 +221,12 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
         <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleOpen}>
           <ExternalLink />
           {t('common.open')}
+        </ContextMenu.Item>
+      )}
+      {onOpenFileInWindow && (
+        <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleOpenInWindow}>
+          <AppWindow />
+          {t('preview.openInWindow')}
         </ContextMenu.Item>
       )}
       {onOpenFileInAppBrowser && (

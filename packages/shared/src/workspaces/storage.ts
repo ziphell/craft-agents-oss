@@ -123,19 +123,19 @@ export function getWorkspaceTweaksPath(rootPath: string): string {
 }
 
 /**
- * Directory name (under a workspace root) holding cuts (`.reel` documents).
+ * Directory name (under a workspace root) holding timeline bundles (`<slug>/index.tlml.html`).
  *
  * Workspace level, like `tweaks/`: a cut is a standing document rather than something one
  * project owns, so every conversation can open and edit one regardless of its project binding.
  */
-export const REELS_DIRNAME = 'reels';
+export const TIMELINES_DIRNAME = 'timelines';
 
 /**
- * Get path to the workspace reels directory.
+ * Get path to the workspace timelines directory.
  * @param rootPath - Absolute path to workspace root folder
  */
-export function getWorkspaceReelsPath(rootPath: string): string {
-  return join(rootPath, REELS_DIRNAME);
+export function getWorkspaceTimelinesPath(rootPath: string): string {
+  return join(rootPath, TIMELINES_DIRNAME);
 }
 
 // ============================================================

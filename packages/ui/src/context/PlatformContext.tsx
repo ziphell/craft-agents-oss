@@ -32,6 +32,12 @@ export interface PlatformActions {
   onOpenFileExternal?: (path: string) => void
 
   /**
+   * Open a file preview in its own app window (or focus the window already showing it).
+   * Absent in the Web UI, which has no OS windows.
+   */
+  onOpenFileInWindow?: (path: string) => void
+
+  /**
    * Open a URL in the default browser (Electron: shell.openExternal)
    * Web: window.open or navigation
    *
@@ -322,13 +328,20 @@ export interface PlatformActions {
   onReadFileBinary?: (path: string) => Promise<Uint8Array>
 
   /**
-   * The origin this host serves a document's own folder at, or null when it cannot serve one.
+   * The origin the hub serves a document's own folder at, or null when this host serves nothing.
    *
    * A preview drawn from text has no address, so its relative references would resolve against the
    * app. The answer is written as the document's `<base>`, which is what makes them resolve where
    * the file lives — the way a browser resolves them for a page at an address.
    */
   onGetHtmlOrigin?: (path: string) => Promise<string | null>
+
+  /**
+   * True in a local desktop window whose files are on this machine: HTML previews load the file
+   * at `file://`. False in the Web UI and remote windows, where files live behind the hub and are
+   * served from its own origin.
+   */
+  isDesktopApp?: boolean
 
   /**
    * Reveal a file in the system file manager (Electron: shell.showItemInFolder)

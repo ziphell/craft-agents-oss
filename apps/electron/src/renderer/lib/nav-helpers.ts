@@ -36,7 +36,7 @@ export function isDetailNavState(navState: NavigationState | null): boolean {
     case 'tweaks':
       return navState.details !== null
     // The whole-view screens: there is no list on the left to drill past.
-    case 'reels':
+    case 'timelines':
     case 'creations':
     case 'bot':
       return true

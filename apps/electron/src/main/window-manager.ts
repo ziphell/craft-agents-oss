@@ -1,6 +1,5 @@
 import { BrowserWindow, shell, nativeTheme, Menu, app, screen } from 'electron'
 import { windowLog } from './logger'
-import { resolveHtmlOriginPath } from './html-origin'
 import { forgetEditableFrame, rememberEditableFrame } from './editable-frame'
 import { join, resolve, sep } from 'path'
 import { existsSync } from 'fs'
@@ -15,6 +14,16 @@ import type { SavedWindow } from './window-state'
 
 // Vite dev server URL for hot reload
 const VITE_DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL
+
+/** A `file://` address back as a filesystem path, or null for any other address. */
+function filePathFromUrl(raw: string): string | null {
+  try {
+    const url = new URL(raw)
+    return url.protocol === 'file:' ? fileURLToPath(url) : null
+  } catch {
+    return null
+  }
+}
 
 /**
  * Where the macOS traffic lights sit, in window coordinates. The window opens with this position,
@@ -105,6 +114,8 @@ export class WindowManager {
   private windows: Map<number, ManagedWindow> = new Map()  // webContents.id → ManagedWindow
   private focusedModeWindows: Set<number> = new Set()  // webContents.id of windows in focused mode
   private pendingCloseTimeouts: Map<number, NodeJS.Timeout> = new Map()  // Fallback timeouts for window close
+  /** File windows waiting for their preview to paint before they are shown. */
+  private pendingFileWindowReveals: Map<number, () => void> = new Map()
   private eventSink: ((channel: string, target: import('@craft-agent/shared/protocol').PushTarget, ...args: any[]) => void) | null = null
   private clientResolver: ((wcId: number) => string | undefined) | null = null
   /**
@@ -429,9 +440,32 @@ export class WindowManager {
 
     // Show window when first paint is ready (faster perceived startup). A restored
     // window is shown too: opening the app means seeing it (see docs/requirements/tray.md §3.4).
-    window.once('ready-to-show', () => {
-      window.show()
-    })
+    //
+    // A file's own window is the exception: its first paint is only the app shell, which is
+    // about to be replaced by the preview overlay. Showing it then flashes a blank frame, so it
+    // waits for the renderer to report the preview painted; the timeout keeps a preview that
+    // never arrives (missing file, renderer error) from leaving the window invisible.
+    if (isTemporary) {
+      const id = window.webContents.id
+      this.pendingFileWindowReveals.set(id, () => {
+        if (!window.isDestroyed()) window.show()
+      })
+      let fallback: NodeJS.Timeout | undefined
+      window.once('ready-to-show', () => {
+        fallback = setTimeout(() => {
+          fallback = undefined
+          this.revealFileWindow(id)
+        }, 1500)
+      })
+      window.on('closed', () => {
+        if (fallback) clearTimeout(fallback)
+        this.pendingFileWindowReveals.delete(id)
+      })
+    } else {
+      window.once('ready-to-show', () => {
+        window.show()
+      })
+    }
 
     // Open external links in default browser, but never hand known-dangerous
     // schemes directly to shell.openExternal. Markdown normal-clicks go through
@@ -486,8 +520,8 @@ export class WindowManager {
        * link's actions and the picture's in one menu. The payload separates them: `filePath` is
        * the picture, `linkFilePath` / `linkURL` are the link it sits inside.
        */
-      const imagePath = image ? resolveHtmlOriginPath(image) : null
-      const linkPath = link ? resolveHtmlOriginPath(link) : null
+      const imagePath = image ? filePathFromUrl(image) : null
+      const linkPath = link ? filePathFromUrl(link) : null
       if (fromSubframe && (link || image)) {
         window.webContents.send('browser:context-menu', {
           x: params.x,
@@ -1005,6 +1039,17 @@ export class WindowManager {
   }
 
   /**
+   * Show a file window whose preview has just painted. A no-op once revealed (or for any
+   * window that was not waiting on this signal).
+   */
+  revealFileWindow(webContentsId: number): void {
+    const reveal = this.pendingFileWindowReveals.get(webContentsId)
+    if (!reveal) return
+    this.pendingFileWindowReveals.delete(webContentsId)
+    reveal()
+  }
+
+  /**
    * Close window by webContents.id (triggers close event which may be intercepted)
    */
   closeWindow(webContentsId: number): void {
@@ -1142,7 +1187,11 @@ export class WindowManager {
         managed.workspaceId === workspaceId &&
         !managed.window.isDestroyed(),
     )
-    if (existing) return this.bringToFront(existing.window)
+    if (existing) {
+      // Still waiting for its first preview paint: showing it now would flash the blank shell.
+      if (this.pendingFileWindowReveals.has(existing.window.webContents.id)) return existing.window
+      return this.bringToFront(existing.window)
+    }
 
     return this.createWindow({
       workspaceId,

@@ -1,10 +1,10 @@
 /**
  * A previewed page's folder, on the hub's own origin — `/api/html/<folder>/<relative>`.
  *
- * The same job `html-origin.ts` does on the desktop, for the host that has no `craft-local://`: a
- * `srcDoc` frame has no address of its own, so a relative `pics/a.png` resolves against the app
- * instead of the file's folder. Serving the folder here gives the page's `<base>` somewhere to
- * point, which is the whole of what this route is for — the document itself is still drawn from
+ * The host that has no local file to load into a frame: a `srcDoc` frame has no address of its own,
+ * so a relative `pics/a.png` resolves against the app instead of the file's folder. Serving the
+ * folder here gives the page's `<base>` somewhere to point, which is the whole of what this route
+ * is for — the document itself is still drawn from
  * text, so nothing here is ever navigated to as a page.
  *
  * Three rules, and they are the ones `media.ts` already keeps:
@@ -101,16 +101,50 @@ export async function serveHtmlRoute(
   }
   if (!info.isFile()) return new Response('Not a file.', { status: 404 })
 
-  const headers = {
-    'content-type': contentTypeFor(file),
-    'content-length': String(info.size),
+  const type = contentTypeFor(file)
+  const range = parseRange(request.headers.get('range'), info.size)
+  const baseHeaders = {
+    'content-type': type,
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
+    'accept-ranges': 'bytes',
   }
-  if (request.method === 'HEAD') return new Response(null, { status: 200, headers })
+  if (request.method === 'HEAD') {
+    return new Response(null, {
+      status: range ? 206 : 200,
+      headers: {
+        ...baseHeaders,
+        'content-length': String(range ? range.end - range.start + 1 : info.size),
+        ...(range ? { 'content-range': `bytes ${range.start}-${range.end}/${info.size}` } : {}),
+      },
+    })
+  }
+
+  if (range) {
+    const length = range.end - range.start + 1
+    return new Response(Readable.toWeb(createReadStream(file, { start: range.start, end: range.end })) as unknown as ReadableStream, {
+      status: 206,
+      headers: {
+        ...baseHeaders,
+        'content-length': String(length),
+        'content-range': `bytes ${range.start}-${range.end}/${info.size}`,
+      },
+    })
+  }
 
   return new Response(Readable.toWeb(createReadStream(file)) as unknown as ReadableStream, {
     status: 200,
-    headers,
+    headers: { ...baseHeaders, 'content-length': String(info.size) },
   })
+}
+
+/** `bytes=start-end` (either side may be open), clamped to the file; null when absent or invalid. */
+function parseRange(header: string | null, size: number): { start: number; end: number } | null {
+  if (!header) return null
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
+  if (!match) return null
+  const start = match[1] ? Number(match[1]) : 0
+  const end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) return null
+  return { start, end }
 }

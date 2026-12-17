@@ -16,13 +16,13 @@ import {
   Input,
   VideoSampleSink,
 } from 'mediabunny'
-import { clipSourceTime } from '../../../../packages/shared/src/reel/document'
-import type { EditOverlay } from '../../../../packages/shared/src/reel/overlay'
+import { clipSourceTime } from '../../../../packages/shared/src/timeline/document'
+import type { EditOverlay } from '../../../../packages/shared/src/timeline/overlay'
 import {
   drawComposition,
   type Picture,
   type RenderClip,
-} from '../../../../packages/shared/src/reel/canvas-compositor'
+} from '../../../../packages/shared/src/timeline/canvas-compositor'
 
 export interface SnapshotJob {
   /** Absolute source paths — a project-relative path cannot be read from here. */

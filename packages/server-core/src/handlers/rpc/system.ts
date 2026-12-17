@@ -320,9 +320,10 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
     }
   })
 
-  server.handle(RPC_CHANNELS.shell.OPEN_FILE, async (ctx, path: string) => {
+  server.handle(RPC_CHANNELS.shell.OPEN_FILE, async (ctx, path: string, trusted?: boolean) => {
     try {
-      const safePath = await validateFilePath(resolveWorkspacePath(path, ctx.workspaceId), getWorkspaceAllowedDirs(ctx.workspaceId, { sessionManager: deps.sessionManager }))
+      const resolved = resolveWorkspacePath(path, ctx.workspaceId)
+      const safePath = trusted ? resolved : await validateFilePath(resolved, getWorkspaceAllowedDirs(ctx.workspaceId, { sessionManager: deps.sessionManager }))
       const result = await requestClientOpenPath(server, ctx.clientId, safePath)
       if (result.error) throw new Error(result.error)
     } catch (error) {
@@ -332,9 +333,10 @@ export function registerSystemCoreHandlers(server: RpcServer, deps: HandlerDeps)
     }
   })
 
-  server.handle(RPC_CHANNELS.shell.SHOW_IN_FOLDER, async (ctx, path: string) => {
+  server.handle(RPC_CHANNELS.shell.SHOW_IN_FOLDER, async (ctx, path: string, trusted?: boolean) => {
     try {
-      const safePath = await validateFilePath(resolveWorkspacePath(path, ctx.workspaceId), getWorkspaceAllowedDirs(ctx.workspaceId, { sessionManager: deps.sessionManager }))
+      const resolved = resolveWorkspacePath(path, ctx.workspaceId)
+      const safePath = trusted ? resolved : await validateFilePath(resolved, getWorkspaceAllowedDirs(ctx.workspaceId, { sessionManager: deps.sessionManager }))
       await requestClientShowInFolder(server, ctx.clientId, safePath)
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'

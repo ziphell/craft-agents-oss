@@ -21,7 +21,7 @@
 | `MasterTimelineClock`（`packages/core/src/playback/master-timeline-clock.ts:42-208`） | 以 `AudioContext.currentTime` 为主时钟；play/pause/seek；RAF 通知订阅者 | `preview/master-clock.ts` |
 | `RealtimeAudioGraph`（`audio/realtime-audio-graph.ts`） | 解码缓存 → `AudioBufferSourceNode`；提前 0.2s 排、每 100ms 补排；seek 停源重排；每轨 input→EQ/压缩/…→pan→gain→master；片段 gain 包络（音量/自动化/淡入淡出）+ 速度 | `preview/audio-graph.ts` |
 | 预览 canvas（`apps/web/.../Preview.tsx:7713`，`drawFrameWithTransform`；`video-engine.ts:468-554` 隐藏 `<video>` 帧源） | 唯一显示层是 canvas；隐藏 `<video>` 只作帧源；每帧读主时钟 → `drawImage`；转场/文字/PiP 都在 canvas 上 | `preview/{frame-source.ts,stage.tsx}` |
-| 共用绘制（`canvas-renderers.ts`、导出页同款） | 变换、圆角、转场、文字、叠加层 | `packages/shared/src/reel/canvas-compositor.ts`（从 `edit-export-page.ts` 抽出） |
+| 共用绘制（`canvas-renderers.ts`、导出页同款） | 变换、圆角、转场、文字、叠加层 | `packages/shared/src/timeline/canvas-compositor.ts`（从 `edit-export-page.ts` 抽出） |
 
 ## 实施顺序（按节点，不跳步）
 
@@ -47,16 +47,16 @@
 
 ## 关键文件
 
-- 新增：`packages/shared/src/reel/canvas-compositor.ts`；`apps/electron/src/renderer/components/edit/preview/{master-clock.ts,audio-graph.ts,frame-source.ts,stage.tsx}`
+- 新增：`packages/shared/src/timeline/canvas-compositor.ts`；`apps/electron/src/renderer/components/edit/preview/{master-clock.ts,audio-graph.ts,frame-source.ts,stage.tsx}`
 - 改造：[EditSurface.tsx](file:///c:/Users/Ryan/code/craft-agents-oss/apps/electron/src/renderer/components/edit/EditSurface.tsx)、[edit-export-page.ts](file:///c:/Users/Ryan/code/craft-agents-oss/apps/electron/src/main/edit-export-page.ts)
-- 复用：`packages/shared/src/reel/{document,overlay,effects,audio-effects-web}.ts`、`apps/electron/src/renderer/lib/media-url.ts`
+- 复用：`packages/shared/src/timeline/{document,overlay,effects,audio-effects-web}.ts`、`apps/electron/src/renderer/lib/media-url.ts`
 
 ## 验证
 
 1. 节点 1：暂停/播放/拖动，时间仅由时钟推进；连续 seek 10 次无漂移。
 2. 节点 2：预览 DOM 无 `<audio>`；播放→暂停→拖动无残留声；音量/静音/淡入淡出/音色/倍速/轨道独奏即时正确。
 3. 节点 3：同一时刻预览与导出抽 3 帧像素 diff；转场、字幕、花字、PiP、调色、倍速各走一遍。
-4. 全量：`bun test packages/shared/src/reel packages/session-tools-core/src/handlers/__tests__/reel.test.ts`；`typecheck:shared`、session-tools、electron；`bun scripts/electron-build-export-page.ts`、主进程与渲染进程构建。
+4. 全量：`bun test packages/shared/src/timeline packages/session-tools-core/src/handlers/__tests__/timeline.test.ts`；`typecheck:shared`、session-tools、electron；`bun scripts/electron-build-export-page.ts`、主进程与渲染进程构建。
 
 ## 风险与边界
 

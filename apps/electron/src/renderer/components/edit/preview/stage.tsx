@@ -16,14 +16,14 @@ import {
   resolveOverlayBox,
   type EditOverlay,
   type OverlayBox,
-} from '@craft-agent/shared/reel/overlay'
-import { itemsOf, type EditDocument } from '@craft-agent/shared/reel/document'
+} from '@craft-agent/shared/timeline/overlay'
+import { itemsOf, type EditDocument } from '@craft-agent/shared/timeline/document'
 import {
   drawComposition,
   type Picture,
   type RenderClip,
-} from '@craft-agent/shared/reel/canvas-compositor'
-import { renderClipsOf, renderItemsOf } from '@craft-agent/shared/reel/render-clips'
+} from '@craft-agent/shared/timeline/canvas-compositor'
+import { renderClipsOf, renderItemsOf } from '@craft-agent/shared/timeline/render-clips'
 import { FrameSourcePool } from './frame-source'
 
 export interface PreviewStageProps {

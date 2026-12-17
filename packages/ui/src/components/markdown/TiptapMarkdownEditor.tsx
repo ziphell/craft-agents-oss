@@ -712,6 +712,11 @@ export function TiptapMarkdownEditor({
        */
       handleClick: (view, _pos, event) => {
         if (view.editable) return false
+        // ProseMirror hands every mouseup to this handler, the secondary button included. Only the
+        // primary button follows a link; a right click belongs to the contextmenu handler below,
+        // which asks for the link's menu — without this, right-clicking also fired a left click
+        // and opened the link in the browser.
+        if (event.button !== 0) return false
 
         const anchor = (event.target as HTMLElement | null)?.closest('a')
         const href = anchor?.getAttribute('href')?.trim()

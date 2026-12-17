@@ -32,8 +32,8 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
   ChromiumRenderer,
-  type ReelExportPageJob,
-  type ReelSnapshotPageJob,
+  type TimelineExportPageJob,
+  type TimelineSnapshotPageJob,
 } from './chromium.ts'
 import { RenderError, type OfficeApp } from './types.ts'
 
@@ -468,9 +468,9 @@ async function runAudioExtract(argv: string[]): Promise<number> {
 }
 
 /**
- * Where the reel page bundles sit: **beside this launcher**, always.
+ * Where the timeline page bundles sit: **beside this launcher**, always.
  *
- * The build writes `cli.mjs` and `reel-*.js` into the same directory and the server image copies
+ * The build writes `cli.mjs` and `timeline-*.js` into the same directory and the server image copies
  * that directory whole, so there is one place to look. A build missing a page is a broken build,
  * and `ChromiumRenderer` says which page by name rather than looking elsewhere for one.
  */
@@ -488,17 +488,17 @@ function durationOfPlan(job: { clips: Array<Record<string, unknown>>; overlays: 
  * Chunks are written at their own offsets, because the muxer seeks (MP4 rewrites its header).
  * Progress is a JSON line per update; the hub reads those to answer `export --status`.
  */
-async function runReelExport(argv: string[]): Promise<number> {
-  const at = argv.indexOf('--reel-export')
+async function runTimelineExport(argv: string[]): Promise<number> {
+  const at = argv.indexOf('--timeline-export')
   const jobPath = argv[at + 1]
   const out = flagValue(argv, '--out')
   if (!jobPath || jobPath.startsWith('--') || !out) {
-    return fail('invalid_argument', 'reel-export needs --reel-export <job.json> --out <path>.')
+    return fail('invalid_argument', 'timeline-export needs --timeline-export <job.json> --out <path>.')
   }
 
-  let job: ReelExportPageJob
+  let job: TimelineExportPageJob
   try {
-    job = JSON.parse(readFileSync(jobPath, 'utf8')) as ReelExportPageJob
+    job = JSON.parse(readFileSync(jobPath, 'utf8')) as TimelineExportPageJob
   } catch (error) {
     return fail('invalid_argument', `Could not read the cut: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -529,9 +529,9 @@ async function runReelExport(argv: string[]): Promise<number> {
   process.once('SIGTERM', onSignal)
   process.once('SIGINT', onSignal)
 
-  const renderer = new ChromiumRenderer({ reelPagesDir: pageDir })
+  const renderer = new ChromiumRenderer({ timelinePagesDir: pageDir })
   try {
-    const result = await renderer.reelExportPage(job, {
+    const result = await renderer.timelineExportPage(job, {
       onChunk: (data, position) => writeSync(fd, data, 0, data.byteLength, position),
       onProgress: (ratio) => process.stdout.write(`${JSON.stringify({ event: 'progress', ratio })}\n`),
     })
@@ -553,7 +553,7 @@ async function runReelExport(argv: string[]): Promise<number> {
     close()
     process.stdout.write(
       `${JSON.stringify({
-        command: 'reel-export',
+        command: 'timeline-export',
         status: 'ok',
         output_path: target,
         duration: durationOfPlan(job),
@@ -574,24 +574,24 @@ async function runReelExport(argv: string[]): Promise<number> {
 }
 
 /** One moment of a cut → a JPEG. */
-async function runReelSnapshot(argv: string[]): Promise<number> {
-  const at = argv.indexOf('--reel-snapshot')
+async function runTimelineSnapshot(argv: string[]): Promise<number> {
+  const at = argv.indexOf('--timeline-snapshot')
   const jobPath = argv[at + 1]
   const out = flagValue(argv, '--out')
   if (!jobPath || jobPath.startsWith('--') || !out) {
-    return fail('invalid_argument', 'reel-snapshot needs --reel-snapshot <job.json> --out <path>.')
+    return fail('invalid_argument', 'timeline-snapshot needs --timeline-snapshot <job.json> --out <path>.')
   }
 
-  let job: ReelSnapshotPageJob
+  let job: TimelineSnapshotPageJob
   try {
-    job = JSON.parse(readFileSync(jobPath, 'utf8')) as ReelSnapshotPageJob
+    job = JSON.parse(readFileSync(jobPath, 'utf8')) as TimelineSnapshotPageJob
   } catch (error) {
     return fail('invalid_argument', `Could not read the cut: ${error instanceof Error ? error.message : String(error)}`)
   }
 
-  const renderer = new ChromiumRenderer({ reelPagesDir: pageDir })
+  const renderer = new ChromiumRenderer({ timelinePagesDir: pageDir })
   try {
-    const answer = await renderer.reelSnapshotPage(job)
+    const answer = await renderer.timelineSnapshotPage(job)
     if (!answer.ok || !answer.dataUrl) return fail('draw_failed', answer.message ?? 'the page drew no picture')
     const comma = answer.dataUrl.indexOf(',')
     if (!answer.dataUrl.startsWith('data:image/') || comma < 0) {
@@ -602,7 +602,7 @@ async function runReelSnapshot(argv: string[]): Promise<number> {
     writeFileSync(target, Buffer.from(answer.dataUrl.slice(comma + 1), 'base64'))
     process.stdout.write(
       `${JSON.stringify({
-        command: 'reel-snapshot',
+        command: 'timeline-snapshot',
         status: 'ok',
         output_path: target,
         width: answer.width,
@@ -619,19 +619,19 @@ async function runReelSnapshot(argv: string[]): Promise<number> {
   }
 }
 
-/** A source's level envelope → JSON, for `reel_tool beats`. */
-async function runReelAudio(argv: string[]): Promise<number> {
-  const at = argv.indexOf('--reel-audio')
+/** A source's level envelope → JSON, for `timeline_tool beats`. */
+async function runTimelineAudio(argv: string[]): Promise<number> {
+  const at = argv.indexOf('--timeline-audio')
   const input = argv[at + 1]
   if (!input || input.startsWith('--')) {
-    return fail('invalid_argument', 'reel-audio needs --reel-audio <file>.')
+    return fail('invalid_argument', 'timeline-audio needs --timeline-audio <file>.')
   }
   if (!existsSync(input)) return fail('missing_input', `No such file: ${input}`)
 
   const bucket = numberFlag(argv, '--bucket')
-  const renderer = new ChromiumRenderer({ reelPagesDir: pageDir })
+  const renderer = new ChromiumRenderer({ timelinePagesDir: pageDir })
   try {
-    const answer = await renderer.reelAudioPage({
+    const answer = await renderer.timelineAudioPage({
       path: resolve(input),
       ...(bucket !== undefined && bucket > 0 ? { bucketSeconds: bucket } : {}),
     })
@@ -640,7 +640,7 @@ async function runReelAudio(argv: string[]): Promise<number> {
     }
     process.stdout.write(
       `${JSON.stringify({
-        command: 'reel-audio',
+        command: 'timeline-audio',
         status: 'ok',
         duration: answer.duration,
         bucket_seconds: answer.bucketSeconds,
@@ -686,9 +686,9 @@ const HELP = `craft-headless-export — print something, on a host with no edito
                  [--threshold r] [--from ms] [--to ms] [--first] [--last] [--max-edge n]
                                                                frames as numbered JPEGs
   --audio-extract <file> --out <file.wav>                      a recording's sound, 16 kHz mono
-  --reel-export <job.json> --out <path>                       a cut, encoded to mp4 / webm / mp3
-  --reel-snapshot <job.json> --out <path>                     one moment of a cut, as a JPEG
-  --reel-audio <file> [--bucket <s>] [--json]                 a cut source's level envelope
+  --timeline-export <job.json> --out <path>                       a cut, encoded to mp4 / webm / mp3
+  --timeline-snapshot <job.json> --out <path>                     one moment of a cut, as a JPEG
+  --timeline-audio <file> [--bucket <s>] [--json]                 a cut source's level envelope
   --probe [--json]                                             start a browser, report it, and say which codecs it can encode and read
   --help
 
@@ -711,9 +711,9 @@ async function main(argv: string[]): Promise<number> {
   if (argv.includes('--probe-video')) return runVideo(argv, true)
   if (argv.includes('--video-frames')) return runVideo(argv, false)
   if (argv.includes('--audio-extract')) return runAudioExtract(argv)
-  if (argv.includes('--reel-export')) return runReelExport(argv)
-  if (argv.includes('--reel-snapshot')) return runReelSnapshot(argv)
-  if (argv.includes('--reel-audio')) return runReelAudio(argv)
+  if (argv.includes('--timeline-export')) return runTimelineExport(argv)
+  if (argv.includes('--timeline-snapshot')) return runTimelineSnapshot(argv)
+  if (argv.includes('--timeline-audio')) return runTimelineAudio(argv)
 
   const request = parseExport(argv)
   if (!request) {

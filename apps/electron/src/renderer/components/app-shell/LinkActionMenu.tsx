@@ -11,7 +11,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { ArrowUpRight, ClipboardPaste, Copy, Download, Eye, FolderOpen, Scissors } from 'lucide-react'
+import { AppWindow, ArrowUpRight, ClipboardPaste, Copy, Download, Eye, FolderOpen, Scissors } from 'lucide-react'
 import { classifyFile } from '@craft-agent/ui'
 import { mediaKindOfFile } from '@craft-agent/shared/media/file-kind'
 import {
@@ -42,6 +42,8 @@ export interface LinkActionMenuProps {
   onClose: () => void
   /** Preview the file in-app */
   onPreview: (path: string) => void
+  /** Preview the file in its own app window */
+  onOpenFileInWindow?: (path: string) => void
   /** Open the file with its default handler */
   onOpenFileExternal: (path: string) => void
   /** Show the file in the system file manager */
@@ -70,6 +72,7 @@ export function LinkActionMenu({
   menu,
   onClose,
   onPreview,
+  onOpenFileInWindow,
   onOpenFileExternal,
   onReveal,
   onCopyFile,
@@ -121,6 +124,10 @@ export function LinkActionMenu({
   const isImage = isFile && !isDirectory && classifyFile(shown.target).type === 'image'
   // Nothing is at the path: opening it cannot work, but copying the path and opening its folder can.
   const missing = isFile && shown.missing === true
+  // The host's own resolution of the path, when it answered: the open/copy/reveal actions act on
+  // that path, the same one "Copy path" already hands over. A link's spelling (`~`, a shell path,
+  // a `..`) can differ from where it lands.
+  const actionTarget = shown.kind === 'file' ? shown.resolvedPath ?? shown.target : shown.kind === 'url' ? shown.target : ''
 
   const copyPath = () => {
     if (isText) return
@@ -243,11 +250,11 @@ export function LinkActionMenu({
             )}
             {isDirectory ? (
               <>
-                <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileExternal(shown.target)}>
+                <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileExternal(actionTarget)}>
                   <FolderOpen />
                   {t('linkMenu.openFolder')}
                 </StyledDropdownMenuItem>
-                <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(shown.target)}>
+                <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(actionTarget)}>
                   <IconGap />
                   {t('linkMenu.openInAppBrowser')}
                 </StyledDropdownMenuItem>
@@ -255,7 +262,7 @@ export function LinkActionMenu({
                   <IconGap />
                   {t('common.copyPath')}
                 </StyledDropdownMenuItem>
-                <StyledDropdownMenuItem onSelect={() => onReveal(shown.target)}>
+                <StyledDropdownMenuItem onSelect={() => onReveal(actionTarget)}>
                   <FolderOpen />
                   {t('chat.showInFileManager', { fileManager: getFileManagerName() })}
                 </StyledDropdownMenuItem>
@@ -267,11 +274,23 @@ export function LinkActionMenu({
                     disabled={missing}
                     onSelect={() => {
                       previewOpenedRef.current = true
-                      onPreview(shown.target)
+                      onPreview(actionTarget)
                     }}
                   >
                     <Eye />
                     {t('linkMenu.preview')}
+                  </StyledDropdownMenuItem>
+                )}
+                {canPreview && onOpenFileInWindow && (
+                  <StyledDropdownMenuItem
+                    disabled={missing}
+                    onSelect={() => {
+                      previewOpenedRef.current = true
+                      onOpenFileInWindow(actionTarget)
+                    }}
+                  >
+                    <AppWindow />
+                    {t('preview.openInWindow')}
                   </StyledDropdownMenuItem>
                 )}
                 {/* Media has no native "download" we can trust: the served URL carries no file
@@ -280,7 +299,7 @@ export function LinkActionMenu({
                 {mediaKind !== null && onSaveMediaCopy && (
                   <StyledDropdownMenuItem
                     disabled={missing}
-                    onSelect={() => onSaveMediaCopy(shown.target)}
+                    onSelect={() => onSaveMediaCopy(actionTarget)}
                   >
                     <Download />
                     {t('linkMenu.saveCopy')}
@@ -288,35 +307,35 @@ export function LinkActionMenu({
                 )}
                 {isHtml ? (
                   <>
-                    <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(shown.target)}>
+                    <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(actionTarget)}>
                       <IconGap />
                       {t('linkMenu.openInAppBrowser')}
                     </StyledDropdownMenuItem>
-                    <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInSystemBrowser(shown.target)}>
+                    <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInSystemBrowser(actionTarget)}>
                       <IconGap />
                       {t('linkMenu.openInSystemBrowser')}
                     </StyledDropdownMenuItem>
                   </>
                 ) : (
                   <>
-                    <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileExternal(shown.target)}>
+                    <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileExternal(actionTarget)}>
                       <IconGap />
                       {t('linkMenu.openInDefaultApp')}
                       <ArrowUpRight className="ml-auto size-3.5 text-tertiary" />
                     </StyledDropdownMenuItem>
-                    <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(shown.target)}>
+                    <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(actionTarget)}>
                       <IconGap />
                       {t('linkMenu.openInAppBrowser')}
                     </StyledDropdownMenuItem>
                   </>
                 )}
                 {isImage && (
-                  <StyledDropdownMenuItem disabled={missing} onSelect={() => onCopyImage(shown.target)}>
+                  <StyledDropdownMenuItem disabled={missing} onSelect={() => onCopyImage(actionTarget)}>
                     <IconGap />
                     {t('linkMenu.copyImage')}
                   </StyledDropdownMenuItem>
                 )}
-                <StyledDropdownMenuItem disabled={missing} onSelect={() => onCopyFile(shown.target)}>
+                <StyledDropdownMenuItem disabled={missing} onSelect={() => onCopyFile(actionTarget)}>
                   <IconGap />
                   {t('linkMenu.copyFile')}
                 </StyledDropdownMenuItem>
@@ -324,7 +343,7 @@ export function LinkActionMenu({
                   <IconGap />
                   {t('common.copyPath')}
                 </StyledDropdownMenuItem>
-                <StyledDropdownMenuItem onSelect={() => onReveal(shown.target)}>
+                <StyledDropdownMenuItem onSelect={() => onReveal(actionTarget)}>
                   <FolderOpen />
                   {t('chat.showInFileManager', { fileManager: getFileManagerName() })}
                 </StyledDropdownMenuItem>

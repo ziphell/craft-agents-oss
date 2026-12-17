@@ -15,9 +15,9 @@ import { LOCAL_ORIGIN_SCHEME } from '@craft-agent/shared/local-origin'
 import { serveDrawioRequest } from './drawio-host'
 import { serveXmindRequest } from './xmind-host'
 import { serveOfficeRequest } from './office-origin'
-import { serveHtmlRequest } from './html-origin'
 import { serveSourceRequest } from './source-origin'
 import { serveMediaRequest } from './media-host'
+import { serveTimelineOriginRequest } from './timeline-origin'
 import { textResponse, type ProtocolHostSession } from './local-http'
 
 /** Sessions this is already installed on (see the guard below). */
@@ -34,8 +34,8 @@ export function registerLocalOriginHandler(ses: ProtocolHostSession): void {
       (await serveDrawioRequest(request)) ??
       (await serveXmindRequest(request)) ??
       (await serveOfficeRequest(request)) ??
-      (await serveHtmlRequest(request)) ??
       (await serveSourceRequest(request)) ??
+      (await serveTimelineOriginRequest(request)) ??
       (await serveMediaRequest(request))
     return response ?? textResponse(404, `Nothing is served at ${request.url}.`)
   })

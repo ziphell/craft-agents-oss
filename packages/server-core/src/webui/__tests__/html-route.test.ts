@@ -52,7 +52,26 @@ describe('serveHtmlRoute', () => {
     const response = await request(address(PAGE_DIR, 'pic.svg'), { method: 'HEAD' })
     expect(response?.status).toBe(200)
     expect(response?.headers.get('content-length')).toBe(String(Buffer.byteLength(SVG)))
+    expect(response?.headers.get('accept-ranges')).toBe('bytes')
     expect(await response!.text()).toBe('')
+  })
+
+  it('serves a byte range, so a timeline video in the folder can seek', async () => {
+    const bytes = Buffer.alloc(100)
+    for (let index = 0; index < bytes.length; index += 1) bytes[index] = index
+    writeFileSync(join(PAGE_DIR, 'clip.mp4'), bytes)
+    const url = address(PAGE_DIR, 'clip.mp4')
+    const part = await request(url, { headers: { range: 'bytes=10-19' } })
+    expect(part?.status).toBe(206)
+    expect(part?.headers.get('content-type')).toBe('video/mp4')
+    expect(part?.headers.get('content-range')).toBe('bytes 10-19/100')
+    expect(part?.headers.get('content-length')).toBe('10')
+    expect(Buffer.from(await part!.arrayBuffer())).toEqual(bytes.subarray(10, 20))
+
+    const head = await request(url, { method: 'HEAD', headers: { range: 'bytes=90-' } })
+    expect(head?.status).toBe(206)
+    expect(head?.headers.get('content-range')).toBe('bytes 90-99/100')
+    expect(head?.headers.get('content-length')).toBe('10')
   })
 
   it('refuses a folder outside the root, whatever it is spelled like', async () => {

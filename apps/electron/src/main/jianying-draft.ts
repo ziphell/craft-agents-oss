@@ -1,7 +1,7 @@
 /**
  * Installing a 剪映 / CapCut draft on this machine.
  *
- * The panel builds the draft JSON (`@craft-agent/shared/reel/jianying`); this module does the part
+ * The panel builds the draft JSON (`@craft-agent/shared/timeline/jianying`); this module does the part
  * that needs a filesystem: it copies the media into the draft's `Resources/`, rewrites their paths
  * to absolute ones (剪映 resolves media by absolute path), writes the three JSON files and the
  * five scaffold configs 剪映 validates, and registers the draft in `root_meta_info.json` so it

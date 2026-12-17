@@ -35,15 +35,15 @@ describe('session tool filtering helpers', () => {
     expect(SESSION_TOOL_DEFS.some(d => d.name === 'decide' && d.executionMode === 'registry' && d.readOnly === true)).toBe(true);
   });
 
-  it('offers reel_tool without a project, because cuts live in the workspace', () => {
+  it('offers timeline_tool without a project, because cuts live in the workspace', () => {
     const without = getSessionToolDefs({ hasProject: false }).map(d => d.name);
     const withProject = getSessionToolDefs({ hasProject: true }).map(d => d.name);
 
-    expect(without.includes('reel_tool')).toBe(true);
-    expect(withProject.includes('reel_tool')).toBe(true);
+    expect(without.includes('timeline_tool')).toBe(true);
+    expect(withProject.includes('timeline_tool')).toBe(true);
     expect(
       getToolDefsAsJsonSchema({ prefix: 'mcp__session__', hasProject: false }).some(
-        d => d.name === 'mcp__session__reel_tool',
+        d => d.name === 'mcp__session__timeline_tool',
       ),
     ).toBe(true);
   });

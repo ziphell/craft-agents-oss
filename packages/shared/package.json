@@ -117,113 +117,126 @@
     "./views": "./src/views/index.ts",
     "./views/storage": "./src/views/storage.ts",
     "./workspaces": "./src/workspaces/index.ts",
-    "./reel/beats": {
-      "types": "./src/reel/beats.ts",
-      "import": "./src/reel/beats.ts"
+    "./timeline/beats": {
+      "types": "./src/timeline/beats.ts",
+      "import": "./src/timeline/beats.ts"
     },
-    "./reel/arrange": {
-      "types": "./src/reel/arrange.ts",
-      "import": "./src/reel/arrange.ts"
+    "./timeline/arrange": {
+      "types": "./src/timeline/arrange.ts",
+      "import": "./src/timeline/arrange.ts"
     },
-    "./reel/audio": {
-      "types": "./src/reel/audio.ts",
-      "import": "./src/reel/audio.ts"
+    "./timeline/audio": {
+      "types": "./src/timeline/audio.ts",
+      "import": "./src/timeline/audio.ts"
     },
-    "./reel/audio-mastering": {
-      "types": "./src/reel/audio-mastering.ts",
-      "import": "./src/reel/audio-mastering.ts"
+    "./timeline/audio-mastering": {
+      "types": "./src/timeline/audio-mastering.ts",
+      "import": "./src/timeline/audio-mastering.ts"
     },
-    "./reel/canvas-compositor": {
-      "types": "./src/reel/canvas-compositor.ts",
-      "import": "./src/reel/canvas-compositor.ts"
+    "./timeline/canvas-compositor": {
+      "types": "./src/timeline/canvas-compositor.ts",
+      "import": "./src/timeline/canvas-compositor.ts"
     },
-    "./reel/audio-effects": {
-      "types": "./src/reel/audio-effects.ts",
-      "import": "./src/reel/audio-effects.ts"
+    "./timeline/audio-effects": {
+      "types": "./src/timeline/audio-effects.ts",
+      "import": "./src/timeline/audio-effects.ts"
     },
-    "./reel/audio-effects-web": {
-      "types": "./src/reel/audio-effects-web.ts",
-      "import": "./src/reel/audio-effects-web.ts"
+    "./timeline/audio-effects-web": {
+      "types": "./src/timeline/audio-effects-web.ts",
+      "import": "./src/timeline/audio-effects-web.ts"
     },
-    "./reel/document": {
-      "types": "./src/reel/document.ts",
-      "import": "./src/reel/document.ts"
+    "./timeline/document": {
+      "types": "./src/timeline/document.ts",
+      "import": "./src/timeline/document.ts"
     },
-    "./reel/ducking": {
-      "types": "./src/reel/ducking.ts",
-      "import": "./src/reel/ducking.ts"
+    "./timeline/ducking": {
+      "types": "./src/timeline/ducking.ts",
+      "import": "./src/timeline/ducking.ts"
     },
-    "./reel/effects": {
-      "types": "./src/reel/effects.ts",
-      "import": "./src/reel/effects.ts"
+    "./timeline/effects": {
+      "types": "./src/timeline/effects.ts",
+      "import": "./src/timeline/effects.ts"
     },
-    "./reel/fcpxml": {
-      "types": "./src/reel/fcpxml.ts",
-      "import": "./src/reel/fcpxml.ts"
+    "./timeline/fcpxml": {
+      "types": "./src/timeline/fcpxml.ts",
+      "import": "./src/timeline/fcpxml.ts"
     },
-    "./reel/jianying": {
-      "types": "./src/reel/jianying.ts",
-      "import": "./src/reel/jianying.ts"
+    "./timeline/jianying": {
+      "types": "./src/timeline/jianying.ts",
+      "import": "./src/timeline/jianying.ts"
     },
-    "./reel/jianying-host": {
-      "types": "./src/reel/jianying-host.ts",
-      "import": "./src/reel/jianying-host.ts"
+    "./timeline/jianying-host": {
+      "types": "./src/timeline/jianying-host.ts",
+      "import": "./src/timeline/jianying-host.ts"
     },
-    "./reel/media-allowlist": {
-      "types": "./src/reel/media-allowlist.ts",
-      "import": "./src/reel/media-allowlist.ts"
+    "./timeline/media-allowlist": {
+      "types": "./src/timeline/media-allowlist.ts",
+      "import": "./src/timeline/media-allowlist.ts"
     },
-    "./reel/overlay": {
-      "types": "./src/reel/overlay.ts",
-      "import": "./src/reel/overlay.ts"
+    "./timeline/overlay": {
+      "types": "./src/timeline/overlay.ts",
+      "import": "./src/timeline/overlay.ts"
     },
-    "./reel/srt": {
-      "types": "./src/reel/srt.ts",
-      "import": "./src/reel/srt.ts"
+    "./timeline/srt": {
+      "types": "./src/timeline/srt.ts",
+      "import": "./src/timeline/srt.ts"
     },
-    "./reel/subtitles": {
-      "types": "./src/reel/subtitles.ts",
-      "import": "./src/reel/subtitles.ts"
+    "./timeline/subtitles": {
+      "types": "./src/timeline/subtitles.ts",
+      "import": "./src/timeline/subtitles.ts"
     },
-    "./reel/text-templates": {
-      "types": "./src/reel/text-templates.ts",
-      "import": "./src/reel/text-templates.ts"
+    "./timeline/text-templates": {
+      "types": "./src/timeline/text-templates.ts",
+      "import": "./src/timeline/text-templates.ts"
     },
-    "./reel/render-clips": {
-      "types": "./src/reel/render-clips.ts",
-      "import": "./src/reel/render-clips.ts"
+    "./timeline/render-clips": {
+      "types": "./src/timeline/render-clips.ts",
+      "import": "./src/timeline/render-clips.ts"
     },
-    "./reel/snapshot": {
-      "types": "./src/reel/snapshot.ts",
-      "import": "./src/reel/snapshot.ts"
+    "./timeline/fidelity": {
+      "types": "./src/timeline/fidelity.ts",
+      "import": "./src/timeline/fidelity.ts"
     },
-    "./reel/export-job": {
-      "types": "./src/reel/export-job.ts",
-      "import": "./src/reel/export-job.ts"
+    "./timeline/source": {
+      "types": "./src/timeline/source.ts",
+      "import": "./src/timeline/source.ts"
     },
-    "./reel/export-host": {
-      "types": "./src/reel/export-host.ts",
-      "import": "./src/reel/export-host.ts"
+    "./timeline/runtime/timeline-runtime.js": "./src/timeline/runtime/timeline-runtime.js",
+    "./timeline/preview-host": {
+      "types": "./src/timeline/preview-host.ts",
+      "import": "./src/timeline/preview-host.ts"
     },
-    "./reel/export-presets": {
-      "types": "./src/reel/export-presets.ts",
-      "import": "./src/reel/export-presets.ts"
+    "./timeline/snapshot": {
+      "types": "./src/timeline/snapshot.ts",
+      "import": "./src/timeline/snapshot.ts"
     },
-    "./reel/transcribe-host": {
-      "types": "./src/reel/transcribe-host.ts",
-      "import": "./src/reel/transcribe-host.ts"
+    "./timeline/export-job": {
+      "types": "./src/timeline/export-job.ts",
+      "import": "./src/timeline/export-job.ts"
     },
-    "./reel/synth-host": {
-      "types": "./src/reel/synth-host.ts",
-      "import": "./src/reel/synth-host.ts"
+    "./timeline/export-host": {
+      "types": "./src/timeline/export-host.ts",
+      "import": "./src/timeline/export-host.ts"
     },
-    "./reel/probe": {
-      "types": "./src/reel/probe.ts",
-      "import": "./src/reel/probe.ts"
+    "./timeline/export-presets": {
+      "types": "./src/timeline/export-presets.ts",
+      "import": "./src/timeline/export-presets.ts"
     },
-    "./reel/probe-node": {
-      "types": "./src/reel/probe-node.ts",
-      "import": "./src/reel/probe-node.ts"
+    "./timeline/transcribe-host": {
+      "types": "./src/timeline/transcribe-host.ts",
+      "import": "./src/timeline/transcribe-host.ts"
+    },
+    "./timeline/synth-host": {
+      "types": "./src/timeline/synth-host.ts",
+      "import": "./src/timeline/synth-host.ts"
+    },
+    "./timeline/probe": {
+      "types": "./src/timeline/probe.ts",
+      "import": "./src/timeline/probe.ts"
+    },
+    "./timeline/probe-node": {
+      "types": "./src/timeline/probe-node.ts",
+      "import": "./src/timeline/probe-node.ts"
     },
     "./masking": "./src/masking/index.ts",
     "./masking/detect": "./src/masking/detect.ts",

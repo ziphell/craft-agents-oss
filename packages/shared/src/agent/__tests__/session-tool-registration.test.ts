@@ -95,7 +95,7 @@ describe('Claude session tool registration', () => {
   })
 
   it('offers the cutting door to every conversation, workspace-level cuts', () => {
-    expect(names).toContain('reel_tool')
+    expect(names).toContain('timeline_tool')
   })
 
   it('keeps the source doors for a host that never registered a pool', () => {

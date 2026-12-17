@@ -27,7 +27,7 @@
  * or one with a `.gen.json` note beside it). A session cached under version 5 has already dropped
  * those calls, so it must be parsed again rather than trusted.
  *
- * Version 7 keeps **cuts** out of the library: a `.reel` belongs to its project's panel, not to
+ * Version 7 keeps **cuts** out of the library: a timeline belongs to its workspace, not to
  * "what this turn produced", so any cached entry that took one is discarded.
  *
  * Version 8 adds `inWorkingDirectory` — a created file in the conversation's working directory is

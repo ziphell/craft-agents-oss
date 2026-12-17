@@ -119,7 +119,7 @@ async function getExpectedCoreChannels(): Promise<Set<string>> {
     creations,
     asr,
     img,
-    reel,
+    timeline,
   ] = await Promise.all([
     import('@craft-agent/server-core/handlers/rpc/auth'),
     import('@craft-agent/server-core/handlers/rpc/automations'),
@@ -150,7 +150,7 @@ async function getExpectedCoreChannels(): Promise<Set<string>> {
     import('@craft-agent/server-core/handlers/rpc/creations'),
     import('@craft-agent/server-core/handlers/rpc/asr'),
     import('@craft-agent/server-core/handlers/rpc/img'),
-    import('@craft-agent/server-core/handlers/rpc/reel'),
+    import('@craft-agent/server-core/handlers/rpc/timeline'),
   ])
 
   return new Set([
@@ -183,7 +183,7 @@ async function getExpectedCoreChannels(): Promise<Set<string>> {
     ...creations.HANDLED_CHANNELS,
     ...asr.HANDLED_CHANNELS,
     ...img.HANDLED_CHANNELS,
-    ...reel.HANDLED_CHANNELS,
+    ...timeline.HANDLED_CHANNELS,
   ])
 }
 

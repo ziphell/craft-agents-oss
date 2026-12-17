@@ -23,8 +23,8 @@ export {
   getWorkspaceSkillsPath,
   getWorkspaceTweaksPath,
   TWEAKS_DIRNAME,
-  getWorkspaceReelsPath,
-  REELS_DIRNAME,
+  getWorkspaceTimelinesPath,
+  TIMELINES_DIRNAME,
   // Config operations
   loadWorkspaceConfig,
   saveWorkspaceConfig,

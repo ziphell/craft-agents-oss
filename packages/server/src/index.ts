@@ -30,7 +30,7 @@ import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { createExportDir, storeExport } from '@craft-agent/server-core/services/export-store'
-import { installRenderHostReelHosts } from '@craft-agent/server-core/reel'
+import { installRenderHostTimelineHosts } from '@craft-agent/server-core/timeline'
 import { version as packageVersion } from '../package.json'
 import { enableDebug } from '@craft-agent/shared/utils/debug'
 import { getBundledAssetsDir } from '@craft-agent/shared/utils'
@@ -313,12 +313,12 @@ const instance = await (async () => {
      * A cut's four host questions — probe, one frame, a source's sound, the finished film.
      *
      * The hub answers them with the same launcher it prints with, when the image staged one. Left
-     * uninstalled, `reel_tool` refuses each of them in words; the panel's export door says the
+     * uninstalled, `timeline_tool` refuses each of them in words; the panel's export door says the
      * same. Nothing here touches the desktop, which installs its own answers in Electron's main.
      */
-    const reelHost = process.env.CRAFT_RENDER_CLI?.trim() || (existsSync(renderCli) ? renderCli : null)
-    if (reelHost) installRenderHostReelHosts({ command: reelHost })
-    else console.log('  Cut host: none (no renderer staged; reel rendering will be refused by name)')
+    const timelineHost = process.env.CRAFT_RENDER_CLI?.trim() || (existsSync(renderCli) ? renderCli : null)
+    if (timelineHost) installRenderHostTimelineHosts({ command: timelineHost })
+    else console.log('  Cut host: none (no renderer staged; timeline rendering will be refused by name)')
     /**
      * The launcher as one value, because three callers want the same answer.
      *
@@ -531,6 +531,9 @@ const healthServer = await startHealthHttpServer({
 })
 
 const serverProto = instance.protocol === 'wss' ? 'https' : 'http'
+const { setTimelinePreviewOriginResolver, previewHttpBaseFromUrl } = await import('@craft-agent/shared/timeline/preview-host')
+const publicPreviewOrigin = webuiWsUrl ? previewHttpBaseFromUrl(webuiWsUrl) : null
+setTimelinePreviewOriginResolver(() => publicPreviewOrigin ?? `${serverProto}://127.0.0.1:${instance.port}`)
 console.log(`CRAFT_SERVER_URL=${instance.protocol}://${instance.host}:${instance.port}`)
 console.log(`CRAFT_SERVER_TOKEN=${instance.token}`)
 if (webuiDir && webuiHandler) {

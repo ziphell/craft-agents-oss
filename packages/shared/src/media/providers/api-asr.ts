@@ -296,7 +296,7 @@ interface BailianPayload {
  * 百炼 Qwen-Audio-ASR: one Data-URI request, streamed sentence events back.
  *
  * The audio is base64 inside the JSON body (there is no multipart route), and the sentence clocks
- * only arrive in SSE events. Collecting `sentence_end` events gives the cues a caption or a reel
+ * only arrive in SSE events. Collecting `sentence_end` events gives the cues a caption or a timeline
  * needs; the running `output.text` is the final transcript. The provider caps synchronous input at
  * five minutes, which the error hint says when it refuses.
  */

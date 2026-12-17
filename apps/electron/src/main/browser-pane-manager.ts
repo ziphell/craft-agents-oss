@@ -57,6 +57,7 @@ import {
 } from '../shared/types'
 import { BACKGROUND_HEX, DEFAULT_THEME, getBackgroundColor, loadAppTheme, getAllowRemoteEvaluate, loadPreferences, DEFAULT_BROWSER_PROFILE_ID, getBrowserProfiles, getClientConfig, getServerConfig } from '@craft-agent/shared/config'
 import { browserWorkspaceKey } from '@craft-agent/shared/config/client-config'
+import { isTimelinePreviewApiUrl } from '@craft-agent/shared/timeline/preview-host'
 import { classifyExternalUrl, isBrowserUrl } from '@craft-agent/shared/utils/url-safety'
 import { expandPath } from '@craft-agent/shared/utils/paths'
 import {
@@ -1711,6 +1712,14 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    */
   private proxyApplier: ((ses: ElectronSession) => void) | null = null
   /**
+   * Where this app's HTTP hub is and the credential its preview routes accept.
+   *
+   * A timeline browser preview is an ordinary http page on the local hub; requests to
+   * `/api/html/…` and `/api/media` get `Authorization: Bearer <token>` added here so the page needs
+   * no login and no token ever enters a URL. Only matching hub routes receive it.
+   */
+  private previewAuthResolver: (() => { origin: string; token: string } | null) | null = null
+  /**
    * Resolves the browser profile for a conversation (or, with no conversation, for a workspace):
    * the conversation's own pick, its workspace's default, then the built-in profile.
    *
@@ -1863,6 +1872,11 @@ export class BrowserPaneManager implements IBrowserPaneManager {
    */
   setProxyApplier(fn: (ses: ElectronSession) => void): void {
     this.proxyApplier = fn
+  }
+
+  /** Injected (see main/index.ts) — the local hub origin + credential for timeline preview routes. */
+  setPreviewAuthResolver(fn: (() => { origin: string; token: string } | null) | null): void {
+    this.previewAuthResolver = fn
   }
 
   /**
@@ -10552,13 +10566,23 @@ export class BrowserPaneManager implements IBrowserPaneManager {
     // engine's own values, so headers and `navigator.userAgentData` agree (`browser-client-hints.ts`
     // has the whole why). Read once: these are facts about this build, not about the request.
     const clientHintIdentity = currentClientHintIdentity()
-    if (clientHintIdentity) {
-      ses.webRequest.onBeforeSendHeaders((details, callback) => {
-        const headers = { ...details.requestHeaders }
-        applyLowEntropyClientHints(headers, details.url, clientHintIdentity)
-        callback({ requestHeaders: headers })
-      })
-    }
+    // One listener per session event: both the client-hint restoration and the preview credential
+    // live here so neither silently replaces the other.
+    ses.webRequest.onBeforeSendHeaders((details, callback) => {
+      const headers = { ...details.requestHeaders }
+      if (clientHintIdentity) applyLowEntropyClientHints(headers, details.url, clientHintIdentity)
+      const previewAuth = this.previewAuthResolver?.()
+      if (
+        previewAuth &&
+        details.url &&
+        !headers.Authorization &&
+        !headers.authorization &&
+        isTimelinePreviewApiUrl(details.url, previewAuth.origin)
+      ) {
+        headers.Authorization = `Bearer ${previewAuth.token}`
+      }
+      callback({ requestHeaders: headers })
+    })
 
     ses.webRequest.onBeforeRequest((details, callback) => {
       const wcId = details.webContentsId

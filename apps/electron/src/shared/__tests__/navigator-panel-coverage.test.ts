@@ -26,7 +26,7 @@ const NAVIGATORS = [
   'automations',
   'projects',
   'tweaks',
-  'reels',
+  'timelines',
   'creations',
   'bot',
   'settings',

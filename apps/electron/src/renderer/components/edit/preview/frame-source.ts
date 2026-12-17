@@ -8,9 +8,9 @@
  * instead of being a seek per frame.
  */
 
-import { clipSpeed, clipSourceTime } from '@craft-agent/shared/reel/document'
-import type { Picture, RenderClip } from '@craft-agent/shared/reel/canvas-compositor'
-import { isStill } from '@craft-agent/shared/reel/render-clips'
+import { clipSpeed, clipSourceTime } from '@craft-agent/shared/timeline/document'
+import type { Picture, RenderClip } from '@craft-agent/shared/timeline/canvas-compositor'
+import { isStill } from '@craft-agent/shared/timeline/render-clips'
 
 export { isStill }
 

@@ -6,9 +6,9 @@
  * document and exports it, a media column with searchable assets, a player over a transport bar,
  * and a timeline whose toolbar sits above a ruler and its tracks.
  *
- * What is ours is everything underneath: the document is `<workspace>/reels/<slug>.reel`
- * (`@craft-agent/shared/reel/document`), each clip's media is an absolute path to the file the
- * person picked, and the agent writes the same file through `reel_tool`. No second app, no
+ * What is ours is everything underneath: the document is `<workspace>/timelines/<slug>/index.tlml.html`
+ * (`@craft-agent/shared/timeline/document`), each clip's media is an absolute path to the file the
+ * person picked, and the agent writes the same file through `timeline_tool`. No second app, no
  * project store, no chat.
  */
 
@@ -16,6 +16,7 @@ import { viewportPxToOwnPx } from '@/lib/input-viewport'
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   AudioLines,
@@ -126,7 +127,6 @@ import {
   setMask,
   sliceDocument,
   KEYFRAME_EASINGS,
-  reelNameOf,
   type ClipPlacement,
   type ClipTransform,
   type CropRect,
@@ -139,7 +139,7 @@ import {
   type MaskShape,
   type TransformKeyframe,
   type TransitionKind,
-} from '@craft-agent/shared/reel/document'
+} from '@craft-agent/shared/timeline/document'
 import {
   resolveOverlayBox,
   resolveOverlayVolume,
@@ -149,20 +149,20 @@ import {
   type EditOverlay,
   type TextAnimationPreset,
   type TextPreset,
-} from '@craft-agent/shared/reel/overlay'
+} from '@craft-agent/shared/timeline/overlay'
 import {
   cuesFromOverlays,
   formatSrt,
   overlaysFromCues,
   parseSrt,
   type SubtitleCue,
-} from '@craft-agent/shared/reel/srt'
+} from '@craft-agent/shared/timeline/srt'
 import {
   DEFAULT_TTS_CONFIG,
   TTS_VOICES,
   bailianVoices,
 } from '@craft-agent/shared/media/tts-config'
-import { TEXT_TEMPLATES, type TextTemplate } from '@craft-agent/shared/reel/text-templates'
+import { TEXT_TEMPLATES, type TextTemplate } from '@craft-agent/shared/timeline/text-templates'
 import {
   clearSubtitles,
   dedupeSubtitles,
@@ -171,17 +171,18 @@ import {
   styleSubtitles,
   subtitleOverlaysOf,
   type SubtitleRange,
-} from '@craft-agent/shared/reel/subtitles'
-import { analyzeBeats, clipBeatsOf } from '@craft-agent/shared/reel/beats'
-import { arrangeOnCutPoints, type ArrangeSource } from '@craft-agent/shared/reel/arrange'
-import { toFcpxml } from '@craft-agent/shared/reel/fcpxml'
-import { toJianyingDraft } from '@craft-agent/shared/reel/jianying'
-import { exportPlanOf } from '@craft-agent/shared/reel/export-job'
-import { EXPORT_PRESETS, findExportPreset } from '@craft-agent/shared/reel/export-presets'
+} from '@craft-agent/shared/timeline/subtitles'
+import { analyzeBeats, clipBeatsOf } from '@craft-agent/shared/timeline/beats'
+import { arrangeOnCutPoints, type ArrangeSource } from '@craft-agent/shared/timeline/arrange'
+import { toFcpxml } from '@craft-agent/shared/timeline/fcpxml'
+import { toJianyingDraft } from '@craft-agent/shared/timeline/jianying'
+import { exportPlanOf } from '@craft-agent/shared/timeline/export-job'
+import { EXPORT_PRESETS, findExportPreset } from '@craft-agent/shared/timeline/export-presets'
+import { readTimelineFileText, timelineManifestText, writeTimelineFileText } from './timeline-file'
 import { MasterTimelineClock } from './preview/master-clock'
 import { RealtimeAudioGraph } from './preview/audio-graph'
 import { PreviewStage } from './preview/stage'
-import { resolveAudioEffect, type AudioEffect } from '@craft-agent/shared/reel/audio-effects'
+import { resolveAudioEffect, type AudioEffect } from '@craft-agent/shared/timeline/audio-effects'
 import {
   EFFECT_PRESETS,
   resolveEffect,
@@ -189,13 +190,13 @@ import {
   type ClipEffect,
   type EffectPreset,
   type ResolvedEffect,
-} from '@craft-agent/shared/reel/effects'
+} from '@craft-agent/shared/timeline/effects'
 import {
   DUCKING_PRESETS,
   duckingEnvelope,
   type DuckingPreset,
   type VolumePoint,
-} from '@craft-agent/shared/reel/ducking'
+} from '@craft-agent/shared/timeline/ducking'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -210,10 +211,15 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 type SaveState = 'idle' | 'loading' | 'saving' | 'saved' | 'error' | 'conflict'
-type Tab = 'media' | 'text' | 'graphics' | 'effects' | 'transitions' | 'adjust'
+type LeftTab = 'media' | 'text' | 'graphics'
+type InspectorTab = 'adjust' | 'effects' | 'transitions'
 
 const nameOf = (path: string) => (path.split(/[\\/]/).pop() ?? path)
-const cutNameOf = (path: string) => reelNameOf(path)
+const cutNameOf = (path: string) => {
+  const parts = path.split(/[\\/]/)
+  const base = parts.at(-1) ?? path
+  return /^index\.tlml\.html$/i.test(base) ? (parts.at(-2) ?? base) : base
+}
 /** Cuts and their media are absolute paths now; a relative one still joins the workspace root. */
 const absolute = (root: string, src: string) =>
   /^([a-zA-Z]:[\\/]|[\\/])/.test(src) ? src : `${root.replace(/[\\/]+$/, '')}/${src.replace(/^[\\/]+/, '')}`
@@ -1012,13 +1018,16 @@ function TransitionPanel({
   )
 }
 
-const TABS: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
+const LEFT_TABS: Array<{ id: LeftTab; label: string; icon: React.ReactNode }> = [
   { id: 'media', label: '媒体', icon: <Film className="h-4 w-4" /> },
   { id: 'text', label: '文字', icon: <Type className="h-4 w-4" /> },
   { id: 'graphics', label: '图形', icon: <Sparkles className="h-4 w-4" /> },
+]
+
+const INSPECTOR_TABS: Array<{ id: InspectorTab; label: string; icon: React.ReactNode }> = [
+  { id: 'adjust', label: '调整', icon: <SlidersHorizontal className="h-4 w-4" /> },
   { id: 'effects', label: '效果', icon: <Wand2 className="h-4 w-4" /> },
   { id: 'transitions', label: '转场', icon: <SlidersHorizontal className="h-4 w-4" /> },
-  { id: 'adjust', label: '调整', icon: <SlidersHorizontal className="h-4 w-4" /> },
 ]
 
 export function EditSurface({
@@ -1063,11 +1072,14 @@ export function EditSurface({
   const [inPoint, setInPoint] = React.useState<number | null>(null)
   const [outPoint, setOutPoint] = React.useState<number | null>(null)
   const [save, setSave] = React.useState<SaveState>('loading')
+  /** Non-null when the source on disk does not compile; the editor stays closed rather than blank. */
+  const [sourceError, setSourceError] = React.useState<string | null>(null)
   const [playhead, setPlayheadState] = React.useState(0)
   const [playing, setPlaying] = React.useState(false)
   const [pxPerSecond, setPxPerSecond] = React.useState(64)
   const [external, setExternal] = React.useState<number | null>(null)
-  const [tab, setTab] = React.useState<Tab>('media')
+  const [tab, setTab] = React.useState<LeftTab>('media')
+  const [inspectorTab, setInspectorTab] = React.useState<InspectorTab>('adjust')
   const [query, setQuery] = React.useState('')
   const [assets, setAssets] = React.useState<string[]>([])
   const [snap, setSnap] = React.useState(true)
@@ -1336,6 +1348,10 @@ export function EditSurface({
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   const docRef = React.useRef<EditDocument | null>(null)
   const lastWrite = React.useRef(0)
+  /** The last source text this panel read or wrote — content is the truth, revision may lag. */
+  const lastText = React.useRef<string | null>(null)
+  /** True while this panel's own write is in flight, so the poll does not adopt our own echo. */
+  const writing = React.useRef(false)
   const pending = React.useRef<EditDocument | null>(null)
   const gestureStart = React.useRef<EditDocument | null>(null)
   docRef.current = doc
@@ -1372,27 +1388,35 @@ export function EditSurface({
     const load = async (first: boolean) => {
       try {
         const text = await window.electronAPI.readFile(path)
-        if (!live) return
-        const parsed = JSON.parse(text) as { revision?: number }
-        const revision = Number(parsed.revision) || 0
+        if (!live || writing.current) return
+        if (!first && lastText.current !== null && text === lastText.current) return
+        const parsed = readTimelineFileText(text, path)
+        const revision = parsed.revision || 0
         const current = docRef.current
         if (!first && current) {
-          if (revision <= current.revision || revision <= lastWrite.current) return
-          // Somebody wrote a newer revision. Take it as an undo step unless this panel owes a
-          // write or is holding a gesture — then say so instead of clobbering their edit.
+          // Somebody else wrote the file: a newer revision, or a direct edit of the source
+          // (the agent's Write/Edit cannot bump `<timeline revision>`) — the text changed either
+          // way. Take it as an undo step unless this panel owes a write or holds a gesture; then
+          // say so instead of clobbering their edit.
           if (pending.current || gestureStart.current) {
-            setExternal(revision)
+            setExternal(Math.max(revision, current.revision + 1))
             return
           }
+          lastText.current = text
+          setSourceError(null)
           adoptExternal(parsed)
           return
         }
+        lastText.current = text
+        setSourceError(null)
         setDoc(normalizeDocument(parsed, cutNameOf(path)))
         setSave('idle')
-      } catch {
+      } catch (error) {
         if (!live) return
-        setDoc((current) => current ?? emptyDocument(cutNameOf(path)))
-        setSave('idle')
+        // A source that does not compile is shown as an error — never replaced by an empty timeline
+        // (which the next gesture would then save over the person's work).
+        setSourceError(error instanceof Error ? error.message : String(error))
+        setSave('error')
       }
     }
     void load(true)
@@ -1404,6 +1428,9 @@ export function EditSurface({
   }, [adoptExternal, path])
 
   React.useEffect(() => {
+    lastText.current = null
+    writing.current = false
+    setSourceError(null)
     setDoc(null)
     clearClipSelection()
     setSelectedOverlay(null)
@@ -1421,17 +1448,19 @@ export function EditSurface({
       // the person's edit is not lost, it is one Ctrl+Z away. Undo and redo pass `allowStale`: they
       // are the person saying "this older document is what I want", so they do write.
       let diskRevision: number | null = null
+      let diskChanged = false
       try {
         const text = await window.electronAPI.readFile(path)
-        diskRevision = Number((JSON.parse(text) as { revision?: number }).revision) || 0
+        diskChanged = lastText.current !== null && text !== lastText.current
+        diskRevision = readTimelineFileText(text, path).revision || 0
       } catch {
         // No file yet, or unreadable: the write below is what creates it.
         diskRevision = null
       }
-      if (!allowStale && isStaleRevision(next.revision, diskRevision)) {
+      if (!allowStale && (isStaleRevision(next.revision, diskRevision) || diskChanged)) {
         pending.current = null
         gestureStart.current = null
-        setExternal(diskRevision!)
+        setExternal(diskRevision ?? next.revision)
         setSave('conflict')
         return
       }
@@ -1439,14 +1468,37 @@ export function EditSurface({
       // Whenever the file moved on, the next revision must be past it: two writers both landing on
       // R+1 would make a later reader believe nothing changed.
       const bumped = { ...next, revision: nextRevision(next.revision, diskRevision) }
+      const textToWrite = writeTimelineFileText(bumped, path)
       lastWrite.current = bumped.revision
       pending.current = null
       setDoc(bumped)
       setSave('saving')
+      writing.current = true
       void window.electronAPI
-        .writeFile(path, JSON.stringify(bumped, null, 2))
-        .then(() => setSave('saved'))
-        .catch(() => setSave('error'))
+        .writeFile(path, textToWrite)
+        .then(async () => {
+          // Keep the bundle's manifest mirror in step with the source save (best-effort).
+          try {
+            const manifestPath = `${path.replace(/[\\/][^\\/]*$/, '')}/tl.json`
+            let existing: string | null = null
+            try {
+              existing = await window.electronAPI.readFile(manifestPath)
+            } catch {
+              /* first write of the mirror */
+            }
+            await window.electronAPI.writeFile(manifestPath, timelineManifestText(path, bumped, existing))
+          } catch {
+            /* the source is the truth; a failed mirror write does not undo the save */
+          }
+          lastText.current = textToWrite
+          writing.current = false
+          setSave('saved')
+        })
+        .catch(() => {
+          lastText.current = null
+          writing.current = false
+          setSave('error')
+        })
     },
     [path],
   )
@@ -1695,15 +1747,15 @@ export function EditSurface({
     [urlOf],
   )
 
-  /** `<workspace>/reels` — the one home for cuts, their frames and their renders. */
-  const reelsRoot = React.useMemo(
-    () => `${workspaceRoot.replace(/[\\/]+$/, '')}/reels`,
+  /** `<workspace>/timelines` — the one home for cuts, their frames and their renders. */
+  const timelinesRoot = React.useMemo(
+    () => `${workspaceRoot.replace(/[\\/]+$/, '')}/timelines`,
     [workspaceRoot],
   )
 
   const refreshAssets = React.useCallback(async () => {
     // A cut stores absolute paths, so the media column is: every source already in this document,
-    // plus whatever media sits in the workspace's `reels/` (and `reels/assets/`) folder.
+    // plus whatever media sits in the workspace's `timelines/` (and `timelines/assets/`) folder.
     const found = new Set<string>()
     const current = docRef.current
     if (current) {
@@ -1712,7 +1764,7 @@ export function EditSurface({
         if (overlay.kind === 'media' && overlay.src) found.add(absolute(workspaceRoot, overlay.src))
       }
     }
-    for (const dir of [reelsRoot, `${reelsRoot}/assets`]) {
+    for (const dir of [timelinesRoot, `${timelinesRoot}/assets`]) {
       try {
         const listing = await window.electronAPI.listServerDirectory(dir, { includeFiles: true })
         for (const entry of listing.entries) {
@@ -1723,7 +1775,7 @@ export function EditSurface({
       }
     }
     setAssets([...found].filter((candidate) => MEDIA.test(candidate)))
-  }, [reelsRoot, workspaceRoot])
+  }, [timelinesRoot, workspaceRoot])
 
   React.useEffect(() => {
     void refreshAssets()
@@ -1763,7 +1815,7 @@ export function EditSurface({
     // Picked files may live outside the workspace; the media host serves these exact paths.
     const root = workspaceRoot.replace(/[\\/]+$/, '')
     const outside = media.filter((candidate) => !candidate.startsWith(`${root}/`) && !candidate.startsWith(`${root}\\`))
-    if (outside.length > 0) await window.electronAPI.allowReelMedia(outside)
+    if (outside.length > 0) await window.electronAPI.allowTimelineMedia(outside)
     await insert(media)
     await refreshAssets()
   }, [insert, refreshAssets, workspaceRoot])
@@ -1994,7 +2046,7 @@ export function EditSurface({
       successKey: string,
     ) => {
       if (isWebUI) {
-        const target = `${reelsRoot}/exports/${fileName}`
+        const target = `${timelinesRoot}/exports/${fileName}`
         await window.electronAPI.writeFile(target, content)
         const link = document.createElement('a')
         link.href = mediaUrl(target)
@@ -2007,17 +2059,17 @@ export function EditSurface({
       }
       const answer = await window.electronAPI.saveFileDialog({
         title,
-        defaultPath: `${reelsRoot}/exports/${fileName}`,
+        defaultPath: `${timelinesRoot}/exports/${fileName}`,
         filters,
       })
       if (answer.canceled || !answer.filePath) return
       await window.electronAPI.writeFile(answer.filePath, content)
       toast.success(t(successKey))
     },
-    [reelsRoot, t],
+    [timelinesRoot, t],
   )
 
-  /** The cut's subtitles as SRT — the same cues `reel_tool subtitles --track` prints. */
+  /** The cut's subtitles as SRT — the same cues `timeline_tool subtitles --track` prints. */
   const exportSubtitles = React.useCallback(async () => {
     const current = docRef.current
     if (!current) return
@@ -2056,7 +2108,7 @@ export function EditSurface({
    * This is the panel's door onto the same `asr_tool` the agent uses: the person's local/cloud
    * choice applies, a video's soundtrack is separated by the same decoder, and the cues are mapped
    * through the clip's source window and speed. Existing subtitles are replaced, so a retake does
-   * not stack — the same shape as `reel_tool subtitles --auto --replace`.
+   * not stack — the same shape as `timeline_tool subtitles --auto --replace`.
    */
   const autoCaption = React.useCallback(async () => {
     const current = docRef.current
@@ -2119,7 +2171,7 @@ export function EditSurface({
     if (!current || !text) return
     setVoiceBusy(true)
     try {
-      const outPath = `${reelsRoot}/assets/${current.name}-voice-${Date.now().toString(36)}.mp3`
+      const outPath = `${timelinesRoot}/assets/${current.name}-voice-${Date.now().toString(36)}.mp3`
       const result = await window.electronAPI.ttsSynthesize({
         text,
         outPath,
@@ -2159,7 +2211,7 @@ export function EditSurface({
     } finally {
       setVoiceBusy(false)
     }
-  }, [commit, reelsRoot, t, voiceId, voiceSpeed, voiceText])
+  }, [commit, timelinesRoot, t, voiceId, voiceSpeed, voiceText])
 
   /**
    * The cut as FCPXML — the same timeline another editor can open. Each source is named by its
@@ -3110,9 +3162,9 @@ export function EditSurface({
         const suffix = presetIds.length > 1 ? `-${presetId}` : ''
         const result = await api.editExport({
           ...plan,
-          // The render lands beside the cuts it was made from, in the project's `reels/exports/`:
+          // The render lands beside the cuts it was made from, in the project's `timelines/exports/`:
           // it belongs to that project's editing work, not to the generation history or the library.
-          outPath: `${reelsRoot}/exports/${doc.name}-${Date.now().toString(36)}${suffix}.${
+          outPath: `${timelinesRoot}/exports/${doc.name}-${Date.now().toString(36)}${suffix}.${
             container === 'mp3' ? 'mp3' : audioOnly ? 'm4a' : container
           }`,
           container,
@@ -3131,11 +3183,30 @@ export function EditSurface({
       setExportProgress(null)
     }
     },
-    [reelsRoot, workspaceRoot, t, inPoint, outPoint],
+    [timelinesRoot, workspaceRoot, t, inPoint, outPoint],
   )
 
   // The key handler is declared above this callback, so it reaches the exporter through a ref.
   runExportRef.current = runExport
+
+  if (sourceError) {
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border/60 px-3">
+          <Film className="h-4 w-4 text-muted-foreground" />
+          <span className="min-w-0 truncate text-[13px] font-medium">{cutNameOf(path)}</span>
+        </div>
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
+          <AlertTriangle className="h-6 w-6 text-destructive" />
+          <p className="text-sm font-medium text-foreground">{t('edit.timelineBrokenTitle')}</p>
+          <pre className="max-h-64 max-w-[720px] overflow-auto whitespace-pre-wrap rounded border border-border/60 bg-foreground/[0.03] p-3 text-left text-[11px] leading-relaxed text-muted-foreground">
+            {sourceError}
+          </pre>
+          <p className="text-[11px] text-muted-foreground">{t('edit.timelineBrokenHint')}</p>
+        </div>
+      </div>
+    )
+  }
 
   if (!doc) {
     return (
@@ -3168,7 +3239,7 @@ export function EditSurface({
     commit(resizeComposition(current, aspectSize(entry, current)))
   }
 
-  /** Rename the cut — the same field `reel_tool rename` writes. */
+  /** Rename the cut — the same field `timeline_tool rename` writes. */
   const commitName = () => {
     const current = docRef.current
     if (!current) return
@@ -3310,7 +3381,7 @@ export function EditSurface({
   /**
    * Cut on the beat: analyse the selected clip's own sound, then cut every track at those
    * moments. Tempo is estimated on the whole source and the grid is moved into this clip's
-   * window, so a music bed under the picture drives the cuts — the same rule `reel_tool beats`
+   * window, so a music bed under the picture drives the cuts — the same rule `timeline_tool beats`
    * runs, and the same grid the agent's `auto_edit` arranges on. A source with no steady pulse
    * falls back to its onsets rather than refusing to cut.
    */
@@ -3344,7 +3415,7 @@ export function EditSurface({
   }
 
   /**
-   * Fill the picture track from the beat grid — the UI form of `reel_tool auto_edit`.
+   * Fill the picture track from the beat grid — the UI form of `timeline_tool auto_edit`.
    *
    * The sources are the media already in this cut's library, taken in turn; the plan is the same
    * `arrangeOnCutPoints` the agent uses, so the result is ordinary clips the person can drag.
@@ -4253,7 +4324,10 @@ export function EditSurface({
           onClick={() => {
             void window.electronAPI
               .readFile(path)
-              .then((text) => adoptExternal(JSON.parse(text)))
+              .then((text) => {
+                lastText.current = text
+                adoptExternal(readTimelineFileText(text, path))
+              })
               .catch(() => undefined)
           }}
         >
@@ -4262,10 +4336,10 @@ export function EditSurface({
       ) : null}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Media column: files referenced by this cut plus media in the workspace's reels folder. */}
+        {/* Media library: files referenced by this cut plus media in the workspace's timelines folder. */}
         <div className="flex w-[232px] shrink-0 flex-col border-r border-border/60">
           <div className="flex h-14 shrink-0 items-center justify-between gap-1 border-b border-border/60 px-1">
-            {TABS.map((entry) => (
+            {LEFT_TABS.map((entry) => (
               <button
                 key={entry.id}
                 type="button"
@@ -4946,21 +5020,102 @@ export function EditSurface({
                 ) : null}
               </div>
             </>
-          ) : tab === 'transitions' ? (
-            audioClip ? (
-              <TransitionPanel
-                key={audioClip.id}
-                clip={audioClip}
-                previous={previousClip}
-                onApply={applyTransition}
-                onClear={removeTransition}
+          ) : null}
+        </div>
+
+        {/* Player over its transport bar. */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex h-8 shrink-0 items-center border-b border-border/60 px-3 text-[11px] text-muted-foreground">
+            {t('edit.player')}
+          </div>
+          <div className="flex min-h-0 flex-1 items-center justify-center bg-black/50 p-3">
+            {/* The player is a letterbox: the frame's own shape is decided by the canvas's
+                intrinsic size (the composition's), not by the panel's, so a 9:16 cut in a wide
+                player is pillarboxed instead of stretched. */}
+            <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-sm bg-black">
+              {/* One canvas paints the whole composition — picture, transition, words, boxes — with
+                  the same painter the exported file uses. Sound is the audio graph's. */}
+              <PreviewStage
+                doc={doc}
+                time={playhead}
+                playing={playing}
+                urlOf={urlOf}
+                selectedOverlay={selectedOverlay}
+                onSelectOverlay={setSelectedOverlay}
+                onOverlayBox={(id, box) => {
+                  const current = docRef.current
+                  if (!current) return
+                  if (!gestureStart.current) gestureStart.current = current
+                  setDoc(updateOverlay(current, id, { box }))
+                }}
+                onOverlayBoxEnd={() => commitGesture(docRef.current)}
               />
-            ) : (
-              <div className="flex flex-1 items-center justify-center px-4 text-center text-[11px] leading-relaxed text-muted-foreground">
-                {t('edit.selectClip')}
-              </div>
-            )
-          ) : tab === 'adjust' ? (
+              {total === 0 ? (
+                <div className="pointer-events-none absolute inset-0 grid place-items-center text-[11px] text-muted-foreground">
+                  {t('edit.importToStart')}
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex h-12 shrink-0 items-center gap-3 border-t border-border/60 px-3">
+            <span className="text-[11px] tabular-nums text-foreground/80">{timecode(playhead, fps)}</span>
+            <span className="text-[11px] tabular-nums text-muted-foreground">/ {timecode(total, fps)}</span>
+            <div className="mx-auto flex items-center gap-1">
+              <button
+                type="button"
+                className="grid h-8 w-8 place-items-center rounded hover:bg-foreground/[0.06]"
+                onClick={() => seekPlayhead(0)}
+                title={t('edit.toStart')}
+              >
+                <SkipBack className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                className="grid h-8 w-9 place-items-center rounded bg-foreground text-background hover:bg-foreground/90"
+                onClick={() => setPlaying((value) => !value)}
+              >
+                {playing ? <Pause className="h-4 w-4" /> : <Play className="ml-0.5 h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                className="grid h-8 w-8 place-items-center rounded hover:bg-foreground/[0.06]"
+                onClick={() => seekPlayhead(total)}
+                title={t('edit.toEnd')}
+              >
+                <SkipForward className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+              <Volume2 className="h-3.5 w-3.5" />
+              <button type="button" className="grid h-7 w-7 place-items-center rounded hover:bg-foreground/[0.06]" title={t('edit.fullscreen')}>
+                <Maximize2 className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Inspector column: the selected clip's transform, effects and transitions. */}
+        <div className="flex w-[232px] shrink-0 flex-col border-l border-border/60">
+          <div className="flex h-14 shrink-0 items-center justify-between gap-1 border-b border-border/60 px-1">
+            {INSPECTOR_TABS.map((entry) => (
+              <button
+                key={entry.id}
+                type="button"
+                onClick={() => setInspectorTab(entry.id)}
+                className={`flex h-12 w-full flex-col items-center justify-center gap-1 rounded-md text-[10px] ${
+                  inspectorTab === entry.id
+                    ? 'bg-foreground/[0.08] text-foreground'
+                    : 'text-muted-foreground hover:bg-foreground/[0.04]'
+                }`}
+              >
+                {entry.icon}
+                {entry.label}
+              </button>
+            ))}
+          </div>
+
+          {inspectorTab === 'adjust' ? (
             <div className="flex min-h-0 flex-1 flex-col">
               {audioClip ? (
                 <>
@@ -5501,7 +5656,7 @@ export function EditSurface({
                 </div>
               )}
             </div>
-          ) : tab === 'effects' ? (
+          ) : inspectorTab === 'effects' ? (
             audioClip ? (
               <div className="min-h-0 flex-1 space-y-3 overflow-auto px-3 py-2 text-[11px]">
                 <div className="truncate text-muted-foreground" title={audioClip.src}>
@@ -5711,83 +5866,21 @@ export function EditSurface({
                 {t('edit.selectClip')}
               </div>
             )
-          ) : (
-            <div className="flex flex-1 items-center justify-center px-4 text-center text-[11px] leading-relaxed text-muted-foreground">
-              {t('edit.comingSoon')}
-            </div>
-          )}
-        </div>
-
-        {/* Player over its transport bar. */}
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex h-8 shrink-0 items-center border-b border-border/60 px-3 text-[11px] text-muted-foreground">
-            {t('edit.player')}
-          </div>
-          <div className="flex min-h-0 flex-1 items-center justify-center bg-black/50 p-3">
-            {/* The player is a letterbox: the frame's own shape is decided by the canvas's
-                intrinsic size (the composition's), not by the panel's, so a 9:16 cut in a wide
-                player is pillarboxed instead of stretched. */}
-            <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-sm bg-black">
-              {/* One canvas paints the whole composition — picture, transition, words, boxes — with
-                  the same painter the exported file uses. Sound is the audio graph's. */}
-              <PreviewStage
-                doc={doc}
-                time={playhead}
-                playing={playing}
-                urlOf={urlOf}
-                selectedOverlay={selectedOverlay}
-                onSelectOverlay={setSelectedOverlay}
-                onOverlayBox={(id, box) => {
-                  const current = docRef.current
-                  if (!current) return
-                  if (!gestureStart.current) gestureStart.current = current
-                  setDoc(updateOverlay(current, id, { box }))
-                }}
-                onOverlayBoxEnd={() => commitGesture(docRef.current)}
+          ) : inspectorTab === 'transitions' ? (
+            audioClip ? (
+              <TransitionPanel
+                key={audioClip.id}
+                clip={audioClip}
+                previous={previousClip}
+                onApply={applyTransition}
+                onClear={removeTransition}
               />
-              {total === 0 ? (
-                <div className="pointer-events-none absolute inset-0 grid place-items-center text-[11px] text-muted-foreground">
-                  {t('edit.importToStart')}
-                </div>
-              ) : null}
-            </div>
-          </div>
-
-          <div className="flex h-12 shrink-0 items-center gap-3 border-t border-border/60 px-3">
-            <span className="text-[11px] tabular-nums text-foreground/80">{timecode(playhead, fps)}</span>
-            <span className="text-[11px] tabular-nums text-muted-foreground">/ {timecode(total, fps)}</span>
-            <div className="mx-auto flex items-center gap-1">
-              <button
-                type="button"
-                className="grid h-8 w-8 place-items-center rounded hover:bg-foreground/[0.06]"
-                onClick={() => seekPlayhead(0)}
-                title={t('edit.toStart')}
-              >
-                <SkipBack className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                className="grid h-8 w-9 place-items-center rounded bg-foreground text-background hover:bg-foreground/90"
-                onClick={() => setPlaying((value) => !value)}
-              >
-                {playing ? <Pause className="h-4 w-4" /> : <Play className="ml-0.5 h-4 w-4" />}
-              </button>
-              <button
-                type="button"
-                className="grid h-8 w-8 place-items-center rounded hover:bg-foreground/[0.06]"
-                onClick={() => seekPlayhead(total)}
-                title={t('edit.toEnd')}
-              >
-                <SkipForward className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
-              <Volume2 className="h-3.5 w-3.5" />
-              <button type="button" className="grid h-7 w-7 place-items-center rounded hover:bg-foreground/[0.06]" title={t('edit.fullscreen')}>
-                <Maximize2 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
+            ) : (
+              <div className="flex flex-1 items-center justify-center px-4 text-center text-[11px] leading-relaxed text-muted-foreground">
+                {t('edit.selectClip')}
+              </div>
+            )
+          ) : null}
         </div>
       </div>
 

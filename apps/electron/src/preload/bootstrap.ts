@@ -252,14 +252,14 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
   audioOnly?: boolean
 }): Promise<{ ok: boolean; path?: string; message?: string }> =>
   // `download: false` — a desktop window writes to its own disk; there is no tab to hand bytes to.
-  client.invoke(RPC_CHANNELS.reel.EXPORT, { ...request, download: false }) as Promise<{
+  client.invoke(RPC_CHANNELS.timeline.EXPORT, { ...request, download: false }) as Promise<{
     ok: boolean
     path?: string
     message?: string
   }>
 
 ;(api as any).onEditExportProgress = (callback: (ratio: number) => void): (() => void) =>
-  client.on(RPC_CHANNELS.reel.EXPORT_PROGRESS, (progress: { ratio?: number } | undefined) => {
+  client.on(RPC_CHANNELS.timeline.EXPORT_PROGRESS, (progress: { ratio?: number } | undefined) => {
     callback(Number(progress?.ratio) || 0)
   })
 
@@ -568,6 +568,11 @@ client.onConnectionStateChanged((state) => {
 // A remote window names itself: the workspace it shows is on the hub, so main cannot look it up.
 ;(api as ElectronAPI).setWindowTitle = (title) =>
   ipcRenderer.invoke('window:set-title', title)
+// A file's own window stays hidden until its preview has painted; main shows it on this signal
+// (with a timeout fallback), so the window opens at the file instead of at a blank shell.
+;(api as ElectronAPI).fileWindowReady = () => {
+  ipcRenderer.send('window:file-window-ready')
+}
 ;(api as ElectronAPI).checkRemoteWorkspaceSlug = (connectionId, slug) =>
   ipcRenderer.invoke('client-mode:remote-check-slug', connectionId, slug)
 ;(api as ElectronAPI).createRemoteWorkspace = (connectionId, folderPath, name) =>

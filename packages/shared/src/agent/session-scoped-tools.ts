@@ -88,10 +88,10 @@ export {
 import { getSessionScopedToolCallbacks } from './session-scoped-tool-callback-registry.ts';
 import { attachSessionSelfManagementBindings } from './session-self-management-bindings.ts';
 import { executeAsrToolCommand } from './asr-commands.ts';
-import { setReelTranscriber } from '../reel/transcribe-host.ts';
-import { setReelSynthesizer } from '../reel/synth-host.ts';
+import { setTimelineTranscriber } from '../timeline/transcribe-host.ts';
+import { setTimelineSynthesizer } from '../timeline/synth-host.ts';
 import { synthesizeSpeech } from '../media/tts.ts';
-import { parseSrt } from '../reel/srt.ts';
+import { parseSrt } from '../timeline/srt.ts';
 import { setSessionToolsInvalidator } from '../config/storage.ts';
 
 // storage.ts is imported by every backend, so it must not import this module to
@@ -100,15 +100,15 @@ import { setSessionToolsInvalidator } from '../config/storage.ts';
 setSessionToolsInvalidator(invalidateAllSessionToolsCaches);
 
 /**
- * Speech → cues for `reel_tool subtitles --auto`.
+ * Speech → cues for `timeline_tool subtitles --auto`.
  *
- * The reel tool runs in a dependency-light package, so it cannot reach the recogniser itself.
+ * The timeline tool runs in a dependency-light package, so it cannot reach the recogniser itself.
  * This is where the two meet: the session's own masking and decoder settings are read at call
  * time, and the answer is the same SRT the `asr_tool` door would have printed — parsed once into
- * cues, which the reel tool places on the timeline. A host with no recogniser refuses in words.
+ * cues, which the timeline tool places on the timeline. A host with no recogniser refuses in words.
  */
-function installReelTranscriber(): void {
-  setReelTranscriber(async ({ sessionId, workspaceRootPath, path, language }) => {
+function installTimelineTranscriber(): void {
+  setTimelineTranscriber(async ({ sessionId, workspaceRootPath, path, language }) => {
     const callbacks = getSessionScopedToolCallbacks(sessionId);
     const fns = callbacks?.recordingFns ?? callbacks?.browserPaneFns;
     const result = await executeAsrToolCommand({
@@ -139,17 +139,17 @@ function installReelTranscriber(): void {
   });
 }
 
-installReelTranscriber();
+installTimelineTranscriber();
 
 /**
- * Text → audio for `reel_tool voice`.
+ * Text → audio for `timeline_tool voice`.
  *
  * The provider is workspace-level (`tts.json` + its key), so the conversation adds nothing but the
- * text and the delivery wish. Keeping it behind the seam means the reel handler never imports the
+ * text and the delivery wish. Keeping it behind the seam means the timeline handler never imports the
  * credential store or the network.
  */
-function installReelSynthesizer(): void {
-  setReelSynthesizer(
+function installTimelineSynthesizer(): void {
+  setTimelineSynthesizer(
     async ({ text, voiceId, model, language, speed, instructions, wantTimestamps }) => {
       const result = await synthesizeSpeech({
         text,
@@ -178,7 +178,7 @@ function installReelSynthesizer(): void {
   );
 }
 
-installReelSynthesizer();
+installTimelineSynthesizer();
 
 /** Backend-executed session tools currently supported by the Claude adapter layer. */
 export const CLAUDE_BACKEND_SESSION_TOOL_NAMES = new Set<string>([

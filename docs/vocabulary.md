@@ -65,7 +65,7 @@
 
 规则只有两条：**相对路径 = 会话文件夹；绝对路径 = 原样使用**（仍校验它落在会话文件夹、项目、工作目录或工作区内）。不再有 `project:` / `session:` / `cwd:` / `workspace:` 这类句柄——旧写法会被拒绝，并提示改用绝对路径。项目文件夹的绝对路径由 `<session_state>` 的 `projectFolderPath` 提供，不需要另一个命名空间。
 
-浏览器、桌面、手机的截图/PDF/`--save`/上传也走这两条。明确的例外只有五处：浏览器下载写到操作系统的 Downloads；**人的录屏**（浏览器工具栏 / 手机 pane 的 Record）写 app 自己的 `~/.craft-agent/records/`，agent 的 `record-start` 才写会话 `records/`；`img-tool` 这类 Bash CLI 的相对路径按 shell 的 cwd；reel 省略 `--out` 的 frames/exports 留在工作区 `reels/`（它们属于那份 cut）；`transform_data` 写到会话 `data/`。
+浏览器、桌面、手机的截图/PDF/`--save`/上传也走这两条。明确的例外只有五处：浏览器下载写到操作系统的 Downloads；**人的录屏**（浏览器工具栏 / 手机 pane 的 Record）写 app 自己的 `~/.craft-agent/records/`，agent 的 `record-start` 才写会话 `records/`；`img-tool` 这类 Bash CLI 的相对路径按 shell 的 cwd；timeline 省略 `--out` 的 frames/exports 留在工作区 `timelines/`（它们属于那份 cut）；`transform_data` 写到会话 `data/`。
 
 代码里只有一个目录，两个名字：content-paths 里叫 **`sessionDir`**，session 元数据和 `<session_state>` 里叫 **`sessionFolderPath`**（都是 `getSessionPath()` 得到的 `sessions/<id>/`）。界面和工具说明里写 "the conversation's own folder" 只是同一个目录的友好说法，不是另一个概念；不要新增 `conversationDir` 之类的别名。
 

@@ -1,4 +1,4 @@
-import { readFile, writeFile, unlink, mkdir, readdir, stat, open, realpath } from 'fs/promises'
+import { readFile, writeFile, unlink, mkdir, readdir, rm, stat, open, realpath } from 'fs/promises'
 import { isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
 import { homedir } from 'os'
 import { validatePathFormat, isValidWorkingDirectory } from '../../utils/path-validation'
@@ -8,8 +8,7 @@ import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS, expandPath } from '@craft-agent/shared/utils'
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
-import { isReelPath } from '@craft-agent/shared/reel/document'
-import { allowReelMedia } from '@craft-agent/shared/reel/media-allowlist'
+import { allowTimelineMedia } from '@craft-agent/shared/timeline/media-allowlist'
 import { resizeImageForAPI, inspectImageBuffer, officeToMarkdown } from '@craft-agent/server-core/services'
 import { runCliTool } from '../../services/cli-tool.ts'
 import { sanitizeFilename, validateFilePath, getWorkspaceAllowedDirs, resolveWorkspacePath } from '@craft-agent/server-core/handlers'
@@ -26,7 +25,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.file.WRITE,
   RPC_CHANNELS.file.WRITE_BINARY,
   RPC_CHANNELS.file.DELETE_EDIT,
-  RPC_CHANNELS.reels.ALLOW_MEDIA,
+  RPC_CHANNELS.timelines.ALLOW_MEDIA,
   RPC_CHANNELS.file.OPEN_DIALOG,
   RPC_CHANNELS.file.SAVE_DIALOG,
   RPC_CHANNELS.file.READ_ATTACHMENT,
@@ -148,19 +147,20 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     }
   })
 
-  // Remove a cut. Deliberately narrower than the read/write boundary: this exists for
-  // `reels/<slug>.reel`, and refuses every other file by name so it cannot become a
+  // Remove a timeline bundle. Deliberately narrower than the read/write boundary: this exists for
+  // `timelines/<slug>/index.tlml.html` and refuses every other file by name so it cannot become a
   // general-purpose delete RPC.
   server.handle(RPC_CHANNELS.file.DELETE_EDIT, async (ctx, path: string) => {
     try {
       const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
       const safePath = await validateFilePath(path, getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }))
-      if (!isReelPath(safePath)) {
-        throw new Error(`Not a cut document: ${safePath}`)
+      if (!/(^|[\\/])index\.tlml\.html$/i.test(safePath)) {
+        throw new Error(`Not a timeline source: ${safePath}`)
       }
-      await unlink(safePath)
-      deps.platform.logger.debug('deleteEdit: removed', safePath)
-      return { path: safePath }
+      const dir = dirname(safePath)
+      await rm(dir, { recursive: true, force: true })
+      deps.platform.logger.debug('deleteEdit: removed bundle', dir)
+      return { path: dir }
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('deleteEdit error:', path, message)
@@ -171,8 +171,8 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
   // Remember the media files a person picked for a cut outside the workspace. The media host
   // serves the workspaces root; this adds exact files (never a directory), which is what lets a
   // clip reference `<somewhere>/music.mp3` by absolute path without copying it.
-  server.handle(RPC_CHANNELS.reels.ALLOW_MEDIA, async (_ctx, paths: string[]) => {
-    allowReelMedia(Array.isArray(paths) ? paths : [])
+  server.handle(RPC_CHANNELS.timelines.ALLOW_MEDIA, async (_ctx, paths: string[]) => {
+    allowTimelineMedia(Array.isArray(paths) ? paths : [])
   })
 
   // The binary half of `file:write`.

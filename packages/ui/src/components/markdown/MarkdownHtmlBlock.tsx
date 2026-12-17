@@ -23,12 +23,12 @@
  * Flash prevention: All cached items are rendered as hidden iframes (display:none/block).
  * Switching tabs toggles CSS visibility — no re-parse, no flash.
  *
- * Security: the page is loaded from its own folder at an origin of its own (the desktop's
- * `craft-local://html-…`, the hub's `/api/html/…`) when the host serves one, and runs with scripts,
- * in an opaque origin — no `allow-same-origin`, so nothing it does can reach the app, its storage
- * or its parent. That pair is the one rule: a frame with *both* tokens would be no sandbox at all.
- * A host that serves nothing gets the page as text (`srcDoc`) with a `<base>` pointing at the
- * folder, which is the same document with nowhere of its own to resolve against.
+ * Security: the page is loaded at its own address (`file://` on desktop, the hub's `/api/html/…`
+ * in a browser tab) when the host has one, and runs with scripts in an opaque origin — no
+ * `allow-same-origin`, so nothing it does can reach the app, its storage or its parent. That pair
+ * is the one rule: a frame with *both* tokens would be no sandbox at all. A host that serves
+ * nothing gets the page as text (`srcDoc`) with a `<base>` pointing at the folder, which is the
+ * same document with nowhere of its own to resolve against.
  *
  * The block does not edit. Its pencil opens the overlay on the visual editor, the same
  * way the diagram block's does — and that editor's frame has a different sandbox on
@@ -48,7 +48,7 @@ import { describeFileContextMenu, type FileOpenHandler } from './link-target'
 import { HTMLPreviewOverlay } from '../overlay/HTMLPreviewOverlay'
 import { ItemNavigator } from '../overlay/ItemNavigator'
 import { usePlatform } from '../../context/PlatformContext'
-import { SERVED_PAGE_SANDBOX, previewFileNameOf } from '@craft-agent/shared/html-preview'
+import { SERVED_PAGE_SANDBOX, htmlFileUrl, previewFileNameOf } from '@craft-agent/shared/html-preview'
 import { useTranslation } from 'react-i18next'
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -120,7 +120,7 @@ export interface MarkdownHtmlBlockProps {
 
 export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtmlBlockProps) {
   const { t } = useTranslation()
-  const { onReadFile, onWriteFile, onOpenFileInBrowser, onGetHtmlOrigin } = usePlatform()
+  const { onReadFile, onWriteFile, onOpenFileInBrowser, onGetHtmlOrigin, isDesktopApp } = usePlatform()
 
   // Parse the JSON spec — supports single src or items array
   const spec = React.useMemo<HtmlPreviewSpec | null>(() => {
@@ -226,11 +226,18 @@ export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtml
    */
   const addressOf = React.useCallback(
     (path: string): string | null => {
-      const base = bases[path]
       const name = previewFileNameOf(path)
-      return base && name ? `${base}/${encodeURIComponent(name)}` : null
+      if (!name) return null
+      // Local desktop loads the file itself; a hub page has no local file to name, so it uses the
+      // folder's served address.
+      if (isDesktopApp) {
+        const file = htmlFileUrl(path)
+        if (file) return file
+      }
+      const base = bases[path]
+      return base ? `${base}/${encodeURIComponent(name)}` : null
     },
-    [bases],
+    [bases, isDesktopApp],
   )
 
   const hasCachedContent = Object.keys(contentCache).length > 0

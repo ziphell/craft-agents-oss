@@ -209,12 +209,12 @@ export const routes = {
         : 'tweaks' as const,
 
     /**
-     * The 剪辑 (cuts) view — the workspace's `.reel` files.
+     * The 时间线 (cuts) view — the workspace's timeline bundles.
      *
-     * One screen, like Creations: the selected cut is view state (`selectedReelPathAtom`), not a
+     * One screen, like Creations: the selected cut is view state (`selectedTimelinePathAtom`), not a
      * URL segment, so a name with spaces or Chinese never has to survive a round trip.
      */
-    reels: () => 'reels' as const,
+    timelines: () => 'timelines' as const,
 
     /**
      * Creations — the full-width library of works the agent produced.

@@ -24,10 +24,10 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync, writeSync } from 'node:
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { ReelExportInput, ReelExportResult } from '@craft-agent/shared/reel/export-host'
-import { exportPlanOf, type ReelExportPlan } from '@craft-agent/shared/reel/export-job'
+import type { TimelineExportInput, TimelineExportResult } from '@craft-agent/shared/timeline/export-host'
+import { exportPlanOf, type TimelineExportPlan } from '@craft-agent/shared/timeline/export-job'
 
-export interface EditExportJob extends ReelExportPlan {
+export interface EditExportJob extends TimelineExportPlan {
   /** The file's shape: MP4/WebM with picture, or a bare MP3 stream with sound only. */
   container: 'mp4' | 'webm' | 'mp3'
   /** Write the mixed sound only — no picture track, no frames (`.m4a` / `.mp3` / `.webm` audio). */
@@ -66,7 +66,7 @@ export function exportCut(job: EditExportJob): Promise<{
 }
 
 /** Everything a job needs but the two doors (bytes and progress) — the same shape either way. */
-interface EditExportRequest extends ReelExportPlan {
+interface EditExportRequest extends TimelineExportPlan {
   container: 'mp4' | 'webm' | 'mp3'
   audioOnly?: boolean
 }
@@ -75,7 +75,7 @@ interface EditExportRequest extends ReelExportPlan {
  * One cut into one file.
  *
  * The file is created before the encode starts, so a failed render leaves an obvious empty file
- * rather than nothing, and the directory is made on the way because `reels/exports/` may be new.
+ * rather than nothing, and the directory is made on the way because `timelines/exports/` may be new.
  * Chunks are written at their offsets: a muxer seeks, it does not only append.
  */
 async function writeCutToFile(
@@ -113,10 +113,10 @@ async function writeCutToFile(
 /**
  * The tool door: a whole cut at a path, with no renderer in the conversation.
  *
- * `reel_tool export` hands over the document; this flattens it with the same `exportPlanOf` the
+ * `timeline_tool export` hands over the document; this flattens it with the same `exportPlanOf` the
  * panel uses, so the file the agent renders is the file the person would have got.
  */
-export async function exportCutToFile(input: ReelExportInput): Promise<ReelExportResult> {
+export async function exportCutToFile(input: TimelineExportInput): Promise<TimelineExportResult> {
   const plan = exportPlanOf(input.document, input.pathOf, input.options)
   if (plan.clips.length === 0 && plan.overlays.length === 0) {
     return { ok: false, message: 'this cut is empty — there is nothing to render' }
@@ -141,10 +141,10 @@ export async function exportCutToFile(input: ReelExportInput): Promise<ReelExpor
  * A flattened plan → a file. The browser panel's door: it has the plan, not the document.
  *
  * `writeCutToFile` is the same writer the agent's export uses, so a film rendered from a webui tab
- * and one rendered by `reel_tool export` are the same encode with the same chunk offsets.
+ * and one rendered by `timeline_tool export` are the same encode with the same chunk offsets.
  */
 export async function exportPlanToFile(
-  plan: ReelExportPlan,
+  plan: TimelineExportPlan,
   request: { outPath: string; container: 'mp4' | 'webm' | 'mp3'; audioOnly?: boolean },
   options: { onProgress?: (ratio: number) => void; signal?: AbortSignal } = {},
 ): Promise<{ ok: boolean; path?: string; cancelled?: boolean; message?: string }> {
@@ -304,7 +304,7 @@ async function run(job: EditExportJob): Promise<{
  *
  * The page is a `file://` document; a `fetch(file://…)` is blocked there, so its sources arrive
  * through this handle instead. The panel's own export no longer comes through IPC: it is an RPC
- * call to whichever machine owns the files (see `reel:export`), which is the hub for a remote
+ * call to whichever machine owns the files (see `timeline:export`), which is the hub for a remote
  * window.
  */
 export function registerEditExportIpc(): void {

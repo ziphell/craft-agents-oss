@@ -25,10 +25,10 @@ export {
   isAllowedUrl,
   type ChromiumRendererOptions,
   type CodecSupport,
-  type ReelExportPageHooks,
-  type ReelExportPageJob,
-  type ReelSnapshotPageAnswer,
-  type ReelSnapshotPageJob,
+  type TimelineExportPageHooks,
+  type TimelineExportPageJob,
+  type TimelineSnapshotPageAnswer,
+  type TimelineSnapshotPageJob,
 } from './chromium.ts'
 export { OfficeOrigin, type OfficeAnswer, type OfficeOriginOptions } from './office-origin.ts'
 export { createDocumentAnswerer, type DocumentAnswerContext } from './document-answers.ts'

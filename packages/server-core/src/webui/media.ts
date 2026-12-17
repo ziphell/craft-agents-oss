@@ -14,7 +14,7 @@ import { stat } from 'node:fs/promises'
 import { extname, normalize, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
-import { isAllowedReelMedia } from '@craft-agent/shared/reel/media-allowlist'
+import { isAllowedTimelineMedia } from '@craft-agent/shared/timeline/media-allowlist'
 
 export const MEDIA_ROUTE = '/api/media'
 
@@ -71,7 +71,7 @@ export async function serveMediaRoute(request: Request, path: string): Promise<R
   } catch {
     return new Response('Not found.', { status: 404 })
   }
-  if (!isInsideRoot(file) && !isAllowedReelMedia(file)) {
+  if (!isInsideRoot(file) && !isAllowedTimelineMedia(file)) {
     return new Response('Media outside the workspace is not served.', { status: 403 })
   }
 

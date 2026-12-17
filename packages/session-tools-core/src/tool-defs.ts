@@ -19,7 +19,7 @@ import type { ToolResult } from './types.ts';
 
 // Handlers
 import { handleSubmitPlan } from './handlers/submit-plan.ts';
-import { handleReelTool } from './handlers/reel.ts';
+import { handleTimelineTool } from './handlers/timeline.ts';
 import { handleConfigValidate } from './handlers/config-validate.ts';
 import { handleSkillValidate } from './handlers/skill-validate.ts';
 import { handleMermaidValidate } from './handlers/mermaid-validate.ts';
@@ -321,11 +321,11 @@ export const UnderstandToolSchema = z.object({
   audio: z.boolean().optional().describe('false ignores the soundtrack.'),
 });
 
-export const ReelToolSchema = z.object({
+export const TimelineToolSchema = z.object({
   command: z.union([
     z.string(),
     z.array(z.string()),
-  ]).describe('Reel command as a string (e.g., "apply --ops @ops.json") or array. One command per call.'),
+  ]).describe('Timeline command as a string (e.g., "apply --ops @ops.json") or array. One command per call.'),
 });
 
 export const HtmlToolSchema = z.object({
@@ -895,9 +895,9 @@ no tree, and for showing a person.
 rotation closes the file and starts the next one. Without \`--wait\` it answers at the start and
 the end is reported to you later; with it, the answer already lists the files.`,
 
-  reel_tool: `The workspace's cuts — a timeline the person and you both edit, stored at <workspace>/reels/<slug>.reel. All conversations in the workspace share them.
+  timeline_tool: `The workspace's timelines — documents the person and you both edit, stored at <workspace>/timelines/<slug>/index.tlml.html. All conversations share them.
 
-Commands: list · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] [--clip <id> [--edge first|last]] · export [--out <path>] [--preset <id[,id]>] [--width/--height/--fps/--bitrate <kbps>/--quality] [--status [<id>]] · subtitles [--track <id>] [--out <path>] · subtitles --auto [--track <id>] [--clip <id> | --src <path>] · voice --text "…" (TTS → audio) · fcpxml [--out <path>] · apply --ops <json|@file>.
+Commands: list · check · vocabulary · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] · storyboard · poster · preview · export [--preset <id[,id]>] [--status] · subtitles [--track <id>] [--out <path>] · subtitles --auto [--clip <id>|--src <path>] · voice --text "…" (TTS) · fcpxml [--out <path>] · apply --ops <json|@file>.
 
 A clip is { id, src, start, in, duration }: src is absolute (relative paths resolve against the conversation folder), start is its timeline position, in/duration the source window; omit duration and the host reads it. Tracks are video/audio/caption/text/graphics; the last three own items (caption cues, titles/花字, PiP), and later tracks paint above earlier ones.
 
@@ -905,7 +905,7 @@ Beat-synced cuts: \`beats --src <path> --clip <id> --json\` gives BPM and beat/d
 
 Read first: state prints settings, duration, and every clip/item id. apply writes against the revision you read; a stale one is refused. One call is one batch of 1–50 ops, all or nothing. An open panel takes a new revision as one undo step.
 
-\`reel_tool help\` is the compact reference — commands, units, op groups, transition rules; \`reel_tool help all\` lists every op shape and field.`,
+\`timeline_tool help\` is the compact reference — commands, units, op groups, transition rules; \`timeline_tool help all\` lists every op shape and field.`,
   asr_tool: `Read an audio or video file into words. One command per call.
 
 \`transcribe <audio> [--out <path>] [--format text|srt|json] [--language auto|zh|en|ja|ko|yue]\` — the words. Without \`--out\` the reply is text by default, or SRT/JSON when \`--format\` asks for it; \`--out\` writes them, and the name decides (.txt, .md, .srt, .json) unless \`--format\` overrides.
@@ -1312,8 +1312,8 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'xmind_tool', description: TOOL_DESCRIPTIONS.xmind_tool, inputSchema: XmindToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // HTML tool (backend — the element vocabulary the visual editor patches by)
   { name: 'html_tool', description: TOOL_DESCRIPTIONS.html_tool, inputSchema: HtmlToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
-  // Reel tool (registry — a cut is a file; this reads and writes it without an editor open)
-  { name: 'reel_tool', description: TOOL_DESCRIPTIONS.reel_tool, inputSchema: ReelToolSchema, executionMode: 'registry', safeMode: 'allow', handler: handleReelTool },
+  // Timeline tool (registry — a cut is a file; this reads and writes it without an editor open)
+  { name: 'timeline_tool', description: TOOL_DESCRIPTIONS.timeline_tool, inputSchema: TimelineToolSchema, executionMode: 'registry', safeMode: 'allow', handler: handleTimelineTool },
   // Markdown tool (backend — the same block vocabulary the editor saves by)
   { name: 'markdown_tool', description: TOOL_DESCRIPTIONS.markdown_tool, inputSchema: MarkdownToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // Document tool (backend-specific — file-level; the GenOffice command line does the work)
@@ -1358,7 +1358,7 @@ export interface SessionToolFilterOptions {
    * Whether this conversation is bound to a project.
    *
    * No longer gates any tool: cuts moved to the workspace store (like tweaks), so a conversation
-   * without a project is still offered `reel_tool`. Kept for callers that already pass it.
+   * without a project is still offered `timeline_tool`. Kept for callers that already pass it.
    */
   hasProject?: boolean;
   /**

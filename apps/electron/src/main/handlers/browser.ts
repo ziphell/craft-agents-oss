@@ -74,7 +74,9 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
   const anchorBoundsOf = (ctx: { clientId?: string; webContentsId?: number | null }) => {
     if (typeof ctx.webContentsId !== 'number') return undefined
     if (ctx.clientId && !(server.isLocalClient?.(ctx.clientId) ?? true)) return undefined
-    const opener = windowManager?.getWindowByWebContentsId(ctx.webContentsId)
+    const opener = typeof windowManager?.getWindowByWebContentsId === 'function'
+      ? windowManager.getWindowByWebContentsId(ctx.webContentsId)
+      : undefined
     if (!opener || opener.isDestroyed()) return undefined
     // A minimised window reports the corner it was parked at, not the place it occupies.
     return opener.isMinimized() ? opener.getNormalBounds() : opener.getBounds()

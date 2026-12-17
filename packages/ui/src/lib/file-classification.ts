@@ -13,7 +13,7 @@
  * not: a page belongs in the workspace's browser window, opened from its own path — see
  * `useLinkInterceptor`, which is the only thing that reads this.
  */
-export type FilePreviewType = 'image' | 'code' | 'markdown' | 'json' | 'text' | 'pdf' | 'drawio' | 'xmind' | 'html' | 'office' | 'reel'
+export type FilePreviewType = 'image' | 'code' | 'markdown' | 'json' | 'text' | 'pdf' | 'drawio' | 'xmind' | 'html' | 'office' | 'timeline'
 
 export interface FileClassification {
   /** The preview type, or null if no in-app preview is available */
@@ -148,7 +148,7 @@ function getExtension(filePath: string): string {
  * Classify a file path by extension to determine how clicking it is opened.
  *
  * Priority order when an extension matches multiple sets (e.g. svg):
- * reel > image > markdown > json > code > text > pdf > drawio > html > office
+ * timeline > image > markdown > json > code > text > pdf > drawio > html > office
  *
  * `canPreview` means "the app opens this itself" — for every type but `html` that is an
  * overlay here, and for `html` it is the browser window (`useLinkInterceptor` decides).
@@ -157,8 +157,8 @@ export function classifyFile(filePath: string): FileClassification {
   const ext = getExtension(filePath)
   if (!ext) return { type: null, canPreview: false }
 
-  // A cut is ours: its own type, so no generic JSON editor offers to rewrite a timeline.
-  if (ext === 'reel')               return { type: 'reel', canPreview: true }
+  // A timeline bundle's source (`index.tlml.html`) opens in the timeline editor, not as a page.
+  if (/(^|[\\/])index\.tlml\.html$/i.test(filePath)) return { type: 'timeline', canPreview: true }
   if (IMAGE_EXTENSIONS.has(ext))    return { type: 'image', canPreview: true }
   if (MARKDOWN_EXTENSIONS.has(ext)) return { type: 'markdown', canPreview: true }
   if (JSON_EXTENSIONS.has(ext))     return { type: 'json', canPreview: true }

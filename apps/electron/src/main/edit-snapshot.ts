@@ -15,14 +15,14 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { renderClipsOf, renderItemsOf } from '@craft-agent/shared/reel/render-clips'
-import type { ReelSnapshotInput, ReelSnapshotResult } from '@craft-agent/shared/reel/snapshot'
+import { renderClipsOf, renderItemsOf } from '@craft-agent/shared/timeline/render-clips'
+import type { TimelineSnapshotInput, TimelineSnapshotResult } from '@craft-agent/shared/timeline/snapshot'
 import type { SnapshotAnswer, SnapshotJob } from './edit-snapshot-page'
 
 /** Decoding a 4K source frame is seconds, not milliseconds; a hang is what this bounds. */
 const SNAPSHOT_TIMEOUT_MS = 20_000
 
-export async function snapshotCut(input: ReelSnapshotInput): Promise<ReelSnapshotResult> {
+export async function snapshotCut(input: TimelineSnapshotInput): Promise<TimelineSnapshotResult> {
   const pageScript = join(__dirname, 'edit-snapshot-page.js')
   if (!existsSync(pageScript)) {
     return { ok: false, message: 'the snapshot page is missing from this build' }

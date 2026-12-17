@@ -97,7 +97,7 @@ import {
   type FileLinkClick,
 } from '@craft-agent/ui'
 import { useLinkInterceptor, type FilePreviewState } from '@/hooks/useLinkInterceptor'
-import { ReelPreviewOverlay } from '@/components/edit/ReelPreviewOverlay'
+import { TimelinePreviewOverlay } from '@/components/edit/TimelinePreviewOverlay'
 import { MediaPreviewOverlay } from '@/components/preview/MediaPreviewOverlay'
 import { fileEditorRequestAtom } from '@/atoms/file-editor'
 import { shouldOpenLinkInAppBrowser, shouldOpenFileInAppBrowser } from '@/lib/open-in-app-browser'
@@ -1032,6 +1032,14 @@ export default function App() {
     if (appState !== 'ready') return
 
     window.electronAPI.getWorkspaces().then(setWorkspaces)
+    // Load app-level theme
+    window.electronAPI.getAppTheme().then(setAppTheme)
+
+    // A file's own window is a preview, not a workspace: sessions, model connections, drafts and
+    // startup toasts are the workspace window's work. Doing it here would compete with the one
+    // surface this window exists to show (and make a diagram's first draw stutter).
+    if (isFileWindow) return
+
     window.electronAPI.getNotificationsEnabled().then(setNotificationsEnabled).catch(() => {})
 
     // Show actionable toast for missing system dependencies (Windows only)
@@ -1061,9 +1069,7 @@ export default function App() {
         sessionDraftsRef.current = new Map(Object.entries(drafts))
       }
     })
-    // Load app-level theme
-    window.electronAPI.getAppTheme().then(setAppTheme)
-  }, [appState, loadSessionsFromServer, resolveDefaultConnectionSlug])
+  }, [appState, loadSessionsFromServer, resolveDefaultConnectionSlug, isFileWindow])
 
   // Subscribe to theme change events (live updates when theme.json changes)
   useEffect(() => {
@@ -2125,7 +2131,12 @@ export default function App() {
     const confirmed = window.confirm(
       t(verdict.reason === 'sensitive' ? 'linkMenu.confirmSensitive' : 'linkMenu.confirmOutside', { path: resolved }),
     )
-    if (confirmed) markPathConfirmed(resolved)
+    if (confirmed) {
+      markPathConfirmed(resolved)
+      // The action that follows is handed the path the caller passed, which may be spelled a
+      // little differently from what the probe resolved; both spellings are the same answer.
+      if (resolved !== path) markPathConfirmed(path)
+    }
     return confirmed
   }, [t])
 
@@ -2170,7 +2181,9 @@ export default function App() {
         return
       }
       try {
-        await window.electronAPI.showInFolder(path)
+        // Revealing only opens the containing folder — it neither reads nor runs the file, and the
+        // menu choice is already the person's own action, so no boundary confirmation applies here.
+        await window.electronAPI.showInFolder(path, true)
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error'
         console.error('Failed to show in folder:', error)
@@ -2251,7 +2264,9 @@ export default function App() {
       return
     }
     try {
-      await window.electronAPI.copyFileToClipboard(path)
+      // Copying a file only puts its path on the clipboard (a file-manager paste target); the
+      // file's bytes are never read here, so an explicit menu choice needs no boundary confirmation.
+      await window.electronAPI.copyFileToClipboard(path, true)
       toast.success(t('toast.fileCopied'))
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
@@ -2286,15 +2301,16 @@ export default function App() {
       toast.info(t('toast.fileOnServer'))
       return
     }
+    if (!(await confirmPathForAction(path))) return
     try {
-      await window.electronAPI.copyImageToClipboard(path)
+      await window.electronAPI.copyImageToClipboard(path, isPathConfirmed(path))
       toast.success(t('toast.imageCopied'))
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error'
       console.error('Failed to copy image:', error)
       toast.error(t('toast.failedToCopyImage'), { description: message })
     }
-  }, [isRemoteWindow, t])
+  }, [confirmPathForAction, isRemoteWindow, t])
 
   /**
    * Copy a picture the document names online. The download happens in main (`net.fetch`), because
@@ -2423,6 +2439,18 @@ export default function App() {
     }
     if (!fileWindowSeenRef.current) return
     void window.electronAPI.closeWindow().catch(() => undefined)
+  }, [isFileWindow, linkInterceptor.previewState])
+
+  // Tell main the preview is on screen so the window is shown at the file, not at a blank first
+  // frame. Two frames: one for the commit to paint, one after it has.
+  React.useEffect(() => {
+    if (!isFileWindow || !linkInterceptor.previewState) return
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        window.electronAPI.fileWindowReady?.()
+      })
+    })
+    return () => cancelAnimationFrame(frame)
   }, [isFileWindow, linkInterceptor.previewState])
 
   const handleOpenFile = linkInterceptor.handleOpenFile
@@ -2871,8 +2899,18 @@ export default function App() {
   // Platform actions for @craft-agent/ui components (overlays, etc.)
   // Memoized to prevent re-renders when these callbacks don't change
   // NOTE: Must be defined before early returns to maintain consistent hook order
+  const openFileInWindow = useCallback((path: string) => {
+    if (isWebUI || !windowWorkspaceId) return
+    void window.electronAPI.openFileWindow(windowWorkspaceId, path).catch((err: unknown) => {
+      console.error('Failed to open file window:', err)
+    })
+  }, [isWebUI, windowWorkspaceId])
+
   const platformActions = useMemo(() => ({
     onOpenFile: handleOpenFile,
+    // A file's own window is already that preview: offering "open in its own window" there
+    // would only be a menu row that does nothing.
+    onOpenFileInWindow: isWebUI || isFileWindow ? undefined : openFileInWindow,
     // The platform callback has no conversation of its own; the chat page supplies its own
     // wrapper when a link needs one.
     onOpenUrl: (url: string, click?: import('@craft-agent/ui').FileLinkClick) =>
@@ -2886,17 +2924,17 @@ export default function App() {
     onReadFileDataUrl: (path: string) => window.electronAPI.readFileDataUrl(path, isPathConfirmed(path)),
     // Read file as binary Uint8Array (used by PDF preview blocks)
     onReadFileBinary: (path: string) => window.electronAPI.readFileBinary(path, isPathConfirmed(path)),
-    // The origin a preview's folder is served at, for the document's `<base>` (relative references).
-    // The desktop's main process hands out a `craft-local://` label; a browser tab has no such
-    // scheme, so the hub serves the same folder on its own origin (`/api/html/…`) and that address
-    // is the base — the arrangement `/drawio` and `/office` already use here.
+    // The hub serves a previewed page's folder on its own origin (`/api/html/…`), which is the
+    // base a browser tab needs; a desktop window loads the file directly and has no origin to ask
+    // for.
+    isDesktopApp: !isWebUI && !isRemoteWindow,
     onGetHtmlOrigin: isWebUI
       ? async (path: string) => {
           const folder = previewFolderOf(path)
           if (!folder) return null
           return `${window.location.origin}${HTML_PREVIEW_ROUTE_BASE}/${encodePreviewFolder(folder)}`
         }
-      : (path: string) => window.electronAPI.getHtmlOrigin(path),
+      : undefined,
     // Write file contents as UTF-8 string (a file the person is editing in place)
     onWriteFile: (path: string, content: string) => window.electronAPI.writeFile(path, content),
     // Write bytes (the office editors hand back a docx/xlsx/pptx, which is an archive, not text)
@@ -2980,7 +3018,8 @@ export default function App() {
     onOfficeFileWritten: (callback: (path: string) => void) => window.electronAPI.onOfficeFileWritten(callback),
     // Reveal a file in the system file manager (Finder on macOS, Explorer on Windows, etc.)
     onRevealInFinder: (path: string) => {
-      window.electronAPI.showInFolder(path).catch(() => {})
+      // Same as the link menu's reveal: opening the container folder needs no confirmation.
+      window.electronAPI.showInFolder(path, true).catch(() => {})
     },
     // Platform-specific file manager name for UI labels
     fileManagerName: getFileManagerName(),
@@ -2991,111 +3030,116 @@ export default function App() {
       setCaptionButtonsVisible(visible)
       window.electronAPI.setTrafficLightsVisible(visible)
     },
-  }), [handleOpenFile, handleOpenUrl, openFileInBrowser, openFileInAppBrowser, openFileInSystemBrowser, linkInterceptor.openFileExternal, sendHtmlSelectionToChat, isRemoteWindow])
+  }), [handleOpenFile, handleOpenUrl, openFileInBrowser, openFileInAppBrowser, openFileInSystemBrowser, linkInterceptor.openFileExternal, sendHtmlSelectionToChat, isRemoteWindow, isFileWindow])
 
-  // Loading state - show splash screen
-  if (appState === 'loading') {
-    return <SplashScreen isExiting={false} />
-  }
+  // A file's own window previews one file and nothing else: it skips the startup screens and the
+  // splash, which would otherwise cover the preview with a boot animation and hold it back until
+  // sessions load — the flash/flash-and-jump you saw when opening a preview in its own window.
+  if (!isFileWindow) {
+    // Loading state - show splash screen
+    if (appState === 'loading') {
+      return <SplashScreen isExiting={false} />
+    }
 
-  // Reauth state - session expired, need to re-login
-  // ModalProvider + WindowCloseHandler ensures X button works on Windows
-  if (appState === 'reauth') {
-    return (
-      <DismissibleLayerProvider>
-        <ModalProvider>
-          <WindowCloseHandler />
-          <ReauthScreen
-            onLogin={handleReauthLogin}
-            onReset={handleReauthReset}
-          />
-          <ResetConfirmationDialog
-            open={showResetDialog}
-            onConfirm={executeReset}
-            onCancel={() => setShowResetDialog(false)}
-          />
-        </ModalProvider>
-      </DismissibleLayerProvider>
-    )
-  }
+    // Reauth state - session expired, need to re-login
+    // ModalProvider + WindowCloseHandler ensures X button works on Windows
+    if (appState === 'reauth') {
+      return (
+        <DismissibleLayerProvider>
+          <ModalProvider>
+            <WindowCloseHandler />
+            <ReauthScreen
+              onLogin={handleReauthLogin}
+              onReset={handleReauthReset}
+            />
+            <ResetConfirmationDialog
+              open={showResetDialog}
+              onConfirm={executeReset}
+              onCancel={() => setShowResetDialog(false)}
+            />
+          </ModalProvider>
+        </DismissibleLayerProvider>
+      )
+    }
 
-  // Onboarding state
-  // ModalProvider + WindowCloseHandler ensures X button works on Windows
-  // (without this, the close IPC message has no listener and window stays open)
-  if (appState === 'onboarding') {
-    return (
-      <DismissibleLayerProvider>
-        <ModalProvider>
-          <WindowCloseHandler />
-          <OnboardingWizard
-            state={onboarding.state}
-            onContinue={onboarding.handleContinue}
-            onBack={onboarding.handleBack}
-            onSelectProvider={onboarding.handleSelectProvider}
-            onSkipSetup={onboarding.handleSkipSetup}
-            onSelectApiSetupMethod={onboarding.handleSelectApiSetupMethod}
-            onSubmitCredential={onboarding.handleSubmitCredential}
-            onSubmitLocalModel={onboarding.handleSubmitLocalModel}
-            onStartOAuth={onboarding.handleStartOAuth}
-            onFinish={onboarding.handleFinish}
-            isWaitingForCode={onboarding.isWaitingForCode}
-            onSubmitAuthCode={onboarding.handleSubmitAuthCode}
-            onCancelOAuth={onboarding.handleCancelOAuth}
-            copilotDeviceCode={onboarding.copilotDeviceCode}
-            onBrowseGitBash={onboarding.handleBrowseGitBash}
-            onUseGitBashPath={onboarding.handleUseGitBashPath}
-            onRecheckGitBash={onboarding.handleRecheckGitBash}
-            onClearError={onboarding.handleClearError}
-          />
-        </ModalProvider>
-      </DismissibleLayerProvider>
-    )
-  }
+    // Onboarding state
+    // ModalProvider + WindowCloseHandler ensures X button works on Windows
+    // (without this, the close IPC message has no listener and window stays open)
+    if (appState === 'onboarding') {
+      return (
+        <DismissibleLayerProvider>
+          <ModalProvider>
+            <WindowCloseHandler />
+            <OnboardingWizard
+              state={onboarding.state}
+              onContinue={onboarding.handleContinue}
+              onBack={onboarding.handleBack}
+              onSelectProvider={onboarding.handleSelectProvider}
+              onSkipSetup={onboarding.handleSkipSetup}
+              onSelectApiSetupMethod={onboarding.handleSelectApiSetupMethod}
+              onSubmitCredential={onboarding.handleSubmitCredential}
+              onSubmitLocalModel={onboarding.handleSubmitLocalModel}
+              onStartOAuth={onboarding.handleStartOAuth}
+              onFinish={onboarding.handleFinish}
+              isWaitingForCode={onboarding.isWaitingForCode}
+              onSubmitAuthCode={onboarding.handleSubmitAuthCode}
+              onCancelOAuth={onboarding.handleCancelOAuth}
+              copilotDeviceCode={onboarding.copilotDeviceCode}
+              onBrowseGitBash={onboarding.handleBrowseGitBash}
+              onUseGitBashPath={onboarding.handleUseGitBashPath}
+              onRecheckGitBash={onboarding.handleRecheckGitBash}
+              onClearError={onboarding.handleClearError}
+            />
+          </ModalProvider>
+        </DismissibleLayerProvider>
+      )
+    }
 
-  // Remote target unreachable — a remote window whose hub cannot be reached. Unlike onboarding,
-  // this is not a setup problem: the target is named, the failure is explained, and the person
-  // can either retry or keep working on this machine.
-  if (appState === 'remote-unreachable') {
-    return (
-      <DismissibleLayerProvider>
-        <ModalProvider>
-          <WindowCloseHandler />
-          <RemoteUnreachableScreen
-            target={remoteTarget}
-            connectionState={connectionState}
-            onRetry={handleReconnectTransport}
-            onSwitchToLocal={handleSwitchToLocalWorkspace}
-          />
-        </ModalProvider>
-      </DismissibleLayerProvider>
-    )
-  }
+    // Remote target unreachable — a remote window whose hub cannot be reached. Unlike onboarding,
+    // this is not a setup problem: the target is named, the failure is explained, and the person
+    // can either retry or keep working on this machine.
+    if (appState === 'remote-unreachable') {
+      return (
+        <DismissibleLayerProvider>
+          <ModalProvider>
+            <WindowCloseHandler />
+            <RemoteUnreachableScreen
+              target={remoteTarget}
+              connectionState={connectionState}
+              onRetry={handleReconnectTransport}
+              onSwitchToLocal={handleSwitchToLocalWorkspace}
+            />
+          </ModalProvider>
+        </DismissibleLayerProvider>
+      )
+    }
 
-  // Workspace picker — remote window with no hub workspace selected
-  if (appState === 'workspace-picker') {
-    return (
-      <DismissibleLayerProvider>
-        <ModalProvider>
-          <WindowCloseHandler />
-          <WorkspacePicker
-            onSelectWorkspace={async (id) => {
-              if (isRemoteWindow) {
-                // The hub had no workspace yet: this window takes the picked one, in place.
-                await window.electronAPI.switchRemoteWorkspace(id)
-              } else {
-                await window.electronAPI.switchWorkspace(id)
-              }
-              setWindowWorkspaceId(id)
-              setAppState('ready')
-            }}
-          />
-        </ModalProvider>
-      </DismissibleLayerProvider>
-    )
+    // Workspace picker — remote window with no hub workspace selected
+    if (appState === 'workspace-picker') {
+      return (
+        <DismissibleLayerProvider>
+          <ModalProvider>
+            <WindowCloseHandler />
+            <WorkspacePicker
+              onSelectWorkspace={async (id) => {
+                if (isRemoteWindow) {
+                  // The hub had no workspace yet: this window takes the picked one, in place.
+                  await window.electronAPI.switchRemoteWorkspace(id)
+                } else {
+                  await window.electronAPI.switchWorkspace(id)
+                }
+                setWindowWorkspaceId(id)
+                setAppState('ready')
+              }}
+            />
+          </ModalProvider>
+        </DismissibleLayerProvider>
+      )
+    }
   }
 
   // Show splash until exit animation completes
-  const showSplash = !splashHidden
+  const showSplash = !splashHidden && !isFileWindow
 
   // Ready state - main app with splash overlay during data loading
   return (
@@ -3197,6 +3241,7 @@ export default function App() {
             menu={linkInterceptor.linkMenu}
             onClose={linkInterceptor.closeLinkMenu}
             onPreview={linkInterceptor.previewFile}
+            onOpenFileInWindow={isWebUI || isFileWindow ? undefined : openFileInWindow}
             onOpenFileExternal={linkInterceptor.openFileExternal}
             onReveal={linkInterceptor.showInFolder}
             onCopyFile={copyFile}
@@ -3286,7 +3331,7 @@ class PreviewErrorBoundary extends React.Component<
  * - json → JSONPreviewOverlay
  * - drawio → DrawioOverlay (the diagram, drawn by the same window a `drawio-preview` block opens)
  * - html → HTMLPreviewOverlay (the page, drawn by the same window an `html-preview` block opens)
- * - reel → ReelPreviewOverlay (the timeline editor, for a `.reel` cut)
+ * - timeline → TimelinePreviewOverlay (the timeline editor, for a timeline source)
  *
  * File path badges with "Open" / "Reveal in {file manager}" menus are provided
  * automatically by PlatformContext — no per-overlay callback props needed.
@@ -3347,9 +3392,9 @@ function FilePreviewRenderer({
           kind={state.type}
         />
       )
-    case 'reel':
+    case 'timeline':
       return (
-        <ReelPreviewOverlay
+        <TimelinePreviewOverlay
           isOpen
           onClose={onClose}
           filePath={state.filePath}

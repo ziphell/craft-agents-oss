@@ -7,7 +7,7 @@
  *
  * Volcengine's one-way HTTP streaming route answers JSONL: `ready`, then `audio` events carrying
  * Base64 chunks, optional `alignment` events with word timestamps, and a final `final`. Chunks are
- * concatenated in order; the word times become the cue clock the reel tool can use.
+ * concatenated in order; the word times become the cue clock the timeline tool can use.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -523,7 +523,7 @@ async function synthesizeBailianStreaming(
 /**
  * One synthesis, streamed and reassembled.
  *
- * `enable_subtitle` is on because the reel tool wants the word clock: it is how a voice-over gets
+ * `enable_subtitle` is on because the timeline tool wants the word clock: it is how a voice-over gets
  * a real duration and, when asked, captions that line up with the speech. A provider that omits
  * alignment still returns audio; the caller then measures the file instead.
  */

@@ -6,13 +6,13 @@
  * third copy of the window code.
  *
  * **The page's scripts run.** They did not until 2026-11-02, and the reason they do now is that the
- * preview changed first: a page is served from its own folder at an origin of its own
- * (`html-origin.ts`), so a `html-preview` block and its full-screen reader are a page with an
- * address, its relative stylesheets resolved and its scripts running. A screenshot that still
- * refused them would photograph a skeleton no person ever sees — an ECharts chart, a Tailwind CDN
- * page or a `<script>-built table would be blank on the card and visible when opened. The window is
- * the same sandbox either way (`sandbox: true`, no node, no preload), so what the page can reach is
- * unchanged; what changes is that the picture is now the page.
+ * preview changed first: a page is loaded at its own address (`file://` in a desktop window, the
+ * hub's origin in a browser tab), so a `html-preview` block and its full-screen reader are a page
+ * with an address, its relative stylesheets resolved and its scripts running. A screenshot that
+ * still refused them would photograph a skeleton no person ever sees — an ECharts chart, a
+ * Tailwind CDN page or a `<script>-built table would be blank on the card and visible when opened.
+ * The window is the same sandbox either way (`sandbox: true`, no node, no preload), so what the
+ * page can reach is unchanged; what changes is that the picture is now the page.
  *
  * **So the wait is part of the job.** A scripted page is blank, then a skeleton, then content, and
  * `isPicture` accepts the skeleton (measured: a heading and a spinner are enough ink). Three waits

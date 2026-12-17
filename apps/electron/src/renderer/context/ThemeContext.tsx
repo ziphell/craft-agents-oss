@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef, useMemo, type ReactNode } from 'react'
+import React, { createContext, useContext, useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo, type ReactNode } from 'react'
 import * as storage from '@/lib/local-storage'
 import {
   resolveTheme,
@@ -283,8 +283,10 @@ export function ThemeProvider({
 
   // === DOM Effects (SINGLETON - all theme DOM manipulation happens here) ===
 
-  // Apply base theme class and data attributes
-  useEffect(() => {
+  // Apply base theme class and data attributes.
+  // Layout effects so the first paint already wears the theme — a new window (a file's own
+  // preview) has no splash covering it, and a moment of the wrong background reads as a flash.
+  useLayoutEffect(() => {
     const root = document.documentElement
 
     // Apply font
@@ -307,7 +309,7 @@ export function ThemeProvider({
 
   // Apply dark/light class and theme-specific DOM attributes
   // This runs when preset loads or mode changes
-  useEffect(() => {
+  useLayoutEffect(() => {
     const root = document.documentElement
 
     // Check if this is a dark-only theme (forces dark mode)
@@ -347,7 +349,7 @@ export function ThemeProvider({
   }, [presetTheme, resolvedMode, systemPreference, isScenic, resolvedTheme, isDarkFromMode])
 
   // Inject CSS variables
-  useEffect(() => {
+  useLayoutEffect(() => {
     const styleId = 'craft-theme-overrides'
     let styleEl = document.getElementById(styleId) as HTMLStyleElement | null
 

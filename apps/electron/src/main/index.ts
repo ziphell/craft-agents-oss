@@ -132,8 +132,8 @@ import { writeOfficePagePng } from './office-page-capture'
 import { writeWebPageShot } from './capture-web-page'
 import { writeMarkdownShot } from './markdown-poster'
 import { installPosterBridge } from './poster-bridge'
-import { registerHtmlOrigin } from './html-origin'
-import { previewFileNameOf, previewFolderOf } from '@craft-agent/shared/html-preview'
+import { registerTimelineOrigin } from './timeline-origin'
+import { htmlFileUrl } from '@craft-agent/shared/html-preview'
 import { createCreationThumbnailer } from './creation-thumbnailer'
 import { creationVersionDir } from './creation-versions'
 import { creationIndexDir } from './creation-index'
@@ -175,15 +175,16 @@ import { bearerToken } from '@craft-agent/server-core/transport'
 import { validateGitBashPath, checkVCRedistInstalled, ensureWindowsTmpAlias } from '@craft-agent/server-core/services'
 import { registerEditExportIpc } from './edit-export'
 import { configureRemoteMediaTargets } from './media-host'
-import { reelExportJobs } from './edit-export-jobs'
-import { probeReelSources } from '@craft-agent/shared/reel/probe-node'
+import { timelineExportJobs } from './edit-export-jobs'
+import { probeTimelineSources } from '@craft-agent/shared/timeline/probe-node'
 import { snapshotCut } from './edit-snapshot'
-import { readReelAudio } from './edit-audio'
-import { setReelSnapshot } from '@craft-agent/shared/reel/snapshot'
-import { setReelAudio } from '@craft-agent/shared/reel/audio'
-import { setReelJianyingHost } from '@craft-agent/shared/reel/jianying-host'
-import { setReelExportHost } from '@craft-agent/shared/reel/export-host'
-import { setReelProbe } from '@craft-agent/shared/reel/probe'
+import { readTimelineAudio } from './edit-audio'
+import { setTimelineSnapshot } from '@craft-agent/shared/timeline/snapshot'
+import { setTimelineAudio } from '@craft-agent/shared/timeline/audio'
+import { setTimelineJianyingHost } from '@craft-agent/shared/timeline/jianying-host'
+import { setTimelineExportHost } from '@craft-agent/shared/timeline/export-host'
+import { setTimelineProbe } from '@craft-agent/shared/timeline/probe'
+import { setTimelineCraftOriginResolver, setTimelinePreviewOriginResolver } from '@craft-agent/shared/timeline/preview-host'
 import { setXmindRender } from '@craft-agent/shared/xmind'
 import { renderXmindPoster } from './xmind-render'
 import { installJianyingDraft, registerJianyingIpc } from './jianying-draft'
@@ -620,14 +621,11 @@ setXmindRender(async ({ bytes, sheet }) => {
 installPosterBridge()
 
 // A page, not a document: `html_tool shot` draws the file itself, with its scripts running, so what
-// the tool shows is what a person opening it sees. The address is the one the preview reads
-// (`html-origin.ts`) rather than a `file:` one — same page, but a module script or a `fetch` is
-// served instead of refused, so the picture is the page and not its skeleton.
+// the tool shows is what a person opening it sees. The address is the same `file://` URL the
+// desktop preview loads.
 setOfficeWebShot(async ({ path, width, height, outDir }) => {
-  const folder = previewFolderOf(path)
-  const name = previewFileNameOf(path)
-  if (!folder || !name) return []
-  const url = `${registerHtmlOrigin(folder)}/${encodeURIComponent(name)}`
+  const url = htmlFileUrl(path)
+  if (!url) return []
   return writeWebPageShot(url, outDir, { width, height }, 'page')
 })
 // A markdown file, drawn by the app's own renderer: the same window a poster uses, at the size
@@ -635,22 +633,25 @@ setOfficeWebShot(async ({ path, width, height, outDir }) => {
 setOfficeMarkdownShot(async ({ path, width, height, outDir }) =>
   writeMarkdownShot(path, outDir, { width, height }),
 )
-// A frame of a cut, for `reel_tool snapshot`: the same hidden window the exporter uses, minus the
+// A frame of a cut, for `timeline_tool snapshot`: the same hidden window the exporter uses, minus the
 // encoder. The tool layer has files but no canvas, so it asks through this seam.
-setReelSnapshot(snapshotCut)
-// The finished film, for `reel_tool export`: the encoder is a hidden window here, and the panel's
+setTimelineSnapshot(snapshotCut)
+// The finished film, for `timeline_tool export`: the encoder is a hidden window here, and the panel's
 // own Export button goes through the same `exportCutToFile`. The job map is what makes an encode
 // outlive the tool call — and what wakes the conversation when the file lands.
-setReelExportHost(reelExportJobs)
+setTimelineExportHost(timelineExportJobs)
 // `add_clip` may omit a duration; the host reads it from the container. Plain Node + MediaBunny,
 // so a batch of ten sources costs ten header reads instead of ten hidden windows.
-setReelProbe(probeReelSources)
-// `reel_tool beats` needs a decoder: a hidden window decodes the sound and answers a level
+setTimelineProbe(probeTimelineSources)
+// `timeline_tool beats` needs a decoder: a hidden window decodes the sound and answers a level
 // envelope. The beat rule itself stays in shared code, so every host agrees on the grid.
-setReelAudio(readReelAudio)
-// `reel_tool jianying` builds the same draft the panel's export menu does; the installer owns the
+setTimelineAudio(readTimelineAudio)
+// `timeline_tool jianying` builds the same draft the panel's export menu does; the installer owns the
 // 剪映 draft folder and its scaffold, which only the app knows.
-setReelJianyingHost((request) => installJianyingDraft(request))
+setTimelineJianyingHost((request) => installJianyingDraft(request))
+// A timeline bundle opened in the app's browser window gets its own `craft-local://timeline-…`
+// origin, so the runtime and its relative assets need no HTTP server or login.
+setTimelineCraftOriginResolver((bundleDir) => registerTimelineOrigin(bundleDir))
 
 /**
  * A path that does not exist yet, by suffixing a counter: `report (1).pdf`.
@@ -1618,6 +1619,14 @@ app.whenReady().then(async () => {
       moduleSink = instance.wsServer.push.bind(instance.wsServer)
       moduleClientResolver = resolveClientId
 
+      // Browser timeline preview runs on this app's own HTTP hub when it is enabled; the browser
+      // window attaches the hub credential per request, so the page itself needs no login.
+      if (serverModeEnabled) {
+        const localHttpOrigin = `${tls ? 'https' : 'http'}://127.0.0.1:${instance.port}`
+        setTimelinePreviewOriginResolver(() => localHttpOrigin)
+        browserPaneManager?.setPreviewAuthResolver(() => ({ origin: localHttpOrigin, token: serverToken }))
+      }
+
       // -----------------------------------------------------------------------
       // Hub HTTP — the Web UI and protocol routes, on the RPC port.
       // -----------------------------------------------------------------------
@@ -2123,6 +2132,11 @@ app.whenReady().then(async () => {
      */
     ipcMain.handle('window:set-title', async (event, title: string | null) => {
       windowManager?.setWindowTitle(event.sender.id, typeof title === 'string' ? title : null)
+    })
+
+    // A file's own window waits for its preview to paint before it is shown.
+    ipcMain.on('window:file-window-ready', (event) => {
+      windowManager?.revealFileWindow(event.sender.id)
     })
 
     /** Reachability of every saved server, for the saved-servers list. */

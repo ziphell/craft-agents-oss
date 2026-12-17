@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { encodePreviewFolder, previewFileNameOf, previewFolderOf } from '../html-preview'
+import { encodePreviewFolder, htmlFileUrl, previewFileNameOf, previewFolderOf } from '../html-preview'
 
 /**
  * How a previewed file is addressed on a host that serves its folder.
@@ -34,5 +34,14 @@ describe('encodePreviewFolder', () => {
       expect(segment).toMatch(/^[A-Za-z0-9_-]+$/)
       expect(Buffer.from(segment, 'base64url').toString('utf8')).toBe(folder)
     }
+  })
+})
+
+describe('htmlFileUrl', () => {
+  it('builds a file URL that keeps spaces, # and non-ASCII names', () => {
+    expect(htmlFileUrl('/w/产物 页面.html')).toBe('file:///w/%E4%BA%A7%E7%89%A9%20%E9%A1%B5%E9%9D%A2.html')
+    expect(htmlFileUrl('C:\\Users\\Ryan\\a#b.html')).toBe('file:///C:/Users/Ryan/a%23b.html')
+    expect(htmlFileUrl('file:///already/there.html')).toBe('file:///already/there.html')
+    expect(htmlFileUrl('relative.html')).toBeNull()
   })
 })

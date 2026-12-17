@@ -34,7 +34,7 @@ import {
   MailOpen,
   FolderKanban,
   Wand2,
-  Scissors,
+  Clapperboard,
   Bookmark,
   Mail,
 } from "lucide-react"
@@ -138,7 +138,7 @@ import {
   isAutomationsNavigation,
   isProjectsNavigation,
   isTweaksNavigation,
-  isReelsNavigation,
+  isTimelinesNavigation,
   isCreationsNavigation,
   isBotNavigation,
   type NavigationState,
@@ -149,12 +149,12 @@ import { SkillsListPanel } from "./SkillsListPanel"
 import { AutomationsListPanel } from "../automations/AutomationsListPanel"
 import { ProjectsListPanel } from "./ProjectsListPanel"
 import { TweaksListPanel } from "./TweaksListPanel"
-import { ReelsListPanel } from "../reels/ReelsListPanel"
+import { TimelinesListPanel } from "../timelines/TimelinesListPanel"
 import { APP_EVENTS, AGENT_EVENTS, type AutomationFilterKind, AUTOMATION_TYPE_TO_FILTER_KIND } from "../automations/types"
 import { useAutomations } from "@/hooks/useAutomations"
 import { useProjects } from "@/hooks/useProjects"
 import { useTweaks } from "@/hooks/useTweaks"
-import { useReels } from "@/hooks/useReels"
+import { useTimelines } from "@/hooks/useTimelines"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog"
 import { PanelHeader } from "./PanelHeader"
 import { FabNewChat } from "./FabNewChat"
@@ -1145,20 +1145,20 @@ function AppShellContent({
 
   const { tweaks } = useTweaks(activeWorkspaceId)
   const {
-    reels,
-    selectedPath: selectedReelPath,
-    select: selectReel,
-    refresh: refreshReels,
-    create: createReel,
-    remove: deleteReel,
-  } = useReels(activeWorkspace?.rootPath)
+    timelines,
+    selectedPath: selectedTimelinePath,
+    select: selectTimeline,
+    refresh: refreshTimelines,
+    create: createTimeline,
+    remove: deleteTimeline,
+  } = useTimelines(activeWorkspace?.rootPath)
 
   // The agent writes the same workspace folder: re-read it when the view is entered, so a cut it
   // created in the conversation beside this one is in the list.
-  const onReelsView = isReelsNavigation(navState)
+  const onTimelinesView = isTimelinesNavigation(navState)
   React.useEffect(() => {
-    if (onReelsView) void refreshReels()
-  }, [onReelsView, refreshReels])
+    if (onTimelinesView) void refreshTimelines()
+  }, [onTimelinesView, refreshTimelines])
 
   const projectMenuOptions = useMemo(
     () => projects.map(p => ({ id: p.config.id, slug: p.config.slug, name: p.config.name, color: p.config.color })),
@@ -2113,9 +2113,9 @@ function AppShellContent({
     navigate(routes.view.tweaks())
   }, [])
 
-  // Handler for the workspace's 剪辑 view
-  const handleReelsClick = useCallback(() => {
-    navigate(routes.view.reels())
+  // Handler for the workspace's 时间线 view
+  const handleTimelinesClick = useCallback(() => {
+    navigate(routes.view.timelines())
   }, [])
 
   // Handler for creations view
@@ -2464,11 +2464,11 @@ function AppShellContent({
     }
     flattenTree(labelTree)
 
-    // 3. Sources, Skills, Projects, Reels, Tweaks, Pages, Automations, Settings (visual order)
+    // 3. Sources, Skills, Projects, Timelines, Tweaks, Pages, Automations, Settings (visual order)
     result.push({ id: 'nav:sources', type: 'nav', action: handleSourcesClick })
     result.push({ id: 'nav:skills', type: 'nav', action: handleSkillsClick })
     result.push({ id: 'nav:projects', type: 'nav', action: handleProjectsClick })
-    result.push({ id: 'nav:reels', type: 'nav', action: handleReelsClick })
+    result.push({ id: 'nav:timelines', type: 'nav', action: handleTimelinesClick })
     result.push({ id: 'nav:tweaks', type: 'nav', action: handleTweaksClick })
     result.push({ id: 'nav:creations', type: 'nav', action: handleCreationsClick })
     result.push({ id: 'nav:automations', type: 'nav', action: handleAutomationsClick })
@@ -2476,7 +2476,7 @@ function AppShellContent({
     result.push({ id: 'nav:whats-new', type: 'nav', action: handleWhatsNewClick })
 
     return result
-  }, [handleAllSessionsClick, handleFlaggedClick, handleArchivedClick, handleSessionStatusClick, effectiveSessionStatuses, handleLabelClick, labelConfigs, labelTree, viewConfigs, handleViewClick, handleSourcesClick, handleSkillsClick, handleProjectsClick, handleAutomationsClick, handleTweaksClick, handleReelsClick, handleCreationsClick, handleSettingsClick, handleWhatsNewClick])
+  }, [handleAllSessionsClick, handleFlaggedClick, handleArchivedClick, handleSessionStatusClick, effectiveSessionStatuses, handleLabelClick, labelConfigs, labelTree, viewConfigs, handleViewClick, handleSourcesClick, handleSkillsClick, handleProjectsClick, handleAutomationsClick, handleTweaksClick, handleTimelinesClick, handleCreationsClick, handleSettingsClick, handleWhatsNewClick])
 
   // Toggle folder expanded state
   const handleToggleFolder = React.useCallback((path: string) => {
@@ -2610,9 +2610,9 @@ function AppShellContent({
       return t("sidebar.allTweaks")
     }
 
-    // 剪辑 navigator
-    if (isReelsNavigation(navState)) {
-      return t("sidebar.allReels")
+    // 时间线 navigator
+    if (isTimelinesNavigation(navState)) {
+      return t("sidebar.allTimelines")
     }
 
     // Creations navigator
@@ -3041,15 +3041,15 @@ function AppShellContent({
                       onClick: handleCreationsClick,
                     },
                     {
-                      // The workspace's cuts — one row per `.reel` file; every conversation
+                      // The workspace's cuts — one row per timeline bundle; every conversation
                       // can open one, so the entry lives on the main sidebar rather than in a
                       // project's panel.
-                      id: "nav:reels",
-                      title: t("sidebar.reels"),
-                      label: String(reels.length),
-                      icon: Scissors,
-                      variant: isReelsNavigation(navState) ? "default" : "ghost",
-                      onClick: handleReelsClick,
+                      id: "nav:timelines",
+                      title: t("sidebar.timelines"),
+                      label: String(timelines.length),
+                      icon: Clapperboard,
+                      variant: isTimelinesNavigation(navState) ? "default" : "ghost",
+                      onClick: handleTimelinesClick,
                     },
                     {
                       id: "nav:tweaks",
@@ -3925,14 +3925,14 @@ function AppShellContent({
                     />
                   )}
                   {/* New clip — the same header affordance as “Add project” */}
-                  {isReelsNavigation(navState) && activeWorkspace && (
+                  {isTimelinesNavigation(navState) && activeWorkspace && (
                     <HeaderIconButton
                       icon={<Plus className="h-4 w-4" />}
-                      tooltip={t("reels.newReel")}
+                      tooltip={t("timelines.newTimeline")}
                       onClick={() => {
                         void (async () => {
-                          const path = await createReel()
-                          if (path) navigate(routes.view.reels())
+                          const path = await createTimeline()
+                          if (path) navigate(routes.view.timelines())
                         })()
                       }}
                     />
@@ -3984,24 +3984,24 @@ function AppShellContent({
                 selectedTweakSlug={isTweaksNavigation(navState) ? navState.details?.tweakSlug ?? null : null}
               />
             )}
-            {isReelsNavigation(navState) && (
-              /* 剪辑 List — one row per `.reel`; the timeline is in the content panel */
-              <ReelsListPanel
-                reels={reels}
-                selectedPath={selectedReelPath}
-                onSelect={selectReel}
+            {isTimelinesNavigation(navState) && (
+              /* 时间线 List — one row per timeline bundle; the timeline is in the content panel */
+              <TimelinesListPanel
+                timelines={timelines}
+                selectedPath={selectedTimelinePath}
+                onSelect={selectTimeline}
                 onNew={() => {
                   void (async () => {
-                    const path = await createReel()
-                    if (path) navigate(routes.view.reels())
+                    const path = await createTimeline()
+                    if (path) navigate(routes.view.timelines())
                   })()
                 }}
                 onAskAgent={(path, name) =>
-                  navigate(routes.action.newSession({ input: t('reels.askAgentPrompt', { name, path }) }))
+                  navigate(routes.action.newSession({ input: t('timelines.askAgentPrompt', { name, path }) }))
                 }
                 onDelete={(path, name) => {
-                  if (!window.confirm(t('reels.deleteConfirm', { name }))) return
-                  void deleteReel(path)
+                  if (!window.confirm(t('timelines.deleteConfirm', { name }))) return
+                  void deleteTimeline(path)
                 }}
               />
             )}

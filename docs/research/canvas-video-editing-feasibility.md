@@ -1,8 +1,8 @@
 # 画布视频剪辑 / 合成：BeefTV、Toonflow、MiniMax Design 的可移植性
 
 > **2026-11-07 状态更新**：本文是可移植性评估，不是最终方案。craft 已决定**自研时间线**：
-> 剪辑是项目里的 `reels/<slug>.reel`（`@craft-agent/shared/reel/document`），由 `EditSurface`
-> 读写、`reel_tool` 供 agent 修改；随包的 OpenReel 制品（`resources/openreel`、iframe 宿主、
+> 剪辑是工作区里的 `timelines/<slug>/index.tlml.html`（`@craft-agent/shared/timeline/document`），由 `EditSurface`
+> 读写、`timeline_tool` 供 agent 修改；随包的 OpenReel 制品（`resources/openreel`、iframe 宿主、
 > `/openreel/` 路由）已移除。下面关于 OpenReel 的建议仅作背景阅读。
 
 > 评估日期 2026-11-06，**第二版（修正第一版把 MiniMax 判成「自己不渲染」的错误）**。

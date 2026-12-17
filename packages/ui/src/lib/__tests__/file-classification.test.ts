@@ -27,8 +27,8 @@ describe('classifyFile', () => {
     expect(classifyFile('report.pdf').type).toBe('pdf')
   })
 
-  it('opens a cut in the timeline, not as generic JSON', () => {
-    expect(classifyFile('reels/预告.reel')).toEqual({ type: 'reel', canPreview: true })
+  it('opens a timeline source in the timeline, not as a page', () => {
+    expect(classifyFile('timelines/预告/index.tlml.html')).toEqual({ type: 'timeline', canPreview: true })
   })
 
   it('shows subtitles as text, since nothing draws cue syntax', () => {

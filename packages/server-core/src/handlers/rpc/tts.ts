@@ -3,7 +3,7 @@
  *
  * One provider (火山引擎 Seed TTS) with its own file and key, the same split recognition and
  * understanding use. The key never leaves the credential store; saving rewrites `tts.json`, and
- * the reel tool reads it at call time.
+ * the timeline tool reads it at call time.
  */
 
 import { mkdir, writeFile } from 'node:fs/promises'
@@ -20,7 +20,7 @@ import {
   writeTtsSecret,
   type TtsConfig,
 } from '@craft-agent/shared/media'
-import { probeReelSources } from '@craft-agent/shared/reel/probe-node'
+import { probeTimelineSources } from '@craft-agent/shared/timeline/probe-node'
 import { getWorkspaceAllowedDirs, validateFilePath } from '@craft-agent/server-core/handlers'
 import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { HandlerDeps } from '../handler-deps'
@@ -125,7 +125,7 @@ export function registerTtsHandlers(server: RpcServer, deps: HandlerDeps): void 
       let duration = synth.duration ?? 0
       if (!(duration > 0)) {
         try {
-          const [info] = await probeReelSources([safePath])
+          const [info] = await probeTimelineSources([safePath])
           duration = info?.duration ?? 0
         } catch {
           // The panel names the file when it cannot place it.

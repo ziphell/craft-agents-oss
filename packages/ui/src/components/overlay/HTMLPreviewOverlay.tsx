@@ -4,8 +4,8 @@
  * Uses PreviewOverlay as the base for consistent modal/fullscreen behavior.
  *
  * **A file is a page; a string is drawn.** When there is a file behind what is on screen, the
- * reading face is that file at the address its folder is served at (`HtmlDesignEditor` —
- * `craft-local://` on the desktop, the hub's `/api/html/…` in a browser tab): a real page, whose
+ * reading face is that file at its address (`HtmlDesignEditor` — `file://` in a desktop window,
+ * the hub's `/api/html/…` in a browser tab): a real page, whose
  * relative stylesheets, module scripts and `fetch` all mean what the file says, and which still
  * cannot reach the app. Only text with no file behind it (`html`), and a host that serves nothing,
  * fall back to a `srcDoc` frame — the document *drawn*, with no address of its own.
@@ -158,7 +158,7 @@ export function HTMLPreviewOverlay({
     },
     [controlledMode, onModeChange],
   )
-  const { onWriteFile } = usePlatform()
+  const { onWriteFile, isDesktopApp } = usePlatform()
 
   // Internal content cache (merges external + locally loaded)
   const [internalCache, setInternalCache] = React.useState<Record<string, string>>({})
@@ -227,24 +227,6 @@ export function HTMLPreviewOverlay({
     <div className="flex items-center gap-2">
       <ItemNavigator items={resolvedItems} activeIndex={activeIdx} onSelect={setActiveIdx} size="md" />
       <CopyButton content={activeContent || ''} label="Copy HTML" className="bg-background shadow-minimal" />
-      {/* The text of the page, beside the picture of it. A page editor can move a heading and
-          cannot correct a `<style>` block, an attribute or a comment — which is what the source is
-          for — and it is the same file either way (see `SourceFilePane`). Pressed means "this is
-          source", and pressing it again reads the page. */}
-      {canEdit && src && (
-        <button
-          type="button"
-          onClick={() => setMode(sources ? 'view' : 'source')}
-          title={sources ? t('preview.backToPreview') : t('preview.sourceMode')}
-          aria-label={sources ? t('preview.backToPreview') : t('preview.sourceMode')}
-          aria-pressed={sources}
-          className={HEADER_BUTTON_CLASS}
-        >
-          <Code2 className="w-4 h-4" />
-        </button>
-      )}
-      {/* Last before the close button, after everything that acts on the page — and in the same
-          place in both modes, which is what lets the switch be found without reading it. */}
       {canEdit && src && (
         <button
           type="button"
@@ -263,6 +245,22 @@ export function HTMLPreviewOverlay({
           className={HEADER_BUTTON_CLASS}
         >
           {editing ? <Eye className="w-4 h-4" /> : <Pencil className="w-4 h-4" />}
+        </button>
+      )}
+      {/* The text of the page, beside the picture of it. A page editor can move a heading and
+          cannot correct a `<style>` block, an attribute or a comment — which is what the source is
+          for — and it is the same file either way (see `SourceFilePane`). Pressed means "this is
+          source", and pressing it again reads the page. Sits right of the editor switch. */}
+      {canEdit && src && (
+        <button
+          type="button"
+          onClick={() => setMode(sources ? 'view' : 'source')}
+          title={sources ? t('preview.backToPreview') : t('preview.sourceMode')}
+          aria-label={sources ? t('preview.backToPreview') : t('preview.sourceMode')}
+          aria-pressed={sources}
+          className={HEADER_BUTTON_CLASS}
+        >
+          <Code2 className="w-4 h-4" />
         </button>
       )}
     </div>
@@ -327,6 +325,7 @@ export function HTMLPreviewOverlay({
             key={src}
             src={src}
             mode={editing ? 'inspect' : 'browse'}
+            protocol={isDesktopApp ? 'file' : 'origin'}
             onSaved={(next) => onSaved?.(src, next)}
           />
         ) : processedHtml ? (

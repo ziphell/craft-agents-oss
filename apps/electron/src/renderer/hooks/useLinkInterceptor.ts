@@ -137,13 +137,13 @@ interface OfficePreview {
 }
 
 /**
- * A cut (`.reel`), opened by the timeline editor.
+ * A timeline source (`index.tlml.html`), opened by the timeline editor.
  *
  * The document is read and written by that surface itself, so there is no content to carry here —
  * only the path, which is also the cut's identity.
  */
-interface ReelPreview {
-  type: 'reel'
+interface TimelinePreview {
+  type: 'timeline'
   filePath: string
 }
 
@@ -160,7 +160,7 @@ export type FilePreviewState =
   | XmindPreview
   | HTMLPreview
   | OfficePreview
-  | ReelPreview
+  | TimelinePreview
 
 // ── Hook options ───────────────────────────────────────────────────────────────
 // Callbacks injected by App.tsx so the hook doesn't depend on window.electronAPI directly.
@@ -315,8 +315,8 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     }
 
     // A cut is a timeline, not text: the editor loads and saves the document itself.
-    if (type === 'reel') {
-      setPreviewState({ type: 'reel', filePath })
+    if (type === 'timeline') {
+      setPreviewState({ type: 'timeline', filePath })
       return
     }
 
@@ -534,8 +534,8 @@ function buildInitialTextState(type: FilePreviewType, path: string): FilePreview
       return { type: 'xmind', filePath: path }
     case 'html':
       return { type: 'html', filePath: path, content: null }
-    case 'reel':
-      return { type: 'reel', filePath: path }
+    case 'timeline':
+      return { type: 'timeline', filePath: path }
     default:
       // Should never happen — image/pdf are set before this is called.
       return { type: 'text', filePath: path, content: null }

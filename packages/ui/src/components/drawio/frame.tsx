@@ -127,9 +127,11 @@ export function DrawioViewerShell({
   const { t, i18n } = useTranslation()
   const messageOrigin = drawioMessageOrigin(origin)
 
-  // A different document, page or theme invalidates the drawing: leaving the old one up would show
-  // an edit — or another page — as the picture from before it.
-  React.useEffect(() => setSvg(null), [xml, dark, pageId])
+  // A different document or page invalidates the drawing: leaving the old one up would show an edit
+  // — or another page — as the picture from before it. A theme change keeps the old picture until
+  // the new one arrives: the render message below replaces it, and blanking to "Loading" in between
+  // is a visible flash for a redraw that only changes colours.
+  React.useEffect(() => setSvg(null), [xml, pageId])
 
   React.useEffect(() => {
     const onMessage = (event: MessageEvent) => {

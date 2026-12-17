@@ -48,7 +48,7 @@ export interface BroadcastEventMap {
   /** A file the office hosts wrote: an agent's save, so a view of it knows the copy it drew is old. */
   [RPC_CHANNELS.office.FILE_WRITTEN]: [path: string]
   /** A cut is rendering: the encoder's own 0..1, sent to the client that started the job. */
-  [RPC_CHANNELS.reel.EXPORT_PROGRESS]: [progress: { jobId: string; ratio: number }]
+  [RPC_CHANNELS.timeline.EXPORT_PROGRESS]: [progress: { jobId: string; ratio: number }]
   [RPC_CHANNELS.llmConnections.CHANGED]: []
   [RPC_CHANNELS.permissions.DEFAULTS_CHANGED]: [value: null]
 

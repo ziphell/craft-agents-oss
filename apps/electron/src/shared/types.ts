@@ -924,6 +924,8 @@ export interface ElectronAPI {
   openSessionInNewWindow(workspaceId: string, sessionId: string): Promise<void>;
   /** Open a file in a window of its own, or focus the one already showing it. */
   openFileWindow(workspaceId: string, filePath: string): Promise<void>;
+  /** A file's own window has painted its preview; main can show the window now. */
+  fileWindowReady(): void;
   switchWorkspace(workspaceId: string): Promise<void>;
   closeWindow(): Promise<void>;
   confirmCloseWindow(): Promise<void>;
@@ -1192,11 +1194,6 @@ export interface ElectronAPI {
    * reading anything.
    */
   checkFilePath(path: string): Promise<PathCheckResult>;
-  /**
-   * The origin a document's own folder is served at, for a preview's `<base>`. Null where this
-   * host cannot serve one (the file is on another machine, or there is no file behind the text).
-   */
-  getHtmlOrigin(path: string): Promise<string | null>;
   /** Read an image file as a size-bounded preview data URL for lightweight thumbnail rendering. */
   readFilePreviewDataUrl(path: string, maxSize?: number): Promise<string>;
   /** Write UTF-8 content to a file. Bounded by this workspace's own folders. */
@@ -1211,10 +1208,10 @@ export interface ElectronAPI {
     data: Uint8Array,
     overwrite?: boolean,
   ): Promise<{ path: string }>;
-  /** Remove a cut (`reels/<slug>.reel`). Refuses every other file. */
+  /** Remove a timeline bundle (`timelines/<slug>/`). Refuses every other file. */
   deleteEdit(path: string): Promise<{ path: string }>;
   /** Let the media host serve media a person picked for a cut from outside the workspace. */
-  allowReelMedia(paths: string[]): Promise<void>;
+  allowTimelineMedia(paths: string[]): Promise<void>;
   openFileDialog(): Promise<string[]>;
   /**
    * Where to put a copy — `null` when the person cancelled.
@@ -1303,11 +1300,11 @@ export interface ElectronAPI {
   openFile(path: string, trusted?: boolean): Promise<void>;
   /** Open a file or folder as a `file://` page in the person's own browser. */
   openFileInSystemBrowser(path: string, trusted?: boolean): Promise<void>;
-  showInFolder(path: string): Promise<void>;
+  showInFolder(path: string, trusted?: boolean): Promise<void>;
   /** Put the file itself on the OS clipboard, as a file the file manager can paste. */
-  copyFileToClipboard(path: string): Promise<void>;
+  copyFileToClipboard(path: string, trusted?: boolean): Promise<void>;
   /** Put the image itself on the OS clipboard, as a picture other apps can paste. */
-  copyImageToClipboard(path: string): Promise<void>;
+  copyImageToClipboard(path: string, trusted?: boolean): Promise<void>;
   /** Download an http(s) picture and put it on the OS clipboard. */
   copyImageUrlToClipboard(url: string): Promise<void>;
 
@@ -2717,13 +2714,13 @@ export interface TweaksNavigationState {
 }
 
 /**
- * The 剪辑 (cuts) view — workspace-level `.reel` files.
+ * The 时间线 (cuts) view — workspace-level timeline bundles.
  *
  * Like Creations, one screen: the selected cut is view state rather than a route, because a file
  * name is not a URL segment. Every conversation can be on it; nothing here is project-scoped.
  */
-export interface ReelsNavigationState {
-  navigator: "reels";
+export interface TimelinesNavigationState {
+  navigator: "timelines";
   details: null;
   rightSidebar?: RightSidebarPanel;
 }
@@ -2764,7 +2761,7 @@ export type NavigationState =
   | AutomationsNavigationState
   | ProjectsNavigationState
   | TweaksNavigationState
-  | ReelsNavigationState
+  | TimelinesNavigationState
   | CreationsNavigationState
   | BotNavigationState;
 
@@ -2796,9 +2793,9 @@ export const isTweaksNavigation = (
   state: NavigationState,
 ): state is TweaksNavigationState => state.navigator === "tweaks";
 
-export const isReelsNavigation = (
+export const isTimelinesNavigation = (
   state: NavigationState,
-): state is ReelsNavigationState => state.navigator === "reels";
+): state is TimelinesNavigationState => state.navigator === "timelines";
 
 export const isCreationsNavigation = (
   state: NavigationState,
@@ -2845,8 +2842,8 @@ export const getNavigationStateKey = (state: NavigationState): string => {
     }
     return "tweaks";
   }
-  if (state.navigator === "reels") {
-    return "reels";
+  if (state.navigator === "timelines") {
+    return "timelines";
   }
   if (state.navigator === "creations") {
     return "creations";
@@ -2930,8 +2927,8 @@ export const parseNavigationStateKey = (
     return { navigator: "tweaks", details: null };
   }
 
-  // Handle the 剪辑 view (one screen, selected cut is view state)
-  if (key === "reels") return { navigator: "reels", details: null };
+  // Handle the 时间线 view (one screen, selected cut is view state)
+  if (key === "timelines") return { navigator: "timelines", details: null };
 
   // Handle creations (one screen, so the key is the whole state)
   if (key === "creations") return { navigator: "creations", details: null };

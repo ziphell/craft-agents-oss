@@ -1,0 +1,1940 @@
+/**
+ * The text source of a timeline: a restricted markup fragment compiled into an EditDocument.
+ *
+ * One timeline is one directory (`timelines/<slug>/`) whose source is `index.tlml.html` — an
+ * ordinary HTML document. The composition lives verbatim inside
+ * `<script type="text/tlml" id="timeline-source">…</script>`: `<track>` is a void HTML element and
+ * `<clip/>` is not a void one, so markup placed directly in the page is rewritten by the browser's
+ * HTML parser before any script can read it. Inside a `<script>` block the text is raw, so the
+ * browser runtime reads exactly what the file says.
+ *
+ * The vocabulary is closed and covers every field of EditDocument:
+ *   <timeline width height fps revision?>
+ *     <track kind="video|audio|caption|text|graphics" id? name? lang?
+ *            muted? solo? locked? hidden? ...style attrs>
+ *       <clip id? src at? in? for transition? x? y? scale? rotate? border-radius? opacity?
+ *             flip-x? volume? muted? fade-in? fade-out? speed? freeze? crop-x? crop-y? crop-w? crop-h?>
+ *         <keyframe at easing? x? y? scale? rotate? border-radius? opacity? flip-x?/>
+ *         <automation><gain at value/></automation>
+ *         <ducking source-track threshold reduction attack release hold-time/>
+ *         <effect preset? brightness? contrast? saturation? hue? blur?><region x y w h mode strength/></effect>
+ *         <audio-effect highpass? bass? mid? treble? compress? normalize? denoise?/>
+ *       </clip>
+ *       <cue id? at for ...overlay attrs>text</cue>       (caption tracks)
+ *       <title id? at for ...overlay attrs>text</title>   (text tracks)
+ *       <media id? at for src ...overlay attrs/>          (graphics tracks)
+ *     </track>
+ *     <marker id? at name?/>
+ *     <mask id? clip shape x? y? w? h? feather? expansion? inverted? opacity?>
+ *       <point x y/>
+ *       <mask-keyframe at x y w h opacity? easing?/>
+ *     </mask>
+ *   </timeline>
+ *
+ * Attribute names are CSS-shaped on purpose: an agent already knows `left`, `border-radius`,
+ * `font-size`, seconds and percentages. Anything outside the lists below is a validation issue
+ * with a hint — never silently ignored.
+ */
+
+import {
+  DEFAULT_SETTINGS,
+  isKeyframeEasing,
+  MAX_FPS,
+  MIN_FPS,
+  normalizeDocument,
+  TRANSITIONS,
+  type ClipTransition,
+  type ClipTransform,
+  type CropRect,
+  type EditDocument,
+  type EditMarker,
+  type EditMask,
+  type KeyframeEasing,
+  type MaskKeyframe,
+  type MaskPoint,
+  type MaskShape,
+  type TrackKind,
+  type TransformKeyframe,
+  type TransitionKind,
+} from './document.ts'
+import {
+  TEXT_ANIMATIONS,
+  TEXT_PRESETS,
+  isTextPreset,
+  type OverlayBox,
+  type OverlayFrame,
+  type TextAnimation,
+  type TextAnimationPreset,
+  type TextStyle,
+  type TextPreset,
+} from './overlay.ts'
+import { EFFECT_PRESETS, type BlurRegion, type BlurRegionMode, type ClipEffect, type EffectPreset } from './effects.ts'
+import type { AudioEffect } from './audio-effects.ts'
+import type { DuckingSettings, VolumePoint } from './ducking.ts'
+
+export const SOURCE_FORMAT = 'timeline-source@1'
+export const SOURCE_FILENAME = 'index.tlml.html'
+export const RUNTIME_FILENAME = 'timeline-runtime.js'
+export const MANIFEST_FILENAME = 'tl.json'
+/** The script block holding the raw timeline markup (`<track>`/`<clip>` cannot sit bare in HTML). */
+export const SOURCE_SCRIPT_TYPE = 'text/tlml'
+export const SOURCE_SCRIPT_ID = 'timeline-source'
+
+export type SourceSeverity = 'error' | 'warning'
+
+export interface SourceIssue {
+  severity: SourceSeverity
+  code: string
+  /** 1-based line in the source HTML, when it is known. */
+  line?: number
+  path?: string
+  message: string
+  hint?: string
+  example?: string
+}
+
+// ============================================================
+// Tokenizer — enough HTML for our subset, strict about structure
+// ============================================================
+
+interface RawTag {
+  name: string
+  attrs: Record<string, string>
+  selfClose: boolean
+  closing: boolean
+  line: number
+}
+
+type Token = { kind: 'tag'; tag: RawTag } | { kind: 'text'; text: string; line: number }
+
+function decodeEntities(value: string): string {
+  return value
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&')
+}
+
+function findTagEnd(html: string, from: number): number {
+  let quote: string | null = null
+  for (let index = from; index < html.length; index += 1) {
+    const ch = html[index]
+    if (quote) {
+      if (ch === quote) quote = null
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (ch === '>') {
+      return index
+    }
+  }
+  return -1
+}
+
+function tokenize(html: string): { tokens: Token[]; issues: SourceIssue[] } {
+  const tokens: Token[] = []
+  const issues: SourceIssue[] = []
+  let index = 0
+  let line = 1
+  const countLines = (text: string) => {
+    for (const ch of text) if (ch === '\n') line += 1
+  }
+
+  while (index < html.length) {
+    const lt = html.indexOf('<', index)
+    if (lt < 0) {
+      tokens.push({ kind: 'text', text: decodeEntities(html.slice(index)), line })
+      break
+    }
+    if (lt > index) {
+      const text = html.slice(index, lt)
+      tokens.push({ kind: 'text', text: decodeEntities(text), line })
+      countLines(text)
+    }
+    if (html.startsWith('<!--', lt)) {
+      const end = html.indexOf('-->', lt + 4)
+      const stop = end < 0 ? html.length : end + 3
+      countLines(html.slice(lt, stop))
+      index = stop
+      continue
+    }
+    if (html.startsWith('<!', lt)) {
+      const end = html.indexOf('>', lt)
+      const stop = end < 0 ? html.length : end + 1
+      countLines(html.slice(lt, stop))
+      index = stop
+      continue
+    }
+    const end = findTagEnd(html, lt + 1)
+    if (end < 0) {
+      issues.push({ severity: 'error', code: 'unterminated-tag', line, message: 'A `<` never closed with `>`.' })
+      break
+    }
+    const raw = html.slice(lt + 1, end)
+    countLines(html.slice(lt, end + 1))
+    const tagLine = line
+    index = end + 1
+    const match = /^(\/?)\s*([a-zA-Z][\w:-]*)([\s\S]*)$/.exec(raw)
+    if (!match) {
+      issues.push({ severity: 'error', code: 'bad-tag', line: tagLine, message: `Could not read the tag <${raw.slice(0, 24)}>.` })
+      continue
+    }
+    const closing = match[1] === '/'
+    const name = match[2]!.toLowerCase()
+    let rest = match[3] ?? ''
+    const selfClose = /\/\s*$/.test(rest)
+    if (selfClose) rest = rest.replace(/\/\s*$/, '')
+    const attrs: Record<string, string> = {}
+    const attrRe = /([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+    let am: RegExpExecArray | null
+    while ((am = attrRe.exec(rest))) {
+      attrs[am[1]!.toLowerCase()] = decodeEntities(am[2] ?? am[3] ?? am[4] ?? '')
+    }
+    tokens.push({ kind: 'tag', tag: { name, attrs, selfClose, closing, line: tagLine } })
+    const isSourceScript = name === 'script' && (attrs.type ?? '').toLowerCase() === SOURCE_SCRIPT_TYPE
+    if (!closing && !selfClose && (name === 'script' || name === 'style') && !isSourceScript) {
+      const closeRe = new RegExp(`</${name}\\s*>`, 'i')
+      const restHtml = html.slice(index)
+      const cm = closeRe.exec(restHtml)
+      const stop = cm ? index + cm.index + cm[0].length : html.length
+      countLines(html.slice(index, stop))
+      index = stop
+    }
+  }
+  return { tokens, issues }
+}
+
+// ============================================================
+// AST
+// ============================================================
+
+export interface SourceKeyframe {
+  attrs: Record<string, string>
+  line: number
+}
+
+export interface SourceGain {
+  attrs: Record<string, string>
+  line: number
+}
+
+export interface SourceDucking {
+  attrs: Record<string, string>
+  line: number
+}
+
+export interface SourceRegion {
+  attrs: Record<string, string>
+  line: number
+}
+
+export interface SourceEffect {
+  attrs: Record<string, string>
+  regions: SourceRegion[]
+  line: number
+}
+
+export interface SourceClip {
+  type: 'clip'
+  attrs: Record<string, string>
+  keyframes: SourceKeyframe[]
+  automation: SourceGain[]
+  ducking?: SourceDucking
+  effect?: SourceEffect
+  audioEffect?: { attrs: Record<string, string>; line: number }
+  line: number
+}
+
+export interface SourceTextItem {
+  type: 'cue' | 'title' | 'media'
+  attrs: Record<string, string>
+  text: string
+  line: number
+}
+
+export interface SourceTrack {
+  kind: string
+  attrs: Record<string, string>
+  items: (SourceClip | SourceTextItem)[]
+  line: number
+}
+
+export interface SourceMarker {
+  attrs: Record<string, string>
+  line: number
+}
+
+export interface SourcePoint {
+  attrs: Record<string, string>
+  line: number
+}
+
+export interface SourceMaskKeyframe {
+  attrs: Record<string, string>
+  line: number
+}
+
+export interface SourceMask {
+  attrs: Record<string, string>
+  points: SourcePoint[]
+  keyframes: SourceMaskKeyframe[]
+  line: number
+}
+
+export interface SourceTimelineAst {
+  attrs: Record<string, string>
+  tracks: SourceTrack[]
+  markers: SourceMarker[]
+  masks: SourceMask[]
+  line: number
+}
+
+export interface SourceParseResult {
+  ok: boolean
+  issues: SourceIssue[]
+  ast?: SourceTimelineAst
+}
+
+const TIMELINE_ATTRS = new Set(['width', 'height', 'fps', 'revision'])
+const STYLE_ATTRS = [
+  'font-family',
+  'font-size',
+  'color',
+  'align',
+  'bold',
+  'italic',
+  'stroke-color',
+  'stroke-width',
+  'background-color',
+  'shadow-color',
+  'shadow-blur',
+  'line-height',
+]
+const TRACK_ATTRS = new Set(['kind', 'id', 'name', 'lang', 'muted', 'solo', 'locked', 'hidden', ...STYLE_ATTRS])
+const CLIP_ATTRS = new Set([
+  'id', 'src', 'at', 'in', 'for', 'transition',
+  'x', 'y', 'scale', 'rotate', 'border-radius', 'opacity', 'flip-x',
+  'volume', 'muted', 'fade-in', 'fade-out',
+  'speed', 'freeze', 'crop-x', 'crop-y', 'crop-w', 'crop-h',
+])
+const KEYFRAME_ATTRS = new Set(['at', 'easing', 'x', 'y', 'scale', 'rotate', 'border-radius', 'opacity', 'flip-x'])
+const OVERLAY_ATTRS_LIST = [
+  'id', 'at', 'for', 'x', 'y', 'w', 'h', 'preset', 'opacity', 'volume', 'muted', 'in',
+  'animation', 'animation-in', 'animation-out', 'frame-width', 'frame-color', 'frame-radius',
+  ...STYLE_ATTRS,
+]
+const CUE_ATTRS = new Set(OVERLAY_ATTRS_LIST)
+const TITLE_ATTRS = new Set(OVERLAY_ATTRS_LIST)
+const MEDIA_ATTRS = new Set([...OVERLAY_ATTRS_LIST, 'src'])
+const AUTOMATION_ATTRS = new Set<string>([])
+const GAIN_ATTRS = new Set(['at', 'value'])
+const DUCKING_ATTRS = new Set(['source-track', 'threshold', 'reduction', 'attack', 'release', 'hold-time'])
+const EFFECT_ATTRS = new Set(['preset', 'brightness', 'contrast', 'saturation', 'hue', 'blur'])
+const REGION_ATTRS = new Set(['x', 'y', 'w', 'h', 'mode', 'strength'])
+const AUDIO_EFFECT_ATTRS = new Set(['highpass', 'bass', 'mid', 'treble', 'compress', 'normalize', 'denoise'])
+const MARKER_ATTRS = new Set(['id', 'at', 'name'])
+const MASK_ATTRS = new Set(['id', 'clip', 'shape', 'x', 'y', 'w', 'h', 'feather', 'expansion', 'inverted', 'opacity'])
+const POINT_ATTRS = new Set(['x', 'y'])
+const MASK_KEYFRAME_ATTRS = new Set(['at', 'x', 'y', 'w', 'h', 'opacity', 'easing'])
+const TRACK_KINDS = new Set<TrackKind>(['video', 'audio', 'caption', 'text', 'graphics'])
+
+const VOCABULARY_HINT =
+  'Inside <timeline>: <track>, <marker>, <mask>. Inside <track>: <clip>, <cue>, <title>, <media>. ' +
+  'Inside <clip>: <keyframe>, <automation>, <ducking>, <effect>, <audio-effect>.'
+
+function checkAttrs(
+  element: string,
+  attrs: Record<string, string>,
+  allowed: Set<string>,
+  line: number,
+  issues: SourceIssue[],
+): void {
+  for (const name of Object.keys(attrs)) {
+    if (allowed.has(name)) continue
+    issues.push({
+      severity: 'error',
+      code: 'unknown-attribute',
+      line,
+      message: `<${element}> has no attribute "${name}".`,
+      hint: `Allowed: ${[...allowed].join(', ')}.`,
+      example: `<${element} ${[...allowed][0] ?? 'id'}="…">`,
+    })
+  }
+}
+
+/** Parse the `<timeline>` element of an HTML document into an AST. */
+export function parseTimelineSource(html: string): SourceParseResult {
+  const { tokens, issues } = tokenize(html)
+  let index = tokens.findIndex((token) => token.kind === 'tag' && !token.tag.closing && token.tag.name === 'timeline')
+  if (index < 0) {
+    issues.push({
+      severity: 'error',
+      code: 'missing-timeline',
+      message: 'No <timeline> element was found in this source.',
+      hint: 'The source is an HTML file whose <timeline>…</timeline> element describes the timeline.',
+      example: '<timeline width="1080" height="1920" fps="30">…</timeline>',
+    })
+    return { ok: false, issues }
+  }
+
+  const root = (tokens[index] as { kind: 'tag'; tag: RawTag }).tag
+  checkAttrs('timeline', root.attrs, TIMELINE_ATTRS, root.line, issues)
+  const ast: SourceTimelineAst = { attrs: root.attrs, tracks: [], markers: [], masks: [], line: root.line }
+
+  let track: SourceTrack | null = null
+  let clip: SourceClip | null = null
+  let mask: SourceMask | null = null
+  let inAutomation = false
+  let inEffect: SourceEffect | null = null
+  let pendingText: {
+    type: 'cue' | 'title'
+    attrs: Record<string, string>
+    line: number
+    text: string
+    track: SourceTrack
+  } | null = null
+
+  const finishPendingText = () => {
+    if (!pendingText) return
+    pendingText.track.items.push({
+      type: pendingText.type,
+      attrs: pendingText.attrs,
+      text: pendingText.text,
+      line: pendingText.line,
+    })
+    pendingText = null
+  }
+
+  for (index += 1; index < tokens.length; index += 1) {
+    const token = tokens[index]!
+    if (token.kind === 'text') {
+      if (pendingText) pendingText.text += token.text
+      continue
+    }
+    const tag = token.tag
+    const name = tag.name
+
+    if (tag.closing) {
+      if (name === 'timeline') {
+        if (clip) {
+          issues.push({ severity: 'error', code: 'unclosed-clip', line: clip.line, message: 'A <clip> was not closed before </timeline>.' })
+        }
+        break
+      }
+      if (pendingText) {
+        if (name === pendingText.type) {
+          finishPendingText()
+          continue
+        }
+        issues.push({
+          severity: 'error',
+          code: 'unexpected-tag',
+          line: tag.line,
+          message: `<${pendingText.type}> only holds text — found </${name}> inside it.`,
+        })
+        finishPendingText()
+        continue
+      }
+      if (name === 'track') {
+        if (clip) {
+          issues.push({ severity: 'error', code: 'unclosed-clip', line: clip.line, message: 'A <clip> was not closed before </track>.' })
+          clip = null
+          inAutomation = false
+          inEffect = null
+        }
+        track = null
+        continue
+      }
+      if (name === 'clip') {
+        if (clip) {
+          clip = null
+          inAutomation = false
+          inEffect = null
+        } else {
+          issues.push({ severity: 'error', code: 'stray-closing-tag', line: tag.line, message: 'A </clip> has no matching <clip>.' })
+        }
+        continue
+      }
+      if (name === 'mask') {
+        if (mask) mask = null
+        else issues.push({ severity: 'error', code: 'stray-closing-tag', line: tag.line, message: 'A </mask> has no matching <mask>.' })
+        continue
+      }
+      if (name === 'automation') {
+        if (clip && inAutomation) inAutomation = false
+        else issues.push({ severity: 'error', code: 'stray-closing-tag', line: tag.line, message: 'A </automation> has no matching <automation>.' })
+        continue
+      }
+      if (name === 'effect') {
+        if (clip && inEffect) inEffect = null
+        else issues.push({ severity: 'error', code: 'stray-closing-tag', line: tag.line, message: 'A </effect> has no matching <effect>.' })
+        continue
+      }
+      if (name === 'cue' || name === 'title') {
+        issues.push({ severity: 'error', code: 'stray-closing-tag', line: tag.line, message: `A </${name}> has no matching <${name}>.` })
+        continue
+      }
+      if (
+        name === 'media' || name === 'keyframe' || name === 'region' || name === 'gain' ||
+        name === 'point' || name === 'mask-keyframe' || name === 'ducking' || name === 'audio-effect' || name === 'marker'
+      ) {
+        continue
+      }
+      issues.push({
+        severity: 'error',
+        code: 'unknown-element',
+        line: tag.line,
+        message: `Unexpected </${name}>.`,
+        hint: VOCABULARY_HINT,
+      })
+      continue
+    }
+
+    // ── opening and self-closing tags ─────────────────────────────────────────
+    if (pendingText) {
+      issues.push({
+        severity: 'error',
+        code: 'unexpected-tag',
+        line: tag.line,
+        message: `<${pendingText.type}> only holds text — found <${name}> inside it.`,
+      })
+      finishPendingText()
+      // fall through: handle the tag at its own level
+    }
+
+    if (name === 'track') {
+      if (track) {
+        issues.push({ severity: 'error', code: 'nested-track', line: tag.line, message: 'A <track> cannot contain another <track>.' })
+        continue
+      }
+      checkAttrs('track', tag.attrs, TRACK_ATTRS, tag.line, issues)
+      if (!tag.attrs.kind) {
+        issues.push({
+          severity: 'error',
+          code: 'track-kind-required',
+          line: tag.line,
+          message: '<track> needs kind="…".',
+          example: '<track kind="video">…</track>',
+          hint: `One of: ${[...TRACK_KINDS].join(', ')}.`,
+        })
+      } else if (!TRACK_KINDS.has(tag.attrs.kind as TrackKind)) {
+        issues.push({
+          severity: 'error',
+          code: 'unknown-track-kind',
+          line: tag.line,
+          message: `Unknown track kind "${tag.attrs.kind}".`,
+          hint: `Use one of: ${[...TRACK_KINDS].join(', ')}.`,
+        })
+      }
+      track = { kind: tag.attrs.kind ?? 'video', attrs: tag.attrs, items: [], line: tag.line }
+      ast.tracks.push(track)
+      continue
+    }
+
+    if (name === 'marker' || name === 'mask') {
+      if (track || clip || mask) {
+        issues.push({
+          severity: 'error',
+          code: 'element-misplaced',
+          line: tag.line,
+          message: `<${name}> belongs directly under <timeline>.`,
+          hint: VOCABULARY_HINT,
+        })
+        continue
+      }
+      if (name === 'marker') {
+        checkAttrs('marker', tag.attrs, MARKER_ATTRS, tag.line, issues)
+        if (tag.attrs.at === undefined) {
+          issues.push({
+            severity: 'error',
+            code: 'marker-at-required',
+            line: tag.line,
+            message: '<marker> needs at="…" (its time on the timeline).',
+            example: '<marker at="1.5s" name="chorus"/>',
+          })
+        }
+        ast.markers.push({ attrs: tag.attrs, line: tag.line })
+        continue
+      }
+      checkAttrs('mask', tag.attrs, MASK_ATTRS, tag.line, issues)
+      if (!tag.attrs.clip) {
+        issues.push({
+          severity: 'error',
+          code: 'mask-clip-required',
+          line: tag.line,
+          message: '<mask> needs clip="…" (the clip it masks).',
+          example: '<mask clip="clip-id" shape="rectangle" x="0.2" y="0.2" w="0.6" h="0.6"/>',
+        })
+      }
+      const node: SourceMask = { attrs: tag.attrs, points: [], keyframes: [], line: tag.line }
+      ast.masks.push(node)
+      if (!tag.selfClose) mask = node
+      continue
+    }
+
+    if (name === 'clip' || name === 'cue' || name === 'title' || name === 'media') {
+      if (!track) {
+        issues.push({ severity: 'error', code: 'element-outside-track', line: tag.line, message: `<${name}> belongs inside a <track>.` })
+        continue
+      }
+      if (name === 'clip') {
+        if (clip) {
+          issues.push({ severity: 'error', code: 'nested-clip', line: tag.line, message: 'A <clip> cannot contain another <clip>.', hint: 'Put each clip on the track, one after another.' })
+          continue
+        }
+        checkAttrs('clip', tag.attrs, CLIP_ATTRS, tag.line, issues)
+        if (!tag.attrs.src) {
+          issues.push({ severity: 'error', code: 'clip-src-required', line: tag.line, message: '<clip> needs a src="…" file.', example: '<clip src="assets/a.mp4" at="0s" for="4s"/>' })
+        }
+        if (!tag.attrs.for) {
+          issues.push({ severity: 'error', code: 'clip-duration-required', line: tag.line, message: '<clip> needs for="…" (how many seconds it occupies).', example: '<clip src="assets/a.mp4" at="0s" for="4s"/>', hint: 'Time units: 4s (seconds) or 120f (frames at the timeline fps).' })
+        }
+        if (track.kind === 'caption' || track.kind === 'text' || track.kind === 'graphics') {
+          issues.push({ severity: 'error', code: 'clip-on-item-track', line: tag.line, message: `<clip> cannot sit on a ${track.kind} track.`, hint: 'Clips belong on video or audio tracks.' })
+        }
+        const next: SourceClip = {
+          type: 'clip',
+          attrs: tag.attrs,
+          keyframes: [],
+          automation: [],
+          line: tag.line,
+        }
+        track.items.push(next)
+        if (!tag.selfClose) clip = next
+        continue
+      }
+
+      const attrSet = name === 'cue' ? CUE_ATTRS : name === 'title' ? TITLE_ATTRS : MEDIA_ATTRS
+      checkAttrs(name, tag.attrs, attrSet, tag.line, issues)
+      if (name === 'cue' && track.kind !== 'caption') {
+        issues.push({ severity: 'error', code: 'cue-on-wrong-track', line: tag.line, message: '<cue> belongs on a caption track.', hint: '<track kind="caption">…</track>' })
+      }
+      if (name === 'title' && track.kind !== 'text') {
+        issues.push({ severity: 'error', code: 'title-on-wrong-track', line: tag.line, message: '<title> belongs on a text track.', hint: '<track kind="text">…</track>' })
+      }
+      if (name === 'media' && track.kind !== 'graphics') {
+        issues.push({ severity: 'error', code: 'media-on-wrong-track', line: tag.line, message: '<media> belongs on a graphics track.', hint: '<track kind="graphics">…</track>' })
+      }
+      if (!tag.attrs.for) {
+        issues.push({ severity: 'error', code: 'item-duration-required', line: tag.line, message: `<${name}> needs for="…" (how long it stays on screen).`, example: `<${name} at="0s" for="2s">…</${name}>` })
+      }
+      if (!tag.attrs.at) {
+        issues.push({ severity: 'error', code: 'item-start-required', line: tag.line, message: `<${name}> needs at="…" (when it appears).`, example: `<${name} at="0s" for="2s">…</${name}>` })
+      }
+      if (name === 'media') {
+        if (!tag.attrs.src) {
+          issues.push({ severity: 'error', code: 'overlay-src-required', line: tag.line, message: '<media> needs a src="…" file.', example: '<media src="assets/pip.mp4" at="0s" for="3s" x="0.7" y="0.05" w="0.25" h="0.25"/>' })
+        }
+        track.items.push({ type: 'media', attrs: tag.attrs, text: '', line: tag.line })
+        continue
+      }
+      const pendingType: 'cue' | 'title' = name === 'cue' ? 'cue' : 'title'
+      if (tag.selfClose) {
+        track.items.push({ type: pendingType, attrs: tag.attrs, text: '', line: tag.line })
+      } else {
+        pendingText = { type: pendingType, attrs: tag.attrs, line: tag.line, text: '', track }
+      }
+      continue
+    }
+
+    if (name === 'keyframe') {
+      if (!clip) {
+        issues.push({ severity: 'error', code: 'keyframe-outside-clip', line: tag.line, message: '<keyframe> belongs inside a <clip>…</clip>.' })
+        continue
+      }
+      if (inEffect || inAutomation) {
+        issues.push({ severity: 'error', code: 'element-misplaced', line: tag.line, message: `<${name}> does not belong here.`, hint: VOCABULARY_HINT })
+        continue
+      }
+      checkAttrs('keyframe', tag.attrs, KEYFRAME_ATTRS, tag.line, issues)
+      if (!tag.attrs.at) {
+        issues.push({ severity: 'error', code: 'keyframe-at-required', line: tag.line, message: '<keyframe> needs at="…".', example: '<keyframe at="0s" scale="1.05"/>', hint: 'Clip-local seconds (0.5s, 30f) or a percentage (50%, 100%).' })
+      }
+      clip.keyframes.push({ attrs: tag.attrs, line: tag.line })
+      continue
+    }
+
+    if (name === 'automation') {
+      if (!clip || inEffect) {
+        issues.push({ severity: 'error', code: 'element-misplaced', line: tag.line, message: '<automation> belongs inside a <clip>…</clip>.', hint: '<clip …><automation><gain at="0.5s" value="0.4"/></automation></clip>' })
+        continue
+      }
+      checkAttrs('automation', tag.attrs, AUTOMATION_ATTRS, tag.line, issues)
+      if (!tag.selfClose) inAutomation = true
+      continue
+    }
+
+    if (name === 'gain') {
+      if (!clip || !inAutomation) {
+        issues.push({ severity: 'error', code: 'gain-outside-automation', line: tag.line, message: '<gain> belongs inside <automation>…</automation>.', example: '<automation><gain at="0.5s" value="0.4"/></automation>' })
+        continue
+      }
+      checkAttrs('gain', tag.attrs, GAIN_ATTRS, tag.line, issues)
+      if (tag.attrs.at === undefined) {
+        issues.push({ severity: 'error', code: 'gain-at-required', line: tag.line, message: '<gain> needs at="…" (clip-local seconds).', example: '<gain at="0.5s" value="0.4"/>' })
+      }
+      if (tag.attrs.value === undefined) {
+        issues.push({ severity: 'error', code: 'gain-value-required', line: tag.line, message: '<gain> needs value="…" (0–1).', example: '<gain at="0.5s" value="0.4"/>' })
+      }
+      clip.automation.push({ attrs: tag.attrs, line: tag.line })
+      continue
+    }
+
+    if (name === 'ducking') {
+      if (!clip || inEffect || inAutomation) {
+        issues.push({ severity: 'error', code: 'element-misplaced', line: tag.line, message: '<ducking> belongs inside a <clip>…</clip>.', hint: '<ducking source-track="dialogue-1" threshold="-30" reduction="0.6" attack="0.1" release="0.3" hold-time="0.2"/>' })
+        continue
+      }
+      checkAttrs('ducking', tag.attrs, DUCKING_ATTRS, tag.line, issues)
+      clip.ducking = { attrs: tag.attrs, line: tag.line }
+      continue
+    }
+
+    if (name === 'effect') {
+      if (!clip || inAutomation) {
+        issues.push({ severity: 'error', code: 'element-misplaced', line: tag.line, message: '<effect> belongs inside a <clip>…</clip>.', hint: '<effect brightness="0.95" contrast="1.1"/>' })
+        continue
+      }
+      checkAttrs('effect', tag.attrs, EFFECT_ATTRS, tag.line, issues)
+      const node: SourceEffect = clip.effect ?? { attrs: tag.attrs, regions: [], line: tag.line }
+      clip.effect = node
+      if (!tag.selfClose) inEffect = node
+      continue
+    }
+
+    if (name === 'region') {
+      if (!clip || !inEffect) {
+        issues.push({ severity: 'error', code: 'region-outside-effect', line: tag.line, message: '<region> belongs inside <effect>…</effect>.', example: '<effect><region x="0.1" y="0.1" w="0.3" h="0.2" mode="blur" strength="12"/></effect>' })
+        continue
+      }
+      checkAttrs('region', tag.attrs, REGION_ATTRS, tag.line, issues)
+      inEffect.regions.push({ attrs: tag.attrs, line: tag.line })
+      continue
+    }
+
+    if (name === 'audio-effect') {
+      if (!clip || inEffect || inAutomation) {
+        issues.push({ severity: 'error', code: 'element-misplaced', line: tag.line, message: '<audio-effect> belongs inside a <clip>…</clip>.', hint: '<audio-effect highpass="120" bass="3" compress="true"/>' })
+        continue
+      }
+      checkAttrs('audio-effect', tag.attrs, AUDIO_EFFECT_ATTRS, tag.line, issues)
+      clip.audioEffect = { attrs: tag.attrs, line: tag.line }
+      continue
+    }
+
+    if (name === 'point' || name === 'mask-keyframe') {
+      if (!mask) {
+        issues.push({
+          severity: 'error',
+          code: name === 'point' ? 'point-outside-mask' : 'mask-keyframe-outside-mask',
+          line: tag.line,
+          message: `<${name}> belongs inside <mask>…</mask>.`,
+        })
+        continue
+      }
+      if (name === 'point') {
+        checkAttrs('point', tag.attrs, POINT_ATTRS, tag.line, issues)
+        mask.points.push({ attrs: tag.attrs, line: tag.line })
+        continue
+      }
+      checkAttrs('mask-keyframe', tag.attrs, MASK_KEYFRAME_ATTRS, tag.line, issues)
+      if (!tag.attrs.at) {
+        issues.push({ severity: 'error', code: 'mask-keyframe-at-required', line: tag.line, message: '<mask-keyframe> needs at="…".', example: '<mask-keyframe at="0.5s" x="0.1" y="0.1" w="0.4" h="0.4"/>' })
+      }
+      mask.keyframes.push({ attrs: tag.attrs, line: tag.line })
+      continue
+    }
+
+    issues.push({
+      severity: 'error',
+      code: 'unknown-element',
+      line: tag.line,
+      message: `<${name}> is not part of the timeline source.`,
+      hint: VOCABULARY_HINT,
+    })
+  }
+
+  if (pendingText) finishPendingText()
+  const ok = !issues.some((issue) => issue.severity === 'error')
+  return { ok, issues, ast }
+}
+
+// ============================================================
+// Value parsing
+// ============================================================
+
+function parseTimeValue(value: string, fps: number): number | null {
+  const v = value.trim()
+  if (v === '0') return 0
+  const match = /^(-?\d+(?:\.\d+)?)(s|f)$/.exec(v)
+  if (!match) return null
+  const amount = Number(match[1])
+  return match[2] === 's' ? amount : amount / fps
+}
+
+function parseNumberOf(value: string): number | null {
+  const v = value.trim()
+  if (!/^-?\d+(?:\.\d+)?$/.test(v)) return null
+  return Number(v)
+}
+
+function parseRatio(value: string): number | null {
+  const v = value.trim()
+  const percent = /^(-?\d+(?:\.\d+)?)%$/.exec(v)
+  if (percent) return Number(percent[1]) / 100
+  return parseNumberOf(v)
+}
+
+function parseAngle(value: string): number | null {
+  const v = value.trim()
+  const deg = /^(-?\d+(?:\.\d+)?)deg$/.exec(v)
+  if (deg) return Number(deg[1])
+  return parseNumberOf(v)
+}
+
+function parseBoolean(value: string): boolean | null {
+  const v = value.trim().toLowerCase()
+  if (v === 'true' || v === '' || v === '1') return true
+  if (v === 'false' || v === '0') return false
+  return null
+}
+
+/** Shortest decimal text that parses back to the same number, without scientific notation. */
+function formatNumber(value: number): string {
+  if (!Number.isFinite(value)) return '0'
+  if (Object.is(value, -0)) return '0'
+  const text = String(value)
+  if (!/[eE]/.test(text)) return text
+  return value.toFixed(12).replace(/\.?0+$/, '')
+}
+
+function formatTime(seconds: number): string {
+  return `${formatNumber(seconds)}s`
+}
+
+// ============================================================
+// Compiler
+// ============================================================
+
+export interface CompileOptions {
+  /** The timeline's name (the slug or manifest title). */
+  name: string
+  /** Resolve a source-relative path (`assets/a.mp4`) to the path stored in the document. */
+  resolveSrc?: (src: string) => string
+}
+
+export interface TimelineCompileResult {
+  ok: boolean
+  issues: SourceIssue[]
+  doc?: EditDocument
+}
+
+const TRANSITION_KINDS = new Set<string>(Object.keys(TRANSITIONS))
+const EFFECT_PRESET_NAMES = new Set<string>(Object.keys(EFFECT_PRESETS))
+const ANIMATION_NAMES = new Set<string>(Object.keys(TEXT_ANIMATIONS))
+
+export function compileTimelineSource(sourceHtml: string, options: CompileOptions): TimelineCompileResult {
+  const parsed = parseTimelineSource(sourceHtml)
+  const issues: SourceIssue[] = [...parsed.issues]
+  if (!parsed.ast) return { ok: false, issues }
+  const ast = parsed.ast
+
+  let totalErrors = issues.filter((issue) => issue.severity === 'error').length
+  const add = (issue: SourceIssue) => {
+    if (issue.severity === 'error') totalErrors += 1
+    issues.push(issue)
+  }
+
+  // ── settings ────────────────────────────────────────────────────────────────
+  const rootAttrs = ast.attrs
+  const settings = { ...DEFAULT_SETTINGS }
+  let revision = 0
+  if (rootAttrs.revision !== undefined) {
+    const n = parseNumberOf(rootAttrs.revision)
+    if (n === null || n < 0 || !Number.isInteger(n)) {
+      add({ severity: 'error', code: 'bad-revision', line: ast.line, message: `revision must be a non-negative integer (got "${rootAttrs.revision}").` })
+    } else revision = n
+  }
+  if (rootAttrs.width !== undefined) {
+    const n = parseNumberOf(rootAttrs.width)
+    if (n === null || n <= 0) {
+      add({ severity: 'error', code: 'bad-width', line: ast.line, message: `width must be a positive number (got "${rootAttrs.width}").`, example: 'width="1080"' })
+    } else settings.width = n
+  }
+  if (rootAttrs.height !== undefined) {
+    const n = parseNumberOf(rootAttrs.height)
+    if (n === null || n <= 0) {
+      add({ severity: 'error', code: 'bad-height', line: ast.line, message: `height must be a positive number (got "${rootAttrs.height}").`, example: 'height="1920"' })
+    } else settings.height = n
+  }
+  if (rootAttrs.fps !== undefined) {
+    const n = parseNumberOf(rootAttrs.fps)
+    if (n === null || n < MIN_FPS || n > MAX_FPS) {
+      add({ severity: 'error', code: 'bad-fps', line: ast.line, message: `fps must be ${MIN_FPS}–${MAX_FPS} (got "${rootAttrs.fps}").`, example: 'fps="30"' })
+    } else settings.frameRate = n
+  }
+
+  const resolveSrc = options.resolveSrc ?? ((src: string) => src)
+
+  // ── value helpers ───────────────────────────────────────────────────────────
+  const timeOrIssue = (value: string, line: number, field: string): number | null => {
+    const parsedTime = parseTimeValue(value, settings.frameRate)
+    if (parsedTime === null) {
+      add({
+        severity: 'error', code: 'bad-time', line,
+        message: `${field}="${value}" is not a time.`,
+        hint: 'Write seconds as 4s (or 1.5s) and frames as 120f.',
+        example: `${field}="2s"`,
+      })
+    }
+    return parsedTime
+  }
+
+  const timeAttr = (attrs: Record<string, string>, name: string, line: number): number | undefined => {
+    const raw = attrs[name]
+    if (raw === undefined) return undefined
+    return timeOrIssue(raw, line, name) ?? undefined
+  }
+
+  const numAttr = (
+    attrs: Record<string, string>,
+    name: string,
+    line: number,
+    min?: number,
+    max?: number,
+    example?: string,
+  ): number | undefined => {
+    const raw = attrs[name]
+    if (raw === undefined) return undefined
+    const value = parseNumberOf(raw)
+    if (value === null) {
+      add({ severity: 'error', code: 'bad-number', line, message: `${name}="${raw}" is not a number.`, ...(example ? { example } : {}) })
+      return undefined
+    }
+    if (min !== undefined && value < min) {
+      add({ severity: 'error', code: 'out-of-range', line, message: `${name}="${raw}" must be at least ${min}.` })
+      return undefined
+    }
+    if (max !== undefined && value > max) {
+      add({ severity: 'error', code: 'out-of-range', line, message: `${name}="${raw}" must be at most ${max}.` })
+      return undefined
+    }
+    return value
+  }
+
+  const ratioAttr = (
+    attrs: Record<string, string>,
+    name: string,
+    line: number,
+    min?: number,
+    max?: number,
+    example?: string,
+  ): number | undefined => {
+    const raw = attrs[name]
+    if (raw === undefined) return undefined
+    const value = parseRatio(raw)
+    if (value === null) {
+      add({ severity: 'error', code: 'bad-number', line, message: `${name}="${raw}" is not a number.`, ...(example ? { example } : {}) })
+      return undefined
+    }
+    if (min !== undefined && value < min) {
+      add({ severity: 'error', code: 'out-of-range', line, message: `${name}="${raw}" must be at least ${min}.` })
+      return undefined
+    }
+    if (max !== undefined && value > max) {
+      add({ severity: 'error', code: 'out-of-range', line, message: `${name}="${raw}" must be at most ${max}.` })
+      return undefined
+    }
+    return value
+  }
+
+  const angleAttr = (
+    attrs: Record<string, string>,
+    name: string,
+    line: number,
+    min?: number,
+    max?: number,
+  ): number | undefined => {
+    const raw = attrs[name]
+    if (raw === undefined) return undefined
+    const value = parseAngle(raw)
+    if (value === null) {
+      add({ severity: 'error', code: 'bad-number', line, message: `${name}="${raw}" is not an angle.`, example: `${name}="15deg"` })
+      return undefined
+    }
+    if (min !== undefined && value < min) {
+      add({ severity: 'error', code: 'out-of-range', line, message: `${name}="${raw}" must be at least ${min}.` })
+      return undefined
+    }
+    if (max !== undefined && value > max) {
+      add({ severity: 'error', code: 'out-of-range', line, message: `${name}="${raw}" must be at most ${max}.` })
+      return undefined
+    }
+    return value
+  }
+
+  const boolAttr = (attrs: Record<string, string>, name: string, line: number): boolean | undefined => {
+    const raw = attrs[name]
+    if (raw === undefined) return undefined
+    const flag = parseBoolean(raw)
+    if (flag === null) {
+      add({ severity: 'error', code: 'bad-boolean', line, message: `${name}="${raw}" must be true or false.`, example: `${name}="true"` })
+      return undefined
+    }
+    return flag
+  }
+
+  const positiveAttr = (attrs: Record<string, string>, name: string, line: number, min = 0.0001, max?: number): number | undefined => {
+    const raw = attrs[name]
+    if (raw === undefined) return undefined
+    const value = parseNumberOf(raw)
+    if (value === null) {
+      add({ severity: 'error', code: 'bad-number', line, message: `${name}="${raw}" is not a number.`, example: `${name}="48"` })
+      return undefined
+    }
+    if (value < min) {
+      add({ severity: 'error', code: 'out-of-range', line, message: `${name}="${raw}" must be greater than ${min}.` })
+      return undefined
+    }
+    if (max !== undefined && value > max) {
+      add({ severity: 'error', code: 'out-of-range', line, message: `${name}="${raw}" must be at most ${max}.` })
+      return undefined
+    }
+    return value
+  }
+
+  const readStyle = (attrs: Record<string, string>, line: number): TextStyle | undefined => {
+    const style: TextStyle = {}
+    if (attrs['font-family'] !== undefined) style.fontFamily = attrs['font-family']!
+    const fontSize = positiveAttr(attrs, 'font-size', line)
+    if (fontSize !== undefined) style.fontSize = fontSize
+    if (attrs.color !== undefined) style.color = attrs.color!
+    if (attrs.align !== undefined) {
+      if (attrs.align === 'left' || attrs.align === 'center' || attrs.align === 'right') {
+        style.align = attrs.align
+      } else {
+        add({ severity: 'error', code: 'bad-align', line, message: `align="${attrs.align}" must be left, center or right.` })
+      }
+    }
+    const bold = boolAttr(attrs, 'bold', line)
+    if (bold !== undefined) style.bold = bold
+    const italic = boolAttr(attrs, 'italic', line)
+    if (italic !== undefined) style.italic = italic
+    if (attrs['stroke-color'] !== undefined) style.strokeColor = attrs['stroke-color']!
+    const strokeWidth = numAttr(attrs, 'stroke-width', line, 0)
+    if (strokeWidth !== undefined) style.strokeWidth = strokeWidth
+    if (attrs['background-color'] !== undefined) style.backgroundColor = attrs['background-color']!
+    if (attrs['shadow-color'] !== undefined) style.shadowColor = attrs['shadow-color']!
+    const shadowBlur = numAttr(attrs, 'shadow-blur', line, 0)
+    if (shadowBlur !== undefined) style.shadowBlur = shadowBlur
+    const lineHeight = positiveAttr(attrs, 'line-height', line)
+    if (lineHeight !== undefined) style.lineHeight = lineHeight
+    return Object.keys(style).length > 0 ? style : undefined
+  }
+
+  const usedIds = new Set<string>()
+  const claimId = (id: string, line: number): boolean => {
+    if (usedIds.has(id)) {
+      add({
+        severity: 'error', code: 'duplicate-id', line,
+        message: `id "${id}" is used more than once.`,
+        hint: 'Clip, item, track and mask ids must be unique in one timeline.',
+      })
+      return false
+    }
+    usedIds.add(id)
+    return true
+  }
+
+  let autoClip = 0
+  let autoOverlay = 0
+
+  // ── tracks ──────────────────────────────────────────────────────────────────
+  const rawTracks: Array<Record<string, unknown>> = []
+  const usedTrackIds = new Set<string>()
+  const kindCounts = new Map<TrackKind, number>()
+
+  for (const sourceTrack of ast.tracks) {
+    const kind = sourceTrack.kind as TrackKind
+    if (!TRACK_KINDS.has(kind)) continue // already reported by the parser
+    const trackAttrs = sourceTrack.attrs
+    const line = sourceTrack.line
+
+    let trackId: string
+    if (trackAttrs.id !== undefined && trackAttrs.id !== '') {
+      if (usedTrackIds.has(trackAttrs.id)) {
+        add({ severity: 'error', code: 'duplicate-id', line, message: `track id "${trackAttrs.id}" is used more than once.` })
+      }
+      usedTrackIds.add(trackAttrs.id)
+      trackId = trackAttrs.id
+    } else {
+      let n = (kindCounts.get(kind) ?? 0) + 1
+      let candidate = `${kind}-${n}`
+      while (usedTrackIds.has(candidate)) {
+        n += 1
+        candidate = `${kind}-${n}`
+      }
+      usedTrackIds.add(candidate)
+      trackId = candidate
+    }
+    kindCounts.set(kind, (kindCounts.get(kind) ?? 0) + 1)
+
+    const trackMuted = boolAttr(trackAttrs, 'muted', line)
+    const trackSolo = boolAttr(trackAttrs, 'solo', line)
+    const trackLocked = boolAttr(trackAttrs, 'locked', line)
+    const trackHidden = boolAttr(trackAttrs, 'hidden', line)
+    const trackStyle = readStyle(trackAttrs, line)
+
+    const clips: Array<Record<string, unknown>> = []
+    const items: Array<Record<string, unknown>> = []
+    let cursor = 0
+
+    for (const node of sourceTrack.items) {
+      const before = totalErrors
+
+      if (node.type === 'clip') {
+        const attrs = node.attrs
+        const clipLine = node.line
+        const src = attrs.src
+        if (!src) continue // parser reported clip-src-required
+        const duration = attrs.for !== undefined ? timeOrIssue(attrs.for, clipLine, 'for') : null
+        if (duration === null) continue
+        if (duration <= 0) {
+          add({ severity: 'error', code: 'clip-duration', line: clipLine, message: `for="${attrs.for}" must be greater than 0.` })
+          continue
+        }
+        const startValue = attrs.at !== undefined ? timeOrIssue(attrs.at, clipLine, 'at') : null
+        if (attrs.at !== undefined && startValue === null) continue
+        if (startValue !== null && startValue < 0) {
+          add({ severity: 'error', code: 'clip-start', line: clipLine, message: `at="${attrs.at}" cannot be negative.` })
+          continue
+        }
+        const inPoint = attrs.in !== undefined ? timeOrIssue(attrs.in, clipLine, 'in') : 0
+        if (inPoint === null) continue
+
+        const desiredId = attrs.id
+        if (desiredId !== undefined && desiredId !== '' && !claimId(desiredId, clipLine)) continue
+        let clipId: string
+        if (desiredId !== undefined && desiredId !== '') {
+          clipId = desiredId
+        } else {
+          do {
+            autoClip += 1
+            clipId = `clip-${autoClip}`
+          } while (usedIds.has(clipId))
+          usedIds.add(clipId)
+        }
+
+        // transform
+        const x = ratioAttr(attrs, 'x', clipLine, -1, 1)
+        const y = ratioAttr(attrs, 'y', clipLine, -1, 1)
+        const scale = numAttr(attrs, 'scale', clipLine, 0.05, 4)
+        const rotation = angleAttr(attrs, 'rotate', clipLine, -360, 360)
+        const radius = ratioAttr(attrs, 'border-radius', clipLine, 0, 0.5)
+        const opacity = numAttr(attrs, 'opacity', clipLine, 0, 1)
+        const flipX = boolAttr(attrs, 'flip-x', clipLine)
+        const volume = numAttr(attrs, 'volume', clipLine, 0, 1)
+        const muted = boolAttr(attrs, 'muted', clipLine)
+        const fadeIn = timeAttr(attrs, 'fade-in', clipLine)
+        const fadeOut = timeAttr(attrs, 'fade-out', clipLine)
+        if (fadeIn !== undefined && fadeIn < 0) add({ severity: 'error', code: 'out-of-range', line: clipLine, message: 'fade-in cannot be negative.' })
+        if (fadeOut !== undefined && fadeOut < 0) add({ severity: 'error', code: 'out-of-range', line: clipLine, message: 'fade-out cannot be negative.' })
+        const speed = numAttr(attrs, 'speed', clipLine, 0.1, 100)
+        const freeze = boolAttr(attrs, 'freeze', clipLine)
+
+        // crop
+        const cropX = ratioAttr(attrs, 'crop-x', clipLine, 0, 1)
+        const cropY = ratioAttr(attrs, 'crop-y', clipLine, 0, 1)
+        const cropW = ratioAttr(attrs, 'crop-w', clipLine, 0.02, 1)
+        const cropH = ratioAttr(attrs, 'crop-h', clipLine, 0.02, 1)
+        const hasCrop = ['crop-x', 'crop-y', 'crop-w', 'crop-h'].some((name) => attrs[name] !== undefined)
+
+        // transition
+        let transition: ClipTransition | undefined
+        if (attrs.transition !== undefined) {
+          const parts = attrs.transition.trim().split(/\s+/)
+          const kind = parts[0] as TransitionKind
+          if (!TRANSITION_KINDS.has(kind)) {
+            add({
+              severity: 'error', code: 'unknown-transition', line: clipLine,
+              message: `Unknown transition "${parts[0]}".`,
+              hint: `Use one of: ${[...TRANSITION_KINDS].join(', ')}.`,
+              example: 'transition="crossfade 0.4s"',
+            })
+          } else {
+            let durationValue = 0.5
+            if (parts[1] !== undefined) {
+              const parsedDuration = parseTimeValue(parts[1], settings.frameRate)
+              if (parsedDuration === null || parsedDuration <= 0) {
+                add({ severity: 'error', code: 'bad-transition-duration', line: clipLine, message: `transition duration "${parts[1]}" is not a positive time.`, example: 'transition="crossfade 0.4s"' })
+              } else durationValue = parsedDuration
+            }
+            transition = { kind, duration: durationValue }
+          }
+        }
+
+        // keyframes
+        const keyframes: TransformKeyframe[] = []
+        for (const sourceKeyframe of node.keyframes) {
+          const ka = sourceKeyframe.attrs
+          const kline = sourceKeyframe.line
+          if (ka.at === undefined) continue // parser reported keyframe-at-required
+          const kin = totalErrors
+          let time: number | null
+          const percent = /^(-?\d+(?:\.\d+)?)%$/.exec(ka.at.trim())
+          if (percent) time = (Number(percent[1]) / 100) * duration
+          else time = parseTimeValue(ka.at, settings.frameRate)
+          if (time === null) {
+            add({
+              severity: 'error', code: 'bad-time', line: kline,
+              message: `keyframe at="${ka.at}" is not a time or percentage.`,
+              hint: 'Use 0s, 0.5s, 30f or 100%.',
+              example: '<keyframe at="100%" scale="1"/>',
+            })
+            continue
+          }
+          let easing: KeyframeEasing | undefined
+          if (ka.easing !== undefined) {
+            if (isKeyframeEasing(ka.easing)) easing = ka.easing
+            else {
+              add({
+                severity: 'error', code: 'unknown-easing', line: kline,
+                message: `Unknown easing "${ka.easing}".`,
+                hint: 'Use linear, ease-in, ease-out or ease-in-out.',
+                example: 'easing="ease-out"',
+              })
+            }
+          }
+          const kx = ratioAttr(ka, 'x', kline, -1, 1)
+          const ky = ratioAttr(ka, 'y', kline, -1, 1)
+          const kscale = numAttr(ka, 'scale', kline, 0.05, 4)
+          const krotation = angleAttr(ka, 'rotate', kline, -360, 360)
+          const kradius = ratioAttr(ka, 'border-radius', kline, 0, 0.5)
+          const kopacity = numAttr(ka, 'opacity', kline, 0, 1)
+          const kflip = boolAttr(ka, 'flip-x', kline)
+          if (totalErrors > kin) continue
+          const transform: ClipTransform = {
+            x: kx ?? 0,
+            y: ky ?? 0,
+            scale: kscale ?? 1,
+            rotation: krotation ?? 0,
+            radius: kradius ?? 0,
+            ...(kflip === true ? { flipX: true } : {}),
+          }
+          keyframes.push({
+            time,
+            transform,
+            ...(kopacity !== undefined ? { opacity: kopacity } : {}),
+            ...(easing !== undefined ? { easing } : {}),
+          })
+        }
+
+        // automation (volume keyframes)
+        const automation: VolumePoint[] = []
+        for (const gain of node.automation) {
+          const ga = gain.attrs
+          const gline = gain.line
+          if (ga.at === undefined || ga.value === undefined) continue // parser reported
+          const gtime = timeOrIssue(ga.at, gline, 'at')
+          if (gtime === null) continue
+          if (gtime < 0) {
+            add({ severity: 'error', code: 'out-of-range', line: gline, message: `<gain> at cannot be negative.` })
+            continue
+          }
+          const value = numAttr(ga, 'value', gline, 0, 1)
+          if (value === undefined) continue
+          automation.push({ time: gtime, value })
+        }
+
+        // ducking
+        let ducking: DuckingSettings | undefined
+        if (node.ducking) {
+          const da = node.ducking.attrs
+          const dline = node.ducking.line
+          const sourceTrackId = (da['source-track'] ?? '').trim()
+          if (!sourceTrackId) {
+            add({
+              severity: 'error', code: 'ducking-source-required', line: dline,
+              message: '<ducking> needs source-track="…" (the track whose sound triggers the duck).',
+              example: '<ducking source-track="video-1" threshold="-30" reduction="0.6" attack="0.1" release="0.3" hold-time="0.2"/>',
+            })
+          } else {
+            const threshold = numAttr(da, 'threshold', dline, -60, 0)
+            const reduction = numAttr(da, 'reduction', dline, 0, 1)
+            const attack = numAttr(da, 'attack', dline, 0.01)
+            const release = numAttr(da, 'release', dline, 0.01)
+            const holdTime = numAttr(da, 'hold-time', dline, 0)
+            ducking = {
+              sourceTrackId,
+              threshold: threshold ?? -30,
+              reduction: reduction ?? 0.6,
+              attack: attack ?? 0.1,
+              release: release ?? 0.3,
+              holdTime: holdTime ?? 0.2,
+            }
+          }
+        }
+
+        // effect (colour grade + blur regions)
+        let effect: ClipEffect | undefined
+        if (node.effect) {
+          const ea = node.effect.attrs
+          const eline = node.effect.line
+          const grade: ClipEffect = {}
+          if (ea.preset !== undefined) {
+            if (EFFECT_PRESET_NAMES.has(ea.preset)) grade.preset = ea.preset as EffectPreset
+            else {
+              add({
+                severity: 'error', code: 'unknown-effect-preset', line: eline,
+                message: `Unknown effect preset "${ea.preset}".`,
+                hint: `Use one of: ${[...EFFECT_PRESET_NAMES].join(', ')}.`,
+                example: 'preset="cinema"',
+              })
+            }
+          }
+          const brightness = numAttr(ea, 'brightness', eline, 0, 2)
+          if (brightness !== undefined) grade.brightness = brightness
+          const contrast = numAttr(ea, 'contrast', eline, 0, 2)
+          if (contrast !== undefined) grade.contrast = contrast
+          const saturation = numAttr(ea, 'saturation', eline, 0, 2)
+          if (saturation !== undefined) grade.saturation = saturation
+          const hue = numAttr(ea, 'hue', eline, -180, 180)
+          if (hue !== undefined) grade.hue = hue
+          const blur = numAttr(ea, 'blur', eline, 0, 20)
+          if (blur !== undefined) grade.blur = blur
+          if (node.effect.regions.length > 0) {
+            const regions: BlurRegion[] = []
+            for (const sourceRegion of node.effect.regions) {
+              const ra = sourceRegion.attrs
+              const rline = sourceRegion.line
+              const rbefore = totalErrors
+              const rx = ratioAttr(ra, 'x', rline, 0, 1)
+              const ry = ratioAttr(ra, 'y', rline, 0, 1)
+              const rw = ratioAttr(ra, 'w', rline, 0.01, 1)
+              const rh = ratioAttr(ra, 'h', rline, 0.01, 1)
+              let mode: BlurRegionMode = 'blur'
+              if (ra.mode !== undefined) {
+                if (ra.mode === 'blur' || ra.mode === 'mosaic') mode = ra.mode
+                else add({ severity: 'error', code: 'unknown-region-mode', line: rline, message: `Unknown region mode "${ra.mode}".`, hint: 'Use blur or mosaic.', example: 'mode="mosaic"' })
+              }
+              const strength = numAttr(ra, 'strength', rline, 1, 60)
+              if (totalErrors > rbefore) continue
+              regions.push({
+                x: rx ?? 0,
+                y: ry ?? 0,
+                w: rw ?? 0.2,
+                h: rh ?? 0.2,
+                mode,
+                strength: strength ?? (mode === 'mosaic' ? 16 : 12),
+              })
+            }
+            if (regions.length > 0) grade.regions = regions
+          }
+          if (Object.keys(grade).length > 0) effect = grade
+        }
+
+        // audio tone
+        let audioEffect: AudioEffect | undefined
+        if (node.audioEffect) {
+          const aa = node.audioEffect.attrs
+          const aline = node.audioEffect.line
+          const tone: AudioEffect = {}
+          const highpass = numAttr(aa, 'highpass', aline, 20, 500)
+          if (highpass !== undefined) tone.highpass = highpass
+          const bass = numAttr(aa, 'bass', aline, -12, 12)
+          if (bass !== undefined) tone.bass = bass
+          const mid = numAttr(aa, 'mid', aline, -12, 12)
+          if (mid !== undefined) tone.mid = mid
+          const treble = numAttr(aa, 'treble', aline, -12, 12)
+          if (treble !== undefined) tone.treble = treble
+          const compress = boolAttr(aa, 'compress', aline)
+          if (compress !== undefined) tone.compress = compress
+          const normalize = boolAttr(aa, 'normalize', aline)
+          if (normalize !== undefined) tone.normalize = normalize
+          const denoise = boolAttr(aa, 'denoise', aline)
+          if (denoise !== undefined) tone.denoise = denoise
+          if (Object.keys(tone).length > 0) audioEffect = tone
+        }
+
+        if (totalErrors > before) continue
+
+        const hasTransform =
+          x !== undefined || y !== undefined || scale !== undefined || rotation !== undefined ||
+          radius !== undefined || flipX === true
+        const transform: ClipTransform | undefined = hasTransform
+          ? {
+              x: x ?? 0,
+              y: y ?? 0,
+              scale: scale ?? 1,
+              rotation: rotation ?? 0,
+              radius: radius ?? 0,
+              ...(flipX === true ? { flipX: true } : {}),
+            }
+          : undefined
+        const fade = fadeIn !== undefined || fadeOut !== undefined
+          ? { fadeIn: fadeIn ?? 0, fadeOut: fadeOut ?? 0 }
+          : undefined
+        const crop: CropRect | undefined = hasCrop
+          ? { x: cropX ?? 0, y: cropY ?? 0, w: cropW ?? 1, h: cropH ?? 1 }
+          : undefined
+        const start = startValue ?? cursor
+
+        clips.push({
+          id: clipId,
+          src: resolveSrc(src),
+          start,
+          in: inPoint,
+          duration,
+          ...(speed !== undefined ? { speed } : {}),
+          ...(volume !== undefined ? { volume } : {}),
+          ...(muted !== undefined ? { muted } : {}),
+          ...(fade ? { fade } : {}),
+          ...(automation.length > 0 ? { automation } : {}),
+          ...(ducking ? { ducking } : {}),
+          ...(transform ? { transform } : {}),
+          ...(crop ? { crop } : {}),
+          ...(freeze === true ? { freeze: true } : {}),
+          ...(opacity !== undefined ? { opacity } : {}),
+          ...(effect ? { effect } : {}),
+          ...(audioEffect ? { audioEffect } : {}),
+          ...(transition ? { transition } : {}),
+          ...(keyframes.length > 0 ? { keyframes } : {}),
+        })
+        cursor = Math.max(cursor, start + duration)
+        continue
+      }
+
+      // ── cue / title / media overlay ─────────────────────────────────────────
+      const attrs = node.attrs
+      const oline = node.line
+      if (attrs.at === undefined || attrs.for === undefined) continue // parser reported
+      const start = timeOrIssue(attrs.at, oline, 'at')
+      const duration = timeOrIssue(attrs.for, oline, 'for')
+      if (start === null || duration === null) continue
+      if (duration <= 0 || start < 0) {
+        add({ severity: 'error', code: 'item-time', line: oline, message: `<${node.type}> needs a non-negative start and a positive duration.`, example: `<${node.type} at="0s" for="2s">…</${node.type}>` })
+        continue
+      }
+      if ((node.type === 'cue' || node.type === 'title') && node.text.length === 0) {
+        add({ severity: 'warning', code: 'empty-text', line: oline, message: `<${node.type}> has no text.` })
+      }
+
+      const desiredId = attrs.id
+      if (desiredId !== undefined && desiredId !== '' && !claimId(desiredId, oline)) continue
+      let overlayId: string
+      if (desiredId !== undefined && desiredId !== '') {
+        overlayId = desiredId
+      } else {
+        do {
+          autoOverlay += 1
+          overlayId = `ov-${autoOverlay}`
+        } while (usedIds.has(overlayId))
+        usedIds.add(overlayId)
+      }
+
+      const kind: 'caption' | 'text' | 'media' = node.type === 'cue' ? 'caption' : node.type === 'media' ? 'media' : 'text'
+
+      let box: OverlayBox | undefined
+      if (['x', 'y', 'w', 'h'].some((name) => attrs[name] !== undefined)) {
+        const bx = ratioAttr(attrs, 'x', oline, 0, 1, 'x="50%"')
+        const by = ratioAttr(attrs, 'y', oline, 0, 1, 'y="50%"')
+        const bw = ratioAttr(attrs, 'w', oline, 0.01, 1, 'w="80%"')
+        const bh = ratioAttr(attrs, 'h', oline, 0.01, 1, 'h="20%"')
+        box = { x: bx ?? 0.1, y: by ?? 0.75, w: bw ?? 0.8, h: bh ?? 0.15 }
+      }
+
+      const style = readStyle(attrs, oline)
+
+      let preset: TextPreset | undefined
+      if (attrs.preset !== undefined) {
+        if (isTextPreset(attrs.preset)) preset = attrs.preset
+        else {
+          add({
+            severity: 'error', code: 'unknown-preset', line: oline,
+            message: `Unknown preset "${attrs.preset}".`,
+            hint: `Use one of: ${Object.keys(TEXT_PRESETS).join(', ')}.`,
+            example: 'preset="title"',
+          })
+        }
+      }
+
+      const opacity = numAttr(attrs, 'opacity', oline, 0, 1)
+      const volume = numAttr(attrs, 'volume', oline, 0, 1)
+      const muted = boolAttr(attrs, 'muted', oline)
+      const inPoint = timeAttr(attrs, 'in', oline)
+      if (inPoint !== undefined && inPoint < 0) {
+        add({ severity: 'error', code: 'out-of-range', line: oline, message: 'in cannot be negative.' })
+      }
+
+      let animation: TextAnimation | undefined
+      if (attrs.animation !== undefined) {
+        if (!ANIMATION_NAMES.has(attrs.animation)) {
+          add({
+            severity: 'error', code: 'unknown-animation', line: oline,
+            message: `Unknown animation "${attrs.animation}".`,
+            hint: `Use one of: ${[...ANIMATION_NAMES].join(', ')}.`,
+            example: 'animation="fade"',
+          })
+        } else {
+          const inDuration = timeAttr(attrs, 'animation-in', oline)
+          const outDuration = timeAttr(attrs, 'animation-out', oline)
+          if (inDuration !== undefined && (inDuration < 0 || inDuration > 3)) {
+            add({ severity: 'error', code: 'out-of-range', line: oline, message: 'animation-in must be between 0 and 3 seconds.' })
+          }
+          if (outDuration !== undefined && (outDuration < 0 || outDuration > 3)) {
+            add({ severity: 'error', code: 'out-of-range', line: oline, message: 'animation-out must be between 0 and 3 seconds.' })
+          }
+          animation = {
+            preset: attrs.animation as TextAnimationPreset,
+            ...(inDuration !== undefined ? { inDuration } : {}),
+            ...(outDuration !== undefined ? { outDuration } : {}),
+          }
+        }
+      } else if (attrs['animation-in'] !== undefined || attrs['animation-out'] !== undefined) {
+        add({
+          severity: 'error', code: 'animation-preset-required', line: oline,
+          message: 'animation-in / animation-out need animation="<preset>".',
+          example: 'animation="fade" animation-in="0.4s" animation-out="0.3s"',
+        })
+      }
+
+      let frame: OverlayFrame | undefined
+      if (kind === 'media' && attrs['frame-width'] !== undefined) {
+        const width = numAttr(attrs, 'frame-width', oline, 0.5, 40)
+        if (width !== undefined) {
+          const radius = numAttr(attrs, 'frame-radius', oline, 0, 0.5)
+          frame = {
+            width,
+            color: attrs['frame-color'] ?? '#ffffff',
+            ...(radius !== undefined ? { radius } : {}),
+          }
+        }
+      }
+
+      if (totalErrors > before) continue
+
+      const src = kind === 'media' ? (attrs.src ? resolveSrc(attrs.src) : undefined) : undefined
+      if (kind === 'media' && !src) continue // parser reported overlay-src-required
+
+      items.push({
+        id: overlayId,
+        kind,
+        ...(kind === 'media' ? { src } : { text: node.text }),
+        start,
+        duration,
+        ...(inPoint !== undefined ? { in: inPoint } : {}),
+        ...(box ? { box } : {}),
+        ...(frame ? { frame } : {}),
+        ...(preset ? { preset } : {}),
+        ...(style ? { style } : {}),
+        ...(opacity !== undefined ? { opacity } : {}),
+        ...(volume !== undefined ? { volume } : {}),
+        ...(muted !== undefined ? { muted } : {}),
+        ...(animation ? { animation } : {}),
+      })
+    }
+
+    rawTracks.push({
+      id: trackId,
+      kind,
+      clips,
+      items,
+      ...(trackAttrs.name !== undefined && trackAttrs.name.trim() ? { name: trackAttrs.name } : {}),
+      ...(trackAttrs.lang !== undefined && trackAttrs.lang.trim() ? { language: trackAttrs.lang } : {}),
+      ...(trackStyle ? { style: trackStyle } : {}),
+      ...(trackMuted === true ? { muted: true } : {}),
+      ...(trackSolo === true ? { solo: true } : {}),
+      ...(trackLocked === true ? { locked: true } : {}),
+      ...(trackHidden === true ? { hidden: true } : {}),
+    })
+  }
+
+  // ── markers ────────────────────────────────────────────────────────────────
+  const markers: Array<Record<string, unknown>> = []
+  for (const markerNode of ast.markers) {
+    const attrs = markerNode.attrs
+    if (attrs.at === undefined) continue // parser reported marker-at-required
+    const time = timeOrIssue(attrs.at, markerNode.line, 'at')
+    if (time === null) continue
+    if (time < 0) {
+      add({ severity: 'error', code: 'marker-time', line: markerNode.line, message: '<marker> at cannot be negative.' })
+      continue
+    }
+    markers.push({
+      ...(attrs.id ? { id: attrs.id } : {}),
+      time,
+      ...(attrs.name && attrs.name.trim() ? { name: attrs.name } : {}),
+    })
+  }
+
+  // ── masks ──────────────────────────────────────────────────────────────────
+  const masks: Array<Record<string, unknown>> = []
+  for (const maskNode of ast.masks) {
+    const attrs = maskNode.attrs
+    const mline = maskNode.line
+    const before = totalErrors
+    const clipId = attrs.clip
+    if (!clipId) continue // parser reported mask-clip-required
+
+    let shape: MaskShape
+    const shapeRaw = attrs.shape ?? 'rectangle'
+    if (shapeRaw === 'rectangle' || shapeRaw === 'ellipse' || shapeRaw === 'polygon') shape = shapeRaw
+    else {
+      add({
+        severity: 'error', code: 'unknown-mask-shape', line: mline,
+        message: `Unknown mask shape "${shapeRaw}".`,
+        hint: 'Use rectangle, ellipse or polygon.',
+        example: 'shape="ellipse"',
+      })
+      continue
+    }
+
+    const mx = ratioAttr(attrs, 'x', mline, 0, 1)
+    const my = ratioAttr(attrs, 'y', mline, 0, 1)
+    const mw = ratioAttr(attrs, 'w', mline, 0.02, 1)
+    const mh = ratioAttr(attrs, 'h', mline, 0.02, 1)
+    const feather = numAttr(attrs, 'feather', mline, 0, 200)
+    const expansion = numAttr(attrs, 'expansion', mline, -200, 200)
+    const inverted = boolAttr(attrs, 'inverted', mline)
+    const opacity = numAttr(attrs, 'opacity', mline, 0, 1)
+
+    const points: MaskPoint[] = []
+    for (const pointNode of maskNode.points) {
+      const px = ratioAttr(pointNode.attrs, 'x', pointNode.line, 0, 1)
+      const py = ratioAttr(pointNode.attrs, 'y', pointNode.line, 0, 1)
+      if (px === undefined || py === undefined) continue
+      points.push({ x: px, y: py })
+    }
+
+    const keyframes: MaskKeyframe[] = []
+    for (const keyframeNode of maskNode.keyframes) {
+      const ka = keyframeNode.attrs
+      const kline = keyframeNode.line
+      if (ka.at === undefined) continue // parser reported
+      const kbefore = totalErrors
+      const time = timeOrIssue(ka.at, kline, 'at')
+      if (time === null) continue
+      if (time < 0) {
+        add({ severity: 'error', code: 'out-of-range', line: kline, message: '<mask-keyframe> at cannot be negative.' })
+        continue
+      }
+      const x = ratioAttr(ka, 'x', kline, 0, 1)
+      const y = ratioAttr(ka, 'y', kline, 0, 1)
+      const width = ratioAttr(ka, 'w', kline, 0.02, 1)
+      const height = ratioAttr(ka, 'h', kline, 0.02, 1)
+      const kOpacity = numAttr(ka, 'opacity', kline, 0, 1)
+      let easing: KeyframeEasing | undefined
+      if (ka.easing !== undefined) {
+        if (isKeyframeEasing(ka.easing)) easing = ka.easing
+        else add({ severity: 'error', code: 'unknown-easing', line: kline, message: `Unknown easing "${ka.easing}".`, hint: 'Use linear, ease-in, ease-out or ease-in-out.', example: 'easing="ease-out"' })
+      }
+      if (totalErrors > kbefore) continue
+      keyframes.push({
+        time,
+        x: x ?? 0,
+        y: y ?? 0,
+        width: width ?? 0.5,
+        height: height ?? 0.5,
+        ...(kOpacity !== undefined ? { opacity: kOpacity } : {}),
+        ...(easing !== undefined ? { easing } : {}),
+      })
+    }
+
+    if (totalErrors > before) continue
+    masks.push({
+      ...(attrs.id ? { id: attrs.id } : {}),
+      clipId,
+      shape,
+      ...(mx !== undefined ? { x: mx } : {}),
+      ...(my !== undefined ? { y: my } : {}),
+      ...(mw !== undefined ? { width: mw } : {}),
+      ...(mh !== undefined ? { height: mh } : {}),
+      ...(shape === 'polygon' && points.length >= 3 ? { points } : {}),
+      ...(feather !== undefined ? { feather } : {}),
+      ...(expansion !== undefined ? { expansion } : {}),
+      ...(inverted === true ? { inverted: true } : {}),
+      ...(opacity !== undefined ? { opacity } : {}),
+      ...(keyframes.length > 0 ? { keyframes } : {}),
+    })
+  }
+
+  if (totalErrors > 0) return { ok: false, issues }
+
+  const rawDoc = {
+    schemaVersion: 3,
+    revision,
+    name: options.name,
+    settings,
+    tracks: rawTracks,
+    ...(markers.length > 0 ? { markers } : {}),
+    ...(masks.length > 0 ? { masks } : {}),
+  }
+
+  let doc: EditDocument
+  try {
+    doc = normalizeDocument(rawDoc, options.name)
+  } catch (error) {
+    add({ severity: 'error', code: 'internal', message: `The compiled document did not validate: ${(error as Error).message}` })
+    return { ok: false, issues }
+  }
+  return { ok: true, issues, doc }
+}
+
+// ============================================================
+// Printer — EditDocument → source (fast, lossless inverse)
+// ============================================================
+
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+}
+
+function escapeText(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+function styleAttrPairs(style: TextStyle | undefined): string[] {
+  if (!style) return []
+  const pairs: string[] = []
+  const push = (name: string, value: string | number | boolean | undefined) => {
+    if (value === undefined) return
+    pairs.push(`${name}="${escapeAttr(String(value))}"`)
+  }
+  push('font-family', style.fontFamily)
+  push('font-size', style.fontSize)
+  push('color', style.color)
+  push('align', style.align)
+  push('bold', style.bold)
+  push('italic', style.italic)
+  push('stroke-color', style.strokeColor)
+  push('stroke-width', style.strokeWidth)
+  push('background-color', style.backgroundColor)
+  push('shadow-color', style.shadowColor)
+  push('shadow-blur', style.shadowBlur)
+  push('line-height', style.lineHeight)
+  return pairs
+}
+
+function printKeyframe(keyframe: TransformKeyframe, indent: string): string[] {
+  const attrs: string[] = [`at="${formatTime(keyframe.time)}"`]
+  const t = keyframe.transform
+  if (t.x !== 0) attrs.push(`x="${formatNumber(t.x)}"`)
+  if (t.y !== 0) attrs.push(`y="${formatNumber(t.y)}"`)
+  if (t.scale !== 1) attrs.push(`scale="${formatNumber(t.scale)}"`)
+  if (t.rotation !== 0) attrs.push(`rotate="${formatNumber(t.rotation)}deg"`)
+  if (t.radius !== 0) attrs.push(`border-radius="${formatNumber(t.radius)}"`)
+  if (t.flipX === true) attrs.push('flip-x="true"')
+  if (keyframe.opacity !== undefined) attrs.push(`opacity="${formatNumber(keyframe.opacity)}"`)
+  if (keyframe.easing) attrs.push(`easing="${keyframe.easing}"`)
+  return [`${indent}<keyframe ${attrs.join(' ')}/>`]
+}
+
+/** Render one clip (and every child element) as a `<clip>` element. */
+function printClip(clip: EditDocument['tracks'][number]['clips'][number], indent: string): string[] {
+  const attrs: string[] = []
+  const push = (name: string, value: string | number | boolean) => {
+    attrs.push(`${name}="${escapeAttr(String(value))}"`)
+  }
+  if (clip.id) push('id', clip.id)
+  push('src', clip.src)
+  push('at', formatTime(clip.start))
+  if (clip.in > 0) push('in', formatTime(clip.in))
+  push('for', formatTime(clip.duration))
+  if (clip.speed !== undefined && clip.speed !== 1) push('speed', formatNumber(clip.speed))
+  if (clip.freeze === true) push('freeze', 'true')
+  if (clip.transition) push('transition', `${clip.transition.kind} ${formatTime(clip.transition.duration)}`)
+  const t = clip.transform
+  if (t) {
+    if (t.x !== 0) push('x', formatNumber(t.x))
+    if (t.y !== 0) push('y', formatNumber(t.y))
+    if (t.scale !== 1) push('scale', formatNumber(t.scale))
+    if (t.rotation !== 0) push('rotate', `${formatNumber(t.rotation)}deg`)
+    if (t.radius !== 0) push('border-radius', formatNumber(t.radius))
+    if (t.flipX === true) push('flip-x', 'true')
+  }
+  if (clip.opacity !== undefined) push('opacity', formatNumber(clip.opacity))
+  if (clip.crop) {
+    push('crop-x', formatNumber(clip.crop.x))
+    push('crop-y', formatNumber(clip.crop.y))
+    push('crop-w', formatNumber(clip.crop.w))
+    push('crop-h', formatNumber(clip.crop.h))
+  }
+  if (clip.volume !== undefined) push('volume', formatNumber(clip.volume))
+  if (clip.muted === true) push('muted', 'true')
+  if (clip.fade?.fadeIn) push('fade-in', formatTime(clip.fade.fadeIn))
+  if (clip.fade?.fadeOut) push('fade-out', formatTime(clip.fade.fadeOut))
+
+  const childLines: string[] = []
+  for (const keyframe of clip.keyframes ?? []) childLines.push(...printKeyframe(keyframe, `${indent}  `))
+
+  if (clip.automation && clip.automation.length > 0) {
+    childLines.push(`${indent}  <automation>`)
+    for (const point of clip.automation) {
+      childLines.push(`${indent}    <gain at="${formatTime(point.time)}" value="${formatNumber(point.value)}"/>`)
+    }
+    childLines.push(`${indent}  </automation>`)
+  }
+
+  if (clip.ducking) {
+    const d = clip.ducking
+    childLines.push(
+      `${indent}  <ducking source-track="${escapeAttr(d.sourceTrackId)}" threshold="${formatNumber(d.threshold)}" reduction="${formatNumber(d.reduction)}" attack="${formatNumber(d.attack)}" release="${formatNumber(d.release)}" hold-time="${formatNumber(d.holdTime)}"/>`,
+    )
+  }
+
+  if (clip.effect) {
+    const e = clip.effect
+    const ea: string[] = []
+    const pushE = (name: string, value: string | number | undefined) => {
+      if (value === undefined) return
+      ea.push(`${name}="${escapeAttr(String(value))}"`)
+    }
+    pushE('preset', e.preset)
+    pushE('brightness', e.brightness !== undefined ? formatNumber(e.brightness) : undefined)
+    pushE('contrast', e.contrast !== undefined ? formatNumber(e.contrast) : undefined)
+    pushE('saturation', e.saturation !== undefined ? formatNumber(e.saturation) : undefined)
+    pushE('hue', e.hue !== undefined ? formatNumber(e.hue) : undefined)
+    pushE('blur', e.blur !== undefined ? formatNumber(e.blur) : undefined)
+    if (e.regions && e.regions.length > 0) {
+      childLines.push(`${indent}  <effect${ea.length > 0 ? ` ${ea.join(' ')}` : ''}>`)
+      for (const r of e.regions) {
+        childLines.push(
+          `${indent}    <region x="${formatNumber(r.x)}" y="${formatNumber(r.y)}" w="${formatNumber(r.w)}" h="${formatNumber(r.h)}" mode="${r.mode}" strength="${formatNumber(r.strength)}"/>`,
+        )
+      }
+      childLines.push(`${indent}  </effect>`)
+    } else {
+      childLines.push(`${indent}  <effect${ea.length > 0 ? ` ${ea.join(' ')}` : ''}/>`)
+    }
+  }
+
+  if (clip.audioEffect) {
+    const ae = clip.audioEffect
+    const parts: string[] = []
+    if (ae.highpass !== undefined) parts.push(`highpass="${formatNumber(ae.highpass)}"`)
+    if (ae.bass !== undefined) parts.push(`bass="${formatNumber(ae.bass)}"`)
+    if (ae.mid !== undefined) parts.push(`mid="${formatNumber(ae.mid)}"`)
+    if (ae.treble !== undefined) parts.push(`treble="${formatNumber(ae.treble)}"`)
+    if (ae.compress !== undefined) parts.push(`compress="${String(ae.compress)}"`)
+    if (ae.normalize !== undefined) parts.push(`normalize="${String(ae.normalize)}"`)
+    if (ae.denoise !== undefined) parts.push(`denoise="${String(ae.denoise)}"`)
+    childLines.push(`${indent}  <audio-effect${parts.length > 0 ? ` ${parts.join(' ')}` : ''}/>`)
+  }
+
+  const open = `${indent}<clip ${attrs.join(' ')}`
+  if (childLines.length === 0) return [`${open}/>`]
+  return [`${open}>`, ...childLines, `${indent}</clip>`]
+}
+
+function printOverlay(item: EditDocument['tracks'][number]['items'][number], indent: string): string[] {
+  const tag = item.kind === 'caption' ? 'cue' : item.kind === 'text' ? 'title' : 'media'
+  const attrs: string[] = []
+  const push = (name: string, value: string | number | boolean) => {
+    attrs.push(`${name}="${escapeAttr(String(value))}"`)
+  }
+  if (item.id) push('id', item.id)
+  push('at', formatTime(item.start))
+  push('for', formatTime(item.duration))
+  if (tag === 'media' && item.src !== undefined) push('src', item.src)
+  if (item.box) {
+    push('x', formatNumber(item.box.x))
+    push('y', formatNumber(item.box.y))
+    push('w', formatNumber(item.box.w))
+    push('h', formatNumber(item.box.h))
+  }
+  if (item.in !== undefined) push('in', formatTime(item.in))
+  if (item.preset !== undefined) push('preset', item.preset)
+  if (item.opacity !== undefined) push('opacity', formatNumber(item.opacity))
+  if (item.volume !== undefined) push('volume', formatNumber(item.volume))
+  if (item.muted !== undefined) push('muted', String(item.muted))
+  if (item.animation) {
+    push('animation', item.animation.preset)
+    if (item.animation.inDuration !== undefined) push('animation-in', formatTime(item.animation.inDuration))
+    if (item.animation.outDuration !== undefined) push('animation-out', formatTime(item.animation.outDuration))
+  }
+  if (item.frame) {
+    push('frame-width', formatNumber(item.frame.width))
+    push('frame-color', item.frame.color)
+    if (item.frame.radius !== undefined) push('frame-radius', formatNumber(item.frame.radius))
+  }
+  attrs.push(...styleAttrPairs(item.style))
+  const attrText = attrs.join(' ')
+  if (tag === 'media') return [`${indent}<media ${attrText}/>`]
+  return [`${indent}<${tag} ${attrText}>${escapeText(item.text ?? '')}</${tag}>`]
+}
+
+/** Render an EditDocument back into the text source. Lossless for every EditDocument field. */
+export function printTimelineSource(doc: EditDocument): string {
+  const lines: string[] = []
+  lines.push('<!doctype html>')
+  lines.push('<meta charset="utf-8">')
+  lines.push(`<title>${escapeText(doc.name)}</title>`)
+  lines.push(`<script src="${RUNTIME_FILENAME}"></script>`)
+  lines.push('')
+  lines.push(`<script type="${SOURCE_SCRIPT_TYPE}" id="${SOURCE_SCRIPT_ID}">`)
+  const revisionAttr = doc.revision > 0 ? ` revision="${doc.revision}"` : ''
+  lines.push(`<timeline width="${formatNumber(doc.settings.width)}" height="${formatNumber(doc.settings.height)}" fps="${formatNumber(doc.settings.frameRate)}"${revisionAttr}>`)
+  for (const track of doc.tracks) {
+    const trackAttrs: string[] = [`kind="${track.kind}"`]
+    if (track.id) trackAttrs.push(`id="${escapeAttr(track.id)}"`)
+    if (track.name) trackAttrs.push(`name="${escapeAttr(track.name)}"`)
+    if (track.language) trackAttrs.push(`lang="${escapeAttr(track.language)}"`)
+    if (track.muted === true) trackAttrs.push('muted="true"')
+    if (track.solo === true) trackAttrs.push('solo="true"')
+    if (track.locked === true) trackAttrs.push('locked="true"')
+    if (track.hidden === true) trackAttrs.push('hidden="true"')
+    trackAttrs.push(...styleAttrPairs(track.style))
+    lines.push(`  <track ${trackAttrs.join(' ')}>`)
+    for (const clip of track.clips) lines.push(...printClip(clip, '    '))
+    for (const item of track.items) lines.push(...printOverlay(item, '    '))
+    lines.push('  </track>')
+  }
+  for (const marker of doc.markers ?? []) {
+    const markerAttrs: string[] = [`id="${escapeAttr(marker.id)}"`, `at="${formatTime(marker.time)}"`]
+    if (marker.name) markerAttrs.push(`name="${escapeAttr(marker.name)}"`)
+    lines.push(`  <marker ${markerAttrs.join(' ')}/>`)
+  }
+  for (const mask of doc.masks ?? []) {
+    const maskAttrs: string[] = [
+      `id="${escapeAttr(mask.id)}"`,
+      `clip="${escapeAttr(mask.clipId)}"`,
+      `shape="${mask.shape}"`,
+      `x="${formatNumber(mask.x)}"`,
+      `y="${formatNumber(mask.y)}"`,
+      `w="${formatNumber(mask.width)}"`,
+      `h="${formatNumber(mask.height)}"`,
+      `feather="${formatNumber(mask.feather)}"`,
+      `expansion="${formatNumber(mask.expansion)}"`,
+    ]
+    if (mask.inverted) maskAttrs.push('inverted="true"')
+    maskAttrs.push(`opacity="${formatNumber(mask.opacity)}"`)
+    const childLines: string[] = []
+    if (mask.shape === 'polygon') {
+      for (const point of mask.points ?? []) {
+        childLines.push(`    <point x="${formatNumber(point.x)}" y="${formatNumber(point.y)}"/>`)
+      }
+    }
+    for (const keyframe of mask.keyframes ?? []) {
+      const kfAttrs: string[] = [
+        `at="${formatTime(keyframe.time)}"`,
+        `x="${formatNumber(keyframe.x)}"`,
+        `y="${formatNumber(keyframe.y)}"`,
+        `w="${formatNumber(keyframe.width)}"`,
+        `h="${formatNumber(keyframe.height)}"`,
+      ]
+      if (keyframe.opacity !== undefined) kfAttrs.push(`opacity="${formatNumber(keyframe.opacity)}"`)
+      if (keyframe.easing) kfAttrs.push(`easing="${keyframe.easing}"`)
+      childLines.push(`    <mask-keyframe ${kfAttrs.join(' ')}/>`)
+    }
+    if (childLines.length === 0) {
+      lines.push(`  <mask ${maskAttrs.join(' ')}/>`)
+    } else {
+      lines.push(`  <mask ${maskAttrs.join(' ')}>`)
+      lines.push(...childLines)
+      lines.push('  </mask>')
+    }
+  }
+  lines.push('</timeline>')
+  lines.push('</script>')
+  lines.push('')
+  return lines.join('\n')
+}

@@ -454,9 +454,9 @@ export function createWebApi(options: WebApiOptions): {
    * for download, which this tab fetches through the same `/api/exports/<id>` door the office
    * exports use.
    */
-  const reelOverrides = {
+  const timelineOverrides = {
     editExport: async (request: Record<string, unknown>): Promise<{ ok: boolean; path?: string; message?: string }> => {
-      const result = (await client.invoke(RPC_CHANNELS.reel.EXPORT, { ...request, download: true })) as {
+      const result = (await client.invoke(RPC_CHANNELS.timeline.EXPORT, { ...request, download: true })) as {
         ok: boolean
         path?: string
         message?: string
@@ -468,7 +468,7 @@ export function createWebApi(options: WebApiOptions): {
       return result
     },
     onEditExportProgress: (callback: (ratio: number) => void): (() => void) =>
-      client.on(RPC_CHANNELS.reel.EXPORT_PROGRESS, (progress: { ratio?: number } | undefined) => {
+      client.on(RPC_CHANNELS.timeline.EXPORT_PROGRESS, (progress: { ratio?: number } | undefined) => {
         callback?.(Number(progress?.ratio) || 0)
       }),
   }
@@ -589,7 +589,7 @@ export function createWebApi(options: WebApiOptions): {
   const _allApiCovered: AssertNever<UncoveredApi> = true
   void _allApiCovered
 
-  const api = { ...baseApi, ...webOverrides, ...reelOverrides, ...oauthOverrides } as ElectronAPI
+  const api = { ...baseApi, ...webOverrides, ...timelineOverrides, ...oauthOverrides } as ElectronAPI
 
   return { api, client }
 }

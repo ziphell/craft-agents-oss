@@ -6905,14 +6905,14 @@ export class SessionManager implements ISessionManager {
           return ctx.connection ? resolveImageModel(ctx.connection, ctx.resolvedModel) : undefined
         },
         notifyBackgroundResultFn: (message: string) => {
-          // A render started by `reel_tool export` settles after its tool call returned. An idle
+          // A render started by `timeline_tool export` settles after its tool call returned. An idle
           // conversation is woken with a hidden follow-up so the agent can say the film is ready;
           // one already mid-turn is left alone — it can poll `export --status` rather than be
           // steered off the answer it is writing.
           const current = this.sessions.get(managed.id)
           if (!current || current.isProcessing) return
           void this.sendMessage(managed.id, message, [], [], { hidden: true, origin: 'system', midStreamDelivery: 'steer' }).catch((error) => {
-            sessionLog.error('[reel-export] could not surface a finished export:', error)
+            sessionLog.error('[timeline-export] could not surface a finished export:', error)
           })
         },
         setSessionLabelsFn: async (sessionId: string | undefined, labels: string[]) => {

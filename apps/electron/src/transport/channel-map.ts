@@ -127,7 +127,6 @@ export const CHANNEL_MAP = {
   readFilePreviewDataUrl: invoke(RPC_CHANNELS.file.READ_PREVIEW_DATA_URL),
   readFileBinary: invoke(RPC_CHANNELS.file.READ_BINARY),
   checkFilePath: invoke(RPC_CHANNELS.file.CHECK_PATH),
-  getHtmlOrigin: invoke(RPC_CHANNELS.file.GET_HTML_ORIGIN),
   writeFile: invoke(RPC_CHANNELS.file.WRITE),
   writeFileBinary: invoke(RPC_CHANNELS.file.WRITE_BINARY),
   deleteEdit: invoke(RPC_CHANNELS.file.DELETE_EDIT),
@@ -585,7 +584,7 @@ export const CHANNEL_MAP = {
   onProjectsChanged: listener(RPC_CHANNELS.projects.CHANGED),
 
   // Cuts — media picked outside the workspace, recorded for the media host
-  allowReelMedia: invoke(RPC_CHANNELS.reels.ALLOW_MEDIA),
+  allowTimelineMedia: invoke(RPC_CHANNELS.timelines.ALLOW_MEDIA),
 
   getDrawioOrigin: invoke(RPC_CHANNELS.drawio.GET_ORIGIN),
   getXmindOrigin: invoke(RPC_CHANNELS.xmind.GET_ORIGIN),

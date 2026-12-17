@@ -27,7 +27,7 @@ export type { ServerHandlerContext } from '../../bootstrap/headless-start'
 export { getHealthCheck } from './server'
 import { registerSettingsHandlers } from './settings'
 import { registerProjectsHandlers } from './projects'
-import { registerReelHandlers } from './reel'
+import { registerTimelineHandlers } from './timeline'
 import { registerDrawioHandlers } from './drawio'
 import { registerXmindHandlers } from './xmind'
 import { registerOfficeHandlers } from './office'
@@ -68,7 +68,7 @@ export function registerCoreRpcHandlers(
   if (serverCtx) registerServerHandlers(server, deps, serverCtx)
   registerSettingsHandlers(server, deps, serverCtx)
   registerProjectsHandlers(server, deps)
-  registerReelHandlers(server, deps)
+  registerTimelineHandlers(server, deps)
   registerDrawioHandlers(server, deps)
   registerXmindHandlers(server, deps)
   registerOfficeHandlers(server, deps)

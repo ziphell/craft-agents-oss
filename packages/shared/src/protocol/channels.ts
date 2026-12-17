@@ -227,15 +227,10 @@ export const RPC_CHANNELS = {
     READ_BINARY: "file:readBinary",
     /** Whether a path is inside the read boundary, and which side of it it is on. */
     CHECK_PATH: "file:checkPath",
-    /**
-     * The origin that serves a document's own folder — what a drawn preview needs as its `<base>`
-     * so relative references resolve where the file lives. Null where the host cannot serve one.
-     */
-    GET_HTML_ORIGIN: "file:getHtmlOrigin",
     /** Bytes in, bytes out — the write side of READ_BINARY (documents are not UTF-8). */
     WRITE_BINARY: "file:writeBinary",
     WRITE: "file:write",
-    /** Remove a cut (`*.reel`). Deliberately not a general file delete. */
+    /** Remove a timeline bundle (`timelines/<slug>/`). Deliberately not a general file delete. */
     DELETE_EDIT: "file:deleteEdit",
     OPEN_DIALOG: "file:openDialog",
     /**
@@ -759,14 +754,14 @@ export const RPC_CHANNELS = {
     UNWATCH_FILES: "projects:unwatchFiles",
     FILES_CHANGED: "projects:filesChanged",
   },
-  reels: {
+  timelines: {
     /**
      * Record media files the person picked for a cut from outside the workspace.
      *
      * The media host serves the workspaces root only; this is the one narrow addition — exact
      * files chosen in a dialog, never a directory.
      */
-    ALLOW_MEDIA: "reels:allowMedia",
+    ALLOW_MEDIA: "timelines:allowMedia",
   },
   /**
    * Creations — the works an agent produced, derived from the transcripts.
@@ -791,15 +786,15 @@ export const RPC_CHANNELS = {
   /**
    * A cut's render, when the host owns an encoder.
    *
-   * The panel and `reel_tool export` ask the same question — render this timeline to a file — and
+   * The panel and `timeline_tool export` ask the same question — render this timeline to a file — and
    * on a hub the answer is produced by the render host, not by the window that asked. Progress is
    * pushed back to the caller because an encode is minutes, not a request/response.
    */
-  reel: {
+  timeline: {
     /** Render a flattened plan to `outPath`; answers when the file is complete. */
-    EXPORT: "reel:export",
+    EXPORT: "timeline:export",
     /** The encoder's own 0..1, addressed to the client that started the job. */
-    EXPORT_PROGRESS: "reel:exportProgress",
+    EXPORT_PROGRESS: "timeline:exportProgress",
   },
   // The app's bundled drawio editor. It is not a workspace resource — one
   // directory ships with the app and one origin serves it — which is

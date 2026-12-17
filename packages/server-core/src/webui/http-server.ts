@@ -578,8 +578,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
     // ── A previewed page's folder: the `<base>` a drawn page has nowhere else to point ──
     // Same authorisation as media, and for the same caller: a browser tab has a session cookie, a
     // native client has a hub credential. The document itself is still drawn from text, so this is
-    // only ever asked for subresources — and it is the hub's answer to the desktop's
-    // `craft-local://html-…` (see `html.ts`).
+    // only ever asked for subresources — see `html.ts`.
     if (path.startsWith(`${HTML_ROUTE_BASE}/`)) {
       const authorized = !!await validateSession(req.headers.get('cookie'), sessionKey)
         || !!await authorizeBearer?.(req.headers.get('authorization'))

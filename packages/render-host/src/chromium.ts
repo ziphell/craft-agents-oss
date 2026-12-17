@@ -108,10 +108,10 @@ export interface ChromiumRendererOptions {
   /** Where the vendored mind-map editor lives. Defaults to the bundled `xmind/` assets. */
   xmindDir?: string
   /**
-   * Where `reel-export-page.js`, `reel-snapshot-page.js` and `reel-audio-page.js` live.
+   * Where `timeline-export-page.js`, `timeline-snapshot-page.js` and `timeline-audio-page.js` live.
    * Defaults to `dist/` beside this module, which is where the build puts them.
    */
-  reelPagesDir?: string
+  timelinePagesDir?: string
 }
 
 /**
@@ -169,7 +169,7 @@ const PROBE_CONTAINERS = [
  *
  * The page, not this file, decides how a clip looks; these types only say what travels.
  */
-export interface ReelExportPageJob {
+export interface TimelineExportPageJob {
   clips: Array<Record<string, unknown>>
   overlays: Array<Record<string, unknown>>
   width: number
@@ -181,7 +181,7 @@ export interface ReelExportPageJob {
   audioOnly?: boolean
 }
 
-export interface ReelExportPageHooks {
+export interface TimelineExportPageHooks {
   /** A muxed chunk, at its own offset — a muxer seeks, it does not only append. */
   onChunk(data: Uint8Array, position: number): void
   /** The encoder's own 0..1. */
@@ -190,7 +190,7 @@ export interface ReelExportPageHooks {
   signal?: AbortSignal
 }
 
-export interface ReelSnapshotPageJob {
+export interface TimelineSnapshotPageJob {
   clips: Array<Record<string, unknown>>
   overlays: Array<Record<string, unknown>>
   width: number
@@ -199,7 +199,7 @@ export interface ReelSnapshotPageJob {
   maxEdge?: number
 }
 
-export interface ReelSnapshotPageAnswer {
+export interface TimelineSnapshotPageAnswer {
   ok: boolean
   dataUrl?: string
   width?: number
@@ -208,7 +208,7 @@ export interface ReelSnapshotPageAnswer {
   message?: string
 }
 
-export interface ReelAudioPageAnswer {
+export interface TimelineAudioPageAnswer {
   ok: boolean
   duration?: number
   bucketSeconds?: number
@@ -217,7 +217,7 @@ export interface ReelAudioPageAnswer {
 }
 
 /** WebCodecs only exists in a secure context; `file:` is one, `about:blank` is not. */
-const REEL_PAGE_BRIDGE = '__craftReelBridge'
+const TIMELINE_PAGE_BRIDGE = '__craftTimelineBridge'
 
 /** A tiny counting gate. Printing is bounded because a browser page is the unit of memory here. */
 class Gate {
@@ -409,9 +409,9 @@ export class ChromiumRenderer implements Renderer {
    * bridge: Electron's preload answers `window.editExport`; here an init script forwards the same
    * four calls over a Playwright binding. Chunks keep their offsets because the muxer seeks.
    */
-  async reelExportPage(
-    job: ReelExportPageJob,
-    hooks: ReelExportPageHooks,
+  async timelineExportPage(
+    job: TimelineExportPageJob,
+    hooks: TimelineExportPageHooks,
   ): Promise<{ cancelled: boolean; message?: string; chunks: number }> {
     return this.#gate.run(async () => {
       let chunks = 0
@@ -427,8 +427,8 @@ export class ChromiumRenderer implements Renderer {
       }
       let cancelled = false
 
-      const opened = await this.#openReelPage('reel-export-page.js', (context) =>
-        this.#installReelBridge(context, async (verb, a, b) => {
+      const opened = await this.#openTimelinePage('timeline-export-page.js', (context) =>
+        this.#installTimelineBridge(context, async (verb, a, b) => {
           if (verb === 'readFile') return new Uint8Array(await readFile(String(a)))
           if (verb === 'sendChunk') {
             const data = a instanceof Uint8Array ? a : new Uint8Array(a as ArrayBuffer)
@@ -492,17 +492,17 @@ export class ChromiumRenderer implements Renderer {
   }
 
   /** One frame of a cut: painted by the shared compositor, handed back as a JPEG data URL. */
-  async reelSnapshotPage(job: ReelSnapshotPageJob): Promise<ReelSnapshotPageAnswer> {
+  async timelineSnapshotPage(job: TimelineSnapshotPageJob): Promise<TimelineSnapshotPageAnswer> {
     return this.#gate.run(async () => {
-      const opened = await this.#openReelPage('reel-snapshot-page.js', (context) =>
-        this.#installReelBridge(context, async (verb, a) =>
+      const opened = await this.#openTimelinePage('timeline-snapshot-page.js', (context) =>
+        this.#installTimelineBridge(context, async (verb, a) =>
           verb === 'readFile' ? new Uint8Array(await readFile(String(a))) : null,
         ),
       )
       try {
         return await Promise.race([
-          opened.page.evaluate<ReelSnapshotPageAnswer>(`window.__snapshot(${JSON.stringify(job)})`),
-          new Promise<ReelSnapshotPageAnswer>((resolve) =>
+          opened.page.evaluate<TimelineSnapshotPageAnswer>(`window.__snapshot(${JSON.stringify(job)})`),
+          new Promise<TimelineSnapshotPageAnswer>((resolve) =>
             setTimeout(() => resolve({ ok: false, message: 'drawing took longer than 20s' }), 20_000),
           ),
         ])
@@ -513,17 +513,17 @@ export class ChromiumRenderer implements Renderer {
   }
 
   /** A source's level envelope, decoded by `AudioContext` in the page. */
-  async reelAudioPage(input: { path: string; bucketSeconds?: number }): Promise<ReelAudioPageAnswer> {
+  async timelineAudioPage(input: { path: string; bucketSeconds?: number }): Promise<TimelineAudioPageAnswer> {
     return this.#gate.run(async () => {
-      const opened = await this.#openReelPage('reel-audio-page.js', (context) =>
-        this.#installReelBridge(context, async (verb, a) =>
+      const opened = await this.#openTimelinePage('timeline-audio-page.js', (context) =>
+        this.#installTimelineBridge(context, async (verb, a) =>
           verb === 'readFile' ? new Uint8Array(await readFile(String(a))) : null,
         ),
       )
       try {
         return await Promise.race([
-          opened.page.evaluate<ReelAudioPageAnswer>(`window.__audioLevels(${JSON.stringify(input)})`),
-          new Promise<ReelAudioPageAnswer>((resolve) =>
+          opened.page.evaluate<TimelineAudioPageAnswer>(`window.__audioLevels(${JSON.stringify(input)})`),
+          new Promise<TimelineAudioPageAnswer>((resolve) =>
             setTimeout(() => resolve({ ok: false, message: 'decoding took longer than 30s' }), 30_000),
           ),
         ])
@@ -806,11 +806,10 @@ export class ChromiumRenderer implements Renderer {
   /**
    * An html file as a PNG — the hub's half of `html_tool shot`.
    *
-   * **The page's scripts run**, because every picture of a page now does: the desktop serves a
-   * previewed page from its own folder (`html-origin.ts`) and photographs it after its scripts
-   * paint, so a hub that refused them would answer a different picture for the same file. The page
-   * is loaded from the hub's disk (`file://`), where its relative references resolve as they do in
-   * the app.
+   * **The page's scripts run**, because every picture of a page now does: the desktop loads a
+   * previewed page at its own address and photographs it after its scripts paint, so a hub that
+   * refused them would answer a different picture for the same file. The page is loaded from the
+   * hub's disk (`file://`), where its relative references resolve as they do in the app.
    *
    * **So the wait is part of the job.** The load event is not the end of a page that fetches: the
    * page's own resources come first (images decoded, fonts arrived), then a quiet window for the
@@ -1003,26 +1002,26 @@ export class ChromiumRenderer implements Renderer {
 
   // ── internals ──────────────────────────────────────────────────────────────────────────────
 
-  /** Where the reel page bundles live — beside the launcher, which is how every build ships them. */
-  #reelPagesDir(): string {
-    return this.options.reelPagesDir ?? import.meta.dirname
+  /** Where the timeline page bundles live — beside the launcher, which is how every build ships them. */
+  #timelinePagesDir(): string {
+    return this.options.timelinePagesDir ?? import.meta.dirname
   }
 
   /**
-   * A reel page, loaded from `file://` so WebCodecs sees a secure context.
+   * A timeline page, loaded from `file://` so WebCodecs sees a secure context.
    *
    * The page's own `<script>` and the sources it reads are all local; `file:` is also what the
    * desktop uses, so the same bundle behaves the same way in both hosts.
    */
-  async #openReelPage(
+  async #openTimelinePage(
     bundleName: string,
     setup?: (context: BrowserContext) => Promise<void>,
   ): Promise<{ page: Page; dispose: () => Promise<void> }> {
     const browser = await this.#ensureBrowser()
     const context = await this.#newContext(browser)
-    const dir = await mkdtemp(join(tmpdir(), 'craft-reel-page-'))
+    const dir = await mkdtemp(join(tmpdir(), 'craft-timeline-page-'))
     try {
-      const bundle = join(this.#reelPagesDir(), bundleName)
+      const bundle = join(this.#timelinePagesDir(), bundleName)
       if (!existsSync(bundle)) {
         throw new RenderError(
           'RENDERER_UNAVAILABLE',
@@ -1060,18 +1059,18 @@ export class ChromiumRenderer implements Renderer {
    * `finish` cannot overtake the last write. `readFile` is the only verb the snapshot and audio
    * pages use.
    */
-  async #installReelBridge(
+  async #installTimelineBridge(
     context: BrowserContext,
     handler: (verb: string, a: unknown, b: unknown) => Promise<unknown> | unknown,
   ): Promise<void> {
-    await context.exposeBinding(REEL_PAGE_BRIDGE, (_source: unknown, op: unknown, a: unknown, b: unknown) =>
+    await context.exposeBinding(TIMELINE_PAGE_BRIDGE, (_source: unknown, op: unknown, a: unknown, b: unknown) =>
       handler(String(op), a, b),
     )
     await context.addInitScript(`
       (() => {
         const pending = []
         const call = (op, a, b) => {
-          const p = window.${REEL_PAGE_BRIDGE}(op, a, b)
+          const p = window.${TIMELINE_PAGE_BRIDGE}(op, a, b)
           pending.push(p.catch(() => undefined))
           return p
         }
@@ -1079,7 +1078,7 @@ export class ChromiumRenderer implements Renderer {
           readFile: (path) => call('readFile', path),
           sendChunk: (data, position) => { void call('sendChunk', data, position) },
           progress: (ratio) => { void call('progress', ratio) },
-          finish: (message) => { Promise.all(pending).then(() => window.${REEL_PAGE_BRIDGE}('finish', message)) },
+          finish: (message) => { Promise.all(pending).then(() => window.${TIMELINE_PAGE_BRIDGE}('finish', message)) },
         }
       })()
     `)

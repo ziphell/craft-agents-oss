@@ -1,0 +1,705 @@
+/**
+ * The browser runtime of a timeline source (`index.tlml.html`).
+ *
+ * The page itself is the source: `<timeline>…</timeline>` holds the composition, and this script
+ * compiles that markup with the same compiler the tool uses and paints frames with the same
+ * `drawComposition` the exporter and snapshot use. Opening the HTML file is therefore the preview —
+ * no server, no build step (relative media and this script load from the file's own folder).
+ *
+ * Addressable time: `#t=12.5` seeks to 12.5 seconds on load and on hashchange; `window.__timeline`
+ * exposes `applyFrame(frame)`, `seek(seconds)`, `play()`, `pause()`, `duration`, `fps`.
+ */
+
+import { clipGainAt, clipSourceTime, clipSpeed, durationOf, trackAudible, type EditDocument } from '../document.ts'
+import { drawComposition, type Picture } from '../canvas-compositor.ts'
+import { isStill, renderClipsOf, renderItemsOf, type RenderClip } from '../render-clips.ts'
+import { compileTimelineSource, SOURCE_SCRIPT_TYPE, type SourceIssue } from '../source.ts'
+import { resolveOverlayVolume, type EditOverlay } from '../overlay.ts'
+import { resolveAudioEffect, type AudioEffect } from '../audio-effects.ts'
+import { timelineMediaUrl } from './media-url.ts'
+import { createAudioEffectChain, type AudioEffectChain } from '../audio-effects-web.ts'
+import {
+  audioRms,
+  GATE_BLOCK_SECONDS,
+  GATE_FLOOR_DB,
+  GATE_THRESHOLD_DB,
+  gateGainAt,
+  noiseGateCurve,
+  normalizationGain,
+} from '../audio-mastering.ts'
+
+export interface TimelineHandle {
+  readonly doc: EditDocument
+  readonly duration: number
+  readonly fps: number
+  readonly frameCount: number
+  readonly time: number
+  readonly playing: boolean
+  applyFrame(frame: number): Promise<void>
+  seek(seconds: number): Promise<void>
+  play(): void
+  pause(): void
+}
+
+declare global {
+  interface Window {
+    __timeline?: TimelineHandle
+  }
+}
+
+function showIssues(issues: SourceIssue[]): void {
+  const pre = document.createElement('pre')
+  pre.style.cssText =
+    'white-space:pre-wrap;font:13px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;padding:16px 20px;color:#ff8a8a;background:#15151b;margin:0'
+  const lines = ['This timeline source did not compile:']
+  for (const issue of issues) {
+    lines.push(`· ${issue.severity} [${issue.code}]${issue.line ? ` line ${issue.line}` : ''}: ${issue.message}`)
+    if (issue.hint) lines.push(`    hint: ${issue.hint}`)
+    if (issue.example) lines.push(`    example: ${issue.example}`)
+  }
+  pre.textContent = lines.join('\n')
+  document.body.innerHTML = ''
+  document.body.appendChild(pre)
+}
+
+/** One hidden `<video>` per source, seeked to the exact source moment before a frame is painted. */
+class VideoBank {
+  private readonly entries = new Map<string, { el: HTMLVideoElement; ready: Promise<void> }>()
+
+  private entry(key: string, url: string): { el: HTMLVideoElement; ready: Promise<void> } {
+    const existing = this.entries.get(key)
+    if (existing) return existing
+    const el = document.createElement('video')
+    el.preload = 'auto'
+    el.muted = true
+    el.playsInline = true
+    el.style.cssText = 'position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;left:-9999px;top:-9999px'
+    document.body.appendChild(el)
+    const ready = new Promise<void>((resolve) => {
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        el.removeEventListener('loadedmetadata', done)
+        el.removeEventListener('error', done)
+        resolve()
+      }
+      el.addEventListener('loadedmetadata', done)
+      el.addEventListener('error', done)
+      setTimeout(done, 4000)
+    })
+    el.src = url
+    const created = { el, ready }
+    this.entries.set(key, created)
+    return created
+  }
+
+  async frame(key: string, url: string, sourceTime: number): Promise<Picture | null> {
+    const { el, ready } = this.entry(key, url)
+    await ready
+    if (el.videoWidth === 0 || el.videoHeight === 0) return null
+    const target = Math.min(Math.max(0, sourceTime), Math.max(0, (Number.isFinite(el.duration) ? el.duration : 0) - 0.001))
+    if (Math.abs(el.currentTime - target) > 0.0005) {
+      await new Promise<void>((resolve) => {
+        let settled = false
+        const done = () => {
+          if (settled) return
+          settled = true
+          el.removeEventListener('seeked', done)
+          resolve()
+        }
+        el.addEventListener('seeked', done, { once: true })
+        try {
+          el.currentTime = target
+        } catch {
+          done()
+        }
+        setTimeout(done, 1500)
+      })
+    }
+    if (el.readyState < 2) {
+      await new Promise<void>((resolve) => {
+        const done = () => resolve()
+        el.addEventListener('loadeddata', done, { once: true })
+        setTimeout(done, 800)
+      })
+    }
+    return {
+      width: el.videoWidth,
+      height: el.videoHeight,
+      draw: (ctx, x, y, w, h) => ctx.drawImage(el, x, y, w, h),
+    }
+  }
+}
+
+interface AudioSource {
+  key: string
+  url: string
+  /** Seconds into the source at the current timeline moment. */
+  sourceTime: number
+  /** 0..1, already includes volume, fades, automation and overlay rules. */
+  volume: number
+  rate: number
+  /** Clip tone (highpass / three bands / compressor); omitted means untouched. */
+  tone?: AudioEffect
+}
+
+interface MasteredInfo {
+  /** Constant make-up gain that brings the source near -18 dBFS RMS. */
+  gain: number
+  /** Noise-gate gain curve, one value per 20 ms of source. */
+  gate: Float32Array
+}
+
+interface AudioGraph {
+  chain: AudioEffectChain
+  gate?: ScriptProcessorNode
+  analyser?: AnalyserNode
+  makeup: GainNode
+}
+
+interface GateFallbackState {
+  gain: number
+  sum: number
+  count: number
+}
+
+interface AudioEntry {
+  el: HTMLAudioElement
+  graph?: AudioGraph
+  gateCurve: Float32Array | null
+  gateFallback: GateFallbackState
+  rmsEstimate: number
+  makeupEstimate: number
+  rmsBuffer?: Float32Array<ArrayBuffer>
+}
+
+/** One hidden `<audio>` per sounding source, kept in step with the timeline clock. */
+class AudioBank {
+  private readonly entries = new Map<string, AudioEntry>()
+  private readonly mastered = new Map<string, MasteredInfo | 'pending' | 'failed'>()
+  private ctx: AudioContext | null = null
+
+  private context(): AudioContext | null {
+    if (this.ctx) return this.ctx
+    const Ctor =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+    if (!Ctor) return null
+    try {
+      this.ctx = new Ctor()
+      return this.ctx
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Measure a source once: the same RMS gain and gate curve the panel preview and the exporter
+   * compute from the decoded buffer (`audio-mastering.ts`). Fetched over `file://` this can be
+   * refused by the browser; the real-time fallbacks in the graph cover that case.
+   */
+  prefetch(urls: readonly string[]): void {
+    for (const url of urls) this.decode(url)
+  }
+
+  private decode(url: string): void {
+    if (this.mastered.has(url)) return
+    const ctx = this.context()
+    if (!ctx) {
+      this.mastered.set(url, 'failed')
+      return
+    }
+    this.mastered.set(url, 'pending')
+    void fetch(url)
+      .then((response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`)
+        return response.arrayBuffer()
+      })
+      .then((bytes) => ctx.decodeAudioData(bytes))
+      .then((buffer) => {
+        const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) =>
+          buffer.getChannelData(index),
+        )
+        this.mastered.set(url, {
+          gain: normalizationGain(audioRms(channels)),
+          gate: noiseGateCurve(channels, buffer.sampleRate),
+        })
+      })
+      .catch(() => {
+        this.mastered.set(url, 'failed')
+      })
+  }
+
+  private masteredInfo(url: string): MasteredInfo | null {
+    const entry = this.mastered.get(url)
+    return entry && typeof entry === 'object' ? entry : null
+  }
+
+  private ensureGraph(entry: AudioEntry, tone: AudioEffect): AudioGraph | null {
+    if (entry.graph) return entry.graph
+    const ctx = this.context()
+    if (!ctx) return null
+    try {
+      const value = resolveAudioEffect(tone)
+      const source = ctx.createMediaElementSource(entry.el)
+      const chain = createAudioEffectChain(ctx, tone)
+      source.connect(chain.input)
+      let tail: AudioNode = chain.output
+
+      let gate: ScriptProcessorNode | undefined
+      if (value.denoise) {
+        gate = ctx.createScriptProcessor(1024, 2, 2)
+        gate.onaudioprocess = (event) => {
+          const input = event.inputBuffer
+          const output = event.outputBuffer
+          const channels = output.numberOfChannels
+          const curve = entry.gateCurve
+          const sampleRate = input.sampleRate
+          if (curve) {
+            // The measured curve is in source seconds; follow `currentTime` so speed carries it.
+            const start = entry.el.currentTime
+            const step = (entry.el.playbackRate / sampleRate)
+            for (let channel = 0; channel < channels; channel += 1) {
+              const inData = input.getChannelData(Math.min(channel, input.numberOfChannels - 1))
+              const out = output.getChannelData(channel)
+              for (let index = 0; index < out.length; index += 1) {
+                out[index] = inData[index]! * gateGainAt(curve, start + index * step)
+              }
+            }
+            return
+          }
+          // Fallback when the source could not be decoded: the same downward expander, run per
+          // 20 ms block with the same thresholds and attack/release smoothing as `noiseGateCurve`.
+          const state = entry.gateFallback
+          const threshold = 10 ** (GATE_THRESHOLD_DB / 20)
+          const floor = 10 ** (GATE_FLOOR_DB / 20)
+          const block = Math.max(1, Math.round(GATE_BLOCK_SECONDS * sampleRate))
+          for (let index = 0; index < input.length; index += 1) {
+            let peak = 0
+            for (let channel = 0; channel < channels; channel += 1) {
+              const v = Math.abs(
+                input.getChannelData(Math.min(channel, input.numberOfChannels - 1))[index] ?? 0,
+              )
+              if (v > peak) peak = v
+            }
+            state.sum += peak * peak
+            state.count += 1
+            if (state.count >= block) {
+              const rms = Math.sqrt(state.sum / state.count)
+              const target = rms >= threshold ? 1 : floor
+              state.gain += (target - state.gain) * (target > state.gain ? 0.55 : 0.08)
+              state.sum = 0
+              state.count = 0
+            }
+            for (let channel = 0; channel < channels; channel += 1) {
+              const inData = input.getChannelData(Math.min(channel, input.numberOfChannels - 1))
+              output.getChannelData(channel)[index] = inData[index]! * state.gain
+            }
+          }
+        }
+        tail.connect(gate)
+        tail = gate
+      }
+
+      let analyser: AnalyserNode | undefined
+      if (value.normalize) {
+        analyser = ctx.createAnalyser()
+        analyser.fftSize = 2048
+        tail.connect(analyser)
+        tail = analyser
+      }
+
+      const makeup = ctx.createGain()
+      makeup.gain.value = 1
+      tail.connect(makeup)
+      makeup.connect(ctx.destination)
+      entry.graph = {
+        chain,
+        ...(gate ? { gate } : {}),
+        ...(analyser ? { analyser } : {}),
+        makeup,
+      }
+      return entry.graph
+    } catch {
+      return null
+    }
+  }
+
+  private syncMastering(entry: AudioEntry, graph: AudioGraph, tone: AudioEffect, url: string): void {
+    const value = resolveAudioEffect(tone)
+    const info = this.masteredInfo(url)
+    if (graph.gate) entry.gateCurve = info ? info.gate : null
+
+    if (!value.normalize) {
+      graph.makeup.gain.value = 1
+      return
+    }
+    if (info) {
+      entry.makeupEstimate = info.gain
+      graph.makeup.gain.value = info.gain
+      return
+    }
+    // No decoded buffer (yet): estimate loudness from the live signal and move the make-up gain toward
+    // the same -18 dBFS target, clamped to ±12 dB by `normalizationGain`.
+    const analyser = graph.analyser
+    if (!analyser) {
+      graph.makeup.gain.value = 1
+      return
+    }
+    if (!entry.rmsBuffer || entry.rmsBuffer.length !== analyser.fftSize) {
+      entry.rmsBuffer = new Float32Array(analyser.fftSize)
+    }
+    analyser.getFloatTimeDomainData(entry.rmsBuffer)
+    let sum = 0
+    for (let index = 0; index < entry.rmsBuffer.length; index += 1) {
+      const sample = entry.rmsBuffer[index] ?? 0
+      sum += sample * sample
+    }
+    const rms = Math.sqrt(sum / entry.rmsBuffer.length)
+    entry.rmsEstimate = entry.rmsEstimate > 0 ? entry.rmsEstimate + (rms - entry.rmsEstimate) * 0.08 : rms
+    const target = normalizationGain(entry.rmsEstimate)
+    entry.makeupEstimate += (target - entry.makeupEstimate) * 0.08
+    graph.makeup.gain.value = entry.makeupEstimate
+  }
+
+  private entry(key: string, url: string): AudioEntry {
+    let entry = this.entries.get(key)
+    if (!entry) {
+      const el = document.createElement('audio')
+      el.preload = 'auto'
+      entry = {
+        el,
+        gateCurve: null,
+        gateFallback: { gain: 1, sum: 0, count: 0 },
+        rmsEstimate: 0,
+        makeupEstimate: 1,
+      }
+      this.entries.set(key, entry)
+    }
+    if (entry.el.src !== url) entry.el.src = url
+    return entry
+  }
+
+  sync(active: AudioSource[], playing: boolean): void {
+    const keep = new Set(active.map((source) => source.key))
+    for (const [key, entry] of this.entries) {
+      if (!keep.has(key)) entry.el.pause()
+    }
+    if (!playing) {
+      for (const entry of this.entries.values()) entry.el.pause()
+      return
+    }
+    const ctx = this.context()
+    if (ctx && ctx.state === 'suspended') void ctx.resume().catch(() => undefined)
+    for (const source of active) {
+      const entry = this.entry(source.key, source.url)
+      const { el } = entry
+      el.volume = Math.min(1, Math.max(0, source.volume))
+      const rate = Math.min(16, Math.max(0.1, source.rate))
+      if (Math.abs(el.playbackRate - rate) > 1e-3) el.playbackRate = rate
+      const tone = source.tone
+      if (tone) {
+        const value = resolveAudioEffect(tone)
+        if (value.normalize || value.denoise) this.decode(source.url)
+        const graph = this.ensureGraph(entry, tone)
+        if (graph) {
+          graph.chain.update(tone)
+          this.syncMastering(entry, graph, tone, source.url)
+        }
+      } else if (entry.graph) {
+        entry.graph.chain.update(undefined)
+        entry.graph.makeup.gain.value = 1
+      }
+      const drift = Math.abs(el.currentTime - source.sourceTime)
+      if (el.paused || drift > 0.25) {
+        try {
+          el.currentTime = source.sourceTime
+        } catch {
+          /* not seekable yet — the next tick retries */
+        }
+        if (source.volume > 0) void el.play().catch(() => undefined)
+      }
+    }
+  }
+
+  pauseAll(): void {
+    for (const entry of this.entries.values()) entry.el.pause()
+  }
+}
+
+function boot(): void {
+  // The source lives verbatim in a `<script type="text/tlml">` block: bare `<track>` is a void
+  // HTML element and `<clip/>` is not, so DOM markup would be rewritten before we could read it.
+  const sourceEl = document.querySelector(`script[type="${SOURCE_SCRIPT_TYPE}"]`)
+  const sourceText = sourceEl?.textContent ?? ''
+  if (!sourceText.trim()) {
+    showIssues([
+      {
+        severity: 'error',
+        code: 'missing-source',
+        message: `This page has no <script type="${SOURCE_SCRIPT_TYPE}"> block holding the timeline.`,
+        hint: 'Keep the timeline markup inside that script block, as index.tlml.html does.',
+      },
+    ])
+    return
+  }
+  const compiled = compileTimelineSource(sourceText, { name: document.title || 'timeline' })
+  if (!compiled.ok || !compiled.doc) {
+    showIssues(compiled.issues)
+    return
+  }
+  const doc = compiled.doc
+
+  const clips = renderClipsOf(doc)
+  const overlays = renderItemsOf(doc)
+  const duration = durationOf(doc)
+  const fps = doc.settings.frameRate
+  const frameCount = Math.max(1, Math.round(duration * fps))
+
+  window.__timeline = undefined as unknown as TimelineHandle
+  document.body.style.margin = document.body.style.margin || '0'
+  document.body.style.background = '#0b0b0f'
+
+  const canvas = document.createElement('canvas')
+  canvas.width = doc.settings.width
+  canvas.height = doc.settings.height
+  canvas.style.cssText = 'display:block;max-width:100%;height:auto;margin:0 auto;background:#000'
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    showIssues([{ severity: 'error', code: 'no-canvas', message: 'This browser gave no 2d canvas context.' }])
+    return
+  }
+
+  const bar = document.createElement('div')
+  bar.style.cssText =
+    'display:flex;align-items:center;gap:10px;padding:8px 12px;background:#15151b;color:#d8d8e0;font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none'
+  const playButton = document.createElement('button')
+  playButton.type = 'button'
+  playButton.textContent = '▶'
+  playButton.style.cssText =
+    'min-width:34px;padding:5px 8px;border:1px solid #2e2e3a;border-radius:6px;background:#20202a;color:#e8e8f0;cursor:pointer;font-size:12px'
+  const scrubber = document.createElement('input')
+  scrubber.type = 'range'
+  scrubber.min = '0'
+  scrubber.max = String(Math.max(0.001, duration))
+  scrubber.step = String(1 / fps)
+  scrubber.value = '0'
+  scrubber.style.cssText = 'flex:1;accent-color:#e5484d;min-width:80px'
+  const timeLabel = document.createElement('span')
+  timeLabel.style.cssText = 'font-variant-numeric:tabular-nums;color:#a8a8b4;white-space:nowrap'
+  bar.append(playButton, scrubber, timeLabel)
+
+  const stage = document.createElement('div')
+  stage.style.cssText = 'padding:0;background:#000'
+  stage.appendChild(canvas)
+  document.body.innerHTML = ''
+  document.body.append(stage, bar)
+
+  const baseUrl = document.baseURI
+  const pageOrigin = /^(https?|craft-local):$/i.test(location.protocol) ? location.origin : null
+  const urlOf = (path: string): string => timelineMediaUrl(path, baseUrl, pageOrigin)
+
+  const images = new Map<string, Promise<HTMLImageElement | null>>()
+  const loadImage = (url: string): Promise<HTMLImageElement | null> => {
+    const known = images.get(url)
+    if (known) return known
+    const loading = new Promise<HTMLImageElement | null>((resolve) => {
+      const img = new Image()
+      img.onload = () => resolve(img)
+      img.onerror = () => resolve(null)
+      img.src = url
+    })
+    images.set(url, loading)
+    return loading
+  }
+  const stillPicture = async (url: string): Promise<Picture | null> => {
+    const img = await loadImage(url)
+    if (!img) return null
+    return {
+      width: img.naturalWidth,
+      height: img.naturalHeight,
+      draw: (target, x, y, w, h) => target.drawImage(img, x, y, w, h),
+    }
+  }
+
+  const audios = new AudioBank()
+  const audioSourcesAt = (time: number): AudioSource[] => {
+    const active: AudioSource[] = []
+    for (const track of doc.tracks) {
+      if (!trackAudible(doc, track)) continue
+      for (const clip of track.clips) {
+        if (time < clip.start || time >= clip.start + clip.duration) continue
+        const gain = clipGainAt(clip, time - clip.start)
+        if (gain <= 0) continue
+        active.push({
+          key: `clip:${track.id}:${clip.id}`,
+          url: urlOf(clip.src),
+          sourceTime: clipSourceTime(clip, time - clip.start),
+          volume: gain,
+          rate: clipSpeed(clip),
+          ...(clip.audioEffect ? { tone: clip.audioEffect } : {}),
+        })
+      }
+      for (const item of track.items) {
+        if (item.kind !== 'media' || !item.src) continue
+        if (time < item.start || time >= item.start + item.duration) continue
+        const volume = resolveOverlayVolume(item)
+        if (volume <= 0) continue
+        active.push({
+          key: `overlay:${item.id}`,
+          url: urlOf(item.src),
+          sourceTime: (item.in ?? 0) + (time - item.start),
+          volume,
+          rate: 1,
+        })
+      }
+    }
+    return active
+  }
+
+  // Measure normalize/denoise sources up front so exact gain/gate values are ready before play.
+  const masteredUrls = new Set<string>()
+  for (const track of doc.tracks) {
+    for (const clip of track.clips) {
+      const tone = clip.audioEffect
+      if (tone && (tone.normalize === true || tone.denoise === true)) masteredUrls.add(urlOf(clip.src))
+    }
+  }
+  if (masteredUrls.size > 0) audios.prefetch([...masteredUrls])
+
+  const videos = new VideoBank()
+  const pictureOf = async (clip: RenderClip, local: number): Promise<Picture | null> => {
+    if (clip.kind === 'audio' || clip.hidden) return null
+    const url = urlOf(clip.path)
+    if (clip.kind === 'image') return stillPicture(url)
+    const sourceTime = clip.freeze ? clip.in : clipSourceTime(clip, local)
+    return videos.frame(`clip:${clip.track}:${clip.start}:${clip.path}`, url, sourceTime)
+  }
+  const overlayPictureOf = async (overlay: EditOverlay, local: number): Promise<Picture | null> => {
+    if (overlay.kind !== 'media' || !overlay.src) return null
+    const url = urlOf(overlay.src)
+    if (isStill(overlay.src)) return stillPicture(url)
+    return videos.frame(`overlay:${overlay.id}`, url, (overlay.in ?? 0) + local)
+  }
+
+  let current = 0
+  let playing = false
+  let chain: Promise<void> = Promise.resolve()
+  let rafId: number | null = null
+  let playFrom = 0
+  let playStartedAt = 0
+
+  const clampTime = (t: number): number => Math.min(Math.max(0, t), Math.max(0, duration - 1e-3))
+
+  const writeHash = (t: number): void => {
+    try {
+      const next = `#t=${t.toFixed(2)}`
+      if (location.hash !== next) history.replaceState(null, '', next)
+    } catch {
+      /* file:// pages in some browsers refuse history writes — the seek still happened */
+    }
+  }
+
+  const updateUi = (): void => {
+    scrubber.value = String(current)
+    timeLabel.textContent = `${current.toFixed(2)}s / ${duration.toFixed(2)}s · f${Math.round(current * fps)}`
+  }
+
+  const drawAt = async (t: number): Promise<void> => {
+    const time = clampTime(t)
+    await drawComposition({ ctx, canvas, clips, overlays, time, pictureOf, overlayPictureOf })
+    current = time
+    audios.sync(audioSourcesAt(time), playing)
+    updateUi()
+    writeHash(time)
+  }
+
+  const enqueue = (task: () => Promise<void>): Promise<void> => {
+    chain = chain.then(task, task)
+    return chain
+  }
+
+  const stopPlay = (): void => {
+    playing = false
+    audios.pauseAll()
+    if (rafId !== null) cancelAnimationFrame(rafId)
+    rafId = null
+    playButton.textContent = '▶'
+  }
+
+  const tick = (): void => {
+    if (!playing) return
+    const elapsed = (performance.now() - playStartedAt) / 1000
+    const next = playFrom + elapsed
+    if (next >= duration) {
+      void enqueue(() => drawAt(duration)).then(() => stopPlay())
+      return
+    }
+    audios.sync(audioSourcesAt(next), true)
+    void enqueue(() => drawAt(next))
+    rafId = requestAnimationFrame(tick)
+  }
+
+  const startPlay = (): void => {
+    if (playing || duration <= 0) return
+    playing = true
+    playButton.textContent = '⏸'
+    playFrom = current >= duration - 1e-3 ? 0 : current
+    playStartedAt = performance.now()
+    audios.sync(audioSourcesAt(playFrom), true)
+    rafId = requestAnimationFrame(tick)
+  }
+
+  playButton.addEventListener('click', () => {
+    if (playing) stopPlay()
+    else startPlay()
+  })
+  scrubber.addEventListener('input', () => {
+    stopPlay()
+    void enqueue(() => drawAt(Number(scrubber.value)))
+  })
+
+  const seekFromHash = (): void => {
+    const match = /(?:^|[#&])t=(\d+(?:\.\d+)?)/.exec(location.hash)
+    if (!match) return
+    const t = Number(match[1])
+    if (Number.isFinite(t)) void enqueue(() => drawAt(t))
+  }
+  window.addEventListener('hashchange', fixHashListener)
+
+  function fixHashListener(): void {
+    seekFromHash()
+  }
+
+  const ready = enqueue(() => drawAt(0)).then(seekFromHash)
+
+  const handle: TimelineHandle = {
+    doc,
+    duration,
+    fps,
+    frameCount,
+    get time() {
+      return current
+    },
+    get playing() {
+      return playing
+    },
+    applyFrame: (frame: number) => enqueue(() => drawAt(frame / fps)),
+    seek: (seconds: number) => enqueue(() => drawAt(seconds)),
+    play: startPlay,
+    pause: stopPlay,
+  }
+  window.__timeline = handle
+
+  void ready
+  document.documentElement.setAttribute('data-timeline-ready', '1')
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot, { once: true })
+  } else {
+    boot()
+  }
+}

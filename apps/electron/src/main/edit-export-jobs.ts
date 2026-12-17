@@ -12,15 +12,15 @@
 import { existsSync, unlinkSync } from 'node:fs'
 import { basename } from 'node:path'
 import type {
-  ReelExportHost,
-  ReelExportJob,
-  ReelExportJobInput,
-  ReelExportPlanJobInput,
-} from '@craft-agent/shared/reel/export-host'
-import type { ReelExportPlan } from '@craft-agent/shared/reel/export-job'
+  TimelineExportHost,
+  TimelineExportJob,
+  TimelineExportJobInput,
+  TimelineExportPlanJobInput,
+} from '@craft-agent/shared/timeline/export-host'
+import type { TimelineExportPlan } from '@craft-agent/shared/timeline/export-job'
 import { exportCutToFile, exportPlanToFile } from './edit-export'
 
-const jobs = new Map<string, ReelExportJob>()
+const jobs = new Map<string, TimelineExportJob>()
 /** The abort handle of a running job; absent once it settled. */
 const controllers = new Map<string, AbortController>()
 let sequence = 0
@@ -36,11 +36,11 @@ function prune(now: number): void {
   }
 }
 
-export const reelExportJobs: ReelExportHost = {
-  start(input: ReelExportJobInput): ReelExportJob {
+export const timelineExportJobs: TimelineExportHost = {
+  start(input: TimelineExportJobInput): TimelineExportJob {
     const now = Date.now()
     sequence += 1
-    const job: ReelExportJob = {
+    const job: TimelineExportJob = {
       id: `export-${now.toString(36)}-${sequence.toString(36)}`,
       sessionId: input.sessionId,
       name: input.name,
@@ -110,12 +110,12 @@ export const reelExportJobs: ReelExportHost = {
    *
    * It joins the same job table (a webui tab asks the main process that also runs the sessions),
    * and therefore the same queue inside `exportPlanToFile`. `sessionId` is absent for a tab: these
-   * rows are not quotable by `reel_tool --status`, which is scoped to a conversation.
+   * rows are not quotable by `timeline_tool --status`, which is scoped to a conversation.
    */
-  startPlan(input: ReelExportPlanJobInput): void {
+  startPlan(input: TimelineExportPlanJobInput): void {
     const now = Date.now()
     sequence += 1
-    const job: ReelExportJob = {
+    const job: TimelineExportJob = {
       id: `export-${now.toString(36)}-${sequence.toString(36)}`,
       sessionId: input.sessionId ?? '',
       name: input.name ?? basename(input.outPath),
@@ -182,12 +182,12 @@ export const reelExportJobs: ReelExportHost = {
     })()
   },
 
-  status(id: string): ReelExportJob | null {
+  status(id: string): TimelineExportJob | null {
     const job = jobs.get(id.trim())
     return job ? { ...job } : null
   },
 
-  list(sessionId: string): ReelExportJob[] {
+  list(sessionId: string): TimelineExportJob[] {
     return [...jobs.values()]
       .filter((job) => job.sessionId === sessionId)
       .sort((a, b) => b.startedAt - a.startedAt)
@@ -205,7 +205,7 @@ export const reelExportJobs: ReelExportHost = {
 }
 
 /** The timeline's own length, as the export page renders it (gaps included). */
-function durationOfPlan(plan: ReelExportPlan): number {
+function durationOfPlan(plan: TimelineExportPlan): number {
   const endOf = (item: { start: number; duration: number }): number => item.start + item.duration
   return Math.max(0, ...plan.clips.map(endOf), ...plan.overlays.map(endOf))
 }

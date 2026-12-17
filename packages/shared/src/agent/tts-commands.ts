@@ -5,7 +5,7 @@
  * to call. A missing key is named here, in the place the person can act on it, rather than being
  * papered over with a silent empty file.
  *
- * The output is an mp3 the conversation can put on a reel's audio track (`reel_tool apply
+ * The output is an mp3 the conversation can put on a timeline's audio track (`timeline_tool apply
  * add_clip`) or hand to anything else. `synthesize` is the only command that writes; `voices`
  * and `help` are read-only.
  */
@@ -14,8 +14,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { readTtsConfig, synthesizeSpeech } from '../media/tts.ts'
 import { TTS_VOICES, ttsProvider, type TtsConfig } from '../media/tts-config.ts'
-import { probeReelSources } from '../reel/probe-node.ts'
-import { formatSrt } from '../reel/srt.ts'
+import { probeTimelineSources } from '../timeline/probe-node.ts'
+import { formatSrt } from '../timeline/srt.ts'
 import { resolveContentFolders, resolveFilePath, type ContentFolders } from './content-paths.ts'
 import { tokenizeCommand, type BrowserCommandResult } from './command-cli.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
@@ -265,7 +265,7 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
   let duration = result.duration ?? 0
   if (!(duration > 0)) {
     try {
-      const [info] = await probeReelSources([outPath])
+      const [info] = await probeTimelineSources([outPath])
       duration = info?.duration ?? 0
     } catch {
       // The answer says the length is unknown; the file is still the artifact.

@@ -35,7 +35,7 @@ export interface ParsedRoute {
 // Compound Route Types (new format)
 // =============================================================================
 
-export type NavigatorType = 'sessions' | 'sources' | 'skills' | 'automations' | 'projects' | 'tweaks' | 'reels' | 'creations' | 'bot' | 'settings'
+export type NavigatorType = 'sessions' | 'sources' | 'skills' | 'automations' | 'projects' | 'tweaks' | 'timelines' | 'creations' | 'bot' | 'settings'
 
 export interface ParsedCompoundRoute {
   /** The navigator type */
@@ -63,7 +63,7 @@ export interface ParsedCompoundRoute {
  * Known prefixes that indicate a compound route
  */
 const COMPOUND_ROUTE_PREFIXES = [
-  'allSessions', 'flagged', 'archived', 'state', 'label', 'view', 'board', 'sources', 'skills', 'automations', 'projects', 'tweaks', 'reels', 'creations', 'bot', 'settings'
+  'allSessions', 'flagged', 'archived', 'state', 'label', 'view', 'board', 'sources', 'skills', 'automations', 'projects', 'tweaks', 'timelines', 'creations', 'bot', 'settings'
 ]
 
 /**
@@ -210,9 +210,9 @@ export function parseCompoundRoute(route: string): ParsedCompoundRoute | null {
     return null
   }
 
-  // 剪辑 navigator — one screen: the selected cut is view state, not a route segment
-  if (first === 'reels') {
-    return segments.length === 1 ? { navigator: 'reels', details: null } : null
+  // 时间线 navigator — one screen: the selected cut is view state, not a route segment
+  if (first === 'timelines') {
+    return segments.length === 1 ? { navigator: 'timelines', details: null } : null
   }
 
   // Creations navigator — one screen, so any tail is not a route into it
@@ -364,8 +364,8 @@ export function buildCompoundRoute(parsed: ParsedCompoundRoute): string {
     return `tweaks/tweak/${parsed.details.id}`
   }
 
-  if (parsed.navigator === 'reels') {
-    return 'reels'
+  if (parsed.navigator === 'timelines') {
+    return 'timelines'
   }
 
   if (parsed.navigator === 'creations') {
@@ -518,9 +518,9 @@ function convertCompoundToViewRoute(compound: ParsedCompoundRoute): ParsedRoute 
     return { type: 'view', name: 'tweak-info', id: compound.details.id, params: {} }
   }
 
-  // 剪辑
-  if (compound.navigator === 'reels') {
-    return { type: 'view', name: 'reels', params: {} }
+  // 时间线
+  if (compound.navigator === 'timelines') {
+    return { type: 'view', name: 'timelines', params: {} }
   }
 
   // Creations
@@ -690,9 +690,9 @@ function convertCompoundToNavigationState(compound: ParsedCompoundRoute): Naviga
     }
   }
 
-  // 剪辑
-  if (compound.navigator === 'reels') {
-    return { navigator: 'reels', details: null }
+  // 时间线
+  if (compound.navigator === 'timelines') {
+    return { navigator: 'timelines', details: null }
   }
 
   // Creations
@@ -803,8 +803,8 @@ function convertParsedRouteToNavigationState(parsed: ParsedRoute): NavigationSta
         }
       }
       return { navigator: 'tweaks', details: null }
-    case 'reels':
-      return { navigator: 'reels', details: null }
+    case 'timelines':
+      return { navigator: 'timelines', details: null }
     case 'creations':
       return { navigator: 'creations', details: null }
     case 'session':
@@ -929,8 +929,8 @@ function navigationStateToCompoundRoute(state: NavigationState): ParsedCompoundR
     }
   }
 
-  if (state.navigator === 'reels') {
-    return { navigator: 'reels', details: null }
+  if (state.navigator === 'timelines') {
+    return { navigator: 'timelines', details: null }
   }
 
   if (state.navigator === 'creations') {

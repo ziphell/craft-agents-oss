@@ -47,7 +47,7 @@ import {
 } from 'mediabunny'
 import { createMp3Encoder } from 'wasm-media-encoders'
 import { applyMp4AudioTiming, measureAacPriming } from './edit-export-timing'
-import { automationGainAt, type VolumePoint } from '../../../../packages/shared/src/reel/ducking'
+import { automationGainAt, type VolumePoint } from '../../../../packages/shared/src/timeline/ducking'
 import {
   clipSourceTime,
   type ClipTransform,
@@ -55,21 +55,21 @@ import {
   type EditMask,
   type TransformKeyframe,
   type TransitionKind,
-} from '../../../../packages/shared/src/reel/document'
-import type { EditOverlay } from '../../../../packages/shared/src/reel/overlay'
+} from '../../../../packages/shared/src/timeline/document'
+import type { EditOverlay } from '../../../../packages/shared/src/timeline/overlay'
 import {
   drawComposition,
   type Picture,
-} from '../../../../packages/shared/src/reel/canvas-compositor'
-import type { ClipEffect } from '../../../../packages/shared/src/reel/effects'
-import type { AudioEffect } from '../../../../packages/shared/src/reel/audio-effects'
-import { createAudioEffectChain } from '../../../../packages/shared/src/reel/audio-effects-web'
+} from '../../../../packages/shared/src/timeline/canvas-compositor'
+import type { ClipEffect } from '../../../../packages/shared/src/timeline/effects'
+import type { AudioEffect } from '../../../../packages/shared/src/timeline/audio-effects'
+import { createAudioEffectChain } from '../../../../packages/shared/src/timeline/audio-effects-web'
 import {
   audioRms,
   gateWindowCurve,
   noiseGateCurve,
   normalizationGain,
-} from '../../../../packages/shared/src/reel/audio-mastering'
+} from '../../../../packages/shared/src/timeline/audio-mastering'
 
 export interface ExportClip {
   path: string

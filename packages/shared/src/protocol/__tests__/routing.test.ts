@@ -32,7 +32,6 @@ const EXPECTED_LOCAL_ONLY = [
   'desktop-pane:stream-stop',
   'dialog:openFolder',
   'drawio:getOrigin',
-  'file:getHtmlOrigin',
   'file:openDialog',
   'file:readUserAttachment',
   'file:saveDialog',
