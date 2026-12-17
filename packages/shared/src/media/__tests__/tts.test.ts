@@ -3,9 +3,14 @@ import { synthesizeSpeech } from '../tts.ts'
 import {
   BAILIAN_MODELS,
   DEFAULT_TTS_CONFIG,
+  OPENAI_TTS_DEFAULT_BASE_URL,
+  VOLCENGINE_TTS_DEFAULT_BASE_URL,
   bailianVoices,
   defaultBailianVoice,
   normalizeTtsConfig,
+  resolveBailianTtsEndpoint,
+  resolveOpenAiSpeechEndpoint,
+  resolveVolcengineTtsEndpoint,
   type TtsConfig,
 } from '../tts-config.ts'
 
@@ -254,5 +259,133 @@ describe('synthesizeSpeech', () => {
     const result = await synthesizeSpeech({ text: '   ', apiKey: 'test-key' })
     expect(result.ok).toBe(false)
     expect(result.message).toContain('no text')
+  })
+
+  test('Volcengine uses a configured baseUrl override', async () => {
+    const audio = Buffer.from([1]).toString('base64')
+    let seenUrl = ''
+    const fetchImpl = async (url: string) => {
+      seenUrl = String(url)
+      return streamResponse([
+        encoder({ event: 'ready' }),
+        encoder({ event: 'audio', audio }),
+        encoder({ event: 'final', is_final: true, reason: 'TTS_STREAM_FINAL_REASON_CLOSED' }),
+      ])
+    }
+    const result = await synthesizeSpeech({
+      text: '你好',
+      config: { ...DEFAULT_TTS_CONFIG, baseUrl: 'https://gateway.example/api/v3' },
+      apiKey: 'k',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+    expect(result.ok).toBe(true)
+    expect(seenUrl).toBe(
+      `https://gateway.example/api/v3/text-to-speech/${encodeURIComponent(DEFAULT_TTS_CONFIG.voiceId)}/streaming`,
+    )
+  })
+
+  test('Bailian accepts a custom baseUrl without a workspace id', async () => {
+    const urls: string[] = []
+    const fetchImpl = async (url: string) => {
+      urls.push(String(url))
+      if (String(url).includes('SpeechSynthesizer')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({ output: { audio: { url: 'https://cdn.example/b.mp3' } } }),
+        } as unknown as Response
+      }
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => new Uint8Array([1]).buffer,
+      } as unknown as Response
+    }
+    const result = await synthesizeSpeech({
+      text: '你好',
+      config: {
+        ...DEFAULT_TTS_CONFIG,
+        provider: 'bailian',
+        model: 'qwen-audio-3.0-tts-flash',
+        voiceId: 'longanhuan_v3.6',
+        baseUrl: 'https://gateway.example',
+      },
+      apiKey: 'k',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    })
+    expect(result.ok).toBe(true)
+    expect(urls[0]).toBe('https://gateway.example/api/v1/services/audio/tts/SpeechSynthesizer')
+  })
+})
+
+describe('TTS endpoint resolution', () => {
+  test('Volcengine accepts host, /api/v3, /text-to-speech, full endpoint and {voice}', () => {
+    expect(resolveVolcengineTtsEndpoint(undefined, 'voice_1')).toBe(
+      `${VOLCENGINE_TTS_DEFAULT_BASE_URL}/api/v3/text-to-speech/voice_1/streaming`,
+    )
+    expect(resolveVolcengineTtsEndpoint('gateway.example/api/v3/', 'voice_1')).toBe(
+      'https://gateway.example/api/v3/text-to-speech/voice_1/streaming',
+    )
+    expect(
+      resolveVolcengineTtsEndpoint('https://gateway.example/api/v3/text-to-speech', 'voice_1'),
+    ).toBe('https://gateway.example/api/v3/text-to-speech/voice_1/streaming')
+    expect(
+      resolveVolcengineTtsEndpoint(
+        'https://gateway.example/proxy/v3/text-to-speech/voice_1/streaming',
+        'voice_1',
+      ),
+    ).toBe('https://gateway.example/proxy/v3/text-to-speech/voice_1/streaming')
+    expect(
+      resolveVolcengineTtsEndpoint('https://gateway.example/api/v3/text-to-speech/{voice}/streaming', 'a/b'),
+    ).toBe('https://gateway.example/api/v3/text-to-speech/a%2Fb/streaming')
+    expect(resolveVolcengineTtsEndpoint('http://127.0.0.1:9000', 'v')).toBe(
+      'http://127.0.0.1:9000/api/v3/text-to-speech/v/streaming',
+    )
+  })
+
+  test('Bailian accepts gateway roots, partial paths and the full endpoint; workspace fallback', () => {
+    expect(resolveBailianTtsEndpoint({})).toBeNull()
+    expect(resolveBailianTtsEndpoint({ workspaceId: 'ws', region: 'cn-beijing' })).toBe(
+      'https://ws.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
+    )
+    expect(resolveBailianTtsEndpoint({ workspaceId: 'ws', region: 'ap-southeast-1' })).toBe(
+      'https://ws.ap-southeast-1.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
+    )
+    expect(resolveBailianTtsEndpoint({ baseUrl: 'https://gw.example' })).toBe(
+      'https://gw.example/api/v1/services/audio/tts/SpeechSynthesizer',
+    )
+    expect(resolveBailianTtsEndpoint({ baseUrl: 'https://gw.example/api/v1/' })).toBe(
+      'https://gw.example/api/v1/services/audio/tts/SpeechSynthesizer',
+    )
+    expect(
+      resolveBailianTtsEndpoint({ baseUrl: 'https://gw.example/api/v1/services/audio/tts' }),
+    ).toBe('https://gw.example/api/v1/services/audio/tts/SpeechSynthesizer')
+    expect(
+      resolveBailianTtsEndpoint({
+        baseUrl: 'https://gw.example/api/v1/services/audio/tts/SpeechSynthesizer',
+      }),
+    ).toBe('https://gw.example/api/v1/services/audio/tts/SpeechSynthesizer')
+  })
+
+  test('OpenAI accepts host, /v1, /audio, full path and adds a missing scheme', () => {
+    expect(resolveOpenAiSpeechEndpoint(undefined)).toBe(
+      `${OPENAI_TTS_DEFAULT_BASE_URL}/audio/speech`,
+    )
+    expect(resolveOpenAiSpeechEndpoint('http://127.0.0.1:8000/v1')).toBe(
+      'http://127.0.0.1:8000/v1/audio/speech',
+    )
+    expect(resolveOpenAiSpeechEndpoint('http://127.0.0.1:8000')).toBe(
+      'http://127.0.0.1:8000/v1/audio/speech',
+    )
+    expect(resolveOpenAiSpeechEndpoint('https://gw.example/v1/audio')).toBe(
+      'https://gw.example/v1/audio/speech',
+    )
+    expect(resolveOpenAiSpeechEndpoint('https://gw.example/v1/audio/speech')).toBe(
+      'https://gw.example/v1/audio/speech',
+    )
+    expect(resolveOpenAiSpeechEndpoint('127.0.0.1:8000/v1')).toBe(
+      'http://127.0.0.1:8000/v1/audio/speech',
+    )
   })
 })

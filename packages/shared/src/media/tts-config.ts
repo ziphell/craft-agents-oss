@@ -15,6 +15,7 @@
  */
 
 import { BAILIAN_VOICES_BY_MODEL } from './bailian-voices.ts'
+import { cleanBaseUrl } from './base-url.ts'
 export { BAILIAN_VOICES_BY_MODEL } from './bailian-voices.ts'
 
 export interface TtsVoice {
@@ -198,6 +199,65 @@ export type TtsProvider = TtsProviderDef['id']
 /** Volcengine's language codes; Bailian has its own list above. */
 export const TTS_LANGUAGES = ['auto', 'zh-CN', 'zh-CN-x-sichuan', 'en-US'] as const
 
+/** Default API roots per wire; `TtsConfig.baseUrl` overrides them (e.g. a gateway). */
+export const VOLCENGINE_TTS_DEFAULT_BASE_URL = 'https://voice.cn-beijing.volces.com'
+export const OPENAI_TTS_DEFAULT_BASE_URL = 'http://127.0.0.1:8000/v1'
+
+/**
+ * The streaming endpoint for 火山 Seed TTS 3.0.
+ *
+ * Accepts the shapes people paste from a gateway: a host, a host + `/api/v3`, a base ending in
+ * `/text-to-speech`, a full endpoint ending in `/streaming`, or a template containing `{voice}`.
+ */
+export function resolveVolcengineTtsEndpoint(baseUrl: string | undefined, voiceId: string): string {
+  const voice = encodeURIComponent(voiceId)
+  const base = cleanBaseUrl(baseUrl) ?? VOLCENGINE_TTS_DEFAULT_BASE_URL
+  if (/\{voice(_?id)?\}/i.test(base)) return base.replace(/\{voice(_?id)?\}/gi, voice)
+  if (/\/streaming$/i.test(base)) return base
+  if (/\/text-to-speech\/[^/]+$/i.test(base)) return `${base}/streaming`
+  if (/\/text-to-speech$/i.test(base)) return `${base}/${voice}/streaming`
+  if (/\/api\/v3$/i.test(base)) return `${base}/text-to-speech/${voice}/streaming`
+  return `${base}/api/v3/text-to-speech/${voice}/streaming`
+}
+
+/**
+ * The 百炼 Qwen-Audio-TTS endpoint. A custom base may be a gateway root, a base ending in
+ * `/api/v1` (or further along the route), or the full `…/SpeechSynthesizer` endpoint. Without a
+ * custom base the workspace id is the subdomain of the regional host.
+ */
+export function resolveBailianTtsEndpoint(input: {
+  baseUrl?: string
+  workspaceId?: string
+  region?: string
+}): string | null {
+  const path = '/api/v1/services/audio/tts/SpeechSynthesizer'
+  const custom = cleanBaseUrl(input.baseUrl)
+  if (custom) {
+    if (/\/speechsynthesizer$/i.test(custom)) return custom
+    if (/\/services\/audio\/tts$/i.test(custom)) return `${custom}/SpeechSynthesizer`
+    if (/\/services\/audio$/i.test(custom)) return `${custom}/tts/SpeechSynthesizer`
+    if (/\/services$/i.test(custom)) return `${custom}/audio/tts/SpeechSynthesizer`
+    if (/\/api\/v1$/i.test(custom)) return `${custom}/services/audio/tts/SpeechSynthesizer`
+    return `${custom}${path}`
+  }
+  const workspaceId = input.workspaceId?.trim()
+  if (!workspaceId) return null
+  const host =
+    input.region === 'ap-southeast-1'
+      ? 'ap-southeast-1.maas.aliyuncs.com'
+      : 'cn-beijing.maas.aliyuncs.com'
+  return `https://${workspaceId}.${host}${path}`
+}
+
+/** The OpenAI-compatible speech endpoint; accepts a host, `/v1`, `/audio`, or the full path. */
+export function resolveOpenAiSpeechEndpoint(baseUrl: string | undefined): string {
+  const base = cleanBaseUrl(baseUrl) ?? OPENAI_TTS_DEFAULT_BASE_URL
+  if (/\/audio\/speech$/i.test(base)) return base
+  if (/\/audio$/i.test(base)) return `${base}/speech`
+  if (/\/v1$/i.test(base)) return `${base}/audio/speech`
+  return `${base}/v1/audio/speech`
+}
+
 export interface TtsConfig {
   version: 1
   provider: TtsProvider
@@ -214,7 +274,11 @@ export interface TtsConfig {
   workspaceId?: string
   /** Bailian only: which regional endpoint. */
   region?: BailianRegion
-  /** OpenAI-compatible only: the server's base URL (`https://host/v1` or just `https://host`). */
+  /**
+   * Optional API base URL override for any provider (a gateway/proxy). Accepts a host, a prefix
+   * path, or the full endpoint; empty uses the provider's official endpoint. For OpenAI-compatible
+   * servers this defaults to `http://127.0.0.1:8000/v1`.
+   */
   baseUrl?: string
 }
 
@@ -258,6 +322,7 @@ export function normalizeTtsConfig(value: unknown): TtsConfig {
         .filter((entry) => entry.length > 0)
         .slice(0, 4)
     : []
+  const baseUrl = cleanBaseUrl(text(source.baseUrl))
 
   if (provider.id === 'openai') {
     return {
@@ -268,7 +333,7 @@ export function normalizeTtsConfig(value: unknown): TtsConfig {
       language: 'auto',
       speed: clampSpeed(source.speed, 1),
       instructions,
-      baseUrl: text(source.baseUrl) ?? 'http://127.0.0.1:8000/v1',
+      baseUrl: baseUrl ?? OPENAI_TTS_DEFAULT_BASE_URL,
     }
   }
 
@@ -293,6 +358,7 @@ export function normalizeTtsConfig(value: unknown): TtsConfig {
       instructions,
       ...(workspaceId ? { workspaceId } : {}),
       region,
+      ...(baseUrl ? { baseUrl } : {}),
     }
   }
 
@@ -305,5 +371,6 @@ export function normalizeTtsConfig(value: unknown): TtsConfig {
     language: text(source.language) ?? 'auto',
     speed: clampSpeed(source.speed, 1),
     instructions,
+    ...(baseUrl ? { baseUrl } : {}),
   }
 }

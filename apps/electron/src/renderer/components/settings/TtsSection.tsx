@@ -23,12 +23,17 @@ import {
   BAILIAN_MODELS,
   BAILIAN_REGIONS,
   DEFAULT_TTS_CONFIG,
+  OPENAI_TTS_DEFAULT_BASE_URL,
   TTS_LANGUAGES,
   TTS_PROVIDERS,
   TTS_VOICES,
+  VOLCENGINE_TTS_DEFAULT_BASE_URL,
   bailianVoices,
   defaultBailianVoice,
   normalizeTtsConfig,
+  resolveBailianTtsEndpoint,
+  resolveOpenAiSpeechEndpoint,
+  resolveVolcengineTtsEndpoint,
   ttsProvider,
   ttsVoice,
   type BailianRegion,
@@ -120,9 +125,7 @@ export function TtsSection() {
       ...(provider.id === 'bailian'
         ? { region: current.region ?? ('cn-beijing' as BailianRegion) }
         : {}),
-      ...(provider.id === 'openai'
-        ? { baseUrl: current.baseUrl?.trim() || 'http://127.0.0.1:8000/v1' }
-        : {}),
+      baseUrl: provider.id === 'openai' ? OPENAI_TTS_DEFAULT_BASE_URL : undefined,
     }))
     setApiKey('')
   }
@@ -177,6 +180,17 @@ export function TtsSection() {
       : provider.id === 'openai'
         ? 'settings.tts.docsHintOpenai'
         : 'settings.tts.docsHintVolcengine'
+  const endpointPreview = React.useMemo(() => {
+    if (provider.id === 'bailian') {
+      return resolveBailianTtsEndpoint({
+        baseUrl: config.baseUrl,
+        workspaceId: config.workspaceId,
+        region: config.region,
+      })
+    }
+    if (provider.id === 'openai') return resolveOpenAiSpeechEndpoint(config.baseUrl)
+    return resolveVolcengineTtsEndpoint(config.baseUrl, config.voiceId)
+  }, [provider.id, config.baseUrl, config.workspaceId, config.region, config.voiceId])
   const bailianVoiceOptions = React.useMemo(() => {
     const voices = bailianVoices(config.model)
     const options = voices.map((voice) => ({
@@ -274,6 +288,16 @@ export function TtsSection() {
                 disabled={disabled}
               />
             </SettingsRow>
+
+            <SettingsInput
+              inCard
+              label={t('settings.tts.baseUrl')}
+              description={t('settings.tts.baseUrlOverrideHint')}
+              value={config.baseUrl ?? ''}
+              onChange={(baseUrl) => setConfig((current) => ({ ...current, baseUrl }))}
+              placeholder="https://<workspaceId>.cn-beijing.maas.aliyuncs.com"
+              disabled={disabled}
+            />
           </>
         ) : provider.id === 'openai' ? (
           <>
@@ -362,6 +386,16 @@ export function TtsSection() {
                 disabled={disabled}
               />
             </SettingsRow>
+
+            <SettingsInput
+              inCard
+              label={t('settings.tts.baseUrl')}
+              description={t('settings.tts.baseUrlOverrideHint')}
+              value={config.baseUrl ?? ''}
+              onChange={(baseUrl) => setConfig((current) => ({ ...current, baseUrl }))}
+              placeholder={VOLCENGINE_TTS_DEFAULT_BASE_URL}
+              disabled={disabled}
+            />
           </>
         )}
 
@@ -394,6 +428,12 @@ export function TtsSection() {
           placeholder={t('settings.tts.instructionsPlaceholder')}
           disabled={disabled}
         />
+
+        <p className="px-4 pb-3 text-[11px] text-muted-foreground break-all">
+          {endpointPreview
+            ? t('settings.tts.endpointPreview', { url: endpointPreview })
+            : t('settings.tts.endpointNeedsWorkspace')}
+        </p>
 
         <div>
           <SettingsSecretInput

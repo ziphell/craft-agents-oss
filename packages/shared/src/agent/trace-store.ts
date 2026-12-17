@@ -74,7 +74,7 @@ export interface TraceStoreOptions {
  * background job (`subagent` is a Claude Task run). `parentRequestId` / `parentToolUseId` point at
  * the span or tool call they belong to.
  */
-export type TraceOrigin = 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction' | 'decision';
+export type TraceOrigin = 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'audio' | 'subagent' | 'compaction' | 'decision';
 
 /**
  * Identity fields a span may carry when it is not simply "this conversation, main agent".

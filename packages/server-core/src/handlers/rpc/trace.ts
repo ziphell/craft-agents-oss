@@ -60,7 +60,7 @@ export function registerTraceHandlers(server: RpcServer, deps: HandlerDeps): voi
         sessionId: string
         limit?: number
         kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction' | 'decision'
-        origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction' | 'decision'
+        origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'audio' | 'subagent' | 'compaction' | 'decision'
       },
     ) => {
       const dir = traceDir(deps, request.sessionId)

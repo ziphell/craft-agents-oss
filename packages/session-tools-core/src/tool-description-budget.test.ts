@@ -31,6 +31,8 @@ const BUDGETS: Record<string, number> = {
   asr_tool: 500,
   // `tts_tool` writes one script as speech; the voice catalog lives in `voices`, not the brief.
   tts_tool: 350,
+  // `audio_tool` generates one clip from a prompt; prompt rules and catalogues live in `help`.
+  audio_tool: 350,
   // `recording_tool` is the local decoder: probe, frames and audio; no account and no model.
   recording_tool: 450,
   // `understand_tool` is the one model question about a recording, and its own door.

@@ -16,6 +16,9 @@ import { CONFIG_DIR } from '../config/paths.ts'
 import {
   DEFAULT_TTS_CONFIG,
   normalizeTtsConfig,
+  resolveBailianTtsEndpoint,
+  resolveOpenAiSpeechEndpoint,
+  resolveVolcengineTtsEndpoint,
   ttsProvider,
   ttsVoice,
   type TtsConfig,
@@ -113,11 +116,6 @@ export interface TtsSynthesisResult {
 
 const fail = (message: string): TtsSynthesisResult => ({ ok: false, message })
 
-/** The route string with the voice filled in; the path segment is URL-encoded, not a query. */
-function endpointOf(baseUrl: string, path: string, voiceId: string): string {
-  return `${baseUrl.replace(/\/+$/, '')}${path.replace('{voice}', encodeURIComponent(voiceId))}`
-}
-
 /** One JSONL line from Volcengine, as much of it as this caller reads. */
 interface StreamEvent {
   event?: string
@@ -136,12 +134,9 @@ function eventOf(line: string): StreamEvent | null {
   }
 }
 
-const VOLCENGINE_BASE_URL = 'https://voice.cn-beijing.volces.com'
-const VOLCENGINE_PATH = '/api/v3/text-to-speech/{voice}/streaming'
-const OPENAI_TTS_DEFAULT_BASE_URL = 'http://127.0.0.1:8000/v1'
-
 interface OpenAiTtsSynthesis {
-  baseUrl: string
+  /** `undefined` means the default local-compatible endpoint. */
+  baseUrl?: string
   /** Empty for a server on this machine that asks for no key. */
   apiKey: string
   model: string
@@ -163,12 +158,7 @@ interface OpenAiTtsSynthesis {
 async function synthesizeOpenAiCompatible(
   input: OpenAiTtsSynthesis,
 ): Promise<TtsSynthesisResult> {
-  const base = input.baseUrl.replace(/\/+$/, '')
-  const url = /\/audio\/speech$/.test(base)
-    ? base
-    : /\/v1$/.test(base)
-      ? `${base}/audio/speech`
-      : `${base}/v1/audio/speech`
+  const url = resolveOpenAiSpeechEndpoint(input.baseUrl)
   const body = {
     model: input.model,
     input: input.text,
@@ -268,15 +258,14 @@ async function synthesizeBailian(input: BailianSynthesis): Promise<TtsSynthesisR
   // Sentence/word clocks only exist on the SSE route; the URL route answers audio alone.
   if (input.wantTimestamps) return synthesizeBailianStreaming(input)
 
-  const workspaceId = input.config.workspaceId?.trim()
-  if (!workspaceId) {
+  const endpoint = resolveBailianTtsEndpoint({
+    baseUrl: input.config.baseUrl,
+    workspaceId: input.config.workspaceId,
+    region: input.config.region,
+  })
+  if (!endpoint) {
     return fail('百炼语音合成还没有业务空间 ID（WorkspaceId）：在 设置 → 语音合成 里填上。')
   }
-  const host =
-    input.config.region === 'ap-southeast-1'
-      ? 'ap-southeast-1.maas.aliyuncs.com'
-      : 'cn-beijing.maas.aliyuncs.com'
-  const endpoint = `https://${workspaceId}.${host}/api/v1/services/audio/tts/SpeechSynthesizer`
   const hint =
     input.language && input.language !== 'auto'
       ? input.language === 'yue'
@@ -358,15 +347,14 @@ async function synthesizeBailian(input: BailianSynthesis): Promise<TtsSynthesisR
 async function synthesizeBailianStreaming(
   input: BailianSynthesis,
 ): Promise<TtsSynthesisResult> {
-  const workspaceId = input.config.workspaceId?.trim()
-  if (!workspaceId) {
+  const endpoint = resolveBailianTtsEndpoint({
+    baseUrl: input.config.baseUrl,
+    workspaceId: input.config.workspaceId,
+    region: input.config.region,
+  })
+  if (!endpoint) {
     return fail('百炼语音合成还没有业务空间 ID（WorkspaceId）：在 设置 → 语音合成 里填上。')
   }
-  const host =
-    input.config.region === 'ap-southeast-1'
-      ? 'ap-southeast-1.maas.aliyuncs.com'
-      : 'cn-beijing.maas.aliyuncs.com'
-  const endpoint = `https://${workspaceId}.${host}/api/v1/services/audio/tts/SpeechSynthesizer`
   const hint =
     input.language && input.language !== 'auto'
       ? input.language === 'yue'
@@ -562,7 +550,7 @@ export async function synthesizeSpeech(input: TtsSynthesisInput): Promise<TtsSyn
   const fetchImpl = input.fetchImpl ?? fetch
   if (provider.id === 'openai') {
     return synthesizeOpenAiCompatible({
-      baseUrl: config.baseUrl?.trim() || OPENAI_TTS_DEFAULT_BASE_URL,
+      baseUrl: config.baseUrl,
       apiKey: key,
       model,
       voice: requestedVoice,
@@ -592,7 +580,7 @@ export async function synthesizeSpeech(input: TtsSynthesisInput): Promise<TtsSyn
 
   // Volcengine below: the voice must belong to its catalogue.
   const voiceId = ttsVoice(input.voiceId)?.id ?? requestedVoice
-  const endpoint = endpointOf(VOLCENGINE_BASE_URL, VOLCENGINE_PATH, voiceId)
+  const endpoint = resolveVolcengineTtsEndpoint(config.baseUrl, voiceId)
   const body = {
     text,
     model_id: model,

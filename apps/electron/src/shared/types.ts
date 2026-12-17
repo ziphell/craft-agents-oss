@@ -1032,6 +1032,25 @@ export interface ElectronAPI {
     hasKey?: boolean;
     message?: string;
   }>;
+  /** Audio generation (Seed-Audio 1.5 on 火山方舟): settings, and whether the Ark key is stored. */
+  audioConfig(): Promise<{
+    config: import("@craft-agent/shared/media").AudioConfig;
+    path: string;
+    problem?: string;
+    hasKey: boolean;
+  }>;
+  audioConfigSave(request: {
+    config: import("@craft-agent/shared/media").AudioConfig;
+    /** A key typed in the form; omitted or empty keeps the stored one. */
+    apiKey?: string;
+    /** Forget the stored key. */
+    clearKey?: boolean;
+  }): Promise<{
+    ok: boolean;
+    config?: import("@craft-agent/shared/media").AudioConfig;
+    hasKey?: boolean;
+    message?: string;
+  }>;
   /** The panel's "配音": one script into an mp3 at a path inside the workspace. */
   ttsSynthesize(request: {
     text: string;
@@ -1076,7 +1095,7 @@ export interface ElectronAPI {
     sessionId: string
     limit?: number
     kind?: 'request' | 'response' | 'tool' | 'egress' | 'compaction' | 'decision'
-    origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction' | 'decision'
+    origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'audio' | 'subagent' | 'compaction' | 'decision'
   }): Promise<{
     ok: boolean
     entries?: Array<{
@@ -1086,7 +1105,7 @@ export interface ElectronAPI {
       ts: string
       model?: string
       backend?: string
-      origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'subagent' | 'compaction' | 'decision'
+      origin?: 'main' | 'call_llm' | 'mini' | 'understand' | 'ask_model' | 'asr' | 'tts' | 'audio' | 'subagent' | 'compaction' | 'decision'
       parentRequestId?: string
       /** On a drill-down opened inside a tool call: the model's `tool_use` id. */
       parentToolUseId?: string

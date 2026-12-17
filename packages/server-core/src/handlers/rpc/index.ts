@@ -9,6 +9,7 @@ import { registerDecisionsHandlers } from './decisions'
 import { registerFilesHandlers } from './files'
 import { registerAsrHandlers } from './asr'
 import { registerTtsHandlers } from './tts'
+import { registerAudioHandlers } from './audio'
 import { registerOmniHandlers } from './omni'
 import { registerImgHandlers } from './img'
 import { registerTraceHandlers } from './trace'
@@ -55,6 +56,7 @@ export function registerCoreRpcHandlers(
   registerFilesHandlers(server, deps)
   registerAsrHandlers(server, deps)
   registerTtsHandlers(server, deps)
+  registerAudioHandlers(server, deps)
   registerOmniHandlers(server, deps)
   registerImgHandlers(server, deps)
   registerTraceHandlers(server, deps)

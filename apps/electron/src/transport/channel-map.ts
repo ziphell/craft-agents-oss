@@ -116,6 +116,8 @@ export const CHANNEL_MAP = {
   ttsConfig: invoke(RPC_CHANNELS.tts.CONFIG),
   ttsConfigSave: invoke(RPC_CHANNELS.tts.CONFIG_SAVE),
   ttsSynthesize: invoke(RPC_CHANNELS.tts.SYNTHESIZE),
+  audioConfig: invoke(RPC_CHANNELS.audio.CONFIG),
+  audioConfigSave: invoke(RPC_CHANNELS.audio.CONFIG_SAVE),
   imgOcr: invoke(RPC_CHANNELS.img.OCR),
   traceUsage: invoke(RPC_CHANNELS.trace.USAGE),
   tracePrune: invoke(RPC_CHANNELS.trace.PRUNE),

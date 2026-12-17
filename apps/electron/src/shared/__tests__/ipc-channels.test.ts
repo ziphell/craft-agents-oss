@@ -47,6 +47,8 @@ const EXPECTED_CHANNELS: string[] = [
   'asr:download:status',
   'asr:models',
   'asr:transcribe',
+  'audio:config',
+  'audio:config:save',
   'auth:logout',
   'auth:showDeleteSessionConfirmation',
   'auth:showLogoutConfirmation',
