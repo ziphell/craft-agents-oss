@@ -881,6 +881,9 @@ const safeName = (value: string) => value.replace(/[\\/:*?"<>|]/g, '_').trim() |
 function describeExport(job: TimelineExportJob): string {
   const elapsed = ((job.completedAt ?? Date.now()) - job.startedAt) / 1000
   const what = job.audioOnly ? `sound only, ${job.container === 'mp3' ? 'mp3' : 'm4a'}` : job.container
+  if (job.status === 'queued') {
+    return `${job.id}: queued (waiting for the render ahead) → ${job.outPath} (${what})`
+  }
   if (job.status === 'running') {
     const percent = job.progress !== undefined ? `${Math.round(job.progress * 100)}%, ` : ''
     return `${job.id}: still rendering (${percent}${elapsed.toFixed(0)}s) → ${job.outPath} (${what})`
@@ -2493,7 +2496,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     if (!job || job.sessionId !== ctx.sessionId) {
       return fail(`No export "${wanted}" in this conversation.`)
     }
-    if (job.status !== 'running') {
+    if (job.status !== 'running' && job.status !== 'queued') {
       return fail(`${wanted} is already ${job.status} — there is nothing to cancel.`)
     }
     if (!host.cancel(wanted)) {

@@ -407,7 +407,7 @@ export function handleInterrupted(
       }
       // Clear pending state on assistant messages (transient streaming state)
       if (m.role === 'assistant' && m.isPending) {
-        return { ...m, isPending: false, isStreaming: false }
+        return { ...m, isPending: false, isStreaming: false, wasInterrupted: true }
       }
       return m
     })

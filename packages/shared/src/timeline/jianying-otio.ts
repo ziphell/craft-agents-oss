@@ -34,6 +34,8 @@ import {
 export interface JianyingOtioOptions {
   /** Draft name shown in 剪映; defaults to the cut's name. */
   name?: string
+  /** Cover image source (bundle-relative or absolute); declared as a media reference and named as the cover. */
+  cover?: string
   /** Deterministic UUID source for tests; defaults to `crypto.randomUUID`. */
   uuid?: () => string
 }
@@ -725,6 +727,18 @@ export function toJianyingOtio(doc: EditDocument, options: JianyingOtioOptions =
     }
   }
 
+  // A cover is not a clip: the protocol declares it as an extra image media reference
+  // (`metadata.jianying.media_references`) and points `metadata.jianying.cover` at its material id.
+  const coverSrc = (options.cover ?? '').trim()
+  const coverRef = coverSrc
+    ? (() => {
+        const destName = uniqueName(coverSrc, usedMediaNames)
+        const zipPath = `media/${destName}`
+        media.push({ src: coverSrc, destName, zipPath })
+        return { materialId: uuid(), zipPath, name: destName }
+      })()
+    : null
+
   const context: BuildContext = {
     uuid,
     materialIds: new Map(),
@@ -783,13 +797,24 @@ export function toJianyingOtio(doc: EditDocument, options: JianyingOtioOptions =
   const canvas: Record<string, unknown> = { width, height }
   if (ratio) canvas.ratio = ratio
 
+  const jianyingTimelineMeta: Record<string, unknown> = { canvas }
+  if (coverRef) {
+    jianyingTimelineMeta.cover = coverRef.materialId
+    jianyingTimelineMeta.media_references = [
+      {
+        OTIO_SCHEMA: 'ExternalReference.1',
+        target_url: coverRef.zipPath,
+        name: coverRef.name,
+        metadata: { jianying: { material_id: coverRef.materialId } },
+      },
+    ]
+  }
+
   const content: Record<string, unknown> = {
     OTIO_SCHEMA: 'Timeline.1',
     name: (options.name ?? doc.name).trim() || doc.name,
     metadata: {
-      jianying: {
-        canvas,
-      },
+      jianying: jianyingTimelineMeta,
     },
     tracks: {
       OTIO_SCHEMA: 'Stack.1',

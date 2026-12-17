@@ -179,7 +179,7 @@ export function BrowserTabStrip({
       // A window can outlive a deleted profile. It stays usable (its tabs and cookies are still
       // there), so it is named as a deleted profile rather than by an opaque id.
       if (!match) {
-        return instance.profileId ? t('composer.browserProfileMissing', 'Deleted profile') : undefined
+        return instance.profileId ? t('composer.browserProfileMissing') : undefined
       }
       return browserProfiles.length > 1 ? match.name : undefined
     },

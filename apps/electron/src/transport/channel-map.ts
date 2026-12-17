@@ -588,6 +588,14 @@ export const CHANNEL_MAP = {
   // Cuts — media picked outside the workspace, recorded for the media host
   allowTimelineMedia: invoke(RPC_CHANNELS.timelines.ALLOW_MEDIA),
   duplicateTimeline: invoke(RPC_CHANNELS.timelines.DUPLICATE),
+  getTimelinePoster: invoke(RPC_CHANNELS.timelines.POSTER),
+  importTimelineCover: invoke(RPC_CHANNELS.timelines.IMPORT_COVER),
+  timelineCoverFromFrame: invoke(RPC_CHANNELS.timelines.COVER_FROM_FRAME),
+  removeTimelineCover: invoke(RPC_CHANNELS.timelines.REMOVE_COVER),
+  ensureTimelineCover: invoke(RPC_CHANNELS.timelines.ENSURE_COVER),
+  exportTimelineCover: invoke(RPC_CHANNELS.timelines.EXPORT_COVER),
+  listEditExportJobs: invoke(RPC_CHANNELS.timeline.EXPORT_JOBS),
+  cancelEditExportJob: invoke(RPC_CHANNELS.timeline.EXPORT_CANCEL),
 
   getDrawioOrigin: invoke(RPC_CHANNELS.drawio.GET_ORIGIN),
   getXmindOrigin: invoke(RPC_CHANNELS.xmind.GET_ORIGIN),

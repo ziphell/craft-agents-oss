@@ -6,15 +6,13 @@
  *
  * - **pdf** — fixed layout, what you send someone to read;
  * - **docx** — the only target they can edit afterwards;
- * - **md** — the source form of a Word file, for going back to plain text;
- * - **html** — one self-contained page: every local picture and stylesheet inlined into a copy
- *   that can be double-clicked on a machine that has nothing else. This is what a page is *sent*
- *   as, which is why it replaces the zip below rather than sitting beside it.
+ * - **md** — the source form of a Word file, for going back to plain text.
  *
  * What is deliberately absent, and why:
  *
- * - **`zip`** — a work is a file, not a folder; there is nothing to bundle. The self-contained page
- *   above is how html travels, and it is a copy rather than an archive.
+ * - **`html`** — a self-contained page export was brittle to keep honest (relative assets, inline
+ *   styles, scripts) and is not a format people ask for; the page itself is already an artifact.
+ * - **`zip`** — a work is a file, not a folder; there is nothing to bundle.
  * - **per-page `png`** — pagination belongs to slides, and the library already draws a poster of
  *   every work. "Export png" would be a second way to see the same picture.
  * - **`mp4`** — a motion timeline is another product's subject, and the recording pipeline is the
@@ -23,10 +21,10 @@
  *   with a different intent (see `docs/convert-tools.md`).
  */
 
-export type CreationExportTarget = 'pdf' | 'docx' | 'md' | 'html'
+export type CreationExportTarget = 'pdf' | 'docx' | 'md'
 
 /** Every target, in the order a menu should offer them. */
-const TARGETS: CreationExportTarget[] = ['pdf', 'docx', 'md', 'html']
+const TARGETS: CreationExportTarget[] = ['pdf', 'docx', 'md']
 
 /** Sources whose structure is *prose* — they can become a document, and print as a page. */
 const TEXT_SOURCES = new Set(['md', 'markdown', 'mdx', 'html', 'htm'])
@@ -52,7 +50,7 @@ export function extensionOf(path: string): string {
  */
 export function exportTargetsFor(path: string): CreationExportTarget[] {
   const extension = extensionOf(path)
-  if (TEXT_SOURCES.has(extension)) return ['pdf', 'docx', 'html']
+  if (TEXT_SOURCES.has(extension)) return ['pdf', 'docx']
   if (WORD_SOURCES.has(extension)) return ['pdf', 'md']
   if (PRINT_ONLY_SOURCES.has(extension)) return ['pdf']
   return []
@@ -63,7 +61,7 @@ export function canExportTo(path: string, target: string): target is CreationExp
   return exportTargetsFor(path).includes(target as CreationExportTarget)
 }
 
-/** Where a menu or a dialog should suggest putting the result: beside the source, same name. */
+/** The file name a dialog should suggest: the work's own name with the target's extension. */
 export function defaultExportName(path: string, target: CreationExportTarget): string {
   const base = path.split(/[\\/]/).pop() ?? 'export'
   const dot = base.lastIndexOf('.')

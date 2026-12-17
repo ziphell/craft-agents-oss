@@ -9,10 +9,12 @@
  */
 
 import * as React from 'react'
+import { useTranslation } from 'react-i18next'
 import { useAtom } from 'jotai'
-import { emptyDocument } from '@craft-agent/shared/timeline/document'
+import { clipsOf, durationOf, emptyDocument, isItemTrackKind, itemsOf } from '@craft-agent/shared/timeline/document'
 import { printTimelineSource, RUNTIME_FILENAME } from '@craft-agent/shared/timeline/source'
 import timelineRuntimeSource from '@craft-agent/shared/timeline/runtime/timeline-runtime.js?raw'
+import { readTimelineFileText } from '@/components/edit/timeline-file'
 import { timelinesAtom, selectedTimelinePathAtom, type TimelineSummary } from '@/atoms/timelines'
 
 /** `<workspace>/timelines` — one home for timelines, their frames and their renders. */
@@ -33,12 +35,13 @@ export interface UseTimelinesResult {
   /** Create `<workspace>/timelines/<slug>/index.tlml.html` and put it in front. */
   create: () => Promise<string | null>
   /** Copy a timeline bundle beside the original and put the copy in front. */
-  duplicate: (path: string, title: string) => Promise<string>
+  duplicate: (path: string, title: string) => Promise<{ path: string; name: string }>
   /** Remove a timeline and refresh the list. */
   remove: (path: string) => Promise<void>
 }
 
 export function useTimelines(workspaceRootPath: string | null | undefined): UseTimelinesResult {
+  const { t } = useTranslation()
   const [timelines, setTimelines] = useAtom(timelinesAtom)
   const [selectedPath, setSelectedPath] = useAtom(selectedTimelinePathAtom)
 
@@ -59,30 +62,57 @@ export function useTimelines(workspaceRootPath: string | null | undefined): UseT
             if (!inside.entries.some((child) => !child.isDirectory && child.name === SOURCE_NAME)) continue
             const sourcePath = joinPath(entry.path, SOURCE_NAME)
             let name = entry.name
+            let duration: number | undefined
+            let width: number | undefined
+            let height: number | undefined
+            let frameRate: number | undefined
+            let itemCount: number | undefined
+            let updatedAt: number | undefined
+            let cover: string | undefined
+            let hasPicture: boolean | undefined
             // The source's <title> is the name the editor writes; the manifest is only a mirror.
             try {
               const source = await window.electronAPI.readFile(sourcePath)
               const title = /<title>([\s\S]*?)<\/title>/i.exec(source)?.[1]?.trim()
               if (title) name = title
+              // A broken source still lists (its card opens the editor's error state), it just has no facts.
+              try {
+                const doc = readTimelineFileText(source, sourcePath)
+                duration = durationOf(doc)
+                width = doc.settings.width
+                height = doc.settings.height
+                frameRate = doc.settings.frameRate
+                itemCount = clipsOf(doc).length + itemsOf(doc).length
+                cover = doc.cover
+                hasPicture = doc.tracks.some(
+                  (track) =>
+                    (track.kind === 'video' && !track.hidden && track.clips.length > 0) ||
+                    (isItemTrackKind(track.kind) && !track.hidden && track.items.length > 0),
+                )
+              } catch {
+                /* broken source — keep the row without metadata */
+              }
             } catch {
               /* unreadable source — fall through to the manifest */
             }
             try {
-              if (name === entry.name) {
-                const manifestText = await window.electronAPI.readFile(joinPath(entry.path, 'tl.json'))
-                const manifest = JSON.parse(manifestText) as { title?: string }
-                if (manifest.title) name = manifest.title
-              }
+              const manifestText = await window.electronAPI.readFile(joinPath(entry.path, 'tl.json'))
+              const manifest = JSON.parse(manifestText) as { title?: string; updatedAt?: number }
+              if (name === entry.name && manifest.title) name = manifest.title
+              if (typeof manifest.updatedAt === 'number') updatedAt = manifest.updatedAt
             } catch {
               /* no manifest — use the directory name */
             }
-            found.push({ path: sourcePath, name })
+            found.push({ path: sourcePath, name, duration, width, height, frameRate, itemCount, updatedAt, cover, hasPicture })
           } catch {
             /* unreadable folder — not a timeline */
           }
         }
       }
-      const timelines = found.sort((a, b) => a.name.localeCompare(b.name))
+      // Newest first, like the Pages library; ties fall back to the name.
+      const timelines = found.sort(
+        (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.name.localeCompare(b.name),
+      )
       setTimelines(timelines)
       // A selection whose file is gone is not a selection.
       setSelectedPath((previous) =>
@@ -104,10 +134,11 @@ export function useTimelines(workspaceRootPath: string | null | undefined): UseT
     const takenPaths = new Set(timelines.map((timeline) => timeline.path))
     const root = timelinesDirOf(workspaceRootPath)
     let index = timelines.length + 1
-    while (takenNames.has(`时间线 ${index}`) || takenPaths.has(joinPath(joinPath(root, `timeline-${index}`), SOURCE_NAME))) {
+    let name = t('timelines.defaultName', { index })
+    while (takenNames.has(name) || takenPaths.has(joinPath(joinPath(root, `timeline-${index}`), SOURCE_NAME))) {
       index += 1
+      name = t('timelines.defaultName', { index })
     }
-    const name = `时间线 ${index}`
     const slug = `timeline-${index}`
     const dir = joinPath(root, slug)
     const sourcePath = joinPath(dir, SOURCE_NAME)
@@ -128,14 +159,14 @@ export function useTimelines(workspaceRootPath: string | null | undefined): UseT
     await refresh()
     setSelectedPath(sourcePath)
     return sourcePath
-  }, [timelines, refresh, setSelectedPath, workspaceRootPath])
+  }, [timelines, refresh, setSelectedPath, workspaceRootPath, t])
 
   const duplicate = React.useCallback(
     async (path: string, title: string) => {
       const created = await window.electronAPI.duplicateTimeline(path, title)
       await refresh()
       setSelectedPath(created.path)
-      return created.path
+      return created
     },
     [refresh, setSelectedPath],
   )

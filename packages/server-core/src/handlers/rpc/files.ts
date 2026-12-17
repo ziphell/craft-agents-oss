@@ -9,6 +9,15 @@ import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS, expandPath
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { allowTimelineMedia } from '@craft-agent/shared/timeline/media-allowlist'
+import {
+  captureCoverFrame,
+  clearCoverFiles,
+  coverDefaultName,
+  coverPoster,
+  effectiveCover,
+  importCoverFile,
+  writeEffectiveCover,
+} from '../../timeline/cover'
 import { resizeImageForAPI, inspectImageBuffer, officeToMarkdown } from '@craft-agent/server-core/services'
 import { runCliTool } from '../../services/cli-tool.ts'
 import { sanitizeFilename, validateFilePath, getWorkspaceAllowedDirs, resolveWorkspacePath } from '@craft-agent/server-core/handlers'
@@ -27,6 +36,12 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.file.DELETE_EDIT,
   RPC_CHANNELS.timelines.ALLOW_MEDIA,
   RPC_CHANNELS.timelines.DUPLICATE,
+  RPC_CHANNELS.timelines.POSTER,
+  RPC_CHANNELS.timelines.IMPORT_COVER,
+  RPC_CHANNELS.timelines.COVER_FROM_FRAME,
+  RPC_CHANNELS.timelines.REMOVE_COVER,
+  RPC_CHANNELS.timelines.ENSURE_COVER,
+  RPC_CHANNELS.timelines.EXPORT_COVER,
   RPC_CHANNELS.file.OPEN_DIALOG,
   RPC_CHANNELS.file.SAVE_DIALOG,
   RPC_CHANNELS.file.READ_ATTACHMENT,
@@ -185,6 +200,104 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       const message = error instanceof Error ? error.message : 'Unknown error'
       deps.platform.logger.error('deleteEdit error:', path, message)
       throw new Error(`Failed to delete cut: ${message}`)
+    }
+  })
+
+  /** Resolve a timeline source path inside the caller's workspace boundary. */
+  const timelineSourceOf = async (
+    ctx: { workspaceId?: string | null; webContentsId?: number | null },
+    path: string,
+  ): Promise<string> => {
+    const workspaceId =
+      ctx.workspaceId ??
+      (ctx.webContentsId != null
+        ? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId)
+        : undefined)
+    const safePath = await validateFilePath(
+      path,
+      getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager }),
+    )
+    if (!/(^|[\\/])index\.tlml\.html$/i.test(safePath)) {
+      throw new Error(`Not a timeline source: ${safePath}`)
+    }
+    return safePath
+  }
+
+  // A cut's cover poster for the library card: a custom cover when set, otherwise the first frame
+  // (rendered once and cached under the bundle's frames/). Null means "no picture" — the card
+  // shows its placeholder, not an error.
+  server.handle(RPC_CHANNELS.timelines.POSTER, async (ctx, path: string, refresh?: boolean) => {
+    try {
+      if (typeof path !== 'string') return null
+      const safePath = await timelineSourceOf(ctx, path)
+      return await coverPoster(safePath, refresh === true)
+    } catch (error) {
+      deps.platform.logger.debug('timeline poster:', error instanceof Error ? error.message : String(error))
+      return null
+    }
+  })
+
+  server.handle(RPC_CHANNELS.timelines.IMPORT_COVER, async (ctx, path: string, sourceImage: string) => {
+    try {
+      const safePath = await timelineSourceOf(ctx, path)
+      if (typeof sourceImage !== 'string' || !sourceImage.trim()) {
+        return { ok: false, message: 'No image was chosen.' }
+      }
+      return await importCoverFile(safePath, sourceImage)
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  server.handle(RPC_CHANNELS.timelines.COVER_FROM_FRAME, async (ctx, path: string, at: number) => {
+    try {
+      const safePath = await timelineSourceOf(ctx, path)
+      return await captureCoverFrame(safePath, Number(at) || 0)
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  server.handle(RPC_CHANNELS.timelines.REMOVE_COVER, async (ctx, path: string) => {
+    try {
+      const safePath = await timelineSourceOf(ctx, path)
+      return await clearCoverFiles(safePath)
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  server.handle(RPC_CHANNELS.timelines.ENSURE_COVER, async (ctx, path: string) => {
+    try {
+      const safePath = await timelineSourceOf(ctx, path)
+      const cover = await effectiveCover(safePath)
+      return cover.ok
+        ? { ok: true, path: cover.path, custom: cover.custom }
+        : { ok: false, message: cover.message }
+    } catch (error) {
+      return { ok: false, message: error instanceof Error ? error.message : String(error) }
+    }
+  })
+
+  server.handle(RPC_CHANNELS.timelines.EXPORT_COVER, async (ctx, path: string) => {
+    try {
+      const safePath = await timelineSourceOf(ctx, path)
+      const cover = await effectiveCover(safePath)
+      if (!cover.ok) return { canceled: false, message: cover.message }
+      const info = coverDefaultName(safePath)
+      const ext = (cover.path.split('.').pop() ?? 'jpg').toLowerCase()
+      const picked = await requestClientSaveFileDialog(server, ctx.clientId, {
+        title: '导出封面',
+        defaultPath: join(info.bundleDir, 'exports', `${info.base}-cover.${ext}`),
+        filters: [{ name: 'Image', extensions: [ext] }],
+      })
+      if (picked.canceled || !picked.filePath) return { canceled: true }
+      const written = await writeEffectiveCover(safePath, picked.filePath)
+      return written.ok
+        ? { canceled: false, path: written.path }
+        : { canceled: false, message: written.message }
+    } catch (error) {
+      return { canceled: false, message: error instanceof Error ? error.message : String(error) }
     }
   })
 

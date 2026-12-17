@@ -300,6 +300,13 @@ export interface Message {
   // Set to true when text_delta creates message, false when text_complete arrives
   // Also used for optimistic user messages before backend confirmation
   isPending?: boolean;
+  /**
+   * Transient (renderer-only): this streamed message was closed by an
+   * interruption (Stop / Send now). A delta that arrives afterwards for the same
+   * turnId is the tail of this reply and continues it instead of opening a
+   * second assistant message. Never persisted.
+   */
+  wasInterrupted?: boolean;
   // Queued: user message that is waiting to be processed (sent during ongoing response)
   isQueued?: boolean;
   /**

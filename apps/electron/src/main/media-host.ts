@@ -99,6 +99,20 @@ export async function serveMediaRequest(request: Request): Promise<Response | nu
   }
   if (url.host !== MEDIA_HOST) return null
 
+  // A Worker reading ranges with `fetch(..., { headers: { Range } })` triggers a CORS preflight;
+  // answer it here so a ranged read from the filmstrip worker works on the custom scheme too.
+  if (request.method === 'OPTIONS') {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+        'access-control-allow-headers': 'Range',
+        'access-control-max-age': '600',
+      },
+    })
+  }
+
   const path = url.searchParams.get('path')
   if (!path) return textResponse(404, 'No path.')
 

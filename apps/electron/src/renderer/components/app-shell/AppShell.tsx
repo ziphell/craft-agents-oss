@@ -126,6 +126,7 @@ import { buildLabelTree, getDescendantIds, getLabelDisplayName, flattenLabels, e
 import type { LabelConfig, LabelTreeNode } from "@craft-agent/shared/labels"
 import { resolveEntityColor } from "@craft-agent/shared/colors"
 import * as storage from "@/lib/local-storage"
+import { selectedTimelinePathAtom } from "@/atoms/timelines"
 import { toast } from "sonner"
 import { navigate, routes } from "@/lib/navigate"
 import {
@@ -149,7 +150,6 @@ import { SkillsListPanel } from "./SkillsListPanel"
 import { AutomationsListPanel } from "../automations/AutomationsListPanel"
 import { ProjectsListPanel } from "./ProjectsListPanel"
 import { TweaksListPanel } from "./TweaksListPanel"
-import { TimelinesListPanel } from "../timelines/TimelinesListPanel"
 import { APP_EVENTS, AGENT_EVENTS, type AutomationFilterKind, AUTOMATION_TYPE_TO_FILTER_KIND } from "../automations/types"
 import { useAutomations } from "@/hooks/useAutomations"
 import { useProjects } from "@/hooks/useProjects"
@@ -693,6 +693,9 @@ function AppShellContent({
 
   // Creations renders full-width in the content area — there is no navigator list to its left.
   const isDesignsView = isCreationsNavigation(navState)
+  // Timelines behave the same way: the library grid and an open cut both take the whole
+  // content area (the card library is the list), so the navigator column collapses to zero.
+  const isTimelinesView = isTimelinesNavigation(navState)
   // Same for Craft Bot: its content is a conversation, and the list of what it started lives in its
   // own workbench. Leaving the session-list column standing there (with no branch matching, so
   // nothing in it) is an empty 32% of the window between the sidebar and the chat.
@@ -723,7 +726,7 @@ function AppShellContent({
   // than a list you get back with one click.
   const navigatorColumnWidth = isAutoCompact
     ? sessionListWidth
-    : (effectiveSidebarAndNavigatorHidden || isBoardView || isDesignsView || isBotView || workbenchDockVisible
+    : (effectiveSidebarAndNavigatorHidden || isBoardView || isDesignsView || isTimelinesView || isBotView || workbenchDockVisible
         ? 0
         : sessionListWidth)
 
@@ -1144,15 +1147,8 @@ function AppShellContent({
   })
 
   const { tweaks } = useTweaks(activeWorkspaceId)
-  const {
-    timelines,
-    selectedPath: selectedTimelinePath,
-    select: selectTimeline,
-    refresh: refreshTimelines,
-    create: createTimeline,
-    duplicate: duplicateTimeline,
-    remove: deleteTimeline,
-  } = useTimelines(activeWorkspace?.rootPath)
+  const { timelines, refresh: refreshTimelines } = useTimelines(activeWorkspace?.rootPath)
+  const setSelectedTimelinePath = useSetAtom(selectedTimelinePathAtom)
 
   // The agent writes the same workspace folder: re-read it when the view is entered, so a cut it
   // created in the conversation beside this one is in the list.
@@ -2114,10 +2110,12 @@ function AppShellContent({
     navigate(routes.view.tweaks())
   }, [])
 
-  // Handler for the workspace's 时间线 view
+  // Handler for the workspace's 时间线 view. Landing here always shows the library; a cut
+  // that was open in the editor is what Back (or leaving and coming back) puts away.
   const handleTimelinesClick = useCallback(() => {
+    setSelectedTimelinePath(null)
     navigate(routes.view.timelines())
-  }, [])
+  }, [navigate, setSelectedTimelinePath])
 
   // Handler for creations view
   const handleCreationsClick = useCallback(() => {
@@ -3925,19 +3923,6 @@ function AppShellContent({
                       onClick={openAddProject}
                     />
                   )}
-                  {/* New clip — the same header affordance as “Add project” */}
-                  {isTimelinesNavigation(navState) && activeWorkspace && (
-                    <HeaderIconButton
-                      icon={<Plus className="h-4 w-4" />}
-                      tooltip={t("timelines.newTimeline")}
-                      onClick={() => {
-                        void (async () => {
-                          const path = await createTimeline()
-                          if (path) navigate(routes.view.timelines())
-                        })()
-                      }}
-                    />
-                  )}
                 </>
               }
             />
@@ -3983,32 +3968,6 @@ function AppShellContent({
                 onTweakClick={(slug) => navigate(routes.view.tweaks(slug))}
                 onAskAgent={() => navigate(routes.action.newSession({ input: t('tweaks.askAgentPrompt') }))}
                 selectedTweakSlug={isTweaksNavigation(navState) ? navState.details?.tweakSlug ?? null : null}
-              />
-            )}
-            {isTimelinesNavigation(navState) && (
-              /* 时间线 List — one row per timeline bundle; the timeline is in the content panel */
-              <TimelinesListPanel
-                timelines={timelines}
-                selectedPath={selectedTimelinePath}
-                onSelect={selectTimeline}
-                onNew={() => {
-                  void (async () => {
-                    const path = await createTimeline()
-                    if (path) navigate(routes.view.timelines())
-                  })()
-                }}
-                onAskAgent={(path, name) =>
-                  navigate(routes.action.newSession({ input: t('timelines.askAgentPrompt', { name, path }) }))
-                }
-                onDuplicate={(path, name) => {
-                  void duplicateTimeline(path, t('timelines.duplicateName', { name })).catch(() => {
-                    toast.error(t('timelines.duplicateFailed'))
-                  })
-                }}
-                onDelete={(path, name) => {
-                  if (!window.confirm(t('timelines.deleteConfirm', { name }))) return
-                  void deleteTimeline(path)
-                }}
               />
             )}
             {isAutomationsNavigation(navState) && (
@@ -4183,7 +4142,7 @@ function AppShellContent({
         )}
 
         {/* Session List Resize Handle (absolute, hidden in focused mode and board view) */}
-        {!effectiveSidebarAndNavigatorHidden && !isBoardView && !isDesignsView && !isBotView && (
+        {!effectiveSidebarAndNavigatorHidden && !isBoardView && !isDesignsView && !isTimelinesView && !isBotView && (
         <div
           ref={sessionListHandleRef}
           onMouseDown={(e) => { e.preventDefault(); setIsResizing('session-list') }}

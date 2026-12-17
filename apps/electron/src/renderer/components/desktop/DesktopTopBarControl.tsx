@@ -16,7 +16,7 @@ import { desktopViewOpenAtom } from '@/atoms/desktop-pane'
 export function DesktopTopBarControl({ onOpenPane }: { onOpenPane: () => void }) {
   const { t } = useTranslation()
   const open = useAtomValue(desktopViewOpenAtom)
-  const label = t('desktopPane.open', '打开桌面画面')
+  const label = t('desktopPane.open')
   return (
     <Tooltip>
       <TooltipTrigger asChild>

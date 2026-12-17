@@ -277,7 +277,7 @@ export function isRestrictedFontFamily(value: string | undefined | null): boolea
 export function restrictedFontError(family: string): string {
   return (
     `fontFamily "${family}" is a restricted proprietary font; choose a commercial-safe font ` +
-    '(default 思源黑体 / Noto Sans SC; also 阿里巴巴普惠体, 得意黑 / Smiley Sans, 霞鹜文楷 / LXGW WenKai).'
+    '(default Noto Sans SC / Source Han Sans SC; also Alibaba PuHuiTi, Smiley Sans, LXGW WenKai).'
   )
 }
 

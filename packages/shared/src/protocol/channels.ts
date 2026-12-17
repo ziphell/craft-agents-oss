@@ -775,6 +775,18 @@ export const RPC_CHANNELS = {
     ALLOW_MEDIA: "timelines:allowMedia",
     /** Copy a timeline bundle (`timelines/<slug>/`) to a sibling folder with a fresh id and title. */
     DUPLICATE: "timelines:duplicate",
+    /** Poster for a cut's card: the custom cover when set, else the first frame (cached). */
+    POSTER: "timelines:poster",
+    /** Copy a chosen image into the bundle as `cover.<ext>`. */
+    IMPORT_COVER: "timelines:importCover",
+    /** Capture the cut at a moment as `cover.jpg`. */
+    COVER_FROM_FRAME: "timelines:coverFromFrame",
+    /** Delete the bundle's own cover image files. */
+    REMOVE_COVER: "timelines:removeCover",
+    /** Resolve the cover in force, ensuring the first-frame cache exists. */
+    ENSURE_COVER: "timelines:ensureCover",
+    /** Save the cover in force to a path the person picks. */
+    EXPORT_COVER: "timelines:exportCover",
   },
   /**
    * Creations — the works an agent produced, derived from the transcripts.
@@ -808,6 +820,10 @@ export const RPC_CHANNELS = {
     EXPORT: "timeline:export",
     /** The encoder's own 0..1, addressed to the client that started the job. */
     EXPORT_PROGRESS: "timeline:exportProgress",
+    /** The workspace panel's export tasks, newest first. */
+    EXPORT_JOBS: "timeline:exportJobs",
+    /** Stop a queued or running panel export task. */
+    EXPORT_CANCEL: "timeline:exportCancel",
   },
   // The app's bundled drawio editor. It is not a workspace resource — one
   // directory ships with the app and one origin serves it — which is

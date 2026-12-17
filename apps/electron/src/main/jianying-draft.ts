@@ -19,7 +19,7 @@ import { existsSync } from 'node:fs'
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
-import { ipcMain } from 'electron'
+import { ipcMain, nativeImage } from 'electron'
 
 export type JianyingFlavor = 'jianying' | 'capcut'
 
@@ -30,6 +30,8 @@ export interface JianyingInstallRequest {
   meta: Record<string, unknown>
   /** Absolute source paths, and the file names they take inside `Resources/`. */
   media: Array<{ srcPath: string; destName: string }>
+  /** Absolute path of the cover image to install as the draft's `draft_cover.jpg`. */
+  coverPath?: string
 }
 
 export interface JianyingInstallResult {
@@ -132,7 +134,12 @@ async function scaffoldConfigs(dir: string, content: Record<string, unknown>): P
 }
 
 /** Add the draft to the editor's draft list. Without this it is on disk but invisible. */
-async function registerToRootMeta(root: string, dir: string, content: Record<string, unknown>) {
+async function registerToRootMeta(
+  root: string,
+  dir: string,
+  content: Record<string, unknown>,
+  coverPath?: string,
+) {
   const path = join(root, 'root_meta_info.json')
   let rootMeta: { all_draft_store?: unknown[]; draft_ids?: number; root_path?: string }
   try {
@@ -163,7 +170,7 @@ async function registerToRootMeta(root: string, dir: string, content: Record<str
     draft_cloud_template_id: '',
     draft_cloud_tutorial_info: '',
     draft_cloud_videocut_purchase_info: '',
-    draft_cover: '',
+    draft_cover: coverPath ?? '',
     draft_fold_path: dir,
     draft_id: String(content.id ?? '').toUpperCase(),
     draft_is_ai_shorts: false,
@@ -267,11 +274,28 @@ export async function installJianyingDraft(
     }
     meta.draft_timeline_materials_size_ = materialsSize
 
+    // The draft list thumbnail: 剪映 resolves `meta.draft_cover` against the draft folder and
+    // expects a JPEG named `draft_cover.jpg`. Convert whatever cover the cut has (jpg/png) to JPEG.
+    let installedCover = ''
+    if (typeof request.coverPath === 'string' && existsSync(request.coverPath)) {
+      try {
+        const image = nativeImage.createFromPath(request.coverPath)
+        if (!image.isEmpty()) {
+          const target = join(dir, 'draft_cover.jpg')
+          await writeFile(target, image.toJPEG(88))
+          meta.draft_cover = 'draft_cover.jpg'
+          installedCover = target
+        }
+      } catch {
+        /* a cover is optional — the draft still installs */
+      }
+    }
+
     await atomicJson(join(dir, 'draft_info.json'), content)
     await atomicJson(join(dir, 'draft_content.json'), content)
     await atomicJson(join(dir, 'draft_meta_info.json'), meta)
     await scaffoldConfigs(dir, content)
-    await registerToRootMeta(root, dir, content)
+    await registerToRootMeta(root, dir, content, installedCover || undefined)
 
     return { ok: true, path: dir }
   } catch (error) {

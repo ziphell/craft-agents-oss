@@ -41,6 +41,8 @@ export interface PlatformServices {
   appRootPath: string
   resourcesPath: string
   isPackaged: boolean
+  /** The user's Downloads folder — the place an exported copy is suggested to land. */
+  downloadsPath?: string
 
   // -- App metadata --
   appVersion: string

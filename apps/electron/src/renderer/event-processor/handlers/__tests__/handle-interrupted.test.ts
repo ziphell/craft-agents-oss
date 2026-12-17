@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
-import { handleInterrupted } from '../session'
-import type { SessionState, InterruptedEvent } from '../../types'
+import { handleInterrupted, handleComplete } from '../session'
+import { handleTextDelta, handleTextComplete } from '../text'
+import type { SessionState, InterruptedEvent, CompleteEvent, TextDeltaEvent, TextCompleteEvent } from '../../types'
 
 function makeState(messages: any[]): SessionState {
   return {
@@ -120,5 +121,97 @@ describe('handleInterrupted (#616)', () => {
     const ids = next.state.session.messages.map(m => m.id)
     expect(ids).not.toContain('status-1')
     expect(ids).toContain('msg-1')
+  })
+})
+
+describe('late text after interruption', () => {
+  const delta = (text: string, turnId = 'turn-1'): TextDeltaEvent => ({
+    type: 'text_delta',
+    sessionId: 'session-1',
+    delta: text,
+    turnId,
+  })
+
+  it('continues the interrupted message instead of opening a second one', () => {
+    // Stop arrives between delta batches: `interrupted` closes the open message,
+    // then the server drains the last queued tokens. They are the same reply.
+    let state: SessionState = {
+      session: {
+        id: 'session-1',
+        messages: [{ id: 'u1', role: 'user', content: 'question', timestamp: 1 }],
+        lastMessageAt: 1,
+        isProcessing: true,
+      } as any,
+      streaming: null,
+    }
+    state = handleTextDelta(state, delta('First half. '))
+    state = handleInterrupted(state, {
+      type: 'interrupted',
+      sessionId: 'session-1',
+      message: { id: 'info-1', role: 'info', content: 'Response interrupted', timestamp: 2 } as any,
+    }).state
+    state = handleTextDelta(state, delta('Last words.'))
+    state = handleComplete(state, { type: 'complete', sessionId: 'session-1' } as CompleteEvent).state
+
+    const assistants = state.session.messages.filter(m => m.role === 'assistant')
+    expect(assistants).toHaveLength(1)
+    expect(assistants[0]).toMatchObject({
+      content: 'First half. Last words.',
+      isStreaming: false,
+      isPending: false,
+    })
+  })
+
+  it('keeps a late delta for the interrupted turn out of the new turn', () => {
+    let state: SessionState = {
+      session: {
+        id: 'session-1',
+        messages: [{ id: 'u1', role: 'user', content: 'question', timestamp: 1 }],
+        lastMessageAt: 1,
+        isProcessing: true,
+      } as any,
+      streaming: null,
+    }
+    state = handleTextDelta(state, delta('Old reply ', 'turn-old'))
+    // Send now: silent redirect, then the queued message starts a new turn.
+    state = handleInterrupted(state, {
+      type: 'interrupted',
+      sessionId: 'session-1',
+    }).state
+    state = handleTextDelta(state, delta('new reply ', 'turn-new'))
+    state = handleTextDelta(state, delta('tail', 'turn-old'))
+
+    const [oldMsg, newMsg] = state.session.messages.filter(m => m.role === 'assistant')
+    expect(oldMsg).toMatchObject({ turnId: 'turn-old', content: 'Old reply tail' })
+    expect(newMsg).toMatchObject({ turnId: 'turn-new', content: 'new reply ', isStreaming: true })
+  })
+
+  it('does not let a late text_complete overwrite another turn’s open message', () => {
+    let state: SessionState = {
+      session: {
+        id: 'session-1',
+        messages: [{ id: 'u1', role: 'user', content: 'question', timestamp: 1 }],
+        lastMessageAt: 1,
+        isProcessing: true,
+      } as any,
+      streaming: null,
+    }
+    state = handleTextDelta(state, delta('Old reply', 'turn-old'))
+    state = handleInterrupted(state, {
+      type: 'interrupted',
+      sessionId: 'session-1',
+    }).state
+    state = handleTextDelta(state, delta('new reply ', 'turn-new'))
+    state = handleTextComplete(state, {
+      type: 'text_complete',
+      sessionId: 'session-1',
+      text: 'Old reply, complete',
+      isIntermediate: false,
+      turnId: 'turn-old',
+    } as TextCompleteEvent)
+
+    const [oldMsg, newMsg] = state.session.messages.filter(m => m.role === 'assistant')
+    expect(oldMsg).toMatchObject({ turnId: 'turn-old', content: 'Old reply, complete' })
+    expect(newMsg).toMatchObject({ turnId: 'turn-new', content: 'new reply ', isStreaming: true })
   })
 })

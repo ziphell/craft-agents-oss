@@ -28,9 +28,12 @@ let sequence = 0
 /** Long enough to answer after the fact, short enough not to grow forever. */
 const KEEP_FINISHED_MS = 60 * 60 * 1000
 
+const isActive = (job: TimelineExportJob): boolean =>
+  job.status === 'queued' || job.status === 'running'
+
 function prune(now: number): void {
   for (const [id, job] of jobs) {
-    if (job.status !== 'running' && job.completedAt && now - job.completedAt > KEEP_FINISHED_MS) {
+    if (!isActive(job) && job.completedAt && now - job.completedAt > KEEP_FINISHED_MS) {
       jobs.delete(id)
     }
   }
@@ -47,7 +50,7 @@ export const timelineExportJobs: TimelineExportHost = {
       outPath: input.outPath,
       container: input.container,
       audioOnly: input.audioOnly === true,
-      status: 'running',
+      status: 'queued',
       startedAt: now,
     }
     jobs.set(job.id, job)
@@ -67,9 +70,14 @@ export const timelineExportJobs: TimelineExportHost = {
           ...(input.options ? { options: input.options } : {}),
           pathOf: input.pathOf,
           signal: controller.signal,
+          onStart: () => {
+            job.status = 'running'
+          },
           // The encoder's own number, kept on the job so `--status` can answer "how much longer?".
           onProgress: (ratio: number) => {
-            job.progress = Math.max(0, Math.min(1, ratio))
+            const clamped = Math.max(0, Math.min(1, ratio))
+            job.progress = clamped
+            input.onProgress?.(clamped)
           },
         })
         const cancelled = result.cancelled === true || controller.signal.aborted
@@ -112,17 +120,18 @@ export const timelineExportJobs: TimelineExportHost = {
    * and therefore the same queue inside `exportPlanToFile`. `sessionId` is absent for a tab: these
    * rows are not quotable by `timeline_tool --status`, which is scoped to a conversation.
    */
-  startPlan(input: TimelineExportPlanJobInput): void {
+  startPlan(input: TimelineExportPlanJobInput): TimelineExportJob {
     const now = Date.now()
     sequence += 1
     const job: TimelineExportJob = {
       id: `export-${now.toString(36)}-${sequence.toString(36)}`,
       sessionId: input.sessionId ?? '',
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       name: input.name ?? basename(input.outPath),
       outPath: input.outPath,
       container: input.container,
       audioOnly: input.audioOnly === true,
-      status: 'running',
+      status: 'queued',
       startedAt: now,
     }
     jobs.set(job.id, job)
@@ -144,8 +153,13 @@ export const timelineExportJobs: TimelineExportHost = {
           },
           {
             signal: controller.signal,
+            onStart: () => {
+              job.status = 'running'
+            },
             onProgress: (ratio: number) => {
-              job.progress = Math.max(0, Math.min(1, ratio))
+              const clamped = Math.max(0, Math.min(1, ratio))
+              job.progress = clamped
+              input.onProgress?.(clamped)
             },
           },
         )
@@ -180,6 +194,7 @@ export const timelineExportJobs: TimelineExportHost = {
         /* the tab may be gone; the file is not */
       }
     })()
+    return { ...job }
   },
 
   status(id: string): TimelineExportJob | null {
@@ -196,7 +211,7 @@ export const timelineExportJobs: TimelineExportHost = {
 
   cancel(id: string): boolean {
     const job = jobs.get(id.trim())
-    if (!job || job.status !== 'running') return false
+    if (!job || !isActive(job)) return false
     const controller = controllers.get(id.trim())
     if (!controller) return false
     controller.abort()

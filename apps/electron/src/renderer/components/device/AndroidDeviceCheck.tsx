@@ -87,9 +87,9 @@ export function AndroidDeviceCheck() {
         serial,
         text: ok
           ? what === 'accessibility'
-            ? t('settings.android.opened.a11y', '已在手机上打开无障碍设置')
-            : t('settings.android.opened.ime', '已在手机上打开输入法设置')
-          : t('settings.android.opened.failed', '无法在手机上打开该设置，请手动进入'),
+            ? t('settings.android.opened.a11y')
+            : t('settings.android.opened.ime')
+          : t('settings.android.opened.failed'),
       })
     },
     [t],
@@ -138,7 +138,6 @@ export function AndroidDeviceCheck() {
         ? (diagnostics.adbProblem ?? "")
         : t(
             "settings.android.check.adbMissing",
-            "未找到 adb，请安装 Android platform-tools 后重新检测",
           )
       : null;
 
@@ -147,11 +146,11 @@ export function AndroidDeviceCheck() {
       <div className="flex items-center justify-between gap-4 px-4 py-3">
         <div className="flex min-w-0 items-baseline gap-3">
           <p className="text-sm font-medium">
-            {t("settings.android.detect.title", "已连接设备")}
+            {t("settings.android.detect.title")}
           </p>
           {diagnostics && (
             <span className="shrink-0 text-[11px] text-muted-foreground">
-              {t("settings.android.detect.checkedAt", "检测于 {{time}}", {
+              {t("settings.android.detect.checkedAt", {
                 time: new Date(diagnostics.checkedAt).toLocaleTimeString(),
               })}
             </span>
@@ -169,17 +168,17 @@ export function AndroidDeviceCheck() {
             <RefreshCw className="h-3.5 w-3.5" />
           )}
           {checking
-            ? t("settings.android.detect.running", "检测中…")
+            ? t("settings.android.detect.running")
             : diagnostics || error
-              ? t("settings.android.detect.rerun", "重新检测")
-              : t("settings.android.detect.run", "开始检测")}
+              ? t("settings.android.detect.rerun")
+              : t("settings.android.detect.run")}
         </button>
       </div>
 
       <div aria-live="polite">
         {error ? (
           <div className="border-t border-border/50 px-4 py-3 text-[13px] text-destructive">
-            {t("settings.android.detect.failed", "检测失败：{{message}}", {
+            {t("settings.android.detect.failed", {
               message: error,
             })}
           </div>
@@ -187,14 +186,14 @@ export function AndroidDeviceCheck() {
           <div className="flex items-center gap-2 border-t border-border/50 px-4 py-3 text-[13px] text-muted-foreground">
             {checking && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
             {checking
-              ? t("settings.android.detect.running", "检测中…")
-              : t("settings.android.detect.waiting", "尚未检测")}
+              ? t("settings.android.detect.running")
+              : t("settings.android.detect.waiting")}
           </div>
         ) : toolProblem ? (
           <div className="flex items-start gap-2.5 border-t border-border/50 px-4 py-2.5">
             <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
             <span className="w-32 shrink-0 text-[13px] font-medium">
-              {t("settings.android.check.adb", "检测工具")}
+              {t("settings.android.check.adb")}
             </span>
             <span className="min-w-0 flex-1 text-[12px] text-muted-foreground">
               {toolProblem}
@@ -204,12 +203,11 @@ export function AndroidDeviceCheck() {
           <div className="flex items-start gap-2.5 border-t border-border/50 px-4 py-2.5">
             <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
             <span className="w-32 shrink-0 text-[13px] font-medium">
-              {t("settings.android.check.usb", "USB 连接")}
+              {t("settings.android.check.usb")}
             </span>
             <span className="min-w-0 flex-1 text-[12px] text-muted-foreground">
               {t(
                 "settings.android.check.usbNone",
-                "未检测到手机，请用数据线连接，并确认手机已开启开发者选项和 USB 调试",
               )}
             </span>
           </div>
@@ -226,16 +224,13 @@ export function AndroidDeviceCheck() {
                 ? device.state === "unauthorized"
                   ? t(
                       "settings.android.check.authPending",
-                      "未授权，请在手机上允许「USB 调试」",
                     )
                   : device.state === "offline"
                     ? t(
                         "settings.android.check.authOffline",
-                        "设备离线，请重新插拔数据线后再检测",
                       )
                     : t(
                         "settings.android.state.unavailableHint",
-                        "请重新连接手机后再检测",
                       )
                 : null;
 
@@ -259,7 +254,6 @@ export function AndroidDeviceCheck() {
                 ? {
                     text: t(
                       "settings.android.helper.setupFailed",
-                      "安装失败：{{message}}",
                       { message: setup.error },
                     ),
                     warn: true,
@@ -269,7 +263,6 @@ export function AndroidDeviceCheck() {
                     ? {
                         text: t(
                           "settings.android.helper.newerNote",
-                          "这台手机上的版本比当前应用更新，已保留，无需操作。",
                         ),
                         warn: false,
                       }
@@ -277,7 +270,6 @@ export function AndroidDeviceCheck() {
                       ? {
                           text: t(
                             "settings.android.helper.installedNote",
-                            "已安装。若无障碍服务没有自动开启，请在「设置 → 无障碍」中打开 Craft Helper。",
                           ),
                           warn: false,
                         }
@@ -285,11 +277,9 @@ export function AndroidDeviceCheck() {
                           text: setup.result.needsUninstall
                             ? t(
                                 "settings.android.helper.pushedNoteUninstall",
-                                "已复制到手机的下载目录。请先卸载手机上的旧版 Craft Helper，再打开下载目录里的安装包，最后在「设置 → 无障碍」中开启。",
                               )
                             : t(
                                 "settings.android.helper.pushedNote",
-                                "已复制到手机的下载目录。请在手机上打开它完成安装，然后在「设置 → 无障碍」中开启 Craft Helper。",
                               ),
                           warn: true,
                         }
@@ -318,37 +308,35 @@ export function AndroidDeviceCheck() {
                   </div>
                   <div className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 pl-6 text-[12px] text-muted-foreground">
                     <span>
-                      {t("settings.android.device.connection", "连接方式")}:{" "}
+                      {t("settings.android.device.connection")}:{" "}
                       {device.transport === "usb"
-                        ? t("settings.android.transport.usb", "USB")
-                        : t("settings.android.transport.tcp", "网络")}
+                        ? t("settings.android.transport.usb")
+                        : t("settings.android.transport.tcp")}
                     </span>
                     {device.androidVersion && (
                       <span>
-                        {t("settings.android.device.version", "系统版本")}:
+                        {t("settings.android.device.version")}:
                         Android {device.androidVersion}
                       </span>
                     )}
                     {usable && device.helperInstalled !== null && (
                       <span>
-                        {t("settings.android.helper", "无障碍助手")}:{" "}
+                        {t("settings.android.helper")}:{" "}
                         {device.helperInstalled
                           ? helperOutdated
                             ? t(
                                 "settings.android.helper.versionBehind",
-                                "可升级（{{version}} → {{latest}}）",
                                 {
                                   version: device.helperVersion,
                                   latest: device.helperLatestVersion,
                                 },
                               )
                             : device.helperServiceEnabled
-                              ? t("settings.android.helper.ready", "就绪")
+                              ? t("settings.android.helper.ready")
                               : t(
                                   "settings.android.helper.notEnabled",
-                                  "未开启",
                                 )
-                          : t("settings.android.helper.notInstalled", "未安装")}
+                          : t("settings.android.helper.notInstalled")}
                       </span>
                     )}
                     {/* The keyboard is the other half of "can I type on this phone": one is the
@@ -357,10 +345,10 @@ export function AndroidDeviceCheck() {
                         input method is not installed and "not selected" would read as a fault. */}
                     {usable && device.imeSelected !== null && (
                       <span>
-                        {t("settings.android.device.ime", "输入法")}:{" "}
+                        {t("settings.android.device.ime")}:{" "}
                         {device.imeSelected
-                          ? t("settings.android.device.imeCraft", "Craft 输入法")
-                          : t("settings.android.device.imeOther", "其他输入法")}
+                          ? t("settings.android.device.imeCraft")
+                          : t("settings.android.device.imeOther")}
                       </span>
                     )}
                   </div>
@@ -387,14 +375,13 @@ export function AndroidDeviceCheck() {
                           <Loader2 className="h-3 w-3 animate-spin" />
                         )}
                         {setup.busy
-                          ? t("settings.android.helper.working", "处理中…")
+                          ? t("settings.android.helper.working")
                           : device.helperInstalled === false
-                            ? t("settings.android.helper.install", "安装到手机")
+                            ? t("settings.android.helper.install")
                             : helperOutdated
-                              ? t("settings.android.helper.upgrade", "升级")
+                              ? t("settings.android.helper.upgrade")
                               : t(
                                   "settings.android.helper.enable",
-                                  "开启无障碍服务",
                                 )}
                       </button>
                     )}
@@ -407,7 +394,7 @@ export function AndroidDeviceCheck() {
                           onClick={() => void openOnPhone(device.serial, "ime")}
                           className="h-7 inline-flex items-center rounded-md border border-border px-2 text-[12px] hover:bg-foreground/[0.03]"
                         >
-                          {t("settings.android.open.ime", "输入法设置")}
+                          {t("settings.android.open.ime")}
                         </button>
                       )}
                     </div>

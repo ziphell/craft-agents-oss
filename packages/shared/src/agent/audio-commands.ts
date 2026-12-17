@@ -86,7 +86,7 @@ function rootsOf(args: AudioCommandArgs): { roots: ContentFolders } | { error: s
 }
 
 const HELP = [
-  'audio_tool — one prompt into one audio clip with Doubao Seed-Audio 1.5 on 火山方舟.',
+  'audio_tool — one prompt into one audio clip with Doubao Seed-Audio 1.5 on Volcano Engine Ark.',
   '',
   '  generate (--prompt-file <path> | --prompt "…" | <path>)',
   '           [--out <path>] [--format mp3|wav] [--sample-rate 44100]',
@@ -454,7 +454,7 @@ export async function executeAudioToolCommand(
       target: 'web',
       input: {
         command: 'generate',
-        provider: 'Seed-Audio 1.5 (火山方舟)',
+        provider: 'Seed-Audio 1.5 (Volcano Engine Ark)',
         model: SEED_AUDIO_MODEL,
         ...(voiceId ? { voice: voiceId } : {}),
         chars: prompt.length,
@@ -583,7 +583,7 @@ export async function executeAudioToolCommand(
     target: 'web',
     input: {
       command: 'separate',
-      provider: 'Seed-Audio 1.5 (火山方舟)',
+      provider: 'Seed-Audio 1.5 (Volcano Engine Ark)',
       model: SEED_AUDIO_MODEL,
       chars: prompt.length,
       ...(args.maskingEnabled ? { masked: true } : {}),

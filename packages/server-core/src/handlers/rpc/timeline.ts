@@ -11,19 +11,29 @@
 import { copyFile } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
-import { timelineExportHost, type ExportContainer } from '@craft-agent/shared/timeline/export-host'
+import {
+  timelineExportHost,
+  type ExportContainer,
+  type TimelineExportJob,
+} from '@craft-agent/shared/timeline/export-host'
 import type { TimelineExportPlan } from '@craft-agent/shared/timeline/export-job'
 import { getWorkspaceAllowedDirs, validateFilePath } from '@craft-agent/server-core/handlers'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import { createExportDir, storeExport, type StoredExportHandle } from '../../services/export-store'
 import type { HandlerDeps } from '../handler-deps'
 
-export const HANDLED_CHANNELS = [RPC_CHANNELS.timeline.EXPORT] as const
+export const HANDLED_CHANNELS = [
+  RPC_CHANNELS.timeline.EXPORT,
+  RPC_CHANNELS.timeline.EXPORT_JOBS,
+  RPC_CHANNELS.timeline.EXPORT_CANCEL,
+] as const
 
 interface TimelineExportRpcRequest extends TimelineExportPlan {
   outPath: string
   container: ExportContainer
   audioOnly?: boolean
+  /** Human label for the task row; the filename is the fallback. */
+  name?: string
   /**
    * Publish a copy for `/api/exports/<id>`.
    *
@@ -37,6 +47,7 @@ interface TimelineExportRpcAnswer {
   ok: boolean
   path?: string
   message?: string
+  cancelled?: boolean
   /** Present when the file was published for download (`/api/exports/<id>`). */
   download?: StoredExportHandle
 }
@@ -50,6 +61,35 @@ const MIME: Record<string, string> = {
 }
 
 export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): void {
+  /** The workspace a panel call belongs to — the same answer for every export door. */
+  const workspaceOf = (ctx: { workspaceId?: string | null; webContentsId?: number | null }): string | undefined =>
+    ctx.workspaceId ??
+    (typeof ctx.webContentsId === 'number'
+      ? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId)
+      : undefined) ??
+    undefined
+
+  server.handle(RPC_CHANNELS.timeline.EXPORT_JOBS, async (ctx): Promise<{ jobs: TimelineExportJob[] }> => {
+    const host = timelineExportHost()
+    if (!host) return { jobs: [] }
+    const workspaceId = workspaceOf(ctx)
+    return {
+      jobs: host.list('').filter(
+        (job) => job.sessionId === '' && job.workspaceId === workspaceId,
+      ),
+    }
+  })
+
+  server.handle(RPC_CHANNELS.timeline.EXPORT_CANCEL, async (ctx, jobId: string): Promise<{ ok: boolean }> => {
+    const host = timelineExportHost()
+    const wanted = typeof jobId === 'string' ? jobId.trim() : ''
+    if (!host || !wanted) return { ok: false }
+    const workspaceId = workspaceOf(ctx)
+    const job = host.status(wanted)
+    if (!job || job.sessionId !== '' || job.workspaceId !== workspaceId) return { ok: false }
+    return { ok: host.cancel(wanted) }
+  })
+
   server.handle(RPC_CHANNELS.timeline.EXPORT, async (ctx, request: TimelineExportRpcRequest): Promise<TimelineExportRpcAnswer> => {
     // One host, chosen at startup by whoever owns the encoder: the desktop app (hidden window) or
     // a hub (render host launcher). No probing and no falling back — if this host has no plan
@@ -63,7 +103,7 @@ export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): 
     }
 
     try {
-      const workspaceId = ctx.workspaceId ?? deps.windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const workspaceId = workspaceOf(ctx)
       const allowed = getWorkspaceAllowedDirs(workspaceId, { sessionManager: deps.sessionManager })
       // The client names files on this machine; every one of them has to be inside what this
       // workspace may read, exactly like `file.read` and the agent's own tools.
@@ -76,7 +116,6 @@ export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): 
         if (typeof src === 'string') await validateFilePath(src, allowed)
       }
 
-      const jobId = `rpc-${Date.now().toString(36)}`
       const plan: TimelineExportPlan = {
         clips: request.clips,
         overlays: request.overlays,
@@ -88,13 +127,15 @@ export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): 
         ...(request.motionComponents ? { motionComponents: request.motionComponents } : {}),
       }
 
+      let jobId = ''
       const result = await new Promise<{ ok: boolean; cancelled?: boolean; message?: string }>((resolve) => {
-        host.startPlan!({
+        const job = host.startPlan!({
           plan,
           outPath,
           container: request.container,
           ...(request.audioOnly ? { audioOnly: true } : {}),
-          name: basename(outPath),
+          ...(workspaceId ? { workspaceId } : {}),
+          name: request.name?.trim() || basename(outPath),
           onProgress: (ratio) => {
             pushTyped(server, RPC_CHANNELS.timeline.EXPORT_PROGRESS, { to: 'client', clientId: ctx.clientId }, {
               jobId,
@@ -103,11 +144,13 @@ export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): 
           },
           onFinished: resolve,
         })
+        jobId = job.id
       })
 
       if (!result.ok) {
         return {
           ok: false,
+          ...(result.cancelled ? { cancelled: true } : {}),
           message: result.cancelled ? 'the export was cancelled' : (result.message ?? 'the export failed'),
         }
       }

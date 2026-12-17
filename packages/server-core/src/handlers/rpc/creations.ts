@@ -243,7 +243,7 @@ export function registerCreationsHandlers(server: RpcServer, deps: HandlerDeps):
    */
   server.handle(
     RPC_CHANNELS.creations.EXPORT,
-    async (ctx, workspaceId: string, path: string, target: 'pdf' | 'docx' | 'md' | 'html') => {
+    async (ctx, workspaceId: string, path: string, target: 'pdf' | 'docx' | 'md') => {
       const workspace = getWorkspaceByNameOrId(workspaceId)
       if (!workspace) return { canceled: false, error: `No such workspace: ${workspaceId}` }
       if (!deps.creationExport) return { canceled: false, error: 'This host cannot export a document.' }
@@ -253,7 +253,12 @@ export function registerCreationsHandlers(server: RpcServer, deps: HandlerDeps):
 
       const picked = await requestClientSaveFileDialog(server, ctx.clientId, {
         title: `Export as ${target.toUpperCase()}`,
-        defaultPath: join(dirname(path), defaultExportName(path, target)),
+        // Exports are copies to hand on, not edits beside the work: suggest Downloads, and fall
+        // back to the work's own folder only on a host that has no Downloads path to name.
+        defaultPath: join(
+          deps.platform.downloadsPath ?? dirname(path),
+          defaultExportName(path, target),
+        ),
         filters: [{ name: target.toUpperCase(), extensions: [target] }],
       })
       if (picked.canceled || !picked.filePath) return { canceled: true }
@@ -340,7 +345,9 @@ export function registerCreationsHandlers(server: RpcServer, deps: HandlerDeps):
     },
   )
 
-  server.handle(RPC_CHANNELS.creations.THUMBNAIL, async (_ctx, workspaceId: string, path: string) => {
+  server.handle(
+    RPC_CHANNELS.creations.THUMBNAIL,
+    async (_ctx, workspaceId: string, path: string, refresh?: boolean) => {
     const workspace = getWorkspaceByNameOrId(workspaceId)
     if (!workspace || !deps.creationThumbnail || typeof path !== 'string') return null
     const format = formatOfPath(path)
@@ -355,13 +362,16 @@ export function registerCreationsHandlers(server: RpcServer, deps: HandlerDeps):
     }
 
     try {
-      const file = await deps.creationThumbnail.ensure({
-        workspaceRootPath: workspace.rootPath,
-        path,
-        format,
-        mtimeMs: stat.mtimeMs,
-        bytes: stat.size,
-      })
+      const file = await deps.creationThumbnail.ensure(
+        {
+          workspaceRootPath: workspace.rootPath,
+          path,
+          format,
+          mtimeMs: stat.mtimeMs,
+          bytes: stat.size,
+        },
+        { refresh: refresh === true },
+      )
       if (!file) return null
       const base64 = readFileSync(file).toString('base64')
       return { dataUrl: `data:image/jpeg;base64,${base64}` }
@@ -369,5 +379,6 @@ export function registerCreationsHandlers(server: RpcServer, deps: HandlerDeps):
       log.error(`CREATIONS_THUMBNAIL: ${error instanceof Error ? error.message : String(error)}`)
       return null
     }
-  })
+    },
+  )
 }

@@ -18,7 +18,7 @@
  */
 
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -428,8 +428,32 @@ export class ChromiumRenderer implements Renderer {
       let cancelled = false
 
       const opened = await this.#openTimelinePage('timeline-export-page.js', (context) =>
-        this.#installTimelineBridge(context, async (verb, a, b) => {
+        this.#installTimelineBridge(context, async (verb, a, b, c) => {
           if (verb === 'readFile') return new Uint8Array(await readFile(String(a)))
+          if (verb === 'job') return job
+          if (verb === 'size') return (await stat(String(a))).size
+          if (verb === 'read-range') {
+            const path = String(a)
+            const start = Number(b)
+            const end = Number(c)
+            if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start) {
+              throw new Error(`invalid read range for ${path}`)
+            }
+            const handle = await open(path, 'r')
+            try {
+              const length = end - start
+              const bytes = new Uint8Array(length)
+              let offset = 0
+              while (offset < length) {
+                const { bytesRead } = await handle.read(bytes, offset, length - offset, start + offset)
+                if (bytesRead <= 0) throw new Error(`${path}: unexpected end of file`)
+                offset += bytesRead
+              }
+              return bytes
+            } finally {
+              await handle.close()
+            }
+          }
           if (verb === 'sendChunk') {
             const data = a instanceof Uint8Array ? a : new Uint8Array(a as ArrayBuffer)
             hooks.onChunk(data, Number(b))
@@ -464,7 +488,7 @@ export class ChromiumRenderer implements Renderer {
         }
         // The render runs for as long as the cut is long; neither arm may give up while it is
         // still going. `finished` is the page's own end; the promise settles if the page dies.
-        const rendering = opened.page.evaluate(`window.__render(${JSON.stringify(job)})`).then(
+        const rendering = opened.page.evaluate('window.__render()').then(
           () => 'returned' as const,
           (error: unknown) => {
             // The page reports its own failure through `finish`; this arm is for a page that died.
@@ -1061,21 +1085,25 @@ export class ChromiumRenderer implements Renderer {
    */
   async #installTimelineBridge(
     context: BrowserContext,
-    handler: (verb: string, a: unknown, b: unknown) => Promise<unknown> | unknown,
+    handler: (verb: string, a: unknown, b: unknown, c: unknown) => Promise<unknown> | unknown,
   ): Promise<void> {
-    await context.exposeBinding(TIMELINE_PAGE_BRIDGE, (_source: unknown, op: unknown, a: unknown, b: unknown) =>
-      handler(String(op), a, b),
+    await context.exposeBinding(
+      TIMELINE_PAGE_BRIDGE,
+      (_source: unknown, op: unknown, a: unknown, b: unknown, c: unknown) => handler(String(op), a, b, c),
     )
     await context.addInitScript(`
       (() => {
         const pending = []
-        const call = (op, a, b) => {
-          const p = window.${TIMELINE_PAGE_BRIDGE}(op, a, b)
+        const call = (op, ...args) => {
+          const p = window.${TIMELINE_PAGE_BRIDGE}(op, ...args)
           pending.push(p.catch(() => undefined))
           return p
         }
         window.editExport = {
+          job: () => call('job'),
           readFile: (path) => call('readFile', path),
+          fileSize: (path) => call('size', path),
+          readFileRange: (path, start, end) => call('read-range', path, start, end),
           sendChunk: (data, position) => { void call('sendChunk', data, position) },
           progress: (ratio) => { void call('progress', ratio) },
           finish: (message) => { Promise.all(pending).then(() => window.${TIMELINE_PAGE_BRIDGE}('finish', message)) },

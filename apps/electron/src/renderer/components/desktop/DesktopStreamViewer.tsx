@@ -348,11 +348,11 @@ export function DesktopStreamViewer({ onClose }: { onClose: () => void }) {
 
   const statusLabel =
     phase.kind === 'error'
-      ? t('desktopPane.noPicture', '无画面')
+      ? t('desktopPane.noPicture')
       : phase.kind === 'connecting'
-        ? t('desktopPane.connecting', '正在连接桌面…')
+        ? t('desktopPane.connecting')
         : reconnecting !== null
-          ? t('desktopPane.reconnectingShort', '重连中…')
+          ? t('desktopPane.reconnectingShort')
           : `${phase.width}×${phase.height}${fps > 0 ? ` · ${Math.round(fps)} fps` : ''}`
 
   return (
@@ -369,7 +369,7 @@ export function DesktopStreamViewer({ onClose }: { onClose: () => void }) {
                   : 'animate-pulse bg-yellow-500',
             )}
           />
-          <span className="text-foreground/80">{t('desktopPane.title', '远程桌面')}</span>
+          <span className="text-foreground/80">{t('desktopPane.title')}</span>
           <span className="text-foreground/50">{statusLabel}</span>
         </span>
       </PreviewHeader>
@@ -382,7 +382,7 @@ export function DesktopStreamViewer({ onClose }: { onClose: () => void }) {
                 title={reconnecting || undefined}
                 className="rounded-md bg-amber-500/25 px-3 py-1.5 text-xs text-amber-100 backdrop-blur-sm"
               >
-                {t('desktopPane.reconnecting', '连接中断，正在重新连接桌面…')}
+                {t('desktopPane.reconnecting')}
               </div>
             )}
             {notice && (
@@ -444,7 +444,7 @@ export function DesktopStreamViewer({ onClose }: { onClose: () => void }) {
       </div>
 
       <div className="flex items-center justify-center gap-2 border-t border-white/10 bg-black/40 px-3 py-2 text-[11px] text-white/50">
-        {t('desktopPane.hint', '点击画面后可使用键盘；按住拖动、滚动滚轮即可操作桌面')}
+        {t('desktopPane.hint')}
       </div>
     </div>
   )

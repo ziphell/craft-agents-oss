@@ -20,7 +20,8 @@
  */
 
 import { BrowserWindow, ipcMain } from 'electron'
-import { existsSync, mkdtempSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -36,6 +37,8 @@ export interface EditExportJob extends TimelineExportPlan {
   onChunk: (bytes: Uint8Array, position: number) => void
   /** 0..1, from the page's own progress. */
   onProgress?: (ratio: number) => void
+  /** The queue admitted this job and the hidden window is about to start. */
+  onStart?: () => void
   /** Aborting tears the hidden window down; the caller deletes the partial file. */
   signal?: AbortSignal
 }
@@ -43,6 +46,7 @@ export interface EditExportJob extends TimelineExportPlan {
 const CHUNK_CHANNEL = 'edit-export:chunk'
 const PROGRESS_CHANNEL = 'edit-export:progress'
 const DONE_CHANNEL = 'edit-export:done'
+const JOB_CHANNEL = 'edit-export:job'
 
 /**
  * One export at a time.
@@ -57,18 +61,57 @@ export function exportCut(job: EditExportJob): Promise<{
   cancelled?: boolean
   message?: string
 }> {
-  const task = queue.then(() => run(job), () => run(job))
+  let started = false
+  const startWhenQueued = () => {
+    // Cancelled while waiting for its turn: skip the render so the queue moves on at once.
+    if (job.signal?.aborted) return Promise.resolve({ ok: false, cancelled: true, message: 'cancelled' })
+    started = true
+    return run(job)
+  }
+  const task = queue.then(startWhenQueued, startWhenQueued)
   queue = task.then(
     () => undefined,
     () => undefined,
   )
-  return task
+  const signal = job.signal
+  if (!signal) return task
+  return new Promise((resolve, reject) => {
+    let done = false
+    const finish = (value: { ok: boolean; cancelled?: boolean; message?: string }) => {
+      if (done) return
+      done = true
+      signal.removeEventListener('abort', onAbort)
+      resolve(value)
+    }
+    const onAbort = () => {
+      // A queued job settles the moment it is cancelled instead of waiting out the render ahead.
+      if (!started) finish({ ok: false, cancelled: true, message: 'cancelled' })
+    }
+    task.then(finish, (error) => {
+      if (done) return
+      done = true
+      signal.removeEventListener('abort', onAbort)
+      reject(error)
+    })
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) onAbort()
+  })
 }
 
 /** Everything a job needs but the two doors (bytes and progress) — the same shape either way. */
 interface EditExportRequest extends TimelineExportPlan {
   container: 'mp4' | 'webm' | 'mp3'
   audioOnly?: boolean
+}
+
+/** Write a whole chunk at an absolute offset, looping over short writes. */
+async function writeChunk(handle: FileHandle, bytes: Uint8Array, position: number): Promise<void> {
+  let offset = 0
+  while (offset < bytes.byteLength) {
+    const { bytesWritten } = await handle.write(bytes, offset, bytes.byteLength - offset, position + offset)
+    if (bytesWritten <= 0) throw new Error('the export file stopped accepting writes')
+    offset += bytesWritten
+  }
 }
 
 /**
@@ -83,10 +126,31 @@ async function writeCutToFile(
   outPath: string,
   onProgress?: (ratio: number) => void,
   signal?: AbortSignal,
+  onStart?: () => void,
 ): Promise<{ ok: boolean; path?: string; cancelled?: boolean; message?: string }> {
   const { open, mkdir } = await import('node:fs/promises')
   await mkdir(dirname(outPath), { recursive: true })
   const handle = await open(outPath, 'w')
+  // Chunks arrive over IPC in order; each is written asynchronously in that same order, so a slow
+  // disk never stalls the main process event loop (which would freeze every window).
+  let writes: Promise<void> = Promise.resolve()
+  let writeError: Error | null = null
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  if (signal?.aborted) controller.abort()
+  else signal?.addEventListener('abort', onAbort, { once: true })
+  const queueWrite = (bytes: Uint8Array, position: number) => {
+    writes = writes.then(async () => {
+      if (writeError) return
+      try {
+        await writeChunk(handle, bytes, position)
+      } catch (error) {
+        writeError = error instanceof Error ? error : new Error(String(error))
+        // Stop the encode at the next frame boundary rather than filling a disk that refused us.
+        controller.abort()
+      }
+    })
+  }
   try {
     const result = await exportCut({
       clips: request.clips,
@@ -99,14 +163,20 @@ async function writeCutToFile(
       ...(request.motionComponents ? { motionComponents: request.motionComponents } : {}),
       container: request.container,
       audioOnly: request.audioOnly === true,
-      onChunk: (bytes, position) => {
-        writeSync(handle.fd, bytes, 0, bytes.byteLength, position)
-      },
+      onChunk: queueWrite,
       ...(onProgress ? { onProgress } : {}),
-      ...(signal ? { signal } : {}),
+      ...(onStart ? { onStart } : {}),
+      signal: controller.signal,
     })
+    // `done` from the page can arrive while the last writes are still in flight.
+    await writes
+    // Read through a call: the assignment lives in the write callback, not this control flow.
+    const failed = ((): Error | null => writeError)()
+    if (failed) return { ok: false, message: failed.message }
     return result.ok ? { ok: true, path: outPath } : result
   } finally {
+    await writes.catch(() => undefined)
+    signal?.removeEventListener('abort', onAbort)
     await handle.close()
   }
 }
@@ -131,6 +201,7 @@ export async function exportCutToFile(input: TimelineExportInput): Promise<Timel
     input.outPath,
     input.onProgress,
     input.signal,
+    input.onStart,
   )
   if (!result.ok) return result
 
@@ -150,7 +221,7 @@ export async function exportCutToFile(input: TimelineExportInput): Promise<Timel
 export async function exportPlanToFile(
   plan: TimelineExportPlan,
   request: { outPath: string; container: 'mp4' | 'webm' | 'mp3'; audioOnly?: boolean },
-  options: { onProgress?: (ratio: number) => void; signal?: AbortSignal } = {},
+  options: { onProgress?: (ratio: number) => void; onStart?: () => void; signal?: AbortSignal } = {},
 ): Promise<{ ok: boolean; path?: string; cancelled?: boolean; message?: string }> {
   return writeCutToFile(
     {
@@ -161,6 +232,7 @@ export async function exportPlanToFile(
     request.outPath,
     options.onProgress,
     options.signal,
+    options.onStart,
   )
 }
 
@@ -174,6 +246,7 @@ async function run(job: EditExportJob): Promise<{
   if (!existsSync(pageScript)) return { ok: false, message: 'the export page is missing from this build' }
   // Cancelled while it was still queued behind another render: no window is worth opening.
   if (job.signal?.aborted) return { ok: false, cancelled: true, message: 'cancelled' }
+  job.onStart?.()
 
   const dir = mkdtempSync(join(tmpdir(), 'craft-edit-export-'))
   const pagePath = join(dir, 'export.html')
@@ -218,12 +291,28 @@ async function run(job: EditExportJob): Promise<{
   }
   job.signal?.addEventListener('abort', onAbort, { once: true })
 
+  // A hidden page that stops reporting progress holds the export queue forever; tear it down if it
+  // makes no progress (frames, audio chunks or muxer bytes) for this long.
+  const STALL_TIMEOUT_MS = 120_000
+  let lastActivity = Date.now()
+  let stalled: string | null = null
+  const touch = () => {
+    lastActivity = Date.now()
+  }
+  const watchdog = setInterval(() => {
+    if (Date.now() - lastActivity < STALL_TIMEOUT_MS) return
+    stalled = 'the export stopped making progress'
+    if (!window.isDestroyed()) window.destroy()
+    resolveDone()
+  }, 5_000)
+
   const onChunk = (event: Electron.IpcMainEvent, chunk: { data: Uint8Array; position: number }) => {
     if (event.sender !== window.webContents) return
+    touch()
     chunks += 1
     try {
-      // Synchronous, at the offset the muxer asked for: a chunk must be on disk before the next
-      // message (progress, the corrected `moov`, done) is handled.
+      // Queued in arrival order and written at the offset the muxer asked for; the caller flushes
+      // the queue before the file is closed.
       job.onChunk(chunk.data, chunk.position)
     } catch (error) {
       writeFailure = error instanceof Error ? error.message : String(error)
@@ -231,17 +320,26 @@ async function run(job: EditExportJob): Promise<{
   }
   const onProgress = (event: Electron.IpcMainEvent, ratio: number) => {
     if (event.sender !== window.webContents) return
+    touch()
     job.onProgress?.(Math.max(0, Math.min(1, Number(ratio) || 0)))
   }
   const onDone = (event: Electron.IpcMainEvent, message?: string | null) => {
     if (event.sender !== window.webContents) return
+    touch()
     failure = message ?? null
     resolveDone()
+  }
+
+  let jobPayload: unknown = null
+  const onJob = (event: Electron.IpcMainInvokeEvent) => {
+    if (event.sender !== window.webContents) return null
+    return jobPayload
   }
 
   ipcMain.on(CHUNK_CHANNEL, onChunk)
   ipcMain.on(PROGRESS_CHANNEL, onProgress)
   ipcMain.on(DONE_CHANNEL, onDone)
+  ipcMain.handle(JOB_CHANNEL, onJob)
 
   try {
     if (job.signal?.aborted) return { ok: false, cancelled: true, message: 'cancelled' }
@@ -281,10 +379,12 @@ async function run(job: EditExportJob): Promise<{
       overlays: job.overlays,
       ...(job.motionComponents ? { motionComponents: job.motionComponents } : {}),
     }
-    await window.webContents.executeJavaScript(`window.__render(${JSON.stringify(payload)})`, true)
+    jobPayload = payload
+    await window.webContents.executeJavaScript('window.__render()', true)
     // Chunks (including the corrected `moov`) arrive over IPC; wait for the page's own `done` so
     // the file is complete before the handle is closed. A dead page still ends the wait.
     await Promise.race([doneSignal, new Promise<void>((resolve) => setTimeout(resolve, 5000))])
+    if (stalled) return { ok: false, message: stalled }
     if (cancelled || job.signal?.aborted) return { ok: false, cancelled: true, message: 'cancelled' }
     if (writeFailure) return { ok: false, message: writeFailure }
     if (failure) return { ok: false, message: failure }
@@ -292,13 +392,16 @@ async function run(job: EditExportJob): Promise<{
     return { ok: true }
   } catch (error) {
     // A destroyed window rejects the pending `executeJavaScript`; that is the cancel, not a fault.
+    if (stalled) return { ok: false, message: stalled }
     if (cancelled || job.signal?.aborted) return { ok: false, cancelled: true, message: 'cancelled' }
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   } finally {
+    clearInterval(watchdog)
     job.signal?.removeEventListener('abort', onAbort)
     ipcMain.removeListener(CHUNK_CHANNEL, onChunk)
     ipcMain.removeListener(PROGRESS_CHANNEL, onProgress)
     ipcMain.removeListener(DONE_CHANNEL, onDone)
+    ipcMain.removeHandler(JOB_CHANNEL)
     rmSync(dir, { recursive: true, force: true })
     if (!window.isDestroyed()) window.destroy()
   }
@@ -317,4 +420,31 @@ export function registerEditExportIpc(): void {
     const { readFile } = await import('node:fs/promises')
     return new Uint8Array(await readFile(path))
   })
+  ipcMain.handle('edit-export:size', async (_event: Electron.IpcMainInvokeEvent, path: string) => {
+    const { stat } = await import('node:fs/promises')
+    return (await stat(path)).size
+  })
+  ipcMain.handle(
+    'edit-export:read-range',
+    async (_event: Electron.IpcMainInvokeEvent, path: string, start: number, end: number) => {
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start) {
+        throw new Error(`invalid read range for ${path}`)
+      }
+      const { open } = await import('node:fs/promises')
+      const handle = await open(path, 'r')
+      try {
+        const length = end - start
+        const bytes = new Uint8Array(length)
+        let offset = 0
+        while (offset < length) {
+          const { bytesRead } = await handle.read(bytes, offset, length - offset, start + offset)
+          if (bytesRead <= 0) throw new Error(`${path}: unexpected end of file`)
+          offset += bytesRead
+        }
+        return bytes
+      } finally {
+        await handle.close()
+      }
+    },
+  )
 }

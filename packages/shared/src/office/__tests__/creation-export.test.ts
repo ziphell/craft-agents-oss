@@ -3,9 +3,8 @@ import { canExportTo, defaultExportName, exportTargetsFor, extensionOf } from '.
 
 describe('exportTargetsFor', () => {
   it('offers pdf and Word from a document that is prose', () => {
-    // `html` is the one-file copy: the page as it is *sent*, with its assets inlined.
-    expect(exportTargetsFor('C:\\a\\report.md')).toEqual(['pdf', 'docx', 'html'])
-    expect(exportTargetsFor('/a/page.html')).toEqual(['pdf', 'docx', 'html'])
+    expect(exportTargetsFor('C:\\a\\report.md')).toEqual(['pdf', 'docx'])
+    expect(exportTargetsFor('/a/page.html')).toEqual(['pdf', 'docx'])
   })
 
   it('offers pdf and markdown from a Word file', () => {
@@ -23,7 +22,7 @@ describe('exportTargetsFor', () => {
   })
 
   it('is case-insensitive about the extension', () => {
-    expect(exportTargetsFor('/a/REPORT.MD')).toEqual(['pdf', 'docx', 'html'])
+    expect(exportTargetsFor('/a/REPORT.MD')).toEqual(['pdf', 'docx'])
   })
 })
 

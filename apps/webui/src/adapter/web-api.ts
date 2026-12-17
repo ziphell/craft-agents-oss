@@ -455,11 +455,12 @@ export function createWebApi(options: WebApiOptions): {
    * exports use.
    */
   const timelineOverrides = {
-    editExport: async (request: Record<string, unknown>): Promise<{ ok: boolean; path?: string; message?: string }> => {
+    editExport: async (request: Record<string, unknown>): Promise<{ ok: boolean; path?: string; message?: string; cancelled?: boolean }> => {
       const result = (await client.invoke(RPC_CHANNELS.timeline.EXPORT, { ...request, download: true })) as {
         ok: boolean
         path?: string
         message?: string
+        cancelled?: boolean
         download?: { id: string; name: string; size: number; mime: string }
       }
       if (result.ok && result.download) {

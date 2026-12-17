@@ -2696,7 +2696,7 @@ export function FreeFormInput({
               className="send-btn h-7 w-7 rounded-full shrink-0 ml-2"
               disabled={!hasContent || disabled || disableSend || workingDirectoryMissing}
               title={workingDirectoryMissing
-                ? t('composer.workingDirectoryMissingHint', 'This folder no longer exists. Choose an existing working directory before sending.')
+                ? t('composer.workingDirectoryMissingHint')
                 : undefined}
               data-tutorial="send-button"
             >
@@ -2746,7 +2746,7 @@ function WorkingDirectoryBadge({
         <span className="shrink min-w-0 overflow-hidden">
           <FreeFormInputContextBadge
             icon={<Icon_Home className={cn('h-4 w-4', missing && 'text-destructive')} />}
-            label={missing ? t('composer.workingDirectoryMissing', 'Deleted folder') : (folderName ?? t('chat.workInFolder'))}
+            label={missing ? t('composer.workingDirectoryMissing') : (folderName ?? t('chat.workInFolder'))}
             isExpanded={isEmptySession}
             hasSelection={hasFolder}
             showChevron={true}
@@ -2755,9 +2755,9 @@ function WorkingDirectoryBadge({
             tooltip={
               missing ? (
                 <span className="flex flex-col gap-0.5">
-                  <span className="font-medium text-destructive">{t('composer.workingDirectoryMissing', 'Deleted folder')}</span>
+                  <span className="font-medium text-destructive">{t('composer.workingDirectoryMissing')}</span>
                   <span className="text-xs opacity-70">{formatPathForDisplay(wd, homeDir)}</span>
-                  <span className="text-xs opacity-70">{t('composer.workingDirectoryMissingHint', 'This folder no longer exists. Choose an existing working directory before sending.')}</span>
+                  <span className="text-xs opacity-70">{t('composer.workingDirectoryMissingHint')}</span>
                 </span>
               ) : hasFolder ? (
                 <span className="flex flex-col gap-0.5">

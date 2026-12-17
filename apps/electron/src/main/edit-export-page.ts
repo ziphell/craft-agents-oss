@@ -8,7 +8,7 @@
  * timeline's own length, gaps included, and the export runs as fast as decoding allows.
  *
  * Sound is mixed, not captured: every audio-bearing clip (sound tracks, and the audio inside video
- * clips) is decoded once and rendered in 15-second chunks through `OfflineAudioContext`, with the
+ * clips) is decoded on demand and rendered in short chunks through `OfflineAudioContext`, with the
  * same `start` / `in` / `duration` the document holds. The chunks go into one audio track. A cut
  * with no decodable sound encodes silent.
  *
@@ -30,8 +30,9 @@
 import {
   ALL_FORMATS,
   AudioBufferSource,
-  BlobSource,
+  AudioSampleSink,
   CanvasSource,
+  CustomSource,
   getFirstEncodableAudioCodec,
   getFirstEncodableVideoCodec,
   Input,
@@ -43,7 +44,9 @@ import {
   VideoSampleSink,
   WebMOutputFormat,
   type AudioCodec,
+  type InputAudioTrack,
   type VideoCodec,
+  type VideoSample,
 } from 'mediabunny'
 import { createMp3Encoder } from 'wasm-media-encoders'
 import { applyMp4AudioTiming, measureAacPriming } from './edit-export-timing'
@@ -70,9 +73,8 @@ import type { ClipEffect } from '../../../../packages/shared/src/timeline/effect
 import type { AudioEffect } from '../../../../packages/shared/src/timeline/audio-effects'
 import { createAudioEffectChain } from '../../../../packages/shared/src/timeline/audio-effects-web'
 import {
-  audioRms,
+  MasteringMeter,
   gateWindowCurve,
-  noiseGateCurve,
   normalizationGain,
 } from '../../../../packages/shared/src/timeline/audio-mastering'
 
@@ -150,32 +152,91 @@ interface Bridge {
   sendChunk: (bytes: Uint8Array, position: number) => void
   progress: (ratio: number) => void
   finish: (message: string | null) => void
-  readFile: (path: string) => Promise<Uint8Array>
+  job: () => Promise<ExportJob>
+  readFile: (path: string) => Promise<Uint8Array<ArrayBuffer>>
+  fileSize: (path: string) => Promise<number>
+  readFileRange: (path: string, start: number, end: number) => Promise<Uint8Array>
 }
 
 declare global {
   interface Window {
     editExport: Bridge
-    __render: (job: ExportJob) => Promise<void>
+    __render: () => Promise<void>
   }
 }
 
 const bridge = () => window.editExport
 
-/** One read per file: a clip used twice must not cross the IPC boundary twice. */
-const readCache = new Map<string, Promise<Uint8Array<ArrayBuffer>>>()
-function bytesOf(path: string): Promise<Uint8Array<ArrayBuffer>> {
-  const known = readCache.get(path)
-  if (known) return known
-  const reading = (async () => {
-    const bytes = await bridge().readFile(path)
-    // An exact copy, so `buffer` is the file and nothing else.
-    const copy = new Uint8Array(bytes.byteLength)
-    copy.set(bytes)
-    return copy
-  })()
-  readCache.set(path, reading)
-  return reading
+/**
+ * Decoded frames for one stream, read in order from a single decoder.
+ *
+ * Asking the sink for a timestamp one frame at a time (`getSample`) restarts a decoder from the
+ * nearest keyframe on every call — thirty-odd milliseconds a frame. `samples(start)` keeps one
+ * decoder streaming and yields the same frame for a timestamp (the last one at or before it,
+ * holding the edge frames), so a timeline that only moves forward costs one decode per frame.
+ */
+class VideoFrameReader {
+  private iterator: AsyncGenerator<VideoSample, void, unknown> | null = null
+  private current: VideoSample | null = null
+  private peek: VideoSample | null = null
+  private lastRequested = -Infinity
+  private ended = false
+
+  constructor(private readonly sink: VideoSampleSink) {}
+
+  async frameAt(time: number): Promise<VideoSample | null> {
+    if (time < this.lastRequested - 1e-6) {
+      // A stream that asks for an earlier moment starts over from there.
+      await this.reset()
+      this.lastRequested = time
+    } else {
+      this.lastRequested = Math.max(this.lastRequested, time)
+    }
+    if (!this.iterator) {
+      this.iterator = this.sink.samples(Math.max(0, time))
+      const first = await this.iterator.next()
+      if (first.done) {
+        this.ended = true
+        return null
+      }
+      this.current = first.value
+    }
+    // Hold the last frame at or before `time`: advance only while the next frame is not later.
+    while (!this.ended) {
+      if (!this.peek) {
+        const next = await this.iterator.next()
+        if (next.done) {
+          this.ended = true
+          break
+        }
+        this.peek = next.value
+      }
+      if (this.peek.timestamp <= time + 1e-6) {
+        this.current?.close()
+        this.current = this.peek
+        this.peek = null
+      } else {
+        break
+      }
+    }
+    // A stream whose first frame is still ahead of the requested moment has no frame there.
+    return this.current && this.current.timestamp <= time + 1e-6 ? this.current : null
+  }
+
+  async dispose(): Promise<void> {
+    await this.reset()
+  }
+
+  private async reset(): Promise<void> {
+    this.peek?.close()
+    this.peek = null
+    this.current?.close()
+    this.current = null
+    const iterator = this.iterator
+    this.iterator = null
+    this.ended = false
+    if (iterator) await iterator.return()
+  }
 }
 
 /** A still picture, as opposed to a clip with frames. */
@@ -214,7 +275,9 @@ const AUDIO_CHUNK_SECONDS = 15
 const SAMPLE_RATE = 48_000
 const CHANNELS = 2
 
-window.__render = async (job: ExportJob) => {
+window.__render = async () => {
+  const job = await bridge().job()
+  if (!job) throw new Error('the export job did not reach the renderer')
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(2, Math.round(job.width))
   canvas.height = Math.max(2, Math.round(job.height))
@@ -236,9 +299,149 @@ window.__render = async (job: ExportJob) => {
     bridge().finish('this cut has no duration')
     return
   }
+  const inputs: Input[] = []
 
   try {
-    // ── Sound: decode each source once, then mix in chunks ───────────────────────────────────
+    /** One MediaBunny input per source file, read in ranges instead of loaded whole. */
+    const mediaInputs = new Map<string, Promise<Input>>()
+    const inputOf = (path: string): Promise<Input> => {
+      const known = mediaInputs.get(path)
+      if (known) return known
+      const opening = (async () => {
+        const input = new Input({
+          formats: ALL_FORMATS,
+          source: new CustomSource({
+            getSize: () => bridge().fileSize(path),
+            read: (start, end) => bridge().readFileRange(path, start, end),
+            prefetchProfile: 'fileSystem',
+          }),
+        })
+        inputs.push(input)
+        return input
+      })()
+      mediaInputs.set(path, opening)
+      return opening
+    }
+
+    interface AudioTrackInfo {
+      track: InputAudioTrack
+      sampleRate: number
+      channels: number
+      /** Source duration from the container metadata, when it says. */
+      duration: number | null
+    }
+    const audioTracks = new Map<string, Promise<AudioTrackInfo | null>>()
+    const audioInfoOf = (path: string): Promise<AudioTrackInfo | null> => {
+      const known = audioTracks.get(path)
+      if (known) return known
+      const opening = (async (): Promise<AudioTrackInfo | null> => {
+        try {
+          const input = await inputOf(path)
+          const track = await input.getPrimaryAudioTrack()
+          if (!track || !(await track.canDecode())) return null
+          const [sampleRate, channels, duration] = await Promise.all([
+            track.getSampleRate(),
+            track.getNumberOfChannels(),
+            track.getDurationFromMetadata().catch(() => null),
+          ])
+          if (!(sampleRate > 0) || !(channels > 0)) return null
+          return { track, sampleRate, channels, duration }
+        } catch {
+          // A source without a decodable audio track is silent, not a failed export.
+          return null
+        }
+      })()
+      audioTracks.set(path, opening)
+      return opening
+    }
+
+    const mastering = new Map<string, Promise<{ gain: number; gate: Float32Array } | null>>()
+    /** Loudness and gate curve, measured once in a streaming pass only if an effect asks for it. */
+    const masteringOf = (path: string): Promise<{ gain: number; gate: Float32Array } | null> => {
+      const known = mastering.get(path)
+      if (known) return known
+      const opening = (async () => {
+        const info = await audioInfoOf(path)
+        if (!info) return null
+        try {
+          const meter = new MasteringMeter(info.sampleRate)
+          for await (const sample of new AudioSampleSink(info.track).samples()) {
+            try {
+              const frames = sample.numberOfFrames
+              if (frames <= 0) continue
+              const channels = Array.from({ length: sample.numberOfChannels }, (_, index) => {
+                const plane = new Float32Array(frames)
+                sample.copyTo(plane, { planeIndex: index, format: 'f32-planar' })
+                return plane
+              })
+              meter.add(channels, Math.round(sample.timestamp * info.sampleRate))
+            } finally {
+              sample.close()
+            }
+          }
+          const { rms, gate } = meter.finish()
+          return { gain: normalizationGain(rms), gate }
+        } catch {
+          return null
+        }
+      })()
+      mastering.set(path, opening)
+      return opening
+    }
+
+    /** Decode just the decoded-audio span `[start, end)` of a source, at its native sample rate. */
+    const audioSegmentOf = async (
+      path: string,
+      start: number,
+      end: number,
+    ): Promise<AudioBuffer | null> => {
+      if (!(end > start)) return null
+      const info = await audioInfoOf(path)
+      if (!info) return null
+      const rate = info.sampleRate
+      const length = Math.max(1, Math.ceil((end - start) * rate))
+      try {
+        const segment = new AudioBuffer({ length, numberOfChannels: info.channels, sampleRate: rate })
+        let wrote = false
+        for await (const sample of new AudioSampleSink(info.track).samples(Math.max(0, start), end)) {
+          try {
+            const frames = sample.numberOfFrames
+            if (frames <= 0 || sample.sampleRate !== rate) continue
+            const sampleStart = sample.timestamp
+            const sampleEnd = sampleStart + frames / rate
+            const lo = Math.max(start, 0, sampleStart)
+            const hi = Math.min(end, sampleEnd)
+            if (hi <= lo) continue
+            const sourceOffset = Math.round((lo - sampleStart) * rate)
+            const destOffset = Math.round((lo - start) * rate)
+            const count = Math.min(
+              Math.round((hi - lo) * rate),
+              frames - sourceOffset,
+              length - destOffset,
+            )
+            if (count <= 0) continue
+            for (let channel = 0; channel < Math.min(info.channels, sample.numberOfChannels); channel += 1) {
+              const plane = new Float32Array(count)
+              sample.copyTo(plane, {
+                planeIndex: channel,
+                format: 'f32-planar',
+                frameOffset: sourceOffset,
+                frameCount: count,
+              })
+              segment.copyToChannel(plane, channel, destOffset)
+            }
+            wrote = true
+          } finally {
+            sample.close()
+          }
+        }
+        return wrote ? segment : null
+      } catch {
+        return null
+      }
+    }
+
+    // ── Sound: decode each chunk's range on demand, then mix in chunks ───────────────────────
     /** One sound source on the timeline: a clip's own audio, or a picture-in-picture's. */
     interface Sound {
       path: string
@@ -289,44 +492,33 @@ window.__render = async (job: ExportJob) => {
           speed: 1,
         })),
     ]
-    const decoded = new Map<string, AudioBuffer>()
-    if (sounds.length > 0) {
-      const decoding = new OfflineAudioContext(CHANNELS, 1, SAMPLE_RATE)
-      for (const sound of sounds) {
-        if (decoded.has(sound.path)) continue
-        try {
-          const bytes = await bytesOf(sound.path)
-          // `decodeAudioData` detaches the buffer it is given; pass a copy so the cached bytes
-          // stay readable for the picture loop below.
-          decoded.set(sound.path, await decoding.decodeAudioData(bytes.slice().buffer))
-        } catch {
-          // A source without a decodable audio track is silent, not a failed export.
-        }
+    // Sound is rendered only after the encoder is ready: short chunks go into the audio track, so
+    // neither a long cut nor a long source is ever held as one giant buffer.
+    let audioFrames = 0
+    // A high playback speed consumes more source seconds per timeline second; shorten the chunk
+    // so one chunk never asks for more than half a minute of source audio.
+    const MAX_AUDIO_SOURCE_SECONDS = 30
+    const audioChunkSeconds = Math.max(
+      0.25,
+      Math.min(
+        AUDIO_CHUNK_SECONDS,
+        MAX_AUDIO_SOURCE_SECONDS / Math.max(1, ...sounds.map((sound) => sound.speed)),
+      ),
+    )
+
+    let hasAudibleSound = false
+    for (const sound of sounds) {
+      if (await audioInfoOf(sound.path)) {
+        hasAudibleSound = true
+        break
       }
     }
-
-    // Loudness and gate curves, measured once per source — the same numbers the preview uses.
-    const mastered = new Map<string, { gain: number; gate: Float32Array }>()
-    for (const [path, buffer] of decoded) {
-      const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) =>
-        buffer.getChannelData(index),
-      )
-      mastered.set(path, {
-        gain: normalizationGain(audioRms(channels)),
-        gate: noiseGateCurve(channels, buffer.sampleRate),
-      })
-    }
-
-    // Sound is rendered only after the encoder is ready: one 15-second chunk at a time goes into
-    // the audio track, so a long cut is never held as one giant buffer.
-    let audioFrames = 0
-
-    if (audioOnly && decoded.size === 0) {
+    if (audioOnly && !hasAudibleSound) {
       throw new Error('This cut has no sound to export — unmute a clip or add audio first.')
     }
 
     /**
-     * One 15-second slice of the mix, rendered offline.
+     * One short slice of the mix, rendered offline.
      *
      * Shared by both audio paths: the muxed track (MP4/WebM) and the bare MP3 stream, so a change
      * to gain, effect or speed reaches both.
@@ -338,14 +530,22 @@ window.__render = async (job: ExportJob) => {
         SAMPLE_RATE,
       )
       for (const sound of sounds) {
-        const buffer = decoded.get(sound.path)
-        if (!buffer) continue
         const from = Math.max(sound.start, start)
         const to = Math.min(sound.start + sound.duration, start + length)
         if (to <= from) continue
+        const info = await audioInfoOf(sound.path)
+        if (!info) continue
         const offset = Math.max(0, sound.in + (from - sound.start) * sound.speed)
-        const playable = Math.min(to - from, Math.max(0, (buffer.duration - offset) / sound.speed))
+        const requested = to - from
+        const playable =
+          info.duration !== null
+            ? Math.min(requested, Math.max(0, (info.duration - offset) / sound.speed))
+            : requested
         if (playable <= 0.01) continue
+        const segment = await audioSegmentOf(sound.path, offset, offset + playable * sound.speed)
+        if (!segment) continue
+        const actualPlayable = Math.min(playable, segment.duration / sound.speed)
+        if (actualPlayable <= 0.01) continue
 
         const gain = offline.createGain()
         const levelAt = (time: number) =>
@@ -353,7 +553,7 @@ window.__render = async (job: ExportJob) => {
           automationGainAt(sound.automation, time - sound.start)
         gain.gain.setValueAtTime(levelAt(from), from - start)
         // Fade edges and keyframes inside this chunk become ramp targets; a chunk boundary
-        // re-schedules the level, so the envelope is continuous across 15-second pieces.
+        // re-schedules the level, so the envelope is continuous across pieces.
         if (sound.fadeIn > 0 || sound.fadeOut > 0 || sound.automation?.length) {
           const edges = [
             sound.start + sound.fadeIn,
@@ -368,42 +568,44 @@ window.__render = async (job: ExportJob) => {
         }
         gain.connect(offline.destination)
         const node = offline.createBufferSource()
-        node.buffer = buffer
+        node.buffer = segment
         // Varispeed, the same as the preview: the pitch follows the speed.
         node.playbackRate.value = sound.speed
         // The tone chain sits between the source and the gain stage, exactly as in the preview.
         const chain = createAudioEffectChain(offline, sound.audioEffect)
         node.connect(chain.input)
         let tail: AudioNode = chain.output
-        const info = mastered.get(sound.path)
+        const needsMastering =
+          sound.audioEffect?.denoise === true || sound.audioEffect?.normalize === true
+        const mastered = needsMastering ? await masteringOf(sound.path) : null
         let gate: GainNode | undefined
-        if (sound.audioEffect?.denoise === true && info) {
+        if (sound.audioEffect?.denoise === true && mastered) {
           gate = offline.createGain()
           tail.connect(gate)
           tail = gate
         }
-        if (sound.audioEffect?.normalize === true && info) {
+        if (sound.audioEffect?.normalize === true && mastered) {
           const makeup = offline.createGain()
-          makeup.gain.value = info.gain
+          makeup.gain.value = mastered.gain
           tail.connect(makeup)
           tail = makeup
         }
         tail.connect(gain)
-        if (gate && info) {
+        if (gate && mastered) {
           gate.gain.setValueCurveAtTime(
             gateWindowCurve(
-              info.gate,
+              mastered.gate,
               offset,
-              offset + playable * sound.speed,
-              playable,
+              offset + actualPlayable * sound.speed,
+              actualPlayable,
             ),
             from - start,
-            playable,
+            actualPlayable,
           )
         }
-        // `duration` is counted in the buffer's own seconds, so a speeded clip asks for
-        // `playable × speed` of source — the timeline length is `playable`.
-        node.start(from - start, offset, playable * sound.speed)
+        // The segment starts where `offset` points, so its own offset is zero; `duration` is in
+        // the buffer's own seconds, so a speeded clip asks for `playable × speed` of source.
+        node.start(from - start, 0, actualPlayable * sound.speed)
       }
       return offline.startRendering()
     }
@@ -421,8 +623,8 @@ window.__render = async (job: ExportJob) => {
         bridge().sendChunk(copy, position)
         position += copy.length
       }
-      for (let start = 0; start < duration; start += AUDIO_CHUNK_SECONDS) {
-        const length = Math.min(AUDIO_CHUNK_SECONDS, duration - start)
+      for (let start = 0; start < duration; start += audioChunkSeconds) {
+        const length = Math.min(audioChunkSeconds, duration - start)
         const chunk = await renderSoundChunk(start, length)
         const left = chunk.getChannelData(0)
         const right = chunk.numberOfChannels > 1 ? chunk.getChannelData(1) : left
@@ -482,7 +684,7 @@ window.__render = async (job: ExportJob) => {
     }
 
     let audioCodec: AudioCodec | null = null
-    if (decoded.size > 0) {
+    if (hasAudibleSound) {
       const audioPreference = job.container === 'webm' ? ['opus', 'vorbis', 'aac', 'mp3'] : ['aac', 'mp3', 'opus', 'vorbis']
       const supportedAudio = format.getSupportedAudioCodecs() as AudioCodec[]
       const audioCandidates = [
@@ -537,8 +739,8 @@ window.__render = async (job: ExportJob) => {
     if (audioSource) {
       // Sound first, as OpenReel's backend does: the muxer sees the audio track complete before
       // the first picture frame.
-      for (let start = 0; start < duration; start += AUDIO_CHUNK_SECONDS) {
-        const length = Math.min(AUDIO_CHUNK_SECONDS, duration - start)
+      for (let start = 0; start < duration; start += audioChunkSeconds) {
+        const length = Math.min(audioChunkSeconds, duration - start)
         const chunk = await renderSoundChunk(start, length)
         await audioSource.add(chunk)
         audioFrames += chunk.length
@@ -552,17 +754,15 @@ window.__render = async (job: ExportJob) => {
     const frame = 1 / Math.max(1, job.fps)
     const sinks = new Map<string, Promise<VideoSampleSink | null>>()
     const bitmaps = new Map<string, Promise<ImageBitmap | null>>()
+    const readers = new Map<object, Promise<VideoFrameReader | null>>()
+    const openReaders = new Set<VideoFrameReader>()
 
-    /** One decoder per source file, opened only when a frame actually needs it. */
     const sinkOf = (path: string): Promise<VideoSampleSink | null> => {
       const known = sinks.get(path)
       if (known) return known
       const opening = (async () => {
         try {
-          const input = new Input({
-            formats: ALL_FORMATS,
-            source: new BlobSource(new Blob([await bytesOf(path)])),
-          })
+          const input = await inputOf(path)
           const track = await input.getPrimaryVideoTrack()
           return track ? new VideoSampleSink(track) : null
         } catch (error) {
@@ -578,7 +778,7 @@ window.__render = async (job: ExportJob) => {
       if (known) return known
       const opening = (async () => {
         try {
-          return await createImageBitmap(new Blob([await bytesOf(path)]))
+          return await createImageBitmap(new Blob([await bridge().readFile(path)]))
         } catch (error) {
           throw undecodable(path, error)
         }
@@ -587,30 +787,41 @@ window.__render = async (job: ExportJob) => {
       return opening
     }
 
+    const imagePicture = async (path: string): Promise<Picture | null> => {
+      const bitmap = await bitmapOf(path)
+      return bitmap
+        ? {
+            width: bitmap.width,
+            height: bitmap.height,
+            draw: (target, x, y, width, height) => target.drawImage(bitmap, x, y, width, height),
+          }
+        : null
+    }
+
+    /** One stream's frame reader: the clip or overlay object itself is the stream's identity. */
+    const readerFor = (owner: object, path: string): Promise<VideoFrameReader | null> => {
+      const known = readers.get(owner)
+      if (known) return known
+      const opening = (async () => {
+        const sink = await sinkOf(path)
+        if (!sink) return null
+        const reader = new VideoFrameReader(sink)
+        openReaders.add(reader)
+        return reader
+      })()
+      readers.set(owner, opening)
+      return opening
+    }
+
     /** One decoded frame as a `Picture`, so the shared compositor can paint it. */
-    const pictureFrom = async (
-      path: string,
-      kind: 'video' | 'image',
-      sourceTime: number,
-    ): Promise<Picture | null> => {
-      if (kind === 'image') {
-        const bitmap = await bitmapOf(path)
-        return bitmap
-          ? {
-              width: bitmap.width,
-              height: bitmap.height,
-              draw: (target, x, y, width, height) => target.drawImage(bitmap, x, y, width, height),
-            }
-          : null
-      }
-      const sink = await sinkOf(path)
-      const sample = sink ? await sink.getSample(sourceTime) : null
+    const videoPicture = async (owner: object, path: string, sourceTime: number): Promise<Picture | null> => {
+      const reader = await readerFor(owner, path)
+      const sample = reader ? await reader.frameAt(sourceTime) : null
       if (!sample) return null
       return {
         width: sample.displayWidth,
         height: sample.displayHeight,
         draw: (target, x, y, width, height) => sample.draw(target, x, y, width, height),
-        release: () => sample.close(),
       }
     }
 
@@ -639,34 +850,43 @@ window.__render = async (job: ExportJob) => {
         }
       : undefined
 
-    for (let index = 0; index < frames; index += 1) {
-      const time = index / job.fps
-      // The same painter the preview uses; only where a frame comes from differs.
-      await drawComposition({
-        ctx,
-        canvas,
-        clips: job.clips,
-        overlays: job.overlays,
-        time,
-        pictureOf: (clip, local) =>
-          pictureFrom(clip.path, clip.kind === 'image' ? 'image' : 'video', clipSourceTime(clip, local)),
-        overlayPictureOf: (overlay, local) =>
-          overlay.src
-            ? pictureFrom(
-                overlay.src,
-                STILL.test(overlay.src) ? 'image' : 'video',
-                (overlay.in ?? 0) + local,
-              )
-            : null,
-        ...(motionOf ? { motionOf } : {}),
-      })
+    try {
+      for (let index = 0; index < frames; index += 1) {
+        const time = index / job.fps
+        // The same painter the preview uses; only where a frame comes from differs.
+        await drawComposition({
+          ctx,
+          canvas,
+          clips: job.clips,
+          overlays: job.overlays,
+          time,
+          pictureOf: (clip, local) =>
+            clip.kind === 'image'
+              ? imagePicture(clip.path)
+              : videoPicture(clip, clip.path, clipSourceTime(clip, local)),
+          overlayPictureOf: (overlay, local) => {
+            if (!overlay.src) return null
+            const sourceTime = (overlay.in ?? 0) + local
+            return STILL.test(overlay.src)
+              ? imagePicture(overlay.src)
+              : videoPicture(overlay, overlay.src, sourceTime)
+          },
+          ...(motionOf ? { motionOf } : {}),
+        })
 
-      // `add` resolving is the backpressure signal: it waits until the encoder and the muxer are
-      // ready for another frame, so a long export does not pile up frames in memory.
-      if (videoSource) await videoSource.add(time, frame)
-      bridge().progress(0.05 + ((index + 1) / frames) * 0.95)
+        // `add` resolving is the backpressure signal: it waits until the encoder and the muxer are
+        // ready for another frame, so a long export does not pile up frames in memory.
+        if (videoSource) await videoSource.add(time, frame)
+        bridge().progress(0.05 + ((index + 1) / frames) * 0.95)
+      }
+    } finally {
+      motionHostRef.current?.dispose()
+      await Promise.allSettled([...openReaders].map((reader) => reader.dispose()))
+      const loadedBitmaps = await Promise.allSettled([...bitmaps.values()])
+      for (const loaded of loadedBitmaps) {
+        if (loaded.status === 'fulfilled') loaded.value?.close()
+      }
     }
-    motionHostRef.current?.dispose()
 
     videoSource?.close()
     audioSource?.close()
@@ -689,5 +909,13 @@ window.__render = async (job: ExportJob) => {
     // separate `done` message loses the race with the end of this call.
     bridge().finish(error instanceof Error ? error.message : String(error))
     throw error
+  } finally {
+    for (const input of inputs) {
+      try {
+        input.dispose()
+      } catch {
+        /* already released with the page */
+      }
+    }
   }
 }

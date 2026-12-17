@@ -531,3 +531,32 @@ describe('timeline-source expresses every EditDocument field', () => {
     expect(found).toContain('marker-at-required')
   })
 })
+
+describe('timeline-source cover', () => {
+  test('cover compiles, resolves relative paths and round-trips through print', () => {
+    const source = SAMPLE.replace(
+      '<timeline width="1080" height="1920" fps="30">',
+      '<timeline width="1080" height="1920" fps="30" cover="cover.jpg">',
+    )
+    const compiled = compileTimelineSource(source, {
+      name: '预告',
+      resolveSrc: (src) => `/bundle/${src}`,
+    })
+    expect(compiled.ok).toBe(true)
+    expect(compiled.doc!.cover).toBe('/bundle/cover.jpg')
+
+    const printed = printTimelineSource({ ...compiled.doc!, cover: 'cover.jpg' })
+    expect(printed).toContain('cover="cover.jpg"')
+
+    const again = compileTimelineSource(printed, { name: '预告' })
+    expect(again.ok).toBe(true)
+    expect(again.doc!.cover).toBe('cover.jpg')
+  })
+
+  test('a document without a cover prints no cover attribute', () => {
+    const compiled = compileTimelineSource(SAMPLE, { name: '预告' })
+    expect(compiled.ok).toBe(true)
+    expect(compiled.doc!.cover).toBeUndefined()
+    expect(printTimelineSource(compiled.doc!)).not.toContain(' cover=')
+  })
+})

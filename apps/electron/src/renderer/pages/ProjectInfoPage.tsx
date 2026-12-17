@@ -381,7 +381,7 @@ export default function ProjectInfoPage({ projectSlug, embedded = false }: Proje
                     onClick={() => navigate(routes.view.settings('tools'))}
                     className="mt-1 text-[12px] text-foreground/50 underline-offset-2 hover:text-foreground/80 hover:underline"
                   >
-                    {t('settings.browser.manageProfiles', 'Manage profiles')}
+                    {t('settings.browser.manageProfiles')}
                   </button>
                 </Field>
                 <Field

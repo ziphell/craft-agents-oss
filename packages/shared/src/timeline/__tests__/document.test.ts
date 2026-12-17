@@ -17,6 +17,7 @@ import {
   duplicateClip,
   durationOf,
   emptyDocument,
+  firstPictureTime,
   isLayeredTransition,
   isStaleRevision,
   nextRevision,
@@ -1704,5 +1705,29 @@ describe('mirror and regional blur', () => {
     expect(effect.regions).toEqual([
       { x: 0.6, y: 0, w: 0.4, h: 0.2, mode: 'mosaic', strength: 60 },
     ])
+  })
+})
+
+describe('firstPictureTime — cover skips an empty head', () => {
+  test('returns the first visible video clip start, not 0', () => {
+    let doc = emptyDocument('预告')
+    doc = addClip(doc, { src: 'assets/a.mp4', duration: 3, start: 2.5 })
+    expect(firstPictureTime(doc)).toBe(2.5)
+  })
+
+  test('ignores hidden video tracks and falls back to a visible overlay', () => {
+    let doc = emptyDocument('预告')
+    doc = addClip(doc, { src: 'assets/a.mp4', duration: 3, start: 0 })
+    doc = { ...doc, tracks: doc.tracks.map((track) => (track.kind === 'video' ? { ...track, hidden: true } : track)) }
+    doc = addOverlay(doc, { kind: 'text', text: '标题', start: 1.2, duration: 1 })
+    expect(firstPictureTime(doc)).toBeCloseTo(1.2)
+  })
+
+  test('an empty document or audio-only cut answers 0', () => {
+    expect(firstPictureTime(emptyDocument('空'))).toBe(0)
+    let doc = emptyDocument('音频')
+    doc = addTrack(doc, 'audio')
+    doc = addClip(doc, { src: 'assets/music.mp3', duration: 4, start: 1, trackId: 'audio-1' })
+    expect(firstPictureTime(doc)).toBe(0)
   })
 })

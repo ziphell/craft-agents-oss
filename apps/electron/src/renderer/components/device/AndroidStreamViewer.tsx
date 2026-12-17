@@ -328,7 +328,7 @@ export function AndroidStreamViewer({
             message:
               paneProblemText(status.problemKind, t) ??
               status.problem ??
-              t('androidPane.noPhone', '未检测到手机'),
+              t('androidPane.noPhone'),
           })
           return
         }
@@ -501,19 +501,19 @@ export function AndroidStreamViewer({
       if (!started.started) {
         showNotice(
           started.reason === 'already-recording'
-            ? t('androidPane.recordingAlready', '已有一次录制在进行')
-            : t('androidPane.recordingNoCapture', '画面已断开，无法录制'),
+            ? t('androidPane.recordingAlready')
+            : t('androidPane.recordingNoCapture'),
         )
         return
       }
       setRecording({ file: started.file, startedAt: started.startedAt, ttlMs: started.ttlMs })
       showNotice(
-        t('androidPane.recordingStarted', '正在录制到 {{file}}', { file: started.file }),
+        t('androidPane.recordingStarted', { file: started.file }),
         'info',
       )
     } catch (error) {
       showNotice(
-        t('androidPane.recordingFailed', '录制未能开始：{{reason}}', {
+        t('androidPane.recordingFailed', {
           reason: error instanceof Error ? error.message : String(error),
         }),
       )
@@ -531,7 +531,7 @@ export function AndroidStreamViewer({
       try {
         const finished = await window.electronAPI.androidPane.recordStop(streamId)
         if (!finished || finished.files.length === 0) {
-          showNotice(t('androidPane.recordingEmpty', '没有录到画面'))
+          showNotice(t('androidPane.recordingEmpty'))
           return
         }
         const first = finished.files[0]!
@@ -539,7 +539,6 @@ export function AndroidStreamViewer({
           showNotice(
             t(
               'androidPane.recordingSavedMultiple',
-              '手机转过屏，共 {{count}} 个文件，从 {{file}} 开始',
               { count: finished.files.length, file: first.file },
             ),
             'info',
@@ -548,15 +547,15 @@ export function AndroidStreamViewer({
         }
         showNotice(
           auto
-            ? t('androidPane.recordingSavedFull', '已录满 10 分钟，保存到 {{file}}', {
+            ? t('androidPane.recordingSavedFull', {
                 file: first.file,
               })
-            : t('androidPane.recordingSaved', '已保存到 {{file}}', { file: first.file }),
+            : t('androidPane.recordingSaved', { file: first.file }),
           'info',
         )
       } catch (error) {
         showNotice(
-          t('androidPane.recordingSaveFailed', '录制已结束，但无法确认保存位置：{{reason}}', {
+          t('androidPane.recordingSaveFailed', {
             reason: error instanceof Error ? error.message : String(error),
           }),
         )
@@ -592,7 +591,6 @@ export function AndroidStreamViewer({
     showNotice(
       t(
         'androidPane.helperUpgraded',
-        '手机上的无障碍助手已从 v{{from}} 升级到 {{to}}，中文输入已可用。',
         { from: upgradedHelper.from, to: upgradedHelper.to },
       ),
       'info',
@@ -614,7 +612,6 @@ export function AndroidStreamViewer({
           showInputProblem(
             t(
               'androidPane.setupFailed',
-              '无法在手机上打开该页面：{{reason}}',
               { reason: error instanceof Error ? error.message : String(error) },
             ),
           )
@@ -624,9 +621,8 @@ export function AndroidStreamViewer({
         opened
           ? t(
               'androidPane.imeSettingsOpened',
-              '已在手机上打开输入法设置：启用并选择「Craft 输入法」后，中文不再需要键盘。',
             )
-          : t('androidPane.imeSettingsFailed', '无法在手机上打开输入法设置，请在手机上手动进入。'),
+          : t('androidPane.imeSettingsFailed'),
         opened ? 'info' : 'warn',
       )
     },
@@ -658,7 +654,6 @@ export function AndroidStreamViewer({
             showInputProblem(
               t(
                 'androidPane.setupFailed',
-                '无法在手机上打开该页面：{{reason}}',
                 { reason: error instanceof Error ? error.message : String(error) },
               ),
             )
@@ -673,11 +668,9 @@ export function AndroidStreamViewer({
             screenOff
               ? t(
                   'androidPane.setupInstallerAsleep',
-                  '已在手机上打开安装程序。手机屏幕当前关闭，需点亮屏幕后查看。',
                 )
               : t(
                   'androidPane.setupInstaller',
-                  '已在手机上打开安装程序：装好之后返回，从同一处开启无障碍即可。',
                 ),
             'info',
           )
@@ -692,11 +685,9 @@ export function AndroidStreamViewer({
           screenOff
             ? t(
                 'androidPane.setupAccessibilityAsleep',
-                '已在手机上打开无障碍设置。手机屏幕当前关闭，需点亮屏幕后查看。',
               )
             : t(
                 'androidPane.setupAccessibility',
-                '已在手机上打开无障碍设置：开启「Craft Helper」后即可输入中文。',
               ),
           'info',
         )
@@ -716,7 +707,7 @@ export function AndroidStreamViewer({
       try {
         const result = await window.electronAPI.androidPane.setupHelper(serial)
         if (result.outcome === 'current') {
-          showInputProblem(t('settings.android.helper.newerNote', '这台手机上的版本比当前应用更新，已保留，无需操作。'))
+          showInputProblem(t('settings.android.helper.newerNote'))
           return
         }
         if (result.outcome === 'installed') {
@@ -729,7 +720,6 @@ export function AndroidStreamViewer({
           showInputProblem(
             t(
               'settings.android.helper.installedNote',
-              '已安装。若无障碍服务没有自动开启，请在「设置 → 无障碍」中打开 Craft Helper。',
             ),
           )
           return
@@ -739,11 +729,9 @@ export function AndroidStreamViewer({
           result.needsUninstall
             ? t(
                 'settings.android.helper.pushedNoteUninstall',
-                '已复制到手机的下载目录。请先卸载手机上的旧版 Craft Helper，再打开下载目录里的安装包，最后在「设置 → 无障碍」中开启。',
               )
             : t(
                 'settings.android.helper.pushedNote',
-                '已复制到手机的下载目录。请在手机上打开并安装它，然后在「设置 → 无障碍」中开启。',
               ),
         )
       } catch (error) {
@@ -774,7 +762,6 @@ export function AndroidStreamViewer({
           showInputProblem(
             t(
               'androidPane.pastedNotice',
-              '本次文字通过粘贴送入，手机剪贴板已被替换。Craft 输入法不会有此代价。',
             ),
           )
         }
@@ -854,11 +841,11 @@ export function AndroidStreamViewer({
           type="button"
           onClick={() => void stopRecording()}
           disabled={recordingBusy}
-          title={t('androidPane.recordingHint', '正在录制画面，点击停止。')}
+          title={t('androidPane.recordingHint')}
           className="flex h-7 items-center gap-1.5 rounded-md border border-red-500/40 bg-red-500/10 px-2 text-[11px] text-red-200 hover:bg-red-500/15 disabled:opacity-40"
         >
           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
-          {t('androidPane.recordingStop', '停止')}
+          {t('androidPane.recordingStop')}
           <span className="tabular-nums text-red-200/70">{recordedClock}</span>
         </button>
       ) : (
@@ -866,10 +853,10 @@ export function AndroidStreamViewer({
           type="button"
           onClick={() => void startRecording()}
           disabled={recordingBusy}
-          title={t('androidPane.recordingStartHint', '录制手机画面')}
+          title={t('androidPane.recordingStartHint')}
           className="flex h-7 items-center rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04] disabled:opacity-40"
         >
-          {t('androidPane.actionRecord', '录制')}
+          {t('androidPane.actionRecord')}
         </button>
       )
     ) : null
@@ -886,10 +873,10 @@ export function AndroidStreamViewer({
             className="h-7 rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04] disabled:opacity-40"
           >
             {fixing
-              ? t('androidPane.textEnabling', '正在处理…')
+              ? t('androidPane.textEnabling')
               : phase.helperInstalled === true
-                ? t('androidPane.actionEnable', '启用无障碍')
-                : t('androidPane.actionInstall', '安装助手')}
+                ? t('androidPane.actionEnable')
+                : t('androidPane.actionInstall')}
           </button>
         ) : !phase.imeSwitched ? (
           <button
@@ -897,7 +884,7 @@ export function AndroidStreamViewer({
             onClick={() => void openImeSettings(phase.serial)}
             className="h-7 rounded-md border border-border px-2 text-[11px] text-foreground/80 hover:bg-foreground/[0.04]"
           >
-            {t('androidPane.actionIme', '输入法设置')}
+            {t('androidPane.actionIme')}
           </button>
         ) : null}
       </>
@@ -909,10 +896,10 @@ export function AndroidStreamViewer({
     <div className="flex h-full min-h-0 flex-col bg-black">
       <PreviewHeader onClose={onClose} rightActions={headerActions}>
         {phase.kind === 'error' ? (
-          <span className="text-xs text-foreground/60">{t('androidPane.noPicture', '无画面')}</span>
+          <span className="text-xs text-foreground/60">{t('androidPane.noPicture')}</span>
         ) : phase.kind === 'choose' ? (
           <span className="text-xs text-foreground/70">
-            {t('androidPane.chooseDevice', '选择要操作的手机')}
+            {t('androidPane.chooseDevice')}
           </span>
         ) : (
           <span className="flex items-center gap-2 text-xs">
@@ -931,28 +918,28 @@ export function AndroidStreamViewer({
                     )}
                   />
                   <span className="text-foreground/80">
-                    {phase.kind === 'connecting' ? t('androidPane.connecting', '正在连接…') : phase.model}
+                    {phase.kind === 'connecting' ? t('androidPane.connecting') : phase.model}
                   </span>
                 </span>
               </TooltipTrigger>
               <TooltipContent side="bottom">
                 {phase.kind === 'live' ? (
                   <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-0.5 text-[11px]">
-                    <dt className="text-muted-foreground">{t('androidPane.size', '尺寸')}</dt>
+                    <dt className="text-muted-foreground">{t('androidPane.size')}</dt>
                     <dd className="text-right tabular-nums">{phase.width}×{phase.height}</dd>
-                    <dt className="text-muted-foreground">{t('androidPane.codec', '编码')}</dt>
+                    <dt className="text-muted-foreground">{t('androidPane.codec')}</dt>
                     <dd className="text-right">{phase.codec}</dd>
-                    <dt className="text-muted-foreground">{t('androidPane.fps', '帧率')}</dt>
+                    <dt className="text-muted-foreground">{t('androidPane.fps')}</dt>
                     <dd className="text-right tabular-nums">{fps.toFixed(0)}</dd>
-                    <dt className="text-muted-foreground">{t('androidPane.input', '输入')}</dt>
+                    <dt className="text-muted-foreground">{t('androidPane.input')}</dt>
                     <dd className="text-right">
                       {heldBy
-                        ? t('androidPane.readOnly', '只读')
-                        : t('androidPane.controllable', '可操作')}
+                        ? t('androidPane.readOnly')
+                        : t('androidPane.controllable')}
                     </dd>
                   </dl>
                 ) : (
-                  t('androidPane.connectingHint', '正在向手机请求画面')
+                  t('androidPane.connectingHint')
                 )}
               </TooltipContent>
             </Tooltip>
@@ -966,8 +953,8 @@ export function AndroidStreamViewer({
               >
                 <Lock className="h-3 w-3" />
                 {heldBy.kind === 'agent'
-                  ? t('androidPane.agentDriving', 'Agent 正在操作')
-                  : t('androidPane.otherViewerDriving', '另一窗口正在操作')}
+                  ? t('androidPane.agentDriving')
+                  : t('androidPane.otherViewerDriving')}
               </span>
             )}
 
@@ -981,13 +968,12 @@ export function AndroidStreamViewer({
                 <TooltipTrigger asChild>
                   <span className="flex cursor-default items-center gap-1 rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/70">
                     <Keyboard className="h-3 w-3" />
-                    {t('androidPane.imeActive', 'Craft 输入法')}
+                    {t('androidPane.imeActive')}
                   </span>
                 </TooltipTrigger>
                 <TooltipContent side="bottom">
                   {t(
                     'androidPane.imeActiveHint',
-                    '打字由 Craft 输入法提交，因此手机键盘不会遮挡画面。关闭面板后自动换回原输入法。',
                   )}
                 </TooltipContent>
               </Tooltip>
@@ -1005,16 +991,13 @@ export function AndroidStreamViewer({
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span className="rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/60">
-                    {t('androidPane.imeBlocked', '输入法未切换')}
+                    {t('androidPane.imeBlocked')}
                   </span>
                 </TooltipTrigger>
                 <TooltipContent side="bottom" className="max-w-64">
-                  {t(
-                    'androidPane.imeBlockedHint',
-                    phase.imeBlocked
-                      ? '这台手机不允许应用切换输入法，所以文字改为直接写入输入框，手机键盘仍会遮挡画面。在手机的输入法设置里启用并选择「Craft 输入法」即可恢复。'
-                      : '当前不是 Craft 输入法，文字改为直接写入输入框，手机键盘仍会遮挡画面。在手机的输入法设置里选择「Craft 输入法」即可恢复。',
-                  )}
+                  {phase.imeBlocked
+                    ? t('androidPane.imeBlockedHintBlocked')
+                    : t('androidPane.imeBlockedHintOther')}
                 </TooltipContent>
               </Tooltip>
             )}
@@ -1026,13 +1009,12 @@ export function AndroidStreamViewer({
               <Tooltip>
                 <TooltipTrigger asChild>
                   <span className="cursor-default rounded bg-white/10 px-1.5 py-0.5 text-[11px] text-white/60">
-                    {t('androidPane.inputViaHelper', '触摸经无障碍')}
+                    {t('androidPane.inputViaHelper')}
                   </span>
                 </TooltipTrigger>
                 <TooltipContent side="bottom" className="max-w-64">
                   {t(
                     'androidPane.inputViaHelperHint',
-                    '这台手机不允许注入按键与指针事件，因此触摸与滑动经无障碍手势送达：拖动会被拉成直线，按键只有返回、主屏、多任务。恢复原样需在开发者选项中开启「USB 调试（安全设置）」并重启手机。',
                   )}
                 </TooltipContent>
               </Tooltip>
@@ -1053,40 +1035,31 @@ export function AndroidStreamViewer({
                     // way in — and it is not there. Saying "中文输入未启用" would understate it:
                     // nothing can be touched or typed.
                     <span className="cursor-default rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
-                      {t('androidPane.viewOnly', '仅画面')}
+                      {t('androidPane.viewOnly')}
                     </span>
                   ) : phase.helperState === 'outdated' ? (
                     // Installing cannot fix a version gap: the bundle on this machine is the other
                     // side of it. Said as a plain label so it does not look like a button that
                     // would do nothing.
                     <span className="cursor-default rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
-                      {t('androidPane.helperOutdated', '助手版本过低')}
+                      {t('androidPane.helperOutdated')}
                     </span>
                   ) : (
                     <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-300">
-                      {t('androidPane.textDisabled', '中文输入未启用')}
+                      {t('androidPane.textDisabled')}
                     </span>
                   )}
                 </TooltipTrigger>
                 <TooltipContent side="bottom" className="max-w-64">
                   {phase.inputVia === 'helper' && phase.helperState !== 'ready'
-                    ? t(
-                        'androidPane.viewOnlyHint',
-                        phase.helperInstalled === true
-                          ? '这台手机不允许注入按键与指针事件，操作只能经由无障碍助手；它未启用，因此目前仅能查看画面。开启「Craft Helper」后即可操作。'
-                          : '这台手机不允许注入按键与指针事件，操作只能经由无障碍助手；它还没安装，因此目前仅能查看画面。安装并开启后才能操作。',
-                      )
+                    ? phase.helperInstalled === true
+                      ? t('androidPane.viewOnlyHintNotEnabled')
+                      : t('androidPane.viewOnlyHintNotInstalled')
                     : phase.helperState === 'outdated'
-                    ? t(
-                        'androidPane.helperOutdatedHint',
-                        '手机上的无障碍助手版本低于本应用，缺少本应用需要的能力。升级它即可恢复。',
-                      )
-                    : t(
-                        'androidPane.textDisabledHint',
-                        phase.helperInstalled === true
-                          ? '手机上的无障碍助手未启用，所以中文等字符无法输入；英文不受影响。开启「Craft Helper」后即可输入中文。'
-                          : '手机上的无障碍助手还没安装，所以中文等字符无法输入；英文不受影响。安装并开启后即可输入中文。',
-                      )}
+                      ? t('androidPane.helperOutdatedHint')
+                      : phase.helperInstalled === true
+                        ? t('androidPane.textDisabledHintNotEnabled')
+                        : t('androidPane.textDisabledHintNotInstalled')}
                 </TooltipContent>
               </Tooltip>
             )}
@@ -1115,7 +1088,6 @@ export function AndroidStreamViewer({
               <span>
                 {t(
                   'androidPane.phoneLocked',
-                  '手机已锁定，画面显示的是锁屏。解锁后画面会自动接续。',
                 )}
               </span>
             ) : phase.helperState !== 'ready' ? (
@@ -1126,7 +1098,6 @@ export function AndroidStreamViewer({
                 <span>
                   {t(
                     'androidPane.phoneAsleepNoHelper',
-                    '手机屏幕已关闭，无障碍助手未就绪，因此无法自动唤醒。',
                   )}
                 </span>
                 <button
@@ -1135,8 +1106,8 @@ export function AndroidStreamViewer({
                   className="flex cursor-pointer items-center gap-1 rounded bg-amber-500/25 px-2 py-1 text-[11px] text-amber-50 hover:bg-amber-500/35"
                 >
                   {phase.helperInstalled === true
-                    ? t('androidPane.enableHelper', '启用无障碍')
-                    : t('androidPane.installHelper', '安装助手')}
+                    ? t('androidPane.enableHelper')
+                    : t('androidPane.installHelper')}
                   <ChevronRight className="h-3 w-3 opacity-70" />
                 </button>
               </>
@@ -1144,7 +1115,6 @@ export function AndroidStreamViewer({
               <span>
                 {t(
                   'androidPane.phoneAsleep',
-                  '手机屏幕已关闭。已尝试自动唤醒；若仍为黑屏，请在手机上唤醒屏幕。',
                 )}
               </span>
             )}
@@ -1203,8 +1173,8 @@ export function AndroidStreamViewer({
               <span className="truncate">
                 {heldBy.kind === 'agent'
                   ? heldBy.label ||
-                    t('androidPane.agentLocked', 'Agent 正在操作这台手机，输入已锁定')
-                  : t('androidPane.viewerLocked', '另一窗口正在操作这台手机，输入已锁定')}
+                    t('androidPane.agentLocked')
+                  : t('androidPane.viewerLocked')}
               </span>
             </span>
           </div>
@@ -1328,11 +1298,11 @@ export function AndroidStreamViewer({
             implementation to the person instead of the meaning. */}
         {(
           [
-            ['androidPane.back', '返回', KEY.BACK],
-            ['androidPane.home', '主屏', KEY.HOME],
-            ['androidPane.recents', '多任务', KEY.RECENTS],
+            ['androidPane.back', KEY.BACK],
+            ['androidPane.home', KEY.HOME],
+            ['androidPane.recents', KEY.RECENTS],
           ] as const
-        ).map(([key, fallback, code]) => (
+        ).map(([key, code]) => (
           <button
             key={key}
             disabled={!!heldBy}
@@ -1343,7 +1313,7 @@ export function AndroidStreamViewer({
             }}
             onClick={() => press(code)}
           >
-            {t(key, fallback)}
+            {t(key)}
           </button>
         ))}
       </div>

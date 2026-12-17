@@ -121,7 +121,6 @@ import { handleDeepLink } from './deep-link'
 import { BrowserPaneManager } from './browser-pane-manager'
 import { ComputerUseManager, loadDefaultCuaDriver, setComputerUseAdvertised } from './computer-use-manager'
 import { desktopPaneManager } from './desktop-pane-manager'
-import { createDesktopControlIndicator, type DesktopControlIndicator } from './desktop-control-indicator'
 import { OAuthFlowStore } from '@craft-agent/shared/auth'
 import { registerPrivilegedSchemes, registerThumbnailHandler } from './thumbnail-protocol'
 import { drawioOriginUrl } from './drawio-host'
@@ -336,7 +335,6 @@ let windowManager: WindowManager | null = null
 let sessionManager: SessionManager | null = null
 let browserPaneManager: BrowserPaneManager | null = null
 let computerUseManager: ComputerUseManager | null = null
-let desktopControlIndicator: DesktopControlIndicator | null = null
 let oauthFlowStore: OAuthFlowStore | null = null
 let moduleSink: EventSink | null = null
 let moduleClientResolver: ((webContentsId: number) => string | undefined) | null = null
@@ -1067,20 +1065,10 @@ app.whenReady().then(async () => {
     browserPaneManager.setWindowManager(windowManager)
     // The desktop driver is optional and probed lazily; until it resolves, no device link
     // announces `computer` (see isComputerUseAdvertised).
-    // The pill that cannot be missed: shown while a session holds the desktop, and the one way out
-    // that works even when the agent's cursor is on another monitor.
-    desktopControlIndicator = createDesktopControlIndicator({
-      release: () => computerUseManager?.release(),
-      log: (message) => console.log(`[computer-use] ${message}`),
-    })
     computerUseManager = new ComputerUseManager({
       log: (message, details) => console.log(`[computer-use] ${message}`, details ?? ''),
       loadDriver: () => loadDefaultCuaDriver((message, details) =>
         console.log(`[computer-use] ${message}`, details ?? '')),
-      onLeaseChange: (sessionId) => {
-        if (sessionId) desktopControlIndicator?.show(sessionId)
-        else desktopControlIndicator?.hide()
-      },
     })
     // The desktop pane (the viewer opened from the top bar) borrows the same driver and lease.
     desktopPaneManager.setComputerUse(() => computerUseManager)
@@ -1236,7 +1224,16 @@ app.whenReady().then(async () => {
       const win = BrowserWindow.fromWebContents(event.sender)
         || BrowserWindow.getFocusedWindow()
         || BrowserWindow.getAllWindows()[0]
-      const result = await dialog.showSaveDialog(win, spec)
+      // A window pointed at a remote workspace is handed the host's suggested path, which does not
+      // exist on this machine. Keep the suggested name and land in this machine's Downloads.
+      let dialogSpec = spec
+      if (typeof spec?.defaultPath === 'string' && isAbsolute(spec.defaultPath)) {
+        const folder = dirname(spec.defaultPath)
+        if (!existsSync(folder)) {
+          dialogSpec = { ...spec, defaultPath: join(app.getPath('downloads'), basename(spec.defaultPath)) }
+        }
+      }
+      const result = await dialog.showSaveDialog(win, dialogSpec)
       return { canceled: result.canceled, filePath: result.filePath ?? null }
     })
 

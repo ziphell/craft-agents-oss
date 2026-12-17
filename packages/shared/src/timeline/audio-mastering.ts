@@ -23,6 +23,9 @@ export const GATE_THRESHOLD_DB = -45
 export const GATE_FLOOR_DB = -18
 /** One gate decision is made per this many seconds of source. */
 export const GATE_BLOCK_SECONDS = 0.02
+/** How quickly the gate opens when a block crosses the threshold, and how slowly it settles back. */
+const GATE_ATTACK = 0.55
+const GATE_RELEASE = 0.08
 
 const dbToGain = (db: number): number => 10 ** (db / 20)
 const clamp = (value: number, min: number, max: number): number =>
@@ -81,10 +84,88 @@ export function noiseGateCurve(
     const rms = counted > 0 ? Math.sqrt(sum / counted) : 0
     const target = rms >= threshold ? 1 : floor
     // Open quickly so a word is not clipped; close slowly so the tail is not chopped.
-    gain += (target - gain) * (target > gain ? 0.55 : 0.08)
+    gain += (target - gain) * (target > gain ? GATE_ATTACK : GATE_RELEASE)
     curve[index] = gain
   }
   return curve
+}
+
+/**
+ * The same RMS and gate curve, measured in streaming chunks instead of whole channel arrays.
+ *
+ * Feed decoded packets with their source frame offset; memory stays proportional to the gate curve
+ * (one float per 20 ms) rather than to the decoded audio. Results match {@link audioRms} and
+ * {@link noiseGateCurve} for the same samples.
+ */
+export class MasteringMeter {
+  private readonly sampleRate: number
+  private readonly block: number
+  private readonly threshold = dbToGain(GATE_THRESHOLD_DB)
+  private readonly floor = dbToGain(GATE_FLOOR_DB)
+  private gate = 1
+  private readonly curve: number[] = []
+  private blockIndex = -1
+  private blockSum = 0
+  private blockCount = 0
+  private sumSq = 0
+  private rmsCount = 0
+
+  constructor(sampleRate = 48000) {
+    this.sampleRate = Math.max(1, sampleRate)
+    this.block = Math.max(1, Math.round(GATE_BLOCK_SECONDS * this.sampleRate))
+  }
+
+  /** Feed planar channel data starting at `startFrame` on the source timeline. */
+  add(channels: readonly ArrayLike<number>[], startFrame = 0): void {
+    const frames = channels.reduce((longest, channel) => Math.max(longest, channel.length), 0)
+    for (let index = 0; index < frames; index += 1) {
+      const frame = startFrame + index
+      if (frame < 0) continue
+      // Stride 4 matches `audioRms`.
+      if (frame % 4 === 0) {
+        for (const channel of channels) {
+          const value = channel[index] ?? 0
+          this.sumSq += value * value
+          this.rmsCount += 1
+        }
+      }
+      const blockIndex = Math.floor(frame / this.block)
+      if (blockIndex !== this.blockIndex) {
+        if (this.blockIndex >= 0) this.flushBlock()
+        // Frames missing from the stream are silence to the gate, like zeros in a full buffer.
+        while (this.blockIndex < blockIndex - 1) {
+          this.blockIndex += 1
+          this.flushBlock()
+        }
+        this.blockIndex = blockIndex
+      }
+      let peak = 0
+      for (const channel of channels) {
+        const value = Math.abs(channel[index] ?? 0)
+        if (value > peak) peak = value
+      }
+      this.blockSum += peak * peak
+      this.blockCount += 1
+    }
+  }
+
+  finish(): { rms: number; gate: Float32Array } {
+    if (this.blockCount > 0) this.flushBlock()
+    if (this.curve.length === 0) this.flushBlock()
+    return {
+      rms: this.rmsCount > 0 ? Math.sqrt(this.sumSq / this.rmsCount) : 0,
+      gate: Float32Array.from(this.curve),
+    }
+  }
+
+  private flushBlock(): void {
+    const rms = this.blockCount > 0 ? Math.sqrt(this.blockSum / this.blockCount) : 0
+    const target = rms >= this.threshold ? 1 : this.floor
+    this.gate += (target - this.gate) * (target > this.gate ? GATE_ATTACK : GATE_RELEASE)
+    this.curve.push(this.gate)
+    this.blockSum = 0
+    this.blockCount = 0
+  }
 }
 
 /** The gate gain at a source second; linear between the curve's 20 ms points. */

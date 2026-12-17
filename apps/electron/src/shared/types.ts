@@ -1233,6 +1233,22 @@ export interface ElectronAPI {
   allowTimelineMedia(paths: string[]): Promise<void>;
   /** Copy a timeline bundle beside the original; `title` names the copy. */
   duplicateTimeline(path: string, title?: string): Promise<{ path: string; name: string }>;
+  /** Card poster for a cut: its custom cover, else its first frame (cached; `refresh` re-renders it). */
+  getTimelinePoster(path: string, refresh?: boolean): Promise<{ dataUrl: string } | null>;
+  /** Copy a chosen image into the bundle as its cover (`cover.<ext>`). */
+  importTimelineCover(path: string, sourceImage: string): Promise<{ ok: boolean; cover?: string; message?: string }>;
+  /** Capture the cut at `at` (timeline seconds) as `cover.jpg`. */
+  timelineCoverFromFrame(path: string, at: number): Promise<{ ok: boolean; cover?: string; message?: string }>;
+  /** Delete the bundle's own cover image files. */
+  removeTimelineCover(path: string): Promise<{ ok: boolean; message?: string }>;
+  /** Resolve the cover in force, ensuring the first-frame cache exists. */
+  ensureTimelineCover(path: string): Promise<{ ok: boolean; path?: string; custom?: boolean; message?: string }>;
+  /** Save the cover in force to a path the person picks. */
+  exportTimelineCover(path: string): Promise<{ canceled: boolean; path?: string; message?: string }>;
+  /** Export tasks the timeline panel started in this workspace, newest first. */
+  listEditExportJobs(): Promise<{ jobs: import('@craft-agent/shared/timeline/export-host').TimelineExportJob[] }>;
+  /** Stop a queued or running timeline panel export task. */
+  cancelEditExportJob(jobId: string): Promise<{ ok: boolean }>;
   openFileDialog(): Promise<string[]>;
   /**
    * Where to put a copy — `null` when the person cancelled.
@@ -2243,6 +2259,7 @@ export interface ElectronAPI {
   getCreationThumbnail(
     workspaceId: string,
     path: string,
+    refresh?: boolean,
   ): Promise<{ dataUrl: string } | null>;
   /**
    * Write a work out as another format. The person picks where; a cancelled dialog answers
@@ -2251,7 +2268,7 @@ export interface ElectronAPI {
   exportCreation(
     workspaceId: string,
     path: string,
-    target: "pdf" | "docx" | "md" | "html",
+    target: "pdf" | "docx" | "md",
   ): Promise<{ canceled: boolean; path?: string; error?: string }>;
   /** Register (or drop) a document an editor is showing. Answers whether it is open now. */
   setDocumentOpen(path: string, open: boolean): Promise<boolean>;

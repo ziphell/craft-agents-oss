@@ -1,4 +1,4 @@
-import { useState, useEffect, type RefObject } from 'react'
+import { useState, useEffect, useRef, type RefObject } from 'react'
 
 /**
  * Tracks the border-box inline-size (width) of a DOM element using ResizeObserver.
@@ -17,18 +17,36 @@ import { useState, useEffect, type RefObject } from 'react'
  */
 export function useContainerWidth(ref: RefObject<HTMLElement | null>): number {
   const [width, setWidth] = useState(0)
+  const observerRef = useRef<ResizeObserver | null>(null)
+  const observedRef = useRef<HTMLElement | null>(null)
 
+  // Deliberately no dependency array: a component may render an early placeholder before the
+  // measured element exists (or swap it out later), and `ref.current` changing does not
+  // re-run a `[ref]` effect. Re-checking after every render attaches to whatever is mounted.
   useEffect(() => {
     const el = ref.current
+    if (el === observedRef.current) return
+    observerRef.current?.disconnect()
+    observerRef.current = null
+    observedRef.current = el
     if (!el) return
 
-    const ro = new ResizeObserver(([entry]) => {
+    const observer = new ResizeObserver(([entry]) => {
       const borderBox = entry.borderBoxSize?.[0]
       setWidth(borderBox?.inlineSize ?? entry.target.getBoundingClientRect().width)
     })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [ref])
+    observer.observe(el)
+    observerRef.current = observer
+  })
+
+  useEffect(
+    () => () => {
+      observerRef.current?.disconnect()
+      observerRef.current = null
+      observedRef.current = null
+    },
+    [],
+  )
 
   return width
 }

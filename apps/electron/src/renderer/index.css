@@ -1642,6 +1642,64 @@ html.dark[data-scenic] .fullscreen-overlay-background {
 }
 
 /* ==========================================================================
+   NLE (EditSurface) — typography and compact adaptation.
+   The editor's 11–14px scale is tuned for a wide desktop panel. Under ~780px
+   the side columns become sheets (`data-nle-compact` set by EditSurface), so
+   type steps up one pixel and fields grow to touch-sized targets. Scoped to
+   `data-nle` so no other surface changes.
+   ========================================================================== */
+[data-nle-compact] .text-\[10px\] {
+  font-size: 11px;
+  line-height: 1.35;
+}
+[data-nle-compact] .text-\[11px\] {
+  font-size: 12px;
+  line-height: 1.35;
+}
+[data-nle-compact] .text-\[12px\] {
+  font-size: 13px;
+  line-height: 1.4;
+}
+[data-nle-compact] .text-\[13px\] {
+  font-size: 14px;
+  line-height: 1.4;
+}
+[data-nle-compact] .text-\[14px\] {
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+/* Fields in the compact editor: 32px tall so 13px text has room and touch works. */
+[data-nle-compact] input:not([type="range"]):not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+[data-nle-compact] select,
+[data-nle-compact] textarea {
+  min-height: 32px;
+}
+
+/* Top bar, timeline toolbar and transport actions: 36px hit targets. */
+[data-nle-compact] [data-nle-topbar] button,
+[data-nle-compact] [data-nle-toolbar] button,
+[data-nle-compact] [data-nle-transport] button {
+  min-width: 36px;
+  min-height: 36px;
+}
+
+/* The fixed label columns in the inspector were sized for 12px text; widen them
+   with the compact type bump so labels do not wrap. */
+[data-nle-compact] [data-nle-sheet] span.w-12 {
+  width: 3.75rem;
+}
+[data-nle-compact] [data-nle-sheet] span.w-14 {
+  width: 4rem;
+}
+[data-nle-compact] [data-nle-sheet] span.w-16 {
+  width: 4.5rem;
+}
+[data-nle-compact] [data-nle-sheet] button {
+  min-height: 32px;
+}
+
+/* ==========================================================================
    TopBar height. The TopBar uses position: fixed so the App content area
    reads the same variable for its padding-top.
    ========================================================================== */

@@ -18,7 +18,7 @@ import type { ExportSettings } from './export-presets.ts'
 
 export type ExportContainer = 'mp4' | 'webm' | 'mp3'
 
-export type TimelineExportStatus = 'running' | 'completed' | 'failed' | 'cancelled'
+export type TimelineExportStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 
 /** What one render needs, whoever starts it. */
 export interface TimelineExportInput {
@@ -36,6 +36,8 @@ export interface TimelineExportInput {
   motionComponents?: Record<string, MotionComponentSource>
   /** Aborting stops the encode; a cancelled render is not a failed one. */
   signal?: AbortSignal
+  /** The render left the queue and is about to encode. */
+  onStart?: () => void
   /** 0..1, as the encoder reports it — the answer to "how much longer?". */
   onProgress?: (ratio: number) => void
 }
@@ -55,6 +57,8 @@ export interface TimelineExportJob {
   id: string
   /** The conversation that asked, so `status` can answer for one session only. */
   sessionId: string
+  /** The workspace whose panel started this render; empty for a conversation's own export. */
+  workspaceId?: string
   /** The cut's own name, for the message a wake-up writes. */
   name: string
   outPath: string
@@ -92,6 +96,8 @@ export interface TimelineExportPlanJobInput {
   audioOnly?: boolean
   /** The conversation that asked, when there is one; a browser tab has none. */
   sessionId?: string
+  /** The workspace this panel export belongs to, so its task list is scoped to one workspace. */
+  workspaceId?: string
   /** For the job row (a filename is a fine default). */
   name?: string
   onProgress?(ratio: number): void
@@ -115,7 +121,7 @@ export interface TimelineExportHost {
    * from `timeline_tool`) omits it. A host that owns the encoder — the desktop — implements it, so a
    * browser tab served by the same app can export without a second renderer.
    */
-  startPlan?(input: TimelineExportPlanJobInput): void
+  startPlan?(input: TimelineExportPlanJobInput): TimelineExportJob
   status(id: string): TimelineExportJob | null
   /** Every job this conversation started, newest first. */
   list(sessionId: string): TimelineExportJob[]

@@ -95,7 +95,7 @@ export function CompactWorkingDirectorySelector({
   const showNothingMatches = !!filter.trim() && filteredRecent.length === 0
 
   const displayFolderName = missing
-    ? t('composer.workingDirectoryMissing', 'Deleted folder')
+    ? t('composer.workingDirectoryMissing')
     : (folderName ?? t('chat.chooseWorkingDirectory'))
 
   return (
@@ -112,9 +112,9 @@ export function CompactWorkingDirectorySelector({
         tooltip={
           missing ? (
             <span className="flex flex-col gap-0.5">
-              <span className="font-medium text-destructive">{t('composer.workingDirectoryMissing', 'Deleted folder')}</span>
+              <span className="font-medium text-destructive">{t('composer.workingDirectoryMissing')}</span>
               <span className="text-xs opacity-70">{formatPath(workingDirectory, homeDir)}</span>
-              <span className="text-xs opacity-70">{t('composer.workingDirectoryMissingHint', 'This folder no longer exists. Choose an existing working directory before sending.')}</span>
+              <span className="text-xs opacity-70">{t('composer.workingDirectoryMissingHint')}</span>
             </span>
           ) : hasFolder ? (
             <span className="flex flex-col gap-0.5">

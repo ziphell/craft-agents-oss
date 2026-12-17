@@ -74,7 +74,7 @@ attributes.
 
 | Element | Attributes |
 |---|---|
-| `<timeline>` | `width` (px), `height` (px), `fps` (1–240), `revision` (optional, integer) |
+| `<timeline>` | `width` (px), `height` (px), `fps` (1–240), `revision` (optional, integer), `cover` (optional; relative path to a cover image in the bundle, e.g. `cover.jpg`; omitted means the first frame is the cover) |
 | `<track>` | `kind` = `video \| audio \| caption \| text \| graphics` (required); `id`, `lang`, `name`, `muted`, `solo`, `locked`, `hidden`, style attributes |
 | `<clip>` | `src` (required), `for` (required duration), `at` (start; omitted appends after the previous clip), `in` (source in-point), `id`, `transition`, `x`, `y`, `scale`, `rotate`, `border-radius`, `opacity`, `flip-x`, `blend` (`normal|multiply|screen|overlay|darken|lighten|soft-light|difference`), `volume`, `muted`, `fade-in`, `fade-out`, `speed`, `freeze`, `crop-x`, `crop-y`, `crop-w`, `crop-h` |
 | `<take>` (in `<clip>`) | `src` (required) — another take of the same shot; the clip's `src` is the active one |
@@ -132,8 +132,8 @@ tracks; `<media>` only on graphics tracks; `<marker>` and `<mask>` directly unde
 `printTimelineSource(doc)` is the exact inverse for the whole model: `compileTimelineSource(printTimelineSource(doc))`
 reconstructs `normalizeDocument(doc)` byte-for-byte at the document level (tracks, clips, every clip
 property, keyframes, automation, ducking, effects, audio tone, captions, titles, media overlays,
-markers, masks), and printing the compiled document again yields the same source. Absolute sources
-under the bundle folder are written as relative paths.
+markers, masks, cover), and printing the compiled document again yields the same source. Absolute
+sources (and the cover image) under the bundle folder are written as relative paths.
 
 ## Runtime (`timeline-runtime.js`)
 

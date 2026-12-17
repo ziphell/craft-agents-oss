@@ -66,6 +66,21 @@ export function handleTextDelta(
     return { session: updatedSession, streaming: newStreaming }
   }
 
+  // A batch can arrive after the open message was closed by `interrupted` (Stop /
+  // Send now). The tokens belong to that same reply: append them instead of
+  // opening a second assistant message for the tail.
+  if (event.turnId) {
+    for (let i = session.messages.length - 1; i >= 0; i--) {
+      const message = session.messages[i]
+      if (message.role === 'assistant' && message.turnId === event.turnId && message.wasInterrupted) {
+        const updatedSession = updateMessageAt(session, i, {
+          content: message.content + event.delta,
+        })
+        return { session: updatedSession, streaming: newStreaming }
+      }
+    }
+  }
+
   // No streaming message found - create new one
   // Don't update lastMessageAt for streaming messages (they're intermediate)
   const newMessage: Message = {
@@ -128,6 +143,7 @@ export function handleTextComplete(
       content: resolvedContent,
       isStreaming: false,
       isPending: false,
+      wasInterrupted: false,
       isIntermediate: event.isIntermediate,
       turnId: event.turnId,
       parentToolUseId: event.parentToolUseId,

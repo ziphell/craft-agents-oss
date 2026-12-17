@@ -497,22 +497,21 @@ export default function WorkspaceSettingsPage() {
 
             {/* Browser profile */}
             <SettingsSection
-              title={t("settings.browser.workspaceTitle", "Browser profile")}
+              title={t("settings.browser.workspaceTitle")}
               description={t(
                 "settings.browser.workspaceDesc",
-                "Which account this workspace's browser windows are signed into. A conversation can override it.",
               )}
             >
               <SettingsCard>
                 <SettingsMenuSelectRow
-                  label={t("settings.browser.workspaceProfile", "Profile")}
+                  label={t("settings.browser.workspaceProfile")}
                   value={browserProfile || DEFAULT_BROWSER_PROFILE_ID}
                   onValueChange={handleBrowserProfileChange}
                   options={profiles.map((profile) => ({
                     value: profile.id,
                     label: profile.name,
                     ...(profile.id === DEFAULT_BROWSER_PROFILE_ID
-                      ? { description: t("settings.browser.builtInDesc", "The built-in profile — where every login already lives.") }
+                      ? { description: t("settings.browser.builtInDesc") }
                       : {}),
                   }))}
                 />
@@ -522,7 +521,7 @@ export default function WorkspaceSettingsPage() {
                 onClick={() => navigate(routes.view.settings('tools'))}
                 className="mt-2 text-[12px] text-foreground/50 underline-offset-2 hover:text-foreground/80 hover:underline"
               >
-                {t("settings.browser.manageProfiles", "Manage profiles")}
+                {t("settings.browser.manageProfiles")}
               </button>
             </SettingsSection>
 

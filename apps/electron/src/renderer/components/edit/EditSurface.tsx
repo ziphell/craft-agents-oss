@@ -1,5 +1,5 @@
 /**
- * A cut, on screen — our own surface, laid out like the editing台 it is compared with.
+ * A cut, on screen — our own surface, laid out like the editing table it is compared with.
  *
  * The composition is the one every timeline editor converges on, and the one MiniMax Design
  * ships (whose clip studio is OpenReel's layout with its own chrome): a top bar that names the
@@ -14,22 +14,20 @@
 
 import { viewportPxToOwnPx } from '@/lib/input-viewport'
 import * as React from 'react'
-import { useSetAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
-import { selectedTimelinePathAtom, timelinesAtom } from '@/atoms/timelines'
 import {
   AlertTriangle,
   ArrowDown,
+  Blend,
+  ArrowLeft,
   ArrowUp,
   AudioLines,
   ChevronDown,
-  Clapperboard,
   Copy,
   Download,
   Captions,
   Eye,
   EyeOff,
-  FileCode,
   Film,
   Flag,
   Loader2,
@@ -37,18 +35,18 @@ import {
   Maximize2,
   Minimize2,
   Magnet,
+  MoreHorizontal,
   Music2,
-  Package,
   Pause,
   Play,
   Plus,
   Redo2,
   Scissors,
   Search,
+  Shapes,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   Type,
   Undo2,
@@ -60,7 +58,9 @@ import {
   ZoomOut,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { useContainerWidth } from '@/hooks/useContainerWidth'
 import { mediaUrl } from '@/lib/media-url'
+import { filmstripPicks, getFilmstrip, subscribeFilmstrip } from './filmstrip'
 import { isWebUI } from '@/lib/platform'
 import {
   addClip,
@@ -229,6 +229,7 @@ import { MasterTimelineClock } from './preview/master-clock'
 import { RealtimeAudioGraph } from './preview/audio-graph'
 import { PreviewStage } from './preview/stage'
 import { resolveAudioEffect, type AudioEffect } from '@craft-agent/shared/timeline/audio-effects'
+import { ExportTasksButton, useExportTasks } from './export-tasks'
 import {
   EFFECT_PRESETS,
   resolveEffect,
@@ -401,10 +402,16 @@ function probeDuration(url: string, still: boolean): Promise<number> {
 }
 
 const timecode = (seconds: number, fps: number) => {
+  const rate = Math.max(1, Math.round(fps) || 1)
   const total = Math.max(0, seconds)
-  const frames = Math.min(fps - 1, Math.floor((total % 1) * fps))
   const whole = Math.floor(total)
-  return `${String(Math.floor(whole / 60)).padStart(2, '0')}:${String(whole % 60).padStart(2, '0')}:${String(frames).padStart(2, '0')}`
+  const frames = Math.min(rate - 1, Math.floor((total - whole) * rate))
+  const hours = Math.floor(whole / 3600)
+  const minutes = Math.floor((whole % 3600) / 60)
+  const secs = whole % 60
+  return [hours, minutes, secs, frames]
+    .map((value) => String(value).padStart(2, '0'))
+    .join(':')
 }
 
 const inputClass =
@@ -614,7 +621,7 @@ function GradientRow({
         />
         <span className="shrink-0 text-muted-foreground">°</span>
         {value.colors.length > 2 ? (
-          <span className="shrink-0 text-[10px] text-muted-foreground">
+          <span className="shrink-0 text-[11px] text-muted-foreground">
             {value.colors.length} colors
           </span>
         ) : null}
@@ -709,7 +716,7 @@ function OverlayInspector({
             >
               {(Object.keys(TEXT_PRESETS) as TextPreset[]).map((preset) => (
                 <option key={preset} value={preset}>
-                  {TEXT_PRESETS[preset].label}
+                  {t(`edit.textPreset.${preset}`)}
                 </option>
               ))}
             </select>
@@ -735,7 +742,7 @@ function OverlayInspector({
               <option value="none">{t('edit.animationNone')}</option>
               {(Object.keys(TEXT_ANIMATIONS) as TextAnimationPreset[]).map((preset) => (
                 <option key={preset} value={preset}>
-                  {TEXT_ANIMATIONS[preset].label}
+                  {t(`edit.textAnimation.${preset}`)}
                 </option>
               ))}
             </select>
@@ -1835,7 +1842,7 @@ function TransitionPanel({
                 : 'border-border/60 hover:bg-foreground/[0.05]'
             }`}
           >
-            {TRANSITIONS[id].label}
+            {t(`edit.transition.${id}`)}
           </button>
         ))}
       </div>
@@ -1876,32 +1883,50 @@ function TransitionPanel({
   )
 }
 
-const LEFT_TABS: Array<{ id: LeftTab; label: string; icon: React.ReactNode }> = [
-  { id: 'media', label: '媒体', icon: <Film className="h-4 w-4" /> },
-  { id: 'text', label: '文字', icon: <Type className="h-4 w-4" /> },
-  { id: 'graphics', label: '图形', icon: <Sparkles className="h-4 w-4" /> },
+const LEFT_TABS: Array<{ id: LeftTab; labelKey: string; icon: React.ReactNode }> = [
+  { id: 'media', labelKey: 'edit.tabMedia', icon: <Film className="h-4 w-4" /> },
+  { id: 'text', labelKey: 'edit.tabText', icon: <Type className="h-4 w-4" /> },
+  { id: 'graphics', labelKey: 'edit.tabGraphics', icon: <Shapes className="h-4 w-4" /> },
 ]
 
-const INSPECTOR_TABS: Array<{ id: InspectorTab; label: string; icon: React.ReactNode }> = [
-  { id: 'adjust', label: '调整', icon: <SlidersHorizontal className="h-4 w-4" /> },
-  { id: 'effects', label: '效果', icon: <Wand2 className="h-4 w-4" /> },
-  { id: 'transitions', label: '转场', icon: <SlidersHorizontal className="h-4 w-4" /> },
+const SHAPE_LABEL_KEYS: Record<ShapeKind, string> = {
+  rect: 'edit.shapeRect',
+  ellipse: 'edit.shapeEllipse',
+  line: 'edit.shapeLine',
+  arrow: 'edit.shapeArrow',
+}
+
+/** One titled block inside the left panel (text / graphics), separated by a hairline. */
+function PanelSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="shrink-0 space-y-1.5 border-b border-border/50 px-2 py-2">
+      <div className="px-0.5 text-[11px] font-medium text-muted-foreground">{title}</div>
+      {children}
+    </section>
+  )
+}
+
+const INSPECTOR_TABS: Array<{ id: InspectorTab; labelKey: string; icon: React.ReactNode }> = [
+  { id: 'adjust', labelKey: 'edit.tabAdjust', icon: <SlidersHorizontal className="h-4 w-4" /> },
+  { id: 'effects', labelKey: 'edit.tabEffects', icon: <Wand2 className="h-4 w-4" /> },
+  { id: 'transitions', labelKey: 'edit.tabTransitions', icon: <Blend className="h-4 w-4" /> },
 ]
 
 export function EditSurface({
   workspaceRoot,
   path,
   active = true,
+  onBack,
 }: {
   /** The workspace root: exports and any relative `src` resolve against it, never a project. */
   workspaceRoot: string
   path: string
   /** False while another tab is in front: the surface is still mounted, but not the one typing. */
   active?: boolean
+  /** Back to the library. Present when the editor took the whole panel; the overlay has its own close. */
+  onBack?: () => void
 }) {
   const { t } = useTranslation()
-  const setTimelines = useSetAtom(timelinesAtom)
-  const setSelectedTimelinePath = useSetAtom(selectedTimelinePathAtom)
   const [doc, setDoc] = React.useState<EditDocument | null>(null)
   const [selected, setSelected] = React.useState<string | null>(null)
   /** The clips in the selection. `selected` is the primary one the inspector edits. */
@@ -1958,38 +1983,14 @@ export function EditSurface({
   /** Clips and overlays copied with Cmd/Ctrl+C, with the lane they came from. */
   const clipboard = React.useRef<ClipboardEntry[]>([])
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false)
-  /** 0..1 while the hidden window is encoding; null when idle. */
-  const [exportProgress, setExportProgress] = React.useState<number | null>(null)
+  /** Export tasks of this workspace: live rows from the host, plus the one just clicked. */
+  const exportTasks = useExportTasks()
+  const { begin: beginExportTask, settle: settleExportTask } = exportTasks
   /** The track whose name is being edited in the timeline header, and the draft it holds. */
   const [renamingTrack, setRenamingTrack] = React.useState<string | null>(null)
   const [trackNameDraft, setTrackNameDraft] = React.useState('')
   /** The cut's own name, drafted locally so typing is one undo step. */
   const [nameDraft, setNameDraft] = React.useState('')
-  /** Copy the whole current timeline bundle and put the copy in front. */
-  const duplicateTimeline = async () => {
-    const current = docRef.current
-    if (!current) return
-    try {
-      if (pending.current) {
-        if (timer.current) clearTimeout(timer.current)
-        await write(pending.current)
-      }
-      const created = await window.electronAPI.duplicateTimeline(
-        path,
-        t('timelines.duplicateName', { name: current.name }),
-      )
-      setTimelines((previous) =>
-        [
-          ...previous.filter((item) => item.path !== created.path),
-          { path: created.path, name: created.name },
-        ].sort((left, right) => left.name.localeCompare(right.name)),
-      )
-      setSelectedTimelinePath(created.path)
-      toast.success(t('timelines.duplicateDone', { name: created.name }))
-    } catch {
-      toast.error(t('timelines.duplicateFailed'))
-    }
-  }
   /** Canvas settings: width, height, frame rate, and whether content scales with the height. */
   const [canvasDraft, setCanvasDraft] = React.useState({
     width: '1920',
@@ -2064,6 +2065,22 @@ export function EditSurface({
   const surfaceRef = React.useRef<HTMLDivElement>(null)
   /** The player column, so fullscreen shows the picture and its transport together. */
   const playerRef = React.useRef<HTMLDivElement>(null)
+  /**
+   * Narrow panels: the media and inspector columns stop being permanent and become sheets
+   * opened from the top bar. The editor used to keep 232px + 232px fixed — more than the
+   * panel's own 440px minimum — so any panel narrower than that squeezed the player to a sliver.
+   */
+  const [compactSheet, setCompactSheet] = React.useState<'left' | 'right' | null>(null)
+  const [canvasDialogOpen, setCanvasDialogOpen] = React.useState(false)
+  const surfaceWidth = useContainerWidth(surfaceRef)
+  const compact = surfaceWidth > 0 && surfaceWidth < 780
+  /** Between the sheet breakpoint and a comfortable desktop panel the side columns slim down. */
+  const medium = surfaceWidth >= 780 && surfaceWidth < 1120
+  const sideWidth = medium ? 'w-[192px]' : 'w-[232px]'
+
+  React.useEffect(() => {
+    if (!compact) setCompactSheet(null)
+  }, [compact])
   const [isFullscreen, setIsFullscreen] = React.useState(false)
   /** Preview loudness only; the document's clips keep their own levels. */
   const [previewVolume, setPreviewVolume] = React.useState(1)
@@ -2487,7 +2504,7 @@ export function EditSurface({
               const key = `${componentId}:${kind}:${message}`
               if (motionFailedRef.current.has(key)) return
               motionFailedRef.current.add(key)
-              toast.error(`Motion 组件 ${componentId} 渲染失败：${message}`)
+              toast.error(t('edit.motionRenderFailed', { component: componentId, message }))
             },
           }),
           width,
@@ -2616,31 +2633,29 @@ export function EditSurface({
       setDoc(bumped)
       setSave('saving')
       writing.current = true
-      void window.electronAPI
-        .writeFile(path, textToWrite)
-        .then(async () => {
-          // Keep the bundle's manifest mirror in step with the source save (best-effort).
+      try {
+        await window.electronAPI.writeFile(path, textToWrite)
+        // Keep the bundle's manifest mirror in step with the source save (best-effort).
+        try {
+          const manifestPath = `${path.replace(/[\\/][^\\/]*$/, '')}/tl.json`
+          let existing: string | null = null
           try {
-            const manifestPath = `${path.replace(/[\\/][^\\/]*$/, '')}/tl.json`
-            let existing: string | null = null
-            try {
-              existing = await window.electronAPI.readFile(manifestPath)
-            } catch {
-              /* first write of the mirror */
-            }
-            await window.electronAPI.writeFile(manifestPath, timelineManifestText(path, bumped, existing))
+            existing = await window.electronAPI.readFile(manifestPath)
           } catch {
-            /* the source is the truth; a failed mirror write does not undo the save */
+            /* first write of the mirror */
           }
-          lastText.current = textToWrite
-          writing.current = false
-          setSave('saved')
-        })
-        .catch(() => {
-          lastText.current = null
-          writing.current = false
-          setSave('error')
-        })
+          await window.electronAPI.writeFile(manifestPath, timelineManifestText(path, bumped, existing))
+        } catch {
+          /* the source is the truth; a failed mirror write does not undo the save */
+        }
+        lastText.current = textToWrite
+        writing.current = false
+        setSave('saved')
+      } catch {
+        lastText.current = null
+        writing.current = false
+        setSave('error')
+      }
     },
     [path],
   )
@@ -2663,6 +2678,16 @@ export function EditSurface({
     },
     [write],
   )
+
+  /** Write a debounced edit now, so host work that reads the file (covers, exports) sees it. */
+  const flushPending = React.useCallback(async (): Promise<void> => {
+    if (timer.current) {
+      clearTimeout(timer.current)
+      timer.current = null
+    }
+    const held = pending.current
+    if (held) await write(held)
+  }, [write])
 
   React.useEffect(
     () => () => {
@@ -2695,137 +2720,18 @@ export function EditSurface({
   }, [commit])
 
   // ── Media ────────────────────────────────────────────────────────────────────────────────
-  /**
-   * A filmstrip per source file: eight frames sampled across it, drawn once into a tiny canvas
-   * and cached. Seeking a real `<video>` is what a filmstrip costs — a data URL could not do it
-   * (no ranges), which is why the media is served as a URL instead.
-   */
-  const strips = React.useRef(new Map<string, { duration: number; frames: string[] }>())
-  const stripLoads = React.useRef(new Map<string, Promise<void>>())
   const [, bumpStrips] = React.useReducer((value: number) => value + 1, 0)
-
-  /** Decode a video once into evenly spaced frames; failures are retryable on a later render. */
-  const loadFilmstrip = React.useCallback(
-    (src: string) => {
-      if (strips.current.has(src) || stripLoads.current.has(src)) return
-      const job = (async () => {
-        const video = document.createElement('video')
-        video.muted = true
-        video.preload = 'auto'
-        video.playsInline = true
-        // Attach off-screen: a detached custom-scheme video never reaches loadeddata reliably.
-        video.style.cssText =
-          'position:fixed;left:-9999px;top:-9999px;width:2px;height:2px;opacity:0;pointer-events:none'
-        document.body.appendChild(video)
-        const cleanup = () => {
-          try {
-            video.pause()
-            video.removeAttribute('src')
-            video.load()
-          } catch {
-            /* already torn down */
-          }
-          video.remove()
-        }
-        try {
-          const url = mediaUrl(absolute(workspaceRoot, src))
-          await new Promise<void>((resolve, reject) => {
-            const ready = () => {
-              clearTimeout(timer)
-              video.removeEventListener('loadeddata', ready)
-              video.removeEventListener('error', failed)
-              resolve()
-            }
-            const failed = () => {
-              clearTimeout(timer)
-              video.removeEventListener('loadeddata', ready)
-              video.removeEventListener('error', failed)
-              reject(new Error('media decode failed'))
-            }
-            const timer = setTimeout(failed, 5000)
-            video.addEventListener('loadeddata', ready)
-            video.addEventListener('error', failed)
-            video.src = url
-            video.load()
-          })
-          const duration = Number.isFinite(video.duration) ? video.duration : 0
-          if (!duration || !video.videoWidth || !video.videoHeight) throw new Error('no video frames')
-          const canvas = document.createElement('canvas')
-          canvas.width = 96
-          canvas.height = 54
-          const ctx = canvas.getContext('2d')
-          if (!ctx) throw new Error('no 2d context')
-          const frames: string[] = []
-          const frameCount = 12
-          for (let index = 0; index < frameCount; index += 1) {
-            const at = Math.min(
-              Math.max(0, duration - 0.001),
-              (duration * (index + 0.5)) / frameCount,
-            )
-            await new Promise<void>((resolve) => {
-              let settled = false
-              const done = () => {
-                if (settled) return
-                settled = true
-                clearTimeout(timer)
-                video.removeEventListener('seeked', done)
-                resolve()
-              }
-              const timer = setTimeout(done, 1200)
-              video.addEventListener('seeked', done)
-              video.currentTime = at
-            })
-            if (!video.videoWidth || !video.videoHeight || video.readyState < 2) continue
-            try {
-              ctx.drawImage(video, 0, 0, canvas.width, canvas.height)
-              frames.push(canvas.toDataURL('image/jpeg', 0.6))
-            } catch {
-              /* this sample failed; later ones may still decode */
-            }
-          }
-          if (frames.length === 0) throw new Error('no frames drawn')
-          strips.current.set(src, { duration, frames })
-          bumpStrips()
-        } catch {
-          /* leave it uncached so a later render can retry */
-        } finally {
-          stripLoads.current.delete(src)
-          cleanup()
-        }
-      })()
-      stripLoads.current.set(src, job.then(() => undefined))
-    },
-    [workspaceRoot],
-  )
+  React.useEffect(() => subscribeFilmstrip(() => bumpStrips()), [])
 
   /** The frames of one clip's source window, mapped onto the source's cached filmstrip. */
   const filmstrip = React.useCallback(
     (src: string, inPoint: number, duration: number): string[] => {
       if (AUDIO.test(src) || IMAGE.test(src)) return []
-      const cached = strips.current.get(src)
-      if (!cached) {
-        loadFilmstrip(src)
-        return []
-      }
-      const { duration: total, frames } = cached
-      if (frames.length === 0 || total <= 0) return []
-      if (frames.length === 1) return [frames[0]!]
-      const start = Math.max(0, Math.min(total, inPoint))
-      const span = Math.max(0.05, Math.min(total - start, duration))
-      const samples = Math.max(2, Math.min(6, frames.length))
-      const picks: string[] = []
-      for (let index = 0; index < samples; index += 1) {
-        const time = Math.min(total - 0.001, start + ((index + 0.5) / samples) * span)
-        const frameIndex = Math.min(
-          frames.length - 1,
-          Math.max(0, Math.floor((time / total) * frames.length)),
-        )
-        const frame = frames[frameIndex]!
-        if (picks[picks.length - 1] !== frame) picks.push(frame)
-      }
-      return picks.length > 0 ? picks : [frames[0]!]
+      const path = absolute(workspaceRoot, src)
+      const strip = getFilmstrip(path, mediaUrl(path))
+      return strip ? filmstripPicks(strip, inPoint, duration) : []
     },
-    [loadFilmstrip],
+    [workspaceRoot],
   )
 
   /**
@@ -3103,7 +3009,12 @@ export function EditSurface({
         addOverlay(current, {
           id: overlayId,
           kind,
-          text: preset === 'subtitle' ? '字幕' : preset === 'title' ? '标题' : '花字',
+          text:
+            preset === 'subtitle'
+              ? t('edit.defaultCaption')
+              : preset === 'title'
+                ? t('edit.defaultTitle')
+                : t('edit.defaultFlower'),
           start: playhead,
           duration: 2.5,
           preset,
@@ -3525,6 +3436,18 @@ export function EditSurface({
   }, [commit, timelinesRoot, t, voiceId, voiceSpeed, voiceText])
 
   /**
+   * The cover image to carry into an export: the document's own image, or the first-frame cover
+   * rendered beside the bundle when none is set.
+   */
+  const coverForExport = React.useCallback(async (): Promise<string | undefined> => {
+    // The host reads the cut from disk and resolves a missing or unset cover through the same rule
+    // the library card uses; flushing first makes that the cut currently on screen.
+    await flushPending()
+    const ensured = await window.electronAPI.ensureTimelineCover(path)
+    return ensured.ok ? ensured.path : undefined
+  }, [flushPending, path])
+
+  /**
    * The cut as FCPXML — the same timeline another editor can open. Each source is named by its
    * absolute path because the file will be read outside this project.
    */
@@ -3566,6 +3489,7 @@ export function EditSurface({
         content: Record<string, unknown>
         meta: Record<string, unknown>
         media: Array<{ srcPath: string; destName: string }>
+        coverPath?: string
       }) => Promise<{ ok: boolean; path?: string; message?: string }>
     }
     if (!api.editJianying) {
@@ -3573,6 +3497,7 @@ export function EditSurface({
       return
     }
     const draft = toJianyingDraft(current, { draftName: current.name, flavor: 'jianying' })
+    const coverPath = await coverForExport()
     const result = await api.editJianying({
       draftName: current.name,
       flavor: 'jianying',
@@ -3582,6 +3507,7 @@ export function EditSurface({
         srcPath: absolute(workspaceRoot, file.src),
         destName: file.destName,
       })),
+      ...(coverPath ? { coverPath } : {}),
     })
     if (!result.ok) {
       toast.error(result.message ?? t('edit.jianyingFailed'))
@@ -3589,7 +3515,7 @@ export function EditSurface({
     }
     toast.success(t('edit.jianyingDone'))
     if (draft.warnings.length > 0) toast.message(draft.warnings.join('；'))
-  }, [workspaceRoot, t])
+  }, [coverForExport, workspaceRoot, t])
 
   /**
    * A 剪映 OTIO package (.otioz), imported from 剪映专业版's 「导入外部剪映草稿」. The document is
@@ -3620,7 +3546,8 @@ export function EditSurface({
         filters: [{ name: 'Jianying OTIO', extensions: ['otioz'] }],
       })
       if (answer.canceled || !answer.filePath) return
-      const pkg = toJianyingOtio(current, { name: current.name })
+      const coverPath = await coverForExport()
+      const pkg = toJianyingOtio(current, { name: current.name, ...(coverPath ? { cover: coverPath } : {}) })
       const result = await api.editJianyingOtio({
         outPath: answer.filePath,
         content: pkg.content,
@@ -3638,7 +3565,7 @@ export function EditSurface({
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
     }
-  }, [timelinesRoot, workspaceRoot, t])
+  }, [coverForExport, timelinesRoot, workspaceRoot, t])
 
   // ── Timeline gestures ────────────────────────────────────────────────────────────────────
   const [drag, setDrag] = React.useState<{
@@ -4907,7 +4834,13 @@ export function EditSurface({
    */
   const focusSurface = (event: React.PointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement | null
-    if (target?.closest('input,textarea,select,[contenteditable="true"],[role="slider"]')) {
+    // Floating layers are portals but still bubble through this tree: stealing focus on pointer
+    // down dismisses them before the click lands, so leave them alone.
+    if (
+      target?.closest(
+        'input,textarea,select,[contenteditable="true"],[role="slider"],[data-radix-popper-content-wrapper]',
+      )
+    ) {
       return
     }
     surfaceRef.current?.focus({ preventScroll: true })
@@ -4968,20 +4901,14 @@ export function EditSurface({
         outPath: string
         container?: 'mp4' | 'webm' | 'mp3'
         audioOnly?: boolean
+        name?: string
         motionComponents?: Record<string, unknown>
-      }) => Promise<{ ok: boolean; message?: string }>
-      onEditExportProgress?: (callback: (ratio: number) => void) => () => void
+      }) => Promise<{ ok: boolean; path?: string; message?: string; cancelled?: boolean }>
     }
     if (!api.editExport) {
       toast.error(t('edit.exportUnavailable'))
       return
     }
-    // Every track goes into the render: the picture track supplies frames, the sound tracks (and
-    // the audio inside video clips) are mixed. `start` is kept, so a gap stays a gap.
-    // The flattening is shared with the agent's `export`, so both doors render the same film —
-    // including the delivery spec a preset names.
-    const off = api.onEditExportProgress?.((ratio) => setExportProgress(ratio))
-    setExportProgress(0)
     // Make sure every motion component referenced by the exported cut has been read and parsed
     // before the plan captures the sources; the preview host may not have reached a later overlay.
     const motionOverlays = itemsOf(exported).filter((item) => item.kind === 'motion')
@@ -5006,33 +4933,41 @@ export function EditSurface({
           preset?.settings,
         )
         const suffix = presetIds.length > 1 ? `-${presetId}` : ''
-        const result = await api.editExport({
-          ...plan,
-          ...(Object.keys(motionComponentsRef.current).length > 0
-            ? { motionComponents: motionComponentsRef.current }
-            : {}),
-          // The render lands beside the cuts it was made from, in the project's `timelines/exports/`:
-          // it belongs to that project's editing work, not to the generation history or the library.
-          outPath: `${timelinesRoot}/exports/${doc.name}-${Date.now().toString(36)}${suffix}.${
-            container === 'mp3' ? 'mp3' : audioOnly ? 'm4a' : container
-          }`,
-          container,
-          audioOnly,
-        })
-        if (!result.ok) {
-          toast.error(result.message ?? t('edit.exportFailed'))
-          return
-        }
+        const name = presetIds.length > 1 ? `${doc.name} · ${preset?.label ?? presetId}` : doc.name
+        // The render lands beside the cuts it was made from, in the project's `timelines/exports/`:
+        // it belongs to that project's editing work, not to the generation history or the library.
+        const outPath = `${timelinesRoot}/exports/${doc.name}-${Date.now().toString(36)}${suffix}.${
+          container === 'mp3' ? 'mp3' : audioOnly ? 'm4a' : container
+        }`
+        beginExportTask({ outPath, name, container, audioOnly })
+        // Every task is its own render: queued on the host, tracked here while it runs.
+        void api
+          .editExport({
+            ...plan,
+            ...(Object.keys(motionComponentsRef.current).length > 0
+              ? { motionComponents: motionComponentsRef.current }
+              : {}),
+            outPath,
+            container,
+            audioOnly,
+            name,
+          })
+          .then((result) => {
+            settleExportTask(outPath, result)
+            if (result.ok) toast.success(audioOnly ? t('edit.audioExported') : t('edit.exported'))
+            else if (!result.cancelled) toast.error(result.message ?? t('edit.exportFailed'))
+          })
+          .catch((error) => {
+            const message = error instanceof Error ? error.message : String(error)
+            settleExportTask(outPath, { ok: false, message })
+            toast.error(message)
+          })
       }
-      toast.success(audioOnly ? t('edit.audioExported') : t('edit.exported'))
     } catch (error) {
       toast.error(error instanceof Error ? error.message : String(error))
-    } finally {
-      off?.()
-      setExportProgress(null)
     }
     },
-    [timelinesRoot, workspaceRoot, t, inPoint, outPoint],
+    [timelinesRoot, workspaceRoot, t, inPoint, outPoint, beginExportTask, settleExportTask, motionOf],
   )
 
   // The key handler is declared above this callback, so it reaches the exporter through a ref.
@@ -5993,11 +5928,82 @@ export function EditSurface({
     commit(setTrack(currentDoc, trackId, { name }))
   }
 
+  /** The frame shape / size / frame-rate fields, shared by the desktop popover and the compact dialog. */
+  const canvasSettingsFields = (
+    <>
+      <div className="flex items-center gap-2">
+        <span className="w-14 shrink-0 text-muted-foreground">{t('edit.aspect')}</span>
+        <div className="flex flex-1 gap-1">
+          {ASPECTS.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              aria-pressed={aspectId === entry.id}
+              onClick={() => changeAspect(entry.id)}
+              className={`h-6 flex-1 rounded border text-[11px] tabular-nums transition-colors ${
+                aspectId === entry.id
+                  ? 'border-foreground/40 bg-foreground/[0.08] text-foreground'
+                  : 'border-border/60 text-muted-foreground hover:bg-foreground/[0.04]'
+              }`}
+            >
+              {entry.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="w-14 shrink-0 text-muted-foreground">{t('edit.canvasWidth')}</span>
+        <input
+          type="number"
+          min={16}
+          step={2}
+          value={canvasDraft.width}
+          onChange={(event) => setCanvasDraft((previous) => ({ ...previous, width: event.target.value }))}
+          className={`${inputClass} flex-1`}
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="w-14 shrink-0 text-muted-foreground">{t('edit.canvasHeight')}</span>
+        <input
+          type="number"
+          min={16}
+          step={2}
+          value={canvasDraft.height}
+          onChange={(event) => setCanvasDraft((previous) => ({ ...previous, height: event.target.value }))}
+          className={`${inputClass} flex-1`}
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="w-14 shrink-0 text-muted-foreground">{t('edit.canvasFrameRate')}</span>
+        <input
+          type="number"
+          min={1}
+          max={120}
+          step={1}
+          value={canvasDraft.frameRate}
+          onChange={(event) => setCanvasDraft((previous) => ({ ...previous, frameRate: event.target.value }))}
+          className={`${inputClass} flex-1`}
+        />
+      </div>
+      <label className="flex items-center gap-1.5 text-muted-foreground">
+        <input
+          type="checkbox"
+          checked={canvasDraft.rescale}
+          onChange={() => setCanvasDraft((previous) => ({ ...previous, rescale: !previous.rescale }))}
+          className="h-3 w-3 accent-foreground"
+        />
+        {t('edit.canvasRescale')}
+      </label>
+    </>
+  )
+
   return (
     <div
       ref={surfaceRef}
       tabIndex={-1}
       onPointerDownCapture={focusSurface}
+      data-nle="true"
+      data-nle-compact={compact ? 'true' : undefined}
       className="relative flex h-full min-h-0 flex-col bg-background text-foreground outline-none"
     >
       {shortcutsOpen ? (
@@ -6030,9 +6036,73 @@ export function EditSurface({
           </div>
         </div>
       ) : null}
+      {compact && canvasDialogOpen ? (
+        <div
+          className="absolute inset-0 z-50 grid place-items-center bg-background/70 p-4"
+          onClick={() => setCanvasDialogOpen(false)}
+        >
+          <div
+            className="w-full max-w-xs space-y-2 rounded-lg border border-border bg-background p-4 text-[12px] shadow-strong"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-[13px] font-medium">{t('edit.canvasSettings')}</span>
+              <button
+                type="button"
+                onClick={() => setCanvasDialogOpen(false)}
+                className="h-6 w-6 rounded text-muted-foreground hover:bg-foreground/[0.06]"
+              >
+                ×
+              </button>
+            </div>
+            {canvasSettingsFields}
+            <button
+              type="button"
+              onClick={() => {
+                applyCanvas()
+                setCanvasDialogOpen(false)
+              }}
+              className="h-7 w-full rounded-md bg-foreground text-[12px] font-medium text-background hover:bg-foreground/90"
+            >
+              {t('edit.apply')}
+            </button>
+          </div>
+        </div>
+      ) : null}
       {/* Top bar: what this is, and the one thing to do with it. */}
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border/60 px-3">
-        <Film className="h-4 w-4 text-muted-foreground" />
+      <div
+        data-nle-topbar="true"
+        className={`flex shrink-0 items-center border-b border-border/60 ${
+          compact ? 'h-12 gap-1.5 px-2' : 'h-11 gap-2 px-3'
+        }`}
+      >
+        {onBack ? (
+          <button
+            type="button"
+            onClick={onBack}
+            title={t('edit.back')}
+            aria-label={t('edit.back')}
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-md border border-border/60 text-muted-foreground hover:bg-foreground/[0.05]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
+        {compact ? (
+          <button
+            type="button"
+            onClick={() => setCompactSheet((previous) => (previous === 'left' ? null : 'left'))}
+            aria-pressed={compactSheet === 'left'}
+            title={t('edit.media')}
+            aria-label={t('edit.media')}
+            className={`grid h-7 w-7 shrink-0 place-items-center rounded-md border text-muted-foreground ${
+              compactSheet === 'left'
+                ? 'border-foreground/30 bg-foreground/[0.08] text-foreground'
+                : 'border-border/60 hover:bg-foreground/[0.05]'
+            }`}
+          >
+            <Film className="h-3.5 w-3.5" />
+          </button>
+        ) : null}
         <input
           value={nameDraft}
           onChange={(event) => setNameDraft(event.target.value)}
@@ -6042,17 +6112,10 @@ export function EditSurface({
             if (event.key === 'Escape') setNameDraft(doc.name)
           }}
           title={t('edit.renameHint')}
-          className="min-w-0 max-w-[240px] truncate rounded border border-transparent bg-transparent px-1 py-0.5 text-[14px] font-medium outline-none hover:border-border/60 focus:border-foreground/40"
+          className={`min-w-0 truncate rounded border border-transparent bg-transparent px-1 py-0.5 text-[14px] font-medium outline-none hover:border-border/60 focus:border-foreground/40 ${
+            compact ? 'flex-1' : 'max-w-[240px]'
+          }`}
         />
-        <button
-          type="button"
-          onClick={() => void duplicateTimeline()}
-          title={t('timelines.duplicateTimeline')}
-          className="grid h-7 w-7 shrink-0 place-items-center rounded-md border border-border/60 text-muted-foreground hover:bg-foreground/[0.05]"
-        >
-          <Copy className="h-3.5 w-3.5" />
-        </button>
-        <span className="text-[12px] tabular-nums text-muted-foreground">{timecode(total, fps)}</span>
         <span className="text-[12px] text-muted-foreground/70">
           {save === 'saving'
             ? t('canvas.saving')
@@ -6062,17 +6125,6 @@ export function EditSurface({
                 ? t('edit.conflict')
                 : ''}
         </span>
-        {exportProgress !== null ? (
-          <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-            {t('edit.exporting')}
-            <span className="h-1 w-16 overflow-hidden rounded bg-foreground/15">
-              <span
-                className="block h-full bg-foreground/70 transition-[width]"
-                style={{ width: `${Math.round(exportProgress * 100)}%` }}
-              />
-            </span>
-          </span>
-        ) : null}
         {inPoint !== null || outPoint !== null ? (
           <button
             type="button"
@@ -6087,154 +6139,130 @@ export function EditSurface({
             <span className="text-[13px] leading-none">×</span>
           </button>
         ) : null}
-        <label className="ml-auto flex items-center gap-1 text-[12px] text-muted-foreground">
-          {t('edit.aspect')}
-          <select
-            value={aspectId}
-            onChange={(event) => changeAspect(event.target.value)}
-            className="h-7 rounded-md border border-border/60 bg-transparent px-1 text-[12px] tabular-nums outline-none"
-            title={`${doc.settings.width}×${doc.settings.height}`}
-          >
-            {ASPECTS.map((entry) => (
-              <option key={entry.id} value={entry.id}>
-                {entry.label}
-              </option>
-            ))}
-            {aspectId === 'custom' ? (
-              <option value="custom">{`${doc.settings.width}×${doc.settings.height}`}</option>
-            ) : null}
-          </select>
-        </label>
-        <Popover>
-          <PopoverTrigger asChild>
+        {!compact ? (
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+            <Popover>
+              <PopoverTrigger asChild>
+                <button
+                  type="button"
+                  title={t('edit.canvasSettings')}
+                  className="flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-border/60 px-2 text-[12px] tabular-nums text-muted-foreground hover:bg-foreground/[0.05]"
+                >
+                  {aspectId !== 'custom' ? (
+                    <>
+                      <span>{aspectId}</span>
+                      <span className="text-muted-foreground/50">·</span>
+                    </>
+                  ) : null}
+                  <span>{`${doc.settings.width}×${doc.settings.height}`}</span>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-72 space-y-2 text-[12px]">
+                {canvasSettingsFields}
+                <button
+                  type="button"
+                  onClick={applyCanvas}
+                  className="h-7 w-full rounded-md bg-foreground text-[12px] font-medium text-background hover:bg-foreground/90"
+                >
+                  {t('edit.apply')}
+                </button>
+              </PopoverContent>
+            </Popover>
             <button
               type="button"
-              title={t('edit.canvasSettings')}
-              className="h-7 shrink-0 rounded-md border border-border/60 px-2 text-[12px] text-muted-foreground hover:bg-foreground/[0.05]"
+              onClick={() => setShortcutsOpen(true)}
+              title={t('edit.shortcuts')}
+              className="h-7 w-7 shrink-0 rounded-md border border-border/60 text-[12px] text-muted-foreground hover:bg-foreground/[0.05]"
             >
-              {t('edit.canvas')}
+              ?
             </button>
-          </PopoverTrigger>
-          <PopoverContent align="end" className="w-64 space-y-2 text-[12px]">
-            <div className="flex items-center gap-2">
-              <span className="w-14 shrink-0 text-muted-foreground">{t('edit.canvasWidth')}</span>
-              <input
-                type="number"
-                min={16}
-                step={2}
-                value={canvasDraft.width}
-                onChange={(event) => setCanvasDraft((previous) => ({ ...previous, width: event.target.value }))}
-                className={`${inputClass} flex-1`}
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-14 shrink-0 text-muted-foreground">{t('edit.canvasHeight')}</span>
-              <input
-                type="number"
-                min={16}
-                step={2}
-                value={canvasDraft.height}
-                onChange={(event) => setCanvasDraft((previous) => ({ ...previous, height: event.target.value }))}
-                className={`${inputClass} flex-1`}
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="w-14 shrink-0 text-muted-foreground">{t('edit.canvasFrameRate')}</span>
-              <input
-                type="number"
-                min={1}
-                max={120}
-                step={1}
-                value={canvasDraft.frameRate}
-                onChange={(event) => setCanvasDraft((previous) => ({ ...previous, frameRate: event.target.value }))}
-                className={`${inputClass} flex-1`}
-              />
-            </div>
-            <label className="flex items-center gap-1.5 text-muted-foreground">
-              <input
-                type="checkbox"
-                checked={canvasDraft.rescale}
-                onChange={() => setCanvasDraft((previous) => ({ ...previous, rescale: !previous.rescale }))}
-                className="h-3 w-3 accent-foreground"
-              />
-              {t('edit.canvasRescale')}
-            </label>
+          </div>
+        ) : (
+          <>
             <button
               type="button"
-              onClick={applyCanvas}
-              className="h-7 w-full rounded-md bg-foreground text-[12px] font-medium text-background hover:bg-foreground/90"
+              onClick={() => setCompactSheet((previous) => (previous === 'right' ? null : 'right'))}
+              aria-pressed={compactSheet === 'right'}
+              title={t('edit.inspector')}
+              aria-label={t('edit.inspector')}
+              className={`grid h-7 w-7 shrink-0 place-items-center rounded-md border text-muted-foreground ${
+                compactSheet === 'right'
+                  ? 'border-foreground/30 bg-foreground/[0.08] text-foreground'
+                  : 'border-border/60 hover:bg-foreground/[0.05]'
+              }`}
             >
-              {t('edit.apply')}
+              <SlidersHorizontal className="h-3.5 w-3.5" />
             </button>
-          </PopoverContent>
-        </Popover>
-        <button
-          type="button"
-          onClick={() => setShortcutsOpen(true)}
-          title={t('edit.shortcuts')}
-          className="h-7 w-7 shrink-0 rounded-md border border-border/60 text-[12px] text-muted-foreground hover:bg-foreground/[0.05]"
-        >
-          ?
-        </button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  title={t('edit.more')}
+                  aria-label={t('edit.more')}
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-md border border-border/60 text-muted-foreground hover:bg-foreground/[0.05]"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuItem onSelect={() => setCanvasDialogOpen(true)}>
+                  <SlidersHorizontal className="h-4 w-4" />
+                  {t('edit.canvasSettings')}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => setShortcutsOpen(true)}>
+                  <span className="grid h-4 w-4 place-items-center font-mono text-[12px]">?</span>
+                  {t('edit.shortcuts')}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        )}
+        <ExportTasksButton
+          tasks={exportTasks.tasks}
+          activeCount={exportTasks.activeCount}
+          runningTask={exportTasks.runningTask}
+          open={exportTasks.open}
+          onOpenChange={exportTasks.setOpen}
+          onCancel={(task) => void exportTasks.cancel(task)}
+          onClearFinished={exportTasks.clearFinished}
+          compact={compact}
+        />
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
               type="button"
-              className="flex h-7 items-center gap-1.5 rounded-md bg-foreground px-3 text-[13px] font-medium text-background hover:bg-foreground/90 disabled:opacity-40"
-              disabled={
-                (clipsOf(doc).length === 0 && itemsOf(doc).length === 0) || exportProgress !== null
-              }
+              className={`flex h-7 shrink-0 items-center rounded-md bg-foreground text-[13px] font-medium text-background hover:bg-foreground/90 disabled:opacity-40 ${
+                compact ? 'gap-1 px-2' : 'gap-1.5 px-3'
+              }`}
+              disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
             >
               <Download className="h-3.5 w-3.5" />
-              {t('edit.export')}
+              {!compact ? t('edit.export') : null}
               <ChevronDown className="h-3.5 w-3.5 opacity-70" />
             </button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-64">
+          <DropdownMenuContent align="end" className="w-52">
             <DropdownMenuItem
               disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
               onSelect={() => void runExport(false)}
             >
-              <Download className="h-4 w-4" />
-              {t('edit.export')}
+              {t('edit.exportVideo')}
               <DropdownMenuShortcut>MP4</DropdownMenuShortcut>
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
-              onSelect={() => void runExport(true)}
-            >
-              <Music2 className="h-4 w-4" />
-              {t('edit.exportAudio')}
-              <DropdownMenuShortcut>M4A</DropdownMenuShortcut>
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
-              onSelect={() => void runExport(true, 'mp3')}
-            >
-              <AudioLines className="h-4 w-4" />
-              {t('edit.exportMp3')}
-              <DropdownMenuShortcut>MP3</DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger
                 disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
               >
-                <SlidersHorizontal className="h-4 w-4" />
                 {t('edit.exportPreset')}
               </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="w-64">
+              <DropdownMenuSubContent className="w-56">
                 {EXPORT_PRESETS.map((preset) => (
                   <DropdownMenuItem
                     key={preset.id}
-                    className="items-start"
+                    title={preset.hint}
                     onSelect={() => void runExport(false, 'mp4', [preset.id])}
                   >
-                    <div className="flex min-w-0 flex-col">
-                      <span>{preset.label}</span>
-                      <span className="whitespace-normal text-[12px] leading-snug text-muted-foreground">
-                        {preset.hint}
-                      </span>
-                    </div>
+                    {preset.label}
                     {preset.id === 'project' ? (
                       <DropdownMenuShortcut>{t('edit.exportPresetDefault')}</DropdownMenuShortcut>
                     ) : null}
@@ -6242,50 +6270,43 @@ export function EditSurface({
                 ))}
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => void runExport(false, 'mp4', ['vertical', 'square'])}>
-                  <Copy className="h-4 w-4" />
                   {t('edit.exportMulti')}
+                </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger
+                disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
+              >
+                {t('edit.exportAudio')}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-44">
+                <DropdownMenuItem onSelect={() => void runExport(true)}>
+                  {t('edit.exportM4a')}
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void runExport(true, 'mp3')}>
+                  {t('edit.exportMp3')}
                 </DropdownMenuItem>
               </DropdownMenuSubContent>
             </DropdownMenuSub>
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              className="items-start"
               disabled={clipsOf(doc).length === 0}
               onSelect={() => void exportJianying()}
             >
-              <Clapperboard className="mt-0.5 h-4 w-4" />
-              <div className="flex min-w-0 flex-col">
-                <span>{t('edit.jianying')}</span>
-                <span className="whitespace-normal text-[12px] leading-snug text-muted-foreground">
-                  {t('edit.jianyingHint')}
-                </span>
-              </div>
+              {t('timelines.exportJianying')}
             </DropdownMenuItem>
             <DropdownMenuItem
-              className="items-start"
               disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
               onSelect={() => void exportJianyingOtio()}
             >
-              <Package className="mt-0.5 h-4 w-4" />
-              <div className="flex min-w-0 flex-col">
-                <span>{t('edit.jianyingOtio')}</span>
-                <span className="whitespace-normal text-[12px] leading-snug text-muted-foreground">
-                  {t('edit.jianyingOtioHint')}
-                </span>
-              </div>
+              {t('timelines.exportJianyingOtio')}
             </DropdownMenuItem>
             <DropdownMenuItem
-              className="items-start"
               disabled={clipsOf(doc).length === 0}
               onSelect={() => void exportFcpxml()}
             >
-              <FileCode className="mt-0.5 h-4 w-4" />
-              <div className="flex min-w-0 flex-col">
-                <span>{t('edit.exportProject')}</span>
-                <span className="whitespace-normal text-[12px] leading-snug text-muted-foreground">
-                  {t('edit.exportProjectHint')}
-                </span>
-              </div>
+              {t('timelines.exportFcpxml')}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -6309,9 +6330,25 @@ export function EditSurface({
         </button>
       ) : null}
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {compact && compactSheet ? (
+          <div
+            className="absolute inset-0 z-30 bg-black/20"
+            onClick={() => setCompactSheet(null)}
+            aria-hidden
+          />
+        ) : null}
         {/* Media library: files referenced by this cut plus media in the workspace's timelines folder. */}
-        <div className="flex w-[232px] shrink-0 flex-col border-r border-border/60">
+        <div
+          data-nle-sheet="left"
+          className={
+            compact
+              ? compactSheet === 'left'
+                ? 'absolute inset-2 z-40 flex flex-col overflow-hidden rounded-xl border border-border bg-background shadow-strong'
+                : 'hidden'
+              : `flex ${sideWidth} shrink-0 flex-col border-r border-border/60`
+          }
+        >
           <div className="flex h-14 shrink-0 items-center justify-between gap-1 border-b border-border/60 px-1">
             {LEFT_TABS.map((entry) => (
               <button
@@ -6325,7 +6362,7 @@ export function EditSurface({
                 }`}
               >
                 {entry.icon}
-                {entry.label}
+                {t(entry.labelKey)}
               </button>
             ))}
           </div>
@@ -6460,7 +6497,7 @@ export function EditSurface({
                         >
                           {(Object.keys(DUCKING_PRESETS) as DuckingPreset[]).map((id) => (
                             <option key={id} value={id}>
-                              {DUCKING_PRESETS[id].label}
+                              {t(`edit.duckingPreset.${id}`)}
                             </option>
                           ))}
                         </select>
@@ -6649,45 +6686,48 @@ export function EditSurface({
             </>
           ) : tab === 'text' ? (
             <>
-              <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 py-2">
-                {(
-                  [
-                    ['subtitle', t('edit.subtitle')],
-                    ['neon', t('edit.flowerText')],
-                    ['title', t('edit.titleText')],
-                  ] as Array<[TextPreset, string]>
-                ).map(([preset, label]) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => addTextOverlay(preset)}
-                    className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05]"
-                  >
-                    + {label}
-                  </button>
-                ))}
-                <span className="mx-0.5 h-4 w-px bg-border" />
+              <PanelSection title={t('edit.panelAddText')}>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      ['subtitle', t('edit.subtitle')],
+                      ['neon', t('edit.flowerText')],
+                      ['title', t('edit.titleText')],
+                    ] as Array<[TextPreset, string]>
+                  ).map(([preset, label]) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => addTextOverlay(preset)}
+                      className="h-7 rounded-md border border-border/60 px-1 text-[12px] hover:bg-foreground/[0.05]"
+                    >
+                      + {label}
+                    </button>
+                  ))}
+                </div>
+              </PanelSection>
+              <PanelSection title={t('edit.subtitle')}>
+                <div className="grid grid-cols-2 gap-1">
                 <button
                   type="button"
                   onClick={() => srtInput.current?.click()}
-                  className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05]"
+                  className="h-7 rounded-md border border-border/60 px-1 text-[12px] hover:bg-foreground/[0.05]"
                 >
                   {t('edit.importSrt')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void exportSubtitles()}
-                  className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05]"
+                  className="h-7 rounded-md border border-border/60 px-1 text-[12px] hover:bg-foreground/[0.05]"
                 >
                   {t('edit.exportSubtitles')}
                 </button>
-                <span className="mx-0.5 h-4 w-px bg-border" />
                 <button
                   type="button"
                   onClick={() => void autoCaption()}
                   disabled={captionBusy}
                   title={t('edit.autoCaptionHint')}
-                  className="h-7 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05] disabled:opacity-50"
+                  className="h-7 rounded-md border border-border/60 px-1 text-[12px] hover:bg-foreground/[0.05] disabled:opacity-50"
                 >
                   {captionBusy ? t('edit.captionBusy') : t('edit.autoCaption')}
                 </button>
@@ -6770,15 +6810,17 @@ export function EditSurface({
                     </button>
                   </PopoverContent>
                 </Popover>
-              </div>
+                </div>
+              </PanelSection>
               {/* 花字 gallery: the same catalog the agent names in `add_overlay.template`, drawn
                   from the same fields the canvas paints, so a thumbnail cannot drift. */}
-              <div className="flex shrink-0 gap-1 overflow-x-auto px-2 pb-1">
+              <PanelSection title={t('edit.panelTemplates')}>
+                <div className="flex gap-1 overflow-x-auto pb-0.5">
                 {TEXT_TEMPLATES.map((template) => (
                   <button
                     key={template.id}
                     type="button"
-                    title={`${template.label} · ${template.style.fontSize ?? 48}px`}
+                    title={`${t(`edit.textTemplate.${template.id}`)} · ${template.style.fontSize ?? 48}px`}
                     onClick={() => addTemplateOverlay(template)}
                     className="relative h-12 w-20 shrink-0 overflow-hidden rounded border border-border/60 bg-black/60 hover:border-foreground/50"
                   >
@@ -6798,84 +6840,104 @@ export function EditSurface({
                         background: template.style.backgroundColor,
                       }}
                     >
-                      {template.label}
+                      {t(`edit.textTemplate.${template.id}`)}
                     </span>
                   </button>
                 ))}
-              </div>
+                </div>
+              </PanelSection>
               {/* Subtitle batches: shift, find/replace, dedupe and one style for every line. */}
-              <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 pb-1 text-[11px]">
-                <input
-                  value={subtitleFrom}
-                  onChange={(event) => setSubtitleFrom(event.target.value)}
-                  placeholder={t('edit.subtitleFrom')}
-                  className={`${inputClass} w-10`}
-                  title={t('edit.subtitleRange')}
-                />
-                <span className="text-muted-foreground">–</span>
-                <input
-                  value={subtitleTo}
-                  onChange={(event) => setSubtitleTo(event.target.value)}
-                  placeholder={t('edit.subtitleTo')}
-                  className={`${inputClass} w-10`}
-                  title={t('edit.subtitleRange')}
-                />
-                <span className="mx-0.5 h-4 w-px bg-border" />
-                <input
-                  value={shiftSeconds}
-                  onChange={(event) => setShiftSeconds(event.target.value)}
-                  className={`${inputClass} w-12`}
-                  title={t('edit.subtitleShift')}
-                />
-                <button
-                  type="button"
-                  onClick={shiftAllSubtitles}
-                  className="h-6 rounded border border-border/60 px-1.5 hover:bg-foreground/[0.05]"
-                >
-                  {t('edit.subtitleShiftApply')}
-                </button>
-                <input
-                  value={findText}
-                  onChange={(event) => setFindText(event.target.value)}
-                  placeholder={t('edit.subtitleFind')}
-                  className={`${inputClass} w-16`}
-                />
-                <input
-                  value={replaceValue}
-                  onChange={(event) => setReplaceValue(event.target.value)}
-                  placeholder={t('edit.subtitleReplace')}
-                  className={`${inputClass} w-16`}
-                />
-                <button
-                  type="button"
-                  onClick={replaceAllSubtitles}
-                  className="h-6 rounded border border-border/60 px-1.5 hover:bg-foreground/[0.05]"
-                >
-                  {t('edit.subtitleReplaceApply')}
-                </button>
-                <button
-                  type="button"
-                  onClick={dedupeAllSubtitles}
-                  className="h-6 rounded border border-border/60 px-1.5 hover:bg-foreground/[0.05]"
-                >
-                  {t('edit.subtitleDedupe')}
-                </button>
-                <button
-                  type="button"
-                  onClick={styleAllSubtitles}
-                  className="h-6 rounded border border-border/60 px-1.5 hover:bg-foreground/[0.05]"
-                >
-                  {t('edit.subtitleStyleAll')}
-                </button>
-                <button
-                  type="button"
-                  onClick={clearAllSubtitles}
-                  className="h-6 rounded border border-border/60 px-1.5 text-muted-foreground hover:bg-foreground/[0.05] hover:text-destructive"
-                >
-                  {t('edit.subtitleClearAll')}
-                </button>
-              </div>
+              {textOverlays.length > 0 ? (
+                <details className="group shrink-0 border-b border-border/50 px-2 py-2 text-[11px]">
+                  <summary className="flex cursor-pointer list-none items-center gap-1 px-0.5 text-[11px] font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                    <span className="transition-transform group-open:rotate-90">▸</span>
+                    {t('edit.subtitleBatch')}
+                  </summary>
+                  <div className="mt-2 space-y-1.5">
+                    <div className="grid grid-cols-2 gap-1">
+                      <input
+                        value={subtitleFrom}
+                        onChange={(event) => setSubtitleFrom(event.target.value)}
+                        placeholder={t('edit.subtitleFrom')}
+                        className={`${inputClass} w-full`}
+                        title={t('edit.subtitleRange')}
+                      />
+                      <input
+                        value={subtitleTo}
+                        onChange={(event) => setSubtitleTo(event.target.value)}
+                        placeholder={t('edit.subtitleTo')}
+                        className={`${inputClass} w-full`}
+                        title={t('edit.subtitleRange')}
+                      />
+                    </div>
+                    <div className="grid grid-cols-[1fr_auto] gap-1">
+                      <input
+                        value={shiftSeconds}
+                        onChange={(event) => setShiftSeconds(event.target.value)}
+                        placeholder={t('edit.subtitleShift')}
+                        className={`${inputClass} w-full`}
+                        title={t('edit.subtitleShift')}
+                      />
+                      <button
+                        type="button"
+                        onClick={shiftAllSubtitles}
+                        className="h-6 rounded border border-border/60 px-1.5 hover:bg-foreground/[0.05]"
+                      >
+                        {t('edit.subtitleShiftApply')}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      <input
+                        value={findText}
+                        onChange={(event) => setFindText(event.target.value)}
+                        placeholder={t('edit.subtitleFind')}
+                        className={`${inputClass} w-full`}
+                      />
+                      <input
+                        value={replaceValue}
+                        onChange={(event) => setReplaceValue(event.target.value)}
+                        placeholder={t('edit.subtitleReplace')}
+                        className={`${inputClass} w-full`}
+                      />
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={replaceAllSubtitles}
+                        className="h-6 rounded border border-border/60 px-1 hover:bg-foreground/[0.05]"
+                      >
+                        {t('edit.subtitleReplaceApply')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={dedupeAllSubtitles}
+                        className="h-6 rounded border border-border/60 px-1 hover:bg-foreground/[0.05]"
+                      >
+                        {t('edit.subtitleDedupe')}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={styleAllSubtitles}
+                        className="h-6 rounded border border-border/60 px-1 hover:bg-foreground/[0.05]"
+                      >
+                        {t('edit.subtitleStyleAll')}
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={clearAllSubtitles}
+                      className="h-6 w-full rounded border border-border/60 px-1.5 text-muted-foreground hover:bg-foreground/[0.05] hover:text-destructive"
+                    >
+                      {t('edit.subtitleClearAll')}
+                    </button>
+                  </div>
+                </details>
+              ) : null}
               <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
+                <div className="flex items-center justify-between px-0.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">
+                  <span>{t('edit.panelLayers')}</span>
+                  <span className="tabular-nums">{textOverlays.length}</span>
+                </div>
                 {textOverlays.length === 0 ? (
                   <div className="px-2 py-6 text-center text-[12px] text-muted-foreground">
                     {t('edit.noOverlays')}
@@ -6899,7 +6961,7 @@ export function EditSurface({
                       <div className="truncate">{overlay.text || t('edit.overlayText')}</div>
                       <div className="text-[11px] tabular-nums text-muted-foreground">
                         {overlay.start.toFixed(2)}s · {overlay.duration.toFixed(2)}s
-                        {overlay.preset ? ` · ${TEXT_PRESETS[overlay.preset].label}` : ''}
+                        {overlay.preset ? ` · ${t(`edit.textPreset.${overlay.preset}`)}` : ''}
                       </div>
                     </div>
                   ))
@@ -6936,57 +6998,56 @@ export function EditSurface({
             </>
           ) : tab === 'graphics' ? (
             <>
-              <div className="flex shrink-0 items-center gap-1 px-2 py-2">
-                <select
-                  value={pipSource}
-                  onChange={(event) => setPipSource(event.target.value)}
-                  className="h-7 min-w-0 flex-1 rounded-md border border-border/60 bg-transparent px-1 text-[12px] outline-none"
-                >
-                  {assets
-                    .filter((src) => VIDEO.test(src) || IMAGE.test(src))
-                    .map((src) => (
-                      <option key={src} value={src}>
-                        {nameOf(src)}
-                      </option>
-                    ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={!pipSource}
-                  onClick={() => addPipOverlay(pipSource)}
-                  className="h-7 shrink-0 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05] disabled:opacity-40"
-                >
-                  + {t('edit.pip')}
-                </button>
-              </div>
-              <div className="flex shrink-0 flex-wrap items-center gap-1 px-2 pb-2">
-                {(
-                  [
-                    ['rect', 'edit.shapeRect'],
-                    ['ellipse', 'edit.shapeEllipse'],
-                    ['line', 'edit.shapeLine'],
-                    ['arrow', 'edit.shapeArrow'],
-                  ] as const
-                ).map(([kind, label]) => (
-                  <button
-                    key={kind}
-                    type="button"
-                    onClick={() => addShapeOverlay(kind)}
-                    className="h-6 rounded border border-border/60 px-1.5 text-[11px] hover:bg-foreground/[0.05]"
+              <PanelSection title={t('edit.pip')}>
+                <div className="flex items-center gap-1">
+                  <select
+                    value={pipSource}
+                    onChange={(event) => setPipSource(event.target.value)}
+                    className="h-7 min-w-0 flex-1 rounded-md border border-border/60 bg-transparent px-1 text-[12px] outline-none"
                   >
-                    + {t(label)}
+                    {assets
+                      .filter((src) => VIDEO.test(src) || IMAGE.test(src))
+                      .map((src) => (
+                        <option key={src} value={src}>
+                          {nameOf(src)}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={!pipSource}
+                    onClick={() => addPipOverlay(pipSource)}
+                    className="h-7 shrink-0 rounded-md border border-border/60 px-2 text-[12px] hover:bg-foreground/[0.05] disabled:opacity-40"
+                  >
+                    {t('edit.add')}
                   </button>
-                ))}
+                </div>
+              </PanelSection>
+              <PanelSection title={t('edit.panelShapes')}>
+                <div className="grid grid-cols-4 gap-1">
+                  {(Object.keys(SHAPE_LABEL_KEYS) as ShapeKind[]).map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => addShapeOverlay(kind)}
+                      className="h-7 rounded-md border border-border/60 px-1 text-[11px] hover:bg-foreground/[0.05]"
+                    >
+                      {t(SHAPE_LABEL_KEYS[kind])}
+                    </button>
+                  ))}
+                </div>
+              </PanelSection>
+              <PanelSection title={t('edit.addMotion')}>
                 <select
                   value=""
                   onChange={(event) => {
                     if (event.target.value) addMotionOverlay(event.target.value)
                   }}
-                  className={`${inputClass} ml-auto w-[110px]`}
+                  className={`${inputClass} w-full`}
                   title={t('edit.addMotion')}
                 >
                   <option value="" disabled>
-                    + {t('edit.addMotion')}
+                    {t('edit.chooseMotion')}
                   </option>
                   {BUILTIN_MOTION_IDS.map((id) => (
                     <option key={id} value={id}>
@@ -6994,11 +7055,15 @@ export function EditSurface({
                     </option>
                   ))}
                 </select>
-              </div>
+              </PanelSection>
               <div className="min-h-0 flex-1 overflow-auto px-2 pb-2">
+                <div className="flex items-center justify-between px-0.5 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">
+                  <span>{t('edit.panelLayers')}</span>
+                  <span className="tabular-nums">{graphicOverlays.length}</span>
+                </div>
                 {graphicOverlays.length === 0 ? (
                   <div className="px-2 py-6 text-center text-[12px] text-muted-foreground">
-                    {t('edit.noPip')}
+                    {t('edit.noGraphics')}
                   </div>
                 ) : (
                   graphicOverlays.map((overlay) => (
@@ -7020,9 +7085,9 @@ export function EditSurface({
                         {overlay.kind === 'media'
                           ? nameOf(overlay.src ?? '')
                           : overlay.kind === 'motion'
-                            ? `Motion · ${overlay.componentId ?? ''}`
+                            ? `${t('edit.addMotion')} · ${(overlay.componentId ?? '').replace(/^builtin\//, '')}`
                             : overlay.kind === 'shape'
-                              ? overlay.shape ?? t('edit.overlayTrack')
+                              ? t(SHAPE_LABEL_KEYS[overlay.shape ?? 'rect'])
                               : nameOf(overlay.src ?? '')}
                       </div>
                       <div className="text-[11px] tabular-nums text-muted-foreground">
@@ -7076,9 +7141,6 @@ export function EditSurface({
 
         {/* Player over its transport bar. */}
         <div ref={playerRef} className="flex min-w-0 flex-1 flex-col bg-background">
-          <div className="flex h-8 shrink-0 items-center border-b border-border/60 px-3 text-[12px] text-muted-foreground">
-            {t('edit.player')}
-          </div>
           <div className="flex min-h-0 flex-1 items-center justify-center bg-black/50 p-3">
             {/* The player is a letterbox: the frame's own shape is decided by the canvas's
                 intrinsic size (the composition's), not by the panel's, so a 9:16 cut in a wide
@@ -7111,7 +7173,10 @@ export function EditSurface({
             </div>
           </div>
 
-          <div className="flex h-12 shrink-0 items-center gap-3 border-t border-border/60 px-3">
+          <div
+            data-nle-transport="true"
+            className="flex h-12 shrink-0 items-center gap-3 border-t border-border/60 px-3"
+          >
             <span className="text-[12px] tabular-nums text-foreground/80">{timecode(playhead, fps)}</span>
             <span className="text-[12px] tabular-nums text-muted-foreground">/ {timecode(total, fps)}</span>
             <div className="mx-auto flex items-center gap-1">
@@ -7178,7 +7243,16 @@ export function EditSurface({
         </div>
 
         {/* Inspector column: the selected clip's transform, effects and transitions. */}
-        <div className="flex w-[232px] shrink-0 flex-col border-l border-border/60">
+        <div
+          data-nle-sheet="right"
+          className={
+            compact
+              ? compactSheet === 'right'
+                ? 'absolute inset-2 z-40 flex flex-col overflow-hidden rounded-xl border border-border bg-background shadow-strong'
+                : 'hidden'
+              : `flex ${sideWidth} shrink-0 flex-col border-l border-border/60`
+          }
+        >
           <div className="flex h-14 shrink-0 items-center justify-between gap-1 border-b border-border/60 px-1">
             {INSPECTOR_TABS.map((entry) => (
               <button
@@ -7192,7 +7266,7 @@ export function EditSurface({
                 }`}
               >
                 {entry.icon}
-                {entry.label}
+                {t(entry.labelKey)}
               </button>
             ))}
           </div>
@@ -7209,7 +7283,7 @@ export function EditSurface({
                     <span className="min-w-0 truncate">Motion · {selectedMotionOverlay.componentId}</span>
                     {selectedMotionOverlay.params ? (
                       <span className="shrink-0 text-[11px] text-muted-foreground">
-                        {Object.keys(selectedMotionOverlay.params).length} 参数
+                        {t('edit.paramCount', { count: Object.keys(selectedMotionOverlay.params).length })}
                       </span>
                     ) : null}
                   </div>
@@ -7240,7 +7314,9 @@ export function EditSurface({
                       </select>
                     </label>
                     {!selectedMotionManifest ? (
-                      <p className="text-muted-foreground">组件 manifest 未找到，检查 templates/{selectedMotionOverlay.componentId}/component.json。</p>
+                      <p className="text-muted-foreground">
+                        {t('edit.motionManifestMissing', { id: selectedMotionOverlay.componentId })}
+                      </p>
                     ) : (
                       declaredMotionParams(selectedMotionManifest).map((def) => {
                         const raw = selectedMotionOverlay.params?.[def.key] ?? def.default
@@ -7492,7 +7568,7 @@ export function EditSurface({
                         {audioClip.generation.params &&
                         Object.keys(audioClip.generation.params).length > 0 ? (
                           <div
-                            className="truncate font-mono text-[10px] text-muted-foreground"
+                            className="truncate font-mono text-[11px] text-muted-foreground"
                             title={JSON.stringify(audioClip.generation.params)}
                           >
                             {JSON.stringify(audioClip.generation.params)}
@@ -7902,7 +7978,7 @@ export function EditSurface({
                               >
                                 {(Object.keys(KEYFRAME_EASINGS) as KeyframeEasing[]).map((easing) => (
                                   <option key={easing} value={easing}>
-                                    {KEYFRAME_EASINGS[easing].label}
+                                    {t(`edit.easing.${easing}`)}
                                   </option>
                                 ))}
                               </select>
@@ -8062,7 +8138,7 @@ export function EditSurface({
                         >
                           {(Object.keys(KEYFRAME_EASINGS) as KeyframeEasing[]).map((easing) => (
                             <option key={easing} value={easing}>
-                              {KEYFRAME_EASINGS[easing].label}
+                              {t(`edit.easing.${easing}`)}
                             </option>
                           ))}
                         </select>
@@ -8087,7 +8163,7 @@ export function EditSurface({
                         <option value="">{t('edit.clipAnimationChoose')}</option>
                         {(Object.keys(CLIP_ANIMATION_PRESETS) as ClipAnimationPreset[]).map((preset) => (
                           <option key={preset} value={preset}>
-                            {CLIP_ANIMATION_PRESETS[preset].label}
+                            {t(`edit.clipAnimationPreset.${preset}`)}
                           </option>
                         ))}
                         <option value="none">{t('edit.clipAnimationNone')}</option>
@@ -8185,7 +8261,7 @@ export function EditSurface({
                             : 'border-border/60 hover:bg-foreground/[0.05]'
                         }`}
                       >
-                        {EFFECT_PRESETS[preset].label}
+                        {t(`edit.effectPreset.${preset}`)}
                       </button>
                     )
                   })}
@@ -8394,7 +8470,14 @@ export function EditSurface({
       </div>
 
       {/* Timeline: toolbar, ruler, track. */}
-      <div className="flex h-[42px] shrink-0 items-center gap-3 border-t border-border/60 bg-foreground/[0.02] px-3">
+      <div
+        data-nle-toolbar="true"
+        className={`flex shrink-0 items-center border-t border-border/60 bg-foreground/[0.02] ${
+          compact
+            ? 'min-h-[42px] flex-wrap gap-x-2 gap-y-1 px-2 py-1'
+            : 'h-[42px] gap-3 px-3'
+        }`}
+      >
         <button
           type="button"
           className="grid h-8 w-8 place-items-center rounded text-muted-foreground hover:bg-foreground/[0.06] disabled:opacity-30"
@@ -8460,7 +8543,7 @@ export function EditSurface({
           onClick={() => commit(addTrack(docRef.current ?? doc, 'graphics'))}
           title={t('edit.addGraphicsTrack')}
         >
-          <Sparkles className="h-4 w-4" />
+          <Shapes className="h-4 w-4" />
         </button>
         <button
           type="button"
@@ -8529,7 +8612,7 @@ export function EditSurface({
             step={4}
             value={pxPerSecond}
             onChange={(event) => setPxPerSecond(Number(event.target.value))}
-            className="h-1 w-28 accent-foreground"
+            className={`h-1 accent-foreground ${compact ? 'w-20' : 'w-28'}`}
           />
           <ZoomIn className="h-3.5 w-3.5" />
         </div>
@@ -8538,11 +8621,18 @@ export function EditSurface({
       {/* The timeline has a height of its own rather than sharing the leftovers: in a short
           panel the player would otherwise take everything and the track would collapse to a
           line — which reads as "there is no timeline". */}
-      <div className="relative flex min-h-[188px] shrink-0 flex-col overflow-hidden" style={{ height: '42%' }}>
+      <div
+        className={`relative flex shrink-0 flex-col overflow-hidden ${compact ? 'min-h-[160px]' : 'min-h-[188px]'}`}
+        style={{ height: compact ? '38%' : '42%' }}
+      >
         <div ref={timelineScrollRef} className="flex min-h-0 flex-1 overflow-auto">
           {/* Track headers: the rows below line up one-for-one with these. Sticky so scrolling the
               timeline right keeps the labels visible instead of sliding them off the surface. */}
-          <div className="sticky left-0 z-30 w-[104px] shrink-0 border-r border-border/60 bg-background">
+          <div
+            className={`sticky left-0 z-30 shrink-0 border-r border-border/60 bg-background ${
+              compact ? 'w-[96px]' : 'w-[104px]'
+            }`}
+          >
             <div className="h-6 border-b border-border/60" />
             {/* The overlay tracks: what is painted above the picture. Later tracks paint above
                 earlier ones, so the stack is drawn top-most first. */}
@@ -8578,7 +8668,7 @@ export function EditSurface({
                     ) : track.kind === 'text' ? (
                       <Type className={`h-3 w-3 shrink-0 ${tone.text}`} />
                     ) : (
-                      <Sparkles className={`h-3 w-3 shrink-0 ${tone.text}`} />
+                      <Shapes className={`h-3 w-3 shrink-0 ${tone.text}`} />
                     )}
                     {renamingTrack === track.id ? (
                       <input
@@ -8902,7 +8992,7 @@ export function EditSurface({
                   style={{ left: second * pxPerSecond }}
                 >
                   {second % 5 === 0 ? (
-                    <span className="absolute bottom-2.5 left-1">
+                    <span className="absolute bottom-2.5 left-2">
                       {`${String(Math.floor(second / 60)).padStart(2, '0')}:${String(second % 60).padStart(2, '0')}`}
                     </span>
                   ) : null}
@@ -9178,7 +9268,7 @@ export function EditSurface({
                       {clip.keyframes?.map((frame) => (
                         <span
                           key={`kf-${frame.time}`}
-                          title={`${frame.time.toFixed(2)}s · ${KEYFRAME_EASINGS[frame.easing ?? 'linear'].label}`}
+                          title={`${frame.time.toFixed(2)}s · ${t(`edit.easing.${frame.easing ?? 'linear'}`)}`}
                           onPointerDown={(event) => event.stopPropagation()}
                           onClick={(event) => {
                             event.stopPropagation()

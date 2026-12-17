@@ -25,6 +25,7 @@ export function createElectronPlatform(opts: ElectronPlatformOptions): PlatformS
     appRootPath: app.isPackaged ? app.getAppPath() : process.cwd(),
     resourcesPath: process.resourcesPath,
     isPackaged: app.isPackaged,
+    downloadsPath: app.getPath('downloads'),
     appVersion: app.getVersion(),
     openExternal: (url) => shell.openExternal(url),
     openPath: (p) => shell.openPath(p).then(() => {}),

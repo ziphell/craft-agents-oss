@@ -259,6 +259,18 @@ describe('剪映 OTIO — content.otio', () => {
       .map((child: any) => child.media_reference.target_url)
     expect(targets).toEqual(['media/a.mp4', 'media/a_2.mp4'])
   })
+
+  test('a cover is declared as an extra image reference and named by material id', () => {
+    const pkg = toJianyingOtio(base(), { uuid: ids(), cover: 'cover.jpg' })
+    const jianying = (pkg.content as Record<string, any>).metadata.jianying
+    expect(typeof jianying.cover).toBe('string')
+    expect(jianying.media_references).toHaveLength(1)
+    const ref = jianying.media_references[0]
+    expect(ref.OTIO_SCHEMA).toBe('ExternalReference.1')
+    expect(ref.target_url).toMatch(/^media\/cover\.jpg$/)
+    expect(ref.metadata.jianying.material_id).toBe(jianying.cover)
+    expect(pkg.media).toContainEqual({ src: 'cover.jpg', destName: 'cover.jpg', zipPath: 'media/cover.jpg' })
+  })
 })
 
 describe('OTIOZ package', () => {

@@ -63,7 +63,8 @@ describe('recording_tool commands', () => {
     expect(help).toContain('recording_tool — a recording on this machine')
     expect(help).toContain('probe <path>')
     expect(help).toContain('frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]')
-    expect(help).toContain('audio <path> --out <file> [--format wav|mp3] [--bitrate <kbps>]')
+    expect(help).toContain('audio <path> --out <file> [--copy] [--format wav|mp3] [--bitrate <kbps>]')
+    expect(help).toContain('strip-audio <path> --out <file>')
     // Asking is another door now, and the decoder's help says so.
     expect(help).toContain('understand_tool')
 
@@ -399,6 +400,60 @@ describe('recording_tool commands', () => {
     const fns = stubFns(async () => ({ durationMs: 0, truncated: false, frames: [] }))
 
     await expect(run('audio demo.mp4', fns)).rejects.toThrow('audio needs --out <file>')
+  })
+
+  it('copies the original audio stream untouched with --copy', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-audio-copy-'))
+    try {
+      const src = join(dir, 'demo.wav')
+      const out = join(dir, 'copy.wav')
+      writeTinyWav(src, 0.5)
+      const fns = stubFns(async () => ({ durationMs: 0, truncated: false, frames: [] }))
+
+      const result = await run(`audio ${src} --out ${out} --copy`, fns)
+
+      expect(result.output).toContain('copied untouched')
+      expect(result.output).toContain('PCM audio')
+      expect(result.output).toContain('mono')
+      expect(result.output).toContain('16 kHz')
+      expect(readFileSync(out).subarray(0, 4).toString('ascii')).toBe('RIFF')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses --copy with --format or --bitrate, and names the container a codec cannot fit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-audio-copy-'))
+    try {
+      const src = join(dir, 'demo.wav')
+      writeTinyWav(src, 0.2)
+      const fns = stubFns(async () => ({ durationMs: 0, truncated: false, frames: [] }))
+
+      await expect(run(`audio ${src} --out ${join(dir, 'a.m4a')} --copy --format mp3`, fns))
+        .rejects.toThrow('--copy keeps the original audio stream')
+      await expect(run(`audio ${src} --out ${join(dir, 'a.m4a')} --copy --bitrate 128`, fns))
+        .rejects.toThrow('--copy keeps the original audio stream')
+      await expect(run(`audio ${src} --out ${join(dir, 'a.mp3')} --copy`, fns))
+        .rejects.toThrow('cannot hold PCM audio')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('removes a video’s sound with strip-audio, refusing a clip with no picture', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-strip-audio-'))
+    try {
+      const src = join(dir, 'demo.wav')
+      const out = join(dir, 'silent.mp4')
+      writeTinyWav(src, 0.2)
+      const fns = stubFns(async () => ({ durationMs: 0, truncated: false, frames: [] }))
+
+      await expect(run('strip-audio', fns)).rejects.toThrow('Which recording?')
+      await expect(run(`strip-audio ${src}`, fns)).rejects.toThrow('strip-audio needs --out <file>')
+      await expect(run(`strip-audio ${src} --out ${out}`, fns)).rejects.toThrow('No video track')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('reads a duration the way a person does', () => {

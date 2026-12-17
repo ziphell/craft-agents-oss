@@ -53,6 +53,7 @@ export function relativeTimelineSrc(dir: string, src: string): string {
 function relativizeForSource(doc: EditDocument, dir: string): EditDocument {
   return {
     ...doc,
+    ...(doc.cover ? { cover: relativeTimelineSrc(dir, doc.cover) } : {}),
     tracks: doc.tracks.map((track) => ({
       ...track,
       clips: track.clips.map((clip) => ({ ...clip, src: relativeTimelineSrc(dir, clip.src) })),

@@ -143,19 +143,22 @@ export interface HandlerDeps<
   creationExport?: (input: {
     workspaceRootPath: string
     path: string
-    target: 'pdf' | 'docx' | 'md' | 'html'
+    target: 'pdf' | 'docx' | 'md'
     outPath: string
   }) => Promise<string>
 
   creationThumbnail?: {
     /** Poster path for this version of the file; null when there is none (and none can be made). */
-    ensure(input: {
-      workspaceRootPath: string
-      path: string
-      format: string
-      mtimeMs: number
-      bytes: number
-    }): Promise<string | null>
+    ensure(
+      input: {
+        workspaceRootPath: string
+        path: string
+        format: string
+        mtimeMs: number
+        bytes: number
+      },
+      options?: { refresh?: boolean },
+    ): Promise<string | null>
     /** Drop posters whose document the index no longer knows — deleted, moved or renamed files. */
     prune(workspaceRootPath: string, livePaths: readonly string[]): void
   }

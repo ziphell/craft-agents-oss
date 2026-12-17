@@ -348,7 +348,7 @@ export interface SourceParseResult {
   ast?: SourceTimelineAst
 }
 
-const TIMELINE_ATTRS = new Set(['width', 'height', 'fps', 'revision'])
+const TIMELINE_ATTRS = new Set(['width', 'height', 'fps', 'revision', 'cover'])
 const STYLE_ATTRS = [
   'font-family',
   'font-size',
@@ -1156,6 +1156,8 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
   }
 
   const resolveSrc = options.resolveSrc ?? ((src: string) => src)
+  const coverAttr = (rootAttrs.cover ?? '').trim()
+  const cover = coverAttr ? resolveSrc(coverAttr) : undefined
 
   const blendAttr = (attrs: Record<string, string>, line: number): BlendMode | undefined => {
     if (attrs.blend === undefined) return undefined
@@ -2331,6 +2333,7 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
     tracks: rawTracks,
     ...(markers.length > 0 ? { markers } : {}),
     ...(masks.length > 0 ? { masks } : {}),
+    ...(cover ? { cover } : {}),
   }
 
   let doc: EditDocument
@@ -2627,7 +2630,8 @@ export function printTimelineSource(doc: EditDocument): string {
   lines.push('')
   lines.push(`<script type="${SOURCE_SCRIPT_TYPE}" id="${SOURCE_SCRIPT_ID}">`)
   const revisionAttr = doc.revision > 0 ? ` revision="${doc.revision}"` : ''
-  lines.push(`<timeline width="${formatNumber(doc.settings.width)}" height="${formatNumber(doc.settings.height)}" fps="${formatNumber(doc.settings.frameRate)}"${revisionAttr}>`)
+  const coverAttr = doc.cover ? ` cover="${escapeAttr(doc.cover)}"` : ''
+  lines.push(`<timeline width="${formatNumber(doc.settings.width)}" height="${formatNumber(doc.settings.height)}" fps="${formatNumber(doc.settings.frameRate)}"${coverAttr}${revisionAttr}>`)
   for (const track of doc.tracks) {
     const trackAttrs: string[] = [`kind="${track.kind}"`]
     if (track.id) trackAttrs.push(`id="${escapeAttr(track.id)}"`)

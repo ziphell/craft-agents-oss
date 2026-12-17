@@ -111,6 +111,7 @@
     "./utils/workspace-slug": "./src/utils/workspace-slug.ts",
     "./validation": "./src/validation/index.ts",
     "./recording/cli-fns": "./src/recording/cli-fns.ts",
+    "./recording/remux": "./src/recording/remux.ts",
     "./recording/sampler-script": "./src/recording/sampler-script.ts",
     "./recording/audio-script": "./src/recording/audio-script.ts",
     "./version": "./src/version/index.ts",

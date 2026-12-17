@@ -6,7 +6,7 @@
  * | source | target | how |
  * | --- | --- | --- |
  * | md / html | docx | the office engine's own `convert` (html2docx) |
- * | md / html | pdf | md → html by the same engine, then the app prints the page |
+ * | md | pdf | md → html by the same engine, then the app prints the page |
  * | docx | md | the Word editor's headless serializer (a window, no app instance) |
  * | docx / xlsx / pptx / pdf | pdf | the editor's own print stylesheet |
  *
@@ -23,12 +23,12 @@
  */
 
 import { BrowserWindow } from 'electron'
-import { existsSync, readFileSync, unlinkSync } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { extensionOf, type CreationExportTarget } from '@craft-agent/shared/office/creation-export'
-import { inlineLocalAssets } from '@craft-agent/shared/office/single-file-html'
 import { executeOfficeToolCommand } from '@craft-agent/shared/agent/office-commands'
 import { exportThroughEditor, writeOfficePdf, type OfficeExportApp } from './office-export'
 
@@ -69,73 +69,73 @@ async function printToPdf(sourcePath: string, outPath: string): Promise<void> {
       margins: { top: 0, bottom: 0, left: 0, right: 0 },
       preferCSSPageSize: true,
     })
-    const { writeFile } = await import('node:fs/promises')
     await writeFile(outPath, pdf)
   } finally {
     if (!win.isDestroyed()) win.destroy()
   }
 }
 
-/**
- * One page, every local asset inlined, written where the person asked.
- *
- * The source is read, rewritten in memory and written to `outPath` — the file being exported keeps
- * its ordinary references, so the agent's own edits to it stay readable. A reference that cannot be
- * resolved is left pointing at what it pointed at, and the caller is told how many.
- */
-async function writeSingleFile(input: CreationExportInput): Promise<string> {
-  const source = await readFile(input.path, 'utf8')
-  const root = dirname(input.path)
-  const result = inlineLocalAssets(source, (reference) => {
-    try {
-      const clean = reference.split(/[?#]/)[0] ?? reference
-      if (!clean) return null
-      const resolved = resolve(root, clean)
-      if (!existsSync(resolved)) return null
-      return { mime: mimeFor(resolved), bytes: new Uint8Array(readFileSync(resolved)) }
-    } catch {
-      return null
-    }
+/** A scratch path in `dir` that keeps `extension`, so the engine picks the right writer. */
+function scratchIn(dir: string, extension: string): string {
+  return join(dir, `.craft-export-${randomUUID()}.${extension}`)
+}
+
+/** Run the office engine's own conversion to `outPath`, failing with its own words. */
+async function runConvert(
+  input: CreationExportInput,
+  to: 'docx' | 'html',
+  outPath: string,
+): Promise<void> {
+  // An array command is read token by token, not as a shell line: paths go in bare. Wrapping
+  // them in quotes would make the quotes part of the path and every conversion would fail.
+  const outcome = await executeOfficeToolCommand({
+    command: ['convert', input.path, '--to', to, '--out', outPath, '--force'],
+    workspaceRootPath: input.workspaceRootPath,
   })
-  await writeFile(input.outPath, result.html, 'utf8')
-  if (result.skipped > 0) {
-    throw new Error(
-      `${result.skipped} reference(s) could not be embedded, so ${basename(input.outPath)} is not ` +
-        'self-contained. It was written and still names them.',
-    )
+  if (!existsSync(outPath)) {
+    throw new Error(`The document engine did not write the ${to} file.\n${outcome.output}`)
   }
-  return input.outPath
 }
 
-/** Enough of a media type for a browser to draw the bytes it is given. */
-function mimeFor(path: string): string {
-  const table: Record<string, string> = {
-    png: 'image/png',
-    jpg: 'image/jpeg',
-    jpeg: 'image/jpeg',
-    gif: 'image/gif',
-    webp: 'image/webp',
-    svg: 'image/svg+xml',
-    avif: 'image/avif',
-    ico: 'image/x-icon',
-    css: 'text/css',
-    js: 'text/javascript',
-    woff: 'font/woff',
-    woff2: 'font/woff2',
-  }
-  return table[(path.split('.').pop() ?? '').toLowerCase()] ?? 'application/octet-stream'
-}
-
-/** Run the office engine's own conversion and answer whether it wrote the file. */
+/**
+ * Convert into a fresh scratch file beside the destination, then move it into place.
+ *
+ * The scratch file is what makes a failed conversion honest: converting straight onto `outPath`
+ * would leave an older export from a previous run sitting there, and the existence check would
+ * report success for a file the engine never wrote.
+ */
 async function convertThroughEngine(
   input: CreationExportInput,
   to: 'docx' | 'html',
   outPath: string,
 ): Promise<void> {
-  const command = ['convert', `"${input.path}"`, '--to', to, '--out', `"${outPath}"`, '--force']
-  await executeOfficeToolCommand({ command, workspaceRootPath: input.workspaceRootPath })
-  if (!existsSync(outPath)) {
-    throw new Error(`The document engine did not write ${outPath}.`)
+  const scratch = scratchIn(dirname(outPath), to)
+  try {
+    await runConvert(input, to, scratch)
+    await rename(scratch, outPath)
+  } finally {
+    await rm(scratch, { force: true }).catch(() => undefined)
+  }
+}
+
+/** Export through the document's own editor, writing to a scratch file before replacing the target. */
+async function exportWithEditor(
+  input: CreationExportInput,
+  app: OfficeExportApp,
+  format: 'pdf' | 'md',
+  outPath: string,
+): Promise<void> {
+  const bytes = new Uint8Array(await readFile(input.path))
+  const scratch = scratchIn(dirname(outPath), format)
+  try {
+    if (format === 'pdf') {
+      await writeOfficePdf({ app, path: input.path, bytes }, scratch)
+    } else {
+      await exportThroughEditor({ app, path: input.path, bytes, format, outPath: scratch })
+    }
+    await rename(scratch, outPath)
+  } finally {
+    await rm(scratch, { force: true }).catch(() => undefined)
   }
 }
 
@@ -151,8 +151,7 @@ export async function exportCreation(input: CreationExportInput): Promise<string
 
   if (input.target === 'pdf') {
     if (officeApp) {
-      const bytes = new Uint8Array(await readFile(input.path))
-      await writeOfficePdf({ app: officeApp, path: input.path, bytes }, input.outPath)
+      await exportWithEditor(input, officeApp, 'pdf', input.outPath)
       return input.outPath
     }
     if (source === 'html' || source === 'htm') {
@@ -160,21 +159,19 @@ export async function exportCreation(input: CreationExportInput): Promise<string
       return input.outPath
     }
     if (source === 'md' || source === 'markdown' || source === 'mdx') {
-      // The engine writes the page; this process prints it. The intermediate is a temp file, since
-      // the conversion's only consumer is the print call right after it.
-      const page = join(input.outPath.replace(/[\\/][^\\/]+$/, ''), `.craft-export-${process.pid}.html`)
+      // The engine writes the page; this process prints it. The page sits beside its source so
+      // relative pictures and stylesheets resolve while printing, and is removed afterwards.
+      const page = scratchIn(dirname(input.path), 'html')
       try {
-        await convertThroughEngine(input, 'html', page)
+        await runConvert(input, 'html', page)
         await printToPdf(page, input.outPath)
       } finally {
-        if (existsSync(page)) unlinkSync(page)
+        await rm(page, { force: true }).catch(() => undefined)
       }
       return input.outPath
     }
     throw new Error(`This host cannot print ${source || 'that format'} to PDF.`)
   }
-
-  if (input.target === 'html') return writeSingleFile(input)
 
   if (input.target === 'docx') {
     if (source === 'md' || source === 'markdown' || source === 'mdx' || source === 'html' || source === 'htm') {
@@ -186,8 +183,8 @@ export async function exportCreation(input: CreationExportInput): Promise<string
 
   // Remaining target: md, which only a Word document produces.
   if (officeApp === 'docs') {
-    const bytes = new Uint8Array(await readFile(input.path))
-    return exportThroughEditor({ app: 'docs', path: input.path, bytes, format: 'md', outPath: input.outPath })
+    await exportWithEditor(input, 'docs', 'md', input.outPath)
+    return input.outPath
   }
   throw new Error(`Only a Word document becomes markdown.`)
 }

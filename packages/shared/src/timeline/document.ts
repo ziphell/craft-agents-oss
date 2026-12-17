@@ -399,6 +399,11 @@ export interface EditDocument {
   markers?: EditMarker[]
   /** Shape masks, each tied to one clip. They are kept here so a clip can carry several. */
   masks?: EditMask[]
+  /**
+   * Library cover image: path to an image (usually `cover.jpg` inside the bundle, or absolute).
+   * Omitted means the first frame is the cover.
+   */
+  cover?: string
 }
 
 export const DEFAULT_SETTINGS: EditSettings = { width: 1920, height: 1080, frameRate: 30 }
@@ -478,6 +483,15 @@ export function clipSourceTime(clip: ClipTiming, offset: number): number {
 
 const id = (prefix: string) =>
   `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+
+/** Set or clear the cut's cover image. `null` returns to the first-frame default. */
+export function setCover(doc: EditDocument, cover: string | null): EditDocument {
+  if (!cover) {
+    const { cover: _removed, ...rest } = doc
+    return rest
+  }
+  return { ...doc, cover }
+}
 
 export const emptyDocument = (name: string, settings: EditSettings = DEFAULT_SETTINGS): EditDocument => ({
   schemaVersion: 3,
@@ -606,6 +620,31 @@ export function videoClipAt(doc: EditDocument, time: number): ClipPlacement | nu
     if (found) return found
   }
   return null
+}
+
+/**
+ * The earliest moment that actually shows a picture: a clip on a visible video track, else a
+ * visible caption/title/graphics overlay, else 0.
+ *
+ * A cut whose first video clip starts a few seconds in would otherwise have a black "first frame"
+ * at 0 — the cover skips queued empty head and captures the first picture instead.
+ */
+export function firstPictureTime(doc: EditDocument): number {
+  let earliest = Number.POSITIVE_INFINITY
+  for (const track of doc.tracks) {
+    if (track.kind !== 'video' || track.hidden) continue
+    for (const clip of track.clips) {
+      if (clip.duration > 0 && clip.start < earliest) earliest = clip.start
+    }
+  }
+  if (Number.isFinite(earliest)) return Math.max(0, earliest)
+  for (const track of doc.tracks) {
+    if (!isItemTrackKind(track.kind) || track.hidden) continue
+    for (const item of track.items) {
+      if (item.duration > 0 && item.start < earliest) earliest = item.start
+    }
+  }
+  return Number.isFinite(earliest) ? Math.max(0, earliest) : 0
 }
 
 /**
@@ -1378,6 +1417,8 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
         .filter((mask): mask is EditMask => !!mask && clipIds.has(mask.clipId))
     : []
 
+  const cover = typeof value.cover === 'string' && value.cover.trim() ? value.cover.trim() : undefined
+
   return {
     schemaVersion: 3,
     revision: Math.max(0, Number(value.revision) || 0),
@@ -1386,6 +1427,7 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
     tracks,
     ...(markers.length ? { markers } : {}),
     ...(masks.length ? { masks } : {}),
+    ...(cover ? { cover } : {}),
   }
 }
 

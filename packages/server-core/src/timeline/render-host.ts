@@ -183,15 +183,19 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
   let sequence = 0
   const keepFinishedMs = 60 * 60 * 1000
 
+  const isActive = (job: TimelineExportJob): boolean =>
+    job.status === 'queued' || job.status === 'running'
+
   const prune = (now: number): void => {
     for (const [id, job] of jobs) {
-      if (job.status !== 'running' && job.completedAt && now - job.completedAt > keepFinishedMs) jobs.delete(id)
+      if (!isActive(job) && job.completedAt && now - job.completedAt > keepFinishedMs) jobs.delete(id)
     }
   }
 
   /** One row in the table, plus the handle that can stop it. */
   const begin = (input: {
     sessionId?: string
+    workspaceId?: string
     name?: string
     outPath: string
     container: ExportContainer
@@ -202,6 +206,7 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
     const job: TimelineExportJob = {
       id: `export-${now.toString(36)}-${sequence.toString(36)}`,
       sessionId: input.sessionId ?? '',
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       name: input.name ?? basename(input.outPath),
       outPath: input.outPath,
       container: input.container,
@@ -308,7 +313,7 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
      * Same table and same launcher as `start`; the only difference is that this side did not need
      * the document. It is the hub's answer to the RPC door — no host falls back to another.
      */
-    startPlan(input: TimelineExportPlanJobInput): void {
+    startPlan(input: TimelineExportPlanJobInput): TimelineExportJob {
       const { job, controller } = begin(input)
       void (async () => {
         let outcome: { ok: boolean; cancelled: boolean; end?: number; message?: string }
@@ -334,6 +339,7 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
           /* the tab may be gone; the file is not */
         }
       })()
+      return { ...job }
     },
 
     status(id: string): TimelineExportJob | null {
@@ -350,7 +356,7 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
 
     cancel(id: string): boolean {
       const job = jobs.get(id.trim())
-      if (!job || job.status !== 'running') return false
+      if (!job || !isActive(job)) return false
       const controller = controllers.get(id.trim())
       if (!controller) return false
       controller.abort()

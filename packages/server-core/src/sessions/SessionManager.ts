@@ -10205,6 +10205,11 @@ export class SessionManager implements ISessionManager {
     const sessionId = managed.id
     const { silent, abortReason, queuedTexts } = opts
 
+    // Deliver text that was still in the delta batch before the interruption event:
+    // the renderer closes the open assistant message on `interrupted`, so a batch
+    // flushed afterwards would open a second message (a stray fragment card).
+    this.flushDelta(sessionId, managed.workspace.id)
+
     // Signal intent to stop - let the event loop drain remaining events before clearing isProcessing
     // This prevents losing in-flight messages after soft interrupt
     managed.stopRequested = true

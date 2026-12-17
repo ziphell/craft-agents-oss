@@ -273,6 +273,7 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
   content: Record<string, unknown>
   meta: Record<string, unknown>
   media: Array<{ srcPath: string; destName: string }>
+  coverPath?: string
 }): Promise<{ ok: boolean; path?: string; message?: string; code?: string }> =>
   ipcRenderer.invoke('edit-jianying:install', request)
 

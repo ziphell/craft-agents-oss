@@ -19,7 +19,7 @@ import * as React from 'react'
 import { useAtom, useAtomValue } from 'jotai'
 import {
   AlertTriangle,
-  AppWindow,
+  BookOpen,
   Bot,
   Braces,
   FileCode2,
@@ -29,12 +29,10 @@ import {
   FileAudio,
   FileVideo,
   Image as ImageIcon,
-  ExternalLink,
   FolderOpen,
-  MessageSquarePlus,
+  MessageSquare,
   MoreHorizontal,
   Presentation,
-  Copy,
   Download,
   History,
   RefreshCw,
@@ -49,7 +47,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
-import { formatDistanceToNowStrict, type Locale } from 'date-fns'
 import { toast } from 'sonner'
 import { useTranslation } from 'react-i18next'
 import {
@@ -81,7 +78,6 @@ import {
 } from '@/components/app-shell/ProjectMultiSelectFilter'
 import { useCreations } from '@/hooks/useCreations'
 import { useInView } from '@/hooks/useInView'
-import { shortTimeLocale } from '@/utils/session'
 import type { Creation, CreationFormat } from '@craft-agent/shared/creations/types'
 import { exportTargetsFor, type CreationExportTarget } from '@craft-agent/shared/office/creation-export'
 
@@ -153,21 +149,6 @@ function formatBytes(bytes: number): string {
 }
 
 /**
- * A library is read by recency, so this is the only date a card carries.
- *
- * `date-fns` + `shortTimeLocale` is the app's own localisation of relative time (the cards
- * use it), which is why this is four lines rather than a formatter and a try/catch: the locale the
- * rest of the UI uses is already resolved here.
- */
-function relativeTime(at: number, locale: Locale): string {
-  return formatDistanceToNowStrict(new Date(at), {
-    locale: shortTimeLocale as Locale,
-    roundingMethod: 'floor',
-    addSuffix: true,
-  })
-}
-
-/**
  * Posters already in hand, by document version.
  *
  * A card is unmounted by every filter change — and by leaving the library — and its poster state goes
@@ -203,7 +184,8 @@ function rememberPoster(key: string, dataUrl: string): void {
 function usePoster(
   workspaceId: string | null | undefined,
   creation: Creation,
-): { posterUrl: string | null; ref: React.RefObject<HTMLDivElement> } {
+): { posterUrl: string | null; ref: React.RefObject<HTMLDivElement>; refreshPoster: () => void } {
+  const { t } = useTranslation()
   const [ref, inView] = useInView<HTMLDivElement>({ rootMargin: '200px' })
   const [posterUrl, setPosterUrl] = React.useState<string | null>(
     () => posterCache.get(posterKey(creation)) ?? null,
@@ -233,15 +215,47 @@ function usePoster(
     // The version is in the key, so an edit is a different request.
   }, [inView, workspaceId, creation.path, creation.format, creation.exists, creation.mtimeMs, creation.bytes])
 
-  return { posterUrl, ref }
+  /** Manual refresh: re-capture this work's poster, bypassing the cached picture and failure gate. */
+  const refreshPoster = React.useCallback(() => {
+    if (!workspaceId || !POSTER_FORMATS.has(creation.format) || !creation.exists) return
+    const key = posterKey(creation)
+    void window.electronAPI
+      .getCreationThumbnail(workspaceId, creation.path, true)
+      .then((result) => {
+        if (!result?.dataUrl) {
+          toast.error(t('creations.posterRefreshFailed'))
+          return
+        }
+        rememberPoster(key, result.dataUrl)
+        setPosterUrl(result.dataUrl)
+        toast.success(t('creations.posterRefreshed'))
+      })
+      .catch((error: unknown) => {
+        toast.error(error instanceof Error ? error.message : t('creations.posterRefreshFailed'))
+      })
+  }, [workspaceId, creation.path, creation.format, creation.exists, creation.mtimeMs, creation.bytes, t])
+
+  return { posterUrl, ref, refreshPoster }
 }
 
 /** One action in a card's menu — the same object feeds both menus. */
 interface CreationAction {
   id: string
-  icon: React.ComponentType<{ className?: string }>
+  /** Omitted for an action whose meaning is already carried by a sibling row; the row keeps the
+   *  icon column with a transparent placeholder. */
+  icon?: React.ComponentType<{ className?: string }>
   label: string
   onSelect: () => void
+}
+
+/**
+ * A transparent icon that keeps the column for a row without one.
+ *
+ * It has to be a real `<svg>`: the shared alignment rule in `index.css` pads rows whose first child
+ * is not an svg, so a `<span>` spacer would be treated as an icon-less row and shifted twice.
+ */
+function IconPlaceholder() {
+  return <svg aria-hidden className="h-3.5 w-3.5 shrink-0" />
 }
 
 /**
@@ -255,7 +269,7 @@ function ActionItems({ actions, Item }: { actions: CreationAction[]; Item: React
     <>
       {actions.map((action) => (
         <Item key={action.id} onClick={action.onSelect}>
-          <action.icon aria-hidden />
+          {action.icon ? <action.icon aria-hidden /> : <IconPlaceholder />}
           {action.label}
         </Item>
       ))}
@@ -299,7 +313,24 @@ export const CreationCard = React.memo(function CreationCard({
   const Icon = meta.icon
   const origin = creation.last
   const gone = !creation.exists
-  const { posterUrl, ref } = usePoster(workspaceId, creation)
+  // Split "report.final.md" into stem + extension for the title line.
+  const dot = creation.title.lastIndexOf('.')
+  const stem = dot > 0 ? creation.title.slice(0, dot) : creation.title
+  const extension = dot > 0 ? creation.title.slice(dot) : ''
+  const projects = useAtomValue(projectsAtom)
+  // A work names its projects by slug; the card shows the same name as the filter above it.
+  // Falls back to the slug when the project was deleted after the work was made.
+  const projectName = React.useMemo(() => {
+    const slug = creation.projectSlugs[0]
+    if (!slug) return null
+    const match = projects.find((item) => item.config.slug === slug)
+    return match?.config.name ?? slug
+  }, [creation.projectSlugs, projects])
+  // Saying "conversation" on a work that has no project repeats the "From …" line below it, so
+  // the place is only spelled out when it means something the source line cannot say.
+  const placeLabel = creation.place === 'external' ? t('creations.placeOther') : null
+  const sourceName = origin?.sessionName || t('creations.untitledSession')
+  const { posterUrl, ref, refreshPoster } = usePoster(workspaceId, creation)
   const [menuOpen, setMenuOpen] = React.useState(false)
 
   const [versionsOpen, setVersionsOpen] = React.useState(false)
@@ -378,11 +409,14 @@ export const CreationCard = React.memo(function CreationCard({
    * with a "more" menu (what every row in settings does). Both are fed from this array, so an
    * action added once appears in both — the alternative is two lists that drift.
    */
+  // Icons mark the kinds of action (open, refresh, jump to source, versions, export, hand off);
+  // the other ways to open the same file — its own window, the system app, its folder, its path —
+  // share the "open" icon's column with an empty placeholder instead of repeating similar marks.
   const actions: CreationAction[] = [
-    { id: 'open', icon: FolderOpen, label: t('common.open'), onSelect: () => onOpen(creation) },    { id: 'window', icon: AppWindow, label: t('creations.openInWindow'), onSelect: openInWindow },
+    { id: 'open', icon: BookOpen, label: t('creations.preview'), onSelect: () => onOpen(creation) },
+    { id: 'window', label: t('creations.openInWindow'), onSelect: openInWindow },
     {
       id: 'external',
-      icon: ExternalLink,
       label: t('creations.openExternal'),
       onSelect: () => void window.electronAPI.openFile(creation.path),
     },
@@ -392,26 +426,28 @@ export const CreationCard = React.memo(function CreationCard({
       label: t('creations.showInFolder'),
       onSelect: () => void window.electronAPI.showInFolder(creation.path),
     },
-    { id: 'copy', icon: Copy, label: t('creations.copyPath'), onSelect: copyPath },
+    { id: 'copy', label: t('creations.copyPath'), onSelect: copyPath },
+    ...(POSTER_FORMATS.has(creation.format) && creation.exists
+      ? [{ id: 'refresh-poster', icon: RefreshCw, label: t('creations.refreshPoster'), onSelect: refreshPoster }]
+      : []),
     // A file found on disk belongs to the folder it sits in; only one with a conversation behind
     // it has somewhere to jump to.
     ...(origin?.sessionId
-      ? [{ id: 'source', icon: MessageSquarePlus, label: t('creations.openSource'), onSelect: () => onOpenSource(creation) }]
+      ? [{ id: 'source', icon: MessageSquare, label: t('creations.openSource'), onSelect: () => onOpenSource(creation) }]
       : []),
     ...(gone
       ? []
       : [{ id: 'versions', icon: History, label: t('creations.versions'), onSelect: () => void openVersions() }]),
-    ...exportTargetsFor(creation.path).map<CreationAction>((target) => ({
+    ...exportTargetsFor(creation.path).map<CreationAction>((target, index) => ({
       id: `export-${target}`,
-      icon: Download,
+      // One download mark for the export group; the rest of the targets keep the column empty.
+      icon: index === 0 ? Download : undefined,
       label:
         target === 'pdf'
           ? t('creations.exportPdf')
           : target === 'docx'
             ? t('creations.exportDocx')
-            : target === 'html'
-              ? t('creations.exportHtml')
-              : t('creations.exportMd'),
+            : t('creations.exportMd'),
       onSelect: () => runExport(target),
     })),
     ...(onHandOff && !gone
@@ -424,7 +460,17 @@ export const CreationCard = React.memo(function CreationCard({
     <ContextMenu>
       <ContextMenuTrigger asChild>
     <div
-      className="group relative flex flex-col overflow-hidden rounded-[10px] border border-border/60 bg-card text-left shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all duration-150 hover:border-border hover:shadow-[0_2px_10px_rgba(0,0,0,0.06)]"
+      // The whole card is the way in. The title and menu are still real buttons for keyboard and
+      // screen readers, so a click that started on one of them is left to that button.
+      onClick={(event) => {
+        if ((event.target as HTMLElement).closest('button, [role="button"]')) return
+        onOpen(creation)
+      }}
+      className={cn(
+        'group relative flex cursor-pointer flex-col overflow-hidden rounded-[10px] border border-border/60 bg-card text-left shadow-minimal transition-all duration-150',
+        'hover:border-border hover:shadow-middle',
+        gone && 'opacity-90',
+      )}
     >
       {/* The picture is one way in; the title is the other. Two buttons rather than one wrapping
           both, because the menu belongs *beside the title* and a button cannot contain one. The
@@ -434,11 +480,12 @@ export const CreationCard = React.memo(function CreationCard({
         onClick={() => onOpen(creation)}
         tabIndex={-1}
         aria-label={creation.title}
-        className="block w-full text-left"
+        className="block w-full cursor-pointer text-left"
       >
-        {/* Poster. Its absence is a badge, never a hole: not every format has a picture.
-            16:9 is the poster's own shape, so a deck's card is exactly its page — and a document's
-            card is the top of its page at full width, not a page shrunk into a letterbox. */}
+        {/* Poster. Laid out at its own ratio, full width, pinned to the top — the 16:9 box clips
+            the rest. Not stretched into the box with `object-cover`: that made Chromium sample the
+            picture at a size and ratio that belong to the box (both fractional), and the result
+            reads as jaggies at 1× DPI. */}
         <div
           ref={ref}
           className="relative aspect-video w-full overflow-hidden border-b border-border/50 bg-muted/40"
@@ -450,21 +497,24 @@ export const CreationCard = React.memo(function CreationCard({
               aria-hidden
               loading="lazy"
               decoding="async"
-              // Full width, its own height, pinned to the top — the 16:9 box clips the rest. Not
-              // stretched into the box with `object-cover`: that made Chromium sample the picture
-              // at a size and ratio that belong to the box (both fractional), and the result reads
-              // as jaggies at 1× DPI. Laid out at its own ratio it is one plain downscale.
-              className="absolute inset-x-0 top-0 h-auto w-full"
+              draggable={false}
+              // A hair of scale on hover is the whole hover cue — enough to signal the card is
+              // pressable without dimming the work itself.
+              className="absolute inset-x-0 top-0 h-auto w-full origin-top transition-transform duration-300 ease-out group-hover:scale-[1.03]"
             />
           ) : (
             <div className="absolute inset-0 flex items-center justify-center">
-              <Icon className={cn('h-7 w-7 opacity-40', meta.tint)} aria-hidden />
+              <Icon
+                className={cn('h-7 w-7 opacity-40 transition-opacity duration-200 group-hover:opacity-60', meta.tint)}
+                aria-hidden
+              />
             </div>
           )}
-          {/* Format reads like a label at the bottom of the picture. */}
-          <span className="absolute bottom-1.5 left-2 rounded-[4px] bg-background/85 px-1.5 py-0.5 text-[9.5px] font-medium uppercase tracking-wide text-muted-foreground backdrop-blur">
-            {creation.format}
-          </span>
+          {!gone && (
+            <span className="pointer-events-none absolute bottom-1.5 left-2 rounded-[4px] bg-background/85 px-1.5 py-0.5 text-[9.5px] font-medium uppercase tracking-wide text-muted-foreground backdrop-blur">
+              {creation.format}
+            </span>
+          )}
           {gone && (
             <span className="absolute inset-0 flex items-center justify-center bg-background/70 text-[11px] font-medium text-muted-foreground">
               {t('creations.gone')}
@@ -473,74 +523,72 @@ export const CreationCard = React.memo(function CreationCard({
         </div>
       </button>
 
-      <div className="flex min-w-0 items-start gap-1.5 pr-2">
-        <button
-          type="button"
-          onClick={() => onOpen(creation)}
-          className="flex min-w-0 flex-1 flex-col gap-1 py-2.5 pl-3.5 text-left"
-        >
-          <span className="truncate text-[12.5px] font-medium leading-snug text-foreground" title={creation.path}>
-            {creation.title}
-          </span>
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            {/* The project, when the work belongs to one — the same fact the chips filter on, so the
-                card and the row above it cannot disagree. Only a work that belongs to no project
-                falls back to saying where it came from. */}
-            <span className="truncate">
-              {creation.projectSlugs[0] ??
-                (creation.place === 'session' ? t('creations.placeSession') : t('creations.placeOther'))}
+      <div className="flex min-w-0 flex-1 flex-col px-3.5 pb-3 pt-2.5">
+        <div className="flex min-w-0 items-start gap-1">
+          <button
+            type="button"
+            onClick={() => onOpen(creation)}
+            title={creation.path}
+            className="min-w-0 flex-1 cursor-pointer rounded-[4px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          >
+            {/* The extension stays out of the truncating overflow, so a long file name can never
+                hide the format. */}
+            <span className="flex min-w-0 items-baseline text-[12.5px] font-medium leading-snug text-foreground">
+              <span className="truncate">{stem}</span>
+              {extension && <span className="shrink-0">{extension}</span>}
             </span>
-            <span aria-hidden>·</span>
-            <span className="shrink-0">{gone ? '—' : formatBytes(creation.bytes)}</span>
-            <span className="ml-auto shrink-0">
-              {relativeTime(creation.mtimeMs || 0, shortTimeLocale as Locale)}
-            </span>
-          </div>
-        </button>
+          </button>
 
-        {/* The menu sits at the title's right edge — on hover, while it is open, and always where
-            hover does not exist. */}
-        <div
-          data-touch-reveal="true"
-          className={cn(
-            'shrink-0 pt-2 transition-opacity',
-            menuOpen ? 'opacity-100' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100',
+          {/* The menu sits at the title's right edge — on hover, while it is open, and always
+              where hover does not exist. */}
+          <div
+            data-touch-reveal="true"
+            className={cn(
+              '-mr-1 -mt-0.5 shrink-0 transition-opacity',
+              menuOpen ? 'opacity-100' : 'opacity-0 focus-within:opacity-100 group-hover:opacity-100',
+            )}
+          >
+            <DropdownMenu modal onOpenChange={setMenuOpen}>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={t('creations.more')}
+                  title={t('creations.more')}
+                  className="cursor-pointer rounded-[6px] p-1 text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 data-[state=open]:bg-foreground/[0.06]"
+                >
+                  <MoreHorizontal className="h-3.5 w-3.5" aria-hidden />
+                </button>
+              </DropdownMenuTrigger>
+              <StyledDropdownMenuContent align="end">
+                <DropdownMenuProvider>
+                  <ActionItems actions={actions} Item={StyledDropdownMenuItem} />
+                </DropdownMenuProvider>
+              </StyledDropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+
+        {/* One meta line: both halves are context — the conversation it came from on the left, the
+            project it belongs to on the right. File size is left off the card: it is the least
+            useful fact when scanning works, and squeezing it in would mix two kinds of information. */}
+        <div className="mt-1 flex min-h-[16px] min-w-0 items-center justify-between gap-2 text-[11px] leading-4 text-muted-foreground">
+          {origin?.sessionId ? (
+            <button
+              type="button"
+              onClick={() => onOpenSource(creation)}
+              title={t('creations.openSource')}
+              className="flex min-w-0 cursor-pointer items-center rounded-[4px] text-left text-[11px] leading-4 text-muted-foreground transition-colors hover:text-foreground focus-visible:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+            >
+              <span className="truncate">{t('creations.fromSession', { name: sourceName })}</span>
+            </button>
+          ) : (
+            <span />
           )}
-        >
-          <DropdownMenu modal onOpenChange={setMenuOpen}>
-            <DropdownMenuTrigger asChild>
-              <div
-                role="button"
-                tabIndex={0}
-                aria-label={t('creations.more')}
-                title={t('creations.more')}
-                className="cursor-pointer rounded-[6px] p-1 text-muted-foreground transition-colors hover:bg-foreground/[0.06] hover:text-foreground data-[state=open]:bg-foreground/[0.06]"
-              >
-                <MoreHorizontal className="h-3.5 w-3.5" aria-hidden />
-              </div>
-            </DropdownMenuTrigger>
-            <StyledDropdownMenuContent align="end">
-              <DropdownMenuProvider>
-                <ActionItems actions={actions} Item={StyledDropdownMenuItem} />
-              </DropdownMenuProvider>
-            </StyledDropdownMenuContent>
-          </DropdownMenu>
+          {(projectName || placeLabel) && (
+            <span className="max-w-[45%] shrink-0 truncate">{projectName ?? placeLabel}</span>
+          )}
         </div>
       </div>
-
-      {/* A file found on disk belongs to the folder it sits in; only one with a session behind it
-          has a conversation to open. */}
-      {origin?.sessionId && (
-        <button
-          type="button"
-          onClick={() => onOpenSource(creation)}
-          title={t('creations.openSource')}
-          className="flex items-center gap-1.5 border-t border-border/50 px-3.5 py-1.5 text-left text-[11px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
-        >
-          <MessageSquarePlus className="h-3 w-3 shrink-0" aria-hidden />
-          <span className="truncate">{origin.sessionName ?? origin.sessionId}</span>
-        </button>
-      )}
 
     </div>
       </ContextMenuTrigger>
@@ -756,16 +804,18 @@ export function CreationsHome() {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-baseline gap-3 px-6 pt-6">
-        <h1 className="text-[15px] font-semibold text-foreground">{t('creations.title')}</h1>
-        <span className="text-[11.5px] text-muted-foreground">
-          {t('creations.subtitle', { works: all.length, sessions: sessionCount })}
-        </span>
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-6 @max-[33.5rem]/panel:px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <h1 className="truncate text-[14px] font-semibold text-foreground">{t('creations.title')}</h1>
+          <span className="truncate text-[12px] text-muted-foreground">
+            {t('creations.subtitle', { works: all.length, sessions: sessionCount })}
+          </span>
+        </div>
         <button
           type="button"
           onClick={() => void refresh()}
           title={t('creations.refresh')}
-          className="ml-auto inline-flex items-center gap-1.5 rounded-[7px] px-2 py-1 text-[11.5px] text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-[8px] px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-foreground/[0.04] hover:text-foreground"
         >
           <RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} aria-hidden />
           {t('creations.refresh')}

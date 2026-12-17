@@ -160,7 +160,7 @@ export default function ToolsSettingsPage() {
   return (
     <div className="h-full flex flex-col">
       <PanelHeader
-        title={t("settings.tools.title", "Tools")}
+        title={t("settings.tools.title")}
         actions={<HeaderMenu route={routes.view.settings("tools")} />}
       />
       <div className="flex-1 min-h-0 mask-fade-y">
@@ -171,7 +171,7 @@ export default function ToolsSettingsPage() {
             <div className="space-y-14">
               <div className="space-y-8">
                 {/* Browser */}
-                <SettingsSection title={t("settings.browser.title", "Browser")}>
+                <SettingsSection title={t("settings.browser.title")}>
                   <SettingsCard>
                     <SettingsToggle
                       label={t("settings.tools.builtInBrowser")}
@@ -184,10 +184,9 @@ export default function ToolsSettingsPage() {
 
                 {/* Profiles */}
                 <SettingsSection
-                  title={t("settings.browser.profiles", "Profiles")}
+                  title={t("settings.browser.profiles")}
                   description={t(
                     "settings.browser.profilesDesc",
-                    "Each profile keeps its own sign-ins, so the same site can be signed in to different accounts. A workspace or conversation chooses which one to use.",
                   )}
                 >
                   <SettingsCard>
@@ -221,7 +220,6 @@ export default function ToolsSettingsPage() {
                                     className="h-8 w-8 inline-flex items-center justify-center rounded-md hover:bg-foreground/[0.05]"
                                     aria-label={t(
                                       "settings.browser.save",
-                                      "Save",
                                     )}
                                   >
                                     <Check className="h-4 w-4" />
@@ -232,7 +230,6 @@ export default function ToolsSettingsPage() {
                                     className="h-8 w-8 inline-flex items-center justify-center rounded-md hover:bg-foreground/[0.05]"
                                     aria-label={t(
                                       "settings.browser.cancel",
-                                      "Cancel",
                                     )}
                                   >
                                     <X className="h-4 w-4" />
@@ -247,7 +244,6 @@ export default function ToolsSettingsPage() {
                                     <span className="shrink-0 rounded-[4px] bg-foreground/[0.06] px-1.5 py-0.5 text-[10px] text-foreground/60">
                                       {t(
                                         "settings.browser.builtIn",
-                                        "Built-in",
                                       )}
                                     </span>
                                   )}
@@ -262,7 +258,6 @@ export default function ToolsSettingsPage() {
                                         className="h-8 w-8 inline-flex items-center justify-center rounded-md text-foreground/60 hover:bg-foreground/[0.05] hover:text-foreground"
                                         aria-label={t(
                                           "settings.browser.rename",
-                                          "Rename",
                                         )}
                                       >
                                         <Pencil className="h-3.5 w-3.5" />
@@ -275,7 +270,6 @@ export default function ToolsSettingsPage() {
                                         className="h-8 w-8 inline-flex items-center justify-center rounded-md text-foreground/60 hover:bg-foreground/[0.05] hover:text-foreground"
                                         aria-label={t(
                                           "settings.browser.delete",
-                                          "Delete",
                                         )}
                                       >
                                         <Trash2 className="h-3.5 w-3.5" />
@@ -297,13 +291,11 @@ export default function ToolsSettingsPage() {
                                 <p className="text-[12px] font-medium text-destructive">
                                   {t(
                                     "settings.browser.confirmDelete",
-                                    "Delete?",
                                   )}
                                 </p>
                                 <p className="mt-1 text-[12px] text-foreground/70">
                                   {t(
                                     "settings.browser.deleteNote",
-                                    "Deleting it keeps its sign-ins on this computer. Workspaces or conversations still using it will switch to Default.",
                                   )}
                                 </p>
                                 <div className="mt-2 flex justify-end gap-2">
@@ -313,14 +305,14 @@ export default function ToolsSettingsPage() {
                                     onClick={() => setConfirmingDeleteId(null)}
                                     className="h-8 rounded-md border border-border px-2.5 text-[13px] hover:bg-foreground/[0.03]"
                                   >
-                                    {t("settings.browser.cancel", "Cancel")}
+                                    {t("settings.browser.cancel")}
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => void remove(profile.id)}
                                     className="h-8 rounded-md bg-destructive/10 px-2.5 text-[13px] text-destructive hover:bg-destructive/15"
                                   >
-                                    {t("settings.browser.delete", "Delete")}
+                                    {t("settings.browser.delete")}
                                   </button>
                                 </div>
                               </div>
@@ -339,7 +331,6 @@ export default function ToolsSettingsPage() {
                         }}
                         placeholder={t(
                           "settings.browser.namePlaceholder",
-                          "Profile name",
                         )}
                         className="flex-1 min-w-0 h-8 rounded-md border border-border bg-background px-2 text-sm"
                       />
@@ -350,7 +341,7 @@ export default function ToolsSettingsPage() {
                         className="h-8 inline-flex items-center gap-1 rounded-md border border-border px-2.5 text-[13px] disabled:opacity-40 hover:bg-foreground/[0.03]"
                       >
                         <Plus className="h-3.5 w-3.5" />
-                        {t("settings.browser.addProfile", "New profile")}
+                        {t("settings.browser.addProfile")}
                       </button>
                     </div>
 
@@ -364,7 +355,7 @@ export default function ToolsSettingsPage() {
               </div>
 
               {/* Desktop control */}
-              <SettingsSection title={t("settings.desktop.title", "Computer control")}>
+              <SettingsSection title={t("settings.desktop.title")}>
                 <SettingsCard>
                   <SettingsToggle
                     label={t("settings.tools.desktopControl")}
@@ -381,7 +372,7 @@ export default function ToolsSettingsPage() {
 
               {/* Android phone */}
               <SettingsSection
-                title={t("settings.android.title", "Android phone")}
+                title={t("settings.android.title")}
               >
                 <SettingsCard>
                   <SettingsToggle

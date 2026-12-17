@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  MasteringMeter,
   audioRms,
   gateGainAt,
   gateWindowCurve,
@@ -37,5 +38,34 @@ describe('mastering — even loudness and a noise gate', () => {
     expect(window.length).toBe(26)
     expect(window[0]).toBeCloseTo(gateGainAt(curve, 0), 5)
     expect(window[window.length - 1]).toBeCloseTo(gateGainAt(curve, 0.5), 5)
+  })
+
+  test('the streaming meter matches the whole-buffer measurement chunk for chunk', () => {
+    const sampleRate = 44100
+    const frames = Math.round(1.234 * sampleRate)
+    const left = new Float32Array(frames)
+    const right = new Float32Array(frames)
+    for (let index = 0; index < frames; index += 1) {
+      const seconds = index / sampleRate
+      const level = seconds < 0.4 ? 0.001 : seconds < 0.9 ? 0.25 : 0.02
+      left[index] = Math.sin(2 * Math.PI * 330 * seconds) * level
+      right[index] = Math.cos(2 * Math.PI * 550 * seconds) * level * 0.8
+    }
+    const expectedCurve = noiseGateCurve([left, right], sampleRate)
+    const expectedRms = audioRms([left, right])
+
+    for (const chunkFrames of [1, 137, 1024, 4096]) {
+      const meter = new MasteringMeter(sampleRate)
+      for (let start = 0; start < frames; start += chunkFrames) {
+        const end = Math.min(frames, start + chunkFrames)
+        meter.add([left.subarray(start, end), right.subarray(start, end)], start)
+      }
+      const { rms, gate } = meter.finish()
+      expect(rms).toBeCloseTo(expectedRms, 10)
+      expect(gate.length).toBe(expectedCurve.length)
+      for (let index = 0; index < gate.length; index += 1) {
+        expect(gate[index]).toBeCloseTo(expectedCurve[index]!, 6)
+      }
+    }
   })
 })

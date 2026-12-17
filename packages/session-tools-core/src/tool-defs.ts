@@ -925,7 +925,7 @@ wav and mp3 are read everywhere; other containers only where this machine's side
 
 Only mp3 is produced. \`voices\` lists the voices; \`help\` prints every flag. The person's saved voice and speed are the defaults. When session masking is on, the script is masked before it leaves.`,
 
-  audio_tool: `Generate one audio clip with Doubao Seed-Audio 1.5 on 火山方舟 — speech, multi-speaker dialogue, music, sound effects and ambience written together as a prompt. One command per call. Offered only after audio generation is configured in Settings.
+  audio_tool: `Generate one audio clip with Doubao Seed-Audio 1.5 on Volcano Engine Ark — speech, multi-speaker dialogue, music, sound effects and ambience written together as a prompt. One command per call. Offered only after audio generation is configured in Settings.
 
 \`generate --prompt-file <path> | --prompt "…" [--out <path>] [--format mp3|wav] [--voice <voice_id>] [--ref-audio <file>]... [--ref-image <file>] [--speed 0.5-2] [--loudness 0.5-2] [--pitch -12..12] [--srt [<path>]] [--json]\` — writes one audio file (default under this conversation's assets/) and answers its path, length and format. The prompt writes every spoken line, the speaker, mood and any music/sound effects — the model never invents dialogue. \`voices\` lists preset voice ids for \`--voice\` (omit it to describe the voice in the prompt). \`separate --audio <file> --prompt "…"\` splits one recording into up to 6 tracks.
 
@@ -937,7 +937,9 @@ Single clip ≤ 6 min; prompt ≤ 10000 chars; mp3 or wav. \`help\` prints flags
 
 \`frames <path> [--out <dir>] [flags]\` — decode frames. Without \`--out\` they are the reply, as images; with it they are written as \`frame-0001.jpg\`, … and named in the reply. \`--every <dur>\` sets the spacing (default 1s), \`--changes\` keeps only frames that moved (with \`--threshold <0-1>\`), \`--from\` / \`--to\` bound the window (\`--to\` omitted means the end), \`--first\` / \`--last\` pick the two ends instead of a scan, \`--max <n>\` is the ceiling (default 1000; a longer recording is read more coarsely, not cut short), \`--max-edge <n>\` caps the longest edge (default: the recording's own size).
 
-\`audio <path> --out <file> [--format wav|mp3] [--bitrate <kbps>]\` — separate the soundtrack of a video or an audio file into 16 kHz mono WAV (the file \`asr_tool transcribe\` reads) or MP3 (32 kbps by default); the name decides, \`--format\` overrides. A file with no audio track is refused by name.
+\`audio <path> --out <file> [--copy] [--format wav|mp3] [--bitrate <kbps>]\` — separate the soundtrack of a video or an audio file into 16 kHz mono WAV (the file \`asr_tool transcribe\` reads) or MP3 (32 kbps by default); the name decides, \`--format\` overrides. With \`--copy\` the original audio stream is copied untouched into the container named by \`--out\` (\`.m4a\` for AAC, \`.webm\`/\`.ogg\` for Opus) — stereo and sample rate kept. A file with no audio track is refused by name.
+
+\`strip-audio <path> --out <file>\` — remove the sound from a video, copying the picture untouched into a container named by \`--out\` (e.g. \`.mp4\`, \`.mov\`, \`.mkv\`, \`.webm\`); no re-encode.
 
 The decoder is Chromium's — no ffmpeg. mp4 (H.264), webm and most mov read; HEVC needs a hardware decoder, ProRes not at all.
 

@@ -199,6 +199,24 @@ describe('mid-stream queue runtime invariants', () => {
     managed.isProcessing = false
   })
 
+  it('flushes the batched deltas before announcing the interruption', async () => {
+    const managed = buildSession('stop-flush-delta')
+    managed.isProcessing = true
+    managed.agent = { forceAbort: mock(() => {}) } as any
+    ;(sm as any).persistSession = () => {}
+    const events: any[] = []
+    sm.setEventSink((_channel, _target, event) => events.push(event))
+
+    await (sm as any).processEvent(managed, { type: 'text_delta', text: 'last words', turnId: 'turn-1' })
+    await sm.cancelProcessing(managed.id)
+
+    const types = events.map(e => e.type)
+    expect(types.indexOf('text_delta')).toBeGreaterThanOrEqual(0)
+    expect(types.indexOf('text_delta')).toBeLessThan(types.indexOf('interrupted'))
+    expect(events[types.indexOf('text_delta')]).toMatchObject({ delta: 'last words', turnId: 'turn-1' })
+    managed.isProcessing = false // Disarm the production Stop backstop timer.
+  })
+
   it('Stop restores only the person’s text and drops automatic entries', async () => {
     const managed = buildSession('stop-auto')
     managed.isProcessing = true

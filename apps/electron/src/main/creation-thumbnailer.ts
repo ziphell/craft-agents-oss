@@ -294,8 +294,12 @@ function fitWithin(image: NativeImage): NativeImage {
 }
 
 export interface CreationThumbnailer {
-  /** Poster path for this version of the file; null when there is none (and none can be made). */
-  ensure(input: CreationThumbInput): Promise<string | null>
+  /**
+   * Poster path for this version of the file; null when there is none (and none can be made).
+   * `refresh` re-captures even when a poster for this version already exists (a manual refresh);
+   * a failed re-capture leaves the old file in place and answers null.
+   */
+  ensure(input: CreationThumbInput, options?: { refresh?: boolean }): Promise<string | null>
   /**
    * Drop every poster whose document the library no longer knows about.
    *
@@ -340,9 +344,14 @@ export function createCreationThumbnailer(log: (message: string) => void): Creat
     return format === 'docx' || format === 'xlsx' || format === 'pptx' ? officeLane : lightLane
   }
 
-  async function produce(input: CreationThumbInput, name: string, dir: string): Promise<string | null> {
+  async function produce(
+    input: CreationThumbInput,
+    name: string,
+    dir: string,
+    refresh = false,
+  ): Promise<string | null> {
     const file = join(dir, name)
-    if (existsSync(file)) return file
+    if (!refresh && existsSync(file)) return file
     const source = await captureSource(input)
     if (!source) return null
     // Everything fills the card from the top: a page laid on the card at its width, a slide that is
@@ -364,13 +373,18 @@ export function createCreationThumbnailer(log: (message: string) => void): Creat
   }
 
   return {
-    ensure(input) {
+    ensure(input, options = {}) {
+      const refresh = options.refresh === true
       const name = posterFileName(input.path, input.mtimeMs, input.bytes)
-      const existing = inFlight.get(name)
+      const flightKey = refresh ? `${name}:refresh` : name
+      const existing = inFlight.get(flightKey)
       if (existing) return existing
       // Something this file already refused: answer at once, so the card keeps its badge instead of
-      // waiting in a queue for a picture that is not coming.
-      if (refused.blocked(name)) return Promise.resolve(null)
+      // waiting in a queue for a picture that is not coming. A manual refresh tries again anyway.
+      if (refused.blocked(name)) {
+        if (!refresh) return Promise.resolve(null)
+        refused.clear(name)
+      }
 
       const dir = thumbnailDir(input.workspaceRootPath)
       // **A picture that already exists is a file, not a job.** This check used to live inside
@@ -379,10 +393,10 @@ export function createCreationThumbnailer(log: (message: string) => void): Creat
       // switching a filter look like the posters were being generated again: the grid was asking for
       // pictures it had, and the queue answered them in turn.
       const cached = join(dir, name)
-      if (existsSync(cached)) return Promise.resolve(cached)
+      if (!refresh && existsSync(cached)) return Promise.resolve(cached)
 
       const work = laneFor(input.format)
-        .run(() => produce(input, name, dir))
+        .run(() => produce(input, name, dir, refresh))
         .then((file) => {
           if (file) refused.clear(name)
           // A window that drew nothing is a failure too, and the one worth remembering: it is the
@@ -403,10 +417,10 @@ export function createCreationThumbnailer(log: (message: string) => void): Creat
           return null
         })
         .finally(() => {
-          inFlight.delete(name)
+          inFlight.delete(flightKey)
         })
 
-      inFlight.set(name, work)
+      inFlight.set(flightKey, work)
       return work
     },
 

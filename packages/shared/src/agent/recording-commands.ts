@@ -2,8 +2,9 @@
  * `recording_tool` — recording work: what a file is, the frames inside it, and its sound.
  *
  * `probe` / `frames` / `audio` are local primitives: one file in, one answer out, decoded by the
- * browser the app already ships. Asking a model one question about the recording is a different
- * surface, and therefore a different door: `understand_tool`.
+ * browser the app already ships. `strip-audio` and `audio --copy` move encoded packets between
+ * containers without decoding (see `recording/remux`). Asking a model one question about the
+ * recording is a different surface, and therefore a different door: `understand_tool`.
  */
 
 import { isAbsolute, join } from 'node:path'
@@ -16,11 +17,13 @@ import {
   type ToolCommandContext,
   createCommandRunner,
   durationOption,
+  formatBytes,
   numberOption,
   resolveLocalPath,
 } from './command-cli.ts';
 import { resolveContentFolders, resolveFilePath } from './content-paths.ts'
 import { frameFileName } from '../recording/sampler-script.ts'
+import { codecLabel, remuxRecording } from '../recording/remux.ts'
 import { encodeWavFileToMp3, type Mp3Bitrate } from '../media/mp3.ts'
 import { understandCapabilities } from '../media/workspace-model.ts'
 import { getSessionScopedToolCallbacks } from './session-scoped-tool-callback-registry.ts'
@@ -120,10 +123,15 @@ export function getRecordingToolHelp(): string {
     '        header only, no frames',
     '  frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]',
     '        decode frames: the reply without --out, numbered JPEGs with it',
-    '  audio <path> --out <file> [--format wav|mp3] [--bitrate <kbps>]',
-    '        separate the soundtrack of a video or an audio file: 16 kHz mono WAV (default) or MP3',
-    '        (32 kbps unless --bitrate); the WAV is what asr_tool reads. The name decides unless',
-    '        --format is given.',
+    '  audio <path> --out <file> [--copy] [--format wav|mp3] [--bitrate <kbps>]',
+    '        separate the soundtrack of a video or an audio file. Without --copy: 16 kHz mono WAV',
+    '        (default) or MP3 (32 kbps unless --bitrate), the WAV being what asr_tool reads. With',
+    '        --copy: the original audio stream is copied untouched into the container named by --out',
+    '        (.m4a/.mp4 for AAC, .webm/.ogg for Opus, .mkv, .mp3, .wav, .flac ...) — no decode,',
+    '        no re-encode, stereo and sample rate kept. The name decides unless --format is given.',
+    '  strip-audio <path> --out <file>',
+    '        remove the sound from a video: copy the picture untouched into a new file (the',
+    '        extension picks the container). No decode, no re-encode.',
     '',
     'One answer about the whole recording is a different door: understand_tool { path, prompt }.',
     'By default it asks the connected model (frames when it can see, or a transcript); a provider',
@@ -161,6 +169,8 @@ export function getRecordingToolHelp(): string {
     '  probe demo.mp4',
     '  frames demo.mp4 --first --last --out research/demo',
     '  frames demo.mp4 --out research/demo --every 500ms',
+    '  audio demo.mp4 --out assets/sound.m4a --copy',
+    '  strip-audio demo.mp4 --out assets/silent.mp4',
   ].join('\n')
 }
 
@@ -183,7 +193,7 @@ function unknownCommandText(cmd: string): string {
 }
 
 /** What this door answers. Anything else is refused with the sentence above, not thrown. */
-const RECORDING_VERBS = new Set(['probe', 'frames', 'audio'])
+const RECORDING_VERBS = new Set(['probe', 'frames', 'audio', 'strip-audio'])
 
 /**
  * Run one recording command.
@@ -313,6 +323,32 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     }
 
     const out = resolveInput(namedOut)
+    if (parts.includes('--copy')) {
+      if (parts.includes('--format') || parts.includes('--bitrate')) {
+        throw new Error(
+          '--copy keeps the original audio stream — leave out --format and --bitrate; the output extension picks the container.',
+        )
+      }
+      const result = await remuxRecording({ path: resolveInput(path), out, keep: 'audio' })
+      const shape = [
+        result.channels
+          ? result.channels === 1
+            ? 'mono'
+            : result.channels === 2
+              ? 'stereo'
+              : `${result.channels} ch`
+          : '',
+        result.sampleRate ? `${Number((result.sampleRate / 1000).toFixed(1))} kHz` : '',
+        result.tracks > 1 ? `${result.tracks} audio tracks` : '',
+      ].filter(Boolean)
+      return {
+        output:
+          `${out} — ${durationText(result.durationMs)} of ${codecLabel(result.codec)} audio` +
+          `${shape.length ? ` (${shape.join(', ')})` : ''}, copied untouched (${formatBytes(result.bytes)}).`,
+        appendReleaseHint: false,
+      }
+    }
+
     // The name is the default, `--format` overrides it — the same rule `asr_tool --out` uses.
     const format = stringOption(parts, '--format') ?? (out.toLowerCase().endsWith('.mp3') ? 'mp3' : 'wav')
     if (format !== 'wav' && format !== 'mp3') {
@@ -353,6 +389,33 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
       } catch {
         // A leftover temp file is not a failed extraction.
       }
+    }
+  }
+
+  if (cmd === 'strip-audio') {
+    const path = parts[1]
+    if (!path || path.startsWith('--')) {
+      throw new Error('Which recording? "strip-audio <path> --out <file>" — the clip whose sound to remove.')
+    }
+
+    const outAt = parts.indexOf('--out')
+    const namedOut = outAt >= 0 ? parts[outAt + 1] : undefined
+    if (!namedOut || namedOut.startsWith('--')) {
+      throw new Error('strip-audio needs --out <file> — where the silent copy should land.')
+    }
+
+    const out = resolveInput(namedOut)
+    const result = await remuxRecording({ path: resolveInput(path), out, keep: 'video' })
+    const size = result.width && result.height ? ` (${result.width}x${result.height})` : ''
+    const removed =
+      result.droppedTracks === 1
+        ? 'audio track removed'
+        : `${result.droppedTracks} audio tracks removed`
+    return {
+      output:
+        `${out} — ${durationText(result.durationMs)} of ${codecLabel(result.codec)} video${size}, ` +
+        `copied untouched (${formatBytes(result.bytes)}); ${removed}.`,
+      appendReleaseHint: false,
     }
   }
 

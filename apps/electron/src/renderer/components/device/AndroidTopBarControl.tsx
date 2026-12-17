@@ -128,18 +128,18 @@ export function AndroidTopBarControl({
   // What the hint says. Before the first read there is no phone to name, so it names the action
   // instead of repeating the button's own "手机" back at the person.
   const label = !loaded
-    ? t('androidPane.openScreen', '打开手机画面')
+    ? t('androidPane.openScreen')
     : effective
       ? effective.model ?? effective.serial
       : bound
         ? !attached
-          ? t('androidPane.boundPhoneMissing', '已绑定的手机未连接')
-          : t('androidPane.phoneUnavailable', '手机不可用（{{state}}）', {
+          ? t('androidPane.boundPhoneMissing')
+          : t('androidPane.phoneUnavailable', {
               state: deviceStateLabel(attached.state, t),
             })
         : ready.length > 1
-          ? t('androidPane.severalPhones', '多台手机')
-          : t('androidPane.noPhone', '未检测到手机')
+          ? t('androidPane.severalPhones')
+          : t('androidPane.noPhone')
 
   /** Read the phones now, then open the menu only when there is a choice — otherwise the phone. */
   const activate = useCallback(() => {
@@ -156,7 +156,7 @@ export function AndroidTopBarControl({
 
   const trigger = (
     <TopBarButton
-      aria-label={t('androidPane.open', '手机')}
+      aria-label={t('androidPane.open')}
       className="relative h-7 w-7 rounded-lg"
       onPointerEnter={() => setTipOpen(true)}
       onPointerLeave={() => setTipOpen(false)}
@@ -198,7 +198,7 @@ export function AndroidTopBarControl({
 
   const hint = (
     <TooltipContent side="bottom">
-      {effective ? t('androidPane.currentPhone', '手机：{{name}}', { name: label }) : label}
+      {effective ? t('androidPane.currentPhone', { name: label }) : label}
     </TooltipContent>
   )
 
@@ -222,7 +222,7 @@ export function AndroidTopBarControl({
         <StyledDropdownMenuItem onSelect={onOpenPane}>
           <div className="flex items-center gap-2">
             <Icons.Smartphone className="h-3.5 w-3.5" />
-            {t('androidPane.openScreen', '打开手机画面')}
+            {t('androidPane.openScreen')}
           </div>
         </StyledDropdownMenuItem>
 
@@ -230,24 +230,24 @@ export function AndroidTopBarControl({
 
         {bound && !attached && (
           <div className="px-2 pb-1 pt-1.5 text-[11px] text-amber-600 dark:text-amber-400">
-            {t('androidPane.boundPhoneMissing', '已绑定的手机未连接')}
+            {t('androidPane.boundPhoneMissing')}
           </div>
         )}
 
         {!loaded ? (
           <div className="px-2 pb-2 pt-1 text-xs text-muted-foreground">
-            {t('androidPane.readingPhones', '正在读取手机…')}
+            {t('androidPane.readingPhones')}
           </div>
         ) : devices.length === 0 ? (
           <div className="px-2 pb-2 pt-1 text-xs text-muted-foreground">
             {paneProblemText(problemKind, t) ??
               problem ??
-              t('androidPane.noPhoneHint', '用 USB 连接手机并允许 USB 调试')}
+              t('androidPane.noPhoneHint')}
           </div>
         ) : (
           <>
             <div className="px-2 pb-0.5 pt-1.5 text-[10px] font-medium text-foreground/40">
-              {t('androidPane.chooseDevice', '选择要操作的手机')}
+              {t('androidPane.chooseDevice')}
             </div>
             {devices.map((device) => {
               const usable = device.state === 'device'

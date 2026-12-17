@@ -6,6 +6,7 @@
  * handlers guard them with optional chaining and capabilities handle client-side ops.
  */
 
+import { homedir } from 'os'
 import { join } from 'path'
 import type { PlatformServices, Logger } from './platform'
 
@@ -49,6 +50,7 @@ export function createHeadlessPlatform(options?: { appVersion?: string }): Platf
     appRootPath: process.env.CRAFT_APP_ROOT || process.cwd(),
     resourcesPath: process.env.CRAFT_RESOURCES_PATH || join(process.cwd(), 'resources'),
     isPackaged: process.env.CRAFT_IS_PACKAGED === 'true',
+    downloadsPath: join(homedir(), 'Downloads'),
     appVersion: process.env.CRAFT_VERSION || options?.appVersion || '0.0.0-dev',
 
     imageProcessor: {
