@@ -26,6 +26,16 @@ import {
 } from '@craft-agent/shared/timeline/canvas-compositor'
 import { renderClipsOf, renderItemsOf } from '@craft-agent/shared/timeline/render-clips'
 import { FrameSourcePool } from './frame-source'
+import {
+  NO_GUIDES,
+  resizeBox,
+  sameGuides,
+  snapBox,
+  snapResizeBox,
+  type DragMode,
+  type SnapGuides,
+  type SnapTargets,
+} from './geometry'
 
 export interface PreviewStageProps {
   doc: EditDocument
@@ -48,97 +58,27 @@ export interface PreviewStageProps {
   /** A box being dragged on the picture: published live, committed when the gesture ends. */
   onOverlayBox?: (id: string, box: OverlayBox) => void
   onOverlayBoxEnd?: () => void
+  /** Escape during a picture drag: revert the live preview to where the gesture began. */
+  onOverlayDragCancel?: () => void
+  /** Composition guides over the picture (thirds, safe frames). Preview only, never exported. */
+  showGuides?: boolean
+  /** The editor's snap toggle; off means drags never snap (Alt still suspends it per gesture). */
+  snap?: boolean
+  /** Called with a message when a frame cannot be painted, and null once it paints again. */
+  onRenderError?: (message: string | null) => void
+  /** Cmd/Ctrl-click on a layer toggles it in or out of the multi-selection. */
+  onToggleOverlay?: (id: string) => void
+  /** Double-click on a text layer asks the editor to open its words. */
+  onEditOverlayText?: (id: string) => void
+  /** Right-click on a layer opens its context menu. */
+  onOverlayContextMenu?: (overlay: EditOverlay, event: React.MouseEvent<HTMLCanvasElement>) => void
 }
-
-type DragMode = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
 
 /** How close (in display pixels) a pointer must be to an edge to grab it. */
 const HANDLE_PX = 9
 
-const clamp01 = (value: number) => Math.min(1, Math.max(0, value))
-
-/** A resized box, kept inside the frame and never smaller than 2% of it. */
-function resizeBox(
-  mode: DragMode,
-  box: OverlayBox,
-  dx: number,
-  dy: number,
-  aspect?: number,
-): OverlayBox {
-  const MIN = 0.02
-  if (mode === 'move') {
-    return {
-      x: clamp01(box.x + dx),
-      y: clamp01(box.y + dy),
-      w: box.w,
-      h: box.h,
-    }
-  }
-
-  // A media box keeps its source's shape: growing one axis grows the other, so the picture never
-  // gains letterbox bars. Shift during the drag drops the lock (free resize with a matte).
-  if (aspect && aspect > 0) {
-    let width = box.w
-    if (mode.includes('e')) width = box.w + dx
-    else if (mode.includes('w')) width = box.w - dx
-    let height = box.h
-    if (mode.includes('s')) height = box.h + dy
-    else if (mode.includes('n')) height = box.h - dy
-    const fromHeight = height * aspect
-    const horizontal = mode.includes('e') || mode.includes('w')
-    const vertical = mode.includes('n') || mode.includes('s')
-    if (horizontal && vertical) {
-      // A corner follows whichever axis the pointer moved further.
-      width = Math.abs(width - box.w) >= Math.abs(fromHeight - box.w) ? width : fromHeight
-    } else if (vertical) {
-      width = fromHeight
-    }
-    width = Math.max(MIN, width)
-    let h = Math.max(MIN, width / aspect)
-    let x = mode.includes('w') ? box.x + box.w - width : box.x
-    let y = mode.includes('n') ? box.y + box.h - h : box.y
-    // Keep the box in frame without breaking the shape.
-    if (x < 0) {
-      width += x
-      x = 0
-      h = width / aspect
-    }
-    if (y < 0) {
-      h += y
-      y = 0
-      width = h * aspect
-    }
-    if (x + width > 1) {
-      width = 1 - x
-      h = width / aspect
-    }
-    if (y + h > 1) {
-      h = 1 - y
-      width = h * aspect
-    }
-    if (width < MIN || h < MIN) return box
-    return { x, y, w: width, h }
-  }
-
-  let { x, y, w, h } = box
-  if (mode.includes('w')) {
-    const left = Math.min(clamp01(box.x + dx), box.x + box.w - MIN)
-    x = left
-    w = box.x + box.w - left
-  }
-  if (mode.includes('e')) {
-    w = Math.min(Math.max(MIN, box.w + dx), 1 - box.x)
-  }
-  if (mode.includes('n')) {
-    const top = Math.min(clamp01(box.y + dy), box.y + box.h - MIN)
-    y = top
-    h = box.y + box.h - top
-  }
-  if (mode.includes('s')) {
-    h = Math.min(Math.max(MIN, box.h + dy), 1 - box.y)
-  }
-  return { x, y, w, h }
-}
+/** How close (in display pixels) a dragged edge must be to a guide before it snaps. */
+const SNAP_PX = 8
 
 /** Which handle (or the body) the pointer is on, in normalized coordinates. */
 function modeAt(box: OverlayBox, x: number, y: number, width: number, height: number): DragMode | null {
@@ -180,7 +120,14 @@ export function PreviewStage({
   motionOf,
   onOverlayBox,
   onOverlayBoxEnd,
+  onOverlayDragCancel,
   fontFamilyOf,
+  showGuides,
+  snap = true,
+  onRenderError,
+  onToggleOverlay,
+  onEditOverlayText,
+  onOverlayContextMenu,
 }: PreviewStageProps) {
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null)
   const hostRef = React.useRef<HTMLDivElement | null>(null)
@@ -198,20 +145,39 @@ export function PreviewStage({
   const clips = React.useMemo(() => renderClipsOf(doc), [doc])
   const overlays = React.useMemo(() => renderItemsOf(doc), [doc])
   const items = React.useMemo(() => itemsOf(doc), [doc])
+  /** Layers on a locked track: selectable to inspect, but never dragged, resized or given handles. */
+  const lockedIds = React.useMemo(() => {
+    const ids = new Set<string>()
+    for (const track of doc.tracks) {
+      if (!track.locked) continue
+      for (const item of track.items) ids.add(item.id)
+    }
+    return ids
+  }, [doc])
   const drag = React.useRef<{
     id: string
     mode: DragMode
     x: number
     y: number
     box: OverlayBox
+    /** Every box moved by this gesture: a free drag moves the visible selection as one group. */
+    group: Array<{ id: string; box: OverlayBox }>
     width: number
     height: number
     /** The media source's own shape, for a locked resize; undefined for text. */
     aspect?: number
+    /** Removes the Escape listener when the gesture ends. */
+    detach: () => void
   } | null>(null)
   const [cursor, setCursor] = React.useState('default')
+  /** Lines the box being dragged has snapped to, painted until the pointer is released. */
+  const [guides, setGuides] = React.useState<SnapGuides>(NO_GUIDES)
+  /** Last reported paint failure, so a steady stream of good frames does not re-report null. */
+  const renderErrorRef = React.useRef<string | null>(null)
 
-  React.useEffect(() => {
+  // Layout effects: the pool exists before the first draw, and a resent canvas (after a size
+  // change clears its bitmap) is repainted before the browser paints the empty frame.
+  React.useLayoutEffect(() => {
     const host = hostRef.current
     if (!host) return
     const pool = new FrameSourcePool(host, bump)
@@ -222,7 +188,7 @@ export function PreviewStage({
     }
   }, [])
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const canvas = canvasRef.current
     const pool = poolRef.current
     if (!canvas || !pool) return
@@ -241,25 +207,40 @@ export function PreviewStage({
 
     drawRef.current = async () => {
       pool.setPlaying(playing)
-      await drawComposition({
-        ctx,
-        canvas,
-        clips,
-        overlays,
-        time,
-        pictureOf,
-        overlayPictureOf,
-        ...(motionOf ? { motionOf } : {}),
-        ...(fontFamilyOf ? { fontFamilyOf } : {}),
-      })
-      const outlined =
-        selectedOverlays && selectedOverlays.length > 0
-          ? selectedOverlays
-          : selectedOverlay
-            ? [selectedOverlay]
-            : []
-      drawSelection(ctx, canvas, items, time, outlined)
-      pool.finish()
+      try {
+        await drawComposition({
+          ctx,
+          canvas,
+          clips,
+          overlays,
+          time,
+          pictureOf,
+          overlayPictureOf,
+          ...(motionOf ? { motionOf } : {}),
+          ...(fontFamilyOf ? { fontFamilyOf } : {}),
+        })
+        if (showGuides) drawFrameGuides(ctx, canvas)
+        const outlined =
+          selectedOverlays && selectedOverlays.length > 0
+            ? selectedOverlays
+            : selectedOverlay
+              ? [selectedOverlay]
+              : []
+        drawSelection(ctx, canvas, items, time, outlined, selectedOverlay, lockedIds)
+        drawSnapGuides(ctx, canvas, guides)
+        if (renderErrorRef.current !== null) {
+          renderErrorRef.current = null
+          onRenderError?.(null)
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        if (renderErrorRef.current !== message) {
+          renderErrorRef.current = message
+          onRenderError?.(message)
+        }
+      } finally {
+        pool.finish()
+      }
     }
     if (drawingRef.current) return
     drawingRef.current = true
@@ -274,7 +255,7 @@ export function PreviewStage({
         drawingRef.current = false
       }
     })()
-  }, [doc, clips, overlays, items, time, playing, urlOf, selectedOverlay, selectedOverlays, ready, motionOf, fontFamilyOf])
+  }, [doc, clips, overlays, items, time, playing, urlOf, selectedOverlay, selectedOverlays, ready, motionOf, fontFamilyOf, showGuides, guides, onRenderError, lockedIds])
 
   /** The selected overlay, when it is actually on screen at this moment. */
   const activeSelected = React.useMemo(() => {
@@ -285,7 +266,36 @@ export function PreviewStage({
     return overlay
   }, [items, selectedOverlay, time])
 
-  const pointOf = (event: React.PointerEvent<HTMLCanvasElement>) => {
+  /**
+   * Lines a drag snaps to: the frame edges and centre, the composition guides while they are on,
+   * and the other boxes on screen — never the boxes being dragged.
+   */
+  const snapTargetsFor = (ids: readonly string[]): SnapTargets => {
+    const ignored = new Set(ids)
+    const x = [0, 0.5, 1]
+    const y = [0, 0.5, 1]
+    if (showGuides) {
+      for (const fraction of [1 / 3, 2 / 3]) {
+        x.push(fraction)
+        y.push(fraction)
+      }
+      for (const inset of [0.05, 0.1]) {
+        x.push(inset, 1 - inset)
+        y.push(inset, 1 - inset)
+      }
+    }
+    for (const overlay of overlaysAt(overlays, time)) {
+      if (ignored.has(overlay.id)) continue
+      const box = resolveOverlayBox(overlay)
+      x.push(box.x, box.x + box.w / 2, box.x + box.w)
+      y.push(box.y, box.y + box.h / 2, box.y + box.h)
+    }
+    return { x, y }
+  }
+
+  const pointOf = (
+    event: React.PointerEvent<HTMLCanvasElement> | React.MouseEvent<HTMLCanvasElement>,
+  ) => {
     const rect = event.currentTarget.getBoundingClientRect()
     return {
       rect,
@@ -294,43 +304,123 @@ export function PreviewStage({
     }
   }
 
-  const pointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    const { rect, x, y } = pointOf(event)
-    if (!rect.width || !rect.height) return
-    // A selected box is grabbable: its body moves it, its eight edges resize it.
-    if (activeSelected && onOverlayBox) {
-      const box = resolveOverlayBox(activeSelected)
-      const mode = modeAt(box, x, y, rect.width, rect.height)
-      if (mode) {
-        event.currentTarget.setPointerCapture(event.pointerId)
-        // A picture-in-picture resizes around its material's shape; a text box is free.
-        const mediaUrl =
-          activeSelected.kind === 'media' && activeSelected.src
-            ? urlOf(activeSelected.src)
-            : null
-        drag.current = {
-          id: activeSelected.id,
-          mode,
-          x: event.clientX,
-          y: event.clientY,
-          box,
-          width: rect.width,
-          height: rect.height,
-          ...(mediaUrl ? { aspect: poolRef.current?.aspectOf(mediaUrl) ?? undefined } : {}),
-        }
-        event.preventDefault()
-        return
-      }
-    }
-    // Otherwise a click selects the topmost box under it.
+  /** The topmost overlay under a composition point, if any. */
+  const overlayAt = (x: number, y: number): EditOverlay | null => {
     const stack = overlaysAt(overlays, time)
     for (let index = stack.length - 1; index >= 0; index -= 1) {
       const overlay = stack[index]!
       const box = resolveOverlayBox(overlay)
-      if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) {
-        onSelectOverlay(overlay.id)
+      if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) return overlay
+    }
+    return null
+  }
+
+  /** The boxes a drag moves: a free drag moves the whole visible selection as one group. */
+  const dragGroupFor = (
+    primary: EditOverlay,
+    primaryBox: OverlayBox,
+    mode: DragMode,
+  ): Array<{ id: string; box: OverlayBox }> => {
+    if (mode !== 'move' || !selectedOverlays || selectedOverlays.length === 0) {
+      return [{ id: primary.id, box: primaryBox }]
+    }
+    const ids = new Set(selectedOverlays)
+    ids.add(primary.id)
+    const active = new Map(overlaysAt(overlays, time).map((overlay) => [overlay.id, overlay]))
+    const group: Array<{ id: string; box: OverlayBox }> = []
+    for (const id of ids) {
+      if (lockedIds.has(id)) continue
+      const overlay = active.get(id)
+      if (!overlay) continue
+      group.push({ id, box: id === primary.id ? primaryBox : resolveOverlayBox(overlay) })
+    }
+    return group.length > 0 ? group : [{ id: primary.id, box: primaryBox }]
+  }
+
+  const startDrag = (
+    overlay: EditOverlay,
+    mode: DragMode,
+    event: React.PointerEvent<HTMLCanvasElement>,
+    rect: DOMRect,
+    box: OverlayBox,
+    groupBoxes?: Array<{ id: string; box: OverlayBox }>,
+  ) => {
+    if (lockedIds.has(overlay.id)) return
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setGuides(NO_GUIDES)
+    const canvas = event.currentTarget
+    const pointerId = event.pointerId
+    const group =
+      groupBoxes?.filter((entry) => !lockedIds.has(entry.id)) ??
+      dragGroupFor(overlay, box, mode)
+    const detach = () => window.removeEventListener('keydown', onEscape, true)
+    function onEscape(keyEvent: KeyboardEvent) {
+      if (keyEvent.key !== 'Escape') return
+      keyEvent.preventDefault()
+      keyEvent.stopPropagation()
+      drag.current = null
+      detach()
+      setGuides(NO_GUIDES)
+      if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId)
+      onOverlayDragCancel?.()
+    }
+    window.addEventListener('keydown', onEscape, true)
+    // A picture-in-picture resizes around its material's shape; a text box is free.
+    const mediaUrl =
+      overlay.kind === 'media' && overlay.src ? urlOf(overlay.src) : null
+    drag.current = {
+      id: overlay.id,
+      mode,
+      x: event.clientX,
+      y: event.clientY,
+      box,
+      group: group.length > 0 ? group : [{ id: overlay.id, box }],
+      width: rect.width,
+      height: rect.height,
+      ...(mediaUrl ? { aspect: poolRef.current?.aspectOf(mediaUrl) ?? undefined } : {}),
+      detach,
+    }
+    event.preventDefault()
+  }
+
+  const pointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (event.button !== 0) return
+    const { rect, x, y } = pointOf(event)
+    if (!rect.width || !rect.height) return
+    const overlayUnder = overlayAt(x, y)
+    // Cmd/Ctrl-click toggles a layer in the selection, the same chord the timeline lanes use.
+    if ((event.metaKey || event.ctrlKey) && onToggleOverlay && overlayUnder) {
+      event.preventDefault()
+      onToggleOverlay(overlayUnder.id)
+      return
+    }
+    // A selected box is grabbable: its body moves it, its eight edges resize it.
+    if (activeSelected && onOverlayBox && !lockedIds.has(activeSelected.id)) {
+      const box = resolveOverlayBox(activeSelected)
+      const mode = modeAt(box, x, y, rect.width, rect.height)
+      if (mode) {
+        startDrag(activeSelected, mode, event, rect, box)
         return
       }
+    }
+    // Otherwise the topmost box under the pointer is selected — and, because a press-and-drag is
+    // one gesture in an NLE, starts moving in the same press even when it was not selected yet.
+    if (overlayUnder) {
+      const inSelection = (selectedOverlays ?? []).includes(overlayUnder.id)
+      if (!inSelection) onSelectOverlay(overlayUnder.id)
+      if (onOverlayBox && !lockedIds.has(overlayUnder.id)) {
+        const box = resolveOverlayBox(overlayUnder)
+        // A newly picked layer drags alone; a layer already in a multi-selection drags the group.
+        startDrag(
+          overlayUnder,
+          'move',
+          event,
+          rect,
+          box,
+          inSelection ? undefined : [{ id: overlayUnder.id, box }],
+        )
+      }
+      return
     }
     onSelectOverlay(null)
   }
@@ -339,28 +429,110 @@ export function PreviewStage({
     const held = drag.current
     if (!held) {
       const { rect, x, y } = pointOf(event)
-      if (!activeSelected) {
-        if (cursor !== 'default') setCursor('default')
-        return
+      let nextCursor = 'default'
+      if (activeSelected && !lockedIds.has(activeSelected.id)) {
+        const mode = modeAt(resolveOverlayBox(activeSelected), x, y, rect.width, rect.height)
+        if (mode) nextCursor = CURSORS[mode]
       }
-      const mode = modeAt(resolveOverlayBox(activeSelected), x, y, rect.width, rect.height)
-      const nextCursor = mode ? CURSORS[mode] : 'default'
+      if (nextCursor === 'default') {
+        const hovered = overlayAt(x, y)
+        if (hovered && !lockedIds.has(hovered.id)) nextCursor = 'move'
+      }
       if (nextCursor !== cursor) setCursor(nextCursor)
       return
     }
     const dx = (event.clientX - held.x) / Math.max(1, held.width)
     const dy = (event.clientY - held.y) / Math.max(1, held.height)
+    if (held.mode === 'move') {
+      // The group's bounding box is what snaps; one shared delta keeps the spacing and the frame
+      // bounds. A single layer is the same calculation with a one-box group.
+      const left = Math.min(...held.group.map((entry) => entry.box.x))
+      const top = Math.min(...held.group.map((entry) => entry.box.y))
+      const right = Math.max(...held.group.map((entry) => entry.box.x + entry.box.w))
+      const bottom = Math.max(...held.group.map((entry) => entry.box.y + entry.box.h))
+      const maxX = Math.max(0, 1 - (right - left))
+      const maxY = Math.max(0, 1 - (bottom - top))
+      const raw: OverlayBox = {
+        x: Math.min(maxX, Math.max(0, left + dx)),
+        y: Math.min(maxY, Math.max(0, top + dy)),
+        w: right - left,
+        h: bottom - top,
+      }
+      let target = raw
+      if (snap && !event.altKey) {
+        // Alt suspends snapping for this drag; frame, guides and other boxes are the targets.
+        const snapped = snapBox(
+          raw,
+          snapTargetsFor(held.group.map((entry) => entry.id)),
+          SNAP_PX / Math.max(1, held.width),
+          SNAP_PX / Math.max(1, held.height),
+        )
+        target = snapped.box
+        setGuides((previous) => (sameGuides(previous, snapped.guides) ? previous : snapped.guides))
+      } else {
+        setGuides((previous) => (previous.x.length > 0 || previous.y.length > 0 ? NO_GUIDES : previous))
+      }
+      const deltaX = target.x - left
+      const deltaY = target.y - top
+      for (const entry of held.group) {
+        onOverlayBox?.(entry.id, {
+          ...entry.box,
+          x: entry.box.x + deltaX,
+          y: entry.box.y + deltaY,
+        })
+      }
+      return
+    }
     // Holding Shift drops the media aspect lock for a free box (the painter mats it).
-    onOverlayBox?.(held.id, resizeBox(held.mode, held.box, dx, dy, event.shiftKey ? undefined : held.aspect))
+    const aspect = event.shiftKey ? undefined : held.aspect
+    const box = resizeBox(held.mode, held.box, dx, dy, aspect)
+    if (snap && !event.altKey) {
+      const snapped = snapResizeBox(
+        box,
+        held.mode,
+        aspect,
+        snapTargetsFor([held.id]),
+        SNAP_PX / Math.max(1, held.width),
+        SNAP_PX / Math.max(1, held.height),
+      )
+      onOverlayBox?.(held.id, snapped.box)
+      setGuides((previous) => (sameGuides(previous, snapped.guides) ? previous : snapped.guides))
+      return
+    }
+    setGuides((previous) => (previous.x.length > 0 || previous.y.length > 0 ? NO_GUIDES : previous))
+    onOverlayBox?.(held.id, box)
   }
 
   const pointerUp = (event: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!drag.current) return
+    const held = drag.current
+    if (!held) return
+    held.detach()
     drag.current = null
+    setGuides((previous) => (previous.x.length > 0 || previous.y.length > 0 ? NO_GUIDES : previous))
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
       event.currentTarget.releasePointerCapture(event.pointerId)
     }
     onOverlayBoxEnd?.()
+  }
+
+  const handleDoubleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!onEditOverlayText) return
+    const { rect, x, y } = pointOf(event)
+    if (!rect.width || !rect.height) return
+    const overlay = overlayAt(x, y)
+    if (!overlay || (overlay.kind !== 'text' && overlay.kind !== 'caption')) return
+    event.preventDefault()
+    onEditOverlayText(overlay.id)
+  }
+
+  const handleContextMenu = (event: React.MouseEvent<HTMLCanvasElement>) => {
+    if (!onOverlayContextMenu) return
+    const { rect, x, y } = pointOf(event)
+    if (!rect.width || !rect.height) return
+    const overlay = overlayAt(x, y)
+    if (!overlay) return
+    event.preventDefault()
+    onOverlayContextMenu(overlay, event)
   }
 
   return (
@@ -375,8 +547,10 @@ export function PreviewStage({
         onPointerMove={pointerMove}
         onPointerUp={pointerUp}
         onPointerCancel={pointerUp}
-        style={{ cursor }}
-        className="block max-h-full max-w-full rounded-sm"
+        onDoubleClick={handleDoubleClick}
+        onContextMenu={handleContextMenu}
+        style={{ cursor, aspectRatio: `${doc.settings.width} / ${doc.settings.height}` }}
+        className="block max-h-full max-w-full rounded-[2px] bg-black ring-1 ring-white/15"
       />
       {/* Off-screen frame sources. One element per file; nothing here is visible. */}
       <div
@@ -395,26 +569,36 @@ function drawSelection(
   overlays: readonly EditOverlay[],
   time: number,
   selected: readonly string[],
+  primary: string | null,
+  locked?: ReadonlySet<string>,
 ): void {
   if (selected.length === 0) return
   ctx.save()
   const size = Math.max(6, canvas.width / 150)
-  let handles: { x: number; y: number; w: number; h: number } | null = null
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)'
+  ctx.lineWidth = Math.max(2, canvas.width / 500)
+  const boxes: Array<{ id: string; x: number; y: number; w: number; h: number }> = []
   for (const id of selected) {
     const overlay = overlays.find((item) => item.id === id)
     if (!overlay) continue
     if (time < overlay.start || time >= overlay.start + overlay.duration) continue
     const box = resolveOverlayBox(overlay)
-    ctx.strokeStyle = 'rgba(255,255,255,0.85)'
-    ctx.lineWidth = Math.max(2, canvas.width / 500)
-    ctx.strokeRect(
-      box.x * canvas.width,
-      box.y * canvas.height,
-      box.w * canvas.width,
-      box.h * canvas.height,
-    )
-    handles = { x: box.x * canvas.width, y: box.y * canvas.height, w: box.w * canvas.width, h: box.h * canvas.height }
+    const rect = {
+      id,
+      x: box.x * canvas.width,
+      y: box.y * canvas.height,
+      w: box.w * canvas.width,
+      h: box.h * canvas.height,
+    }
+    boxes.push(rect)
+    ctx.strokeRect(rect.x, rect.y, rect.w, rect.h)
   }
+  // Handles belong to the overlay a pointer can actually grab, so a multi-selection never draws
+  // handles that do nothing and a locked layer keeps its outline only.
+  const single = boxes.length === 1 ? boxes[0] : undefined
+  const handles =
+    (primary !== null && !locked?.has(primary) ? boxes.find((box) => box.id === primary) : undefined) ??
+    (single && !locked?.has(single.id) ? single : null)
   if (!handles) {
     ctx.restore()
     return
@@ -438,5 +622,55 @@ function drawSelection(
   for (const [x, y] of points) {
     ctx.fillRect(x - size / 2, y - size / 2, size, size)
   }
+  ctx.restore()
+}
+
+/** Composition guides over the picture: rule of thirds, action safe (5%) and title safe (10%). */
+function drawFrameGuides(
+  ctx: CanvasRenderingContext2D,
+  canvas: { width: number; height: number },
+): void {
+  const { width, height } = canvas
+  ctx.save()
+  ctx.strokeStyle = 'rgba(255,255,255,0.28)'
+  ctx.lineWidth = Math.max(1, width / 1400)
+  const dash = Math.max(4, width / 160)
+  ctx.setLineDash([dash, dash])
+  ctx.beginPath()
+  for (const fraction of [1 / 3, 2 / 3]) {
+    ctx.moveTo(width * fraction, 0)
+    ctx.lineTo(width * fraction, height)
+    ctx.moveTo(0, height * fraction)
+    ctx.lineTo(width, height * fraction)
+  }
+  ctx.stroke()
+  ctx.setLineDash([])
+  ctx.strokeStyle = 'rgba(255,255,255,0.34)'
+  for (const inset of [0.05, 0.1]) {
+    ctx.strokeRect(width * inset, height * inset, width * (1 - inset * 2), height * (1 - inset * 2))
+  }
+  ctx.restore()
+}
+
+/** Lines the dragged box just snapped to — cyan like a standard NLE's smart guides. */
+function drawSnapGuides(
+  ctx: CanvasRenderingContext2D,
+  canvas: { width: number; height: number },
+  guides: SnapGuides,
+): void {
+  if (guides.x.length === 0 && guides.y.length === 0) return
+  ctx.save()
+  ctx.strokeStyle = 'rgba(56,189,248,0.95)'
+  ctx.lineWidth = Math.max(1.5, canvas.width / 700)
+  ctx.beginPath()
+  for (const x of guides.x) {
+    ctx.moveTo(x * canvas.width, 0)
+    ctx.lineTo(x * canvas.width, canvas.height)
+  }
+  for (const y of guides.y) {
+    ctx.moveTo(0, y * canvas.height)
+    ctx.lineTo(canvas.width, y * canvas.height)
+  }
+  ctx.stroke()
   ctx.restore()
 }

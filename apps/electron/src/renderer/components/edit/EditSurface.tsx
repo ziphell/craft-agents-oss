@@ -30,6 +30,7 @@ import {
   EyeOff,
   Film,
   Flag,
+  Grid3x3,
   Loader2,
   Lock,
   Maximize2,
@@ -150,6 +151,8 @@ import {
   setMask,
   sliceDocument,
   KEYFRAME_EASINGS,
+  MAX_FPS,
+  MIN_FPS,
   type BlendMode,
   type ClipMarkerChange,
   type ClipMarkerColor,
@@ -227,6 +230,7 @@ import { exportPlanOf } from '@craft-agent/shared/timeline/export-job'
 import { renderItemsOf } from '@craft-agent/shared/timeline/render-clips'
 import { EXPORT_PRESETS, findExportPreset } from '@craft-agent/shared/timeline/export-presets'
 import { readTimelineFileText, timelineBundleDir, writeTimelineFileText } from './timeline-file'
+import { nearestSnap, snapGroupMove } from './snap'
 import {
   declaredMotionParams,
   parseMotionComponentManifest,
@@ -372,22 +376,34 @@ const even = (value: number) => Math.max(2, Math.round(value / 2) * 2)
 
 function aspectSize(
   entry: (typeof ASPECTS)[number],
-  doc: EditDocument,
+  current: { width: number; height: number },
 ): { width: number; height: number } {
   // The short edge is the constant: a 1080p landscape cut becomes 1080×1920 vertically and
   // 1080×1080 squarely, rather than growing into a larger render.
-  const short = Math.min(doc.settings.width, doc.settings.height)
+  const short = Math.min(current.width, current.height)
   if (entry.id === '1:1') return { width: even(short), height: even(short) }
   return entry.portrait
     ? { width: even(short), height: even(short / entry.ratio) }
     : { width: even(short * entry.ratio), height: even(short) }
 }
 
+/** Which offered shape a width × height pair reads as, or `custom`. */
+function aspectIdOf(width: number, height: number): string {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return 'custom'
+  }
+  const ratio = width / height
+  return ASPECTS.find((entry) => Math.abs(ratio - entry.ratio) < 0.01)?.id ?? 'custom'
+}
+
+
+
 /** The shortcuts the surface answers, in the order the help panel lists them. */
 const SHORTCUT_ROWS = [
   ['Space', 'edit.keyPlayPause'],
   ['← / →', 'edit.keyStep'],
   ['Alt+← / →', 'edit.keyNudge'],
+  ['↑ ↓ ← →', 'edit.keyNudgeOverlay'],
   ['↑ / ↓', 'edit.keyJump'],
   ['Home / End', 'edit.keyStartEnd'],
   ['I / O', 'edit.keyRange'],
@@ -708,6 +724,7 @@ function OverlayInspector({
       {isTextOverlay(overlay) ? (
         <>
           <textarea
+            data-overlay-text={overlay.id}
             value={text}
             onChange={(event) => setText(event.target.value)}
             onBlur={() => onChange({ text })}
@@ -1944,7 +1961,7 @@ export function EditSurface({
   /** The clips in the selection. `selected` is the primary one the inspector edits. */
   const [selectedIds, setSelectedIds] = React.useState<string[]>([])
   /** Companions of the dragged clip, snapshotted at press so a group moves by one delta. */
-  const dragCompanions = React.useRef<Array<{ id: string; start: number }>>([])
+  const dragCompanions = React.useRef<Array<{ id: string; start: number; duration: number }>>([])
 
   const selectClips = React.useCallback((ids: string[]) => {
     const unique = Array.from(new Set(ids))
@@ -2036,6 +2053,10 @@ export function EditSurface({
     frameRate: '30',
     rescale: true,
   })
+  /** The desktop popover and the compact dialog share one draft and one open seed. */
+  const [canvasOpen, setCanvasOpen] = React.useState(false)
+  const [canvasDialogOpen, setCanvasDialogOpen] = React.useState(false)
+  const canvasSettingsOpen = canvasOpen || canvasDialogOpen
   /** Which beat grid the auto-arrangement uses. */
   const [arrangeMode, setArrangeMode] = React.useState<'beats' | 'downbeats'>('beats')
   /** Optional subtitle batch range, in timeline seconds; empty means the whole cut. */
@@ -2051,15 +2072,19 @@ export function EditSurface({
   React.useEffect(() => {
     if (docName !== undefined) setNameDraft(docName)
   }, [docName, path])
-  React.useEffect(() => {
-    if (docWidth === undefined || docHeight === undefined || docFrameRate === undefined) return
-    setCanvasDraft((previous) => ({
-      ...previous,
-      width: String(docWidth),
-      height: String(docHeight),
-      frameRate: String(docFrameRate),
-    }))
-  }, [docWidth, docHeight, docFrameRate, path])
+  // The panel edits a draft: every open starts from the committed document, and a write that
+  // lands while it is open never overwrites half-typed values.
+  React.useLayoutEffect(() => {
+    if (!canvasSettingsOpen) return
+    const current = docRef.current
+    if (!current) return
+    setCanvasDraft({
+      width: String(current.settings.width),
+      height: String(current.settings.height),
+      frameRate: String(current.settings.frameRate),
+      rescale: true,
+    })
+  }, [canvasSettingsOpen, path])
 
   // A range belongs to one cut: opening another one starts with no range.
   React.useEffect(() => {
@@ -2109,7 +2134,6 @@ export function EditSurface({
    * panel's own 440px minimum — so any panel narrower than that squeezed the player to a sliver.
    */
   const [compactSheet, setCompactSheet] = React.useState<'left' | 'right' | null>(null)
-  const [canvasDialogOpen, setCanvasDialogOpen] = React.useState(false)
   const surfaceWidth = useContainerWidth(surfaceRef)
   const compact = surfaceWidth > 0 && surfaceWidth < 780
   /** Between the sheet breakpoint and a comfortable desktop panel the side columns slim down. */
@@ -2122,6 +2146,13 @@ export function EditSurface({
   const [isFullscreen, setIsFullscreen] = React.useState(false)
   /** Preview loudness only; the document's clips keep their own levels. */
   const [previewVolume, setPreviewVolume] = React.useState(1)
+  /** Composition guides over the preview (thirds, safe frames) — viewer only, never exported. */
+  const [viewerGuides, setViewerGuides] = React.useState(false)
+  /** A frame the preview could not paint, shown instead of a silent black player. */
+  const [previewError, setPreviewError] = React.useState<string | null>(null)
+  const handleRenderError = React.useCallback((message: string | null) => {
+    setPreviewError(message)
+  }, [])
   const lastPreviewVolume = React.useRef(1)
   /** True while a scrub owns the pointer, so the timeline shows a grabbing hand. */
   const [scrubbing, setScrubbing] = React.useState(false)
@@ -2424,6 +2455,7 @@ export function EditSurface({
     seekPlayhead(0)
     setPlaying(false)
     setExternal(null)
+    setPreviewError(null)
   }, [clearClipSelection, path])
 
   // ── Motion components: read each referenced component from the bundle, host it in a worker ──
@@ -3766,10 +3798,13 @@ export function EditSurface({
       mode === 'move' && ids.length > 1 && current
         ? ids
             .filter((id) => id !== clip.id)
-            .map((id) => ({
-              id,
-              start: clipsOf(current).find((candidate) => candidate.id === id)?.start ?? 0,
-            }))
+            .map((id) => {
+              const companion = clipsOf(current).find((candidate) => candidate.id === id)
+              return companion ? { id, start: companion.start, duration: companion.duration } : null
+            })
+            .filter(
+              (entry): entry is { id: string; start: number; duration: number } => entry !== null,
+            )
         : []
     gestureStart.current = docRef.current
     pointerX.current = event.clientX
@@ -3785,19 +3820,25 @@ export function EditSurface({
   }
 
   /**
-   * What a dragged edge is allowed to catch on: the start of the cut, the playhead, and the edges
-   * of the other clips. 10 screen pixels, not seconds — how close a snap feels is a property of
-   * the pointer, not of the timeline's zoom.
+   * What a dragged edge is allowed to catch on: the start of the cut, the playhead, markers, and
+   * the edges of every clip and overlay that is not moving with the gesture. 10 screen pixels,
+   * not seconds — how close a snap feels is a property of the pointer, not of the zoom.
    */
   const snapTargets = React.useCallback(
-    (ignoreId: string): number[] => {
+    (ignoreIds: readonly string[]): number[] => {
       const current = docRef.current
       if (!current) return []
+      const ignored = new Set(ignoreIds)
       const edges = [0, playhead]
       for (const clip of clipsOf(current)) {
-        if (clip.id === ignoreId) continue
+        if (ignored.has(clip.id)) continue
         edges.push(clip.start, clip.start + clip.duration)
       }
+      for (const overlay of itemsOf(current)) {
+        if (ignored.has(overlay.id)) continue
+        edges.push(overlay.start, overlay.start + overlay.duration)
+      }
+      for (const marker of markersOf(current)) edges.push(marker.time)
       return edges
     },
     [playhead],
@@ -3823,31 +3864,30 @@ export function EditSurface({
     // 指针距离是视口 px，scrolled 与 pxPerSecond 是子树 px
     const seconds = (viewportPxToOwnPx(clientX - drag.x) + scrolled) / pxPerSecond
     const threshold = 10 / pxPerSecond
-    const targets = snap ? snapTargets(drag.id) : []
-    const catchAt = (value: number): number | null => {
-      let best: number | null = null
-      for (const target of targets) {
-        if (Math.abs(value - target) > threshold) continue
-        if (best === null || Math.abs(value - target) < Math.abs(value - best)) best = target
-      }
-      return best
-    }
+    const movedIds = new Set([drag.id, ...dragCompanions.current.map((companion) => companion.id)])
+    const targets = snap ? snapTargets([...movedIds]) : []
 
     let next = doc
     let guide: number | null = null
 
     if (drag.mode === 'move') {
       let start = Math.max(0, drag.origin.start + seconds)
-      // Either edge of the clip may catch; whichever is closer wins.
-      const head = catchAt(start)
-      const tail = catchAt(start + drag.origin.duration)
-      if (head !== null && (tail === null || Math.abs(head - start) <= Math.abs(tail - (start + drag.origin.duration)))) {
-        start = head
-        guide = head
-      } else if (tail !== null) {
-        start = tail - drag.origin.duration
-        guide = tail
-      }
+      // Either edge of any selected clip may catch; the closer edge of the group wins.
+      const snapped = snapGroupMove(
+        [
+          { start: drag.origin.start, duration: drag.origin.duration },
+          ...dragCompanions.current.map((companion) => ({
+            start: companion.start,
+            duration: companion.duration,
+          })),
+        ],
+        start - drag.origin.start,
+        targets,
+        threshold,
+      )
+      const snappedStart = drag.origin.start + snapped.delta
+      start = Math.max(0, snappedStart)
+      guide = start === snappedStart ? snapped.guide : null
       let baseDoc = doc
       let dragTrack = trackOfClip(baseDoc, drag.id)
       // Dragging a clip onto another compatible, unlocked row moves the whole selection there,
@@ -3884,7 +3924,6 @@ export function EditSurface({
           }
         }
       }
-      const movedIds = new Set([drag.id, ...dragCompanions.current.map((companion) => companion.id)])
       const freeStart = dragTrack
         ? nearestFreeClipStart(baseDoc, dragTrack.id, movedIds, start, drag.origin.duration)
         : start
@@ -3923,7 +3962,7 @@ export function EditSurface({
             .reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0)
         : 0
       let start = Math.max(previousEnd, 0, drag.origin.start + shift)
-      const caught = catchAt(start)
+      const caught = nearestSnap(start, targets, threshold)
       if (caught !== null && caught >= previousEnd - 1e-6) {
         start = Math.max(previousEnd, caught)
         guide = caught
@@ -3957,7 +3996,7 @@ export function EditSurface({
         : Number.POSITIVE_INFINITY
       const limitEnd = Math.min(maxEnd, nextStart)
       let end = Math.min(drag.origin.start + drag.origin.duration + seconds, limitEnd)
-      const caught = catchAt(end)
+      const caught = nearestSnap(end, targets, threshold)
       if (caught !== null && caught <= limitEnd) {
         end = caught
         guide = caught
@@ -4059,12 +4098,14 @@ export function EditSurface({
     id: string
     x: number
     start: number
+    /** The dragged item's length, so both its edges can catch a cut while it moves. */
+    duration: number
     /** The scroller's position at press, so auto-scroll is part of the drag distance. */
     scrollLeft: number
   } | null>(null)
   const applyOverlayDragAtRef = React.useRef<(clientX: number) => void>(() => {})
   /** Companions of the dragged overlay, snapshotted at press so a group moves by one delta. */
-  const overlayDragCompanions = React.useRef<Array<{ id: string; start: number }>>([])
+  const overlayDragCompanions = React.useRef<Array<{ id: string; start: number; duration: number }>>([])
 
   const beginOverlayDrag = (event: React.PointerEvent, overlay: EditOverlay) => {
     if (event.button !== 0) return
@@ -4095,15 +4136,18 @@ export function EditSurface({
       .filter((id) => id !== overlay.id)
       .map((id) => {
         const item = itemsOf(current).find((candidate) => candidate.id === id)
-        return item ? { id, start: item.start } : null
+        return item ? { id, start: item.start, duration: item.duration } : null
       })
-      .filter((entry): entry is { id: string; start: number } => !!entry)
+      .filter(
+        (entry): entry is { id: string; start: number; duration: number } => entry !== null,
+      )
     gestureStart.current = current
     pointerX.current = event.clientX
     setOverlayDrag({
       id: overlay.id,
       x: event.clientX,
       start: overlay.start,
+      duration: overlay.duration,
       scrollLeft: timelineScrollRef.current?.scrollLeft ?? 0,
     })
     ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
@@ -4120,23 +4164,24 @@ export function EditSurface({
       overlayDrag.id,
       ...overlayDragCompanions.current.map((companion) => companion.id),
     ])
+    let guide: number | null = null
     if (snap) {
-      const threshold = 10 / pxPerSecond
-      const targets = [
-        0,
-        playhead,
-        ...clipsOf(current).flatMap((clip) => [clip.start, clip.start + clip.duration]),
-        ...itemsOf(current)
-          .filter((overlay) => !movedIds.has(overlay.id))
-          .flatMap((overlay) => [overlay.start, overlay.start + overlay.duration]),
-      ]
-      let caught: number | null = null
-      for (const target of targets) {
-        if (Math.abs(start - target) > threshold) continue
-        if (caught === null || Math.abs(start - target) < Math.abs(start - caught)) caught = target
-      }
-      if (caught !== null) start = caught
-      setSnapGuide(caught)
+      // Like clips, either edge of any selected item may catch; the group shifts together.
+      const snapped = snapGroupMove(
+        [
+          { start: overlayDrag.start, duration: overlayDrag.duration },
+          ...overlayDragCompanions.current.map((companion) => ({
+            start: companion.start,
+            duration: companion.duration,
+          })),
+        ],
+        start - overlayDrag.start,
+        snapTargets([...movedIds]),
+        10 / pxPerSecond,
+      )
+      const snappedStart = overlayDrag.start + snapped.delta
+      start = Math.max(0, snappedStart)
+      guide = start === snappedStart ? snapped.guide : null
     }
     const delta = start - overlayDrag.start
     let next = current
@@ -4145,9 +4190,13 @@ export function EditSurface({
       const dragged = itemsOf(next).find((overlay) => overlay.id === member.id)
       if (!dragged) continue
       // A lane holds one item at a time: slide to the nearest free edge instead of stacking.
-      const free = nearestFreeOverlayStart(next, dragged, Math.max(0, member.start + delta), movedIds)
+      const desired = Math.max(0, member.start + delta)
+      const free = nearestFreeOverlayStart(next, dragged, desired, movedIds)
+      // A guide only belongs on screen when the item really landed on that line.
+      if (member.id === overlayDrag.id && free !== desired) guide = null
       next = updateOverlay(next, member.id, { start: free })
     }
+    setSnapGuide(guide)
     setDoc(next)
   }
 
@@ -4240,25 +4289,45 @@ export function EditSurface({
     const scrolled = (timelineScrollRef.current?.scrollLeft ?? 0) - overlayResize.scrollLeft
     const seconds = (viewportPxToOwnPx(clientX - overlayResize.x) + scrolled) / pxPerSecond
     const minDuration = 0.1
+    const threshold = 10 / pxPerSecond
+    const targets = snap ? snapTargets([overlayResize.id]) : []
     const end = overlayResize.start + overlayResize.duration
     if (overlayResize.edge === 'left') {
       const previousEnd = others
         .filter((other) => other.start + other.duration <= overlayResize.start + 1e-6)
         .reduce((minimum, other) => Math.max(minimum, other.start + other.duration), 0)
-      const start = Math.max(
+      let start = Math.max(
         previousEnd,
         0,
         Math.min(end - minDuration, overlayResize.start + seconds),
       )
+      let guide: number | null = null
+      const caught = nearestSnap(start, targets, threshold)
+      if (caught !== null && caught >= previousEnd - 1e-6 && caught <= end - minDuration + 1e-6) {
+        start = caught
+        guide = caught
+      }
+      setSnapGuide(guide)
       setDoc(updateOverlay(current, overlayResize.id, { start, duration: end - start }))
     } else {
       const nextStart = others
         .filter((other) => other.start >= overlayResize.start + overlayResize.duration - 1e-6)
         .reduce((maximum, other) => Math.min(maximum, other.start), Number.POSITIVE_INFINITY)
-      const nextEnd = Math.min(
+      let nextEnd = Math.min(
         nextStart,
         Math.max(overlayResize.start + minDuration, end + seconds),
       )
+      let guide: number | null = null
+      const caught = nearestSnap(nextEnd, targets, threshold)
+      if (
+        caught !== null &&
+        caught <= nextStart + 1e-6 &&
+        caught >= overlayResize.start + minDuration - 1e-6
+      ) {
+        nextEnd = caught
+        guide = caught
+      }
+      setSnapGuide(guide)
       setDoc(updateOverlay(current, overlayResize.id, { duration: nextEnd - overlayResize.start }))
     }
   }
@@ -4266,8 +4335,23 @@ export function EditSurface({
   const endOverlayResize = () => {
     if (!overlayResize) return
     setOverlayResize(null)
+    setSnapGuide(null)
     commitGesture(docRef.current)
   }
+
+  /** Escape during any timeline gesture: drop the live preview and restore the document. */
+  const cancelActiveGesture = React.useCallback(() => {
+    if (!drag && !overlayDrag && !overlayResize) return
+    dragCompanions.current = []
+    overlayDragCompanions.current = []
+    setDrag(null)
+    setOverlayDrag(null)
+    setOverlayResize(null)
+    setSnapGuide(null)
+    const before = gestureStart.current
+    gestureStart.current = null
+    if (before) setDoc(before)
+  }, [drag, overlayDrag, overlayResize])
 
   const onOverlayPointerMove = (event: React.PointerEvent) => {
     if (overlayResize) {
@@ -4683,17 +4767,21 @@ export function EditSurface({
       // so a hidden surface must not answer for the window — not Space, not S, not Ctrl+Z.
       if (!active) return
       const target = event.target instanceof Element ? (event.target as HTMLElement) : null
-      // A key belongs to whoever has focus. `tagName` is not enough on its own: the assistant's
-      // composer is a contentEditable div (RichTextInput), not a textarea, so Space there is a
-      // Space and not the play button — and `s` is a letter, not a split.
+      // Only text-entry controls own the keyboard. `tagName` is not enough on its own: the
+      // assistant's composer is a contentEditable div (RichTextInput), not a textarea. Toolbar
+      // buttons keep focus after a click, and in a standard NLE Space still plays and S still
+      // splits — an editor is not frozen because a button was pressed.
       const ownsKeys = !!target && (
         target.isContentEditable
         || /INPUT|TEXTAREA|SELECT/.test(target.tagName)
-        || !!target.closest('button,[role="button"],a')
       )
       if (ownsKeys) return
       if (event.key === 'Escape') {
         event.preventDefault()
+        if (drag || overlayDrag || overlayResize) {
+          cancelActiveGesture()
+          return
+        }
         if (clipMenu || overlayMenu || markerMenu) {
           setClipMenu(null)
           setOverlayMenu(null)
@@ -4842,6 +4930,50 @@ export function EditSurface({
         if (changed) commit(next)
         return
       }
+      // With an overlay on screen at the playhead the arrows move it on the frame — 1 px, or
+      // 10 px with Shift; otherwise they keep stepping the playhead.
+      if (
+        !event.altKey &&
+        selectedOverlays.length > 0 &&
+        (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'ArrowUp' || event.key === 'ArrowDown')
+      ) {
+        const current = docRef.current
+        if (current) {
+          const at = playheadRef.current
+          const visible = selectedOverlays
+            .map((id) => itemsOf(current).find((item) => item.id === id))
+            .filter(
+              (item): item is EditOverlay =>
+                !!item && at >= item.start && at < item.start + item.duration,
+            )
+          if (visible.length > 0) {
+            event.preventDefault()
+            const pixels = event.shiftKey ? 10 : 1
+            const dx =
+              (event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0) *
+              (pixels / current.settings.width)
+            const dy =
+              (event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0) *
+              (pixels / current.settings.height)
+            let next = current
+            let changed = false
+            for (const overlay of visible) {
+              if (overlayLocked(next, overlay.id)) continue
+              const box = resolveOverlayBox(overlay)
+              const moved = {
+                ...box,
+                x: Math.min(Math.max(0, 1 - box.w), Math.max(0, box.x + dx)),
+                y: Math.min(Math.max(0, 1 - box.h), Math.max(0, box.y + dy)),
+              }
+              if (moved.x === box.x && moved.y === box.y) continue
+              next = updateOverlay(next, overlay.id, { box: moved })
+              changed = true
+            }
+            if (changed) commit(next)
+            return
+          }
+        }
+      }
       if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
         event.preventDefault()
         setPlaying(false)
@@ -4969,7 +5101,7 @@ export function EditSurface({
     if (!surface) return
     surface.addEventListener('keydown', onKey)
     return () => surface.removeEventListener('keydown', onKey)
-  }, [active, addTextOverlay, clearClipSelection, clipMenu, commit, copySelection, fitTimeline, fps, markerMenu, overlayMenu, pasteClipboard, pxPerSecond, redo, removeSelected, selectAllClips, selectClips, selected, selectedIds, selectedOverlays, shortcutsOpen, split, saveNow, t, trimToPlayhead, undo, zoomTo])
+  }, [active, addTextOverlay, cancelActiveGesture, clearClipSelection, clipMenu, commit, copySelection, drag, fitTimeline, fps, markerMenu, overlayDrag, overlayMenu, overlayResize, pasteClipboard, pxPerSecond, redo, removeSelected, selectAllClips, selectClips, selected, selectedIds, selectedOverlays, shortcutsOpen, split, saveNow, t, trimToPlayhead, undo, zoomTo])
 
   /**
    * The surface owns the keys, so it takes focus when this tab becomes active. Nothing is bound on
@@ -5001,6 +5133,21 @@ export function EditSurface({
       return
     }
     surfaceRef.current?.focus({ preventScroll: true })
+  }
+  /**
+   * Mouse interaction with a slider or checkbox leaves focus on it, where the shortcut handler
+   * yields the keyboard. Hand focus back once the click has settled so Space still plays and
+   * letters still split; keyboard-only focus (Tab) is untouched.
+   */
+  const releaseControlFocus = (event: React.PointerEvent<HTMLDivElement>) => {
+    const target = event.target instanceof HTMLElement ? event.target : null
+    const control = target?.closest<HTMLElement>(
+      'input[type="range"], input[type="checkbox"], input[type="radio"]',
+    )
+    if (!control) return
+    window.setTimeout(() => {
+      if (document.activeElement === control) control.blur()
+    }, 0)
   }
   const runExport = React.useCallback(
     async (
@@ -5298,16 +5445,37 @@ export function EditSurface({
   const graphicSelectedLocked = graphicSelected ? overlayLocked(doc, graphicSelected.id) : false
   const mediaSelected = graphicSelected
   const shown = assets.filter((src) => !query || src.toLowerCase().includes(query.toLowerCase()))
-  const ratio = doc.settings.width / doc.settings.height
-  const aspectId =
-    ASPECTS.find((entry) => Math.abs(ratio - entry.ratio) < 0.01)?.id ?? 'custom'
+  /** The committed shape, shown on the top-bar button. */
+  const aspectId = aspectIdOf(doc.settings.width, doc.settings.height)
+  /** The shape the settings panel's draft currently reads as. */
+  const draftAspectId = aspectIdOf(Number(canvasDraft.width), Number(canvasDraft.height))
+  const draftWidth = Math.round(Number(canvasDraft.width))
+  const draftHeight = Math.round(Number(canvasDraft.height))
+  const draftFrameRate = Number(canvasDraft.frameRate)
+  const canvasDraftValid =
+    Number.isFinite(draftWidth) &&
+    draftWidth >= 16 &&
+    Number.isFinite(draftHeight) &&
+    draftHeight >= 16 &&
+    Number.isFinite(draftFrameRate) &&
+    draftFrameRate >= MIN_FPS &&
+    draftFrameRate <= MAX_FPS
 
-  /** Switch the output shape; typography scales with the height so the look keeps its share. */
-  const changeAspect = (id: string) => {
-    const current = docRef.current
+  /** Pick a shape for the panel's draft; Apply is what resizes the cut. */
+  const selectAspect = (id: string) => {
     const entry = ASPECTS.find((item) => item.id === id)
-    if (!current || !entry) return
-    commit(resizeComposition(current, aspectSize(entry, current)))
+    if (!entry) return
+    setCanvasDraft((previous) => {
+      const typedWidth = Math.round(Number(previous.width))
+      const typedHeight = Math.round(Number(previous.height))
+      // A cleared or out-of-range field falls back to the committed frame rather than doing nothing.
+      const usable = (value: number) => Number.isFinite(value) && value >= 16
+      const committed = docRef.current?.settings
+      const width = usable(typedWidth) ? typedWidth : (committed?.width ?? 1920)
+      const height = usable(typedHeight) ? typedHeight : (committed?.height ?? 1080)
+      const size = aspectSize(entry, { width, height })
+      return { ...previous, width: String(size.width), height: String(size.height) }
+    })
   }
 
   /** Rename the cut — the same field `timeline_tool rename` writes. */
@@ -5323,17 +5491,39 @@ export function EditSurface({
   }
 
   /** Canvas settings, with the agent's `set_settings` semantics: rescale is the default. */
-  const applyCanvas = () => {
+  const applyCanvas = (): boolean => {
     const current = docRef.current
-    if (!current) return
-    const width = Math.round(Number(canvasDraft.width))
-    const height = Math.round(Number(canvasDraft.height))
-    const frameRate = Number(canvasDraft.frameRate)
-    if (!Number.isFinite(width) || width <= 0) return
-    if (!Number.isFinite(height) || height <= 0) return
-    if (!Number.isFinite(frameRate) || frameRate <= 0) return
+    if (!current) return false
+    if (!canvasDraftValid) return false
+    // Encoders prefer even dimensions; the draft fields round to them on commit.
+    const width = even(draftWidth)
+    const height = even(draftHeight)
+    const frameRate = draftFrameRate
+    const next = { width: String(width), height: String(height), frameRate: String(frameRate) }
+    // An unchanged draft is not an edit: no undo step, no revision bump, no file write.
+    if (
+      width === current.settings.width &&
+      height === current.settings.height &&
+      frameRate === current.settings.frameRate
+    ) {
+      setCanvasDraft((previous) => ({ ...previous, ...next }))
+      return true
+    }
     commit(resizeComposition(current, { width, height, frameRate }, { rescale: canvasDraft.rescale }))
-    setCanvasDraft((previous) => ({ ...previous, width: String(width), height: String(height) }))
+    setCanvasDraft((previous) => ({ ...previous, ...next }))
+    return true
+  }
+
+  /** Apply the panel and close it, from the Apply button or Enter in a field. */
+  const submitCanvasSettings = () => {
+    if (!applyCanvas()) return
+    setCanvasOpen(false)
+    setCanvasDialogOpen(false)
+  }
+  const enterAppliesCanvas = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    submitCanvasSettings()
   }
 
   /** The clip whose sound is controllable: the selection, or the picture under the playhead. */
@@ -6211,10 +6401,10 @@ export function EditSurface({
             <button
               key={entry.id}
               type="button"
-              aria-pressed={aspectId === entry.id}
-              onClick={() => changeAspect(entry.id)}
+              aria-pressed={draftAspectId === entry.id}
+              onClick={() => selectAspect(entry.id)}
               className={`h-6 flex-1 rounded border text-[11px] tabular-nums transition-colors ${
-                aspectId === entry.id
+                draftAspectId === entry.id
                   ? 'border-foreground/40 bg-foreground/[0.08] text-foreground'
                   : 'border-border/60 text-muted-foreground hover:bg-foreground/[0.04]'
               }`}
@@ -6232,6 +6422,7 @@ export function EditSurface({
           step={2}
           value={canvasDraft.width}
           onChange={(event) => setCanvasDraft((previous) => ({ ...previous, width: event.target.value }))}
+          onKeyDown={enterAppliesCanvas}
           className={`${inputClass} flex-1`}
         />
       </div>
@@ -6243,6 +6434,7 @@ export function EditSurface({
           step={2}
           value={canvasDraft.height}
           onChange={(event) => setCanvasDraft((previous) => ({ ...previous, height: event.target.value }))}
+          onKeyDown={enterAppliesCanvas}
           className={`${inputClass} flex-1`}
         />
       </div>
@@ -6255,6 +6447,7 @@ export function EditSurface({
           step={1}
           value={canvasDraft.frameRate}
           onChange={(event) => setCanvasDraft((previous) => ({ ...previous, frameRate: event.target.value }))}
+          onKeyDown={enterAppliesCanvas}
           className={`${inputClass} flex-1`}
         />
       </div>
@@ -6275,6 +6468,7 @@ export function EditSurface({
       ref={surfaceRef}
       tabIndex={-1}
       onPointerDownCapture={focusSurface}
+      onPointerUpCapture={releaseControlFocus}
       data-nle="true"
       data-nle-compact={compact ? 'true' : undefined}
       className="relative flex h-full min-h-0 flex-col bg-background text-foreground outline-none"
@@ -6331,11 +6525,9 @@ export function EditSurface({
             {canvasSettingsFields}
             <button
               type="button"
-              onClick={() => {
-                applyCanvas()
-                setCanvasDialogOpen(false)
-              }}
-              className="h-7 w-full rounded-md bg-foreground text-[12px] font-medium text-background hover:bg-foreground/90"
+              disabled={!canvasDraftValid}
+              onClick={submitCanvasSettings}
+              className="h-7 w-full rounded-md bg-foreground text-[12px] font-medium text-background hover:bg-foreground/90 disabled:opacity-40"
             >
               {t('edit.apply')}
             </button>
@@ -6414,7 +6606,7 @@ export function EditSurface({
         ) : null}
         {!compact ? (
           <div className="ml-auto flex shrink-0 items-center gap-2">
-            <Popover>
+            <Popover open={canvasOpen} onOpenChange={setCanvasOpen}>
               <PopoverTrigger asChild>
                 <button
                   type="button"
@@ -6434,8 +6626,9 @@ export function EditSurface({
                 {canvasSettingsFields}
                 <button
                   type="button"
-                  onClick={applyCanvas}
-                  className="h-7 w-full rounded-md bg-foreground text-[12px] font-medium text-background hover:bg-foreground/90"
+                  disabled={!canvasDraftValid}
+                  onClick={submitCanvasSettings}
+                  className="h-7 w-full rounded-md bg-foreground text-[12px] font-medium text-background hover:bg-foreground/90 disabled:opacity-40"
                 >
                   {t('edit.apply')}
                 </button>
@@ -7429,7 +7622,7 @@ export function EditSurface({
             {/* The player is a letterbox: the frame's own shape is decided by the canvas's
                 intrinsic size (the composition's), not by the panel's, so a 9:16 cut in a wide
                 player is pillarboxed instead of stretched. */}
-            <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-sm bg-black">
+            <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-sm bg-neutral-900 p-2">
               {/* One canvas paints the whole composition — picture, transition, words, boxes — with
                   the same painter the exported file uses. Sound is the audio graph's. */}
               <PlayheadPreviewStage
@@ -7442,25 +7635,71 @@ export function EditSurface({
                 onSelectOverlay={setSelectedOverlay}
                 motionOf={motionOf}
                 fontFamilyOf={fontCheck.state === 'ready' ? loadedFontFamilyCss : timelineFontCss}
+                showGuides={viewerGuides}
+                snap={snap}
+                onRenderError={handleRenderError}
+                onToggleOverlay={(id) => {
+                  clearClipSelection()
+                  setSelectedOverlays((previous) =>
+                    previous.includes(id)
+                      ? previous.filter((candidate) => candidate !== id)
+                      : [...previous, id],
+                  )
+                }}
+                onEditOverlayText={(id) => {
+                  setSelectedOverlay(id)
+                  setTab('text')
+                  if (compact) setCompactSheet('left')
+                  // The inspector text field mounts on this render; focus it once it exists.
+                  requestAnimationFrame(() => {
+                    const root = surfaceRef.current
+                    if (!root) return
+                    const area = Array.from(
+                      root.querySelectorAll<HTMLTextAreaElement>('textarea[data-overlay-text]'),
+                    ).find((element) => element.dataset.overlayText === id)
+                    if (!area) return
+                    area.focus()
+                    area.select()
+                  })
+                }}
+                onOverlayContextMenu={(overlay, event) => openOverlayMenu(event, overlay)}
                 onOverlayBox={(id, box) => {
-                  const current = docRef.current
-                  if (!current) return
-                  if (!gestureStart.current) gestureStart.current = current
-                  setDoc(updateOverlay(current, id, { box }))
+                  const base = docRef.current
+                  if (!base || overlayLocked(base, id)) return
+                  if (!gestureStart.current) gestureStart.current = base
+                  // A group drag publishes several boxes in one event; the updater keeps each one.
+                  setDoc((previous) => updateOverlay(previous ?? base, id, { box }))
                 }}
                 onOverlayBoxEnd={() => commitGesture(docRef.current)}
+                onOverlayDragCancel={() => {
+                  const before = gestureStart.current
+                  gestureStart.current = null
+                  if (before) setDoc(before)
+                }}
               />
               {total === 0 ? (
                 <div className="pointer-events-none absolute inset-0 grid place-items-center text-[12px] text-muted-foreground">
                   {t('edit.importToStart')}
                 </div>
               ) : null}
-              {fontCheck.state === 'warning' ? (
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-start gap-1.5 bg-amber-500/95 px-2 py-1.5 text-[11px] leading-snug text-black">
-                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span className="min-w-0 break-words">
-                    {t('edit.previewFontWarning', { message: fontCheck.message ?? '' })}
-                  </span>
+              {previewError || fontCheck.state === 'warning' ? (
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex flex-col">
+                  {previewError ? (
+                    <div className="flex items-start gap-1.5 bg-red-600/95 px-2 py-1.5 text-[11px] leading-snug text-white">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="min-w-0 break-words">
+                        {t('edit.previewError', { message: previewError })}
+                      </span>
+                    </div>
+                  ) : null}
+                  {fontCheck.state === 'warning' ? (
+                    <div className="flex items-start gap-1.5 bg-amber-500/95 px-2 py-1.5 text-[11px] leading-snug text-black">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="min-w-0 break-words">
+                        {t('edit.previewFontWarning', { message: fontCheck.message ?? '' })}
+                      </span>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </div>
@@ -7502,6 +7741,18 @@ export function EditSurface({
               </button>
             </div>
             <div className="flex shrink-0 items-center gap-2 text-muted-foreground">
+              <button
+                type="button"
+                onClick={() => setViewerGuides((value) => !value)}
+                aria-pressed={viewerGuides}
+                title={t('edit.guides')}
+                aria-label={t('edit.guides')}
+                className={`grid h-7 w-7 place-items-center rounded hover:bg-foreground/[0.06] ${
+                  viewerGuides ? 'bg-foreground/[0.08] text-foreground' : ''
+                }`}
+              >
+                <Grid3x3 className="h-3.5 w-3.5" />
+              </button>
               <button
                 type="button"
                 onClick={togglePreviewMute}
@@ -9338,21 +9589,10 @@ export function EditSurface({
                   event.dataTransfer.dropEffect = 'copy'
                   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
                   const raw = Math.max(0, (event.clientX - rect.left) / pxPerSecond)
-                  const threshold = 10 / pxPerSecond
-                  const targets = [
-                    0,
-                    playhead,
-                    ...clipsOf(docRef.current ?? doc).flatMap((clip) => [clip.start, clip.start + clip.duration]),
-                  ]
-                  let at = raw
-                  let guide: number | null = null
-                  for (const target of targets) {
-                    if (Math.abs(raw - target) <= threshold) {
-                      at = target
-                      guide = target
-                      break
-                    }
-                  }
+                  const guide = snap
+                    ? nearestSnap(raw, snapTargets([]), 10 / pxPerSecond)
+                    : null
+                  const at = guide ?? raw
                   setSnapGuide(guide)
                   setDropAt(at)
                 }}

@@ -27,17 +27,9 @@ import {
   writeTimelineFileText,
 } from '@/components/edit/timeline-file'
 import type { TimelineSummary } from '@/atoms/timelines'
-import { TimelineTile, type TimelineExportKind } from './TimelineTile'
+import { TimelineTile, aspectLabelOf, type TimelineExportKind } from './TimelineTile'
 
 const COVER_IMAGE = /\.(png|jpe?g|webp|bmp|gif)$/i
-
-type Orientation = 'landscape' | 'portrait' | 'square'
-
-function orientationOf(timeline: TimelineSummary): Orientation | null {
-  if (!timeline.width || !timeline.height) return null
-  if (timeline.width === timeline.height) return 'square'
-  return timeline.width > timeline.height ? 'landscape' : 'portrait'
-}
 
 const isAbsolutePath = (path: string): boolean => /^([a-zA-Z]:[\\/]|[\\/])/.test(path)
 
@@ -59,26 +51,26 @@ export function TimelinesHome({ workspaceRootPath }: { workspaceRootPath: string
   const { t } = useTranslation()
   const { navigate } = useNavigation()
   const { timelines, create, duplicate, remove, refresh, select } = useTimelines(workspaceRootPath)
-  const [orientation, setOrientation] = React.useState<Orientation | 'all'>('all')
+  const [ratio, setRatio] = React.useState<string | null>(null)
   const [search, setSearch] = React.useState('')
 
-  const orientationCounts = React.useMemo(() => {
-    const counts: Record<Orientation, number> = { landscape: 0, portrait: 0, square: 0 }
+  const ratios = React.useMemo(() => {
+    const counts = new Map<string, number>()
     for (const timeline of timelines) {
-      const kind = orientationOf(timeline)
-      if (kind) counts[kind] += 1
+      const label = aspectLabelOf(timeline.width, timeline.height)
+      if (label) counts.set(label, (counts.get(label) ?? 0) + 1)
     }
-    return counts
+    return [...counts.entries()].sort((a, b) => b[1] - a[1])
   }, [timelines])
 
   const visible = React.useMemo(() => {
     const needle = search.trim().toLowerCase()
     return timelines.filter((timeline) => {
-      if (orientation !== 'all' && orientationOf(timeline) !== orientation) return false
+      if (ratio && aspectLabelOf(timeline.width, timeline.height) !== ratio) return false
       if (needle && !timeline.name.toLowerCase().includes(needle)) return false
       return true
     })
-  }, [timelines, orientation, search])
+  }, [timelines, ratio, search])
 
   const handleCreate = React.useCallback(() => {
     void create().catch(() => toast.error(t('timelines.createFailed')))
@@ -382,33 +374,24 @@ export function TimelinesHome({ workspaceRootPath }: { workspaceRootPath: string
         </div>
         {newButton}
       </div>
-      <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center gap-1.5 px-6 pb-4 pt-4 @max-[33.5rem]/panel:px-4">
+      <div className="flex w-full flex-wrap items-center gap-1.5 px-6 pb-4 pt-4 @max-[33.5rem]/panel:px-4">
         <button
           type="button"
-          className={chip(orientation === 'all')}
-          onClick={() => setOrientation('all')}
+          className={chip(ratio === null)}
+          onClick={() => setRatio(null)}
         >
           {t('timelines.filterAll')} <span className="opacity-50">{timelines.length}</span>
         </button>
-        {(['landscape', 'portrait', 'square'] as const)
-          .filter((kind) => orientationCounts[kind] > 0)
-          .map((kind) => (
-            <button
-              key={kind}
-              type="button"
-              className={chip(orientation === kind)}
-              onClick={() => setOrientation(kind)}
-            >
-              {t(
-                kind === 'landscape'
-                  ? 'timelines.filterLandscape'
-                  : kind === 'portrait'
-                    ? 'timelines.filterPortrait'
-                    : 'timelines.filterSquare',
-              )}{' '}
-              <span className="opacity-50">{orientationCounts[kind]}</span>
-            </button>
-          ))}
+        {ratios.map(([label, count]) => (
+          <button
+            key={label}
+            type="button"
+            className={chip(ratio === label)}
+            onClick={() => setRatio(label)}
+          >
+            {label} <span className="opacity-50">{count}</span>
+          </button>
+        ))}
         <label className="relative ml-auto">
           <Search
             className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
@@ -423,7 +406,7 @@ export function TimelinesHome({ workspaceRootPath }: { workspaceRootPath: string
         </label>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[1440px] px-6 pb-8 @max-[33.5rem]/panel:px-4 @max-[33.5rem]/panel:pb-6">
+        <div className="w-full px-6 pb-8 @max-[33.5rem]/panel:px-4 @max-[33.5rem]/panel:pb-6">
           {visible.length === 0 ? (
             <p className="py-12 text-center text-[12.5px] text-muted-foreground">{t('timelines.noMatches')}</p>
           ) : (
