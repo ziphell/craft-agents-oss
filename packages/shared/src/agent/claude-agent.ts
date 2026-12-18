@@ -1,4 +1,4 @@
-import { query, createSdkMcpServer, tool, AbortError, type Query, type SDKMessage, type SDKUserMessage, type SDKAssistantMessageError, type Options } from '@anthropic-ai/claude-agent-sdk';
+import { query, createSdkMcpServer, tool, AbortError, deleteSession as deleteSdkSession, type Query, type SDKMessage, type SDKUserMessage, type SDKAssistantMessageError, type Options } from '@anthropic-ai/claude-agent-sdk';
 import { getDefaultOptions, getTextCompletionOptions, resetClaudeConfigCheck } from './options.ts';
 // Local type for SDK user message content blocks (text, image, document)
 // Replaces import from @anthropic-ai/sdk/resources — keeps SDK as agent-only dependency
@@ -134,6 +134,22 @@ const HANDOFF_TOOL_NAMES = new Set([
 ]);
 /** How long a handoff interrupt waits for the handing-off tool's result before interrupting anyway. */
 const HANDOFF_RESULT_WAIT_MS = 3_000;
+
+/**
+ * Remove a Claude SDK session transcript (and its subagent directory) from the SDK's own
+ * projects storage (`~/.claude/projects/…`).
+ *
+ * The app keeps its own copy of a session; this clears the SDK-side file a hidden fork leaves
+ * behind (the Loop judge). A session the SDK no longer has — a fork that never started, an
+ * already-cleaned directory — is ignored rather than treated as a failure.
+ */
+export async function deleteClaudeSdkSession(sessionId: string): Promise<void> {
+  try {
+    await deleteSdkSession(sessionId);
+  } catch (error) {
+    debug('[ClaudeAgent] deleteClaudeSdkSession skipped:', sessionId, error instanceof Error ? error.message : error);
+  }
+}
 
 // Re-export permission mode functions for application usage
 export {
@@ -1667,6 +1683,12 @@ export class ClaudeAgent extends BaseAgent {
                 return { continue: true };
               }
               const input = _hookInput as Required<Pick<typeof _hookInput, 'tool_name' | 'tool_use_id'>> & typeof _hookInput;
+
+              // A judge fork (Loop mode's hidden session) only answers in text: refuse every
+              // tool call before anything runs or is traced.
+              if (this.config.session?.toolsDisabled) {
+                return blockWithReason('This session only answers in text and cannot run tools.');
+              }
 
               // Put the real values back before anything reads a path or runs a check. The
               // model only ever saw placeholders; giving them to the tool would make every

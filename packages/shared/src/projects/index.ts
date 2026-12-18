@@ -84,3 +84,5 @@ export type {
 
 export { formatModeContextForPrompt } from './mode-prompt.ts';
 export type { ModePromptContext } from './mode-prompt.ts';
+export { LOOP_MAX_ROUNDS, LOOP_VERDICT_RULES, buildLoopContinuePrompt, buildLoopJudgePrompt, parseLoopVerdict } from './loop.ts';
+export type { LoopVerdict, LoopVerdictLine } from './loop.ts';

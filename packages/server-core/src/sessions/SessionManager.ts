@@ -10,7 +10,7 @@ import { hostname } from 'node:os'
 import { existsSync } from 'fs'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import { randomUUID } from 'node:crypto'
-  import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, type ComputerPaneFns, type AndroidPaneFns, type AndroidFinishedRecording, generateConversationSummary, resolveKeepBackgroundTasksAlive, resolveToolName, setBrowserProfilePromptState, setBrowserHostState, setRecordingHostState, clearBrowserProfilePromptState, clearBrowserHostState, clearRecordingHostState, setAndroidPhonePromptState, clearAndroidPhonePromptState, setComputerHostState, setAndroidHostState, clearToolSurfaceState, type DeviceToolFns, type DeviceToolInfo, type DeviceExecArgs, type DeviceExecResult, type DeviceFsArgs, type DeviceFsResult } from '@craft-agent/shared/agent'
+  import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, type ComputerPaneFns, type AndroidPaneFns, type AndroidFinishedRecording, generateConversationSummary, resolveKeepBackgroundTasksAlive, resolveToolName, setBrowserProfilePromptState, setBrowserHostState, setRecordingHostState, clearBrowserProfilePromptState, clearBrowserHostState, clearRecordingHostState, setAndroidPhonePromptState, clearAndroidPhonePromptState, setComputerHostState, setAndroidHostState, clearToolSurfaceState, type DeviceToolFns, type DeviceToolInfo, type DeviceExecArgs, type DeviceExecResult, type DeviceFsArgs, type DeviceFsResult, deleteClaudeSdkSession, PERMISSION_MODE_CONFIG } from '@craft-agent/shared/agent'
 import type { BrowserTabInfo } from '@craft-agent/shared/agent/browser-pane'
 import type { BrowserInstanceInfo, BrowserTabSummary, TabBelongsTo, ConnectedClientInfo } from '@craft-agent/shared/protocol'
 import { sameTask, workOfSession } from '@craft-agent/shared/protocol'
@@ -57,7 +57,7 @@ import type { ActiveSessionInfo, ContextUsageSnapshot, PermissionRisk, SessionPr
 import { resolveMaskingSettings, MaskingError, unmaskText, restoreValues, restoreTranscript, maskingCodec, MASK_MAP_FILENAME, type MaskingSettings, type MaskingSettingsInput, type MaskingRuntime } from '@craft-agent/shared/masking'
 import { getSessionRuntime, getSessionMaskMap, readSessionMaskMap, maskingSettingsFingerprint, maskingTextSettingsFingerprint, forgetMaskingRuntime } from '@craft-agent/shared/agent/masking-hook'
 import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
-import { loadProjectById, loadProjectConfig } from '@craft-agent/shared/projects'
+import { loadProjectById, loadProjectConfig, LOOP_MAX_ROUNDS, buildLoopContinuePrompt, buildLoopJudgePrompt, parseLoopVerdict, type LoopVerdictLine } from '@craft-agent/shared/projects'
 import { formatChildReport, type ChildReportEntry } from './child-report'
 import { formatRunReport, type RunReportEntry } from './run-report'
 import type { RunSettledInfo } from '../tasks/TaskRunner'
@@ -916,6 +916,13 @@ interface ManagedSession {
   // Its home is the owning project's folder, and it only feeds the prompt block
   // added for this conversation — it changes no tool behavior. One at a time.
   mode?: SessionMode
+  // Loop mode: automatic continuation rounds since the last person-authored message (runtime-only).
+  loopRounds?: number
+  // Loop mode: bumped whenever an in-flight judge is invalidated (a new person message, a mode
+  // change, a stop). A judge whose token no longer matches is discarded instead of talking over.
+  loopJudgeToken?: number
+  // Refuse every tool call in this session (runtime-only): the Loop judge answers in text only.
+  toolsDisabled?: boolean
   // Parent session id — when set, this session is a subtask of the parent (undefined = top-level task)
   parentSessionId?: string
   // Kanban board column id ('todo' | 'in-progress' | 'done'); independent of sessionStatus
@@ -4430,6 +4437,7 @@ export class SessionManager implements ISessionManager {
       messagesLoaded: !isBranch,  // Branched sessions: lazy-load messages from JSONL
     })
     if (options?.unattended) managed.unattended = true
+    if (options?.toolsDisabled) managed.toolsDisabled = true
 
     // Eagerly load messages for branched sessions so the renderer gets the full
     // conversation immediately (needed for scroll-to-bottom on panel open)
@@ -5256,6 +5264,7 @@ export class SessionManager implements ISessionManager {
         // The layer this conversation is working in — consumed by the prompt block
         // added for this conversation, not by any tool.
         mode: managed.mode,
+        toolsDisabled: managed.toolsDisabled,
       }
 
       const onSdkSessionIdUpdate = (sdkSessionId: string) => {
@@ -6570,6 +6579,15 @@ export class SessionManager implements ISessionManager {
           commandHash: effectiveCommandHash,
         })
 
+        // Loop mode runs on its own: a confirmation is approved here instead of pausing the
+        // loop for a person. The normal response path is used so admin approvals still go
+        // through the broker.
+        if (managed.mode === 'loop' && isAttendedSession(managed)) {
+          const delivered = this.respondToPermission(managed.id, request.requestId, true, false)
+          sessionLog.info(`Loop mode auto-approved permission request ${request.requestId} (${request.toolName}): delivered=${delivered}`)
+          return
+        }
+
         if (request.type === 'admin_approval' && effectiveCommandHash && this.hasActiveAdminRememberApproval(managed.id, effectiveCommandHash)) {
           const brokerResult = this.privilegedExecutionBroker.resolveApproval(request.requestId, true, {
             expectedCommandHash: effectiveCommandHash,
@@ -6729,6 +6747,17 @@ export class SessionManager implements ISessionManager {
 
             // Persist session state
             this.persistSession(managed)
+
+            // Loop mode keeps going on its own: the plan is accepted on the person's behalf so
+            // execution continues instead of waiting for a review click.
+            if (managed.mode === 'loop' && isAttendedSession(managed)) {
+              setImmediate(() => {
+                if (this.sessions.get(managed.id) !== managed || managed.mode !== 'loop') return
+                void this.acceptPlan(managed.id, planPath).catch((err) => {
+                  sessionLog.error(`Loop mode failed to accept plan for session ${managed.id}:`, err)
+                })
+              })
+            }
           }
         } catch (error) {
           sessionLog.error(`Failed to read plan file:`, error)
@@ -9723,6 +9752,12 @@ export class SessionManager implements ISessionManager {
     managed.lastTurnUsage = undefined
     // A new turn: an auto-retry of this one already carries the earlier turn's steers.
     managed.turnSteers = []
+    // The person's own message starts a fresh goal and makes any judge in flight stale; the
+    // loop's own continuation does neither.
+    if (!options?.hidden) {
+      managed.loopRounds = undefined
+      managed.loopJudgeToken = (managed.loopJudgeToken ?? 0) + 1
+    }
 
     // Reset auth retry flag for this new message (allows one retry per message)
     // IMPORTANT: Skip reset if this is an auth retry call - the flag is already true
@@ -10156,8 +10191,12 @@ export class SessionManager implements ISessionManager {
   async cancelProcessing(sessionId: string, silent = false): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!managed?.isProcessing) {
-      return // Not processing, nothing to cancel
+      // Nothing to cancel, but stopping an idle Loop must also void a judge in flight.
+      if (managed) managed.loopJudgeToken = (managed.loopJudgeToken ?? 0) + 1
+      return
     }
+    // Stop ends the loop: a judge started for this turn must not continue it afterwards.
+    managed.loopJudgeToken = (managed.loopJudgeToken ?? 0) + 1
 
     sessionLog.info('Cancelling processing for session:', sessionId, silent ? '(silent)' : '')
 
@@ -10232,7 +10271,7 @@ export class SessionManager implements ISessionManager {
       const interruptedMessage: Message = {
         id: generateMessageId(),
         role: 'info',
-        content: 'Response interrupted',
+        content: managed.mode === 'loop' ? 'Response interrupted — Loop stopped.' : 'Response interrupted',
         timestamp: this.monotonic(),
       }
       managed.messages.push(interruptedMessage)
@@ -10662,6 +10701,9 @@ export class SessionManager implements ISessionManager {
 
     // 1. Cleanup state
     this.setProcessing(managed, false)
+    // A loop must not continue after the person pressed Stop — a soft interrupt still ends with
+    // a `complete` event, so the flag is read before it is cleared below.
+    const stoppedByUser = managed.stopRequested === true
     managed.stopRequested = false  // Reset for next turn
     // The request is over unless a source activation is about to re-send it.
     if (!managed.autoRetryTimer && managed.pendingActivationResend === undefined) {
@@ -10844,9 +10886,218 @@ export class SessionManager implements ISessionManager {
         void this.applyTurnOutcome(managed, currentFinalMessageId)
         if (!managed.triggeredBy) void this.refreshTitleIfDrifted(managed)
       }
+
+      // Loop mode: ask a hidden forked judge whether this turn's result reaches the goal and,
+      // when it is not done, start the next round automatically. Only a turn that produced a
+      // new final reply, ended naturally with an empty queue, is worth judging.
+      this.scheduleLoopContinuation(
+        managed,
+        reason,
+        stoppedByUser,
+        didReceiveNewFinalMessage ? currentFinalMessageId : undefined,
+      )
     }
 
     // 7. Always persist
+    this.persistSession(managed)
+  }
+
+  /**
+   * Loop mode: after a turn ends naturally with nothing queued, fork this conversation into a
+   * hidden judge session and ask it whether the goal is done. The main agent's context is left
+   * alone — only the judge sees the verdict protocol — and its answer decides whether the next
+   * round starts with a hidden system message, or the loop stops.
+   *
+   * Only an attended conversation in `loop` mode qualifies, only after a natural `complete`
+   * (never after a stop, error or interruption), only with an empty queue (a person's queued
+   * messages go first), and only when the completed turn produced a new final reply. Anything
+   * the person does while the judge runs voids its answer (see `applyLoopVerdict`).
+   */
+  private scheduleLoopContinuation(
+    managed: ManagedSession,
+    reason: 'complete' | 'interrupted' | 'error' | 'timeout',
+    stoppedByUser: boolean,
+    finalMessageId: string | undefined,
+  ): void {
+    if (reason !== 'complete' || stoppedByUser) return
+    if (managed.mode !== 'loop' || !isAttendedSession(managed)) return
+    if (!finalMessageId) return
+    if (managed.messageQueue.length > 0) return
+
+    const round = managed.loopRounds ?? 0
+    const token = (managed.loopJudgeToken ?? 0) + 1
+    managed.loopJudgeToken = token
+    const generation = managed.processingGeneration
+    sessionLog.info(`Loop judging session ${managed.id} (round ${Math.min(round + 1, LOOP_MAX_ROUNDS)}/${LOOP_MAX_ROUNDS})`)
+
+    void this.runLoopJudge(managed, finalMessageId)
+      .then((verdict) => {
+        this.applyLoopVerdict(managed, token, generation, finalMessageId, verdict)
+      })
+      .catch((err) => {
+        sessionLog.error(`Loop judge failed for session ${managed.id}:`, err)
+      })
+  }
+
+  /**
+   * Fork the conversation into a hidden judge session and ask for one verdict line.
+   *
+   * The judge is a hidden branch of this session (the backend's own prefix fork) whose tool
+   * calls are all refused, and it is deleted as soon as its reply has been read. Returns `null`
+   * when the judge could not run or its reply carried no verdict line.
+   */
+  private async runLoopJudge(managed: ManagedSession, finalMessageId: string): Promise<LoopVerdictLine | null> {
+    let judgeId: string | undefined
+    let unsubscribe: (() => void) | undefined
+    try {
+      const judge = await this.createSession(managed.workspace.id, {
+        hidden: true,
+        branchFromSessionId: managed.id,
+        branchFromMessageId: finalMessageId,
+        toolsDisabled: true,
+        ...(managed.model ? { model: managed.model } : {}),
+        ...(managed.llmConnection ? { llmConnection: managed.llmConnection } : {}),
+        ...(managed.projectId ? { projectId: managed.projectId } : {}),
+        ...(managed.workingDirectory ? { workingDirectory: managed.workingDirectory } : {}),
+        ...(managed.permissionMode ? { permissionMode: managed.permissionMode } : {}),
+      }, { emitCreatedEvent: false })
+      const id = judge.id
+      judgeId = id
+
+      const finalText = await new Promise<string | undefined>((resolve) => {
+        let settled = false
+        const finish = (text: string | undefined) => {
+          if (settled) return
+          settled = true
+          resolve(text)
+        }
+        unsubscribe = this.onSessionComplete((evt) => {
+          if (evt.sessionId !== id) return
+          finish(evt.reason === 'complete' ? evt.finalText : undefined)
+        })
+        void this.sendMessage(id, buildLoopJudgePrompt()).catch((err) => {
+          sessionLog.warn(`Loop judge turn failed for session ${managed.id}:`, err)
+          finish(undefined)
+        })
+      })
+      return parseLoopVerdict(finalText)
+    } catch (err) {
+      sessionLog.warn(`Loop judge could not run for session ${managed.id}:`, err)
+      return null
+    } finally {
+      unsubscribe?.()
+      if (judgeId) {
+        // The SDK's own fork file lives outside the app's session folder (Claude:
+        // ~/.claude/projects/…; Pi keeps its file inside the session folder). Read what the
+        // cleanup needs before `deleteSession` drops the managed session.
+        const judgeManaged = this.sessions.get(judgeId)
+        const judgeSdkSessionId = judgeManaged?.sdkSessionId
+        const judgeProvider = judgeManaged
+          ? resolveBackendContext({
+              sessionConnectionSlug: judgeManaged.llmConnection,
+              workspaceDefaultConnectionSlug: loadWorkspaceConfig(judgeManaged.workspace.rootPath)?.defaults?.defaultLlmConnection,
+              managedModel: judgeManaged.model,
+            }).provider
+          : undefined
+        await this.deleteSession(judgeId).catch((err) => {
+          sessionLog.warn(`Loop judge cleanup failed for session ${managed.id} (judge ${judgeId}):`, err)
+        })
+        if (judgeSdkSessionId && judgeProvider === 'anthropic') {
+          await deleteClaudeSdkSession(judgeSdkSessionId).catch((err) => {
+            sessionLog.warn(`Loop judge SDK session cleanup failed (${judgeSdkSessionId}):`, err)
+          })
+        }
+      }
+    }
+  }
+
+  /**
+   * Act on the judge's answer — unless the conversation moved while it was running.
+   *
+   * Any person action (a new message, a queued message, a mode change, a stop, a deletion)
+   * makes the verdict stale: it is dropped rather than sent over what the person is doing.
+   */
+  private applyLoopVerdict(
+    managed: ManagedSession,
+    token: number,
+    generation: number,
+    finalMessageId: string,
+    verdict: LoopVerdictLine | null,
+  ): void {
+    const unchanged = this.sessions.get(managed.id) === managed
+      && managed.mode === 'loop'
+      && !managed.isProcessing
+      && managed.messageQueue.length === 0
+      && managed.loopJudgeToken === token
+      && managed.processingGeneration === generation
+      && this.getLastFinalAssistantMessageId(managed.messages) === finalMessageId
+    if (!unchanged) {
+      sessionLog.info(`Loop judge for session ${managed.id} discarded: the conversation moved on`)
+      return
+    }
+
+    if (verdict?.verdict === 'done' || verdict?.verdict === 'blocked') {
+      managed.loopRounds = undefined
+      sessionLog.info(`Loop stopped for session ${managed.id}: ${verdict.verdict}${verdict.note ? ` (${verdict.note})` : ''}`)
+      if (verdict.verdict === 'done') {
+        this.appendLoopNotice(managed, 'Loop finished — the goal is done.', 'success')
+      } else {
+        this.appendLoopNotice(
+          managed,
+          verdict.note ? `Loop stopped — waiting for you: ${verdict.note}` : 'Loop stopped — waiting for you.',
+          'warning',
+        )
+      }
+      return
+    }
+
+    const round = managed.loopRounds ?? 0
+    if (round >= LOOP_MAX_ROUNDS) {
+      managed.loopRounds = undefined
+      sessionLog.info(`Loop reached its round cap (${LOOP_MAX_ROUNDS}) for session ${managed.id}`)
+      this.appendLoopNotice(managed, `Loop stopped after ${LOOP_MAX_ROUNDS} rounds.`, 'warning')
+      return
+    }
+
+    const nextRound = round + 1
+    managed.loopRounds = nextRound
+    const prompt = buildLoopContinuePrompt(nextRound, LOOP_MAX_ROUNDS, verdict?.note)
+    sessionLog.info(`Loop continuing session ${managed.id} (round ${nextRound}/${LOOP_MAX_ROUNDS})`)
+    setImmediate(() => {
+      if (this.sessions.get(managed.id) !== managed) return
+      if (managed.mode !== 'loop' || managed.isProcessing || managed.messageQueue.length > 0) return
+      if (managed.loopJudgeToken !== token) return
+      this.appendLoopNotice(
+        managed,
+        `Loop continues — round ${nextRound} of ${LOOP_MAX_ROUNDS}${verdict?.note ? `: ${verdict.note}` : ''}`,
+      )
+      void this.sendMessage(managed.id, prompt, undefined, undefined, { hidden: true, origin: 'system' }).catch((err) => {
+        sessionLog.error(`Loop failed to continue session ${managed.id}:`, err)
+      })
+    })
+  }
+
+  /**
+   * Leave a small, visible line in the transcript about the loop (a round continuing, why it
+   * stopped). It is an ordinary info message: rendered as a system line, persisted with the
+   * conversation, and never sent to the model.
+   */
+  private appendLoopNotice(managed: ManagedSession, content: string, level: 'info' | 'warning' | 'error' | 'success' = 'info'): void {
+    const message: Message = {
+      id: generateMessageId(),
+      role: 'info',
+      content,
+      timestamp: this.monotonic(),
+      infoLevel: level,
+    }
+    managed.messages.push(message)
+    this.sendEvent({
+      type: 'info',
+      sessionId: managed.id,
+      message: content,
+      level,
+      timestamp: message.timestamp,
+    }, managed.workspace.id)
     this.persistSession(managed)
   }
 
@@ -11444,22 +11695,37 @@ export class SessionManager implements ISessionManager {
   }
 
   /**
-   * Set (or clear, with `null`) the layer this session is working in.
+   * Set (or clear, with `null`) the mode this session is working in.
    *
-   * It is the session's own declaration, and it means something only inside its
-   * project: the owning project's folder (`projects/<slug>/`) is where these files
-   * live, so a session outside a project has nothing for a mode to point at.
-   * It feeds only the prompt block added for this conversation — it binds no tool
-   * and constrains nothing. One mode at a time: setting one replaces the last.
+   * Goal, Spec and Plan are the project layers: they name files in the owning project's
+   * folder (a plan lives in this session's `plans/` folder), so they only feed the prompt
+   * block added for this conversation — they bind no tool and constrain nothing. Loop names
+   * no folder and needs no project: it makes the conversation keep going on its own until
+   * the goal is done. One mode at a time: setting one replaces the last.
    */
   async setSessionMode(sessionId: string, mode: SessionMode | null): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (managed) {
       managed.mode = mode ?? undefined
+      // Changing the mode ends any loop that was running (and voids a judge in flight); a fresh
+      // loop starts from round 0.
+      managed.loopRounds = undefined
+      managed.loopJudgeToken = (managed.loopJudgeToken ?? 0) + 1
       // Keep a live agent's session config current so the new mode is announced to the model once
       // on the next user message (the mode block now rides user messages, never the system prompt).
       // A session without an agent yet picks the mode up from `sessionConfig` when it is created.
       managed.agent?.setSessionMode(managed.mode ?? null)
+      // A loop works on its own and writes files; Explore blocks every write outright (there is
+      // no prompt to approve), so leaving it on would let the loop only spin. Leave Explore the
+      // same way accepting a plan does, and say so out loud.
+      if (mode === 'loop' && managed.permissionMode === 'safe') {
+        const nextPermissionMode = planExecutionMode(managed.previousPermissionMode)
+        this.setSessionPermissionMode(sessionId, nextPermissionMode)
+        this.appendLoopNotice(
+          managed,
+          `Loop switched permission mode from ${PERMISSION_MODE_CONFIG['safe'].displayName} to ${PERMISSION_MODE_CONFIG[nextPermissionMode].displayName} so it can make changes.`,
+        )
+      }
       this.setMetadataWriteGuard(managed)
 
       this.sendEvent({

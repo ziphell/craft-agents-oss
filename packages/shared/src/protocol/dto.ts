@@ -285,6 +285,11 @@ export interface CreateSessionOptions {
   llmConnection?: string;
   systemPromptPreset?: "default" | "mini" | string;
   hidden?: boolean;
+  /**
+   * Refuse every tool call in this session: its agent answers in text only and never acts.
+   * Used for the hidden judge session a Loop fork runs its verdict in — runtime-only, never persisted.
+   */
+  toolsDisabled?: boolean;
   /** Nobody answers prompts in this session (CLI runs): features that would add a prompt skip it. */
   unattended?: boolean;
   sessionStatus?: SessionStatus;

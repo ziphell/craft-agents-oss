@@ -137,6 +137,18 @@ describe('session mode injection (user message, not system prompt)', () => {
     expect(parts).not.toContain('project="')
   })
 
+  // A loop names no folder: it is announced even without a project, and binding one changes
+  // nothing it says, so it is not announced a second time.
+  it('announces a loop in a session with no project folder, once', () => {
+    const builder = makeAgent({ mode: 'loop' }).getPromptBuilder()
+
+    const first = builder.buildVolatileContextParts({ plansFolderPath: '/tmp/plans' }, undefined).join('\n')
+    expect(first).toContain('<work mode="loop"')
+    expect(first).not.toContain('folder="')
+
+    expect(builder.buildVolatileContextParts(OPTS, undefined).join('\n')).not.toContain('<work ')
+  })
+
   // Binding a conversation to a project changes what a plan reads, even though the mode did not
   // change — so the block goes out again with the project folder it now serves.
   it('re-announces a plan once the conversation is bound to a project', () => {

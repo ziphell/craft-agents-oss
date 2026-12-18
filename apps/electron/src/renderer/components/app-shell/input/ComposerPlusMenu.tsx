@@ -21,8 +21,8 @@ import type { SessionMode } from '@craft-agent/shared/protocol'
 
 /**
  * ComposerPlusMenu — everything that can be added to a draft or asked of the
- * conversation, behind one `+` next to the input: files, the layer the
- * conversation works on (`goal`/`spec`/`plan`), and compacting the context.
+ * conversation, behind one `+` next to the input: files, the mode the
+ * conversation works in (`goal`/`spec`/`plan`/`loop`), and compacting the context.
  *
  * Why here and not in the permission menu: the layer is session state, not a
  * permission, and it is invisible while it sits behind a chip that only names
@@ -41,7 +41,7 @@ import type { SessionMode } from '@craft-agent/shared/protocol'
  */
 export interface ComposerPlusMenuProps {
   disabled?: boolean
-  /** The layers this conversation can take: goal/spec need a project, plan needs only itself. */
+  /** The modes this conversation can take: goal/spec need a project; plan and loop need only itself. */
   availableLayers: readonly SessionMode[]
   /** The layer the conversation is on, if any. */
   layerMode?: SessionMode

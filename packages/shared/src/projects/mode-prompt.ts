@@ -16,8 +16,9 @@ import type { SessionMode } from '../sessions/types.ts'
  * Nothing here asks the agent to remember anything: the report it may be asked for is read
  * off the disk, every time.
  *
- * One mode is rendered at a time: `goal`, `spec` and `plan` are stages of the same work,
- * never switches that sit on together, so only the current one is ever injected.
+ * One mode is rendered at a time: `goal`, `spec` and `plan` are stages of the same work, and
+ * `loop` is a conversation that keeps working toward the person's goal on its own — never
+ * switches that sit on together, so only the current one is ever injected.
  *
  * The rules are stated as rules rather than as an explanation of the machinery: this text
  * is read by a model, not by the person using the app.
@@ -35,9 +36,10 @@ export interface ModePromptContext {
   mode: SessionMode
   /**
    * Absolute path to the folder this mode writes into: the project folder for `goal` and
-   * `spec`, the conversation's own `plans/` folder for `plan`.
+   * `spec`, the conversation's own `plans/` folder for `plan`. A `loop` reads and writes no
+   * folder of its own, so it carries none.
    */
-  folderPath: string
+  folderPath?: string
   /**
    * Absolute path to the project folder — where the goal and the specifications live. Required
    * by `plan`, whose spec is read from there, and redundant for the other two.
@@ -69,12 +71,14 @@ function escapeAttr(value: string): string {
 interface ModeWording {
   /** One sentence: what this layer is managing. */
   intro: string
-  /** One sentence: the file convention (fixed name or suffix). */
-  artifact: string
-  /** The boundary — what this layer must not write. */
-  boundary: string
-  /** What must be read before writing. */
-  readBefore: string
+  /** One sentence: the file convention (fixed name or suffix). Absent for `loop`, which keeps no file of its own. */
+  artifact?: string
+  /** The boundary — what this layer must not write. Absent for `loop`. */
+  boundary?: string
+  /** What must be read before writing. Absent for `loop`. */
+  readBefore?: string
+  /** Mode-specific rules, rendered where the rule set expects them (`loop` only). */
+  rules?: string[]
   /** Where the thinking ends and the doing is handed off (plan only). */
   handoff?: string
   /**
@@ -121,6 +125,16 @@ const MODE_WORDING: Record<SessionMode, ModeWording> = {
     whenAsked:
       '- "What is missing" here does not stop at this folder: set what the `*.spec.md` with the same\n  stem in the project folder asks for against the steps in this plan, and say which of it has no\n  step. Read both files then — and leave the answer in the conversation: do not write it down, do\n  not give it a number, and never record which plan implements which specification.',
   },
+  loop: {
+    intro:
+      'This conversation is working toward the goal the person asked for, round after round, until it is achieved.',
+    rules: [
+      `- Work in rounds. After each reply this conversation continues on its own — do not ask the person to say "continue" or to confirm that you should keep going.`,
+      `- Before you stop, confirm the goal against the real result: run the check, read the output, look at the files. Never assume it worked.`,
+      `- Tool confirmations and plans are approved without asking the person while this mode is on: do not stop to ask for permission. Only a credential, a login or a choice only the person can make is worth stopping for — say clearly what you need and stop.`,
+      `- Leave the person's files where they are. Do not move, rename or delete them; saying that one is in the wrong place is fine.`,
+    ],
+  },
 }
 
 /**
@@ -135,6 +149,7 @@ function escapeText(value: string): string {
 
 export function formatModeContextForPrompt(ctx: ModePromptContext): string {
   const wording = MODE_WORDING[ctx.mode]
+  const isLoop = ctx.mode === 'loop'
 
   // A plan in a conversation that belongs to no project has no specification to serve. It is
   // still a plan — steps for this conversation — so the block leaves out the parts that would
@@ -143,8 +158,10 @@ export function formatModeContextForPrompt(ctx: ModePromptContext): string {
 
   // Where this layer's file goes. A plan is execution and lives in the conversation's own
   // plans folder; the goal and the specifications are intent and live in the project folder.
-  const location =
-    ctx.mode === 'plan'
+  // A loop keeps no layer file, so it names no folder at all.
+  const location = isLoop
+    ? undefined
+    : ctx.mode === 'plan'
       ? `This folder is this conversation's plans folder — the plan is written here, and it is not the working directory.${
           hasProject
             ? ` The goal and the specifications stay in the project folder: ${escapeText(ctx.projectFolderPath!)}.`
@@ -160,7 +177,8 @@ export function formatModeContextForPrompt(ctx: ModePromptContext): string {
 
   // The rules that hold in every layer. Kept as bullets so a layer can add one in the right
   // place — what "what is missing" means beyond the folder belongs next to the folder answer.
-  const commonRules = [
+  // A loop reads no folder, so none of the folder rules apply to it.
+  const commonRules = isLoop ? [] : [
     `- When the person asks what is missing, read that folder and answer from what is there: which
   files exist, what sits beside them, and which links point at a file that is not there. Read it
   again each time — never answer from memory, and never from what an earlier turn said.`,
@@ -173,17 +191,18 @@ export function formatModeContextForPrompt(ctx: ModePromptContext): string {
 
   const parts = [
     wording.intro,
-    location,
-    wording.artifact,
-    wording.boundary,
-    readBefore,
+    ...(location ? [location] : []),
+    ...(wording.artifact ? [wording.artifact] : []),
+    ...(wording.boundary ? [wording.boundary] : []),
+    ...(readBefore ? [readBefore] : []),
+    ...(wording.rules ?? []),
     ...(wording.handoff ? [wording.handoff] : []),
-    commonRules.join('\n'),
+    ...(commonRules.length > 0 ? [commonRules.join('\n')] : []),
   ]
 
   const attributes = [
     `mode="${ctx.mode}"`,
-    `folder="${escapeAttr(ctx.folderPath)}"`,
+    ...(ctx.folderPath ? [`folder="${escapeAttr(ctx.folderPath)}"`] : []),
     ...(ctx.mode === 'plan' && ctx.projectFolderPath
       ? [`project="${escapeAttr(ctx.projectFolderPath)}"`]
       : []),

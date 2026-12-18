@@ -88,14 +88,16 @@ export type SessionPersistentField = typeof SESSION_PERSISTENT_FIELDS[number];
  * A conversation has one mode (a stage), never several at once:
  * - `goal` — the project's goal: one `goal.md` at the project folder's root;
  * - `spec` — a specification: one `*.spec.md` per piece of work;
- * - `plan` — how one piece gets built: one `*.plan.md` sharing a spec's stem.
+ * - `plan` — how one piece gets built: one `*.plan.md` sharing a spec's stem;
+ * - `loop` — keep working at the person's goal on its own: after each reply the conversation
+ *   confirms whether it is done and starts another round until it is (or needs the person).
  *
  * The mode is the session's own declaration. The goal and the specifications
  * live in the workspace project the session belongs to; a plan is execution and
  * lives in this session's own `plans/` folder, so a mode on a session outside a
- * project means nothing.
+ * project means nothing. A loop reads no folder and needs no project.
  */
-export type SessionMode = 'goal' | 'spec' | 'plan';
+export type SessionMode = 'goal' | 'spec' | 'plan' | 'loop';
 
 /**
  * Session status (user-controlled, never automatic)
@@ -251,6 +253,11 @@ export interface SessionConfig {
   };
   /** When true, session is hidden from session list (e.g., mini edit sessions) */
   hidden?: boolean;
+  /**
+   * Refuse every tool call in this session (runtime-only, never persisted): the agent answers
+   * in text only and cannot act. Used by the hidden judge session a Loop fork runs its verdict in.
+   */
+  toolsDisabled?: boolean;
   /** Whether this session is archived */
   isArchived?: boolean;
   /** Timestamp when session was archived (for retention policy) */

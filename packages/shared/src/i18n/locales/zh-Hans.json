@@ -1602,6 +1602,7 @@
   "mode.guardedDesc": "自主执行；高风险操作先确认",
   "mode.guardedFullDesc": "自动执行；决策模型判定为高风险的操作会先征求你的确认。",
   "mode.guardedShort": "受保护",
+  "mode.loop": "循环",
   "mode.permissionMode": "权限模式",
   "mode.plan": "方案",
   "mode.safe": "探索",

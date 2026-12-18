@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { useTranslation } from "react-i18next"
 import { Command as CommandPrimitive } from 'cmdk'
-import { Check, Minimize2, Target, FileText, ListChecks, Replace, FileStack } from 'lucide-react'
+import { Check, Minimize2, Target, FileText, ListChecks, Replace, FileStack, Repeat } from 'lucide-react'
 import { Icon_Folder } from '@craft-agent/ui'
 import { cn } from '@/lib/utils'
 import { DEFAULT_PERMISSION_MODES, PERMISSION_MODE_CONFIG, PERMISSION_MODE_ORDER, isPermissionMode, type PermissionMode } from '@craft-agent/shared/agent/modes'
@@ -11,8 +11,8 @@ import type { SessionMode } from '@craft-agent/shared/protocol'
 // Types
 // ============================================================================
 
-/** The project layers a conversation can be working on (`goal` / `spec` / `plan`). */
-export const LAYER_COMMAND_IDS = ['goal', 'spec', 'plan'] as const
+/** The modes a conversation can be working in (`goal` / `spec` / `plan` / `loop`). */
+export const LAYER_COMMAND_IDS = ['goal', 'spec', 'plan', 'loop'] as const
 export type LayerCommandId = (typeof LAYER_COMMAND_IDS)[number]
 
 export type SlashCommandId = PermissionMode | 'compact' | 'reset' | 'reset-summary' | LayerCommandId
@@ -127,9 +127,10 @@ const resetWithSummaryCommand: SlashCommand = {
   icon: <FileStack className={MENU_ICON_SIZE} />,
 }
 
-// The three project layers. Labels stay in English on purpose: unlike the
-// permission modes these name the layer a conversation works on (goal.md /
-// *.spec.md / *.plan.md), not a UI noun that should follow the locale.
+// The modes a conversation works in. Labels stay in English on purpose: unlike
+// the permission modes these name how the conversation works (goal.md /
+// *.spec.md / *.plan.md, or a loop that keeps going), not a UI noun that
+// should follow the locale.
 const layerCommands: SlashCommand[] = [
   {
     id: 'goal',
@@ -148,6 +149,12 @@ const layerCommands: SlashCommand[] = [
     label: 'Plan',
     description: 'Work out the approach',
     icon: <ListChecks className={MENU_ICON_SIZE} />,
+  },
+  {
+    id: 'loop',
+    label: 'Loop',
+    description: 'Keep working until it is done',
+    icon: <Repeat className={MENU_ICON_SIZE} />,
   },
 ]
 

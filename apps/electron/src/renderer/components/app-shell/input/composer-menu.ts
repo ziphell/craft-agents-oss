@@ -5,9 +5,9 @@ import type { SessionMode } from '@craft-agent/shared/protocol'
  *
  * One description of what that menu offers, so the surface that draws it keeps
  * no rules of its own: which layer commands are offered (goal and spec need a
- * project folder; plan only needs the conversation), which one the conversation
- * is on, and that `compact` is the single command that cannot run while a turn
- * is being generated.
+ * project folder; plan and loop only need the conversation), which one the
+ * conversation is on, and that `compact` is the single command that cannot run
+ * while a turn is being generated.
  *
  * Items carry ids only. Labels and icons come from the command definitions
  * themselves (`components/ui/slash-command-menu`), so no command is described

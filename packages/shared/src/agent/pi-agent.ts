@@ -2181,6 +2181,17 @@ export class PiAgent extends BaseAgent {
     input: Record<string, unknown>;
   }): Promise<void> {
     const { requestId, toolName, toolCallId, input } = req;
+    // A judge fork (Loop mode's hidden session) only answers in text: refuse every tool call
+    // before anything runs.
+    if (this.config.session?.toolsDisabled) {
+      this.send({
+        type: 'pre_tool_use_response',
+        requestId,
+        action: 'block',
+        reason: 'This session only answers in text and cannot run tools.',
+      });
+      return;
+    }
     const turnSignal = this.turnAbort.signal;
     const debugSessionId = this.config.session?.id || this._sessionId;
     this.debug(`PreToolUse request from subprocess: ${toolName} (${requestId}, sessionId=${debugSessionId})`);

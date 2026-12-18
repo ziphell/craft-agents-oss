@@ -102,6 +102,23 @@ describe('formatModeContextForPrompt', () => {
     )
   })
 
+  // A loop keeps no layer file and names no folder; the verdict protocol lives in the hidden
+  // judge fork, so the main agent's block carries only how the round behaves.
+  it('renders a loop block with no folder and no verdict protocol', () => {
+    const text = formatModeContextForPrompt({ mode: 'loop' })
+
+    expect(text).toContain('mode="loop"')
+    expect(text).not.toContain('folder="')
+    expect(text).not.toContain('project="')
+    expect(text).not.toContain('`goal.md`')
+    expect(text).toContain('continues on its own')
+    expect(text).toContain('confirm the goal against the real result')
+    expect(text).toContain('approved without asking the person')
+    expect(text).not.toContain('LOOP: DONE')
+    expect(text).not.toContain('LOOP: CONTINUE')
+    expect(text).not.toContain('LOOP: BLOCKED')
+  })
+
   // The path is chosen by the app rather than typed by the person, but a workspace folder
   // can be named anything. A quote or a stray tag must not close the element early and spill
   // the rest of the path into the prompt as instructions — so it is escaped, and the only

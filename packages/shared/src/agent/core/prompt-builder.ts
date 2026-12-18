@@ -195,7 +195,8 @@ export class PromptBuilder {
    * `setSessionMode()`; a change is detected by comparing against the last announced value. A
    * `goal` or `spec` on a session with no project folder names nowhere, so it renders as absent
    * and is deliberately left un-announced so it can go out once the session is bound. A `plan`
-   * does not need a project: it is execution, written into the conversation's own folder.
+   * does not need a project: it is execution, written into the conversation's own folder. A
+   * `loop` names no folder and needs no project; binding one changes nothing it says.
    *
    * The folder it names is the one this mode writes into: the project folder for `goal` and
    * `spec`, the conversation's own `plans/` folder for `plan`. When the conversation belongs to
@@ -203,8 +204,11 @@ export class PromptBuilder {
    */
   private buildSessionModeBlock(projectFolderPath: string | undefined, plansFolderPath: string): string | null {
     const mode = this.config.session?.mode ?? null;
+    // Whether the block follows the project binding: goal/spec follow it, and a plan names it
+    // when bound. A loop says the same thing with or without one.
+    const projectFlag = mode === 'loop' ? true : Boolean(projectFolderPath);
 
-    if (mode === this.announcedSessionMode && Boolean(projectFolderPath) === this.announcedSessionModeHadProject) {
+    if (mode === this.announcedSessionMode && projectFlag === this.announcedSessionModeHadProject) {
       return null;
     }
 
@@ -217,14 +221,15 @@ export class PromptBuilder {
 
     // The goal and the specifications live in the project folder, so a session in no project has
     // nowhere to write them. A plan is different: execution lives in this conversation's own
-    // plans folder, so it is offered and announced even with no project bound.
-    const folderPath = mode === 'plan' ? plansFolderPath : projectFolderPath;
-    if (!folderPath) {
+    // plans folder, so it is offered and announced even with no project bound. A loop writes no
+    // layer file, so it names no folder and needs no project.
+    const folderPath = mode === 'loop' ? undefined : mode === 'plan' ? plansFolderPath : projectFolderPath;
+    if (mode !== 'loop' && !folderPath) {
       return null;
     }
 
     this.announcedSessionMode = mode;
-    this.announcedSessionModeHadProject = Boolean(projectFolderPath);
+    this.announcedSessionModeHadProject = projectFlag;
     return formatModeContextForPrompt({ mode, folderPath, projectFolderPath });
   }
 

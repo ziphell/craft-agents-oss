@@ -529,16 +529,16 @@ export function FreeFormInput({
     && workingDirectoryCheck?.path === pickedWorkingDirectory
     && !workingDirectoryCheck.exists
 
-  // The layer this conversation works on (`goal`/`spec`/`plan`) — session state, read
+  // The layer this conversation works on (`goal`/`spec`/`plan`/`loop`) — session state, read
   // from the atom the server's `mode_changed` broadcast feeds. Goal and Spec write into the
-  // project folder, so they need a project; a Plan is execution and lives in this
-  // conversation's own plans folder, so it is offered in every conversation.
+  // project folder, so they need a project; Plan and Loop live in the conversation itself,
+  // so they are offered in every conversation.
   const sessionMetaMap = useAtomValue(sessionMetaMapAtom)
   const sessionMeta = sessionId ? sessionMetaMap.get(sessionId) : undefined
   const layerMode: SessionMode | undefined = sessionMeta?.mode
   const availableLayers = React.useMemo<SessionMode[]>(() => {
     if (!sessionId) return []
-    return sessionMeta?.projectId ? ['goal', 'spec', 'plan'] : ['plan']
+    return sessionMeta?.projectId ? ['goal', 'spec', 'plan', 'loop'] : ['plan', 'loop']
   }, [sessionId, sessionMeta?.projectId])
   const layerCommand = layerMode ? LAYER_COMMANDS.find(c => c.id === layerMode) : undefined
 
@@ -1010,7 +1010,7 @@ export function FreeFormInput({
   // act on this conversation — not the permission modes, which have their own
   // badge above the composer).
   const handleSlashCommand = React.useCallback((commandId: SlashCommandId) => {
-    if (commandId === 'goal' || commandId === 'spec' || commandId === 'plan') {
+    if (commandId === 'goal' || commandId === 'spec' || commandId === 'plan' || commandId === 'loop') {
       if (sessionId) window.electronAPI.sessionCommand(sessionId, { type: 'setMode', mode: commandId })
     }
     else if (commandId === 'compact') handleCompactClick()
