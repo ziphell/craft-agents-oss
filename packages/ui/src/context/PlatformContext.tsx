@@ -328,6 +328,18 @@ export interface PlatformActions {
   onReadFileBinary?: (path: string) => Promise<Uint8Array>
 
   /**
+   * A timeline cut's playable page — `index.tlml.html` at the bundle's own origin, where
+   * `timeline-runtime.js` plays it with its relative assets and media mapped.
+   *
+   * Used by `timeline-preview` blocks: near the viewport the card mounts that page in a frame.
+   * Resolves null on a host that serves no such page (the card then offers the editor instead).
+   * Desktop answers the bundle's `craft-local://timeline-…` origin; the hub answers its
+   * `/api/html/…` folder route with a short-lived `?preview=` token — the frame is sandboxed
+   * without `allow-same-origin`, so the token (not the session cookie) authorises its requests.
+   */
+  onGetTimelinePlayerUrl?: (path: string) => Promise<string | null>
+
+  /**
    * The origin the hub serves a document's own folder at, or null when this host serves nothing.
    *
    * A preview drawn from text has no address, so its relative references would resolve against the

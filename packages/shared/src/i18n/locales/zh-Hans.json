@@ -1794,6 +1794,7 @@
   "preview.savingBeforeClose": "正在保存，然后关闭…",
   "preview.sendSelection": "发送选中到对话",
   "preview.sourceMode": "源码",
+  "preview.timelineOpenHint": "在时间线编辑器中打开",
   "preview.xmindDiagram": "思维导图",
   "preview.xmindOverwrite": "仍然保存（覆盖文件）",
   "preview.xmindRenderFailed": "无法打开这份思维导图。",

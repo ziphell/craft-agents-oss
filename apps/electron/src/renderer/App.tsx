@@ -2925,6 +2925,17 @@ export default function App() {
     onReadFileDataUrl: (path: string) => window.electronAPI.readFileDataUrl(path, isPathConfirmed(path)),
     // Read file as binary Uint8Array (used by PDF preview blocks)
     onReadFileBinary: (path: string) => window.electronAPI.readFileBinary(path, isPathConfirmed(path)),
+    // A cut's playable page — what a timeline-preview card mounts in its frame. The host answers
+    // the bundle's craft-local origin on the desktop, or the hub's `/api/html/<folder>/…` route
+    // carrying a scoped preview token (the card's frame is sandboxed without same-origin, so it
+    // has no session cookie). A browser tab joins the route to the address it reached the hub on;
+    // the hub itself cannot know that address (LAN IP, reverse proxy).
+    onGetTimelinePlayerUrl: async (path: string) => {
+      const result = await window.electronAPI.getTimelinePlayerUrl(path)
+      if (!result) return null
+      if (isWebUI && result.route) return `${window.location.origin}${result.route}`
+      return result.url
+    },
     // The hub serves a previewed page's folder on its own origin (`/api/html/…`), which is the
     // base a browser tab needs; a desktop window loads the file directly and has no origin to ask
     // for.
@@ -3399,6 +3410,7 @@ function FilePreviewRenderer({
           isOpen
           onClose={onClose}
           filePath={state.filePath}
+          initialMode={state.initialMode}
           workspaceRoot={workspaceRootPath ?? undefined}
         />
       )

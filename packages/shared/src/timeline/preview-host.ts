@@ -8,6 +8,7 @@
 
 let originResolver: (() => string | null) | null = null
 let craftOriginResolver: ((bundleDir: string) => string | null) | null = null
+let previewTokenMinter: ((bundleDir: string) => string | null) | null = null
 
 /** Register (or clear) how this desktop host gives a bundle its `craft-local://timeline-…` origin. */
 export function setTimelineCraftOriginResolver(resolver: ((bundleDir: string) => string | null) | null): void {
@@ -22,6 +23,27 @@ export function timelineCraftOriginFor(bundleDir: string): string | null {
     const url = new URL(value)
     if (url.protocol !== 'craft-local:') return null
     return value.replace(/\/+$/, '')
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Register (or clear) how this host mints a short-lived token for a timeline bundle.
+ *
+ * The card plays the bundle in a sandboxed frame with an opaque origin (`allow-scripts` only), so
+ * its requests carry no session cookie. The token rides in the preview URL and is accepted by the
+ * hub's preview routes in place of the cookie.
+ */
+export function setTimelinePreviewTokenMinter(minter: ((bundleDir: string) => string | null) | null): void {
+  previewTokenMinter = minter
+}
+
+/** A short-lived preview token for this bundle, or null when the host mints none. */
+export function timelinePreviewTokenFor(bundleDir: string): string | null {
+  try {
+    const value = previewTokenMinter?.(bundleDir)?.trim()
+    return value || null
   } catch {
     return null
   }

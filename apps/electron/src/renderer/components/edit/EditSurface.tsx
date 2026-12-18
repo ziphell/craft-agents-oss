@@ -235,10 +235,17 @@ import {
 } from '@craft-agent/shared/timeline/motion-component'
 import { BUILTIN_MOTION_IDS, builtinMotionSource } from '@craft-agent/shared/timeline/builtin-motion'
 import { MotionHost, type MotionComponentSource } from '@craft-agent/shared/timeline/motion-host'
+import { MotionSandbox } from './motion-sandbox'
 import type { MotionFrameSource } from '@craft-agent/shared/timeline/canvas-compositor'
 import { MasterTimelineClock } from './preview/master-clock'
 import { RealtimeAudioGraph } from './preview/audio-graph'
-import { PreviewStage } from './preview/stage'
+import {
+  createPlayheadStore,
+  PlayheadMarker,
+  PlayheadPreviewStage,
+  PlayheadTimecode,
+  timecode,
+} from './preview/playhead'
 import { resolveAudioEffect, type AudioEffect } from '@craft-agent/shared/timeline/audio-effects'
 import { ExportTasksButton, useExportTasks } from './export-tasks'
 import {
@@ -410,19 +417,6 @@ function probeDuration(url: string, still: boolean): Promise<number> {
     el.onerror = () => resolve(0)
     el.src = url
   })
-}
-
-const timecode = (seconds: number, fps: number) => {
-  const rate = Math.max(1, Math.round(fps) || 1)
-  const total = Math.max(0, seconds)
-  const whole = Math.floor(total)
-  const frames = Math.min(rate - 1, Math.floor((total - whole) * rate))
-  const hours = Math.floor(whole / 3600)
-  const minutes = Math.floor((whole % 3600) / 60)
-  const secs = whole % 60
-  return [hours, minutes, secs, frames]
-    .map((value) => String(value).padStart(2, '0'))
-    .join(':')
 }
 
 const inputClass =
@@ -1985,7 +1979,33 @@ export function EditSurface({
   const [save, setSave] = React.useState<SaveState>('loading')
   /** Non-null when the source on disk does not compile; the editor stays closed rather than blank. */
   const [sourceError, setSourceError] = React.useState<string | null>(null)
-  const [playhead, setPlayheadState] = React.useState(0)
+  /**
+   * The playhead lives in a tiny external store: the preview, timecode and marker subscribe to it
+   * every frame, while the editor itself only re-renders at a low rate for panels that show
+   * playhead-derived values. Scrubbing/playback no longer re-renders this whole surface per tick.
+   */
+  const playheadStore = React.useMemo(() => createPlayheadStore(0), [])
+  const [, bumpPlayheadView] = React.useState(0)
+  const playhead = playheadStore.get()
+  React.useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let last = 0
+    const renderNow = () => {
+      timer = null
+      last = performance.now()
+      bumpPlayheadView((value) => value + 1)
+    }
+    const unsubscribe = playheadStore.subscribe(() => {
+      if (timer) return
+      const wait = Math.max(0, 90 - (performance.now() - last))
+      if (wait <= 0) renderNow()
+      else timer = setTimeout(renderNow, wait)
+    })
+    return () => {
+      unsubscribe()
+      if (timer) clearTimeout(timer)
+    }
+  }, [playheadStore])
   const [playing, setPlaying] = React.useState(false)
   const [pxPerSecond, setPxPerSecond] = React.useState(64)
   const [external, setExternal] = React.useState<number | null>(null)
@@ -2069,9 +2089,9 @@ export function EditSurface({
       playheadRef.current = next
       clock.seek(next)
       audio.seek(next)
-      setPlayheadState(next)
+      playheadStore.set(next)
     },
-    [clock, audio],
+    [clock, audio, playheadStore],
   )
 
   /** The time axis: every scrub is measured against this element, so ticks and pointer agree. */
@@ -2191,15 +2211,19 @@ export function EditSurface({
     const scroller = timelineScrollRef.current
     const ruler = rulerRef.current
     if (!scroller || !ruler) return
-    const box = scroller.getBoundingClientRect()
-    const head = ruler.getBoundingClientRect().left + playhead * pxPerSecond
-    // The track-header column is sticky, so the usable view starts after it.
-    const left = box.left + 104
-    const margin = Math.min(220, Math.max(60, (box.right - left) * 0.12))
-    if (head > box.right - margin || head < left) {
-      scroller.scrollLeft = Math.max(0, scroller.scrollLeft + head - (left + margin))
+    const follow = () => {
+      const box = scroller.getBoundingClientRect()
+      const head = ruler.getBoundingClientRect().left + playheadStore.get() * pxPerSecond
+      // The track-header column is sticky, so the usable view starts after it.
+      const left = box.left + 104
+      const margin = Math.min(220, Math.max(60, (box.right - left) * 0.12))
+      if (head > box.right - margin || head < left) {
+        scroller.scrollLeft = Math.max(0, scroller.scrollLeft + head - (left + margin))
+      }
     }
-  }, [playing, playhead, pxPerSecond])
+    follow()
+    return playheadStore.subscribe(follow)
+  }, [playing, pxPerSecond, playheadStore])
 
   /**
    * Start scrubbing on pointer down and keep following the pointer until release.
@@ -2408,6 +2432,13 @@ export function EditSurface({
   const motionLoadsRef = React.useRef(new Map<string, Promise<void>>())
   const motionFileCacheRef = React.useRef(new Map<string, { manifestText: string; code: string }>())
   const motionVersionRef = React.useRef(0)
+  /** Web UI runs project components' Workers in an opaque-origin frame instead of this page. */
+  const motionSandboxRef = React.useRef<MotionSandbox | null>(null)
+  /** The bundle's hub folder address + preview token, asked once per source path. */
+  const motionSandboxRouteRef = React.useRef<{
+    path: string
+    promise: Promise<{ base: string; token: string } | null>
+  } | null>(null)
   const motionThreeRef = React.useRef<string | null | undefined>(undefined)
   const motionFailedRef = React.useRef(new Set<string>())
   const [motionManifests, setMotionManifests] = React.useState<Record<string, import('@craft-agent/shared/timeline/motion-component').MotionComponentManifest>>({})
@@ -2418,6 +2449,9 @@ export function EditSurface({
     return () => {
       motionHostRef.current?.host.dispose()
       motionHostRef.current = null
+      motionSandboxRef.current?.dispose()
+      motionSandboxRef.current = null
+      motionSandboxRouteRef.current = null
       motionComponentsRef.current = {}
       motionLoadsRef.current.clear()
       motionFileCacheRef.current.clear()
@@ -2451,6 +2485,49 @@ export function EditSurface({
     return motionThreeRef.current ?? undefined
   }, [])
 
+  /**
+   * The bundle's hub folder + preview token in the Web UI, so a sandboxed component Worker can
+   * fetch its own assets through the tokenised `/api/html/<folder>/` route without the session.
+   */
+  const sandboxRoute = React.useCallback((): Promise<{ base: string; token: string } | null> => {
+    if (!isWebUI) return Promise.resolve(null)
+    const cached = motionSandboxRouteRef.current
+    if (cached && cached.path === path) return cached.promise
+    const promise = (async () => {
+      try {
+        const result = await window.electronAPI.getTimelinePlayerUrl(path)
+        if (!result) return null
+        let route = result.route
+        if (!route) {
+          const parsed = new URL(result.url)
+          route = `${parsed.pathname}${parsed.search}`
+        }
+        const cut = route.indexOf('?')
+        const routePath = cut === -1 ? route : route.slice(0, cut)
+        const token = new URLSearchParams(cut === -1 ? '' : route.slice(cut + 1)).get('preview')
+        if (!token) return null
+        const folder = routePath.slice(0, routePath.lastIndexOf('/') + 1)
+        return { base: `${window.location.origin}${folder}`, token }
+      } catch {
+        return null
+      }
+    })()
+    motionSandboxRouteRef.current = { path, promise }
+    return promise
+  }, [path])
+
+  const motionAssetBaseFor = React.useCallback(
+    async (localBase: string, id: string): Promise<string> => {
+      if (!isWebUI) return localBase
+      const route = await sandboxRoute()
+      // No player route/token: the component still runs, only its relative assets cannot load.
+      if (!route) return localBase
+      const encodedId = id.split('/').map(encodeURIComponent).join('/')
+      return `${route.base}templates/${encodedId}/?preview=${encodeURIComponent(route.token)}`
+    },
+    [sandboxRoute],
+  )
+
   const motionOf = React.useCallback<MotionFrameSource>(
     async (overlay, local) => {
       const id = overlay.componentId?.trim()
@@ -2481,15 +2558,16 @@ export function EditSurface({
               const parsed = parseMotionComponentManifest(JSON.parse(manifestText))
               if (!parsed.manifest) return
               const threeCode = parsed.manifest.three === true ? await readThreeRuntime(bundleDir, sep) : undefined
+              // Component assets live under the bundle folder and resolve relative to it: the app
+              // media host on the desktop, or the hub's tokenised folder route in the Web UI.
+              const assetBase = await motionAssetBaseFor(`craft-local://media/?path=${encodeURIComponent(`${dir}${sep}`)}`, id)
               motionFileCacheRef.current.set(id, { manifestText, code })
               motionComponentsRef.current = {
                 ...motionComponentsRef.current,
                 [id]: {
                   manifest: parsed.manifest,
                   code,
-                  // The app media host serves workspace files; component assets live under the
-                  // bundle folder and resolve relative to it.
-                  assetBase: `craft-local://media/?path=${encodeURIComponent(`${dir}${sep}`)}`,
+                  assetBase,
                   ...(threeCode ? { threeCode } : {}),
                 },
               }
@@ -2513,6 +2591,11 @@ export function EditSurface({
         existing.version !== motionVersionRef.current
       ) {
         existing?.host.dispose()
+        // The Web UI runs project component Workers inside an opaque-origin frame: the page
+        // carries the session, and a same-origin Worker could call the hub as the user.
+        const sandbox = isWebUI
+          ? (motionSandboxRef.current ??= new MotionSandbox())
+          : null
         motionHostRef.current = {
           host: new MotionHost({
             width,
@@ -2520,6 +2603,7 @@ export function EditSurface({
             components: motionComponentsRef.current,
             fontReader: { fontDirectory, readFile: readWorkspaceFile },
             allowFontFallback: true,
+            ...(sandbox ? { createWorker: (script: string) => sandbox.createWorker(script) } : {}),
             onFailure: ({ componentId, message, kind }) => {
               const key = `${componentId}:${kind}:${message}`
               if (motionFailedRef.current.has(key)) return
@@ -2549,7 +2633,7 @@ export function EditSurface({
         local,
       )
     },
-    [path, docWidth, docHeight, readThreeRuntime, motionEpoch],
+    [path, docWidth, docHeight, readThreeRuntime, motionAssetBaseFor, motionEpoch],
   )
 
   // Hot reload: component.js / component.json edits on disk invalidate the worker and redraw.
@@ -2579,13 +2663,14 @@ export function EditSurface({
             const parsed = parseMotionComponentManifest(JSON.parse(manifestText))
             if (!parsed.manifest) continue
             const threeCode = parsed.manifest.three === true ? await readThreeRuntime(bundleDir, sep) : undefined
+            const assetBase = await motionAssetBaseFor(`craft-local://media/?path=${encodeURIComponent(`${dir}${sep}`)}`, id)
             motionFileCacheRef.current.set(id, { manifestText, code })
             motionComponentsRef.current = {
               ...motionComponentsRef.current,
               [id]: {
                 manifest: parsed.manifest,
                 code,
-                assetBase: `craft-local://media/?path=${encodeURIComponent(`${dir}${sep}`)}`,
+                assetBase,
                 ...(threeCode ? { threeCode } : {}),
               },
             }
@@ -2611,7 +2696,7 @@ export function EditSurface({
       cancelled = true
       clearInterval(poll)
     }
-  }, [motionProjectIdsKey, path, readThreeRuntime])
+  }, [motionProjectIdsKey, path, readThreeRuntime, motionAssetBaseFor])
 
   // Release workers for motion overlays that left the timeline.
   React.useEffect(() => {
@@ -3036,10 +3121,10 @@ export function EditSurface({
     () =>
       clock.subscribe((time, running) => {
         playheadRef.current = time
-        setPlayheadState(time)
+        playheadStore.set(time)
         if (!running) setPlaying(false)
       }),
-    [clock],
+    [clock, playheadStore],
   )
 
   React.useEffect(() => {
@@ -7347,9 +7432,9 @@ export function EditSurface({
             <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-sm bg-black">
               {/* One canvas paints the whole composition — picture, transition, words, boxes — with
                   the same painter the exported file uses. Sound is the audio graph's. */}
-              <PreviewStage
+              <PlayheadPreviewStage
+                playhead={playheadStore}
                 doc={doc}
-                time={playhead}
                 playing={playing}
                 urlOf={urlOf}
                 selectedOverlay={selectedOverlay}
@@ -7385,7 +7470,11 @@ export function EditSurface({
             data-nle-transport="true"
             className="flex h-12 shrink-0 items-center gap-3 border-t border-border/60 px-3"
           >
-            <span className="text-[12px] tabular-nums text-foreground/80">{timecode(playhead, fps)}</span>
+            <PlayheadTimecode
+              playhead={playheadStore}
+              fps={fps}
+              className="text-[12px] tabular-nums text-foreground/80"
+            />
             <span className="text-[12px] tabular-nums text-muted-foreground">/ {timecode(total, fps)}</span>
             <div className="mx-auto flex items-center gap-1">
               <button
@@ -9538,31 +9627,15 @@ export function EditSurface({
             ) : null}
 
             {/* Playhead: a line the height of the timeline, a head you can grab, and it can be
-                dragged. At 0 it sits on the track's left edge, so the head is drawn half outside
-                and the scroller shows the half that is left — a playhead that is invisible at the
-                start of the cut is a playhead nobody can find. */}
-            <div
-              className="group pointer-events-none absolute bottom-0 top-0 z-20 -translate-x-1/2"
-              style={{ left: `calc(0.375rem + ${playhead * pxPerSecond}px)` }}
-            >
-              {/* The whole line is the grab surface, not just the 10px head: pressing it anywhere
-                  starts a scrub, so moving the playhead never needs a second press. */}
-              <div
-                className="pointer-events-auto absolute bottom-0 left-0 top-0 w-2 -translate-x-1/2 cursor-grab active:cursor-grabbing"
-                onPointerDown={(event) => beginScrub(event, 'relative')}
-              />
-              <div className="pointer-events-none absolute bottom-0 top-2.5 w-[2px] -translate-x-1/2 bg-foreground" />
-              <div
-                role="slider"
-                aria-label={t('edit.playhead')}
-                aria-valuemin={0}
-                aria-valuemax={Math.round(total * 100) / 100}
-                aria-valuenow={Math.round(playhead * 100) / 100}
-                tabIndex={0}
-                className="pointer-events-auto absolute left-0 top-0 h-3.5 w-2.5 -translate-x-1/2 cursor-grab rounded-b-sm rounded-t-[2px] bg-foreground ring-1 ring-background/60 hover:brightness-110 active:cursor-grabbing"
-                onPointerDown={(event) => beginScrub(event, 'relative')}
-              />
-            </div>
+                dragged. It subscribes to the playhead store itself so moving it never re-renders
+                the editor around it. */}
+            <PlayheadMarker
+              playhead={playheadStore}
+              pxPerSecond={pxPerSecond}
+              total={total}
+              label={t('edit.playhead')}
+              onPointerDown={(event) => beginScrub(event, 'relative')}
+            />
           </div>
         </div>
       </div>

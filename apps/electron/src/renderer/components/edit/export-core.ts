@@ -71,6 +71,7 @@ import {
 import {
   MotionHost,
   type MotionComponentSource,
+  type MotionWorkerFactory,
 } from '../../../../../../packages/shared/src/timeline/motion-host'
 import type { ClipEffect } from '../../../../../../packages/shared/src/timeline/effects'
 import type { AudioEffect } from '../../../../../../packages/shared/src/timeline/audio-effects'
@@ -290,7 +291,7 @@ const CHANNELS = 2
 export async function renderExportJob(
   job: ExportJob,
   bridge: ExportBridge,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; createMotionWorker?: MotionWorkerFactory } = {},
 ): Promise<void> {
   const throwIfAborted = (): void => {
     if (options.signal?.aborted) throw exportAbortError()
@@ -862,6 +863,7 @@ export async function renderExportJob(
                 fontDirectory: job.fontDirectory ?? '',
                 readFile: (absolutePath) => bridge.readFile(absolutePath),
               },
+              ...(options.createMotionWorker ? { createWorker: options.createMotionWorker } : {}),
               onFailure: ({ componentId, kind, message }) => {
                 console.warn(`[edit-export] motion ${componentId} (${kind}): ${message}`)
               },

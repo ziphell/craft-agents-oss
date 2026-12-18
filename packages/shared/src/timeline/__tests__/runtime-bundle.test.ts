@@ -8,7 +8,8 @@ const readRuntime = (file: string) =>
 
 /** Size budgets kept in CI so runtime bloat or an accidental Three import fails a test. */
 const RUNTIME_MAX_BYTES = 150_000
-const RUNTIME_MAX_GZIP_BYTES = 45_000
+// 46 KB: the native video playback path and latest-frame scheduling added ~0.4 KB gzip.
+const RUNTIME_MAX_GZIP_BYTES = 46_000
 const THREE_MAX_BYTES = 900_000
 const THREE_MAX_GZIP_BYTES = 220_000
 

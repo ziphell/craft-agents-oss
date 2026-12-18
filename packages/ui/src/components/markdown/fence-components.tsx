@@ -19,6 +19,7 @@ import { MarkdownDiffBlock } from './MarkdownDiffBlock'
 import { MarkdownDocBlock } from './MarkdownDocBlock'
 import { MarkdownDrawioBlock } from './MarkdownDrawioBlock'
 import { MarkdownHtmlBlock } from './MarkdownHtmlBlock'
+import { MarkdownTimelineBlock } from './MarkdownTimelineBlock'
 import { MarkdownImageBlock } from './MarkdownImageBlock'
 import { MarkdownMediaBlock } from './MarkdownMediaBlock'
 import { MarkdownJsonBlock } from './MarkdownJsonBlock'
@@ -108,6 +109,9 @@ const FENCE_COMPONENTS: Record<FenceDrawing, FenceRenderer> = {
   ),
   'html-preview': ({ code, className, ctx }) => (
     <MarkdownHtmlBlock code={code} className={className} onFileClick={ctx.onFileClick} />
+  ),
+  'timeline-preview': ({ code, className, ctx }) => (
+    <MarkdownTimelineBlock code={code} className={className} onFileClick={ctx.onFileClick} />
   ),
   'office-preview': ({ code, className, ctx }) => (
     <MarkdownOfficeBlock code={code} className={className} onFileClick={ctx.onFileClick} />

@@ -81,6 +81,9 @@ export async function serveTimelineOriginRequest(request: Request): Promise<Resp
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
     'accept-ranges': 'bytes',
+    // A preview frame is sandboxed without `allow-same-origin` (opaque origin), so its fetches of
+    // the bundle's fonts/templates are cross-origin; there are no credentials on this scheme.
+    'access-control-allow-origin': '*',
   }
   if (request.method === 'HEAD') {
     return new Response(null, {

@@ -1235,6 +1235,8 @@ export interface ElectronAPI {
   duplicateTimeline(path: string, title?: string): Promise<{ path: string; name: string }>;
   /** Card poster for a cut: its custom cover, else its first frame (cached; `refresh` re-renders it). */
   getTimelinePoster(path: string, refresh?: boolean): Promise<{ dataUrl: string } | null>;
+  /** A cut's playable address (craft-local timeline origin, else the hub's folder route), or null. */
+  getTimelinePlayerUrl(path: string): Promise<{ url: string; mode: 'craft-local' | 'http'; route?: string } | null>;
   /** Copy a chosen image into the bundle as its cover (`cover.<ext>`). */
   importTimelineCover(path: string, sourceImage: string): Promise<{ ok: boolean; cover?: string; message?: string }>;
   /** Capture the cut at `at` (timeline seconds) as `cover.jpg`. */

@@ -187,7 +187,17 @@ export function PreviewStage({
   const poolRef = React.useRef<FrameSourcePool | null>(null)
   /** Bumped when a source finishes decoding, so a paused frame is painted once it exists. */
   const [ready, bump] = React.useReducer((value: number) => value + 1, 0)
-  const sequence = React.useRef(0)
+  /**
+   * The newest draw waiting to run. Draws are serialized so a slow async frame (a motion worker or
+   * a source still loading) can never paint over a newer moment, and a fast drag coalesces to the
+   * latest moment instead of queueing every pointer move.
+   */
+  const drawRef = React.useRef<(() => Promise<void>) | null>(null)
+  const drawingRef = React.useRef(false)
+  /** Derived document views change only with `doc`, not with the playhead. */
+  const clips = React.useMemo(() => renderClipsOf(doc), [doc])
+  const overlays = React.useMemo(() => renderItemsOf(doc), [doc])
+  const items = React.useMemo(() => itemsOf(doc), [doc])
   const drag = React.useRef<{
     id: string
     mode: DragMode
@@ -219,8 +229,6 @@ export function PreviewStage({
     const ctx = canvas.getContext('2d', { alpha: false })
     if (!ctx) return
 
-    const token = (sequence.current += 1)
-    pool.setPlaying(playing)
     const pictureOf = (clip: RenderClip, local: number): Picture | null => {
       const url = urlOf(clip.path)
       return url ? pool.picture(clip, local, url) : null
@@ -231,38 +239,51 @@ export function PreviewStage({
       return url ? pool.overlayPicture(overlay, local, url) : null
     }
 
-    void (async () => {
+    drawRef.current = async () => {
+      pool.setPlaying(playing)
       await drawComposition({
         ctx,
         canvas,
-        clips: renderClipsOf(doc),
-        overlays: renderItemsOf(doc),
+        clips,
+        overlays,
         time,
         pictureOf,
         overlayPictureOf,
         ...(motionOf ? { motionOf } : {}),
         ...(fontFamilyOf ? { fontFamilyOf } : {}),
       })
-      if (token !== sequence.current) return
       const outlined =
         selectedOverlays && selectedOverlays.length > 0
           ? selectedOverlays
           : selectedOverlay
             ? [selectedOverlay]
             : []
-      drawSelection(ctx, canvas, itemsOf(doc), time, outlined)
+      drawSelection(ctx, canvas, items, time, outlined)
       pool.finish()
+    }
+    if (drawingRef.current) return
+    drawingRef.current = true
+    void (async () => {
+      try {
+        while (drawRef.current) {
+          const task = drawRef.current
+          drawRef.current = null
+          await task()
+        }
+      } finally {
+        drawingRef.current = false
+      }
     })()
-  }, [doc, time, playing, urlOf, selectedOverlay, selectedOverlays, ready, motionOf, fontFamilyOf])
+  }, [doc, clips, overlays, items, time, playing, urlOf, selectedOverlay, selectedOverlays, ready, motionOf, fontFamilyOf])
 
   /** The selected overlay, when it is actually on screen at this moment. */
   const activeSelected = React.useMemo(() => {
     if (!selectedOverlay) return null
-    const overlay = itemsOf(doc).find((item) => item.id === selectedOverlay)
+    const overlay = items.find((item) => item.id === selectedOverlay)
     if (!overlay) return null
     if (time < overlay.start || time >= overlay.start + overlay.duration) return null
     return overlay
-  }, [doc, selectedOverlay, time])
+  }, [items, selectedOverlay, time])
 
   const pointOf = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = event.currentTarget.getBoundingClientRect()
@@ -302,7 +323,7 @@ export function PreviewStage({
       }
     }
     // Otherwise a click selects the topmost box under it.
-    const stack = overlaysAt(renderItemsOf(doc), time)
+    const stack = overlaysAt(overlays, time)
     for (let index = stack.length - 1; index >= 0; index -= 1) {
       const overlay = stack[index]!
       const box = resolveOverlayBox(overlay)

@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import { requestUsesExternalAddress, resolveWebSocketUrl, startWebuiHttpServer } from '../http-server'
 import { deriveWebuiSessionKey, sessionCookieName, buildSessionCookie, createSessionToken, signJwt, validateSession } from '../auth'
 import { storeExport } from '../../services/export-store'
+import { mintTimelinePreviewToken } from '../preview-token'
+import { encodePreviewFolder } from '@craft-agent/shared/html-preview'
 
 const SECRET = 'test-server-secret'
 const PASSWORD = 'test-password'
@@ -502,5 +504,56 @@ describe('which requests get the external address', () => {
       host: '192.168.1.5:9100',
       'x-forwarded-host': 'craft.example.com',
     }), { wsProtocol: 'ws', wsPort: 9100 })).toBe('ws://craft.example.com:9100')
+  })
+})
+
+describe('timeline preview token on the hub routes', () => {
+  const key = deriveWebuiSessionKey(HUB_TOKEN, PASSWORD)
+  const folder = encodePreviewFolder('/tmp/craft-timeline-bundle')
+  const tokenFor = (folderSegment: string, nowMs?: number) => mintTimelinePreviewToken(key, folderSegment, nowMs)
+
+  it('lets a scoped token read media without a session cookie, with CORS', async () => {
+    const { baseUrl } = await createServer()
+    const token = tokenFor(folder)
+    const url = `${baseUrl}/api/media?path=${encodeURIComponent('/nonexistent/clip.mp4')}&preview=${encodeURIComponent(token)}`
+
+    // Authentication passes (a missing file is a 404, not a 401) and the response is readable cross-origin.
+    const res = await fetch(url)
+    expect(res.status).toBe(404)
+    expect(res.headers.get('access-control-allow-origin')).toBe('*')
+
+    const preflight = await fetch(url, { method: 'OPTIONS' })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get('access-control-allow-origin')).toBe('*')
+    expect(preflight.headers.get('access-control-allow-headers')).toContain('Range')
+  })
+
+  it('refuses media with no token, a wrong key or an expired token', async () => {
+    const { baseUrl } = await createServer()
+    const media = `${baseUrl}/api/media?path=${encodeURIComponent('/nonexistent/clip.mp4')}`
+    expect((await fetch(media)).status).toBe(401)
+
+    const wrongKey = mintTimelinePreviewToken('wrong-key', folder)
+    expect((await fetch(`${media}&preview=${encodeURIComponent(wrongKey)}`)).status).toBe(401)
+
+    const expired = tokenFor(folder, Date.now() - 13 * 60 * 60 * 1000)
+    expect((await fetch(`${media}&preview=${encodeURIComponent(expired)}`)).status).toBe(401)
+  })
+
+  it('scopes a token to its own bundle folder on /api/html', async () => {
+    const { baseUrl } = await createServer()
+    const token = tokenFor(folder)
+
+    // Matching folder: authentication passes, then the route refuses a folder outside the workspace root.
+    const own = await fetch(`${baseUrl}/api/html/${folder}/index.tlml.html?preview=${encodeURIComponent(token)}`)
+    expect(own.status).toBe(403)
+    expect(own.headers.get('access-control-allow-origin')).toBe('*')
+
+    // Another folder: the token is not accepted there.
+    const other = await fetch(
+      `${baseUrl}/api/html/${encodePreviewFolder('/tmp/other-bundle')}/index.tlml.html?preview=${encodeURIComponent(token)}`,
+    )
+    expect(other.status).toBe(401)
+    expect((await fetch(`${baseUrl}/api/html/${folder}/index.tlml.html`)).status).toBe(401)
   })
 })

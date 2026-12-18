@@ -29,6 +29,9 @@ import { XMIND_ROUTE_BASE, serveXmindRoute } from './xmind'
 import { OFFICE_ROUTE_BASE, serveOfficeRoute } from './office'
 import { serveMediaRoute } from './media'
 import { defaultPreviewRoot, serveHtmlRoute, HTML_ROUTE_BASE } from './html'
+import { mintTimelinePreviewToken, verifyTimelinePreviewToken } from './preview-token'
+import { encodePreviewFolder } from '@craft-agent/shared/html-preview'
+import { setTimelinePreviewTokenMinter } from '@craft-agent/shared/timeline/preview-host'
 import { findExport } from '../services/export-store'
 import { generateCallbackPage } from '@craft-agent/shared/auth'
 import type { PlatformServices } from '../runtime/platform'
@@ -316,6 +319,10 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
   // One key for every session this handler issues or checks; see `deriveWebuiSessionKey`.
   const sessionKey = deriveWebuiSessionKey(serverToken, password)
 
+  // Timeline preview cards play in an opaque-origin frame, so the RPC that hands out their page
+  // address mints a scoped token here, signed with the same key the session cookies use.
+  setTimelinePreviewTokenMinter((bundleDir) => mintTimelinePreviewToken(sessionKey, encodePreviewFolder(bundleDir)))
+
   const runtime = options.runtime ?? createDefaultWebuiRuntime()
 
   // Said once, at startup: without the bundle every `/drawio/` request is a 404 that the
@@ -360,6 +367,22 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
         ?? 'direct'
     }
     return 'direct'
+  }
+
+  /** A response a token-authorized cross-origin preview frame is allowed to read. */
+  function withPreviewCors(response: Response): Response {
+    const headers = new Headers(response.headers)
+    headers.set('access-control-allow-origin', '*')
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    })
+  }
+
+  /** The preview token on a request URL, if any. */
+  function previewTokenOf(url: URL): string | null {
+    return url.searchParams.get('preview')
   }
 
   async function handleRequest(req: Request): Promise<Response> {
@@ -567,24 +590,42 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
     // ── Project media: a url a <video> can seek, not a data URL ──
     // A browser tab brings its session cookie; a remote window's main process brings a hub
     // credential as a bearer header (it proxies the bytes, so the token never reaches the page).
+    // A sandboxed timeline preview brings a scoped preview token in the query instead.
     if (path === '/api/media') {
-      const authorized = !!await validateSession(req.headers.get('cookie'), sessionKey)
+      const previewOk = verifyTimelinePreviewToken(sessionKey, previewTokenOf(url), null) !== null
+      if (req.method === 'OPTIONS' && previewOk) {
+        return new Response(null, {
+          status: 204,
+          headers: {
+            'access-control-allow-origin': '*',
+            'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+            'access-control-allow-headers': 'Range',
+            'access-control-max-age': '600',
+          },
+        })
+      }
+      const authorized = previewOk
+        || !!await validateSession(req.headers.get('cookie'), sessionKey)
         || !!await authorizeBearer?.(req.headers.get('authorization'))
       if (!authorized) return Response.json({ error: 'Unauthorized' }, { status: 401 })
       const mediaResponse = await serveMediaRoute(req, path)
-      if (mediaResponse) return mediaResponse
+      if (mediaResponse) return previewOk ? withPreviewCors(mediaResponse) : mediaResponse
     }
 
     // ── A previewed page's folder: the `<base>` a drawn page has nowhere else to point ──
     // Same authorisation as media, and for the same caller: a browser tab has a session cookie, a
     // native client has a hub credential. The document itself is still drawn from text, so this is
-    // only ever asked for subresources — see `html.ts`.
+    // only ever asked for subresources — see `html.ts`. A sandboxed timeline preview's token is
+    // scoped to its own bundle folder, so it only opens that one folder.
     if (path.startsWith(`${HTML_ROUTE_BASE}/`)) {
-      const authorized = !!await validateSession(req.headers.get('cookie'), sessionKey)
+      const folderSegment = path.slice(`${HTML_ROUTE_BASE}/`.length).split('/')[0] ?? ''
+      const previewOk = verifyTimelinePreviewToken(sessionKey, previewTokenOf(url), folderSegment) !== null
+      const authorized = previewOk
+        || !!await validateSession(req.headers.get('cookie'), sessionKey)
         || !!await authorizeBearer?.(req.headers.get('authorization'))
       if (!authorized) return Response.json({ error: 'Unauthorized' }, { status: 401 })
       const htmlResponse = await serveHtmlRoute(req, path, { root: defaultPreviewRoot() })
-      if (htmlResponse) return htmlResponse
+      if (htmlResponse) return previewOk ? withPreviewCors(htmlResponse) : htmlResponse
     }
 
     // ── Everything below requires a valid session cookie ──

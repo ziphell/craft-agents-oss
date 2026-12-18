@@ -47,6 +47,7 @@ import type { DisablablePreviewBlock, PlatformActions } from '@craft-agent/ui'
 const NOT_DRAWN: ReadonlySet<DisablablePreviewBlock> = new Set<DisablablePreviewBlock>([
   'markdown-preview',
   'html-preview',
+  'timeline-preview',
   'pdf-preview',
   'image-preview',
   'video-preview',

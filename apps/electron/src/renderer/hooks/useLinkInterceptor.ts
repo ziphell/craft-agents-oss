@@ -145,6 +145,8 @@ interface OfficePreview {
 interface TimelinePreview {
   type: 'timeline'
   filePath: string
+  /** The face to open on: the playable page (default), or the editor a card's edit button asked for. */
+  initialMode?: 'preview' | 'edit'
 }
 
 export type FilePreviewState =
@@ -201,7 +203,7 @@ interface LinkInterceptorResult {
   /** Open file directly in external app, bypassing classification/preview */
   openFileExternal: (path: string) => void
   /** Preview the file in-app when its type has a preview, else open it externally (no menu) */
-  previewFile: (path: string) => void
+  previewFile: (path: string, options?: { mode?: 'preview' | 'edit' }) => void
   /** Reveal a file in the system file manager */
   showInFolder: (path: string) => void
   /** The open file/URL menu, drives LinkActionMenu in App.tsx */
@@ -256,7 +258,7 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
    * (e.g., @uiw/react-json-view crashes on null value), and a diagram or HTML is read here for
    * the same reason: the window draws what it is handed, it does not open the file itself.
    */
-  const previewFile = useCallback(async (path: string) => {
+  const previewFile = useCallback(async (path: string, options?: { mode?: 'preview' | 'edit' }) => {
     // The path may have come from a message rather than from a picker: one probe answers whether
     // anything is there, whether it is a folder, and whether it is past the read boundary.
     let verdict: PathCheckResult | null = null
@@ -314,9 +316,9 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
       return
     }
 
-    // A cut is a timeline, not text: the editor loads and saves the document itself.
+    // A cut is a timeline, not text: the overlay loads its playable page or its editor itself.
     if (type === 'timeline') {
-      setPreviewState({ type: 'timeline', filePath })
+      setPreviewState({ type: 'timeline', filePath, ...(options?.mode === 'edit' ? { initialMode: 'edit' as const } : {}) })
       return
     }
 
@@ -367,7 +369,7 @@ export function useLinkInterceptor(options: LinkInterceptorOptions): LinkInterce
     const route = routeLinkOpen(click, optionsRef.current.linkMenu)
 
     if (route.kind === 'direct') {
-      void previewFile(path)
+      void previewFile(path, click?.edit ? { mode: 'edit' } : undefined)
       return
     }
     if (route.kind === 'none') return

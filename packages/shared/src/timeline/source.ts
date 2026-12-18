@@ -98,6 +98,12 @@ import {
 export const SOURCE_FORMAT = 'timeline-source@1'
 export const SOURCE_FILENAME = 'index.tlml.html'
 export const RUNTIME_FILENAME = 'timeline-runtime.js'
+
+/** Whether a path names a timeline bundle's source (`index.tlml.html`) rather than a plain page. */
+export const isTimelineSourcePath = (path: string): boolean => {
+  const base = path.split(/[\\/]/).pop() ?? ''
+  return base.toLowerCase() === SOURCE_FILENAME
+}
 /** The script block holding the raw timeline markup (`<track>`/`<clip>` cannot sit bare in HTML). */
 export const SOURCE_SCRIPT_TYPE = 'text/tlml'
 export const SOURCE_SCRIPT_ID = 'timeline-source'

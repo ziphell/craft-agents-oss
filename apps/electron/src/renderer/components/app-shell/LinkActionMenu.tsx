@@ -3,8 +3,9 @@
  *
  * A file offers what can be done with it: preview it (types with an in-app preview), hand it to the
  * app's browser or the system one (`.html`), open it with the default app, copy its path, show it in
- * the file manager. A URL offers the two browser choices. It opens at the pointer;
- * `useLinkInterceptor` holds the state.
+ * the file manager. A timeline source (`index.tlml.html`) is its own kind: preview, or open its
+ * `craft-local://timeline-…` page in the app's browser — never the plain `file:` page options.
+ * A URL offers the two browser choices. It opens at the pointer; `useLinkInterceptor` holds the state.
  * Playground: Markdown › File link · Open menu.
  */
 
@@ -14,6 +15,7 @@ import { toast } from 'sonner'
 import { AppWindow, ArrowUpRight, ClipboardPaste, Copy, Download, Eye, FolderOpen, Scissors } from 'lucide-react'
 import { classifyFile } from '@craft-agent/ui'
 import { mediaKindOfFile } from '@craft-agent/shared/media/file-kind'
+import { isTimelineSourcePath } from '@craft-agent/shared/timeline/source'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -111,7 +113,10 @@ export function LinkActionMenu({
   // extension that would otherwise classify as one. A folder is opened as a folder, not handed to
   // a default app; "show in file manager" still means the folder that contains it.
   const isDirectory = isFile && shown.directory === true
-  const isHtml = isFile && !isDirectory && opensInBrowser(shown.target)
+  // A timeline source ends in `.html` but is its own kind: it plays on the `craft-local://timeline-…`
+  // origin rather than as a `file:` page, and opens in the timeline surface or editor.
+  const isTimeline = isFile && !isDirectory && isTimelineSourcePath(shown.target)
+  const isHtml = isFile && !isDirectory && !isTimeline && opensInBrowser(shown.target)
   // `classifyFile` leaves video and audio to the system for a plain click in a document, so they
   // are not "previewable" there — but this menu can offer the app's own player, which is what a
   // right click on a media block is asking for.
@@ -305,7 +310,12 @@ export function LinkActionMenu({
                     {t('linkMenu.saveCopy')}
                   </StyledDropdownMenuItem>
                 )}
-                {isHtml ? (
+                {isTimeline ? (
+                  <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(actionTarget)}>
+                    <IconGap />
+                    {t('linkMenu.openInAppBrowser')}
+                  </StyledDropdownMenuItem>
+                ) : isHtml ? (
                   <>
                     <StyledDropdownMenuItem disabled={missing} onSelect={() => onOpenFileInAppBrowser(actionTarget)}>
                       <IconGap />

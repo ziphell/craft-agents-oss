@@ -589,6 +589,7 @@ export const CHANNEL_MAP = {
   allowTimelineMedia: invoke(RPC_CHANNELS.timelines.ALLOW_MEDIA),
   duplicateTimeline: invoke(RPC_CHANNELS.timelines.DUPLICATE),
   getTimelinePoster: invoke(RPC_CHANNELS.timelines.POSTER),
+  getTimelinePlayerUrl: invoke(RPC_CHANNELS.timelines.PLAYER_URL),
   importTimelineCover: invoke(RPC_CHANNELS.timelines.IMPORT_COVER),
   timelineCoverFromFrame: invoke(RPC_CHANNELS.timelines.COVER_FROM_FRAME),
   removeTimelineCover: invoke(RPC_CHANNELS.timelines.REMOVE_COVER),

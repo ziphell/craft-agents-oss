@@ -20,6 +20,7 @@ const JSON_BODY_FENCES = [
   'spreadsheet',
   'drawio-preview',
   'html-preview',
+  'timeline-preview',
   'pdf-preview',
   'image-preview',
   'video-preview',

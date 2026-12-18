@@ -9,6 +9,9 @@ import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS, expandPath
 import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/shared/sessions'
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { allowTimelineMedia } from '@craft-agent/shared/timeline/media-allowlist'
+import { SOURCE_FILENAME } from '@craft-agent/shared/timeline/source'
+import { timelineCraftOriginFor, timelinePreviewOrigin, timelinePreviewTokenFor, previewHttpBaseFromUrl } from '@craft-agent/shared/timeline/preview-host'
+import { HTML_PREVIEW_ROUTE_BASE, encodePreviewFolder } from '@craft-agent/shared/html-preview'
 import {
   captureCoverFrame,
   clearCoverFiles,
@@ -37,6 +40,7 @@ export const HANDLED_CHANNELS = [
   RPC_CHANNELS.timelines.ALLOW_MEDIA,
   RPC_CHANNELS.timelines.DUPLICATE,
   RPC_CHANNELS.timelines.POSTER,
+  RPC_CHANNELS.timelines.PLAYER_URL,
   RPC_CHANNELS.timelines.IMPORT_COVER,
   RPC_CHANNELS.timelines.COVER_FROM_FRAME,
   RPC_CHANNELS.timelines.REMOVE_COVER,
@@ -233,6 +237,37 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       return await coverPoster(safePath, refresh === true)
     } catch (error) {
       deps.platform.logger.debug('timeline poster:', error instanceof Error ? error.message : String(error))
+      return null
+    }
+  })
+
+  // Where a cut's browser runtime can be loaded as a page: its own `craft-local://timeline-…` origin
+  // on the desktop (the bundle folder is the root, media maps to `craft-local://media`), else the
+  // hub's `/api/html/<folder>/index.tlml.html` route. Null when this host serves neither — the
+  // caller then has no page to mount. Registering the origin is what `timeline_tool preview` does,
+  // so later opens of the same bundle reuse the same label.
+  //
+  // The hub page plays in an opaque-origin frame (no session cookie), so its address carries a
+  // scoped, short-lived preview token; `route` is the same path without an origin, which a browser
+  // tab joins to the address it actually reached the hub on.
+  server.handle(RPC_CHANNELS.timelines.PLAYER_URL, async (ctx, path: string) => {
+    try {
+      if (typeof path !== 'string') return null
+      const safePath = await timelineSourceOf(ctx, path)
+      const bundleDir = dirname(safePath)
+      const craftOrigin = timelineCraftOriginFor(bundleDir)
+      if (craftOrigin) return { url: `${craftOrigin}/${SOURCE_FILENAME}`, mode: 'craft-local' as const }
+      const hubBase =
+        timelinePreviewOrigin() ??
+        previewHttpBaseFromUrl(process.env.CRAFT_WEBUI_WS_URL ?? process.env.CRAFT_WEBUI_URL ?? '')
+      const previewToken = timelinePreviewTokenFor(bundleDir)
+      if (hubBase && previewToken) {
+        const route = `${HTML_PREVIEW_ROUTE_BASE}/${encodePreviewFolder(bundleDir)}/${SOURCE_FILENAME}?preview=${encodeURIComponent(previewToken)}`
+        return { url: `${hubBase}${route}`, mode: 'http' as const, route }
+      }
+      return null
+    } catch (error) {
+      deps.platform.logger.debug('timeline player url:', error instanceof Error ? error.message : String(error))
       return null
     }
   })

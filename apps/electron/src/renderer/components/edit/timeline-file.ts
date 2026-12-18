@@ -6,9 +6,9 @@
  */
 
 import type { EditDocument } from '@craft-agent/shared/timeline/document'
-import { compileTimelineSource, printTimelineSource } from '@craft-agent/shared/timeline/source'
+import { compileTimelineSource, isTimelineSourcePath, printTimelineSource } from '@craft-agent/shared/timeline/source'
 
-export const isTimelineSourcePath = (path: string): boolean => /(^|[\\/])index\.tlml\.html$/i.test(path)
+export { isTimelineSourcePath }
 
 export const timelineBundleDir = (path: string): string => path.replace(/[\\/][^\\/]*$/, '')
 

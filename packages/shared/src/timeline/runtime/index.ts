@@ -69,9 +69,16 @@ function showIssues(issues: SourceIssue[]): void {
 
 /** One hidden `<video>` per source, seeked to the exact source moment before a frame is painted. */
 class VideoBank {
-  private readonly entries = new Map<string, { el: HTMLVideoElement; ready: Promise<void> }>()
+  private readonly entries = new Map<string, { el: HTMLVideoElement; ready: Promise<void>; playBlocked: boolean }>()
+  /** Video sources asked for in the frame being painted; any others pause when it finishes. */
+  private readonly used = new Set<string>()
+  /** Paused seeks coalesced to one per element per animation frame (latest target wins). */
+  private readonly pendingSeeks = new Map<HTMLVideoElement, number>()
+  private seekRaf: number | null = null
+  /** A element decoded a frame (first load or a seek settled): ask for a redraw of the newest time. */
+  onFrameReady: (() => void) | null = null
 
-  private entry(key: string, url: string): { el: HTMLVideoElement; ready: Promise<void> } {
+  private entry(key: string, url: string): { el: HTMLVideoElement; ready: Promise<void>; playBlocked: boolean } {
     const existing = this.entries.get(key)
     if (existing) return existing
     const el = document.createElement('video')
@@ -93,42 +100,122 @@ class VideoBank {
       el.addEventListener('error', done)
       setTimeout(done, 4000)
     })
+    const notify = () => this.onFrameReady?.()
+    el.addEventListener('loadeddata', notify)
+    el.addEventListener('seeked', notify)
     el.src = url
-    const created = { el, ready }
+    const created = { el, ready, playBlocked: false }
     this.entries.set(key, created)
     return created
   }
 
-  async frame(key: string, url: string, sourceTime: number): Promise<Picture | null> {
-    const { el, ready } = this.entry(key, url)
+  /** Start collecting the sources a frame asks for. */
+  beginFrame(): void {
+    this.used.clear()
+  }
+
+  /** Pause video that this frame did not draw: a clip that left the picture must not keep decoding. */
+  endFrame(): void {
+    for (const [key, { el }] of this.entries) {
+      if (!this.used.has(key) && !el.paused) el.pause()
+    }
+  }
+
+  pauseAll(): void {
+    for (const { el } of this.entries.values()) {
+      if (!el.paused) el.pause()
+    }
+  }
+
+  /**
+   * Queue a paused seek for the next animation frame, so a drag that paints several times within
+   * one frame asks each video for its newest position once. An element already seeking is left to
+   * its `seeked` event, which asks for a redraw that re-queues the newest target.
+   */
+  private requestSeek(el: HTMLVideoElement, target: number): void {
+    if (Math.abs(el.currentTime - target) <= 0.0005) {
+      this.pendingSeeks.delete(el)
+      return
+    }
+    this.pendingSeeks.set(el, target)
+    if (this.seekRaf === null) {
+      this.seekRaf = requestAnimationFrame(() => this.flushSeeks())
+    }
+  }
+
+  private flushSeeks(): void {
+    this.seekRaf = null
+    for (const [el, target] of [...this.pendingSeeks]) {
+      if (el.seeking) continue
+      this.pendingSeeks.delete(el)
+      if (Math.abs(el.currentTime - target) <= 0.0005) continue
+      try {
+        el.currentTime = target
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
+  private async waitForFrame(el: HTMLVideoElement): Promise<void> {
+    if (el.readyState >= 2) return
+    await new Promise<void>((resolve) => {
+      const done = () => resolve()
+      el.addEventListener('loadeddata', done, { once: true })
+      setTimeout(done, 800)
+    })
+  }
+
+  async frame(
+    key: string,
+    url: string,
+    sourceTime: number,
+    options?: { playing?: boolean; rate?: number },
+  ): Promise<Picture | null> {
+    const entry = this.entry(key, url)
+    const { el, ready } = entry
     await ready
-    if (el.videoWidth === 0 || el.videoHeight === 0) return null
-    const target = Math.min(Math.max(0, sourceTime), Math.max(0, (Number.isFinite(el.duration) ? el.duration : 0) - 0.001))
-    if (Math.abs(el.currentTime - target) > 0.0005) {
-      await new Promise<void>((resolve) => {
-        let settled = false
-        const done = () => {
-          if (settled) return
-          settled = true
-          el.removeEventListener('seeked', done)
-          resolve()
+    this.used.add(key)
+    const maxTime = Math.max(0, (Number.isFinite(el.duration) ? el.duration : 0) - 0.001)
+    const target = Math.min(Math.max(0, sourceTime), maxTime)
+
+    if (options?.playing && !entry.playBlocked) {
+      this.pendingSeeks.delete(el)
+      // Playback: let the element decode continuously and correct only when it drifts off the
+      // timeline clock; seeking every frame is what made a playing video lag behind its sound.
+      const rate = Math.min(16, Math.max(0.1, options.rate ?? 1))
+      if (Math.abs(el.playbackRate - rate) > 1e-3) el.playbackRate = rate
+      if (el.paused) {
+        if (Math.abs(el.currentTime - target) > 0.05) {
+          try {
+            el.currentTime = target
+          } catch {
+            /* not seekable yet — the next frames try again */
+          }
         }
-        el.addEventListener('seeked', done, { once: true })
+        void el.play().catch(() => {
+          entry.playBlocked = true
+        })
+      } else if (Math.abs(el.currentTime - target) > 0.2) {
         try {
           el.currentTime = target
         } catch {
-          done()
+          /* ignore */
         }
-        setTimeout(done, 1500)
-      })
+      }
+      await this.waitForFrame(el)
+    } else {
+      if (!el.paused) el.pause()
+      // Scrub / paused: ask for the time but do not wait for the seek — draw whatever frame is
+      // already decoded now, and the element's `seeked` event asks for a redraw of the newest
+      // target. This is what keeps dragging as responsive as a native video scrubber.
+      // A freshly loaded element may sit at HAVE_METADATA until it is asked for a time; a 1 ms
+      // nudge makes the browser decode and paint the first frame without playing.
+      const wanted = target === 0 && el.readyState < 2 ? Math.min(0.001, maxTime) : target
+      this.requestSeek(el, wanted)
     }
-    if (el.readyState < 2) {
-      await new Promise<void>((resolve) => {
-        const done = () => resolve()
-        el.addEventListener('loadeddata', done, { once: true })
-        setTimeout(done, 800)
-      })
-    }
+
+    if (el.videoWidth === 0 || el.videoHeight === 0) return null
     return {
       width: el.videoWidth,
       height: el.videoHeight,
@@ -382,6 +469,11 @@ class AudioBank {
       }
       this.entries.set(key, entry)
     }
+    // Served media is cross-origin to a sandboxed preview frame; the clip tone graph
+    // (`createMediaElementSource`) reads silence from an element that did not ask for CORS.
+    if (/^(https?|craft-local):/i.test(url) && entry.el.crossOrigin !== 'anonymous') {
+      entry.el.crossOrigin = 'anonymous'
+    }
     if (entry.el.src !== url) entry.el.src = url
     return entry
   }
@@ -469,7 +561,10 @@ function boot(): void {
   const canvas = document.createElement('canvas')
   canvas.width = doc.settings.width
   canvas.height = doc.settings.height
-  canvas.style.cssText = 'display:block;max-width:100%;height:auto;margin:0 auto;background:#000'
+  // Cap by the viewport as well as the width: embedded in a card the frame is short, and a
+  // 9:16 composition at full width would push the bar below the fold. Both caps keep the ratio.
+  canvas.style.cssText =
+    'display:block;max-width:100%;max-height:calc(100vh - 48px);width:auto;height:auto;margin:0 auto;background:#000'
   const ctx = canvas.getContext('2d')
   if (!ctx) {
     showIssues([{ severity: 'error', code: 'no-canvas', message: 'This browser gave no 2d canvas context.' }])
@@ -502,18 +597,43 @@ function boot(): void {
   document.body.append(stage, bar)
 
   const baseUrl = document.baseURI
-  const pageOrigin = /^(https?|craft-local):$/i.test(location.protocol) ? location.origin : null
-  const urlOf = (path: string): string => timelineMediaUrl(path, baseUrl, pageOrigin)
+  const hrefOrigin = (() => {
+    try {
+      return new URL(location.href).origin
+    } catch {
+      return location.origin
+    }
+  })()
+  const pageOrigin = /^(https?|craft-local):$/i.test(location.protocol)
+    ? (location.origin && location.origin !== 'null' ? location.origin : hrefOrigin)
+    : null
+  /** A sandboxed preview frame carries its hub credential as `?preview=` (see preview-token.ts). */
+  const previewToken = new URLSearchParams(location.search).get('preview') ?? ''
+  const pageHttpOrigin = pageOrigin && /^https?:$/i.test(location.protocol) && pageOrigin !== 'null' ? pageOrigin : null
+  /** Append the preview token to the hub's own URLs — never to another origin, where it would leak. */
+  const withPreview = (url: string): string => {
+    if (!previewToken) return url
+    try {
+      const resolved = new URL(url, baseUrl)
+      if (!pageHttpOrigin || resolved.origin !== pageHttpOrigin) return url
+      resolved.searchParams.set('preview', previewToken)
+      return resolved.href
+    } catch {
+      return url
+    }
+  }
+  const urlOf = (path: string): string => withPreview(timelineMediaUrl(path, baseUrl, pageOrigin))
 
   // Project fonts live beside the timeline folder (`<workspace>/timelines/fonts/`). Load and check
   // them before drawing: missing fonts/glyphs are shown as errors, never rendered via system fonts.
+  let fontsSettled = false
   const runtimeScript = Array.from(document.scripts).find((script) =>
     /\/timeline-runtime\.js(\?|$)/.test(script.src),
   )
   const timelineBase = runtimeScript?.src ? new URL('./', runtimeScript.src) : baseUrl
   const fontsBase = new URL('../fonts/', timelineBase).href
   const readFontFile = async (path: string): Promise<Uint8Array> => {
-    const response = await fetch(path)
+    const response = await fetch(withPreview(path))
     if (!response.ok) throw new Error(`font request failed: ${response.status}`)
     return new Uint8Array(await response.arrayBuffer())
   }
@@ -600,7 +720,8 @@ function boot(): void {
     return active
   }
 
-  // Measure normalize/denoise sources up front so exact gain/gate values are ready before play.
+  // Normalize/denoise sources are decoded on the first play, not on mount: a card that only
+  // shows its first frame should not fetch and decode every audio file behind it.
   const masteredUrls = new Set<string>()
   for (const track of doc.tracks) {
     for (const clip of track.clips) {
@@ -608,7 +729,6 @@ function boot(): void {
       if (tone && (tone.normalize === true || tone.denoise === true)) masteredUrls.add(urlOf(clip.src))
     }
   }
-  if (masteredUrls.size > 0) audios.prefetch([...masteredUrls])
 
   const videos = new VideoBank()
   const pictureOf = async (clip: RenderClip, local: number): Promise<Picture | null> => {
@@ -616,13 +736,19 @@ function boot(): void {
     const url = urlOf(clip.path)
     if (clip.kind === 'image') return stillPicture(url)
     const sourceTime = clip.freeze ? clip.in : clipSourceTime(clip, local)
-    return videos.frame(`clip:${clip.track}:${clip.start}:${clip.path}`, url, sourceTime)
+    return videos.frame(`clip:${clip.track}:${clip.start}:${clip.path}`, url, sourceTime, {
+      playing: playing && !clip.freeze,
+      rate: clipSpeed(clip),
+    })
   }
   const overlayPictureOf = async (overlay: EditOverlay, local: number): Promise<Picture | null> => {
     if (overlay.kind !== 'media' || !overlay.src) return null
     const url = urlOf(overlay.src)
     if (isStill(overlay.src)) return stillPicture(url)
-    return videos.frame(`overlay:${overlay.id}`, url, (overlay.in ?? 0) + local)
+    return videos.frame(`overlay:${overlay.id}`, url, (overlay.in ?? 0) + local, {
+      playing,
+      rate: 1,
+    })
   }
 
   // Motion components: load only the ids this document references, then host them in workers.
@@ -645,8 +771,8 @@ function boot(): void {
         const base = new URL(`${id.split('/').map(encodeURIComponent).join('/')}/`, new URL('templates/', baseUrl)).href
         try {
           const [manifestResponse, codeResponse] = await Promise.all([
-            fetch(`${base}component.json`),
-            fetch(`${base}component.js`),
+            fetch(withPreview(`${base}component.json`)),
+            fetch(withPreview(`${base}component.js`)),
           ])
           if (!manifestResponse.ok || !codeResponse.ok) return
           const parsed = parseMotionComponentManifest(await manifestResponse.json())
@@ -654,7 +780,7 @@ function boot(): void {
           components[id] = {
             manifest: parsed.manifest,
             code: await codeResponse.text(),
-            assetBase: base,
+            assetBase: withPreview(base),
           }
         } catch {
           /* Missing/unreadable component: overlay renders nothing; `check` reports it. */
@@ -665,7 +791,7 @@ function boot(): void {
     const needsThree = Object.values(components).some((source) => source.manifest.three === true)
     if (needsThree) {
       try {
-        const response = await fetch(new URL('../timeline-three.js', new URL('templates/', baseUrl)).href)
+        const response = await fetch(withPreview(new URL('../timeline-three.js', new URL('templates/', baseUrl)).href))
         if (response.ok) {
           const threeCode = await response.text()
           for (const source of Object.values(components)) {
@@ -720,10 +846,22 @@ function boot(): void {
   let rafId: number | null = null
   let playFrom = 0
   let playStartedAt = 0
+  /** True while the scrubber is being dragged: its thumb follows the pointer, not drawn frames. */
+  let scrubbing = false
+  /** The newest time asked to be drawn (play tick or scrubber); a fast stream coalesces to it. */
+  let pendingTime: number | null = null
+  let drawScheduled = false
+  let masteredPrefetched = false
+  let lastHashWrite = 0
+  /** Set when a scrub is released so the last drained frame writes the hash even inside its throttle. */
+  let forceFinalHash = false
 
   const clampTime = (t: number): number => Math.min(Math.max(0, t), Math.max(0, duration - 1e-3))
 
-  const writeHash = (t: number): void => {
+  const writeHash = (t: number, force = false): void => {
+    const now = performance.now()
+    if (!force && now - lastHashWrite < (playing ? 450 : 150)) return
+    lastHashWrite = now
     try {
       const next = `#t=${t.toFixed(2)}`
       if (location.hash !== next) history.replaceState(null, '', next)
@@ -732,29 +870,46 @@ function boot(): void {
     }
   }
 
+  let lastLabelAt = 0
   const updateUi = (): void => {
-    scrubber.value = String(current)
+    // While a scrub is still draining, the newest target owns the thumb; repainting it with an
+    // older drawn frame would snap it back under the pointer.
+    if (!scrubbing && (playing || pendingTime === null)) scrubber.value = String(current)
+    const now = performance.now()
+    if (playing && now - lastLabelAt < 100) return
+    lastLabelAt = now
     timeLabel.textContent = `${current.toFixed(2)}s / ${duration.toFixed(2)}s · f${Math.round(current * fps)}`
   }
 
   const drawAt = async (t: number): Promise<void> => {
     const time = clampTime(t)
-    await loadFonts()
-    await drawComposition({
-      ctx,
-      canvas,
-      clips,
-      overlays,
-      time,
-      pictureOf,
-      overlayPictureOf,
-      ...(motionIds.size > 0 ? { motionOf } : {}),
-      fontFamilyOf: fontFallback ? timelineFontCss : loadedFontFamilyCss,
-    })
+    if (!fontsSettled) {
+      await loadFonts()
+      fontsSettled = true
+    }
+    videos.beginFrame()
+    try {
+      await drawComposition({
+        ctx,
+        canvas,
+        clips,
+        overlays,
+        time,
+        pictureOf,
+        overlayPictureOf,
+        ...(motionIds.size > 0 ? { motionOf } : {}),
+        fontFamilyOf: fontFallback ? timelineFontCss : loadedFontFamilyCss,
+      })
+    } finally {
+      videos.endFrame()
+    }
     current = time
-    audios.sync(audioSourcesAt(time), playing)
+    // During playback the wall-clock tick keeps audio in step; drawing only refreshes the picture.
+    if (!playing) audios.sync(audioSourcesAt(time), false)
     updateUi()
-    writeHash(time)
+    const final = forceFinalHash && !playing && !scrubbing && pendingTime === null
+    writeHash(time, final)
+    if (final) forceFinalHash = false
   }
 
   const enqueue = (task: () => Promise<void>): Promise<void> => {
@@ -762,12 +917,44 @@ function boot(): void {
     return chain
   }
 
+  /**
+   * Draw the newest requested position, not every position passed through: a play tick and a
+   * scrubber drag both only record their time, and the queued task takes the latest when free.
+   */
+  const scheduleDraw = (time: number): Promise<void> => {
+    pendingTime = time
+    if (drawScheduled) return chain
+    drawScheduled = true
+    return enqueue(async () => {
+      try {
+        while (pendingTime !== null) {
+          const target = pendingTime
+          pendingTime = null
+          await drawAt(target)
+        }
+      } finally {
+        drawScheduled = false
+      }
+    })
+  }
+
+  // A seek that settled (or a first frame that arrived) paints the newest paused position without
+  // the scrubber having to wait for it on every drag move. A newer scrub target already queued is
+  // left alone: it is newer than `current` and will ask for its own frame.
+  videos.onFrameReady = () => {
+    if (!playing && pendingTime === null) void scheduleDraw(current)
+  }
+
   const stopPlay = (): void => {
     playing = false
+    pendingTime = null
     audios.pauseAll()
+    videos.pauseAll()
     if (rafId !== null) cancelAnimationFrame(rafId)
     rafId = null
     playButton.textContent = '▶'
+    updateUi()
+    writeHash(current, true)
   }
 
   const tick = (): void => {
@@ -775,20 +962,28 @@ function boot(): void {
     const elapsed = (performance.now() - playStartedAt) / 1000
     const next = playFrom + elapsed
     if (next >= duration) {
-      void enqueue(() => drawAt(duration)).then(() => stopPlay())
+      const done = () => {
+        if (playing) stopPlay()
+      }
+      void scheduleDraw(duration).then(done, done)
       return
     }
     audios.sync(audioSourcesAt(next), true)
-    void enqueue(() => drawAt(next))
+    void scheduleDraw(next)
     rafId = requestAnimationFrame(tick)
   }
 
   const startPlay = (): void => {
     if (playing || duration <= 0) return
+    scrubbing = false
     playing = true
     playButton.textContent = '⏸'
     playFrom = current >= duration - 1e-3 ? 0 : current
     playStartedAt = performance.now()
+    if (!masteredPrefetched && masteredUrls.size > 0) {
+      masteredPrefetched = true
+      audios.prefetch([...masteredUrls])
+    }
     audios.sync(audioSourcesAt(playFrom), true)
     rafId = requestAnimationFrame(tick)
   }
@@ -797,9 +992,29 @@ function boot(): void {
     if (playing) stopPlay()
     else startPlay()
   })
+  const endScrub = (): void => {
+    if (!scrubbing) return
+    scrubbing = false
+    updateUi()
+    forceFinalHash = true
+    if (!drawScheduled && pendingTime === null) {
+      writeHash(current, true)
+      forceFinalHash = false
+    }
+  }
+  scrubber.addEventListener('pointerdown', () => {
+    scrubbing = true
+  })
+  window.addEventListener('pointerup', endScrub)
+  window.addEventListener('pointercancel', endScrub)
+  scrubber.addEventListener('change', endScrub)
+  scrubber.addEventListener('blur', endScrub)
   scrubber.addEventListener('input', () => {
-    stopPlay()
-    void enqueue(() => drawAt(Number(scrubber.value)))
+    if (playing) stopPlay()
+    scrubbing = true
+    const time = Number(scrubber.value)
+    void scheduleDraw(time)
+    timeLabel.textContent = `${time.toFixed(2)}s / ${duration.toFixed(2)}s · f${Math.round(time * fps)}`
   })
 
   const seekFromHash = (): void => {
@@ -814,7 +1029,16 @@ function boot(): void {
     seekFromHash()
   }
 
-  const ready = enqueue(() => drawAt(0)).then(seekFromHash).catch(() => undefined)
+  // `?autoplay=1` starts playback once the first frame is on screen — what a card that mounts
+  // this page on a press of its play button asks for. A browser that refuses still leaves the
+  // play button in the bar.
+  const autoplay = /^(1|true|yes)$/i.test(new URLSearchParams(location.search).get('autoplay') ?? '')
+  const ready = enqueue(() => drawAt(0))
+    .then(seekFromHash)
+    .then(() => {
+      if (autoplay) startPlay()
+    })
+    .catch(() => undefined)
 
   const handle: TimelineHandle = {
     doc,

@@ -111,6 +111,11 @@ export interface FileLinkClick {
    */
   preview?: boolean
   /**
+   * Open the file straight in its editor when the host offers preview and edit as two faces
+   * (the timeline preview's edit button). Ignored for types with only one face.
+   */
+  edit?: boolean
+  /**
    * The link the clicked node sits inside, when it is not the node itself — an image wrapped in
    * `<a>`. Chrome shows both subjects in one menu; this is the second one.
    */

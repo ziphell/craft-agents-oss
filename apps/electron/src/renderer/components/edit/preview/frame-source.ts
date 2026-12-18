@@ -23,6 +23,11 @@ export class FrameSourcePool {
   private readonly videos = new Map<string, HTMLVideoElement>()
   private readonly images = new Map<string, HTMLImageElement>()
   private readonly used = new Set<string>()
+  /** Paused seeks coalesced to one per element per animation frame (latest target wins). */
+  private readonly pendingSeeks = new Map<HTMLVideoElement, number>()
+  private seekRaf: number | null = null
+  /** Coalesces `loadeddata`/`seeked` notifications to one redraw per frame. */
+  private readyRaf: number | null = null
   private playing = false
 
   constructor(
@@ -32,7 +37,9 @@ export class FrameSourcePool {
   ) {}
 
   setPlaying(playing: boolean): void {
+    const was = this.playing
     this.playing = playing
+    if (playing && !was) this.cancelPendingSeeks()
     if (playing) return
     for (const video of this.videos.values()) {
       if (!video.paused) video.pause()
@@ -66,10 +73,7 @@ export class FrameSourcePool {
     const video = this.video(url)
     if (!video.videoWidth || !video.videoHeight) return null
     const speed = clipSpeed(clip)
-    video.playbackRate = speed
-    // Varispeed, exactly like the exporter: the pitch follows the speed (the element is muted,
-    // this only keeps future changes honest).
-    video.preservesPitch = false
+    if (video.playbackRate !== speed) video.playbackRate = speed
 
     const wanted = Math.max(0, clipSourceTime(clip, local))
     if (this.playing) {
@@ -77,7 +81,7 @@ export class FrameSourcePool {
       if (video.paused) void video.play().catch(() => undefined)
     } else {
       if (!video.paused) video.pause()
-      if (Math.abs(video.currentTime - wanted) > SCRUB_DRIFT) video.currentTime = wanted
+      this.requestSeek(video, wanted)
     }
 
     return {
@@ -104,13 +108,45 @@ export class FrameSourcePool {
       if (video.paused) void video.play().catch(() => undefined)
     } else {
       if (!video.paused) video.pause()
-      if (Math.abs(video.currentTime - wanted) > SCRUB_DRIFT) video.currentTime = wanted
+      this.requestSeek(video, wanted)
     }
     return {
       width: video.videoWidth,
       height: video.videoHeight,
       draw: (ctx, x, y, width, height) => ctx.drawImage(video, x, y, width, height),
     }
+  }
+
+  /**
+   * Queue a paused seek; the frame flushes all of them once, so a drag that paints several times
+   * in one frame asks the video for its newest position only once. An element already seeking is
+   * left alone — its `seeked` event asks for the next redraw, which queues the newest target.
+   */
+  private requestSeek(video: HTMLVideoElement, wanted: number): void {
+    if (Math.abs(video.currentTime - wanted) <= SCRUB_DRIFT) {
+      this.pendingSeeks.delete(video)
+      return
+    }
+    this.pendingSeeks.set(video, wanted)
+    if (this.seekRaf === null) {
+      this.seekRaf = requestAnimationFrame(() => this.flushSeeks())
+    }
+  }
+
+  private flushSeeks(): void {
+    this.seekRaf = null
+    for (const [video, wanted] of [...this.pendingSeeks]) {
+      if (video.seeking) continue
+      this.pendingSeeks.delete(video)
+      if (Math.abs(video.currentTime - wanted) <= SCRUB_DRIFT) continue
+      video.currentTime = wanted
+    }
+  }
+
+  private cancelPendingSeeks(): void {
+    if (this.seekRaf !== null) cancelAnimationFrame(this.seekRaf)
+    this.seekRaf = null
+    this.pendingSeeks.clear()
   }
 
   /** After a draw: anything that was not asked for this frame stops making noise or decoding. */
@@ -122,6 +158,9 @@ export class FrameSourcePool {
   }
 
   dispose(): void {
+    this.cancelPendingSeeks()
+    if (this.readyRaf !== null) cancelAnimationFrame(this.readyRaf)
+    this.readyRaf = null
     for (const video of this.videos.values()) {
       video.pause()
       video.remove()
@@ -151,10 +190,13 @@ export class FrameSourcePool {
     video.playsInline = true
     video.preload = 'auto'
     video.crossOrigin = 'anonymous'
+    // Varispeed, exactly like the exporter: the pitch follows the speed (the element is muted,
+    // this only keeps future changes honest).
+    video.preservesPitch = false
     video.style.cssText =
       'position:absolute;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none'
-    video.addEventListener('loadeddata', () => this.onReady())
-    video.addEventListener('seeked', () => this.onReady())
+    video.addEventListener('loadeddata', () => this.notifyReady())
+    video.addEventListener('seeked', () => this.notifyReady())
     this.host.appendChild(video)
     this.videos.set(url, video)
     return video
@@ -166,9 +208,18 @@ export class FrameSourcePool {
     const image = document.createElement('img')
     image.src = url
     image.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:1px;opacity:0'
-    image.addEventListener('load', () => this.onReady())
+    image.addEventListener('load', () => this.notifyReady())
     this.host.appendChild(image)
     this.images.set(url, image)
     return image
+  }
+
+  /** Several sources settling in one frame ask for one redraw, not one each. */
+  private notifyReady(): void {
+    if (this.readyRaf !== null) return
+    this.readyRaf = requestAnimationFrame(() => {
+      this.readyRaf = null
+      this.onReady()
+    })
   }
 }

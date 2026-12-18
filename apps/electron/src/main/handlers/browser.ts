@@ -1,12 +1,14 @@
 import { statSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { RPC_CHANNELS, type BrowserPaneCreateOptions, type BrowserPaneTabAction, type BrowserEmptyStateLaunchPayload, type BrowserStreamInput, type BrowserStreamStartRequest } from '../../shared/types'
 import type { BrowserScreenshotOptions } from '../browser-pane-manager'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
 import { validateFilePath, getWorkspaceAllowedDirs } from '@craft-agent/server-core/handlers'
 import { isBrowserUrl } from '@craft-agent/shared/utils/url-safety'
+import { isTimelineSourcePath, SOURCE_FILENAME } from '@craft-agent/shared/timeline/source'
+import { registerTimelineOrigin } from '../timeline-origin'
 import { attachTweaksInjector } from '../tweaks-injector'
 import type { HandlerDeps } from './handler-deps'
 
@@ -257,6 +259,14 @@ export function registerBrowserHandlers(server: RpcServer, deps: HandlerDeps): v
     }
     if (!info.isFile() && !info.isDirectory()) {
       throw new Error(`Not a file or folder: ${path}`)
+    }
+
+    // A timeline bundle plays on its own `craft-local://timeline-…` origin, where its runtime,
+    // relative assets and `craft-local://media` resolve; a `file:` page would lose those. Plain
+    // HTML keeps its `file:` address below.
+    if (info.isFile() && isTimelineSourcePath(filePath)) {
+      const origin = registerTimelineOrigin(dirname(filePath))
+      return await openInWindow(ctx, `${origin}/${SOURCE_FILENAME}`, sessionId, workspaceId)
     }
 
     // A folder is listed at a `file:` address only when the address *is* a folder: the trailing

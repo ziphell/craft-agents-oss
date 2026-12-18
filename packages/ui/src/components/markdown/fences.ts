@@ -41,6 +41,7 @@ export type FenceDrawing =
   | 'drawio-preview'
   | 'xmind-preview'
   | 'html-preview'
+  | 'timeline-preview'
   | 'office-preview'
   | 'pdf-preview'
   | 'image-preview'
@@ -228,6 +229,13 @@ const BUILT_IN_FENCES: readonly FenceSpec[] = [
     scaffold: '{"src": "page.html", "title": "Page"}',
   },
   {
+    name: 'timeline-preview',
+    kind: 'preview',
+    title: 'Timeline',
+    description: 'A timeline cut, played in place; the edit button opens it in the timeline editor',
+    scaffold: '{"src": "timelines/trailer/index.tlml.html", "title": "Trailer"}',
+  },
+  {
     name: 'office-preview',
     kind: 'preview',
     title: 'Office file',
@@ -387,6 +395,7 @@ const DRAWING_NAMES = [
   'drawio-preview',
   'xmind-preview',
   'html-preview',
+  'timeline-preview',
   'office-preview',
   'pdf-preview',
   'image-preview',
@@ -408,6 +417,7 @@ export const PREVIEW_BLOCK_LANGUAGES = [
   'drawio-preview',
   'xmind-preview',
   'html-preview',
+  'timeline-preview',
   // `office-preview` is absent on purpose: retired, see `RETIRED_FENCES`.
   'pdf-preview',
   'image-preview',

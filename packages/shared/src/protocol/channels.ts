@@ -777,6 +777,8 @@ export const RPC_CHANNELS = {
     DUPLICATE: "timelines:duplicate",
     /** Poster for a cut's card: the custom cover when set, else the first frame (cached). */
     POSTER: "timelines:poster",
+    /** A cut's playable address: its own `craft-local://timeline-…` origin, else the hub's `/api/html/…` folder route. */
+    PLAYER_URL: "timelines:playerUrl",
     /** Copy a chosen image into the bundle as `cover.<ext>`. */
     IMPORT_COVER: "timelines:importCover",
     /** Capture the cut at a moment as `cover.jpg`. */

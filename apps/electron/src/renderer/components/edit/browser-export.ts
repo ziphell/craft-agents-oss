@@ -24,6 +24,7 @@ import {
   type ExportBridge,
   type ExportJob,
 } from './export-core'
+import { MotionSandbox } from './motion-sandbox'
 import {
   EXPORT_MIME,
   type BrowserExportTarget,
@@ -157,8 +158,17 @@ export async function renderBrowserExport(
     },
   }
 
+  // Project motion components run in the Web UI tab, so their Workers go through the same
+  // opaque-origin sandbox the editor preview uses — never this page's session-bearing origin.
+  const motionSandbox: { current: MotionSandbox | null } = { current: null }
   try {
-    await renderExportJob(job, bridge, { signal })
+    await renderExportJob(job, bridge, {
+      signal,
+      createMotionWorker: (script) => {
+        if (!motionSandbox.current) motionSandbox.current = new MotionSandbox()
+        return motionSandbox.current.createWorker(script)
+      },
+    })
     await writes
     if (writeError) throw writeError
     if (writable) {
@@ -182,5 +192,7 @@ export async function renderBrowserExport(
       return { ok: false, cancelled: true }
     }
     return { ok: false, message: toError(error).message }
+  } finally {
+    motionSandbox.current?.dispose()
   }
 }

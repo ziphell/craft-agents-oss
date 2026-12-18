@@ -1794,6 +1794,7 @@
   "preview.savingBeforeClose": "Saving before closing…",
   "preview.sendSelection": "Send selection to chat",
   "preview.sourceMode": "Source",
+  "preview.timelineOpenHint": "Open in the timeline editor",
   "preview.xmindDiagram": "Mind map",
   "preview.xmindOverwrite": "Save anyway (replace the file)",
   "preview.xmindRenderFailed": "The mind map could not be opened.",

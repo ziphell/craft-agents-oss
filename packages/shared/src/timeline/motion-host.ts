@@ -46,6 +46,17 @@ export interface MotionFailureInfo {
   detail?: string
 }
 
+/** Worker-like handle the host drives. The default creates a same-origin Blob Worker. */
+export interface MotionWorkerHandle {
+  onMessage: ((data: unknown) => void) | null
+  onError: ((message: string) => void) | null
+  postMessage: (message: unknown, transfer?: Transferable[]) => void
+  terminate: () => void
+}
+
+/** How the host creates the worker that runs a component's script. */
+export type MotionWorkerFactory = (script: string) => MotionWorkerHandle
+
 export interface MotionHostOptions {
   width: number
   height: number
@@ -56,6 +67,12 @@ export interface MotionHostOptions {
    * template draws with `host.fontFamily` instead of a system font.
    */
   fontReader?: TimelineFontReader
+  /**
+   * Creates the worker for a component script. Defaults to a Blob Worker in this document's
+   * origin; a host that runs untrusted project code (the Web UI editor) passes a factory whose
+   * worker lives in a sandboxed, opaque-origin frame instead.
+   */
+  createWorker?: MotionWorkerFactory
   /**
    * Preview-only tolerance: when the project font is missing/uncovered, warn via `onFailure`
    * (`kind: 'font-fallback'`) and draw with the catalog family instead of failing the component.
@@ -90,8 +107,7 @@ interface PendingFrame {
 }
 
 interface WorkerEntry {
-  worker: Worker
-  url: string
+  worker: MotionWorkerHandle
   key: string
   ready: Promise<void>
   failReady: (error: Error) => void
@@ -153,7 +169,17 @@ function __motionResolveAsset(src) {
     const joined = folder.replace(/[\\\\/]+$/, '') + '/' + clean;
     return 'craft-local://media/?path=' + encodeURIComponent(joined);
   }
-  try { return new URL(src, __motionAssetBase).href; } catch { return null; }
+  try {
+    const base = new URL(__motionAssetBase);
+    const resolved = new URL(src, base);
+    // A relative asset drops the base URL's query; the preview token in it must survive.
+    if (resolved.origin === base.origin) {
+      for (const [key, value] of base.searchParams) {
+        if (!resolved.searchParams.has(key)) resolved.searchParams.set(key, value);
+      }
+    }
+    return resolved.href;
+  } catch { return null; }
 }
 self.CraftMotion = {
   define: function (definition) {
@@ -237,6 +263,35 @@ self.onmessage = async function (event) {
   }
 };
 `
+
+/** The default worker: a Blob Worker in the caller's own origin. */
+function createLocalWorker(script: string): MotionWorkerHandle {
+  const url = URL.createObjectURL(new Blob([script], { type: 'text/javascript' }))
+  const worker = new Worker(url)
+  const handle: MotionWorkerHandle = {
+    onMessage: null,
+    onError: null,
+    postMessage(message, transfer) {
+      if (transfer && transfer.length > 0) worker.postMessage(message, transfer)
+      else worker.postMessage(message)
+    },
+    terminate() {
+      try {
+        worker.terminate()
+      } catch {
+        /* already gone */
+      }
+      try {
+        URL.revokeObjectURL(url)
+      } catch {
+        /* ignore */
+      }
+    },
+  }
+  worker.onmessage = (event) => handle.onMessage?.(event.data)
+  worker.onerror = (event) => handle.onError?.(event.message || 'motion worker failed')
+  return handle
+}
 
 /** Draw a diagnostic placeholder in the overlay's box (in destination pixels). */
 function drawFailurePlaceholder(
@@ -416,11 +471,8 @@ export class MotionHost {
     componentId: string,
   ): WorkerEntry {
     const three = source.manifest.three === true && source.threeCode ? `${source.threeCode}\n;\n` : ''
-    const blob = new Blob([WORKER_HEAD, '\n', three, source.code, '\n', WORKER_TAIL], {
-      type: 'text/javascript',
-    })
-    const url = URL.createObjectURL(blob)
-    const worker = new Worker(url)
+    const script = [WORKER_HEAD, '\n', three, source.code, '\n', WORKER_TAIL].join('')
+    const worker = (this.options.createWorker ?? createLocalWorker)(script)
     const pending = new Map<number, PendingFrame>()
     let resolveReady!: () => void
     let rejectReady!: (error: Error) => void
@@ -430,7 +482,6 @@ export class MotionHost {
     })
     const entry: WorkerEntry = {
       worker,
-      url,
       key,
       ready,
       failReady: rejectReady,
@@ -459,8 +510,8 @@ export class MotionHost {
 
     let initTimer: ReturnType<typeof setTimeout> | undefined
 
-    worker.onmessage = (event: MessageEvent) => {
-      const message = event.data as {
+    worker.onMessage = (data: unknown) => {
+      const message = data as {
         type?: string
         id?: number
         bitmap?: ImageBitmap
@@ -513,10 +564,10 @@ export class MotionHost {
         failAll(error)
       }
     }
-    worker.onerror = (event) => {
+    worker.onError = (detail) => {
       clearTimeout(initTimer)
-      const detail = event.message || undefined
-      failAll(new MotionFailureError(detail || 'motion worker failed', 'worker-error', 'worker', detail))
+      const message = detail || undefined
+      failAll(new MotionFailureError(message || 'motion worker failed', 'worker-error', 'worker', message))
     }
 
     const begin = async (): Promise<void> => {
@@ -618,11 +669,6 @@ export class MotionHost {
       entry.worker.terminate()
     } catch {
       /* already gone */
-    }
-    try {
-      URL.revokeObjectURL(entry.url)
-    } catch {
-      /* ignore */
     }
   }
 }

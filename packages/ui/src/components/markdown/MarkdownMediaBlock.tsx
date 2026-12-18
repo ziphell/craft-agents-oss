@@ -10,8 +10,8 @@
  * browser's own rule, and the one a person expects: scrolling past a clip does not stop it. What
  * unmounting costs is paid only by a player nobody is using: paused **and** out of view.
  *
- * **One plays at a time.** Starting one pauses whatever was playing; two turns talking over each
- * other is not something a person can act on.
+ * Players do not pause each other: several clips may sound at once, and the person pressing play
+ * on each one is the one who decides that.
  *
  * A video's cover is its **first frame**, read once from a muted element that is thrown away as soon
  * as the frame is drawn. The frame is a small JPEG in a bounded cache — the cover is what is shown
@@ -57,14 +57,6 @@ export interface MarkdownMediaBlockProps {
   interactive?: boolean
 }
 
-/** The element that is playing, so starting another one stops it. */
-let playing: HTMLMediaElement | null = null
-
-function takeOver(element: HTMLMediaElement): void {
-  if (playing && playing !== element) playing.pause()
-  playing = element
-}
-
 /** A destination the browser fetches itself — no workspace path to serve. */
 function isRemoteSource(src: string): boolean {
   return /^(?:https?|blob|data):/i.test(src)
@@ -87,12 +79,10 @@ function normalizeMediaSource(src: string | null): string | null {
 }
 
 /**
- * The element this block is playing from, cleared when it leaves the DOM.
+ * The element this block is playing from, paused when it leaves the DOM.
  *
- * The module-level `playing` must not outlive the element: an unmounted `<video>` still holds its
- * decoder and buffered bytes, and a reference kept there would keep them alive — the opposite of
- * what unmounting is for. React calls a ref callback with `null` when the element goes, which is
- * the moment to pause it, forget it, and hand its place to the caller.
+ * An unmounted `<video>` still holds its decoder and buffered bytes; pausing it on the way out
+ * lets the browser release them. React calls a ref callback with `null` when the element goes.
  *
  * The source is captured **at attach time** and given back with the element: a change of `src`
  * unmounts the old element after the new source is already in hand, and the old place must be
@@ -113,10 +103,7 @@ function useMediaElementRef(
     const previous = attached.current
     if (previous && previous.element !== element) {
       detachRef.current(previous.element, previous.src)
-      if (playing === previous.element) {
-        previous.element.pause()
-        playing = null
-      }
+      previous.element.pause()
       attached.current = null
     }
     if (element) attached.current = { element, src: srcRef.current ?? '' }
@@ -506,10 +493,7 @@ export function MarkdownMediaBlock({
               playsInline
               className={videoBoxStyle ? 'h-full w-full object-contain' : 'max-h-[420px] w-full bg-black'}
               onLoadedMetadata={(event) => handleLoadedMetadata(event.currentTarget)}
-              onPlay={(event) => {
-                takeOver(event.currentTarget)
-                setIsPlaying(true)
-              }}
+              onPlay={() => setIsPlaying(true)}
               onPause={(event) => {
                 setIsPlaying(false)
                 rememberHeldFrame(event.currentTarget)
@@ -538,10 +522,7 @@ export function MarkdownMediaBlock({
               preload="metadata"
               className="w-full"
               onLoadedMetadata={(event) => preparePlayback(event.currentTarget)}
-              onPlay={(event) => {
-                takeOver(event.currentTarget)
-                setIsPlaying(true)
-              }}
+              onPlay={() => setIsPlaying(true)}
               onPause={() => setIsPlaying(false)}
               onEnded={() => setIsPlaying(false)}
             />

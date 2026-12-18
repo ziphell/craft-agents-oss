@@ -31,6 +31,7 @@ import { markdownUrlTransform } from './url-transform'
 export type DisablablePreviewBlock =
   | 'markdown-preview'
   | 'html-preview'
+  | 'timeline-preview'
   | 'office-preview'
   | 'pdf-preview'
   | 'image-preview'
@@ -43,6 +44,7 @@ export type DisablablePreviewBlock =
 const DISABLABLE_PREVIEW_BLOCKS = new Set<DisablablePreviewBlock>([
   'markdown-preview',
   'html-preview',
+  'timeline-preview',
   'office-preview',
   'pdf-preview',
   'image-preview',

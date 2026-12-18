@@ -3,7 +3,9 @@ import {
   isTimelinePreviewApiUrl,
   previewHttpBaseFromUrl,
   setTimelinePreviewOriginResolver,
+  setTimelinePreviewTokenMinter,
   timelinePreviewOrigin,
+  timelinePreviewTokenFor,
 } from '../preview-host.ts'
 
 describe('timeline preview host', () => {
@@ -19,6 +21,15 @@ describe('timeline preview host', () => {
     expect(timelinePreviewOrigin()).toBe('http://127.0.0.1:4321')
     setTimelinePreviewOriginResolver(() => null)
     expect(timelinePreviewOrigin()).toBeNull()
+  })
+
+  test('the registered token minter is read at call time and can be cleared', () => {
+    setTimelinePreviewTokenMinter((bundleDir) => `token:${bundleDir}`)
+    expect(timelinePreviewTokenFor('/ws/timelines/trailer')).toBe('token:/ws/timelines/trailer')
+    setTimelinePreviewTokenMinter(() => null)
+    expect(timelinePreviewTokenFor('/ws/timelines/trailer')).toBeNull()
+    setTimelinePreviewTokenMinter(null)
+    expect(timelinePreviewTokenFor('/ws/timelines/trailer')).toBeNull()
   })
 
   test('only preview routes on the registered origin receive the bearer', () => {

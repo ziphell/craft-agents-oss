@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { MotionHost, type MotionFailureInfo } from '../motion-host.ts'
+import { MotionHost, type MotionFailureInfo, type MotionWorkerHandle } from '../motion-host.ts'
 import type { MotionComponentSource } from '../motion-component.ts'
 
 type Mode = 'ok' | 'hang' | 'error-init' | 'error-render' | 'context-lost' | 'worker-crash' | 'no-ready'
@@ -396,5 +396,49 @@ describe('MotionHost worker lifecycle', () => {
       }),
     ])
     host.dispose()
+  })
+
+  test('drives the worker through a supplied factory instead of a Blob Worker', async () => {
+    const scripts: string[] = []
+    const handles: Array<MotionWorkerHandle & { terminated: boolean }> = []
+    const host = new MotionHost({
+      width: 640,
+      height: 360,
+      components: { film: source },
+      createWorker: (script) => {
+        scripts.push(script)
+        const handle: MotionWorkerHandle & { terminated: boolean } = {
+          onMessage: null,
+          onError: null,
+          terminated: false,
+          postMessage(message) {
+            const payload = message as { type?: string; id?: number }
+            if (payload.type === 'init') {
+              queueMicrotask(() => handle.onMessage?.({ type: 'ready' }))
+            } else if (payload.type === 'render') {
+              const bitmap = bitmapOf()
+              FakeWorker.bitmaps.push(bitmap)
+              queueMicrotask(() => handle.onMessage?.({ type: 'frame', id: payload.id, bitmap }))
+            }
+          },
+          terminate() {
+            handle.terminated = true
+          },
+        }
+        handles.push(handle)
+        return handle
+      },
+    })
+
+    const frame = await host.frame({ id: 'a', componentId: 'film' }, 1.5)
+    expect(frame).not.toBeNull()
+    expect(FakeWorker.instances).toHaveLength(0)
+    expect(scripts).toHaveLength(1)
+    expect(scripts[0]).toContain('CraftMotion.define')
+
+    host.dispose()
+    expect(handles).toHaveLength(1)
+    expect(handles[0]!.terminated).toBe(true)
+    frame!.release?.()
   })
 })
