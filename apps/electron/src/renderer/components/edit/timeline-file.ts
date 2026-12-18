@@ -90,28 +90,3 @@ export function readTimelineFileText(text: string, path: string): EditDocument {
 export function writeTimelineFileText(doc: EditDocument, path: string): string {
   return printTimelineSource(relativizeForSource(doc, timelineBundleDir(path)))
 }
-
-/** The bundle's `tl.json` mirror, brought in step with a source save (revision, title, updatedAt). */
-export function timelineManifestText(path: string, doc: EditDocument, existingText: string | null): string {
-  const dir = timelineBundleDir(path)
-  let existing: Record<string, unknown> = {}
-  if (existingText) {
-    try {
-      const parsed: unknown = JSON.parse(existingText)
-      if (parsed && typeof parsed === 'object') existing = parsed as Record<string, unknown>
-    } catch {
-      /* a broken mirror is rewritten from what we know */
-    }
-  }
-  const now = Date.now()
-  const manifest = {
-    format: 'tl.project@1',
-    id: typeof existing.id === 'string' && existing.id ? existing.id : `tl_${Math.random().toString(16).slice(2, 10)}`,
-    slug: typeof existing.slug === 'string' && existing.slug ? existing.slug : timelineDirName(dir),
-    title: doc.name,
-    createdAt: typeof existing.createdAt === 'number' ? existing.createdAt : now,
-    updatedAt: now,
-    revision: doc.revision,
-  }
-  return `${JSON.stringify(manifest, null, 2)}\n`
-}

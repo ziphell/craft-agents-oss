@@ -96,7 +96,7 @@ describe('timeline_tool create', () => {
 
     const dir = join(timelinesOf(), '预告')
     expect(existsSync(join(dir, 'index.tlml.html'))).toBe(true)
-    expect(existsSync(join(dir, 'tl.json'))).toBe(true)
+    expect(existsSync(join(dir, 'tl.json'))).toBe(false)
     expect(existsSync(join(dir, 'timeline-runtime.js'))).toBe(true)
     const source = readFileSync(join(dir, 'index.tlml.html'), 'utf8')
     expect(source).toContain('<script type="text/tlml" id="timeline-source">')
@@ -3189,7 +3189,7 @@ describe('timeline_tool check and vocabulary', () => {
 
     const json = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'vocabulary --json' })))
     expect(json.format.source).toBe('index.tlml.html')
-    expect(json.format.manifest).toBe('tl.json')
+    expect(json.format.manifest).toBeUndefined()
     expect(json.tracks.itemTrackKinds).toEqual(['caption', 'text', 'graphics'])
     expect(json.transitions.map((item: { kind: string }) => item.kind)).toContain('crossfade')
     expect(json.keyframeEasings).toContain('ease-out')
@@ -3909,28 +3909,23 @@ describe('timeline_tool preview', () => {
 })
 
 describe('timeline bundles (timelines/<slug>/index.tlml.html)', () => {
-  test('create builds tl.json, index.tlml.html and timeline-runtime.js', async () => {
+  test('create builds index.tlml.html and timeline-runtime.js, with no manifest file', async () => {
     const result = await handleTimelineTool(ctx(project), {
       command: 'create --name demo --width 640 --height 360 --fps 24',
     })
     expect(result.isError).toBeFalsy()
     const dir = join(timelinesOf(), 'demo')
-    expect(existsSync(join(dir, 'tl.json'))).toBe(true)
+    expect(existsSync(join(dir, 'tl.json'))).toBe(false)
     expect(existsSync(join(dir, 'index.tlml.html'))).toBe(true)
     expect(existsSync(join(dir, 'timeline-runtime.js'))).toBe(true)
 
-    const manifest = JSON.parse(readFileSync(join(dir, 'tl.json'), 'utf8'))
-    expect(manifest.format).toBe('tl.project@1')
-    expect(manifest.slug).toBe('demo')
-    expect(manifest.id.startsWith('tl_')).toBe(true)
-    expect(manifest.title).toBe('demo')
-
     const source = readFileSync(join(dir, 'index.tlml.html'), 'utf8')
+    expect(source).toContain('<title>demo</title>')
     expect(source).toContain('<timeline width="640" height="360" fps="24">')
     expect(source).toContain('src="timeline-runtime.js"')
   })
 
-  test('list, state and apply treat a bundle source as a timeline and bump revision in tl.json', async () => {
+  test('list, state and apply treat a bundle source as a timeline and bump revision in the source', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name demo --bundle' })
     const listed = textOf(await handleTimelineTool(ctx(project), { command: 'list' }))
     expect(listed).toContain('demo')
@@ -3948,9 +3943,8 @@ describe('timeline bundles (timelines/<slug>/index.tlml.html)', () => {
     expect(state.revision).toBe(1)
     expect(state.tracks[0].clips).toHaveLength(1)
 
-    const manifest = JSON.parse(readFileSync(join(dir, 'tl.json'), 'utf8'))
-    expect(manifest.revision).toBe(1)
     const source = readFileSync(join(dir, 'index.tlml.html'), 'utf8')
+    expect(source).toContain('revision="1"')
     expect(source).toContain('<clip')
     expect(source).toContain('for="2s"')
   })
@@ -4032,7 +4026,7 @@ describe('timeline bundles (timelines/<slug>/index.tlml.html)', () => {
     expect(state.markers.map((marker: { id: string }) => marker.id)).toEqual(['m1', expect.any(String)])
   })
 
-  test('the source is the one revision both writers see, not the tl.json mirror', async () => {
+  test('the source is the one revision both writers see', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name revs --bundle' })
     const dir = join(timelinesOf(), 'revs')
     const source = `<!doctype html>
@@ -4043,9 +4037,6 @@ describe('timeline bundles (timelines/<slug>/index.tlml.html)', () => {
 </timeline>
 </script>`
     writeFileSync(join(dir, 'index.tlml.html'), source)
-    // tl.json still carries revision 0 from create; the source says 5.
-    const manifest = JSON.parse(readFileSync(join(dir, 'tl.json'), 'utf8'))
-    expect(manifest.revision).toBe(0)
 
     const state = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: `state --file ${dir} --json` })))
     expect(state.revision).toBe(5)
@@ -4056,7 +4047,7 @@ describe('timeline bundles (timelines/<slug>/index.tlml.html)', () => {
     expect(applied.isError).toBeFalsy()
     const after = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: `state --file ${dir} --json` })))
     expect(after.revision).toBe(6)
-    expect(JSON.parse(readFileSync(join(dir, 'tl.json'), 'utf8')).revision).toBe(6)
+    expect(readFileSync(join(dir, 'index.tlml.html'), 'utf8')).toContain('revision="6"')
   })
 
   test('a direct hand edit of the source (same revision) is kept by the next apply', async () => {
@@ -4123,5 +4114,129 @@ describe('timeline_tool poster and export fidelity', () => {
     expect(text).toContain('Wrote')
     expect(text).toContain('Fidelity —')
     expect(existsSync(out)).toBe(true)
+  })
+})
+
+describe('timeline_tool apply diff, --dry-run and --json', () => {
+  const addClip = '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'
+
+  const diffOf = (receipt: string): string => {
+    const marker = 'Source diff (index.tlml.html):\n'
+    const start = receipt.indexOf(marker)
+    expect(start).toBeGreaterThanOrEqual(0)
+    const rest = receipt.slice(start + marker.length)
+    const end = rest.indexOf('\nTimeline times are seconds')
+    return end === -1 ? rest : rest.slice(0, end)
+  }
+
+  const stateOf = async () =>
+    JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' }))) as {
+      revision: number
+      tracks: Array<{ id: string; clips: Array<{ id: string }> }>
+    }
+
+  test('apply answers the diff it wrote, with the revision bump masked out', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const applied = await handleTimelineTool(ctx(project), { command: ['apply', '--ops', addClip] })
+    expect(applied.isError).toBeFalsy()
+    const receipt = textOf(applied)
+    expect(receipt).toContain('now revision 1')
+    const diff = diffOf(receipt)
+    expect(diff).toContain('@@ ')
+    expect(diff).toContain('+    <clip id="clip-')
+    expect(diff).toContain('a.mp4')
+    expect(diff).toContain('<track kind="video" id="video-1">')
+    // The revision attribute is the write itself, not a change to show.
+    expect(diff).not.toContain('revision=')
+  })
+
+  test('a change to an existing clip shows as - / + lines', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), { command: ['apply', '--ops', addClip] })
+    const clipId = (await stateOf()).tracks[0]!.clips[0]!.id
+    const applied = await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', JSON.stringify([{ op: 'set_transform', id: clipId, scale: 1.5 }])],
+    })
+    expect(applied.isError).toBeFalsy()
+    const diff = diffOf(textOf(applied))
+    expect(diff).toMatch(/^-.*<clip id="/m)
+    expect(diff).toMatch(/^\+.*<clip id="/m)
+    expect(diff).toContain('scale="1.5"')
+  })
+
+  test('--dry-run answers the diff without writing; the real batch then writes the same change', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), { command: ['apply', '--ops', addClip] })
+    const clipId = (await stateOf()).tracks[0]!.clips[0]!.id
+    const ops = JSON.stringify([{ op: 'set_transform', id: clipId, scale: 1.5 }])
+
+    const dry = await handleTimelineTool(ctx(project), { command: ['apply', '--ops', ops, '--dry-run'] })
+    expect(dry.isError).toBeFalsy()
+    const dryReceipt = textOf(dry)
+    expect(dryReceipt).toContain('Dry run')
+    expect(dryReceipt).toContain('Nothing was written')
+    const dryDiff = diffOf(dryReceipt)
+    expect(dryDiff).toContain('scale="1.5"')
+    expect((await stateOf()).revision).toBe(1)
+
+    const real = await handleTimelineTool(ctx(project), { command: ['apply', '--ops', ops] })
+    expect(real.isError).toBeFalsy()
+    expect(diffOf(textOf(real))).toBe(dryDiff)
+    expect((await stateOf()).revision).toBe(2)
+  })
+
+  test('--json returns the structured receipt (and the dry-run shape)', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const dry = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: ['apply', '--ops', addClip, '--dry-run', '--json'] })),
+    )
+    expect(dry).toMatchObject({ ok: true, dryRun: true, changed: true, revision: 0, wouldBeRevision: 1, applied: 1 })
+    expect(dry.diff).toContain('@@ ')
+    expect(dry.diff).toContain('+    <clip id=')
+    expect((await stateOf()).revision).toBe(0)
+
+    const real = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: ['apply', '--ops', addClip, '--json'] })),
+    )
+    expect(real).toMatchObject({ ok: true, dryRun: false, changed: true, revision: 1, applied: 1 })
+    expect(real.diff).toContain('+    <clip id=')
+    expect(Array.isArray(real.notes)).toBe(true)
+    expect((await stateOf()).revision).toBe(1)
+  })
+
+  test('a batch that changes nothing writes nothing and bumps no revision', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const result = await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', JSON.stringify([{ op: 'rename', name: '预告' }])],
+    })
+    expect(result.isError).toBeFalsy()
+    expect(textOf(result)).toContain('No change')
+    expect(textOf(result)).toContain('still revision 0')
+    expect((await stateOf()).revision).toBe(0)
+
+    const json = JSON.parse(
+      textOf(
+        await handleTimelineTool(ctx(project), {
+          command: ['apply', '--ops', JSON.stringify([{ op: 'rename', name: '预告' }]), '--json'],
+        }),
+      ),
+    )
+    expect(json).toMatchObject({ ok: true, changed: false, revision: 0, diff: '' })
+  })
+
+  test('a failing op says which one it was', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const failed = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'rename', name: '另一个名字' },
+          { op: 'move_clip', id: 'missing', start: 1 },
+        ]),
+      ],
+    })
+    expect(failed.isError).toBe(true)
+    expect(textOf(failed)).toContain('op index 1 (move_clip)')
   })
 })

@@ -1,19 +1,19 @@
 # Timeline Source v1 (`timeline-source@1`)
 
-A timeline is a **bundle**: one folder holding a readable text source, its manifest and the browser
+A timeline is a **bundle**: one folder holding a readable text source and the browser
 runtime. The agent edits the source with its own file tools (`Read`/`Edit`/`Write`) or through
 `timeline_tool apply`; the panel edits the same source.
 
 ```
 timelines/<slug>/
-  tl.json               { format: "tl.project@1", id: "tl_<hex>", slug, title, createdAt, updatedAt, revision }
-  index.tlml.html       the source (this specification)
+  index.tlml.html       the source (this specification) — the only truth
   timeline-runtime.js   Craft-managed browser runtime (copied by create, the panel and preview)
   assets/…              media referenced as relative paths (optional)
 ```
 
-The source is the only truth, including its `revision`; `tl.json` is a mirror both writers keep
-in step (the panel updates it after each save).
+The source is the only truth: `<title>` is the timeline's name, `<timeline revision>` its revision,
+and the source file's mtime is the ``last write'' the timeline list sorts by. There is no manifest
+file — nothing to keep in step.
 
 ## The source document
 
@@ -112,7 +112,7 @@ tracks; `<media>` only on graphics tracks; `<marker>` and `<mask>` directly unde
 - `transition="<kind> <time>"` (duration optional, default `0.5s`); kinds: `crossfade`, `dip-black`,
   `dip-white`, `wipe-left`, `slide-left`, `zoom`.
 - `revision` is bumped on every write by the panel and by `timeline_tool apply`; it lives in the
-  source as the single truth (`tl.json`'s copy is a mirror). Because a direct `Write`/`Edit` of the
+  source as the single truth. Because a direct `Write`/`Edit` of the
   source cannot bump it, both writers also compare the compiled content: the panel adopts any text
   change, and `apply` refuses a file whose content moved since it read it.
 
@@ -168,7 +168,8 @@ Rebuild after editing the runtime:
 
 ## Origin & addressing
 
-Each bundle has a stable identity: `slug` (directory name, immutable) and `id` in `tl.json`.
+Each bundle has a stable identity: `slug` (directory name, immutable), with the source's `<title>` as
+its display name.
 `timeline_tool preview` returns a URL of the source with the runtime copied beside it:
 
 - **Hub with a public WebUI address** (`CRAFT_WEBUI_WS_URL` / `CRAFT_WEBUI_URL`): the bundle folder is

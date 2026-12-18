@@ -59,7 +59,8 @@ export function useTimelines(workspaceRootPath: string | null | undefined): UseT
           if (SKIP_DIRS.has(entry.name)) continue
           try {
             const inside = await window.electronAPI.listServerDirectory(entry.path, { includeFiles: true })
-            if (!inside.entries.some((child) => !child.isDirectory && child.name === SOURCE_NAME)) continue
+            const sourceFile = inside.entries.find((child) => !child.isDirectory && child.name === SOURCE_NAME)
+            if (!sourceFile) continue
             const sourcePath = joinPath(entry.path, SOURCE_NAME)
             let name = entry.name
             let duration: number | undefined
@@ -67,10 +68,11 @@ export function useTimelines(workspaceRootPath: string | null | undefined): UseT
             let height: number | undefined
             let frameRate: number | undefined
             let itemCount: number | undefined
-            let updatedAt: number | undefined
+            // The source file's last write is the list's sort key; the source has no timestamp of its own.
+            let updatedAt: number | undefined = typeof sourceFile.mtimeMs === 'number' ? sourceFile.mtimeMs : undefined
             let cover: string | undefined
             let hasPicture: boolean | undefined
-            // The source's <title> is the name the editor writes; the manifest is only a mirror.
+            // The source's <title> is the name the editor writes.
             try {
               const source = await window.electronAPI.readFile(sourcePath)
               const title = /<title>([\s\S]*?)<\/title>/i.exec(source)?.[1]?.trim()
@@ -93,15 +95,7 @@ export function useTimelines(workspaceRootPath: string | null | undefined): UseT
                 /* broken source — keep the row without metadata */
               }
             } catch {
-              /* unreadable source — fall through to the manifest */
-            }
-            try {
-              const manifestText = await window.electronAPI.readFile(joinPath(entry.path, 'tl.json'))
-              const manifest = JSON.parse(manifestText) as { title?: string; updatedAt?: number }
-              if (name === entry.name && manifest.title) name = manifest.title
-              if (typeof manifest.updatedAt === 'number') updatedAt = manifest.updatedAt
-            } catch {
-              /* no manifest — use the directory name */
+              /* unreadable source — keep the folder name */
             }
             found.push({ path: sourcePath, name, duration, width, height, frameRate, itemCount, updatedAt, cover, hasPicture })
           } catch {
@@ -143,19 +137,8 @@ export function useTimelines(workspaceRootPath: string | null | undefined): UseT
     const dir = joinPath(root, slug)
     const sourcePath = joinPath(dir, SOURCE_NAME)
     const doc = emptyDocument(name)
-    const now = Date.now()
-    const manifest = {
-      format: 'tl.project@1',
-      id: `tl_${Math.random().toString(16).slice(2, 10)}`,
-      slug,
-      title: name,
-      createdAt: now,
-      updatedAt: now,
-      revision: 0,
-    }
     await window.electronAPI.writeFile(sourcePath, printTimelineSource(doc))
     await window.electronAPI.writeFile(joinPath(dir, RUNTIME_FILENAME), timelineRuntimeSource)
-    await window.electronAPI.writeFile(joinPath(dir, 'tl.json'), `${JSON.stringify(manifest, null, 2)}\n`)
     await refresh()
     setSelectedPath(sourcePath)
     return sourcePath

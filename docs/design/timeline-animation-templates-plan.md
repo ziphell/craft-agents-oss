@@ -81,7 +81,6 @@
 
 ```
 timelines/<slug>/
-  tl.json
   index.tlml.html              # 时间线源码：引用组件 + 参数
   timeline-runtime.js          # 播放/音频/Canvas2D 合成
   timeline-motion.js           # 组件宿主、隔离调度与帧桥

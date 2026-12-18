@@ -24,8 +24,6 @@ import { toJianyingOtio } from '@craft-agent/shared/timeline/jianying-otio'
 import { toFcpxml } from '@craft-agent/shared/timeline/fcpxml'
 import {
   readTimelineFileText,
-  timelineBundleDir,
-  timelineManifestText,
   writeTimelineFileText,
 } from '@/components/edit/timeline-file'
 import type { TimelineSummary } from '@/atoms/timelines'
@@ -46,7 +44,7 @@ const isAbsolutePath = (path: string): boolean => /^([a-zA-Z]:[\\/]|[\\/])/.test
 const absolutePath = (root: string, src: string): string =>
   isAbsolutePath(src) ? src : `${root.replace(/[\\/]+$/, '')}/${src.replace(/^[\\/]+/, '')}`
 
-/** Write a cover change back to the cut's source + `tl.json` mirror, as the editor does on save. */
+/** Write a cover change back to the cut's source, as the editor does on save. */
 async function persistTimelineCover(sourcePath: string, cover: string | null): Promise<void> {
   const text = await window.electronAPI.readFile(sourcePath)
   const current = readTimelineFileText(text, sourcePath)
@@ -55,14 +53,6 @@ async function persistTimelineCover(sourcePath: string, cover: string | null): P
     revision: nextRevision(current.revision, current.revision),
   }
   await window.electronAPI.writeFile(sourcePath, writeTimelineFileText(next, sourcePath))
-  const manifestPath = `${timelineBundleDir(sourcePath)}/tl.json`
-  let existing: string | null = null
-  try {
-    existing = await window.electronAPI.readFile(manifestPath)
-  } catch {
-    /* no mirror yet */
-  }
-  await window.electronAPI.writeFile(manifestPath, timelineManifestText(sourcePath, next, existing))
 }
 
 export function TimelinesHome({ workspaceRootPath }: { workspaceRootPath: string }) {

@@ -2,7 +2,7 @@ import { readFile, writeFile, unlink, mkdir, readdir, rm, stat, open, realpath, 
 import { basename, isAbsolute, join, resolve, dirname, parse as parsePath } from 'path'
 import { homedir } from 'os'
 import { validatePathFormat, isValidWorkingDirectory } from '../../utils/path-validation'
-import { randomBytes, randomUUID } from 'crypto'
+import { randomUUID } from 'crypto'
 import { RPC_CHANNELS, type FileAttachment, type DirectoryListingResult } from '@craft-agent/shared/protocol'
 import type { StoredAttachment } from '@craft-agent/core/types'
 import { readFileAttachment, validateImageForClaudeAPI, IMAGE_LIMITS, expandPath } from '@craft-agent/shared/utils'
@@ -340,24 +340,6 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
           .replace(/<title>[\s\S]*?<\/title>/i, () => `<title>${escaped}</title>`)
           .replace(/<timeline\b[^>]*>/, (tag) => tag.replace(/\s+revision="[^"]*"/, ''))
         await writeFile(sourcePath, rewritten, 'utf-8')
-        const now = Date.now()
-        await writeFile(
-          join(destDir, 'tl.json'),
-          `${JSON.stringify(
-            {
-              format: 'tl.project@1',
-              id: `tl_${randomBytes(4).toString('hex')}`,
-              slug,
-              title: nextTitle,
-              createdAt: now,
-              updatedAt: now,
-              revision: 0,
-            },
-            null,
-            2,
-          )}\n`,
-          'utf-8',
-        )
         deps.platform.logger.debug('duplicateTimeline: copied bundle', sourceDir, '->', destDir)
         return { path: sourcePath, name: nextTitle }
       } catch (error) {
@@ -991,7 +973,7 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
     const includeFiles = options?.includeFiles === true
     const raw = await readdir(resolved, { withFileTypes: true })
 
-    const entries: Array<{ name: string; path: string; isSymlink: boolean; isDirectory: boolean }> = []
+    const entries: DirectoryListingResult['entries'] = []
     for (const entry of raw) {
       const fullPath = join(resolved, entry.name)
       const isSymlink = entry.isSymbolicLink()
@@ -1005,13 +987,22 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
           if (target.isDirectory()) {
             entries.push({ name: entry.name, path: fullPath, isSymlink: true, isDirectory: true })
           } else if (includeFiles && target.isFile()) {
-            entries.push({ name: entry.name, path: fullPath, isSymlink: true, isDirectory: false })
+            entries.push({ name: entry.name, path: fullPath, isSymlink: true, isDirectory: false, mtimeMs: target.mtimeMs })
           }
         } catch {
           // Broken symlink — skip silently
         }
       } else if (includeFiles && entry.isFile()) {
-        entries.push({ name: entry.name, path: fullPath, isSymlink: false, isDirectory: false })
+        // The file's last write travels with the entry: a listing is how a caller (the timeline
+        // list) sorts by freshness without a second round trip per file.
+        const mtimeMs = await stat(fullPath).then((info) => info.mtimeMs, () => undefined)
+        entries.push({
+          name: entry.name,
+          path: fullPath,
+          isSymlink: false,
+          isDirectory: false,
+          ...(mtimeMs !== undefined ? { mtimeMs } : {}),
+        })
       }
     }
 

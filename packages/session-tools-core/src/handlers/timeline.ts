@@ -17,7 +17,6 @@
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -232,7 +231,6 @@ import {
 import { arrangeOnCutPoints, type ArrangeSource } from '@craft-agent/shared/timeline/arrange'
 import {
   compileTimelineSource,
-  MANIFEST_FILENAME,
   printTimelineSource,
   RUNTIME_FILENAME,
   SOURCE_FILENAME,
@@ -292,8 +290,9 @@ const HELP = [
   'Write',
   '  create [--name <name>] [--file <dir>] [--width W --height H --fps N]',
   '                                        a new timeline at <workspace>/timelines/<slug>/index.tlml.html',
-  '  apply --ops <json|@file> [--expected-revision N] [--label "…"]',
-  '                                        1–50 ops, applied whole or not at all',
+  '  apply --ops <json|@file> [--expected-revision N] [--label "…"] [--dry-run] [--json]',
+  '                                        1–50 ops, applied whole or not at all; answers a diff of the',
+  '                                        source (--dry-run shows it and writes nothing)',
   '  voice --text "…" | --text-file <path> [--voice <id>] [--language zh-CN|…] [--speed 0.5-2]',
   '         [--instructions "温柔自然,热情"] [--track <id>] [--at <s>]',
   '         [--subtitles [--replace]] [--subtitle-track <id|new>] [--srt [<path>]] [--json]',
@@ -412,6 +411,7 @@ const HELP = [
   '  With more than one timeline in the conversation, name the one you mean with `--file`.',
   '  `add_clip` may omit duration — the host probes the file and the window runs from `in` to',
   '  the end. A batch is one edit: an open panel takes the new revision as one undo step.',
+  '  apply replies with the diff it wrote; a batch that changes nothing bumps no revision.',
   '  Markers are named points (`add_marker`, `remove_marker`); `state` lists their ids.',
   '  `help all` prints the full reference.',
 ].join('\n')
@@ -475,10 +475,12 @@ const HELP_DETAIL = [
   '                                        install a 剪映 / CapCut draft beside the app’s own drafts',
   '  jianying-otio [--file <path>] [--out <path>] [--name <name>] [--json]',
   '                                        an OTIOZ package for 剪映专业版 12.0+ (首页 → 导入外部剪映草稿)',
-  '  apply [--file <path>] --ops <json|@file> [--expected-revision N] [--label "…"]',
-  '                                        one batch, applied whole or not at all',
+  '  apply [--file <path>] --ops <json|@file> [--expected-revision N] [--label "…"] [--dry-run] [--json]',
+  '                                        one batch, applied whole or not at all; the reply carries a unified',
+  '                                        diff of index.tlml.html (revision attribute ignored); --dry-run',
+  '                                        answers the same diff without writing; --json returns it structured',
   '',
-  'A timeline lives at <workspace>/timelines/<slug>/: index.tlml.html is the source both the editor and you edit; tl.json is its manifest mirror.',
+  'A timeline lives at <workspace>/timelines/<slug>/: index.tlml.html is the source both the editor and you edit.',
   'Timelines belong to the workspace, not a project; every conversation in it shares them.',
   'A clip is { id, src, start, in, duration } — src is stored as an absolute path (a relative',
   '`assets/a.mp4` is resolved against the conversation’s own folder when it is added), `start` is',
@@ -971,40 +973,6 @@ function hubHttpBase(): string | null {
   )
 }
 
-interface TimelineManifest {
-  format: string
-  id: string
-  slug: string
-  title: string
-  createdAt: number
-  updatedAt: number
-  revision?: number
-}
-
-function readTimelineManifest(dir: string): TimelineManifest | null {
-  const file = join(dir, MANIFEST_FILENAME)
-  if (!existsSync(file)) return null
-  try {
-    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<TimelineManifest>
-    if (typeof parsed !== 'object' || parsed === null) return null
-    return {
-      format: 'tl.project@1',
-      id: parsed.id ?? '',
-      slug: parsed.slug ?? basename(dir),
-      title: parsed.title ?? basename(dir),
-      createdAt: parsed.createdAt ?? Date.now(),
-      updatedAt: parsed.updatedAt ?? Date.now(),
-      ...(parsed.revision !== undefined ? { revision: parsed.revision } : {}),
-    }
-  } catch {
-    return null
-  }
-}
-
-function writeTimelineManifest(dir: string, manifest: TimelineManifest): void {
-  writeFileSync(join(dir, MANIFEST_FILENAME), `${JSON.stringify(manifest, null, 2)}\n`)
-}
-
 /**
  * Motion components in one bundle: `templates/<id>/component.json` (+ `component.js`).
  *
@@ -1197,10 +1165,9 @@ function sourceTitleOf(html: string): string | null {
 
 function readBundleDoc(path: string): EditDocument {
   const dir = dirname(path)
-  const manifest = readTimelineManifest(dir)
   const html = readFileSync(path, 'utf8')
   const compiled = compileTimelineSource(html, {
-    name: sourceTitleOf(html) ?? manifest?.title ?? basename(dir),
+    name: sourceTitleOf(html) ?? basename(dir),
     resolveSrc: (src) => (isAbsolute(src) ? src : resolve(dir, src)),
     motionComponents: readMotionComponents(dir).components,
   })
@@ -1210,8 +1177,7 @@ function readBundleDoc(path: string): EditDocument {
       `source error${first ? ` [${first.code}]${first.line ? ` line ${first.line}` : ''}: ${first.message}` : ''}`,
     )
   }
-  // The revision lives in the source (`<timeline revision>`), the one file both the panel and the
-  // tool write. The manifest's copy is a mirror; reading it here would split the writers apart.
+  // The revision lives in the source (`<timeline revision>`), the one file both the panel and the tool write.
   return compiled.doc
 }
 
@@ -1234,20 +1200,10 @@ function relativeSourceForPrint(doc: EditDocument, dir: string): EditDocument {
   }
 }
 
-/** Write a timeline bundle: the source, plus its manifest mirror. */
+/** Write a timeline bundle: the source (the one file both writers edit). */
 function writeTimelineFile(path: string, doc: EditDocument): void {
   const dir = dirname(path)
   writeFileSync(path, printTimelineSource(relativeSourceForPrint(doc, dir)))
-  const now = Date.now()
-  const manifest = readTimelineManifest(dir) ?? {
-    format: 'tl.project@1',
-    id: `tl_${randomBytes(4).toString('hex')}`,
-    slug: basename(dir),
-    title: doc.name,
-    createdAt: now,
-    updatedAt: now,
-  }
-  writeTimelineManifest(dir, { ...manifest, title: doc.name, updatedAt: now, revision: doc.revision })
 }
 
 function readCut(path: string): EditDocument {
@@ -1296,6 +1252,136 @@ function commitCut(
     return { error: fail(`Could not write ${path}: ${(error as Error).message}`) }
   }
   return { written }
+}
+
+// ── Source diff: what an `apply` actually changed ────────────────────────────
+
+/** One line of a unified diff: ` ` context, `-` removed, `+` added. */
+type SourceLineOp = { kind: ' ' | '-' | '+'; text: string }
+
+/**
+ * Rows of the tlml source to compare, with the `<timeline … revision="N">` bump masked.
+ *
+ * Every write bumps `revision`, so comparing the raw text would report the `<timeline>` line as
+ * changed whatever the batch did. The receipt states the new revision on its own line; the diff
+ * is about everything else.
+ */
+function comparableSourceLines(text: string): string[] {
+  return text.split('\n').map((line) => line.replace(/(<timeline\b[^>]*?)\s+revision="\d+"/, '$1'))
+}
+
+function lcsLineOps(before: string[], after: string[]): SourceLineOp[] {
+  const n = before.length
+  const m = after.length
+  const width = m + 1
+  const lcs = new Int32Array((n + 1) * width)
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      lcs[i * width + j] =
+        before[i] === after[j]
+          ? lcs[(i + 1) * width + j + 1]! + 1
+          : Math.max(lcs[(i + 1) * width + j]!, lcs[i * width + j + 1]!)
+    }
+  }
+  const ops: SourceLineOp[] = []
+  let i = 0
+  let j = 0
+  while (i < n && j < m) {
+    if (before[i] === after[j]) {
+      ops.push({ kind: ' ', text: before[i]! })
+      i += 1
+      j += 1
+    } else if (lcs[(i + 1) * width + j]! >= lcs[i * width + j + 1]!) {
+      ops.push({ kind: '-', text: before[i]! })
+      i += 1
+    } else {
+      ops.push({ kind: '+', text: after[j]! })
+      j += 1
+    }
+  }
+  while (i < n) {
+    ops.push({ kind: '-', text: before[i]! })
+    i += 1
+  }
+  while (j < m) {
+    ops.push({ kind: '+', text: after[j]! })
+    j += 1
+  }
+  return ops
+}
+
+/** For a source too large for the LCS table: one hunk replacing the differing middle (still exact). */
+function coarseLineOps(before: string[], after: string[]): SourceLineOp[] {
+  let prefix = 0
+  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1
+  let suffix = 0
+  while (
+    suffix < before.length - prefix &&
+    suffix < after.length - prefix &&
+    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
+  ) {
+    suffix += 1
+  }
+  const ops: SourceLineOp[] = []
+  for (let i = 0; i < prefix; i += 1) ops.push({ kind: ' ', text: before[i]! })
+  for (let i = prefix; i < before.length - suffix; i += 1) ops.push({ kind: '-', text: before[i]! })
+  for (let i = prefix; i < after.length - suffix; i += 1) ops.push({ kind: '+', text: after[i]! })
+  for (let i = before.length - suffix; i < before.length; i += 1) ops.push({ kind: ' ', text: before[i]! })
+  return ops
+}
+
+/**
+ * Unified line diff of the printed tlml source, `before` → `after`.
+ *
+ * `''` means the batch changed nothing that is printed (the revision attribute is ignored): the
+ * caller reports a no-op instead of writing a revision nobody needs.
+ */
+function timelineSourceDiff(beforeText: string, afterText: string, context = 2): string {
+  const before = comparableSourceLines(beforeText)
+  const after = comparableSourceLines(afterText)
+  if (before.length === after.length && before.every((line, index) => line === after[index])) return ''
+  const ops =
+    before.length * after.length > 4_000_000 ? coarseLineOps(before, after) : lcsLineOps(before, after)
+
+  // Where each op lands in the before/after files (1-based), for the @@ headers.
+  const oldAt: number[] = []
+  const newAt: number[] = []
+  let oldLine = 1
+  let newLine = 1
+  for (const op of ops) {
+    oldAt.push(oldLine)
+    newAt.push(newLine)
+    if (op.kind !== '+') oldLine += 1
+    if (op.kind !== '-') newLine += 1
+  }
+
+  const changed: number[] = []
+  ops.forEach((op, index) => {
+    if (op.kind !== ' ') changed.push(index)
+  })
+
+  const hunks: string[] = []
+  let cursor = 0
+  while (cursor < changed.length) {
+    const first = changed[cursor]!
+    let last = first
+    cursor += 1
+    // Changed runs whose context windows touch become one hunk.
+    while (cursor < changed.length && changed[cursor]! - last <= context * 2 + 1) {
+      last = changed[cursor]!
+      cursor += 1
+    }
+    const start = Math.max(0, first - context)
+    const end = Math.min(ops.length - 1, last + context)
+    const slice = ops.slice(start, end + 1)
+    const oldCount = slice.filter((op) => op.kind !== '+').length
+    const newCount = slice.filter((op) => op.kind !== '-').length
+    const oldStart = oldCount === 0 ? Math.max(0, oldAt[start]! - 1) : oldAt[start]!
+    const newStart = newCount === 0 ? Math.max(0, newAt[start]! - 1) : newAt[start]!
+    hunks.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`)
+    for (const op of slice) hunks.push(`${op.kind}${op.text}`)
+  }
+  return hunks.join('\n')
 }
 
 function summarize(path: string, doc: EditDocument): string {
@@ -1516,7 +1602,7 @@ const TIMELINE_OPS = [
 
 function timelineVocabulary() {
   return {
-    format: { schemaVersion: 3, source: SOURCE_FILENAME, manifest: MANIFEST_FILENAME, timeUnits: 'seconds (float)' },
+    format: { schemaVersion: 3, source: SOURCE_FILENAME, timeUnits: 'seconds (float)' },
     settings: { defaults: DEFAULT_SETTINGS, minFps: MIN_FPS, maxFps: MAX_FPS },
     tracks: { kinds: [...TRACK_KINDS], itemTrackKinds: [...ITEM_TRACK_KINDS] },
     transitions: Object.entries(TRANSITIONS).map(([kind, value]) => ({ kind, label: value.label })),
@@ -1541,7 +1627,7 @@ function formatTimelineVocabulary(v: ReturnType<typeof timelineVocabulary>): str
   return [
     'timeline_tool vocabulary — the names this format uses (pass --json for the exact list).',
     '',
-    `format: schemaVersion ${v.format.schemaVersion}, source ${v.format.source}, manifest ${v.format.manifest}, times in ${v.format.timeUnits}`,
+    `format: schemaVersion ${v.format.schemaVersion}, source ${v.format.source}, times in ${v.format.timeUnits}`,
     `settings: ${v.settings.defaults.width}×${v.settings.defaults.height} @${v.settings.defaults.frameRate}fps default; fps ${v.settings.minFps}–${v.settings.maxFps}`,
     `tracks: ${v.tracks.kinds.join(', ')} (item tracks: ${v.tracks.itemTrackKinds.join(', ')})`,
     `transitions: ${v.transitions.map((item) => item.kind).join(', ')}`,
@@ -1723,14 +1809,13 @@ function checkTimelineFile(file: string): TimelineCheckReport {
       severity: 'error',
       code: 'not-a-timeline',
       message: `Not a timeline source: ${file}.`,
-      hint: `A timeline is a folder with ${SOURCE_FILENAME} (and tl.json) inside; pass the folder or its ${SOURCE_FILENAME}.`,
+      hint: `A timeline is a folder with ${SOURCE_FILENAME} inside; pass the folder or its ${SOURCE_FILENAME}.`,
       example: 'timelines/预告/index.tlml.html',
     })
     return { ok: false, file, summary: null, issues }
   }
 
   const dir = dirname(file)
-  const manifest = readTimelineManifest(dir)
   const motion = readMotionComponents(dir)
   for (const issue of motion.issues) issues.push(issue)
   for (const [id, component] of Object.entries(motion.components)) {
@@ -1788,7 +1873,7 @@ function checkTimelineFile(file: string): TimelineCheckReport {
     })
   }
   const compiled = compileTimelineSource(raw, {
-    name: sourceTitleOf(raw) ?? manifest?.title ?? basename(dir),
+    name: sourceTitleOf(raw) ?? basename(dir),
     resolveSrc: (src) => (isAbsolute(src) ? src : resolve(dir, src)),
     motionComponents: motion.components,
   })
@@ -2399,7 +2484,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       settings[key] = key === 'frameRate' ? normalizeFrameRate(value) : value
     }
 
-    // A timeline is a bundle: timelines/<slug>/{tl.json, index.tlml.html, timeline-runtime.js}
+    // A timeline is a bundle: timelines/<slug>/{index.tlml.html, timeline-runtime.js}
     const slug = basename(dir)
     const sourcePath = join(dir, SOURCE_FILENAME)
     const runtimeFile = sharedTimelineRuntimePath(RUNTIME_FILENAME)
@@ -2409,16 +2494,6 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       const doc = emptyDocument(name, settings)
       writeFileSync(sourcePath, printTimelineSource(doc))
       writeFileSync(join(dir, RUNTIME_FILENAME), readFileSync(runtimeFile))
-      const now = Date.now()
-      writeTimelineManifest(dir, {
-        format: 'tl.project@1',
-        id: `tl_${randomBytes(4).toString('hex')}`,
-        slug,
-        title: name,
-        createdAt: now,
-        updatedAt: now,
-        revision: 0,
-      })
     } catch (error) {
       return fail(`Could not create ${dir}: ${(error as Error).message}`)
     }
@@ -3744,8 +3819,11 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   // A change the batch made on the caller's behalf (a clamped transition length, say). The write
   // stands; saying so here is what keeps the reply honest about what the file now holds.
   const notes: string[] = []
+  /** Which op threw, so the refusal names it instead of only its message. */
+  let activeOp: { index: number; name: string } | null = null
   try {
     for (const [index, op] of ops.entries()) {
+      activeOp = { index, name: typeof op.op === 'string' ? op.op : '?' }
       // A locked track refuses edits to its clips — the same rule the panel enforces. Changing
       // the track's own flags (`set_track`, `set_track_audio`, keyed by trackId) is still allowed,
       // so a track can always be unlocked.
@@ -5323,58 +5401,115 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       }
     }
   } catch (error) {
-    return fail(`Nothing was written: ${(error as Error).message}`)
+    const where = activeOp ? `op index ${activeOp.index} (${activeOp.name}): ` : ''
+    return fail(`Nothing was written: ${where}${(error as Error).message}`)
   }
 
   // A batch lands on the frame grid: every cut, cue and keyframe written here is frame accurate.
   next = quantizeDocument(next)
 
+  const dir = dirname(path)
+  const dryRun = flags.has('dry-run')
   const written: EditDocument = { ...next, revision: doc.revision + 1 }
-  // Media may live outside the workspace; the media host serves absolute picks (never a folder),
-  // so a source this batch references is recorded the same way the person's own pick is.
-  allowTimelineMedia([
-    ...clipsOf(written).flatMap((clip) => takeSourcesOf(clip)),
-    ...clipsOf(written).flatMap((clip) => clip.generation?.references ?? []),
-    ...itemsOf(written).flatMap((overlay) =>
-      overlay.kind === 'media' && overlay.src ? [overlay.src] : [],
-    ),
-  ].filter((src) => isAbsolute(src) && !isInside(workspaceRoot, src)))
-  try {
-    // Re-read right before writing. The panel writes the same file, and it may have landed a
-    // revision between this call's read and this line — applying our batch over it would replace
-    // their edit while claiming the revision we read. Refuse instead; the caller re-reads.
-    const latest = readCut(path)
-    if (cutChanged(doc, latest)) {
-      return fail(
-        `This timeline moved to revision ${latest.revision} while the batch was being built (you read ${doc.revision}). Read it again, then retry.`,
+  // What this batch did to the printed source. `revision` is masked out — every write bumps it,
+  // and the receipt names it on its own line; the diff is about everything else.
+  const sourceDiff = timelineSourceDiff(
+    printTimelineSource(relativeSourceForPrint(doc, dir)),
+    printTimelineSource(relativeSourceForPrint(written, dir)),
+  )
+  const label = flags.get('label')
+  const fps = written.settings.frameRate
+  const shape = `${durationOf(written).toFixed(2)}s (${Math.round(durationOf(written) * fps)}f at ${fps}fps)`
+
+  // Nothing that is printed changed: no write, and no revision nobody needs.
+  if (!sourceDiff) {
+    if (flags.has('json')) {
+      return text(
+        JSON.stringify(
+          { ok: true, path, dryRun, changed: false, revision: doc.revision, applied: ops.length, notes, diff: '' },
+          null,
+          2,
+        ),
       )
     }
-    // Motion components are validated against the bundle's templates before anything lands on disk.
-    const dir = dirname(path)
-    const motion = readMotionComponents(dir)
-    const motionIssue = motion.issues[0]
-    if (motionIssue) return fail(`Nothing was written: [${motionIssue.code}] ${motionIssue.message}`)
-    const compiled = compileTimelineSource(printTimelineSource(relativeSourceForPrint(written, dir)), {
-      name: written.name,
-      resolveSrc: (src) => (isAbsolute(src) ? src : resolve(dir, src)),
-      motionComponents: motion.components,
-    })
-    if (!compiled.ok) {
-      const first = compiled.issues.find((issue) => issue.severity === 'error') ?? compiled.issues[0]
-      return fail(
-        `Nothing was written: source error${first ? ` [${first.code}]${first.line ? ` line ${first.line}` : ''}: ${first.message}` : ''}`,
-      )
-    }
-    writeTimelineFile(path, written)
-  } catch (error) {
-    return fail(`Could not write ${path}: ${(error as Error).message}`)
+    return text(
+      `No change: the batch left ${path} as it was (still revision ${doc.revision}). Nothing was written.\n` +
+        (notes.length ? `${notes.map((note) => `Note: ${note}`).join('\n')}\n` : ''),
+    )
   }
 
-  const label = flags.get('label')
+  // Motion components are validated against the bundle's templates before anything lands on disk.
+  const motion = readMotionComponents(dir)
+  const motionIssue = motion.issues[0]
+  if (motionIssue) return fail(`Nothing was written: [${motionIssue.code}] ${motionIssue.message}`)
+  const compiled = compileTimelineSource(printTimelineSource(relativeSourceForPrint(written, dir)), {
+    name: written.name,
+    resolveSrc: (src) => (isAbsolute(src) ? src : resolve(dir, src)),
+    motionComponents: motion.components,
+  })
+  if (!compiled.ok) {
+    const first = compiled.issues.find((issue) => issue.severity === 'error') ?? compiled.issues[0]
+    return fail(
+      `Nothing was written: source error${first ? ` [${first.code}]${first.line ? ` line ${first.line}` : ''}: ${first.message}` : ''}`,
+    )
+  }
+
+  if (!dryRun) {
+    // Media may live outside the workspace; the media host serves absolute picks (never a folder),
+    // so a source this batch references is recorded the same way the person's own pick is.
+    allowTimelineMedia([
+      ...clipsOf(written).flatMap((clip) => takeSourcesOf(clip)),
+      ...clipsOf(written).flatMap((clip) => clip.generation?.references ?? []),
+      ...itemsOf(written).flatMap((overlay) =>
+        overlay.kind === 'media' && overlay.src ? [overlay.src] : [],
+      ),
+    ].filter((src) => isAbsolute(src) && !isInside(workspaceRoot, src)))
+    try {
+      // Re-read right before writing. The panel writes the same file, and it may have landed a
+      // revision between this call's read and this line — applying our batch over it would replace
+      // their edit while claiming the revision we read. Refuse instead; the caller re-reads.
+      const latest = readCut(path)
+      if (cutChanged(doc, latest)) {
+        return fail(
+          `This timeline moved to revision ${latest.revision} while the batch was being built (you read ${doc.revision}). Read it again, then retry.`,
+        )
+      }
+      writeTimelineFile(path, written)
+    } catch (error) {
+      return fail(`Could not write ${path}: ${(error as Error).message}`)
+    }
+  }
+
+  if (flags.has('json')) {
+    return text(
+      JSON.stringify(
+        {
+          ok: true,
+          path,
+          dryRun,
+          changed: true,
+          revision: dryRun ? doc.revision : written.revision,
+          ...(dryRun ? { wouldBeRevision: written.revision } : {}),
+          applied: ops.length,
+          notes,
+          diff: sourceDiff,
+        },
+        null,
+        2,
+      ),
+    )
+  }
+
+  const head = dryRun
+    ? `Dry run — ${ops.length} operation(s) would apply to ${path} (still revision ${doc.revision}; a real write would make it ${written.revision}), ${shape}. Nothing was written.`
+    : `Applied ${ops.length} operation(s) to ${path} — now revision ${written.revision}, ${shape}${label ? ` (${label})` : ''}.`
   return text(
-    `Applied ${ops.length} operation(s) to ${path} — now revision ${written.revision}, ${durationOf(written).toFixed(2)}s (${Math.round(durationOf(written) * written.settings.frameRate)}f at ${written.settings.frameRate}fps)${label ? ` (${label})` : ''}.\n` +
+    `${head}\n` +
       (notes.length ? `${notes.map((note) => `Note: ${note}`).join('\n')}\n` : '') +
+      `Source diff (index.tlml.html):\n${sourceDiff}\n` +
       'Timeline times are seconds on that frame grid; `state --json` has the exact values.\n' +
-      'An open panel takes the new revision as one undo step; a panel that owes its own write asks before reloading.',
+      (dryRun
+        ? 'Nothing was written — re-run without --dry-run to apply this batch.'
+        : 'An open panel takes the new revision as one undo step; a panel that owes its own write asks before reloading.'),
   )
 }

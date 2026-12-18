@@ -1071,6 +1071,8 @@ export interface DirectoryListingResult {
     path: string;
     isSymlink: boolean;
     isDirectory: boolean;
+    /** Last modification time of a file (ms since epoch); absent for directories or when unreadable. */
+    mtimeMs?: number;
   }>;
 }
 

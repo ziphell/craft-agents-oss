@@ -226,7 +226,7 @@ import { toJianyingOtio } from '@craft-agent/shared/timeline/jianying-otio'
 import { exportPlanOf } from '@craft-agent/shared/timeline/export-job'
 import { renderItemsOf } from '@craft-agent/shared/timeline/render-clips'
 import { EXPORT_PRESETS, findExportPreset } from '@craft-agent/shared/timeline/export-presets'
-import { readTimelineFileText, timelineBundleDir, timelineManifestText, writeTimelineFileText } from './timeline-file'
+import { readTimelineFileText, timelineBundleDir, writeTimelineFileText } from './timeline-file'
 import {
   declaredMotionParams,
   parseMotionComponentManifest,
@@ -2660,19 +2660,6 @@ export function EditSurface({
       writing.current = true
       try {
         await window.electronAPI.writeFile(path, textToWrite)
-        // Keep the bundle's manifest mirror in step with the source save (best-effort).
-        try {
-          const manifestPath = `${path.replace(/[\\/][^\\/]*$/, '')}/tl.json`
-          let existing: string | null = null
-          try {
-            existing = await window.electronAPI.readFile(manifestPath)
-          } catch {
-            /* first write of the mirror */
-          }
-          await window.electronAPI.writeFile(manifestPath, timelineManifestText(path, bumped, existing))
-        } catch {
-          /* the source is the truth; a failed mirror write does not undo the save */
-        }
         lastText.current = textToWrite
         writing.current = false
         setSave('saved')

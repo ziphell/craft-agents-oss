@@ -98,7 +98,6 @@ import {
 export const SOURCE_FORMAT = 'timeline-source@1'
 export const SOURCE_FILENAME = 'index.tlml.html'
 export const RUNTIME_FILENAME = 'timeline-runtime.js'
-export const MANIFEST_FILENAME = 'tl.json'
 /** The script block holding the raw timeline markup (`<track>`/`<clip>` cannot sit bare in HTML). */
 export const SOURCE_SCRIPT_TYPE = 'text/tlml'
 export const SOURCE_SCRIPT_ID = 'timeline-source'
@@ -1093,7 +1092,7 @@ function formatTime(seconds: number): string {
 // ============================================================
 
 export interface CompileOptions {
-  /** The timeline's name (the slug or manifest title). */
+  /** The timeline's name (the `<title>` of the source, or the folder's slug). */
   name: string
   /** Resolve a source-relative path (`assets/a.mp4`) to the path stored in the document. */
   resolveSrc?: (src: string) => string

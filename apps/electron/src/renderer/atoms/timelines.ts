@@ -21,7 +21,7 @@ export interface TimelineSummary {
   frameRate?: number
   /** Clips and overlays on the cut. */
   itemCount?: number
-  /** Last write, from the bundle's `tl.json` mirror. */
+  /** Last write of the source file (its mtime), for the list's order and the card's relative time. */
   updatedAt?: number
   /** Custom cover path as the source states it (usually `cover.jpg` in the bundle); absent = first frame. */
   cover?: string
