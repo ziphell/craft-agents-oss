@@ -7,6 +7,10 @@ import {
   wrapLines,
 } from '../canvas-compositor.ts'
 import type { EditOverlay, TextStyle } from '../overlay.ts'
+import { timelineFontCss } from '../fonts.ts'
+
+/** Stand-in for the loaded-font resolver; production callers pass `loadedFontFamilyCss`. */
+const testFontFamily = (family: string | undefined): string => timelineFontCss(family)
 
 /** Records the words painted, which is all a text overlay is asked to produce. */
 function fakeContext() {
@@ -47,6 +51,7 @@ async function paint(overlay: EditOverlay): Promise<string[]> {
     time: 0.5,
     pictureOf: () => null,
     overlayPictureOf: () => null,
+    fontFamilyOf: testFontFamily,
   })
   return drawn
 }
@@ -62,6 +67,21 @@ describe('drawComposition overlays', () => {
       preset: 'subtitle',
     })
     expect(drew).toEqual(['字幕'])
+  })
+
+  test('refuses to paint text when no loaded-font resolver is supplied', async () => {
+    const { ctx } = fakeContext()
+    await expect(
+      drawComposition({
+        ctx,
+        canvas: { width: 1080, height: 1920 },
+        clips: [],
+        overlays: [{ id: 'text-1', kind: 'text', text: '标题', start: 0, duration: 2 }],
+        time: 0.5,
+        pictureOf: () => null,
+        overlayPictureOf: () => null,
+      }),
+    ).rejects.toThrow('cannot be drawn without a loaded project font')
   })
 
   test('still paints a text overlay', async () => {
@@ -165,6 +185,7 @@ describe('text autofit', () => {
       { id: 'text-1', kind: 'text', text: '标题', start: 0, duration: 2 },
       { width: 1080, height: 1920 },
       0,
+      testFontFamily,
     )
     expect(ctx.font).toContain('Noto Sans SC')
   })
@@ -255,6 +276,7 @@ describe('text autofit', () => {
       },
       { width: 1080, height: 1920 },
       0,
+      testFontFamily,
     )
     expect(ctx.font).toContain('900 96px')
     expect(ctx.letterSpacing).toBe('4px')
@@ -348,6 +370,7 @@ describe('text autofit', () => {
       },
       { width: 1080, height: 1920 },
       0,
+      testFontFamily,
     )
     expect(fillCount).toBe(1)
     expect(rotations).toHaveLength(1)
@@ -475,9 +498,9 @@ describe('text autofit', () => {
       animation: { preset: 'typewriter', inDuration: 1, outDuration: 0 },
     }
     const early = measuredContext()
-    drawTextOverlay(early.ctx, overlay, { width: 1000, height: 1000 }, 0.25)
+    drawTextOverlay(early.ctx, overlay, { width: 1000, height: 1000 }, 0.25, testFontFamily)
     const late = measuredContext()
-    drawTextOverlay(late.ctx, overlay, { width: 1000, height: 1000 }, 0.75)
+    drawTextOverlay(late.ctx, overlay, { width: 1000, height: 1000 }, 0.75, testFontFamily)
     expect(early.painted).toHaveLength(2)
     expect(late.painted).toHaveLength(2)
     expect(late.painted[0]!.length + late.painted[1]!.length).toBeGreaterThan(

@@ -61,6 +61,7 @@ import { toast } from 'sonner'
 import { useContainerWidth } from '@/hooks/useContainerWidth'
 import { mediaUrl } from '@/lib/media-url'
 import { filmstripPicks, getFilmstrip, subscribeFilmstrip } from './filmstrip'
+import { chooseBrowserExportTarget, type BrowserExportTarget } from './browser-export-target'
 import { isWebUI } from '@/lib/platform'
 import {
   addClip,
@@ -180,7 +181,16 @@ import {
   type TextPreset,
   type TextStyle,
 } from '@craft-agent/shared/timeline/overlay'
-import { isRestrictedFontFamily, restrictedFontError } from '@craft-agent/shared/timeline/fonts'
+import {
+  DEFAULT_FONT_ID,
+  SAFE_FONTS,
+  projectFontIdOf,
+  timelineFontCss,
+} from '@craft-agent/shared/timeline/fonts'
+import {
+  ensureTimelineFonts,
+  loadedFontFamilyCss,
+} from '@craft-agent/shared/timeline/font-loader'
 import {
   applyClipAnimation,
   CLIP_ANIMATION_PRESETS,
@@ -214,6 +224,7 @@ import { toFcpxml } from '@craft-agent/shared/timeline/fcpxml'
 import { toJianyingDraft } from '@craft-agent/shared/timeline/jianying'
 import { toJianyingOtio } from '@craft-agent/shared/timeline/jianying-otio'
 import { exportPlanOf } from '@craft-agent/shared/timeline/export-job'
+import { renderItemsOf } from '@craft-agent/shared/timeline/render-clips'
 import { EXPORT_PRESETS, findExportPreset } from '@craft-agent/shared/timeline/export-presets'
 import { readTimelineFileText, timelineBundleDir, timelineManifestText, writeTimelineFileText } from './timeline-file'
 import {
@@ -638,10 +649,13 @@ function OverlayInspector({
   onRemove,
   onLiveChange,
   onLiveEnd,
+  fontWarning,
 }: {
   overlay: EditOverlay
   /** Style merged from the item's track, shown as the effective look until overridden. */
   inheritedStyle?: TextStyle
+  /** Preview is using a fallback font, so export is blocked until the font is fixed. */
+  fontWarning?: boolean
   onChange: (patch: Partial<EditOverlay>) => void
   onRemove: () => void
   /** A slider being dragged: published on every tick, committed once the drag ends. */
@@ -789,22 +803,26 @@ function OverlayInspector({
           ) : null}
           <div className="flex items-center gap-2">
             <span className="w-12 shrink-0 text-muted-foreground">{t('edit.fontFamily')}</span>
-            <input
-              defaultValue={style.fontFamily ?? ''}
-              key={`font-${overlay.id}-${style.fontFamily ?? ''}`}
-              onBlur={(event) => {
-                const family = event.target.value.trim()
-                if (family && isRestrictedFontFamily(family)) {
-                  toast.error(restrictedFontError(family))
-                  event.target.value = style.fontFamily ?? ''
-                  return
-                }
-                onChange({ style: { ...overlay.style, fontFamily: family || undefined } })
-              }}
-              placeholder={t('edit.fontFamilyPlaceholder')}
+            <select
+              value={projectFontIdOf(style.fontFamily) ?? ''}
+              onChange={(event) =>
+                onChange({ style: { ...overlay.style, fontFamily: event.target.value || undefined } })
+              }
               className={`${inputClass} min-w-0 flex-1`}
-            />
+            >
+              <option value="">{t('edit.fontFamilyDefault', { id: DEFAULT_FONT_ID })}</option>
+              {SAFE_FONTS.map((font) => (
+                <option key={font.id} value={font.id}>
+                  {font.label} · {font.id}
+                </option>
+              ))}
+            </select>
           </div>
+          {fontWarning ? (
+            <div className="pl-14 text-[11px] leading-snug text-amber-600">
+              {t('edit.inspectorFontWarning')}
+            </div>
+          ) : null}
           <div className="flex items-center gap-2">
             <span className="w-12 shrink-0 text-muted-foreground">{t('edit.fontSize')}</span>
             <input
@@ -1985,7 +2003,7 @@ export function EditSurface({
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false)
   /** Export tasks of this workspace: live rows from the host, plus the one just clicked. */
   const exportTasks = useExportTasks()
-  const { begin: beginExportTask, settle: settleExportTask } = exportTasks
+  const { begin: beginExportTask, settle: settleExportTask, beginLocal: beginLocalExportTask } = exportTasks
   /** The track whose name is being edited in the timeline header, and the draft it holds. */
   const [renamingTrack, setRenamingTrack] = React.useState<string | null>(null)
   const [trackNameDraft, setTrackNameDraft] = React.useState('')
@@ -2500,11 +2518,18 @@ export function EditSurface({
             width,
             height,
             components: motionComponentsRef.current,
+            fontReader: { fontDirectory, readFile: readWorkspaceFile },
+            allowFontFallback: true,
             onFailure: ({ componentId, message, kind }) => {
               const key = `${componentId}:${kind}:${message}`
               if (motionFailedRef.current.has(key)) return
               motionFailedRef.current.add(key)
-              toast.error(t('edit.motionRenderFailed', { component: componentId, message }))
+              if (kind === 'font-fallback') {
+                recordMotionFontWarning(message)
+                toast.warning(t('edit.previewFontWarning', { message }))
+              } else {
+                toast.error(t('edit.motionRenderFailed', { component: componentId, message }))
+              }
             },
           }),
           width,
@@ -2879,6 +2904,66 @@ export function EditSurface({
     () => `${workspaceRoot.replace(/[\\/]+$/, '')}/timelines`,
     [workspaceRoot],
   )
+  /** Project font files live beside the other timeline assets: `<workspace>/timelines/fonts/`. */
+  const fontDirectory = React.useMemo(() => `${timelinesRoot}/fonts`, [timelinesRoot])
+  const readWorkspaceFile = React.useCallback(
+    async (absolutePath: string): Promise<Uint8Array> => {
+      const response = await fetch(mediaUrl(absolutePath))
+      if (!response.ok) throw new Error(`media request failed: ${response.status}`)
+      return new Uint8Array(await response.arrayBuffer())
+    },
+    [],
+  )
+  /**
+   * Preview font check: a missing font/glyph is only a warning here (preview keeps working with a
+   * catalog fallback); exports run the same check and refuse instead.
+   */
+  const [fontCheck, setFontCheck] = React.useState<{
+    state: 'checking' | 'ready' | 'warning'
+    message?: string
+  }>({ state: 'checking' })
+  /** Motion templates that fell back to a system family in preview (export will be refused). */
+  const [motionFontWarnings, setMotionFontWarnings] = React.useState<string[]>([])
+  const recordMotionFontWarning = React.useCallback((message: string) => {
+    setMotionFontWarnings((previous) => (previous.includes(message) ? previous : [...previous, message]))
+  }, [])
+  React.useEffect(() => {
+    setMotionFontWarnings([])
+  }, [doc])
+  /** Why export is blocked before it even starts, or null when fonts are fine. */
+  const fontBlockOf = React.useCallback((): string | null => {
+    if (fontCheck.state === 'warning') return fontCheck.message ?? ''
+    if (motionFontWarnings.length > 0) return motionFontWarnings.join('；')
+    return null
+  }, [fontCheck, motionFontWarnings])
+  React.useEffect(() => {
+    if (!doc) return
+    let cancelled = false
+    const overlays = renderItemsOf(doc)
+    const hasText = overlays.some(
+      (item) => isTextOverlay(item) && (item.text ?? '').trim().length > 0,
+    )
+    if (!hasText) {
+      setFontCheck({ state: 'ready' })
+      return
+    }
+    setFontCheck({ state: 'checking' })
+    void ensureTimelineFonts(overlays, { fontDirectory, readFile: readWorkspaceFile })
+      .then(() => {
+        if (!cancelled) setFontCheck({ state: 'ready' })
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setFontCheck({
+            state: 'warning',
+            message: error instanceof Error ? error.message : String(error),
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [doc, fontDirectory, readWorkspaceFile])
 
   const refreshAssets = React.useCallback(async () => {
     // A cut stores absolute paths, so the media column is: every source already in this document,
@@ -4867,6 +4952,11 @@ export function EditSurface({
       toast.error(t('edit.rangeEmpty'))
       return
     }
+    const fontBlocked = fontBlockOf()
+    if (fontBlocked) {
+      toast.error(t('edit.exportBlockedFonts', { message: fontBlocked }))
+      return
+    }
     const api = window.electronAPI as unknown as {
       editExport?: (request: {
         clips: Array<{
@@ -4903,6 +4993,7 @@ export function EditSurface({
         audioOnly?: boolean
         name?: string
         motionComponents?: Record<string, unknown>
+        fontDirectory?: string
       }) => Promise<{ ok: boolean; path?: string; message?: string; cancelled?: boolean }>
     }
     if (!api.editExport) {
@@ -4944,6 +5035,7 @@ export function EditSurface({
         void api
           .editExport({
             ...plan,
+            fontDirectory: `${timelinesRoot}/fonts`,
             ...(Object.keys(motionComponentsRef.current).length > 0
               ? { motionComponents: motionComponentsRef.current }
               : {}),
@@ -4967,8 +5059,117 @@ export function EditSurface({
       toast.error(error instanceof Error ? error.message : String(error))
     }
     },
-    [timelinesRoot, workspaceRoot, t, inPoint, outPoint, beginExportTask, settleExportTask, motionOf],
+    [timelinesRoot, workspaceRoot, t, inPoint, outPoint, beginExportTask, settleExportTask, motionOf, fontBlockOf],
   )
+
+  /**
+   * Export in this tab: the person's browser encodes the cut and writes it to their own disk.
+   *
+   * Independent from the hub's export queue and the workspace — only `/api/media` is read, and the
+   * film never goes back to the server. Web UI only.
+   */
+  const runBrowserExport = React.useCallback(async () => {
+    const doc = docRef.current
+    if (!doc || (clipsOf(doc).length === 0 && itemsOf(doc).length === 0)) return
+    const hasRange = inPoint !== null || outPoint !== null
+    const rangeStart = Math.max(0, inPoint ?? 0)
+    const rangeEnd = Math.min(outPoint ?? durationOf(doc), durationOf(doc))
+    if (hasRange && rangeEnd <= rangeStart) {
+      toast.error(t('edit.rangeInvalid'))
+      return
+    }
+    const exported = hasRange ? sliceDocument(doc, rangeStart, rangeEnd) : doc
+    if (clipsOf(exported).length === 0 && itemsOf(exported).length === 0) {
+      toast.error(t('edit.rangeEmpty'))
+      return
+    }
+    const fontBlocked = fontBlockOf()
+    if (fontBlocked) {
+      toast.error(t('edit.exportBlockedFonts', { message: fontBlocked }))
+      return
+    }
+    const plan = exportPlanOf(
+      exported,
+      (src) => absolute(workspaceRoot, src),
+      findExportPreset('project')?.settings,
+    )
+    // WebCodecs needs a secure context; a cut with sound also needs the audio decoders/encoders,
+    // or the mix would silently come out silent.
+    const hasSound =
+      plan.clips.some((clip) => clip.kind !== 'image' && !clip.muted && (clip.volume ?? 1) > 0) ||
+      plan.overlays.some(
+        (overlay) =>
+          overlay.kind === 'media' &&
+          !!overlay.src &&
+          !/\.(png|jpe?g|webp|gif|avif|bmp|svg)$/i.test(overlay.src) &&
+          overlay.muted === false &&
+          (overlay.volume ?? 1) > 0,
+      )
+    if (
+      typeof VideoEncoder === 'undefined' ||
+      typeof VideoDecoder === 'undefined' ||
+      (hasSound && (typeof AudioDecoder === 'undefined' || typeof AudioEncoder === 'undefined'))
+    ) {
+      toast.error(t('edit.exportUnavailable'))
+      return
+    }
+    // The save picker has to be called straight from the click, before anything is awaited.
+    let target: BrowserExportTarget | null = null
+    try {
+      target = await chooseBrowserExportTarget(doc.name, 'mp4')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error))
+      return
+    }
+    if (!target) return
+    const controller = new AbortController()
+    const task = beginLocalExportTask({
+      name: target.fileName,
+      container: 'mp4',
+      audioOnly: false,
+      onCancel: () => controller.abort(),
+    })
+    try {
+      // Make sure every motion component referenced by the exported cut has been read and parsed
+      // before the plan captures the sources; the preview host may not have reached a later overlay.
+      const motionOverlays = itemsOf(exported).filter((item) => item.kind === 'motion')
+      if (motionOverlays.length > 0) {
+        await Promise.all(
+          motionOverlays.map(async (item) => {
+            try {
+              await motionOf(item, 0)
+            } catch {
+              /* missing/broken component: the export paints it as empty */
+            }
+          }),
+        )
+      }
+      const components = motionComponentsRef.current
+      // Loaded only when needed: MediaBunny and the encoder core stay out of the editor bundle.
+      const { renderBrowserExport } = await import('./browser-export')
+      const result = await renderBrowserExport(
+        target,
+        {
+          ...plan,
+          container: 'mp4',
+          audioOnly: false,
+          fontDirectory: `${timelinesRoot}/fonts`,
+          ...(Object.keys(components).length > 0 ? { motionComponents: components } : {}),
+        },
+        {
+          signal: controller.signal,
+          onProgress: (ratio) => task.progress(ratio),
+        },
+      )
+      task.finish(result)
+      if (result.ok) toast.success(t('edit.exported'))
+      else if (!result.cancelled) toast.error(result.message ?? t('edit.exportFailed'))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      task.finish({ ok: false, message })
+      toast.error(message)
+    }
+  }, [workspaceRoot, timelinesRoot, t, inPoint, outPoint, motionOf, beginLocalExportTask, fontBlockOf])
 
   // The key handler is declared above this callback, so it reaches the exporter through a ref.
   runExportRef.current = runExport
@@ -6249,6 +6450,15 @@ export function EditSurface({
               {t('edit.exportVideo')}
               <DropdownMenuShortcut>MP4</DropdownMenuShortcut>
             </DropdownMenuItem>
+            {isWebUI ? (
+              <DropdownMenuItem
+                disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
+                onSelect={() => void runBrowserExport()}
+              >
+                {t('edit.exportInBrowser')}
+                <DropdownMenuShortcut>MP4</DropdownMenuShortcut>
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuSub>
               <DropdownMenuSubTrigger
                 disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
@@ -6975,6 +7185,7 @@ export function EditSurface({
                     <OverlayInspector
                       overlay={textSelected}
                       inheritedStyle={trackOfItem(doc, textSelected.id)?.style}
+                      fontWarning={fontCheck.state === 'warning'}
                       onChange={(patch) => {
                         const current = docRef.current
                         if (current && !overlayLocked(current, textSelected.id)) {
@@ -7105,6 +7316,7 @@ export function EditSurface({
                     <OverlayInspector
                       overlay={mediaSelected}
                       inheritedStyle={trackOfItem(doc, mediaSelected.id)?.style}
+                      fontWarning={fontCheck.state === 'warning'}
                       onChange={(patch) => {
                         const current = docRef.current
                         if (current && !overlayLocked(current, mediaSelected.id)) {
@@ -7157,6 +7369,7 @@ export function EditSurface({
                 selectedOverlays={selectedOverlays}
                 onSelectOverlay={setSelectedOverlay}
                 motionOf={motionOf}
+                fontFamilyOf={fontCheck.state === 'ready' ? loadedFontFamilyCss : timelineFontCss}
                 onOverlayBox={(id, box) => {
                   const current = docRef.current
                   if (!current) return
@@ -7168,6 +7381,14 @@ export function EditSurface({
               {total === 0 ? (
                 <div className="pointer-events-none absolute inset-0 grid place-items-center text-[12px] text-muted-foreground">
                   {t('edit.importToStart')}
+                </div>
+              ) : null}
+              {fontCheck.state === 'warning' ? (
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex items-start gap-1.5 bg-amber-500/95 px-2 py-1.5 text-[11px] leading-snug text-black">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span className="min-w-0 break-words">
+                    {t('edit.previewFontWarning', { message: fontCheck.message ?? '' })}
+                  </span>
                 </div>
               ) : null}
             </div>

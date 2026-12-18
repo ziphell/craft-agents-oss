@@ -34,6 +34,8 @@ export interface TimelineExportInput {
   options?: ExportSettings
   /** Motion component sources referenced by the document; read from the bundle's `templates/`. */
   motionComponents?: Record<string, MotionComponentSource>
+  /** Absolute directory holding the project's font files (`<workspace>/timelines/fonts`). */
+  fontDirectory?: string
   /** Aborting stops the encode; a cancelled render is not a failed one. */
   signal?: AbortSignal
   /** The render left the queue and is about to encode. */

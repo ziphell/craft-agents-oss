@@ -14,6 +14,7 @@
  */
 
 import type { OverlayBox, TextAnimation, TextPreset, TextStyle } from './overlay.ts'
+import { projectFontIdOf } from './fonts.ts'
 
 export type TextTemplateCategory = 'subtitle' | 'title' | 'label' | 'promo' | 'utility'
 
@@ -93,7 +94,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '“这一句值得停下来听”',
     box: { x: 0.12, y: 0.36, w: 0.76, h: 0.28 },
     style: {
-      fontFamily: 'Georgia, serif',
+      fontFamily: 'noto-serif-sc',
       fontSize: 64,
       color: '#ffffff',
       align: 'center',
@@ -153,7 +154,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '年度爆款',
     box: { x: 0.1, y: 0.36, w: 0.8, h: 0.22 },
     style: {
-      fontFamily: 'Noto Sans SC',
+      fontFamily: 'noto-sans-sc',
       fontSize: 108,
       fontWeight: 900,
       letterSpacing: 2,
@@ -173,7 +174,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '全场最低',
     box: { x: 0.08, y: 0.36, w: 0.84, h: 0.24 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 116,
       fontWeight: 900,
       letterSpacing: 2,
@@ -193,7 +194,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '¥9.9',
     box: { x: 0.25, y: 0.18, w: 0.5, h: 0.18 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 132,
       fontWeight: 900,
       align: 'center',
@@ -212,7 +213,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '01 / 开场',
     box: { x: 0.06, y: 0.1, w: 0.46, h: 0.1 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 44,
       fontWeight: 800,
       letterSpacing: 4,
@@ -234,7 +235,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '新品上市',
     box: { x: 0.3, y: 0.12, w: 0.4, h: 0.08 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 40,
       fontWeight: 700,
       letterSpacing: 2,
@@ -252,7 +253,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '重点来了',
     box: { x: 0.12, y: 0.62, w: 0.6, h: 0.1 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 58,
       fontWeight: 800,
       color: '#111111',
@@ -270,7 +271,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: 'STAY WILD',
     box: { x: 0.08, y: 0.38, w: 0.84, h: 0.22 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 116,
       fontWeight: 900,
       letterSpacing: 6,
@@ -326,7 +327,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '限时免费',
     box: { x: 0.06, y: 0.08, w: 0.34, h: 0.08 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 38,
       fontWeight: 700,
       letterSpacing: 3,
@@ -345,7 +346,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: 'OMG!',
     box: { x: 0.15, y: 0.32, w: 0.7, h: 0.28 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 150,
       fontWeight: 900,
       italic: true,
@@ -365,7 +366,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '今天也要加油',
     box: { x: 0.1, y: 0.3, w: 0.62, h: 0.18 },
     style: {
-      fontFamily: 'LXGW WenKai',
+      fontFamily: 'lxgw-wenkai',
       fontSize: 56,
       fontWeight: 700,
       color: '#2b2b2b',
@@ -385,7 +386,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: 'STEP 01',
     box: { x: 0.06, y: 0.1, w: 0.32, h: 0.08 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 38,
       fontWeight: 800,
       letterSpacing: 4,
@@ -403,7 +404,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: 'HOT',
     box: { x: 0.7, y: 0.06, w: 0.24, h: 0.07 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 34,
       fontWeight: 900,
       letterSpacing: 3,
@@ -422,7 +423,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '关注我 · 下期见',
     box: { x: 0.16, y: 0.72, w: 0.68, h: 0.12 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 54,
       fontWeight: 800,
       letterSpacing: 1,
@@ -443,7 +444,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '最后 3 天',
     box: { x: 0.12, y: 0.22, w: 0.76, h: 0.2 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 104,
       fontWeight: 900,
       align: 'center',
@@ -462,7 +463,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '满 199 减 30',
     box: { x: 0.1, y: 0.28, w: 0.8, h: 0.18 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 84,
       fontWeight: 900,
       letterSpacing: 1,
@@ -485,7 +486,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: 'EP.01 / 开场',
     box: { x: 0.08, y: 0.12, w: 0.62, h: 0.1 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 48,
       fontWeight: 700,
       letterSpacing: 6,
@@ -539,7 +540,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '✓ 素材先备份\n✓ 尺寸改成 9:16\n✓ 导出一版留给下一集',
     box: { x: 0.08, y: 0.2, w: 0.62, h: 0.34 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 46,
       fontWeight: 600,
       color: '#ffffff',
@@ -573,7 +574,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '3.2× 提升',
     box: { x: 0.12, y: 0.22, w: 0.76, h: 0.2 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 96,
       fontWeight: 900,
       letterSpacing: 1,
@@ -593,7 +594,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: 'v2.4.0',
     box: { x: 0.06, y: 0.08, w: 0.26, h: 0.06 },
     style: {
-      fontFamily: 'JetBrains Mono, Noto Sans Mono, monospace',
+      fontFamily: 'jetbrains-mono',
       fontSize: 30,
       fontWeight: 600,
       letterSpacing: 1,
@@ -612,7 +613,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '爆款标题',
     box: { x: 0.1, y: 0.36, w: 0.8, h: 0.22 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 110,
       fontWeight: 900,
       letterSpacing: 2,
@@ -632,7 +633,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '复古开场',
     box: { x: 0.1, y: 0.34, w: 0.8, h: 0.24 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 112,
       fontWeight: 900,
       letterSpacing: 1,
@@ -655,7 +656,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '限时特惠',
     box: { x: 0.24, y: 0.14, w: 0.52, h: 0.1 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 50,
       fontWeight: 900,
       letterSpacing: 2,
@@ -680,7 +681,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '今日清单',
     box: { x: 0.1, y: 0.16, w: 0.42, h: 0.09 },
     style: {
-      fontFamily: 'LXGW WenKai',
+      fontFamily: 'lxgw-wenkai',
       fontSize: 42,
       fontWeight: 700,
       color: '#3a2f1b',
@@ -703,7 +704,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '这一句是重点',
     box: { x: 0.1, y: 0.42, w: 0.8, h: 0.16 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 72,
       fontWeight: 800,
       letterSpacing: 1,
@@ -722,7 +723,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '必看干货',
     box: { x: 0.16, y: 0.42, w: 0.68, h: 0.16 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 84,
       fontWeight: 900,
       color: '#ffffff',
@@ -763,7 +764,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '01 / 章节标题',
     box: { x: 0.06, y: 0.16, w: 0.88, h: 0.1 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 44,
       fontWeight: 800,
       letterSpacing: 6,
@@ -787,7 +788,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '一键三连 · 下期更精彩',
     box: { x: 0.1, y: 0.78, w: 0.8, h: 0.1 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 40,
       fontWeight: 700,
       letterSpacing: 2,
@@ -810,7 +811,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '这是重点',
     box: { x: 0.08, y: 0.32, w: 0.84, h: 0.24 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 120,
       fontWeight: 900,
       italic: true,
@@ -854,7 +855,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: 'TOPIC / 话题',
     box: { x: 0.08, y: 0.08, w: 0.84, h: 0.07 },
     style: {
-      fontFamily: 'Alibaba PuHuiTi 3.0',
+      fontFamily: 'alibaba-puhuiti',
       fontSize: 32,
       fontWeight: 700,
       letterSpacing: 4,
@@ -874,7 +875,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: '$ render --preset vertical',
     box: { x: 0.08, y: 0.84, w: 0.84, h: 0.07 },
     style: {
-      fontFamily: 'JetBrains Mono, Noto Sans Mono, monospace',
+      fontFamily: 'jetbrains-mono',
       fontSize: 24,
       fontWeight: 500,
       letterSpacing: 1,
@@ -895,7 +896,7 @@ export const TEXT_TEMPLATES: TextTemplate[] = [
     sample: 'NEW',
     box: { x: 0.72, y: 0.06, w: 0.24, h: 0.06 },
     style: {
-      fontFamily: 'Smiley Sans',
+      fontFamily: 'smiley-sans',
       fontSize: 30,
       fontWeight: 900,
       letterSpacing: 3,
@@ -985,15 +986,11 @@ export const TEXT_TEMPLATE_CATEGORIES: readonly TextTemplateCategory[] = [
   'utility',
 ]
 
-/** Font families a template asks for, without generic fallbacks. */
+/** Project font ids a template asks for. */
 export function templateFontNeeds(template: TextTemplate): string[] {
   const raw = template.style.fontFamily
-  if (!raw) return []
-  const generic = new Set(['serif', 'sans-serif', 'monospace', 'system-ui', 'cursive', 'fantasy'])
-  return raw
-    .split(',')
-    .map((name) => name.trim().replace(/^['"]|['"]$/g, ''))
-    .filter((name) => name && !generic.has(name.toLowerCase()))
+  const id = raw ? projectFontIdOf(raw) : undefined
+  return id ? [id] : []
 }
 
 export const TEXT_TEMPLATE_IDS = TEXT_TEMPLATES.map((template) => template.id)

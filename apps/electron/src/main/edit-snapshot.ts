@@ -72,6 +72,7 @@ export async function snapshotCut(input: TimelineSnapshotInput): Promise<Timelin
       at: Math.max(0, input.at),
       ...(input.maxEdge ? { maxEdge: input.maxEdge } : {}),
       ...(input.motionComponents ? { motionComponents: input.motionComponents } : {}),
+      ...(input.fontDirectory ? { fontDirectory: input.fontDirectory } : {}),
     }
 
     const answer = await Promise.race([

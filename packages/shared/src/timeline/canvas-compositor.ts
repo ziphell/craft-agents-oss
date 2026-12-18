@@ -21,7 +21,7 @@ import {
   type TransitionKind,
 } from './document.ts'
 import { traceMaskShape } from './masks.ts'
-import { DEFAULT_FONT_FAMILY } from './fonts.ts'
+import { timelineFontCss } from './fonts.ts'
 import {
   isTextOverlay,
   overlaysAt,
@@ -295,7 +295,7 @@ export function layoutText(
   const weightOf = style.fontWeight ?? (style.bold ? 700 : 400)
   const spacingOf = style.letterSpacing ?? 0
   const fontOf = (size: number) =>
-    `${style.italic ? 'italic ' : ''}${weightOf} ${size}px ${style.fontFamily ?? DEFAULT_FONT_FAMILY}`
+    `${style.italic ? 'italic ' : ''}${weightOf} ${size}px ${style.fontFamily ?? timelineFontCss()}`
   const paddingOf = (size: number) =>
     style.backgroundColor || style.backgroundGradient
       ? (style.backgroundPadding ?? Math.max(6, size * 0.3))
@@ -453,7 +453,7 @@ function drawVerticalText(
         : x + (width - blockWidth) / 2
 
   const weight = style.fontWeight ?? (style.bold ? 700 : 400)
-  ctx.font = `${style.italic ? 'italic ' : ''}${weight} ${fontSize}px ${style.fontFamily ?? DEFAULT_FONT_FAMILY}`
+  ctx.font = `${style.italic ? 'italic ' : ''}${weight} ${fontSize}px ${style.fontFamily ?? timelineFontCss()}`
   const spacingHost = ctx as CanvasRenderingContext2D & { letterSpacing?: string }
   if ('letterSpacing' in ctx || spacingHost.letterSpacing !== undefined) spacingHost.letterSpacing = '0px'
   ctx.textAlign = 'center'
@@ -534,15 +534,33 @@ function drawVerticalText(
   }
 }
 
+/** Turns a project font id (or legacy family) into the CSS family the canvas should use. */
+export type FontFamilyResolver = (family: string | undefined) => string
+
+/**
+ * The default refuses to paint text: callers must load the project font with
+ * `ensureTimelineFonts` and pass the loaded-font resolver. Letting the canvas draw with an
+ * unloaded family would silently fall back to a system font.
+ */
+const requireLoadedFont: FontFamilyResolver = (family) => {
+  throw new Error(
+    `Timeline text cannot be drawn without a loaded project font${
+      family ? ` ("${family}")` : ''
+    }; call ensureTimelineFonts and pass fontFamilyOf — system font fallback is disabled.`,
+  )
+}
+
 /** Paint one text overlay: background band, stroke, glow, then the words. */
 export function drawTextOverlay(
   ctx: CanvasRenderingContext2D,
   overlay: EditOverlay,
   canvas: { width: number; height: number },
   local: number,
+  fontFamilyOf: FontFamilyResolver = requireLoadedFont,
 ): void {
   const box = resolveOverlayBox(overlay)
-  const style = resolveTextStyle(overlay)
+  const resolved = resolveTextStyle(overlay)
+  const style = { ...resolved, fontFamily: fontFamilyOf(resolved.fontFamily) }
   const animation = textAnimationAt(overlay, local)
   const x = box.x * canvas.width
   const y = box.y * canvas.height
@@ -582,7 +600,7 @@ export function drawTextOverlay(
   const horizontalLayout = layout!
   const weight = style.fontWeight ?? (style.bold ? 700 : 400)
   ctx.font = `${style.italic ? 'italic ' : ''}${weight} ${horizontalLayout.fontSize}px ${
-    style.fontFamily ?? DEFAULT_FONT_FAMILY
+    style.fontFamily ?? timelineFontCss()
   }`
   if ('letterSpacing' in ctx || style.letterSpacing) {
     ;(ctx as CanvasRenderingContext2D & { letterSpacing?: string }).letterSpacing = `${
@@ -1058,6 +1076,11 @@ export interface CompositionFrame {
   overlayPictureOf: OverlayPictureSource
   /** Motion component frames; omitted means motion overlays render nothing. */
   motionOf?: MotionFrameSource
+  /**
+   * How to turn a project font id into a CSS family. Guarded callers pass the alias of the
+   * FontFace they loaded (after checking coverage); omitted keeps the catalog family mapping.
+   */
+  fontFamilyOf?: FontFamilyResolver
 }
 
 /**
@@ -1065,7 +1088,7 @@ export interface CompositionFrame {
  * to front. Callers supply the frame sources; everything else is the document's own answer.
  */
 export async function drawComposition(frame: CompositionFrame): Promise<void> {
-  const { ctx, canvas, clips, overlays, time, pictureOf, overlayPictureOf, motionOf } = frame
+  const { ctx, canvas, clips, overlays, time, pictureOf, overlayPictureOf, motionOf, fontFamilyOf } = frame
   ctx.save()
   ctx.globalAlpha = 1
   ctx.filter = 'none'
@@ -1164,7 +1187,7 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
   for (const overlay of overlaysAt(overlays, time)) {
     const local = time - overlay.start
     if (isTextOverlay(overlay)) {
-      drawTextOverlay(ctx, overlay, canvas, local)
+      drawTextOverlay(ctx, overlay, canvas, local, fontFamilyOf)
       continue
     }
     if (overlay.kind === 'shape') {

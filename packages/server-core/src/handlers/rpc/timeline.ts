@@ -125,6 +125,9 @@ export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): 
         ...(request.videoBitrate !== undefined ? { videoBitrate: request.videoBitrate } : {}),
         ...(request.quality !== undefined ? { quality: request.quality } : {}),
         ...(request.motionComponents ? { motionComponents: request.motionComponents } : {}),
+        ...(typeof request.fontDirectory === 'string' && request.fontDirectory
+          ? { fontDirectory: request.fontDirectory }
+          : {}),
       }
 
       let jobId = ''

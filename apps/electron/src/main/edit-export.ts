@@ -163,6 +163,7 @@ async function writeCutToFile(
       ...(request.motionComponents ? { motionComponents: request.motionComponents } : {}),
       container: request.container,
       audioOnly: request.audioOnly === true,
+      ...(request.fontDirectory ? { fontDirectory: request.fontDirectory } : {}),
       onChunk: queueWrite,
       ...(onProgress ? { onProgress } : {}),
       ...(onStart ? { onStart } : {}),
@@ -192,6 +193,7 @@ export async function exportCutToFile(input: TimelineExportInput): Promise<Timel
   if (input.motionComponents && Object.keys(input.motionComponents).length > 0) {
     plan.motionComponents = input.motionComponents
   }
+  if (input.fontDirectory) plan.fontDirectory = input.fontDirectory
   if (plan.clips.length === 0 && plan.overlays.length === 0) {
     return { ok: false, message: 'this cut is empty — there is nothing to render' }
   }
@@ -378,6 +380,7 @@ async function run(job: EditExportJob): Promise<{
       audioOnly: job.audioOnly === true,
       overlays: job.overlays,
       ...(job.motionComponents ? { motionComponents: job.motionComponents } : {}),
+      ...(job.fontDirectory ? { fontDirectory: job.fontDirectory } : {}),
     }
     jobPayload = payload
     await window.webContents.executeJavaScript('window.__render()', true)

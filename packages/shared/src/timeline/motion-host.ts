@@ -17,6 +17,9 @@ import {
   type MotionParamValue,
 } from './motion-component.ts'
 import type { Picture } from './canvas-compositor.ts'
+import { DEFAULT_FONT_ID, projectFontAlias, timelineFontCss } from './fonts.ts'
+import { describeMissingGlyphs, missingTextCodePoints } from './font-coverage.ts'
+import { loadProjectFontResource, type TimelineFontReader } from './font-loader.ts'
 
 export type { MotionComponentSource }
 
@@ -29,6 +32,7 @@ export type MotionFailureKind =
   | 'component-error'
   | 'worker-error'
   | 'context-lost'
+  | 'font-fallback'
 
 export type MotionFailureStage = 'mount' | 'renderFrame' | 'worker'
 
@@ -46,6 +50,18 @@ export interface MotionHostOptions {
   width: number
   height: number
   components: Record<string, MotionComponentSource>
+  /**
+   * Project font source for templates: the manifest's `fontFamily` id is loaded, its glyphs are
+   * checked against the declared content strings, and the bytes are handed to the worker so the
+   * template draws with `host.fontFamily` instead of a system font.
+   */
+  fontReader?: TimelineFontReader
+  /**
+   * Preview-only tolerance: when the project font is missing/uncovered, warn via `onFailure`
+   * (`kind: 'font-fallback'`) and draw with the catalog family instead of failing the component.
+   * Export hosts leave this off so a missing font fails the render.
+   */
+  allowFontFallback?: boolean
   /** How long `mount` may take before the worker is killed. */
   initTimeoutMs?: number
   /** How long one `renderFrame` may take before the worker is killed. */
@@ -112,6 +128,7 @@ let __motionDefinition = null;
 let __motionCanvas = null;
 let __motionHostTime = 0;
 let __motionAssetBase = null;
+let __motionFontFamily = null;
 try { if (typeof self.window === 'undefined') self.window = self; } catch (_) {}
 function __motionSeedRandom(seed) {
   let state = (Number(seed) >>> 0) || 0x9e3779b9;
@@ -168,6 +185,17 @@ self.onmessage = async function (event) {
       if (!__motionDefinition) {
         throw new Error('component.js did not call CraftMotion.define({...})');
       }
+      if (message.font) {
+        if (typeof FontFace !== 'function' || !self.fonts || typeof self.fonts.add !== 'function') {
+          throw new Error('this browser cannot load project fonts inside a motion worker');
+        }
+        const face = new FontFace(message.font.family, message.font.bytes);
+        await face.load();
+        self.fonts.add(face);
+        __motionFontFamily = message.font.family;
+      } else if (message.fontFamily) {
+        __motionFontFamily = message.fontFamily;
+      }
       __motionCanvas = new OffscreenCanvas(message.width, message.height);
       if (typeof __motionCanvas.addEventListener === 'function' && !__motionCanvas.__motionLostHook) {
         __motionCanvas.__motionLostHook = true;
@@ -182,6 +210,7 @@ self.onmessage = async function (event) {
         height: message.height,
         seed: message.seed,
         resolveAsset: __motionResolveAsset,
+        fontFamily: __motionFontFamily,
         THREE: typeof THREE !== 'undefined' ? THREE : undefined,
       };
       await __motionDefinition.mount?.(host, message.params || {});
@@ -303,7 +332,7 @@ export class MotionHost {
     let entry = this.entries.get(overlay.id)
     if (!entry || entry.key !== key || entry.disposed) {
       this.drop(overlay.id)
-      entry = this.createEntry(overlay, source, key)
+      entry = this.createEntry(overlay, source, key, componentId)
       this.entries.set(overlay.id, entry)
     }
     const current = entry
@@ -384,6 +413,7 @@ export class MotionHost {
     overlay: MotionOverlayInput,
     source: MotionComponentSource,
     key: string,
+    componentId: string,
   ): WorkerEntry {
     const three = source.manifest.three === true && source.threeCode ? `${source.threeCode}\n;\n` : ''
     const blob = new Blob([WORKER_HEAD, '\n', three, source.code, '\n', WORKER_TAIL], {
@@ -427,9 +457,7 @@ export class MotionHost {
       }
     }
 
-    const initTimer = setTimeout(() => {
-      failAll(new MotionFailureError('motion mount timed out', 'mount-timeout', 'mount'))
-    }, this.options.initTimeoutMs ?? 3000)
+    let initTimer: ReturnType<typeof setTimeout> | undefined
 
     worker.onmessage = (event: MessageEvent) => {
       const message = event.data as {
@@ -491,13 +519,75 @@ export class MotionHost {
       failAll(new MotionFailureError(detail || 'motion worker failed', 'worker-error', 'worker', detail))
     }
 
-    worker.postMessage({
-      type: 'init',
-      width: this.options.width,
-      height: this.options.height,
-      params: resolveMotionParams(source.manifest, overlay.params),
-      seed: overlay.seed ?? 0,
-      assetBase: source.assetBase ?? null,
+    const begin = async (): Promise<void> => {
+      const params = resolveMotionParams(source.manifest, overlay.params)
+      const fontId = source.manifest.fontFamily ?? DEFAULT_FONT_ID
+      let font: { family: string; bytes: ArrayBuffer } | null = null
+      let fallbackFamily: string | null = null
+      const reader = this.options.fontReader
+      if (reader) {
+        try {
+          const resource = await loadProjectFontResource(fontId, reader)
+          const texts: string[] = []
+          for (const def of source.manifest.contentParams) {
+            const value = params[def.key]
+            if (typeof value === 'string') texts.push(value)
+            else if (Array.isArray(value)) {
+              for (const item of value) if (typeof item === 'string') texts.push(item)
+            }
+          }
+          const missing: string[] = []
+          for (const text of texts) {
+            for (const char of missingTextCodePoints(resource.coverage, text)) {
+              if (!missing.includes(char)) missing.push(char)
+            }
+          }
+          if (missing.length > 0) {
+            throw new Error(
+              `Project font "${fontId}" has no glyph for ${describeMissingGlyphs(missing)}`,
+            )
+          }
+          const copy = resource.bytes.slice()
+          font = { family: projectFontAlias(resource.id), bytes: copy.buffer as ArrayBuffer }
+        } catch (error) {
+          if (!this.options.allowFontFallback) {
+            throw new MotionFailureError(
+              error instanceof Error ? error.message : String(error),
+              'component-error',
+              'mount',
+            )
+          }
+          const message = error instanceof Error ? error.message : String(error)
+          this.options.onFailure?.({
+            overlayId: overlay.id,
+            componentId,
+            message,
+            kind: 'font-fallback',
+            stage: 'mount',
+          })
+          fallbackFamily = timelineFontCss(fontId)
+        }
+      }
+      initTimer = setTimeout(() => {
+        failAll(new MotionFailureError('motion mount timed out', 'mount-timeout', 'mount'))
+      }, this.options.initTimeoutMs ?? 3000)
+      worker.postMessage(
+        {
+          type: 'init',
+          width: this.options.width,
+          height: this.options.height,
+          params,
+          seed: overlay.seed ?? 0,
+          assetBase: source.assetBase ?? null,
+          ...(font ? { font } : {}),
+          ...(fallbackFamily ? { fontFamily: fallbackFamily } : {}),
+        },
+        font ? [font.bytes] : [],
+      )
+    }
+    void begin().catch((error: unknown) => {
+      clearTimeout(initTimer)
+      failAll(failureOf(error))
     })
     return entry
   }

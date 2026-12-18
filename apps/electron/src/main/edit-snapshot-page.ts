@@ -27,6 +27,10 @@ import {
   MotionHost,
   type MotionComponentSource,
 } from '../../../../packages/shared/src/timeline/motion-host'
+import {
+  ensureTimelineFonts,
+  loadedFontFamilyCss,
+} from '../../../../packages/shared/src/timeline/font-loader'
 
 export interface SnapshotJob {
   /** Absolute source paths — a project-relative path cannot be read from here. */
@@ -41,6 +45,8 @@ export interface SnapshotJob {
   maxEdge?: number
   /** Motion component sources referenced by `overlays`. */
   motionComponents?: Record<string, MotionComponentSource>
+  /** Absolute directory holding the project's font files (`<id>.ttf` / `<id>.otf`). */
+  fontDirectory?: string
 }
 
 export interface SnapshotAnswer {
@@ -97,6 +103,15 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
   if (!ctx) return { ok: false, message: 'this window has no 2d canvas' }
   ctx.fillStyle = '#000'
   ctx.fillRect(0, 0, width, height)
+
+  try {
+    await ensureTimelineFonts(job.overlays, {
+      fontDirectory: job.fontDirectory ?? '',
+      readFile: (path) => bytesOf(path),
+    })
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
+  }
 
   const sinks = new Map<string, Promise<VideoSampleSink | null>>()
   const bitmaps = new Map<string, Promise<ImageBitmap | null>>()
@@ -184,6 +199,10 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
             width,
             height,
             components: job.motionComponents!,
+            fontReader: {
+              fontDirectory: job.fontDirectory ?? '',
+              readFile: (path) => bytesOf(path),
+            },
             onFailure: ({ componentId, kind, message }) => {
               const line = `motion ${componentId} (${kind}): ${message}`
               if (!warnings.includes(line)) warnings.push(line)
@@ -226,6 +245,7 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
             )
           : null,
       ...(motionOf ? { motionOf } : {}),
+      fontFamilyOf: loadedFontFamilyCss,
     })
   } catch (error) {
     motionHostRef.current?.dispose()

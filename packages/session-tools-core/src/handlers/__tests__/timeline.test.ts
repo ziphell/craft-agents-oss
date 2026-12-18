@@ -3250,6 +3250,68 @@ describe('timeline_tool check and vocabulary', () => {
     expect(issue.hint).toContain('another track')
   })
 
+  test('check validates project font files and glyph coverage without rendering', async () => {
+    /** Minimal TrueType file with one format-12 Unicode cmap. */
+    const makeFont = (groups: Array<[number, number, number]>): Buffer => {
+      const subtable = 16 + groups.length * 12
+      const cmapLength = 12 + subtable
+      const buffer = Buffer.alloc(28 + cmapLength)
+      buffer.writeUInt32BE(0x00010000, 0)
+      buffer.writeUInt16BE(1, 4)
+      buffer.write('cmap', 12, 'ascii')
+      buffer.writeUInt32BE(28, 20)
+      buffer.writeUInt32BE(cmapLength, 24)
+      buffer.writeUInt16BE(1, 30)
+      buffer.writeUInt16BE(3, 32)
+      buffer.writeUInt16BE(10, 34)
+      buffer.writeUInt32BE(12, 36)
+      const sub = 40
+      buffer.writeUInt16BE(12, sub)
+      buffer.writeUInt32BE(subtable, sub + 4)
+      buffer.writeUInt32BE(groups.length, sub + 12)
+      groups.forEach(([start, end, glyph], index) => {
+        const at = sub + 16 + index * 12
+        buffer.writeUInt32BE(start, at)
+        buffer.writeUInt32BE(end, at + 4)
+        buffer.writeUInt32BE(glyph, at + 8)
+      })
+      return buffer
+    }
+
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_overlay', overlay: { kind: 'text', text: '你好', start: 0, duration: 2 } },
+        ]),
+      ],
+    })
+    const fontsDir = join(timelinesOf(), 'fonts')
+    mkdirSync(fontsDir, { recursive: true })
+
+    const missing = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'check --json' })))
+    expect(missing.ok).toBe(false)
+    const missingFont = missing.issues.find((item: { code: string }) => item.code === 'missing-font')
+    expect(missingFont?.path).toBe('fonts/noto-sans-sc')
+    expect(missingFont?.hint).toContain('timelines/fonts/')
+
+    // A font covering 你 but not 好 must be reported as a missing glyph, not a fallback.
+    writeFileSync(join(fontsDir, 'noto-sans-sc.ttf'), makeFont([[0x4f60, 0x4f60, 10]]))
+    const gap = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'check --json' })))
+    expect(gap.ok).toBe(false)
+    expect(gap.issues.some((item: { code: string }) => item.code === 'missing-font')).toBe(false)
+    const glyph = gap.issues.find((item: { code: string }) => item.code === 'missing-glyph')
+    expect(glyph?.message).toContain('U+597D')
+    expect(glyph?.path).toContain('style.fontFamily')
+
+    writeFileSync(join(fontsDir, 'noto-sans-sc.ttf'), makeFont([[0x4f60, 0x597d, 10]]))
+    const clean = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'check --json' })))
+    expect(clean.ok).toBe(true)
+    expect(clean.issues.some((item: { code: string }) => item.code === 'missing-glyph')).toBe(false)
+  })
+
   test('writes refuse items that overlap on the same track', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
     const addTwo = await handleTimelineTool(ctx(project), {
@@ -3367,7 +3429,7 @@ describe('timeline_tool check and vocabulary', () => {
       category: 'label',
     })
     expect(sticker.when).toContain('贴纸')
-    expect(sticker.requiresFont).toContain('Alibaba PuHuiTi 3.0')
+    expect(sticker.requiresFont).toContain('alibaba-puhuiti')
     expect(sticker.tags).toContain('促销')
 
     const subtitles = JSON.parse(

@@ -197,6 +197,7 @@ export interface TimelineSnapshotPageJob {
   height: number
   at: number
   maxEdge?: number
+  fontDirectory?: string
 }
 
 export interface TimelineSnapshotPageAnswer {

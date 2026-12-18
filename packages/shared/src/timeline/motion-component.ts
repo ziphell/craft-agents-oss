@@ -7,6 +7,8 @@
  * panel, the runtime and `timeline_tool check` — no fs, no DOM.
  */
 
+import { projectFontError, projectFontIdOf } from './fonts.ts'
+
 export type MotionParamType =
   | 'string'
   | 'multiline'
@@ -55,6 +57,8 @@ export interface MotionComponentManifest {
   three?: boolean
   defaultDuration?: number
   defaultBox?: MotionBox
+  /** Project font id the template draws text with (default noto-sans-sc); exposed to the component as `host.fontFamily`. */
+  fontFamily?: string
   /** Required: the content a person must be able to edit after delivery. */
   contentParams: MotionParamDefinition[]
   /** Optional controls for internal animation parameters. */
@@ -213,6 +217,25 @@ export function parseMotionComponentManifest(raw: unknown): MotionManifestResult
   if (value.three !== undefined) {
     if (typeof value.three === 'boolean') manifest.three = value.three
     else issues.push({ code: 'motion-three-invalid', path: 'three', message: 'three must be boolean.' })
+  }
+  if (value.fontFamily !== undefined) {
+    if (typeof value.fontFamily === 'string') {
+      const fontId = projectFontIdOf(value.fontFamily)
+      if (fontId) manifest.fontFamily = fontId
+      else
+        issues.push({
+          code: 'motion-font-invalid',
+          path: 'fontFamily',
+          message: projectFontError(value.fontFamily),
+          hint: 'Use a project font id and put its .ttf/.otf in timelines/fonts/.',
+        })
+    } else {
+      issues.push({
+        code: 'motion-font-invalid',
+        path: 'fontFamily',
+        message: 'fontFamily must be a project font id string.',
+      })
+    }
   }
   if (value.defaultDuration !== undefined) {
     const duration = Number(value.defaultDuration)

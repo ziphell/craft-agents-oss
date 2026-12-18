@@ -24,6 +24,11 @@ export interface CraftMotionHost {
    * Returns null when the path escapes the component folder or no base is available.
    */
   resolveAsset: (src: string) => string | null
+  /**
+   * CSS family of the project font loaded from component.json's `fontFamily` (default noto-sans-sc).
+   * Use it in `ctx.font`; it is the only family guaranteed to have the checked glyph set.
+   */
+  fontFamily: string | null
   /** Three.js namespace, present only when component.json declares `three: true`. */
   THREE?: unknown
 }

@@ -1,9 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 import {
   DEFAULT_FONT_FAMILY,
+  DEFAULT_FONT_ID,
   isRestrictedFontFamily,
+  projectFontAlias,
+  projectFontError,
+  projectFontIdOf,
+  requireProjectFont,
   restrictedFontError,
   safeFontOf,
+  timelineFontCss,
 } from '../fonts.ts'
 
 describe('font policy', () => {
@@ -59,9 +65,29 @@ describe('font policy', () => {
     expect(safeFontOf('阿里巴巴普惠体')?.id).toBe('alibaba-puhuiti')
     expect(safeFontOf('JetBrains Mono')?.category).toBe('mono')
     expect(safeFontOf('Noto Sans Mono')?.category).toBe('mono')
-    expect(DEFAULT_FONT_FAMILY).toContain('Noto Sans SC')
+    expect(DEFAULT_FONT_FAMILY).toBe('noto-sans-sc')
+    expect(DEFAULT_FONT_ID).toBe('noto-sans-sc')
     expect(restrictedFontError('微软雅黑')).toContain('微软雅黑')
     expect(restrictedFontError('微软雅黑')).toContain('restricted')
     expect(restrictedFontError('微软雅黑')).toContain('Noto Sans SC')
+  })
+
+  test('project font ids: defaults, canonical ids, single-family CSS and no system fallback', () => {
+    expect(projectFontIdOf('noto-sans-sc')).toBe('noto-sans-sc')
+    expect(projectFontIdOf('Noto Sans SC')).toBe('noto-sans-sc')
+    expect(projectFontIdOf('思源黑体')).toBe('noto-sans-sc')
+    expect(projectFontIdOf('smiley-sans')).toBe('smiley-sans')
+    expect(projectFontIdOf('sans-serif')).toBeUndefined()
+    expect(projectFontIdOf('Inter')).toBeUndefined()
+    expect(projectFontIdOf('Microsoft YaHei')).toBeUndefined()
+    expect(projectFontIdOf('Noto Sans SC, sans-serif')?.valueOf()).toBe('noto-sans-sc')
+
+    expect(() => requireProjectFont('Inter')).toThrow('project font id')
+    expect(projectFontError('Inter')).toContain('noto-sans-sc')
+    expect(timelineFontCss()).toBe('"Noto Sans SC"')
+    expect(timelineFontCss('noto-sans-sc')).toBe('"Noto Sans SC"')
+    expect(timelineFontCss()).not.toContain('sans-serif')
+    expect(projectFontAlias('smiley-sans')).toBe('CraftTimelineFont-smiley-sans')
+    expect(projectFontAlias('noto-sans-sc')).toBe('CraftTimelineFont-noto-sans-sc')
   })
 })

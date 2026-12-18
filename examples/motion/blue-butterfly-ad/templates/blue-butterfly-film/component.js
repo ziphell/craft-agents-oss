@@ -12,7 +12,7 @@
  */
 (function () {
   const TAU = Math.PI * 2
-  const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", system-ui, sans-serif'
+  let FONT = null
 
   const clamp = (value, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, value))
   const mix = (a, b, amount) => a + (b - a) * amount
@@ -238,6 +238,8 @@
       this.width = host.width
       this.height = host.height
       this.params = params
+      FONT = host.fontFamily
+      if (!FONT) throw new Error('project font is not loaded for this motion component')
       this.accent = parseHex(params.accent)
       this.glow = null
 

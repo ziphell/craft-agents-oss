@@ -9,7 +9,7 @@
  */
 (function () {
   const TAU = Math.PI * 2
-  const FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", system-ui, sans-serif'
+  let FONT = null
   // The sample overlay is cut to defaultDuration (2.4s); the exit animation matches that window.
   const DURATION = 2.4
 
@@ -89,6 +89,8 @@
       this.width = host.width
       this.height = host.height
       this.params = params
+      FONT = host.fontFamily
+      if (!FONT) throw new Error('project font is not loaded for this motion component')
       const rgb = parseHex(params.accent)
       const accentCss = `rgb(${rgb[0]},${rgb[1]},${rgb[2]})`
 

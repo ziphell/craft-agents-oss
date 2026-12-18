@@ -14,6 +14,7 @@ import {
   type MotionParamValue,
 } from './motion-component.ts'
 import { isBlendMode, type BlendMode } from './blend.ts'
+import { projectFontIdOf } from './fonts.ts'
 
 export type { MotionParamValue }
 
@@ -524,7 +525,12 @@ function normalizeStyle(raw: unknown): TextStyle | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const value = raw as Record<string, unknown>
   const style: TextStyle = {}
-  if (typeof value.fontFamily === 'string' && value.fontFamily.trim()) style.fontFamily = value.fontFamily.trim()
+  if (typeof value.fontFamily === 'string' && value.fontFamily.trim()) {
+    const raw = value.fontFamily.trim()
+    // Store the project font id (migrating catalog family names/aliases); unknown values stay as
+    // written so validation can name them instead of silently defaulting.
+    style.fontFamily = projectFontIdOf(raw) ?? raw
+  }
   const fontSize = finite(value.fontSize)
   if (fontSize !== undefined && fontSize > 0) style.fontSize = fontSize
   const fontWeight = finite(value.fontWeight)

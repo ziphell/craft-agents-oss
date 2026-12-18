@@ -40,6 +40,11 @@ export interface PreviewStageProps {
   onSelectOverlay: (id: string | null) => void
   /** Motion component frames, when the surface hosts them. */
   motionOf?: MotionFrameSource
+  /**
+   * CSS family resolver for project fonts: the loaded FontFace alias once `ensureTimelineFonts`
+   * succeeded, or the catalog family while previewing with a warning.
+   */
+  fontFamilyOf?: (family: string | undefined) => string
   /** A box being dragged on the picture: published live, committed when the gesture ends. */
   onOverlayBox?: (id: string, box: OverlayBox) => void
   onOverlayBoxEnd?: () => void
@@ -175,6 +180,7 @@ export function PreviewStage({
   motionOf,
   onOverlayBox,
   onOverlayBoxEnd,
+  fontFamilyOf,
 }: PreviewStageProps) {
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null)
   const hostRef = React.useRef<HTMLDivElement | null>(null)
@@ -235,6 +241,7 @@ export function PreviewStage({
         pictureOf,
         overlayPictureOf,
         ...(motionOf ? { motionOf } : {}),
+        ...(fontFamilyOf ? { fontFamilyOf } : {}),
       })
       if (token !== sequence.current) return
       const outlined =
@@ -246,7 +253,7 @@ export function PreviewStage({
       drawSelection(ctx, canvas, itemsOf(doc), time, outlined)
       pool.finish()
     })()
-  }, [doc, time, playing, urlOf, selectedOverlay, selectedOverlays, ready, motionOf])
+  }, [doc, time, playing, urlOf, selectedOverlay, selectedOverlays, ready, motionOf, fontFamilyOf])
 
   /** The selected overlay, when it is actually on screen at this moment. */
   const activeSelected = React.useMemo(() => {

@@ -222,6 +222,14 @@
       "types": "./src/timeline/fonts.ts",
       "import": "./src/timeline/fonts.ts"
     },
+    "./timeline/font-coverage": {
+      "types": "./src/timeline/font-coverage.ts",
+      "import": "./src/timeline/font-coverage.ts"
+    },
+    "./timeline/font-loader": {
+      "types": "./src/timeline/font-loader.ts",
+      "import": "./src/timeline/font-loader.ts"
+    },
     "./timeline/font-host": {
       "types": "./src/timeline/font-host.ts",
       "import": "./src/timeline/font-host.ts"

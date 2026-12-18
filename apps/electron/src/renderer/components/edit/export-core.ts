@@ -1,0 +1,950 @@
+/**
+ * Renders a cut — **not bound to the wall clock**.
+ *
+ * This is the difference between recording and encoding. `MediaRecorder` follows real time: a
+ * thirty-second cut takes thirty seconds, and every pause for loading the next source is written
+ * into the film. Here each frame is decoded from its source, drawn at the composition's own
+ * timestamp, and handed to `VideoEncoder` through MediaBunny — so the file's length is the
+ * timeline's own length, gaps included, and the export runs as fast as decoding allows.
+ *
+ * Sound is mixed, not captured: every audio-bearing clip (sound tracks, and the audio inside video
+ * clips) is decoded on demand and rendered in short chunks through `OfflineAudioContext`, with the
+ * same `start` / `in` / `duration` the document holds. The chunks go into one audio track. A cut
+ * with no decodable sound encodes silent.
+ *
+ * Two details are ported from OpenReel because they decide whether the result is right:
+ *
+ * - **codec probing** — `getFirstEncodableVideoCodec` / `getFirstEncodableAudioCodec` pick what
+ *   this machine can actually encode, instead of assuming H.264/AAC.
+ * - **AAC priming** — the encoder's delay is measured and written into the MP4's edit list, so the
+ *   sound starts where the picture does. See `edit-export-timing.ts`.
+ *
+ * Two doors drive the same renderer, so a film comes out the same wherever it was started:
+ *
+ * - the Electron hidden window (`apps/electron/src/main/edit-export-page.ts`, bundled separately
+ *   because it imports MediaBunny), whose bridge is the preload's `window.editExport`;
+ * - the Web UI tab (`browser-export.ts`), which reads sources from `/api/media` and writes the
+ *   file to the person's own disk.
+ *
+ * Either way the bridge supplies source bytes and receives output chunks with their absolute file
+ * offset (a muxer seeks — it does not only append), progress and, on failure, an error.
+ */
+
+import {
+  ALL_FORMATS,
+  AudioBufferSource,
+  AudioSampleSink,
+  CanvasSource,
+  CustomSource,
+  getFirstEncodableAudioCodec,
+  getFirstEncodableVideoCodec,
+  Input,
+  Mp4OutputFormat,
+  Output,
+  Quality,
+  QUALITY_HIGH,
+  StreamTarget,
+  VideoSampleSink,
+  WebMOutputFormat,
+  type AudioCodec,
+  type InputAudioTrack,
+  type VideoCodec,
+  type VideoSample,
+} from 'mediabunny'
+import { createMp3Encoder } from 'wasm-media-encoders'
+import { applyMp4AudioTiming, measureAacPriming } from '../../../main/edit-export-timing'
+import { automationGainAt, type VolumePoint } from '../../../../../../packages/shared/src/timeline/ducking'
+import {
+  clipSourceTime,
+  type BlendMode,
+  type ClipTransform,
+  type CropRect,
+  type EditMask,
+  type TransformKeyframe,
+  type TransitionKind,
+} from '../../../../../../packages/shared/src/timeline/document'
+import type { EditOverlay } from '../../../../../../packages/shared/src/timeline/overlay'
+import {
+  drawComposition,
+  type Picture,
+} from '../../../../../../packages/shared/src/timeline/canvas-compositor'
+import {
+  MotionHost,
+  type MotionComponentSource,
+} from '../../../../../../packages/shared/src/timeline/motion-host'
+import type { ClipEffect } from '../../../../../../packages/shared/src/timeline/effects'
+import type { AudioEffect } from '../../../../../../packages/shared/src/timeline/audio-effects'
+import { createAudioEffectChain } from '../../../../../../packages/shared/src/timeline/audio-effects-web'
+import {
+  MasteringMeter,
+  gateWindowCurve,
+  normalizationGain,
+} from '../../../../../../packages/shared/src/timeline/audio-mastering'
+import {
+  ensureTimelineFonts,
+  loadedFontFamilyCss,
+} from '../../../../../../packages/shared/src/timeline/font-loader'
+
+export interface ExportClip {
+  path: string
+  in: number
+  duration: number
+  /** Where this piece sits on the timeline. The render keeps the gaps. */
+  start: number
+  kind: 'video' | 'image' | 'audio'
+  /** Higher tracks cover lower ones when pictures overlap. */
+  track: number
+  /** 0..1; omitted means full. */
+  volume?: number
+  /** The clip's own sound is off — a detached audio clip is what plays instead. */
+  muted?: boolean
+  /** Seconds of fade at each end of the clip's sound. */
+  fadeIn?: number
+  fadeOut?: number
+  /** Volume keyframes inside the clip (ducking and hand-written automation). */
+  automation?: VolumePoint[]
+  /** Placement of the picture inside the composition. */
+  transform?: ClipTransform
+  /** 0..1; omitted means fully opaque. */
+  opacity?: number
+  /** Placement over time; when present it replaces `transform`/`opacity`. */
+  keyframes?: TransformKeyframe[]
+  /** A window onto the source, in fractions of its frame. */
+  crop?: CropRect
+  /** A held frame: the source time stays at `in`. */
+  freeze?: true
+  /** Colour grading; the same filter string the preview puts on the canvas. */
+  effect?: ClipEffect
+  /** Tone of this clip's own sound; the preview builds the same chain. */
+  audioEffect?: AudioEffect
+  /** Playback speed; the picture and its sound both run at this rate. */
+  speed?: number
+  /** How the picture blends with what is below it; omitted means normal. */
+  blendMode?: BlendMode
+  /** The transition that brings this clip in from the clip immediately before it. */
+  transition?: { kind: TransitionKind; duration: number }
+  /** The track is hidden: its sound is mixed, its picture is not drawn. */
+  hidden?: boolean
+  /** Shape masks over this clip, applied after its transform. */
+  masks?: EditMask[]
+}
+
+export interface ExportJob {
+  clips: ExportClip[]
+  /** Subtitles, styled text and picture-in-picture boxes above the tracks. */
+  overlays: EditOverlay[]
+  width: number
+  height: number
+  fps: number
+  /** Delivery bitrate in bits per second; absent means `quality` decides. */
+  videoBitrate?: number
+  /** Named quality tier when no explicit bitrate was asked for. */
+  quality?: 'low' | 'medium' | 'high' | 'very-high'
+  /**
+   * `mp4` (H.264 + AAC), `webm` (VP9 + Opus), or `mp3` (sound only, LAME through WASM — a bare
+   * frame stream, so nothing is muxed). The caller names the file, so it picks this.
+   */
+  container: 'mp4' | 'webm' | 'mp3'
+  /**
+   * Mix the sound and write no picture — the same timeline, as an audio file (`.m4a` in an MP4
+   * container). The picture loop is skipped entirely, so the export costs only the audio render.
+   * `mp3` implies this: an MP3 cannot carry a picture.
+   */
+  audioOnly?: boolean
+  /** Motion component sources referenced by `overlays`. */
+  motionComponents?: Record<string, MotionComponentSource>
+  /** Absolute directory holding the project's font files (`<id>.ttf` / `<id>.otf`). */
+  fontDirectory?: string
+}
+
+/** Where source bytes come from and where the finished chunks go. */
+export interface ExportBridge {
+  sendChunk: (bytes: Uint8Array, position: number) => void
+  progress: (ratio: number) => void
+  readFile: (path: string) => Promise<Uint8Array<ArrayBuffer>>
+  fileSize: (path: string) => Promise<number>
+  readFileRange: (path: string, start: number, end: number) => Promise<Uint8Array>
+}
+
+/** The error a cancelled render throws, so a caller can tell cancel from failure. */
+export function exportAbortError(): Error {
+  const error = new Error('the export was cancelled')
+  error.name = 'AbortError'
+  return error
+}
+
+/**
+ * Decoded frames for one stream, read in order from a single decoder.
+ *
+ * Asking the sink for a timestamp one frame at a time (`getSample`) restarts a decoder from the
+ * nearest keyframe on every call — thirty-odd milliseconds a frame. `samples(start)` keeps one
+ * decoder streaming and yields the same frame for a timestamp (the last one at or before it,
+ * holding the edge frames), so a timeline that only moves forward costs one decode per frame.
+ */
+class VideoFrameReader {
+  private iterator: AsyncGenerator<VideoSample, void, unknown> | null = null
+  private current: VideoSample | null = null
+  private peek: VideoSample | null = null
+  private lastRequested = -Infinity
+  private ended = false
+
+  constructor(private readonly sink: VideoSampleSink) {}
+
+  async frameAt(time: number): Promise<VideoSample | null> {
+    if (time < this.lastRequested - 1e-6) {
+      // A stream that asks for an earlier moment starts over from there.
+      await this.reset()
+      this.lastRequested = time
+    } else {
+      this.lastRequested = Math.max(this.lastRequested, time)
+    }
+    if (!this.iterator) {
+      this.iterator = this.sink.samples(Math.max(0, time))
+      const first = await this.iterator.next()
+      if (first.done) {
+        this.ended = true
+        return null
+      }
+      this.current = first.value
+    }
+    // Hold the last frame at or before `time`: advance only while the next frame is not later.
+    while (!this.ended) {
+      if (!this.peek) {
+        const next = await this.iterator.next()
+        if (next.done) {
+          this.ended = true
+          break
+        }
+        this.peek = next.value
+      }
+      if (this.peek.timestamp <= time + 1e-6) {
+        this.current?.close()
+        this.current = this.peek
+        this.peek = null
+      } else {
+        break
+      }
+    }
+    // A stream whose first frame is still ahead of the requested moment has no frame there.
+    return this.current && this.current.timestamp <= time + 1e-6 ? this.current : null
+  }
+
+  async dispose(): Promise<void> {
+    await this.reset()
+  }
+
+  private async reset(): Promise<void> {
+    this.peek?.close()
+    this.peek = null
+    this.current?.close()
+    this.current = null
+    const iterator = this.iterator
+    this.iterator = null
+    this.ended = false
+    if (iterator) await iterator.return()
+  }
+}
+
+/** A still picture, as opposed to a clip with frames. */
+const STILL = /\.(png|jpe?g|webp|gif|avif|bmp|svg)$/i
+
+/**
+ * Why a source cannot be read, in words a caller can act on.
+ *
+ * MediaBunny's own message names the codec at best; what the caller needs is the file and the
+ * remedy. The decoder is Chromium's, so the limits are Chromium's: HEVC needs a hardware decoder
+ * and ProRes is not read at all.
+ */
+function undecodable(path: string, error: unknown): Error {
+  const why = error instanceof Error ? error.message : String(error)
+  return new Error(
+    `${path}: ${why}. Chromium reads H.264/VP9 and most MOV; HEVC needs a hardware decoder, ` +
+      'and ProRes is not supported — convert the source to H.264 MP4 and export again.',
+  )
+}
+
+/** The gain at a clip-relative moment: linear fade in, linear fade out, whichever is lower. */
+function fadeGainAt(
+  volume: number,
+  duration: number,
+  fadeIn: number,
+  fadeOut: number,
+  local: number,
+): number {
+  const inValue = fadeIn > 0 ? Math.min(1, Math.max(0, local / fadeIn)) : 1
+  const outValue = fadeOut > 0 ? Math.min(1, Math.max(0, (duration - local) / fadeOut)) : 1
+  return volume * Math.min(inValue, outValue)
+}
+
+/** How much of the timeline one audio render covers. Long cuts do not become one huge buffer. */
+const AUDIO_CHUNK_SECONDS = 15
+const SAMPLE_RATE = 48_000
+const CHANNELS = 2
+
+/**
+ * Render one flattened cut into whatever the bridge's `sendChunk` writes to.
+ *
+ * Shared by the Electron hidden window and the Web UI tab, so both doors encode the same frames
+ * with the same settings. A failure rejects; the caller reports it through its own door.
+ */
+export async function renderExportJob(
+  job: ExportJob,
+  bridge: ExportBridge,
+  options: { signal?: AbortSignal } = {},
+): Promise<void> {
+  const throwIfAborted = (): void => {
+    if (options.signal?.aborted) throw exportAbortError()
+  }
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(2, Math.round(job.width))
+  canvas.height = Math.max(2, Math.round(job.height))
+  const ctx = canvas.getContext('2d', { alpha: false })
+  if (!ctx) throw new Error('this window has no 2d canvas')
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  /** Sound only: the picture loop is empty, so no frame is ever drawn or encoded. */
+  const audioOnly = job.audioOnly === true || job.container === 'mp3'
+
+  const duration = Math.max(
+    job.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0),
+    job.overlays.reduce((end, overlay) => Math.max(end, overlay.start + overlay.duration), 0),
+  )
+  if (duration <= 0) throw new Error('this cut has no duration')
+  // Text is drawn only after every project font is loaded and proven to cover its glyphs; a
+  // missing font or glyph fails the export instead of falling back to a system font.
+  if (!audioOnly) {
+    await ensureTimelineFonts(job.overlays, {
+      fontDirectory: job.fontDirectory ?? '',
+      readFile: (absolutePath) => bridge.readFile(absolutePath),
+    })
+  }
+  const inputs: Input[] = []
+  /** Set once the muxer exists, so an aborted or failed render releases its encoders. */
+  let activeOutput: Output | null = null
+  let outputFinalized = false
+
+  try {
+    /** One MediaBunny input per source file, read in ranges instead of loaded whole. */
+    const mediaInputs = new Map<string, Promise<Input>>()
+    const inputOf = (path: string): Promise<Input> => {
+      const known = mediaInputs.get(path)
+      if (known) return known
+      const opening = (async () => {
+        const input = new Input({
+          formats: ALL_FORMATS,
+          source: new CustomSource({
+            getSize: () => bridge.fileSize(path),
+            read: (start, end) => bridge.readFileRange(path, start, end),
+            prefetchProfile: 'fileSystem',
+          }),
+        })
+        inputs.push(input)
+        return input
+      })()
+      mediaInputs.set(path, opening)
+      return opening
+    }
+
+    interface AudioTrackInfo {
+      track: InputAudioTrack
+      sampleRate: number
+      channels: number
+      /** Source duration from the container metadata, when it says. */
+      duration: number | null
+    }
+    const audioTracks = new Map<string, Promise<AudioTrackInfo | null>>()
+    const audioInfoOf = (path: string): Promise<AudioTrackInfo | null> => {
+      const known = audioTracks.get(path)
+      if (known) return known
+      const opening = (async (): Promise<AudioTrackInfo | null> => {
+        try {
+          const input = await inputOf(path)
+          const track = await input.getPrimaryAudioTrack()
+          if (!track || !(await track.canDecode())) return null
+          const [sampleRate, channels, duration] = await Promise.all([
+            track.getSampleRate(),
+            track.getNumberOfChannels(),
+            track.getDurationFromMetadata().catch(() => null),
+          ])
+          if (!(sampleRate > 0) || !(channels > 0)) return null
+          return { track, sampleRate, channels, duration }
+        } catch {
+          // A source without a decodable audio track is silent, not a failed export.
+          return null
+        }
+      })()
+      audioTracks.set(path, opening)
+      return opening
+    }
+
+    const mastering = new Map<string, Promise<{ gain: number; gate: Float32Array } | null>>()
+    /** Loudness and gate curve, measured once in a streaming pass only if an effect asks for it. */
+    const masteringOf = (path: string): Promise<{ gain: number; gate: Float32Array } | null> => {
+      const known = mastering.get(path)
+      if (known) return known
+      const opening = (async () => {
+        const info = await audioInfoOf(path)
+        if (!info) return null
+        try {
+          const meter = new MasteringMeter(info.sampleRate)
+          for await (const sample of new AudioSampleSink(info.track).samples()) {
+            try {
+              const frames = sample.numberOfFrames
+              if (frames <= 0) continue
+              const channels = Array.from({ length: sample.numberOfChannels }, (_, index) => {
+                const plane = new Float32Array(frames)
+                sample.copyTo(plane, { planeIndex: index, format: 'f32-planar' })
+                return plane
+              })
+              meter.add(channels, Math.round(sample.timestamp * info.sampleRate))
+            } finally {
+              sample.close()
+            }
+          }
+          const { rms, gate } = meter.finish()
+          return { gain: normalizationGain(rms), gate }
+        } catch {
+          return null
+        }
+      })()
+      mastering.set(path, opening)
+      return opening
+    }
+
+    /** Decode just the decoded-audio span `[start, end)` of a source, at its native sample rate. */
+    const audioSegmentOf = async (
+      path: string,
+      start: number,
+      end: number,
+    ): Promise<AudioBuffer | null> => {
+      if (!(end > start)) return null
+      const info = await audioInfoOf(path)
+      if (!info) return null
+      const rate = info.sampleRate
+      const length = Math.max(1, Math.ceil((end - start) * rate))
+      try {
+        const segment = new AudioBuffer({ length, numberOfChannels: info.channels, sampleRate: rate })
+        let wrote = false
+        for await (const sample of new AudioSampleSink(info.track).samples(Math.max(0, start), end)) {
+          try {
+            const frames = sample.numberOfFrames
+            if (frames <= 0 || sample.sampleRate !== rate) continue
+            const sampleStart = sample.timestamp
+            const sampleEnd = sampleStart + frames / rate
+            const lo = Math.max(start, 0, sampleStart)
+            const hi = Math.min(end, sampleEnd)
+            if (hi <= lo) continue
+            const sourceOffset = Math.round((lo - sampleStart) * rate)
+            const destOffset = Math.round((lo - start) * rate)
+            const count = Math.min(
+              Math.round((hi - lo) * rate),
+              frames - sourceOffset,
+              length - destOffset,
+            )
+            if (count <= 0) continue
+            for (let channel = 0; channel < Math.min(info.channels, sample.numberOfChannels); channel += 1) {
+              const plane = new Float32Array(count)
+              sample.copyTo(plane, {
+                planeIndex: channel,
+                format: 'f32-planar',
+                frameOffset: sourceOffset,
+                frameCount: count,
+              })
+              segment.copyToChannel(plane, channel, destOffset)
+            }
+            wrote = true
+          } finally {
+            sample.close()
+          }
+        }
+        return wrote ? segment : null
+      } catch {
+        return null
+      }
+    }
+
+    // ── Sound: decode each chunk's range on demand, then mix in chunks ───────────────────────
+    /** One sound source on the timeline: a clip's own audio, or a picture-in-picture's. */
+    interface Sound {
+      path: string
+      start: number
+      in: number
+      duration: number
+      volume: number
+      fadeIn: number
+      fadeOut: number
+      automation?: VolumePoint[]
+      audioEffect?: AudioEffect
+      speed: number
+    }
+    const sounds: Sound[] = [
+      ...job.clips
+        .filter((clip) => clip.kind !== 'image' && !clip.muted && (clip.volume ?? 1) > 0)
+        .map((clip) => ({
+          path: clip.path,
+          start: clip.start,
+          in: clip.in,
+          duration: clip.duration,
+          volume: Math.min(1, Math.max(0, clip.volume ?? 1)),
+          fadeIn: Math.max(0, clip.fadeIn ?? 0),
+          fadeOut: Math.max(0, clip.fadeOut ?? 0),
+          speed: Math.min(100, Math.max(0.1, clip.speed ?? 1)),
+          ...(clip.automation?.length ? { automation: clip.automation } : {}),
+          ...(clip.audioEffect ? { audioEffect: clip.audioEffect } : {}),
+        })),
+      // A picture-in-picture carries sound only when it says so; the panel keeps it silent by
+      // default, so an added box never talks over the picture unexpectedly.
+      ...job.overlays
+        .filter(
+          (overlay) =>
+            overlay.kind === 'media' &&
+            !!overlay.src &&
+            !STILL.test(overlay.src) &&
+            overlay.muted === false &&
+            (overlay.volume ?? 1) > 0,
+        )
+        .map((overlay) => ({
+          path: overlay.src!,
+          start: overlay.start,
+          in: overlay.in ?? 0,
+          duration: overlay.duration,
+          volume: Math.min(1, Math.max(0, overlay.volume ?? 1)),
+          fadeIn: 0,
+          fadeOut: 0,
+          speed: 1,
+        })),
+    ]
+    // Sound is rendered only after the encoder is ready: short chunks go into the audio track, so
+    // neither a long cut nor a long source is ever held as one giant buffer.
+    let audioFrames = 0
+    // A high playback speed consumes more source seconds per timeline second; shorten the chunk
+    // so one chunk never asks for more than half a minute of source audio.
+    const MAX_AUDIO_SOURCE_SECONDS = 30
+    const audioChunkSeconds = Math.max(
+      0.25,
+      Math.min(
+        AUDIO_CHUNK_SECONDS,
+        MAX_AUDIO_SOURCE_SECONDS / Math.max(1, ...sounds.map((sound) => sound.speed)),
+      ),
+    )
+
+    let hasAudibleSound = false
+    for (const sound of sounds) {
+      if (await audioInfoOf(sound.path)) {
+        hasAudibleSound = true
+        break
+      }
+    }
+    if (audioOnly && !hasAudibleSound) {
+      throw new Error('This cut has no sound to export — unmute a clip or add audio first.')
+    }
+
+    /**
+     * One short slice of the mix, rendered offline.
+     *
+     * Shared by both audio paths: the muxed track (MP4/WebM) and the bare MP3 stream, so a change
+     * to gain, effect or speed reaches both.
+     */
+    const renderSoundChunk = async (start: number, length: number): Promise<AudioBuffer> => {
+      throwIfAborted()
+      const offline = new OfflineAudioContext(
+        CHANNELS,
+        Math.max(1, Math.ceil(length * SAMPLE_RATE)),
+        SAMPLE_RATE,
+      )
+      for (const sound of sounds) {
+        const from = Math.max(sound.start, start)
+        const to = Math.min(sound.start + sound.duration, start + length)
+        if (to <= from) continue
+        const info = await audioInfoOf(sound.path)
+        if (!info) continue
+        const offset = Math.max(0, sound.in + (from - sound.start) * sound.speed)
+        const requested = to - from
+        const playable =
+          info.duration !== null
+            ? Math.min(requested, Math.max(0, (info.duration - offset) / sound.speed))
+            : requested
+        if (playable <= 0.01) continue
+        const segment = await audioSegmentOf(sound.path, offset, offset + playable * sound.speed)
+        if (!segment) continue
+        const actualPlayable = Math.min(playable, segment.duration / sound.speed)
+        if (actualPlayable <= 0.01) continue
+
+        const gain = offline.createGain()
+        const levelAt = (time: number) =>
+          fadeGainAt(sound.volume, sound.duration, sound.fadeIn, sound.fadeOut, time - sound.start) *
+          automationGainAt(sound.automation, time - sound.start)
+        gain.gain.setValueAtTime(levelAt(from), from - start)
+        // Fade edges and keyframes inside this chunk become ramp targets; a chunk boundary
+        // re-schedules the level, so the envelope is continuous across pieces.
+        if (sound.fadeIn > 0 || sound.fadeOut > 0 || sound.automation?.length) {
+          const edges = [
+            sound.start + sound.fadeIn,
+            sound.start + sound.duration - sound.fadeOut,
+            ...(sound.automation ?? []).map((point) => sound.start + point.time),
+          ]
+            .filter((time) => time > from && time < to)
+            .sort((left, right) => left - right)
+          for (const time of edges) {
+            gain.gain.linearRampToValueAtTime(levelAt(time), time - start)
+          }
+        }
+        gain.connect(offline.destination)
+        const node = offline.createBufferSource()
+        node.buffer = segment
+        // Varispeed, the same as the preview: the pitch follows the speed.
+        node.playbackRate.value = sound.speed
+        // The tone chain sits between the source and the gain stage, exactly as in the preview.
+        const chain = createAudioEffectChain(offline, sound.audioEffect)
+        node.connect(chain.input)
+        let tail: AudioNode = chain.output
+        const needsMastering =
+          sound.audioEffect?.denoise === true || sound.audioEffect?.normalize === true
+        const mastered = needsMastering ? await masteringOf(sound.path) : null
+        let gate: GainNode | undefined
+        if (sound.audioEffect?.denoise === true && mastered) {
+          gate = offline.createGain()
+          tail.connect(gate)
+          tail = gate
+        }
+        if (sound.audioEffect?.normalize === true && mastered) {
+          const makeup = offline.createGain()
+          makeup.gain.value = mastered.gain
+          tail.connect(makeup)
+          tail = makeup
+        }
+        tail.connect(gain)
+        if (gate && mastered) {
+          gate.gain.setValueCurveAtTime(
+            gateWindowCurve(
+              mastered.gate,
+              offset,
+              offset + actualPlayable * sound.speed,
+              actualPlayable,
+            ),
+            from - start,
+            actualPlayable,
+          )
+        }
+        // The segment starts where `offset` points, so its own offset is zero; `duration` is in
+        // the buffer's own seconds, so a speeded clip asks for `playable × speed` of source.
+        node.start(from - start, 0, actualPlayable * sound.speed)
+      }
+      return offline.startRendering()
+    }
+
+    // ── MP3: a bare frame stream, so LAME writes the file directly ────────────────────────────
+    // No muxer is involved: each encoded frame is appended at its own offset.
+    if (job.container === 'mp3') {
+      const encoder = await createMp3Encoder()
+      encoder.configure({ sampleRate: SAMPLE_RATE, channels: CHANNELS, bitrate: 128 })
+      let position = 0
+      const write = (bytes: Uint8Array): void => {
+        if (bytes.length === 0) return
+        // The encoder owns the view it returns; copy before the next call replaces it.
+        const copy = bytes.slice()
+        bridge.sendChunk(copy, position)
+        position += copy.length
+      }
+      for (let start = 0; start < duration; start += audioChunkSeconds) {
+        throwIfAborted()
+        const length = Math.min(audioChunkSeconds, duration - start)
+        const chunk = await renderSoundChunk(start, length)
+        const left = chunk.getChannelData(0)
+        const right = chunk.numberOfChannels > 1 ? chunk.getChannelData(1) : left
+        write(encoder.encode([left, right]))
+        bridge.progress(((start + length) / duration) * 0.98)
+      }
+      write(encoder.finalize())
+      bridge.progress(1)
+      return
+    }
+
+    // ── Container, and what this machine can encode into it ──────────────────────────────────
+    // A holder rather than a plain `let`: the callback runs inside the muxer, and TypeScript's
+    // control-flow narrowing would otherwise think this stays null after `finalize()`.
+    const movie: { current: { bytes: Uint8Array; position: number } | null } = { current: null }
+    const format =
+      job.container === 'webm'
+        ? new WebMOutputFormat()
+        : new Mp4OutputFormat({
+            fastStart: false,
+            onMoov: (bytes, position) => {
+              movie.current = { bytes, position }
+            },
+          })
+
+    // Preference order first, then anything else the format can mux — this is the same “probe,
+    // never assume” rule OpenReel uses, so a machine without H.264 still exports.
+    const videoPreference = job.container === 'webm' ? ['vp9', 'vp8', 'av1'] : ['avc', 'hevc', 'av1', 'vp9']
+    const supportedVideo = format.getSupportedVideoCodecs()
+    const videoCandidates = [
+      ...(videoPreference.filter((codec) => supportedVideo.includes(codec as VideoCodec)) as VideoCodec[]),
+      ...supportedVideo.filter((codec) => !videoPreference.includes(codec)),
+    ]
+    // An explicit bitrate is a promise about the file; a tier is a promise about the look.
+    // `preferBitrate` keeps a named tier predictable instead of silently switching to a quantizer.
+    const videoQuality =
+      job.videoBitrate !== undefined
+        ? new Quality({ bitrate: job.videoBitrate })
+        : job.quality
+          ? new Quality({ quality: job.quality, preferBitrate: true })
+          : QUALITY_HIGH
+    // An audio-only job never asks the machine for a picture codec.
+    let videoCodec: VideoCodec | null = null
+    if (!audioOnly) {
+      videoCodec = await getFirstEncodableVideoCodec(videoCandidates, {
+        width: canvas.width,
+        height: canvas.height,
+        frameRate: job.fps,
+        quality: videoQuality,
+      })
+      if (!videoCodec) {
+        throw new Error(
+          `This machine cannot encode ${job.container.toUpperCase()} at ${canvas.width}×${canvas.height}. Try WebM.`,
+        )
+      }
+    }
+
+    let audioCodec: AudioCodec | null = null
+    if (hasAudibleSound) {
+      const audioPreference = job.container === 'webm' ? ['opus', 'vorbis', 'aac', 'mp3'] : ['aac', 'mp3', 'opus', 'vorbis']
+      const supportedAudio = format.getSupportedAudioCodecs() as AudioCodec[]
+      const audioCandidates = [
+        ...(audioPreference.filter((codec) => supportedAudio.includes(codec as AudioCodec)) as AudioCodec[]),
+        ...supportedAudio.filter((codec) => !audioPreference.includes(codec)),
+      ]
+      audioCodec = await getFirstEncodableAudioCodec(audioCandidates, {
+        numberOfChannels: CHANNELS,
+        sampleRate: SAMPLE_RATE,
+        quality: QUALITY_HIGH,
+      })
+      if (!audioCodec) {
+        throw new Error(`This machine cannot encode audio for ${job.container.toUpperCase()}.`)
+      }
+    }
+
+    // AAC priming is a property of this machine's encoder. A probe that cannot verify itself
+    // only costs the correction, not the export.
+    let audioPriming: number | null = null
+    if (audioCodec === 'aac' && job.container !== 'webm') {
+      try {
+        audioPriming = await measureAacPriming({ sampleRate: SAMPLE_RATE, channels: CHANNELS })
+      } catch (error) {
+        console.warn('[edit-export] audio priming could not be measured:', error)
+      }
+    }
+
+    // ── Picture: one frame per output moment ──────────────────────────────────────────────────
+    // An audio-only job renders no frames at all; the loop below is simply empty.
+    const frames = audioOnly ? 0 : Math.max(1, Math.ceil(duration * job.fps))
+
+    // ── Output: sound is submitted before the first frame, as OpenReel does ───────────────────
+    const writable = new WritableStream<{ type: 'write'; data: Uint8Array; position: number }>({
+      write(chunk) {
+        bridge.sendChunk(chunk.data, chunk.position)
+      },
+    })
+    const output = new Output({
+      format,
+      target: new StreamTarget(writable, { chunked: true }),
+    })
+    activeOutput = output
+    const videoSource = videoCodec
+      ? new CanvasSource(canvas, { codec: videoCodec, quality: videoQuality })
+      : null
+    const audioSource = audioCodec
+      ? new AudioBufferSource({ codec: audioCodec, quality: QUALITY_HIGH })
+      : null
+    if (videoSource) output.addVideoTrack(videoSource, { frameRate: job.fps })
+    if (audioSource) output.addAudioTrack(audioSource)
+    await output.start()
+
+    if (audioSource) {
+      // Sound first, as OpenReel's backend does: the muxer sees the audio track complete before
+      // the first picture frame.
+      for (let start = 0; start < duration; start += audioChunkSeconds) {
+        throwIfAborted()
+        const length = Math.min(audioChunkSeconds, duration - start)
+        const chunk = await renderSoundChunk(start, length)
+        await audioSource.add(chunk)
+        audioFrames += chunk.length
+        // With no picture to follow, the mix is the whole export.
+        bridge.progress(
+          audioOnly ? ((start + length) / duration) * 0.98 : 0.01 + ((start + length) / duration) * 0.04,
+        )
+      }
+    }
+
+    const frame = 1 / Math.max(1, job.fps)
+    const sinks = new Map<string, Promise<VideoSampleSink | null>>()
+    const bitmaps = new Map<string, Promise<ImageBitmap | null>>()
+    const readers = new Map<object, Promise<VideoFrameReader | null>>()
+    const openReaders = new Set<VideoFrameReader>()
+
+    const sinkOf = (path: string): Promise<VideoSampleSink | null> => {
+      const known = sinks.get(path)
+      if (known) return known
+      const opening = (async () => {
+        try {
+          const input = await inputOf(path)
+          const track = await input.getPrimaryVideoTrack()
+          return track ? new VideoSampleSink(track) : null
+        } catch (error) {
+          throw undecodable(path, error)
+        }
+      })()
+      sinks.set(path, opening)
+      return opening
+    }
+
+    const bitmapOf = (path: string): Promise<ImageBitmap | null> => {
+      const known = bitmaps.get(path)
+      if (known) return known
+      const opening = (async () => {
+        try {
+          return await createImageBitmap(new Blob([await bridge.readFile(path)]))
+        } catch (error) {
+          throw undecodable(path, error)
+        }
+      })()
+      bitmaps.set(path, opening)
+      return opening
+    }
+
+    const imagePicture = async (path: string): Promise<Picture | null> => {
+      const bitmap = await bitmapOf(path)
+      return bitmap
+        ? {
+            width: bitmap.width,
+            height: bitmap.height,
+            draw: (target, x, y, width, height) => target.drawImage(bitmap, x, y, width, height),
+          }
+        : null
+    }
+
+    /** One stream's frame reader: the clip or overlay object itself is the stream's identity. */
+    const readerFor = (owner: object, path: string): Promise<VideoFrameReader | null> => {
+      const known = readers.get(owner)
+      if (known) return known
+      const opening = (async () => {
+        const sink = await sinkOf(path)
+        if (!sink) return null
+        const reader = new VideoFrameReader(sink)
+        openReaders.add(reader)
+        return reader
+      })()
+      readers.set(owner, opening)
+      return opening
+    }
+
+    /** One decoded frame as a `Picture`, so the shared compositor can paint it. */
+    const videoPicture = async (owner: object, path: string, sourceTime: number): Promise<Picture | null> => {
+      const reader = await readerFor(owner, path)
+      const sample = reader ? await reader.frameAt(sourceTime) : null
+      if (!sample) return null
+      return {
+        width: sample.displayWidth,
+        height: sample.displayHeight,
+        draw: (target, x, y, width, height) => sample.draw(target, x, y, width, height),
+      }
+    }
+
+    const motionHostRef: { current: MotionHost | null } = { current: null }
+    const motionOf = job.motionComponents
+      ? async (overlay: EditOverlay, local: number): Promise<Picture | null> => {
+          if (!motionHostRef.current) {
+            motionHostRef.current = new MotionHost({
+              width: canvas.width,
+              height: canvas.height,
+              components: job.motionComponents!,
+              fontReader: {
+                fontDirectory: job.fontDirectory ?? '',
+                readFile: (absolutePath) => bridge.readFile(absolutePath),
+              },
+              onFailure: ({ componentId, kind, message }) => {
+                console.warn(`[edit-export] motion ${componentId} (${kind}): ${message}`)
+              },
+            })
+          }
+          return motionHostRef.current.frame(
+            {
+              id: overlay.id,
+              componentId: overlay.componentId,
+              params: overlay.params,
+              seed: overlay.seed,
+            },
+            local,
+          )
+        }
+      : undefined
+
+    try {
+      for (let index = 0; index < frames; index += 1) {
+        throwIfAborted()
+        const time = index / job.fps
+        // The same painter the preview uses; only where a frame comes from differs.
+        await drawComposition({
+          ctx,
+          canvas,
+          clips: job.clips,
+          overlays: job.overlays,
+          time,
+          pictureOf: (clip, local) =>
+            clip.kind === 'image'
+              ? imagePicture(clip.path)
+              : videoPicture(clip, clip.path, clipSourceTime(clip, local)),
+          overlayPictureOf: (overlay, local) => {
+            if (!overlay.src) return null
+            const sourceTime = (overlay.in ?? 0) + local
+            return STILL.test(overlay.src)
+              ? imagePicture(overlay.src)
+              : videoPicture(overlay, overlay.src, sourceTime)
+          },
+          ...(motionOf ? { motionOf } : {}),
+          fontFamilyOf: loadedFontFamilyCss,
+        })
+
+        // `add` resolving is the backpressure signal: it waits until the encoder and the muxer are
+        // ready for another frame, so a long export does not pile up frames in memory.
+        if (videoSource) await videoSource.add(time, frame)
+        bridge.progress(0.05 + ((index + 1) / frames) * 0.95)
+      }
+    } finally {
+      motionHostRef.current?.dispose()
+      await Promise.allSettled([...openReaders].map((reader) => reader.dispose()))
+      const loadedBitmaps = await Promise.allSettled([...bitmaps.values()])
+      for (const loaded of loadedBitmaps) {
+        if (loaded.status === 'fulfilled') loaded.value?.close()
+      }
+    }
+
+    videoSource?.close()
+    audioSource?.close()
+    await output.finalize()
+    outputFinalized = true
+
+    // The MP4 was written with the encoder's own delay; tell players to skip it.
+    if (audioPriming !== null && movie.current && audioFrames > 0) {
+      try {
+        const corrected = applyMp4AudioTiming(movie.current.bytes, audioPriming, SAMPLE_RATE, audioFrames)
+        bridge.sendChunk(corrected, movie.current.position)
+      } catch (error) {
+        console.warn('[edit-export] audio timing could not be corrected:', error)
+      }
+    }
+
+    bridge.progress(1)
+  } finally {
+    if (activeOutput && !outputFinalized) {
+      await activeOutput.cancel().catch(() => undefined)
+    }
+    for (const input of inputs) {
+      try {
+        input.dispose()
+      } catch {
+        /* already released with the page */
+      }
+    }
+  }
+}

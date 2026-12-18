@@ -164,8 +164,15 @@ import {
   SAFE_FONTS,
   installedFamilyOf,
   isRestrictedFontFamily,
+  projectFontError,
+  projectFontIdOf,
   restrictedFontError,
 } from '@craft-agent/shared/timeline/fonts'
+import {
+  describeMissingGlyphs,
+  missingTextCodePoints,
+  readFontCoverage,
+} from '@craft-agent/shared/timeline/font-coverage'
 import { timelineFontProbe } from '@craft-agent/shared/timeline/font-host'
 import { timelineTranscriber } from '@craft-agent/shared/timeline/transcribe-host'
 import { timelineSynthesizer } from '@craft-agent/shared/timeline/synth-host'
@@ -346,9 +353,10 @@ const HELP = [
   '  Latin word, no closing punctuation at a line start), captions and the subtitle preset at',
   '  most 2 lines, font shrinking from the declared size down to 60% only when the box cannot',
   '  hold the text. Write full sentences and pick a box/style; do not hand-wrap lines.',
-  '  fontFamily must be a commercial-safe installed font; default 思源黑体 (Noto Sans SC), also',
-  '  阿里巴巴普惠体, 得意黑, 霞鹜文楷…; proprietary fonts (微软雅黑, 苹方, 方正, 汉仪…) are',
-  '  refused on writes and reported by `check` as `restricted-font`. Run `fonts` for installed ones.',
+  '  fontFamily must be a project font id from `fonts` (default noto-sans-sc); system fonts, CSS',
+  '  stacks and generic families are refused on writes and reported by `check`. Font files live at',
+  '  <workspace>/timelines/fonts/<id>.ttf (or .otf); preview and export refuse to render text when',
+  '  the font file is missing or lacks a glyph, instead of falling back to a system font.',
   '',
   'Time',
   '  Times are seconds (float), never frames. A batch snaps timeline values — clip start,',
@@ -539,12 +547,12 @@ const HELP_DETAIL = [
   'lines; the font shrinks from `style.fontSize` down to 60% only when the box cannot hold the',
   'text, and past that the last line is ellipsized. Preview, snapshot and export share this, so',
   'write whole sentences and choose the box/font rather than hand-inserting line breaks.',
-  '`fontFamily` accepts installed commercial-safe fonts; 思源黑体 / Noto Sans SC is the default,',
-  'and 阿里巴巴普惠体 / Alibaba PuHuiTi, 得意黑 / Smiley Sans, 霞鹜文楷 / LXGW WenKai are also',
-  'safe choices (`fonts --json` lists what is installed). Proprietary system/foundry fonts (Microsoft YaHei /',
-  '微软雅黑, PingFang / 苹方, 方正, 汉仪, 华文, 宋体/黑体/楷体 system faces) are refused on',
-  'style writes (`add_overlay`, `add_subtitles`, `update_overlay`, `style_subtitles`, `add_track`,',
-  '`set_track`) and flagged by `check` as `restricted-font`.',
+  '`fontFamily` takes a project font id (`fonts --json` lists ids; default noto-sans-sc), e.g.',
+  '"noto-sans-sc", "alibaba-puhuiti", "smiley-sans", "lxgw-wenkai". Font files live at',
+  '<workspace>/timelines/fonts/<id>.ttf (or .otf); system fonts, CSS stacks and generic families',
+  'are refused on style writes (`add_overlay`, `add_subtitles`, `update_overlay`, `style_subtitles`,',
+  '`add_track`, `set_track`) and flagged by `check`. Preview and export refuse to draw text when a',
+  'font file is missing or lacks a glyph — there is no fallback to a system font.',
   'A text overlay may also name a 花字 template instead of hand-writing a style: `add_overlay` with',
   `"template": "<id>" (${TEXT_TEMPLATE_IDS.join(', ')}). The catalog is`,
   'shared with the panel gallery, so both produce the same overlay; stated fields win.',
@@ -1166,6 +1174,12 @@ const MOTION_CODE_CHECKS: Array<{ pattern: RegExp; code: string; message: string
     message: 'component.js uses Math.random(); the host seeds it per overlay, but an explicit seeded PRNG is clearer.',
     hint: 'Derive random values once in mount() from host.seed (e.g. mulberry32) so layout survives seek and re-render.',
   },
+  {
+    pattern: /system-ui|Segoe UI|Microsoft YaHei|PingFang|sans-serif|monospace/i,
+    code: 'motion-system-font',
+    message: 'component.js names a system/generic font instead of the project font.',
+    hint: 'Draw text with `host.fontFamily` (loaded from component.json fontFamily / timelines/fonts/<id>.ttf); system fonts are not allowed.',
+  },
 ]
 
 /** The timeline's name as printed in the source's `<title>` (falls back when absent). */
@@ -1410,12 +1424,16 @@ function appendOverlay(doc: EditDocument, raw: unknown): EditDocument {
   })
 }
 
-/** Refuse a restricted (proprietary) font named in an overlay or track style. */
+/** Refuse any font that is not a project font id (proprietary system fonts included). */
 function checkTextStyle(style: unknown, where: string): void {
   if (!style || typeof style !== 'object' || Array.isArray(style)) return
   const family = (style as { fontFamily?: unknown }).fontFamily
-  if (typeof family === 'string' && isRestrictedFontFamily(family)) {
+  if (typeof family !== 'string' || !family.trim()) return
+  if (isRestrictedFontFamily(family)) {
     throw new Error(`${where}: ${restrictedFontError(family)}`)
+  }
+  if (!projectFontIdOf(family)) {
+    throw new Error(`${where}: ${projectFontError(family)}`)
   }
 }
 
@@ -1623,6 +1641,7 @@ async function renderCheckTimeline(report: TimelineCheckReport, file: string, ro
         at,
         maxEdge: 480,
         motionComponents: readMotionSources(dirname(file)),
+        fontDirectory: join(dirname(dirname(file)), 'fonts'),
         pathOf: (src: string) => {
           const resolved = resolveFilePath(src, roots)
           return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
@@ -1808,6 +1827,9 @@ function checkTimelineFile(file: string): TimelineCheckReport {
     add({ severity: 'error', code: 'settings-frame-rate', path: 'settings.frameRate', message: `frameRate must be ${MIN_FPS}–${MAX_FPS} (got ${String(frameRate)}).`, example: '"set_settings": {"frameRate": 30}' })
   }
 
+  /** Rendered text overlays, grouped later by project font id for file + glyph checks. */
+  const fontChecks: Array<{ fontId: string; text: string; where: string }> = []
+
   doc.tracks.forEach((track, trackIndex) => {
     const trackWhere = `tracks[${trackIndex}] (${track.id})`
     claimId(track.id, trackWhere)
@@ -1900,7 +1922,15 @@ function checkTimelineFile(file: string): TimelineCheckReport {
         code: 'restricted-font',
         path: `${trackWhere}.style.fontFamily`,
         message: restrictedFontError(track.style.fontFamily),
-        hint: 'Install and choose a commercial-safe font: default 思源黑体 / Noto Sans SC; also 阿里巴巴普惠体 / Alibaba PuHuiTi, 得意黑 / Smiley Sans, 霞鹜文楷 / LXGW WenKai.',
+        hint: 'Choose a project font id (default noto-sans-sc); put its .ttf/.otf in timelines/fonts/.',
+      })
+    } else if (track.style?.fontFamily && !projectFontIdOf(track.style.fontFamily)) {
+      add({
+        severity: 'error',
+        code: 'bad-font',
+        path: `${trackWhere}.style.fontFamily`,
+        message: projectFontError(track.style.fontFamily),
+        hint: 'Use a project font id from `fonts` and put its .ttf/.otf in timelines/fonts/.',
       })
     }
 
@@ -1921,13 +1951,27 @@ function checkTimelineFile(file: string): TimelineCheckReport {
       if (isTextOverlay(item) && typeof item.text === 'string' && item.text.trim().length === 0) {
         add({ severity: 'warning', code: 'empty-text', path: itemWhere, message: 'Text item has no text.' })
       }
+      if (!track.hidden && isTextOverlay(item) && typeof item.text === 'string' && item.text.trim().length > 0) {
+        const mergedStyle = track.style ? { ...track.style, ...item.style } : item.style
+        const rawFamily = mergedStyle?.fontFamily
+        const fontId = rawFamily ? projectFontIdOf(rawFamily) : DEFAULT_SAFE_FONT_ID
+        if (fontId) fontChecks.push({ fontId, text: item.text, where: `${itemWhere}.style.fontFamily` })
+      }
       if (item.style?.fontFamily && isRestrictedFontFamily(item.style.fontFamily)) {
         add({
           severity: 'error',
           code: 'restricted-font',
           path: `${itemWhere}.style.fontFamily`,
           message: restrictedFontError(item.style.fontFamily),
-          hint: 'Install and choose a commercial-safe font: default 思源黑体 / Noto Sans SC; also 阿里巴巴普惠体 / Alibaba PuHuiTi, 得意黑 / Smiley Sans, 霞鹜文楷 / LXGW WenKai.',
+          hint: 'Choose a project font id (default noto-sans-sc); put its .ttf/.otf in timelines/fonts/.',
+        })
+      } else if (item.style?.fontFamily && !projectFontIdOf(item.style.fontFamily)) {
+        add({
+          severity: 'error',
+          code: 'bad-font',
+          path: `${itemWhere}.style.fontFamily`,
+          message: projectFontError(item.style.fontFamily),
+          hint: 'Use a project font id from `fonts` and put its .ttf/.otf in timelines/fonts/.',
         })
       }
       if (item.kind === 'motion' && item.componentId && !builtinMotionSource(item.componentId)) {
@@ -1971,6 +2015,81 @@ function checkTimelineFile(file: string): TimelineCheckReport {
   for (const [markerIndex, marker] of markers.entries()) {
     if (marker.time > duration + eps) {
       add({ severity: 'warning', code: 'marker-past-end', path: `markers[${markerIndex}] (${marker.id})`, message: `Marker "${marker.id}" is at ${marker.time}s, past the end of the timeline (${duration.toFixed(2)}s).` })
+    }
+  }
+
+  // Static font validation: every rendered text overlay needs its project font file and a glyph
+  // for every visible character. Same rules the preview/export enforce at draw time — caught here
+  // without rendering so a missing font or missing glyph is a report, not a failed export.
+  if (fontChecks.length > 0) {
+    const fontDirectory = join(dirname(dir), 'fonts')
+    const byFont = new Map<string, Array<{ text: string; where: string }>>()
+    for (const entry of fontChecks) {
+      const list = byFont.get(entry.fontId) ?? []
+      list.push({ text: entry.text, where: entry.where })
+      byFont.set(entry.fontId, list)
+    }
+    for (const [fontId, entries] of byFont) {
+      let bytes: Uint8Array | null = null
+      let fontPath = ''
+      for (const extension of ['.ttf', '.otf']) {
+        const candidate = join(fontDirectory, `${fontId}${extension}`)
+        if (!existsSync(candidate)) continue
+        try {
+          bytes = readFileSync(candidate)
+          fontPath = candidate
+          break
+        } catch (error) {
+          add({
+            severity: 'error',
+            code: 'bad-font',
+            path: `fonts/${fontId}`,
+            message: `Project font "${fontId}" at ${candidate} could not be read: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            hint: 'Make the font file readable, or choose another project font id.',
+          })
+        }
+      }
+      if (!bytes) {
+        if (!issues.some((issue) => issue.code === 'bad-font' && issue.path === `fonts/${fontId}`)) {
+          add({
+            severity: 'error',
+            code: 'missing-font',
+            path: `fonts/${fontId}`,
+            message: `Project font "${fontId}" is missing: expected ${join(fontDirectory, `${fontId}.ttf`)} (or .otf).`,
+            hint: 'Put the font file in timelines/fonts/ or choose another project font id; preview and export never fall back to a system font.',
+          })
+        }
+        continue
+      }
+      let coverage: ReturnType<typeof readFontCoverage>
+      try {
+        coverage = readFontCoverage(bytes)
+      } catch (error) {
+        add({
+          severity: 'error',
+          code: 'bad-font',
+          path: `fonts/${fontId}`,
+          message: `Project font "${fontId}" at ${fontPath} could not be read: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          hint: 'Use a valid .ttf or .otf font file.',
+        })
+        continue
+      }
+      for (const entry of entries) {
+        const missing = missingTextCodePoints(coverage, entry.text)
+        if (missing.length === 0) continue
+        const preview = entry.text.length > 24 ? `${entry.text.slice(0, 24)}…` : entry.text
+        add({
+          severity: 'error',
+          code: 'missing-glyph',
+          path: entry.where,
+          message: `Project font "${fontId}" has no glyph for ${describeMissingGlyphs(missing)} in "${preview}".`,
+          hint: 'Change the text or choose a font that covers it; preview and export refuse to fall back to a system font.',
+        })
+      }
     }
   }
 
@@ -2136,7 +2255,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     const lines = [
       unavailable
         ? `Note: ${unavailable}`
-        : 'Commercial-safe fonts on this render host (use installedFamily when present, otherwise family, in style.fontFamily):',
+        : 'Project fonts (use the id in style.fontFamily; put <id>.ttf/.otf in timelines/fonts/):',
     ]
     for (const font of fonts) {
       const state =
@@ -2748,6 +2867,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
         outPath: framePath,
         maxEdge: 480,
         motionComponents: readMotionSources(dirname(path)),
+        fontDirectory: join(cutsDir, 'fonts'),
         pathOf: (src) => {
           const resolved = resolveFilePath(src, roots)
           return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
@@ -2853,6 +2973,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       outPath,
       ...(maxEdge === undefined ? {} : { maxEdge }),
       motionComponents: readMotionSources(dirname(path)),
+      fontDirectory: join(cutsDir, 'fonts'),
       // A source is stored as an absolute path; a relative one in a hand-written or older cut
       // still resolves against the conversation's own folder.
       pathOf: (src) => {
@@ -3029,6 +3150,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
         ...(audioOnly ? { audioOnly: true } : {}),
         options: settings,
         motionComponents: readMotionSources(dirname(path)),
+        fontDirectory: join(cutsDir, 'fonts'),
         pathOf: (src) => {
           const resolved = resolveFilePath(src, roots)
           return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)

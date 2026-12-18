@@ -218,7 +218,7 @@ describe('timeline-source expresses every EditDocument field', () => {
         locked: true,
         hidden: true,
         style: {
-          fontFamily: 'Inter',
+          fontFamily: 'noto-sans-sc',
           fontSize: 32,
           fontWeight: 900,
           letterSpacing: 3,

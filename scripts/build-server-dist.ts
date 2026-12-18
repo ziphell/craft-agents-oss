@@ -309,6 +309,7 @@ if (isStale(join(ROOT, 'packages', 'render-host', 'dist', 'cli.mjs'), [
   'packages/render-host/src',
   'packages/shared/src',
   'apps/electron/src/main/edit-export-page.ts',
+  'apps/electron/src/renderer/components/edit/export-core.ts',
   'apps/electron/src/main/edit-export-timing.ts',
   'apps/electron/src/main/edit-snapshot-page.ts',
   'apps/electron/src/main/edit-audio-page.ts',

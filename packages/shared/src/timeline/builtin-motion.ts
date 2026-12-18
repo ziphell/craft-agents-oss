@@ -11,6 +11,7 @@ import type { MotionComponentManifest, MotionComponentSource } from './motion-co
 const TITLE_RISE_MANIFEST: MotionComponentManifest = {
   version: 1,
   three: false,
+  fontFamily: 'noto-sans-sc',
   defaultDuration: 4,
   defaultBox: { x: 0.08, y: 0.2, w: 0.84, h: 0.5 },
   contentParams: [
@@ -30,6 +31,8 @@ window.CraftMotion.define({
     this.width = host.width
     this.height = host.height
     this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
   },
   renderFrame(time) {
     const ctx = this.ctx
@@ -45,7 +48,7 @@ window.CraftMotion.define({
     const progress = 1 - Math.pow(1 - enter, 3)
     const offset = (1 - progress) * (params.rise ?? 36)
     const alpha = progress * (1 - leave)
-    const family = 'system-ui, -apple-system, "Segoe UI", sans-serif'
+    const family = this.family
     ctx.save()
     ctx.globalAlpha = alpha
     ctx.fillStyle = String(params.accent ?? '#3b82f6')
@@ -66,6 +69,7 @@ window.CraftMotion.define({
 const GLASS_CARD_MANIFEST: MotionComponentManifest = {
   version: 1,
   three: true,
+  fontFamily: 'noto-sans-sc',
   defaultDuration: 5,
   defaultBox: { x: 0.25, y: 0.22, w: 0.5, h: 0.5 },
   contentParams: [
@@ -79,12 +83,12 @@ const GLASS_CARD_MANIFEST: MotionComponentManifest = {
 
 const GLASS_CARD_CODE = `
 (function () {
-  function titleTexture(T, text, accent) {
+  function titleTexture(T, text, accent, family) {
     const canvas = new OffscreenCanvas(512, 128)
     const ctx = canvas.getContext('2d')
     ctx.clearRect(0, 0, 512, 128)
     ctx.fillStyle = '#ffffff'
-    ctx.font = '700 62px "Segoe UI", system-ui, sans-serif'
+    ctx.font = '700 62px ' + family
     ctx.textBaseline = 'middle'
     ctx.fillText(String(text ?? ''), 16, 64)
     ctx.fillStyle = accent
@@ -103,6 +107,8 @@ const GLASS_CARD_CODE = `
       this.width = host.width
       this.height = host.height
       this.params = params
+      this.family = host.fontFamily
+      if (!this.family) throw new Error('project font is not loaded for this motion component')
       const accent = String(params.accent ?? '#38bdf8')
 
       const renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true })
@@ -134,7 +140,7 @@ const GLASS_CARD_CODE = `
       group.add(this.mesh)
       this.disposables.push(geometry, material)
 
-      const texture = titleTexture(T, params.title, accent)
+      const texture = titleTexture(T, params.title, accent, this.family)
       const titleGeometry = new T.PlaneGeometry(1.7, 0.425)
       const titleMaterial = new T.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, depthTest: false, toneMapped: false })
       const title = new T.Mesh(titleGeometry, titleMaterial)

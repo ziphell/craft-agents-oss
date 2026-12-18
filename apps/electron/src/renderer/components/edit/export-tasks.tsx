@@ -5,6 +5,9 @@
  * from its job table (`timeline:exportJobs`) while anything is alive — or while the panel is open.
  * A task starts as a local row the moment Export is clicked, then binds to the host's job by its
  * output path; cancelling asks the host to abort, and queued rows settle as soon as they abort.
+ *
+ * A browser export (Web UI only) has no host job at all: its row is local from start to finish,
+ * with progress fed by the tab's own renderer and cancel wired to its AbortController.
  */
 
 import * as React from 'react'
@@ -16,6 +19,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 export interface ExportTask {
   key: string
   jobId?: string
+  /** A task rendered by this tab (Web UI browser export), with no host job behind it. */
+  local?: boolean
   name: string
   outPath: string
   container: 'mp4' | 'webm' | 'mp3'
@@ -35,6 +40,19 @@ export interface ExportTaskInput {
   audioOnly: boolean
 }
 
+export interface LocalExportTaskInput {
+  name: string
+  container: ExportTask['container']
+  audioOnly: boolean
+  onCancel?: () => void
+}
+
+export interface LocalExportTaskHandle {
+  key: string
+  progress: (ratio: number) => void
+  finish: (result: ExportTaskResult) => void
+}
+
 export interface ExportTaskResult {
   ok: boolean
   cancelled?: boolean
@@ -46,6 +64,7 @@ export interface UseExportTasksResult {
   activeCount: number
   runningTask?: ExportTask
   begin: (input: ExportTaskInput) => void
+  beginLocal: (input: LocalExportTaskInput) => LocalExportTaskHandle
   settle: (outPath: string, result: ExportTaskResult) => void
   cancel: (task: ExportTask) => Promise<void>
   clearFinished: () => void
@@ -96,6 +115,8 @@ export function useExportTasks(): UseExportTasksResult {
   const dismissedRef = React.useRef<Set<string>>(new Set())
   const mountedRef = React.useRef(true)
   const requestRef = React.useRef(0)
+  const localSeqRef = React.useRef(0)
+  const localCancelsRef = React.useRef<Map<string, () => void>>(new Map())
 
   React.useEffect(() => {
     mountedRef.current = true
@@ -157,31 +178,76 @@ export function useExportTasks(): UseExportTasksResult {
     [refresh],
   )
 
+  const settleKey = React.useCallback((key: string, result: ExportTaskResult) => {
+    // A poll started before the render answered must not put the row back to "running".
+    requestRef.current += 1
+    localCancelsRef.current.delete(key)
+    setTasks((previous) =>
+      previous.map((task) => {
+        if (task.key !== key) return task
+        if (result.ok) {
+          return { ...task, status: 'completed', progress: 1, message: undefined, completedAt: Date.now() }
+        }
+        if (result.cancelled) {
+          return { ...task, status: 'cancelled', message: undefined, completedAt: Date.now() }
+        }
+        return { ...task, status: 'failed', message: result.message, completedAt: Date.now() }
+      }),
+    )
+  }, [])
+
   const settle = React.useCallback(
     (outPath: string, result: ExportTaskResult) => {
-      // A poll started before the render answered must not put the row back to "running".
-      requestRef.current += 1
-      setTasks((previous) =>
-        previous.map((task) => {
-          if (task.key !== outPath) return task
-          if (result.ok) {
-            return { ...task, status: 'completed', progress: 1, message: undefined, completedAt: Date.now() }
-          }
-          if (result.cancelled) {
-            return { ...task, status: 'cancelled', message: undefined, completedAt: Date.now() }
-          }
-          return { ...task, status: 'failed', message: result.message, completedAt: Date.now() }
-        }),
-      )
+      settleKey(outPath, result)
       window.setTimeout(() => {
         void refresh()
       }, 100)
     },
-    [refresh],
+    [refresh, settleKey],
+  )
+
+  const beginLocal = React.useCallback(
+    (input: LocalExportTaskInput): LocalExportTaskHandle => {
+      localSeqRef.current += 1
+      const key = `local:${Date.now().toString(36)}-${localSeqRef.current}`
+      const task: ExportTask = {
+        key,
+        local: true,
+        name: input.name,
+        outPath: input.name,
+        container: input.container,
+        audioOnly: input.audioOnly,
+        status: 'queued',
+        progress: 0,
+        startedAt: Date.now(),
+      }
+      setTasks((previous) => [task, ...previous.filter((item) => item.key !== key)])
+      setOpen(true)
+      if (input.onCancel) localCancelsRef.current.set(key, input.onCancel)
+      return {
+        key,
+        progress: (ratio) => {
+          const value = Math.max(0, Math.min(1, ratio))
+          setTasks((previous) =>
+            previous.map((item) =>
+              item.key === key && isActiveStatus(item.status)
+                ? { ...item, status: 'running', progress: value }
+                : item,
+            ),
+          )
+        },
+        finish: (result) => settleKey(key, result),
+      }
+    },
+    [settleKey],
   )
 
   const cancel = React.useCallback(
     async (task: ExportTask) => {
+      if (task.local) {
+        localCancelsRef.current.get(task.key)?.()
+        return
+      }
       if (!task.jobId) return
       const cancelJob = window.electronAPI?.cancelEditExportJob
       if (typeof cancelJob !== 'function') return
@@ -221,7 +287,7 @@ export function useExportTasks(): UseExportTasksResult {
     if (open && tasks.length === 0) setOpen(false)
   }, [open, tasks.length])
 
-  return { tasks, activeCount, runningTask, begin, settle, cancel, clearFinished, open, setOpen }
+  return { tasks, activeCount, runningTask, begin, beginLocal, settle, cancel, clearFinished, open, setOpen }
 }
 
 const formatOf = (task: ExportTask): string =>
@@ -280,7 +346,7 @@ function TaskRow({ task, onCancel }: { task: ExportTask; onCancel: (task: Export
             <p className="mt-1 break-words text-[11px] leading-snug text-destructive">{task.message}</p>
           ) : null}
         </div>
-        {active && task.jobId ? (
+        {active && (task.jobId || task.local) ? (
           <button
             type="button"
             onClick={() => onCancel(task)}

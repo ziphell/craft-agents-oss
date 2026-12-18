@@ -84,6 +84,7 @@ import {
 } from './overlay.ts'
 import { EFFECT_PRESETS, type BlurRegion, type BlurRegionMode, type ClipEffect, type EffectPreset } from './effects.ts'
 import { BLEND_MODES, isBlendMode, type BlendMode } from './blend.ts'
+import { isRestrictedFontFamily, projectFontError, projectFontIdOf } from './fonts.ts'
 import type { AudioEffect } from './audio-effects.ts'
 import type { DuckingSettings, VolumePoint } from './ducking.ts'
 import {
@@ -1304,7 +1305,24 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
 
   const readStyle = (attrs: Record<string, string>, line: number): TextStyle | undefined => {
     const style: TextStyle = {}
-    if (attrs['font-family'] !== undefined) style.fontFamily = attrs['font-family']!
+    if (attrs['font-family'] !== undefined) {
+      const raw = attrs['font-family']!
+      const id = projectFontIdOf(raw)
+      if (id) style.fontFamily = id
+      else if (isRestrictedFontFamily(raw)) {
+        // Keep the written value so `check` can name it as `restricted-font`; preview/export
+        // refuse it anyway because it is not a project font id.
+        style.fontFamily = raw
+      } else {
+        add({
+          severity: 'error',
+          code: 'bad-font-family',
+          line,
+          message: projectFontError(raw),
+          example: 'font-family="noto-sans-sc"',
+        })
+      }
+    }
     const fontSize = positiveAttr(attrs, 'font-size', line)
     if (fontSize !== undefined) style.fontSize = fontSize
     const fontWeight = numAttr(attrs, 'font-weight', line, 100, 900)

@@ -20,6 +20,8 @@ import { parseMotionComponentManifest } from '../motion-component.ts'
 import { builtinMotionSource } from '../builtin-motion.ts'
 import { MotionHost, type MotionComponentSource } from '../motion-host.ts'
 import { timelineMediaUrl } from './media-url.ts'
+import { ensureTimelineFonts, loadedFontFamilyCss } from '../font-loader.ts'
+import { timelineFontCss } from '../fonts.ts'
 import { createAudioEffectChain, type AudioEffectChain } from '../audio-effects-web.ts'
 import {
   audioRms,
@@ -503,6 +505,43 @@ function boot(): void {
   const pageOrigin = /^(https?|craft-local):$/i.test(location.protocol) ? location.origin : null
   const urlOf = (path: string): string => timelineMediaUrl(path, baseUrl, pageOrigin)
 
+  // Project fonts live beside the timeline folder (`<workspace>/timelines/fonts/`). Load and check
+  // them before drawing: missing fonts/glyphs are shown as errors, never rendered via system fonts.
+  const runtimeScript = Array.from(document.scripts).find((script) =>
+    /\/timeline-runtime\.js(\?|$)/.test(script.src),
+  )
+  const timelineBase = runtimeScript?.src ? new URL('./', runtimeScript.src) : baseUrl
+  const fontsBase = new URL('../fonts/', timelineBase).href
+  const readFontFile = async (path: string): Promise<Uint8Array> => {
+    const response = await fetch(path)
+    if (!response.ok) throw new Error(`font request failed: ${response.status}`)
+    return new Uint8Array(await response.arrayBuffer())
+  }
+  const fontReader = { fontDirectory: fontsBase, readFile: readFontFile }
+  // The standalone page is a preview: a missing font is a visible warning and a fallback render,
+  // never an exported film (export refuses the same problem).
+  let fontFallback = false
+  let fontWarningBanner: HTMLDivElement | null = null
+  const showFontWarning = (message: string): void => {
+    if (!fontWarningBanner) {
+      fontWarningBanner = document.createElement('div')
+      fontWarningBanner.style.cssText =
+        'padding:8px 12px;background:#f59e0b;color:#111;font:12px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:pre-wrap'
+      document.body.insertBefore(fontWarningBanner, document.body.firstChild)
+    }
+    fontWarningBanner.textContent = `Preview is using a fallback font (export is refused): ${message}`
+  }
+  let fontsReady: Promise<void> | null = null
+  const loadFonts = (): Promise<void> => {
+    if (!fontsReady) {
+      fontsReady = ensureTimelineFonts(overlays, fontReader).catch((error) => {
+        fontFallback = true
+        showFontWarning(error instanceof Error ? error.message : String(error))
+      })
+    }
+    return fontsReady
+  }
+
   const images = new Map<string, Promise<HTMLImageElement | null>>()
   const loadImage = (url: string): Promise<HTMLImageElement | null> => {
     const known = images.get(url)
@@ -648,7 +687,13 @@ function boot(): void {
         width: doc.settings.width,
         height: doc.settings.height,
         components,
+        fontReader,
+        allowFontFallback: true,
         onFailure: (info) => {
+          if (info.kind === 'font-fallback') {
+            showFontWarning(info.message)
+            return
+          }
           console.warn(`[motion] ${info.componentId} ${info.kind}: ${info.message}`)
         },
       })
@@ -694,6 +739,7 @@ function boot(): void {
 
   const drawAt = async (t: number): Promise<void> => {
     const time = clampTime(t)
+    await loadFonts()
     await drawComposition({
       ctx,
       canvas,
@@ -703,6 +749,7 @@ function boot(): void {
       pictureOf,
       overlayPictureOf,
       ...(motionIds.size > 0 ? { motionOf } : {}),
+      fontFamilyOf: fontFallback ? timelineFontCss : loadedFontFamilyCss,
     })
     current = time
     audios.sync(audioSourcesAt(time), playing)
@@ -767,7 +814,7 @@ function boot(): void {
     seekFromHash()
   }
 
-  const ready = enqueue(() => drawAt(0)).then(seekFromHash)
+  const ready = enqueue(() => drawAt(0)).then(seekFromHash).catch(() => undefined)
 
   const handle: TimelineHandle = {
     doc,

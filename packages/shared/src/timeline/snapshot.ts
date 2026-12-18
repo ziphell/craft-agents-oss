@@ -26,6 +26,8 @@ export interface TimelineSnapshotInput {
   pathOf: (src: string) => string
   /** Motion component sources referenced by the document; read from the bundle's `templates/`. */
   motionComponents?: Record<string, MotionComponentSource>
+  /** Absolute directory holding the project's font files (`<id>.ttf` / `<id>.otf`). */
+  fontDirectory?: string
 }
 
 export interface TimelineSnapshotResult {

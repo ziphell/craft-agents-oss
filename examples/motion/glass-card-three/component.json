@@ -1,6 +1,7 @@
 {
   "version": 1,
   "three": true,
+  "fontFamily": "noto-sans-sc",
   "defaultDuration": 6,
   "defaultBox": { "x": 0.1, "y": 0.12, "w": 0.8, "h": 0.76 },
   "contentParams": [

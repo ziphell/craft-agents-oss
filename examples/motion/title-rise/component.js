@@ -5,6 +5,8 @@ window.CraftMotion.define({
     this.width = host.width
     this.height = host.height
     this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
   },
   renderFrame(time) {
     const ctx = this.ctx
@@ -26,11 +28,11 @@ window.CraftMotion.define({
 
     ctx.fillStyle = '#ffffff'
     ctx.textBaseline = 'alphabetic'
-    ctx.font = `600 ${Math.round(height * 0.14)}px system-ui, -apple-system, "Segoe UI", sans-serif`
+    ctx.font = `600 ${Math.round(height * 0.14)}px ${this.family}`
     ctx.fillText(String(params.headline ?? ''), width * 0.08, height * 0.46 + offset)
 
     ctx.globalAlpha = alpha * 0.72
-    ctx.font = `${Math.round(height * 0.055)}px system-ui, -apple-system, "Segoe UI", sans-serif`
+    ctx.font = `${Math.round(height * 0.055)}px ${this.family}`
     ctx.fillText(String(params.subline ?? ''), width * 0.085, height * 0.62 + offset)
     ctx.restore()
   },

@@ -124,6 +124,7 @@ async function renderTimelinePlan(
           : {}),
         ...(request.plan.quality !== undefined ? { quality: request.plan.quality } : {}),
         ...(request.plan.motionComponents ? { motionComponents: request.plan.motionComponents } : {}),
+        ...(request.plan.fontDirectory ? { fontDirectory: request.plan.fontDirectory } : {}),
         container: request.container,
         audioOnly: request.audioOnly === true,
       }),
@@ -289,6 +290,7 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
           if (input.motionComponents && Object.keys(input.motionComponents).length > 0) {
             plan.motionComponents = input.motionComponents
           }
+          if (input.fontDirectory) plan.fontDirectory = input.fontDirectory
           outcome = await render(job, controller, plan)
         } catch (error) {
           outcome = {
@@ -408,6 +410,7 @@ async function snapshotViaHost(launcher: TimelineLauncher, input: TimelineSnapsh
         at: Math.max(0, input.at),
         ...(input.maxEdge ? { maxEdge: input.maxEdge } : {}),
         ...(input.motionComponents ? { motionComponents: input.motionComponents } : {}),
+        ...(input.fontDirectory ? { fontDirectory: input.fontDirectory } : {}),
       }),
       'utf8',
     )

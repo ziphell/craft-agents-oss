@@ -1,11 +1,15 @@
 /**
- * Font policy for timeline text: which installed fonts may be named, and which are refused.
+ * Font policy for timeline text: which fonts a timeline may name, and which are refused.
  *
- * The app does not ship fonts — the person installs what they want. That makes it easy for an
- * agent (or a hand-written style) to pick a proprietary system font such as Microsoft YaHei or
- * PingFang and publish a commercial video without a licence. The catalog below lists fonts with a
- * clear open/commercial-safe licence; the refusal rules cover the common proprietary system and
- * foundry families so the tool surface and `check` can catch them before a render ships.
+ * Text styles name a **project font id** from the catalog below (default `noto-sans-sc`), never a
+ * CSS family stack or a system font. Font files live in the project as
+ * `<workspace>/timelines/fonts/<id>.ttf` (or `.otf`); the panel preview and the exporter load them
+ * explicitly, check every visible glyph against the font's cmap, and refuse the render when the
+ * font or a glyph is missing — so the browser can never fall back to a proprietary system font
+ * such as Microsoft YaHei or PingFang.
+ *
+ * The legacy refusal rules still name the common proprietary system and foundry families so tool
+ * writes and `check` report them as `restricted-font`.
  */
 
 export interface SafeFont {
@@ -17,10 +21,15 @@ export interface SafeFont {
   category: 'sans' | 'serif' | 'display' | 'hand' | 'mono'
 }
 
-/** The default font stack when a text overlay names no font: 思源黑体 first, then generic sans. */
+/** The default project font id when a text overlay names no font. */
 export const DEFAULT_SAFE_FONT_ID = 'noto-sans-sc'
-export const DEFAULT_FONT_FAMILY =
-  'Noto Sans SC, Source Han Sans SC, 思源黑体, sans-serif'
+/**
+ * Kept as a named constant for callers that still read it as a "default": the value is now a
+ * **project font id**, never a CSS family stack. Nothing is allowed to fall back to system fonts.
+ */
+export const DEFAULT_FONT_ID = DEFAULT_SAFE_FONT_ID
+/** @deprecated Use `DEFAULT_FONT_ID`; this alias exists only so older imports keep compiling. */
+export const DEFAULT_FONT_FAMILY = DEFAULT_FONT_ID
 
 /** Fonts we can name as commercial-safe choices (OFL or equivalent free-commercial licence). */
 export const SAFE_FONTS: SafeFont[] = [
@@ -297,14 +306,68 @@ export function installedFamilyOf(
   return partial
 }
 
-/** The commercial-safe catalog entry matching a family/alias, when one exists. */
+/** The commercial-safe catalog entry matching an id, family or alias, when one exists. */
 export function safeFontOf(value: string | undefined | null): SafeFont | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined
   const wanted = normalizeFont(value.split(',')[0] ?? '')
   if (!wanted) return undefined
   return SAFE_FONTS.find((font) =>
-    [font.id.replace(/-/g, ''), font.family, font.label, ...font.aliases].some(
+    [font.id.replace(/-/g, ''), font.id, font.family, font.label, ...font.aliases].some(
       (name) => normalizeFont(name) === wanted,
     ),
   )
 }
+
+/** Every project font id a timeline may name. */
+export const PROJECT_FONT_IDS: readonly string[] = SAFE_FONTS.map((font) => font.id)
+
+/** Canonical project font id for an id, catalog family or alias; undefined for anything else. */
+export function projectFontIdOf(value: string | undefined | null): string | undefined {
+  return safeFontOf(value)?.id
+}
+
+/** The refusal for a value that is not a project font id (including system families and stacks). */
+export function projectFontError(value: string): string {
+  return (
+    `fontFamily "${value}" is not a project font id. Use one of: ${PROJECT_FONT_IDS.join(', ')}. ` +
+    'System fonts, CSS family stacks and generic families are refused — a fallback could pick a ' +
+    'commercial system font.'
+  )
+}
+
+/** The catalog entry for a required project font id, or a throw naming the valid ids. */
+export function requireProjectFont(value: string | undefined | null): SafeFont {
+  if (value === undefined || value === null || !value.trim()) return SAFE_FONTS[0]!
+  const font = safeFontOf(value)
+  if (!font) throw new Error(projectFontError(value))
+  return font
+}
+
+/** The project font id a style names, defaulting when it names none. Throws on non-project values. */
+export function resolveProjectFontId(value: string | undefined | null): string {
+  return requireProjectFont(value).id
+}
+
+/** Unique FontFace family a loaded project font is registered under, so system fonts never match. */
+export function projectFontAlias(id: string): string {
+  return `CraftTimelineFont-${id}`
+}
+
+/** Quote a family name for a canvas `font` string. */
+export function quoteFontFamily(family: string): string {
+  return /\s/.test(family) ? `"${family}"` : family
+}
+
+/**
+ * CSS family for paths that draw with the catalog family itself (standalone runtime / tests).
+ * Guarded preview and export paths use `loadedFontFamilyCss` instead, which names the FontFace
+ * alias registered by the font loader.
+ */
+export function timelineFontCss(value?: string | null): string {
+  if (!value || !value.trim()) return quoteFontFamily(SAFE_FONTS[0]!.family)
+  const font = safeFontOf(value)
+  // Unknown names only reach unguarded legacy paths; preview/export reject them before drawing.
+  return font ? quoteFontFamily(font.family) : value.trim()
+}
+
+
