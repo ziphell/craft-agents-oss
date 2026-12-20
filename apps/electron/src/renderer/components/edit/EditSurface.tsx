@@ -208,6 +208,7 @@ import {
 } from '@craft-agent/shared/timeline/srt'
 import {
   DEFAULT_TTS_CONFIG,
+  MINIMAX_VOICES,
   TTS_VOICES,
 } from '@craft-agent/shared/media/tts-config'
 import { TEXT_TEMPLATES, type TextTemplate } from '@craft-agent/shared/timeline/text-templates'
@@ -2340,7 +2341,7 @@ export function EditSurface({
   const [voiceSpeed, setVoiceSpeed] = React.useState('1')
   /** Which wire the saved speech settings use. */
   const [ttsProviderId, setTtsProviderId] = React.useState<
-    'volcengine' | 'openai' | null
+    'volcengine' | 'minimax' | 'openai' | null
   >(null)
 
   React.useEffect(() => {
@@ -3516,7 +3517,7 @@ export function EditSurface({
    * This is the panel's door onto the same `asr_tool` the agent uses: the person's local/cloud
    * choice applies, a video's soundtrack is separated by the same decoder, and the cues are mapped
    * through the clip's source window and speed. Existing subtitles are replaced, so a retake does
-   * not stack — the same shape as `timeline_tool subtitles --auto --replace`.
+   * not stack — the same shape as `clear_subtitles` followed by `add_subtitles { sourceClipId }`.
    */
   const autoCaption = React.useCallback(async () => {
     const current = docRef.current
@@ -7237,7 +7238,7 @@ export function EditSurface({
                           onChange={(event) => setVoiceId(event.target.value)}
                           className="max-w-[150px] rounded border border-border/60 bg-transparent px-1 py-0.5 text-[12px] outline-none"
                         >
-                          {TTS_VOICES.map((voice) => (
+                          {(ttsProviderId === 'minimax' ? MINIMAX_VOICES : TTS_VOICES).map((voice) => (
                             <option key={voice.id} value={voice.id}>
                               {voice.name}
                             </option>

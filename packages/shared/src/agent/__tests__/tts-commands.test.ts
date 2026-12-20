@@ -185,10 +185,28 @@ describe('tts_tool', () => {
     }
   })
 
-  test('help shows inline-tag guidance for 火山 only, and none for OpenAI-compatible', async () => {
+  test('help shows inline-tag guidance per provider and none for OpenAI-compatible', async () => {
     const volcano = await executeTtsToolCommand({ command: 'help', config: DEFAULT_TTS_CONFIG })
     expect(volcano.output).toContain('inline tags')
     expect(volcano.output).toContain('help inline-tags')
+
+    const minimaxConfig = {
+      ...DEFAULT_TTS_CONFIG,
+      provider: 'minimax' as const,
+      model: 'speech-2.8-hd',
+      voiceId: 'female-shaonv',
+    }
+    const minimax = await executeTtsToolCommand({ command: 'help', config: minimaxConfig })
+    expect(minimax.output).toContain('inline tags')
+    expect(minimax.output).toContain('(laughs)')
+
+    const minimaxTopic = await executeTtsToolCommand({
+      command: ['help', 'inline-tags'],
+      config: minimaxConfig,
+    })
+    expect(minimaxTopic.output).toContain('(laughs)')
+    expect(minimaxTopic.output).toContain('speech-2.8-hd')
+    expect(minimaxTopic.output).not.toContain('[happy]')
 
     const openaiConfig = {
       ...DEFAULT_TTS_CONFIG,
@@ -219,7 +237,40 @@ describe('tts_tool', () => {
   test('voices lists the catalogue; an unknown command is refused', async () => {
     const voices = await executeTtsToolCommand({ command: 'voices' })
     expect(voices.appendReleaseHint).toBe(false)
+    expect(voices.output).toContain('火山 Seed TTS 3.0 音色')
     expect(voices.output).toContain('multi_female_tuanzi_v3_uranus_bigtts')
+    // A page, not the full 66-voice catalogue.
+    expect(voices.output).toContain('more.')
+
+    const chinese = await executeTtsToolCommand({ command: ['voices', '--language', 'zh', '--limit', '100'] })
+    expect(chinese.output).toContain('multi_female_tuanzi_v3_uranus_bigtts')
+    expect(chinese.output).toContain('multi_female_sichuandialectfemalevoicedb_3_v3_uranus_bigtts')
+    expect(chinese.output).not.toContain('multi_male_jamie_v3_uranus_bigtts')
+
+    const minimax = await executeTtsToolCommand({
+      command: 'voices',
+      config: { ...DEFAULT_TTS_CONFIG, provider: 'minimax', model: 'speech-2.8-hd', voiceId: 'female-shaonv' },
+    })
+    expect(minimax.output).toContain('MiniMax 系统音色')
+    expect(minimax.output).toContain('female-shaonv')
+    expect(minimax.output).toContain('少女音色')
+    // The agent gets a page, not all 201 voices.
+    expect(minimax.output).not.toContain('Portuguese_AngryMan')
+
+    const filtered = await executeTtsToolCommand({
+      command: ['voices', '--language', 'en', '--limit', '3'],
+      config: { ...DEFAULT_TTS_CONFIG, provider: 'minimax', model: 'speech-2.8-hd', voiceId: 'female-shaonv' },
+    })
+    expect(filtered.output).toContain('Santa_Claus')
+    expect(filtered.output).not.toContain('male-qn-qingse')
+    expect(filtered.output).toContain('16 of 201')
+
+    const searched = await executeTtsToolCommand({
+      command: ['voices', '--search', 'yujie'],
+      config: { ...DEFAULT_TTS_CONFIG, provider: 'minimax', model: 'speech-2.8-hd', voiceId: 'female-shaonv' },
+    })
+    expect(searched.output).toContain('female-yujie')
+    expect(searched.output).not.toContain('male-qn-qingse')
 
     const unknown = await executeTtsToolCommand({ command: 'speak hi' })
     expect(unknown.appendReleaseHint).toBe(true)

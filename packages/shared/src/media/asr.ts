@@ -47,9 +47,11 @@ export function asrCloudChannel(config: AsrConfig, apiKey?: string): AsrCloudWir
   const provider = asrCloudProvider(config.cloud.provider)
   if (!provider) return null
   const key = apiKey?.trim()
-  // The OpenAI-compatible wire names its own address and model.
+  // Any wire may point at a gateway through `baseUrl`; only the OpenAI-compatible wire takes a
+  // model name — a hosted wire keeps its own model id.
   const baseUrl = config.cloud.baseUrl?.trim() || provider.baseUrl
-  const model = config.cloud.model?.trim() || provider.model
+  const model =
+    provider.id === 'openai' && config.cloud.model?.trim() ? config.cloud.model.trim() : provider.model
   return { ...provider, baseUrl, model, ...(key ? { apiKey: key } : {}) }
 }
 

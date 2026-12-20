@@ -268,14 +268,6 @@
       "types": "./src/timeline/export-presets.ts",
       "import": "./src/timeline/export-presets.ts"
     },
-    "./timeline/transcribe-host": {
-      "types": "./src/timeline/transcribe-host.ts",
-      "import": "./src/timeline/transcribe-host.ts"
-    },
-    "./timeline/synth-host": {
-      "types": "./src/timeline/synth-host.ts",
-      "import": "./src/timeline/synth-host.ts"
-    },
     "./timeline/probe": {
       "types": "./src/timeline/probe.ts",
       "import": "./src/timeline/probe.ts"

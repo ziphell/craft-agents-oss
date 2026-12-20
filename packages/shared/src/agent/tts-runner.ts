@@ -1,11 +1,8 @@
 /**
- * One speech synthesis run, shared by `tts_tool` and `timeline_tool voice`.
- *
- * The two doors differ in what they do around the call — one writes a speech asset, the other
- * places it on a timeline and lays captions — but the work is the same: mask the script when the
- * session asks, call the workspace's provider, write the mp3, measure it, turn its timings into
- * cues, and optionally write a local .srt. Keeping that here means masking, error wording and
- * cue rules cannot drift between the two doors.
+ * One speech synthesis run behind `tts_tool`: mask the script when the session asks, call the
+ * workspace's provider, write the mp3, measure it, turn its timings into cues, and optionally
+ * write a local .srt. Keeping that here means masking, error wording and cue rules stay in one
+ * place for every TTS command.
  */
 
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -23,10 +20,7 @@ export interface TtsRunOptions {
   /** Timeline seconds added to every provider clock (0 for a standalone file). */
   start?: number
   voiceId?: string
-  model?: string
-  language?: string
   speed?: number
-  instructions?: string[]
   /** Ask the provider for sentence/word clocks. */
   wantTimestamps?: boolean
   /** Split the script across the audio when the provider returns no timings. */
@@ -83,12 +77,7 @@ export async function runTtsSynthesis(options: TtsRunOptions): Promise<TtsRunRes
     ...(options.apiKey !== undefined ? { apiKey: options.apiKey } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.voiceId ? { voiceId: options.voiceId } : {}),
-    ...(options.model ? { model: options.model } : {}),
-    ...(options.language ? { language: options.language } : {}),
     ...(options.speed !== undefined ? { speed: options.speed } : {}),
-    ...(options.instructions && options.instructions.length > 0
-      ? { instructions: options.instructions }
-      : {}),
   })
   if (!result.ok || !result.audio) {
     return { ok: false, message: result.message ?? '语音合成失败。', spoken }

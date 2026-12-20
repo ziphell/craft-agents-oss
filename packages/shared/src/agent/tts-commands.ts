@@ -13,12 +13,12 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readTtsConfig } from '../media/tts.ts'
-import { TTS_VOICES, ttsProvider, type TtsConfig } from '../media/tts-config.ts'
+import { MINIMAX_VOICES, TTS_VOICES, ttsProvider, type TtsConfig, type TtsVoice } from '../media/tts-config.ts'
 import { runTtsSynthesis } from './tts-runner.ts'
 import { resolveContentFolders, resolveFilePath, type ContentFolders } from './content-paths.ts'
 import { tokenizeCommand, type BrowserCommandResult } from './command-cli.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
-import { TTS_INLINE_TAGS_HELP } from './tts-inline-tags.ts'
+import { TTS_INLINE_TAGS_HELP, TTS_MINIMAX_INLINE_TAGS_HELP } from './tts-inline-tags.ts'
 
 export interface TtsCommandArgs {
   command: string | string[]
@@ -74,28 +74,89 @@ const HELP = [
   "tts_tool — one script into one speech file, with the workspace's configured provider.",
   '',
   '  synthesize (--text-file <path> | --text "…" | <path>) [--out <path>] [--srt [<path>]]',
-  '             [--voice <id>] [--language auto|zh|en|…] [--speed 0.5-2]',
-  '             [--instructions "温柔自然,…"] [--json]',
+  '             [--voice <id>] [--speed 0.5-2] [--json]',
   '                                        write an mp3 (default under this conversation’s assets/);',
   '                                        prefer --text-file for long scripts, so the text is',
   '                                        read here once instead of repeated in every call;',
   '                                        --srt writes SubRip beside the audio (or at <path>) from',
   '                                        sentence or word timings; --json returns the path, duration,',
   '                                        cues and written SRT',
-  '  voices                                the voices this app offers',
+  '  voices [--search <text>] [--language <code>] [--limit <n>]',
+  '                                        the voices this app offers; 30 per page by default,',
+  '                                        narrowed by text or the voice’s own language',
   '  help [topic]                          this reference',
   '',
-  'Only mp3 is produced. The person’s saved voice, speed and language are the defaults; a flag',
-  'overrides one for this call. The answer names the path, length and voice that was used.',
+  'Only mp3 is produced. The person’s saved voice and speed are the defaults; a flag overrides one',
+  'for this call. The provider detects the spoken language from the text. The answer names the',
+  'path, length and voice that was used.',
 ].join('\n')
 
-/** 火山 reads its own inline tag set; an OpenAI-compatible wire would speak brackets. */
-const HELP_INLINE_TAGS = [
-  '',
-  '火山 Seed TTS 3.0: the text may embed inline tags like [happy] or [laughs] for mood, pace,',
-  'pitch, volume or an inserted sound; they are not read aloud. `help inline-tags` lists the 82',
-  'tags and the rules for writing them.',
-].join('\n')
+/** 火山 and MiniMax each read their own inline tag set; an OpenAI-compatible wire would speak brackets. */
+const HELP_INLINE_TAGS: Record<'volcengine' | 'minimax', string> = {
+  volcengine: [
+    '',
+    '火山 Seed TTS 3.0: the text may embed inline tags like [happy] or [laughs] for mood, pace,',
+    'pitch, volume or an inserted sound; they are not read aloud. `help inline-tags` lists the 82',
+    'tags and the rules for writing them.',
+  ].join('\n'),
+  minimax: [
+    '',
+    'MiniMax (speech-2.8 models): the text may embed parenthesised inline tags like (laughs) or (sighs)',
+    'for an inserted sound; they are not read aloud. `help inline-tags` lists the 19 tags and the',
+    'rules for writing them.',
+  ].join('\n'),
+}
+
+const LANGUAGE_ALIASES: Record<string, readonly string[]> = {
+  // Every Chinese-language voice, dialects included — the same scope `--language zh` has on a
+  // catalogue whose hints read "中文 (普通话)" / "中文 (粤语)".
+  zh: ['中文', '普通话', '粤语', '长沙话', '河南话', '四川话'],
+  yue: ['粤语'],
+  en: ['英文', '英语'],
+  ja: ['日文', '日语'],
+  ko: ['韩文', '韩语'],
+  es: ['西班牙文', '西班牙语'],
+  pt: ['葡萄牙文', '葡萄牙语'],
+  fr: ['法文', '法语'],
+  de: ['德文', '德语'],
+  ru: ['俄文', '俄语'],
+}
+
+const DEFAULT_VOICE_LIMIT = 30
+
+/** A page of a voice catalogue, narrowed by free text and/or a language code. */
+function voicesPage(
+  catalogue: readonly TtsVoice[],
+  tokens: string[],
+): { lines: string[]; matched: number; more: number } | { error: string } {
+  const search = valueOf(tokens, '--search')?.trim()
+  const language = valueOf(tokens, '--language')?.trim()
+  const limitRaw = valueOf(tokens, '--limit')
+  let limit = Math.min(DEFAULT_VOICE_LIMIT, catalogue.length)
+  if (limitRaw !== undefined) {
+    const value = Number(limitRaw)
+    if (!Number.isFinite(value) || value < 1) return { error: '--limit must be a positive number.' }
+    limit = Math.min(catalogue.length, Math.floor(value))
+  }
+  const matches = catalogue.filter((voice) => {
+    const hay = `${voice.id} ${voice.name} ${voice.hint ?? ''}`.toLowerCase()
+    if (search && !hay.includes(search.toLowerCase())) return false
+    if (language) {
+      const wanted = language.toLowerCase()
+      const aliases = LANGUAGE_ALIASES[wanted] ?? [wanted]
+      if (!aliases.some((alias) => hay.includes(alias))) return false
+    }
+    return true
+  })
+  const shown = matches.slice(0, limit)
+  return {
+    lines: shown.map(
+      (voice) => `${voice.id} — ${voice.name}${voice.hint ? ` (${voice.hint})` : ''}`,
+    ),
+    matched: matches.length,
+    more: matches.length - shown.length,
+  }
+}
 
 export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<BrowserCommandResult> {
   const tokens = Array.isArray(args.command) ? args.command : tokenizeCommand(args.command ?? '')
@@ -105,11 +166,16 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
     const config = args.config ?? readTtsConfig().config
     if (tokens[1]?.toLowerCase() === 'inline-tags') {
       if (config.provider === 'volcengine') return say(TTS_INLINE_TAGS_HELP)
+      if (config.provider === 'minimax') return say(TTS_MINIMAX_INLINE_TAGS_HELP)
       return say(
         'The configured OpenAI-compatible provider has no inline tags: brackets in the script would be read aloud.',
       )
     }
-    return say(config.provider === 'volcengine' ? `${HELP}${HELP_INLINE_TAGS}` : HELP)
+    return say(
+      config.provider === 'volcengine' || config.provider === 'minimax'
+        ? `${HELP}${HELP_INLINE_TAGS[config.provider]}`
+        : HELP,
+    )
   }
   if (verb === 'voices') {
     const config = args.config ?? readTtsConfig().config
@@ -119,10 +185,24 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
           `Configured default: ${config.voiceId}.`,
       )
     }
+    const narrower = 'Narrow with --search <text> or --language <code>, or raise --limit <n>.'
+    if (config.provider === 'minimax') {
+      const page = voicesPage(MINIMAX_VOICES, tokens)
+      if ('error' in page) return say(page.error, true)
+      if (page.matched === 0) return say('No MiniMax voice matches that search.')
+      return say(
+        `MiniMax 系统音色 — ${page.matched} of ${MINIMAX_VOICES.length} (pass one with --voice):\n` +
+          page.lines.join('\n') +
+          (page.more > 0 ? `\n… ${page.more} more. ${narrower}` : ''),
+      )
+    }
+    const page = voicesPage(TTS_VOICES, tokens)
+    if ('error' in page) return say(page.error, true)
+    if (page.matched === 0) return say('No voice matches that search.')
     return say(
-      TTS_VOICES.map((voice) => `${voice.id} — ${voice.name}${voice.hint ? ` (${voice.hint})` : ''}`).join(
-        '\n',
-      ),
+      `火山 Seed TTS 3.0 音色 — ${page.matched} of ${TTS_VOICES.length} (pass one with --voice):\n` +
+        page.lines.join('\n') +
+        (page.more > 0 ? `\n… ${page.more} more. ${narrower}` : ''),
     )
   }
   if (verb !== 'synthesize') {
@@ -185,20 +265,14 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
   }
 
   const voiceId = valueOf(tokens, '--voice')
-  const language = valueOf(tokens, '--language')
-  const model = valueOf(tokens, '--model')
   const speedRaw = valueOf(tokens, '--speed')
   const speed = speedRaw === undefined ? undefined : Number(speedRaw)
   if (speed !== undefined && (!Number.isFinite(speed) || speed < 0.5 || speed > 2)) {
     return say('--speed must be between 0.5 and 2.0.', true)
   }
-  const instructions = (valueOf(tokens, '--instructions') ?? '')
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-
+  const effectiveConfig = args.config ?? readTtsConfig().config
   const toolName = args.toolName ?? 'tts_tool'
-  const providerName = ttsProvider(args.config?.provider ?? 'volcengine')?.name ?? '火山 Seed TTS'
+  const providerName = ttsProvider(effectiveConfig.provider)?.name ?? '火山 Seed TTS'
   const startedAt = Date.now()
   let spoken = text
   const result = await runTtsSynthesis({
@@ -209,10 +283,7 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
     ...(args.apiKey !== undefined ? { apiKey: args.apiKey } : {}),
     ...(args.fetchImpl ? { fetchImpl: args.fetchImpl } : {}),
     ...(voiceId ? { voiceId } : {}),
-    ...(model ? { model } : {}),
-    ...(language ? { language } : {}),
     ...(speed !== undefined ? { speed } : {}),
-    ...(instructions.length > 0 ? { instructions } : {}),
     ...(args.maskingEnabled ? { maskingEnabled: true } : {}),
     ...(args.maskText ? { maskText: args.maskText } : {}),
     // The script is about to leave for the provider; report the hand-off with the masked size,
@@ -225,7 +296,7 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
         input: {
           command: 'synthesize',
           provider: providerName,
-          ...(model ? { model } : {}),
+          model: effectiveConfig.model,
           ...(voiceId ? { voice: voiceId } : {}),
           chars: maskedText.length,
           ...(args.maskingEnabled ? { masked: true } : {}),
@@ -242,8 +313,8 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
     args.onDrillDown?.({
       origin: 'tts',
       toolName,
-      model: model ?? args.config?.model ?? 'doubao-seed-tts-3.0',
-      prompt: `synthesize ${spoken.length} chars (${voiceId ?? args.config?.voiceId ?? 'configured voice'})`,
+      model: effectiveConfig.model,
+      prompt: `synthesize ${spoken.length} chars (${voiceId ?? effectiveConfig.voiceId})`,
       ...fields,
       ms: Date.now() - startedAt,
       ...parent,

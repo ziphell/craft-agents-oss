@@ -186,13 +186,13 @@ timeline_tool "export --file timelines/<slug> --preset landscape --container mp4
 
 ## 6. 音频与素材
 
-时间线负责**消费**音频（音轨、fade/volume、`beats` 卡点、`apply_ducking`、`voice` 配音、混音导出 AAC），
+时间线负责**消费**音频（音轨、fade/volume、`beats` 卡点、`apply_ducking`、混音导出 AAC），
 不假装自己生成原创配乐。样板采用可复现的**程序化合成脚本**：
 
 - `examples/motion/blue-butterfly-ad/tools/generate-assets.mjs`：纯 Node/Bun、固定种子合成
   `soundtrack.wav`（12s 120BPM 暖垫 + 琶音）、`whoosh.wav`、`tap.wav`、`chime.wav` 与 `glow.png`。
 - 输出全部是原创合成音频/图像，无第三方版权素材；修改脚本重跑即可重新生成。
-- 需要人声时用 `timeline_tool voice`（宿主 TTS）或外部配音，再用 `apply_ducking` 让配乐让位。
+- 需要人声时用 `tts_tool synthesize` 生成音频、`apply add_clip` 落轨（或外部配音），再用 `apply_ducking` 让配乐让位。
 - 素材（产品透明 PNG、2.5D 分层、录屏、3D 模型）放在组件自己的 `templates/<id>/assets/`，
   在 `contentParams` 用 `asset` 类型暴露，交付后可直接替换。
 

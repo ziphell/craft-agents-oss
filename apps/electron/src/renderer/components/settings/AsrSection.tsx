@@ -26,6 +26,7 @@ import { SettingsSelectRow } from './SettingsSelect'
 import {
   ASR_CLOUD_PROVIDERS,
   ASR_LANGUAGES,
+  asrLanguagesFor,
   normalizeAsrConfig,
   type AsrCloudProvider,
   type AsrConfig,
@@ -109,6 +110,20 @@ export function AsrSection() {
       }
       return { ...current, mode }
     })
+  }
+
+  const setProvider = (id: AsrCloudProvider) => {
+    setConfig((current) => ({
+      ...current,
+      cloud: {
+        provider: id,
+        // The address is per wire: a leftover gateway URL must not ride along to another vendor.
+        // The model and language hint are kept so switching away and back does not lose them.
+        ...(current.cloud.model ? { model: current.cloud.model } : {}),
+        ...(current.cloud.language ? { language: current.cloud.language } : {}),
+      },
+    }))
+    setApiKey('')
   }
 
   const provider = ASR_CLOUD_PROVIDERS.find((entry) => entry.id === config.cloud.provider) ?? null
@@ -326,34 +341,68 @@ export function AsrSection() {
           </>
         ) : (
           <>
-            <SettingsInput
-              inCard
-              label={t('settings.asr.baseUrl')}
-              description={t('settings.asr.baseUrlHint')}
-              value={config.cloud.baseUrl ?? ''}
-              onChange={(baseUrl) =>
-                setConfig((current) => ({
-                  ...current,
-                  cloud: { ...current.cloud, baseUrl },
-                }))
-              }
-              placeholder={provider?.baseUrl ?? ASR_CLOUD_PROVIDERS[0].baseUrl}
-              disabled={disabled}
-            />
+            <SettingsRow label={t('settings.asr.provider')}>
+              <SettingsMenuSelect
+                value={config.cloud.provider ?? ASR_CLOUD_PROVIDERS[0].id}
+                onValueChange={(value) => setProvider(value as AsrCloudProvider)}
+                options={ASR_CLOUD_PROVIDERS.map((entry) => ({ value: entry.id, label: entry.name }))}
+                disabled={disabled}
+              />
+            </SettingsRow>
 
-            <SettingsInput
-              inCard
-              label={t('settings.speech.model')}
-              value={config.cloud.model ?? ''}
-              onChange={(model) =>
-                setConfig((current) => ({
-                  ...current,
-                  cloud: { ...current.cloud, model },
-                }))
-              }
-              placeholder={t('settings.asr.modelFreePlaceholder')}
-              disabled={disabled}
-            />
+            {provider?.id === 'openai' ? (
+              <>
+                <SettingsInput
+                  inCard
+                  label={t('settings.asr.baseUrl')}
+                  description={t('settings.asr.baseUrlHint')}
+                  value={config.cloud.baseUrl ?? ''}
+                  onChange={(baseUrl) =>
+                    setConfig((current) => ({
+                      ...current,
+                      cloud: { ...current.cloud, baseUrl },
+                    }))
+                  }
+                  placeholder={provider.baseUrl}
+                  disabled={disabled}
+                />
+
+                <SettingsInput
+                  inCard
+                  label={t('settings.speech.model')}
+                  value={config.cloud.model ?? ''}
+                  onChange={(model) =>
+                    setConfig((current) => ({
+                      ...current,
+                      cloud: { ...current.cloud, model },
+                    }))
+                  }
+                  placeholder={t('settings.asr.modelFreePlaceholder')}
+                  disabled={disabled}
+                />
+              </>
+            ) : provider?.id === 'minimax' ? (
+              <>
+                <SettingsRow label={t('settings.speech.model')}>
+                  <span className="text-[13px] text-muted-foreground">{provider.model}</span>
+                </SettingsRow>
+
+                <SettingsInput
+                  inCard
+                  label={t('settings.asr.baseUrl')}
+                  description={t('settings.asr.baseUrlOverrideHint')}
+                  value={config.cloud.baseUrl ?? ''}
+                  onChange={(baseUrl) =>
+                    setConfig((current) => ({
+                      ...current,
+                      cloud: { ...current.cloud, baseUrl },
+                    }))
+                  }
+                  placeholder={provider.baseUrl}
+                  disabled={disabled}
+                />
+              </>
+            ) : null}
 
             <SettingsSelectRow
               label={t('settings.asr.language')}
@@ -364,7 +413,10 @@ export function AsrSection() {
                   cloud: { ...current.cloud, language: language === 'auto' ? '' : language },
                 }))
               }
-              options={ASR_LANGUAGES.map((language) => ({ value: language, label: language }))}
+              options={asrLanguagesFor(config.cloud.provider).map((language) => ({
+                value: language,
+                label: language,
+              }))}
               disabled={disabled}
             />
 

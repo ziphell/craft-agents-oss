@@ -1,15 +1,11 @@
 /**
  * A recording cut into pieces, sent one at a time, and put back together.
  *
- * This is the route for an engine that answers with text and nothing else, and that will not take
- * more than a couple of minutes in one request. Both limits are handled here rather than at the
- * call: the cut is the same silence detection the local engine uses, and the missing clock is
- * rebuilt from it — so a hosted engine's answer arrives in the same envelope as a local one, and
- * the caller never learns which side a transcript came from.
- *
- * What is lost is honest: inside a piece, an engine that reports no timestamps can only be placed
- * by how much it said. The cut keeps that error inside one stretch of speech instead of letting it
- * drift across the whole recording.
+ * This is the route for an engine that caps one upload. A piece may come back as plain text — its
+ * clock is then rebuilt from where the cut fell — or with its own segment clocks and speaker
+ * labels, which are shifted onto the recording. The cut is the same silence detection the local
+ * engine uses, so a hosted engine's answer arrives in the same envelope as a local one and the
+ * caller never learns which side a transcript came from.
  */
 
 import { anchoredSegments, joinTexts, type PlannedChunk } from './audio-chunks.ts'
@@ -26,6 +22,22 @@ export interface ChunkRequest {
   startSeconds: number
   seconds: number
 }
+
+/** One spoken stretch with its clock, as a recogniser that reports them hands it back. */
+export interface ChunkUtterance {
+  startMs: number
+  endMs: number
+  text: string
+  speaker?: string
+}
+
+/** A piece's answer: a plain transcript, or one that carries its own clocks and speakers. */
+export interface ChunkTranscript {
+  text: string
+  utterances?: readonly ChunkUtterance[]
+}
+
+export type ChunkAnswer = string | ChunkTranscript
 
 export interface ChunkedAsrOptions {
   audioPath: string
@@ -47,13 +59,13 @@ export interface ChunkedAsrOptions {
   retries?: number
   /** A self-contained model directory, for the silence detector. */
   root?: string
-  recognize: (request: ChunkRequest) => Promise<string>
+  recognize: (request: ChunkRequest) => Promise<ChunkAnswer>
   signal?: AbortSignal
 }
 
 export interface ChunkedAsrResult {
   text: string
-  utterances: Array<{ startMs: number; endMs: number; text: string }>
+  utterances: ChunkUtterance[]
   durationMs?: number
   /** How many pieces were sent — worth saying in a log. */
   chunks: number
@@ -110,7 +122,7 @@ export async function transcribePieces(
   pieces: readonly PlannedChunk[],
   sampleRate: number,
   options: {
-    recognize: (request: ChunkRequest) => Promise<string>
+    recognize: (request: ChunkRequest) => Promise<ChunkAnswer>
     concurrency?: number
     retries?: number
     signal?: AbortSignal
@@ -141,6 +153,8 @@ export async function transcribePieces(
   )
 
   const segments = []
+  const rich: ChunkUtterance[] = []
+  const parts: string[] = []
   let failed = 0
   let firstError: unknown
   for (let index = 0; index < work.length; index += 1) {
@@ -150,7 +164,28 @@ export async function transcribePieces(
       firstError ??= outcome.error
       continue
     }
-    segments.push(...anchoredSegments(outcome.value, work[index]!, sampleRate))
+    const value = outcome.value
+    if (typeof value === 'string') {
+      const anchored = anchoredSegments(value, work[index]!, sampleRate)
+      segments.push(...anchored)
+      parts.push(...anchored.map((segment) => segment.text))
+      continue
+    }
+    parts.push(value.text)
+    const offset = (work[index]!.start / sampleRate) * 1000
+    for (const utterance of value.utterances ?? []) {
+      // A speaker label is local to the piece it came from; with several pieces the chunk number
+      // keeps `S1` from one piece apart from `S1` in another instead of claiming one identity.
+      const speaker = utterance.speaker
+      rich.push({
+        startMs: Math.round(offset + utterance.startMs),
+        endMs: Math.round(offset + utterance.endMs),
+        text: utterance.text,
+        ...(speaker
+          ? { speaker: work.length > 1 ? `${speaker} (chunk ${index + 1})` : speaker }
+          : {}),
+      })
+    }
   }
 
   // Every piece failing is not a partial transcript, it is a broken call — the reason travels.
@@ -160,17 +195,22 @@ export async function transcribePieces(
       : new MediaFailure('transcribe', '所有分段都没有识别成功。', { code: 'provider_rejected' })
   }
 
-  const last = segments[segments.length - 1]
-  return {
-    text: joinTexts(segments.map((segment) => segment.text)),
-    utterances: segments.map((segment) => ({
+  const utterances: ChunkUtterance[] = [
+    ...segments.map((segment) => ({
       startMs: Math.round(segment.start * 1000),
       endMs: Math.round(segment.end * 1000),
       text: segment.text,
     })),
-    durationMs: last
-      ? Math.round(last.end * 1000)
-      : Math.round((work[work.length - 1]!.samples.length / sampleRate) * 1000),
+    ...rich,
+  ].sort((left, right) => left.startMs - right.startMs)
+  const lastEnd = utterances.reduce((max, item) => Math.max(max, item.endMs), 0)
+  return {
+    text: joinTexts(parts),
+    utterances,
+    durationMs:
+      lastEnd > 0
+        ? Math.round(lastEnd)
+        : Math.round((work[work.length - 1]!.samples.length / sampleRate) * 1000),
     chunks: work.length,
     failed,
     vad: options.vad ?? false,

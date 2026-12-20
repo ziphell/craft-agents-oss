@@ -177,6 +177,54 @@ describe('asr_tool', () => {
     expect(calls).toBe(0)
   })
 
+  it('MiniMax uploads in one request and answers JSON with speaker labels', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const recording = join(dir, 'assets', 'meeting.wav')
+    writeFileSync(recording, 'not-really-wav')
+
+    let seenUrl = ''
+    let seenLanguage = ''
+    let seenModel = ''
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      seenUrl = String(url)
+      seenLanguage = new Headers(init?.headers).get('language') ?? ''
+      seenModel = String((init?.body as FormData).get('model') ?? '')
+      return new Response(
+        JSON.stringify({
+          text: '你好。再见。',
+          duration: 1.8,
+          n_speakers: 2,
+          segments: [
+            { id: 0, start: 0.1, end: 0.9, speaker: 'S1', text: '你好。' },
+            { id: 1, start: 1.0, end: 1.8, speaker: 'S2', text: '再见。' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as unknown as typeof fetch
+
+    const result = await executeAsrToolCommand({
+      command: ['transcribe', recording, '--format', 'json'],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', { provider: 'minimax', language: 'zh' }),
+      cloudKey: 'k',
+      fetchImpl,
+    })
+
+    expect(seenUrl).toBe('https://api.minimax.cn/v1/speech_to_text')
+    expect(seenLanguage).toBe('zh')
+    expect(seenModel).toBe('asr-1.0')
+    const payload = JSON.parse(result.output) as {
+      utterances: Array<{ startMs: number; endMs: number; text: string; speaker?: string }>
+      channel?: string
+    }
+    expect(payload.channel).toBe('MiniMax 语音识别')
+    expect(payload.utterances).toEqual([
+      { startMs: 100, endMs: 900, text: '你好。', speaker: 'S1' },
+      { startMs: 1000, endMs: 1800, text: '再见。', speaker: 'S2' },
+    ])
+  })
+
   it('an OpenAI-compatible server needs no key and uses the address and model it was given', async () => {
     mkdirSync(join(dir, 'assets'), { recursive: true })
     const recording = join(dir, 'assets', 'crisp.wav')

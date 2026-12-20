@@ -65,7 +65,7 @@ const positionalAfter = (tokens: string[], command: string): string[] => {
 export function asrHelp(): string {
   return `Read an audio or video file into words.
 
-\`transcribe <file> [--out <path>] [--format text|srt|json] [--language auto|zh|en|ja|ko|yue]\`
+\`transcribe <file> [--out <path>] [--format text|srt|json] [--language <code>]\`
 
 \`transcribe\` prints the words; \`--out\` writes them (.txt, .md, .srt or .json — the name decides,
 and \`--format\` overrides it). Without \`--out\` the reply is text by default, or SRT/JSON when
@@ -77,8 +77,11 @@ video is read too: its soundtrack is separated here first, by the same Chromium 
 \`recording_tool audio\` uses, and the temp WAV is what gets recognized. On a host without that
 decoder, take the sound out first with \`recording_tool audio <file> --out words.wav\`.
 
-\`--language\` is a hint for the local engine and for an OpenAI-compatible server; it is passed
-as the transcription language there.`
+\`--language\` is a hint for the local engine and for cloud recognition (MiniMax or an
+OpenAI-compatible server): \`auto\` or a BCP-47 code. The local model knows zh, en, ja, ko, yue;
+MiniMax cloud also takes th, vi, id, ms, fil, fr, de, es, it, pt, pl, ru, uk, ar, tr. MiniMax
+also returns speaker labels (\`S1\`, \`S2\`…) in \`--format json\`; long recordings are cut on
+silence and reassembled around its 500 s limit.`
 }
 
 function rootsOf(args: {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { transcribeOpenAiOverApi } from '../providers/api-asr.ts'
+import { transcribeMinimaxOverApi, transcribeOpenAiOverApi } from '../providers/api-asr.ts'
 import { MediaFailure } from '../types.ts'
 
 type Init = { headers?: Record<string, string>; body?: unknown }
@@ -110,5 +110,119 @@ describe('OpenAI-compatible speech to text', () => {
     expect(error).toBeInstanceOf(MediaFailure)
     expect(error.retryable).toBe(false)
     expect(error.message).toContain('model is required')
+  })
+})
+
+describe('MiniMax speech to text', () => {
+  test('uploads the file as multipart, sends the language header, and reads speakers and clocks', async () => {
+    let seenUrl = ''
+    let seenHeaders: Record<string, string> | undefined
+    let form: FormData | undefined
+    const fetchImpl = (async (url: string, init?: Init) => {
+      seenUrl = String(url)
+      seenHeaders = init?.headers
+      form = init?.body as FormData
+      return json({
+        text: '嘎嘎会，可以，这把稳了。来检查一下，读下题。',
+        duration: 12.744,
+        n_speakers: 2,
+        segments: [
+          { id: 0, start: 0.1, end: 1.66, speaker: 'S1', text: '嘎嘎会，可以，这把稳了。' },
+          { id: 1, start: 2, end: 6.1, speaker: 'S2', text: '来检查一下，读下题。' },
+        ],
+      })
+    }) as unknown as typeof fetch
+
+    const result = await transcribeMinimaxOverApi({
+      baseUrl: 'https://api.minimax.cn',
+      apiKey: 'k',
+      language: 'zh',
+      bytes,
+      fileName: 'a.wav',
+      mimeType: 'audio/wav',
+      fetch: fetchImpl,
+    })
+
+    expect(seenUrl).toBe('https://api.minimax.cn/v1/speech_to_text')
+    expect(seenHeaders?.Authorization).toBe('Bearer k')
+    expect(seenHeaders?.language).toBe('zh')
+    expect(form?.get('model')).toBe('asr-1.0')
+    expect(form?.get('response_format')).toBe('verbose_json')
+    expect(form?.get('file')).toBeInstanceOf(Blob)
+    expect(result.text).toBe('嘎嘎会，可以，这把稳了。来检查一下，读下题。')
+    expect(result.utterances).toEqual([
+      { startMs: 100, endMs: 1660, text: '嘎嘎会，可以，这把稳了。', speaker: 'S1' },
+      { startMs: 2000, endMs: 6100, text: '来检查一下，读下题。', speaker: 'S2' },
+    ])
+    expect(result.durationMs).toBe(12744)
+    expect(result.via).toBe('minimax-asr')
+    expect(result.silent).toBe(false)
+  })
+
+  test('omits the language header for auto and accepts a base that ends in /v1 or the full endpoint', async () => {
+    const urls: string[] = []
+    let seenHeaders: Record<string, string> | undefined
+    const fetchImpl = (async (url: string, init?: Init) => {
+      urls.push(String(url))
+      seenHeaders = init?.headers
+      return json({ text: 'x', duration: 1 })
+    }) as unknown as typeof fetch
+
+    for (const baseUrl of [
+      'https://api.minimax.cn/v1',
+      'https://api.minimax.cn/v1/speech_to_text',
+    ]) {
+      await transcribeMinimaxOverApi({
+        baseUrl,
+        apiKey: 'k',
+        language: 'auto',
+        bytes,
+        fileName: 'a.wav',
+        mimeType: 'audio/wav',
+        fetch: fetchImpl,
+      })
+    }
+
+    expect(urls).toEqual([
+      'https://api.minimax.cn/v1/speech_to_text',
+      'https://api.minimax.cn/v1/speech_to_text',
+    ])
+    expect(seenHeaders?.language).toBeUndefined()
+  })
+
+  test('names the provider message on an error and marks a busy service retryable', async () => {
+    const bad = (async () =>
+      new Response(JSON.stringify({ error: { message: 'audio too long' } }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      })) as unknown as typeof fetch
+    const busy = (async () =>
+      new Response(JSON.stringify({ error: { message: 'busy' } }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json' },
+      })) as unknown as typeof fetch
+
+    const rejected = await transcribeMinimaxOverApi({
+      baseUrl: 'https://api.minimax.cn',
+      apiKey: 'k',
+      bytes,
+      fileName: 'a.wav',
+      mimeType: 'audio/wav',
+      fetch: bad,
+    }).catch((reason) => reason)
+    const throttled = await transcribeMinimaxOverApi({
+      baseUrl: 'https://api.minimax.cn',
+      apiKey: 'k',
+      bytes,
+      fileName: 'a.wav',
+      mimeType: 'audio/wav',
+      fetch: busy,
+    }).catch((reason) => reason)
+
+    expect(rejected).toBeInstanceOf(MediaFailure)
+    expect(rejected.retryable).toBe(false)
+    expect(rejected.message).toContain('audio too long')
+    expect(throttled).toBeInstanceOf(MediaFailure)
+    expect(throttled.retryable).toBe(true)
   })
 })

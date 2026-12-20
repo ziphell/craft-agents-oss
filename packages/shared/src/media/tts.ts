@@ -1,7 +1,7 @@
 /**
- * The file side of speech synthesis: settings, key, and one request to Volcengine.
+ * The file side of speech synthesis: settings, key, and one request to the configured wire.
  *
- * `tts.json` holds only what the person chose (voice, model, language, speed, instructions). The
+ * `tts.json` holds only what the person chose (provider, voice, model, speed). The
  * wire itself is provider knowledge kept in `tts-config.ts`, and the key lives in the credential
  * store — the same split recognition and understanding use.
  *
@@ -16,6 +16,7 @@ import { CONFIG_DIR } from '../config/paths.ts'
 import {
   DEFAULT_TTS_CONFIG,
   normalizeTtsConfig,
+  resolveMinimaxTtsEndpoint,
   resolveOpenAiSpeechEndpoint,
   resolveVolcengineTtsEndpoint,
   ttsProvider,
@@ -75,12 +76,9 @@ export interface TtsSynthesisInput {
   text: string
   /** Ask the provider for word timings as well; 火山 returns them on its streaming route. */
   wantTimestamps?: boolean
-  /** Overrides the saved voice / model / language / speed / instructions for this request. */
+  /** Overrides the saved voice / speed for this request. The model is the person's. */
   voiceId?: string
-  model?: string
-  language?: string
   speed?: number
-  instructions?: string[]
   config?: TtsConfig
   /** Injected by a test, so a run does not depend on the machine's keychain. */
   apiKey?: string | null
@@ -130,7 +128,6 @@ interface OpenAiTtsSynthesis {
   voice: string
   text: string
   speed: number
-  instructions: string[]
   fetchImpl: typeof fetch
   signal?: AbortSignal
 }
@@ -152,7 +149,6 @@ async function synthesizeOpenAiCompatible(
     voice: input.voice,
     response_format: 'mp3',
     speed: input.speed,
-    ...(input.instructions.length > 0 ? { instructions: input.instructions.join('，') } : {}),
   }
 
   let response: Response
@@ -199,6 +195,98 @@ async function synthesizeOpenAiCompatible(
   }
 }
 
+interface MinimaxSynthesis {
+  text: string
+  voiceId: string
+  model: string
+  speed: number
+  apiKey: string
+  baseUrl?: string
+  fetchImpl: typeof fetch
+  signal?: AbortSignal
+}
+
+interface MinimaxPayload {
+  data?: { audio?: unknown } | null
+  extra_info?: { audio_length?: unknown }
+  base_resp?: { status_code?: unknown; status_msg?: unknown }
+  error?: { message?: unknown }
+  message?: unknown
+}
+
+/**
+ * MiniMax's synchronous speech synthesis (`POST /v1/t2a_v2`): one JSON request, hex audio back.
+ *
+ * The voice's own volume and pitch are left at their defaults; only the speed the person set
+ * travels. The answer is hex (not base64), and some failures arrive as HTTP 200 with a non-zero
+ * `base_resp.status_code`, so both are checked here.
+ */
+async function synthesizeMinimax(input: MinimaxSynthesis): Promise<TtsSynthesisResult> {
+  const body = {
+    model: input.model,
+    text: input.text,
+    voice_setting: { voice_id: input.voiceId, speed: input.speed, vol: 1, pitch: 0 },
+    audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
+    output_format: 'hex',
+  }
+
+  let response: Response
+  try {
+    response = await input.fetchImpl(resolveMinimaxTtsEndpoint(input.baseUrl), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${input.apiKey}` },
+      body: JSON.stringify(body),
+      ...(input.signal ? { signal: input.signal } : {}),
+    })
+  } catch (error) {
+    return fail(`语音合成请求失败：${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  const raw = await response.text().catch(() => '')
+  let payload: MinimaxPayload | null = null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    payload = parsed && typeof parsed === 'object' ? (parsed as MinimaxPayload) : null
+  } catch {
+    payload = null
+  }
+  if (!response.ok) {
+    const said =
+      (typeof payload?.error?.message === 'string' && payload.error.message) ||
+      (typeof payload?.message === 'string' && payload.message) ||
+      raw.trim().slice(0, 300)
+    return fail(`语音合成失败（HTTP ${response.status}）：${said || '服务没有给出原因'}。`)
+  }
+  if (
+    payload?.base_resp &&
+    typeof payload.base_resp.status_code === 'number' &&
+    payload.base_resp.status_code !== 0
+  ) {
+    const said =
+      typeof payload.base_resp.status_msg === 'string' && payload.base_resp.status_msg
+        ? payload.base_resp.status_msg
+        : `状态码 ${payload.base_resp.status_code}`
+    return fail(`语音合成失败：${said}。`)
+  }
+
+  const hex = payload?.data?.audio
+  if (typeof hex !== 'string' || !hex) return fail('MiniMax 没有返回音频。')
+  if (hex.length % 2 !== 0 || !/^[0-9a-f]+$/i.test(hex)) {
+    return fail('MiniMax 返回的音频不是有效的 hex 数据。')
+  }
+  const audio = new Uint8Array(Buffer.from(hex, 'hex'))
+  if (audio.byteLength === 0) return fail('MiniMax 返回了空音频。')
+  const ms = payload?.extra_info?.audio_length
+  const duration = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms / 1000 : undefined
+  return {
+    ok: true,
+    audio,
+    format: 'mp3',
+    ...(duration !== undefined ? { duration } : {}),
+    facts: { provider: 'minimax', voiceId: input.voiceId, model: input.model },
+  }
+}
+
 /**
  * One synthesis, streamed and reassembled.
  *
@@ -218,13 +306,9 @@ export async function synthesizeSpeech(input: TtsSynthesisInput): Promise<TtsSyn
   }
 
   const requestedVoice = input.voiceId?.trim() || config.voiceId
-  const model = input.model?.trim() || config.model || provider.defaultModel
-  const language = input.language?.trim() || config.language
+  // The model is chosen in Settings by the person; a call never overrides it.
+  const model = config.model || provider.defaultModel
   const speed = Math.min(2, Math.max(0.5, input.speed ?? config.speed))
-  const instructions = (input.instructions ?? config.instructions)
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0)
-    .slice(0, 4)
 
   const apiKey =
     input.apiKey !== undefined ? input.apiKey : await readTtsSecret(provider.id)
@@ -245,25 +329,35 @@ export async function synthesizeSpeech(input: TtsSynthesisInput): Promise<TtsSyn
       voice: requestedVoice,
       text,
       speed,
-      instructions,
       fetchImpl,
       ...(input.signal ? { signal: input.signal } : {}),
     })
   }
 
-  // Volcengine below: the voice must belong to its catalogue.
+  if (provider.id === 'minimax') {
+    return synthesizeMinimax({
+      text,
+      voiceId: requestedVoice,
+      model,
+      speed,
+      apiKey: key,
+      ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+      fetchImpl,
+      ...(input.signal ? { signal: input.signal } : {}),
+    })
+  }
+
+  // Volcengine below: the voice must belong to its catalogue; the provider detects the language.
   const voiceId = ttsVoice(input.voiceId)?.id ?? requestedVoice
   const endpoint = resolveVolcengineTtsEndpoint(config.baseUrl, voiceId)
   const body = {
     text,
     model_id: model,
-    ...(language && language !== 'auto' ? { language_code: language } : {}),
     output_format: { format: 'mp3', sample_rate: 48_000, bit_rate: 160_000 },
     voice_settings: {
       speed,
       // The server default is true (36 closed-set tags only); false opens the full 82-tag set.
       fidelity_boost: false,
-      ...(instructions.length > 0 ? { instructions } : {}),
     },
     enable_subtitle: true,
   }

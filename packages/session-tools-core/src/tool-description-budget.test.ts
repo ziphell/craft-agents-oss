@@ -94,6 +94,12 @@ describe('capability-gated brief paragraphs', () => {
     ])
     expect(volcano).toContain('火山 Seed TTS 3.0')
     expect(volcano).toContain('help inline-tags')
+
+    const minimax = composeToolDescription('tts_tool', TOOL_DESCRIPTIONS.tts_tool, [
+      TOOL_BRIEF_CAPABILITY.ttsMinimaxInlineTags,
+    ])
+    expect(minimax).toContain('MiniMax TTS')
+    expect(minimax).toContain('(laughs)')
   })
 
   it('the JSON schema builder appends a paragraph only when its capability is reported', () => {

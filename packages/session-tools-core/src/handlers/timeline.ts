@@ -173,8 +173,6 @@ import {
   readFontCoverage,
 } from '@craft-agent/shared/timeline/font-coverage'
 import { timelineFontProbe } from '@craft-agent/shared/timeline/font-host'
-import { timelineTranscriber } from '@craft-agent/shared/timeline/transcribe-host'
-import { timelineSynthesizer } from '@craft-agent/shared/timeline/synth-host'
 import { toFcpxml } from '@craft-agent/shared/timeline/fcpxml'
 import { toJianyingDraft, type JianyingFlavor } from '@craft-agent/shared/timeline/jianying'
 import { toJianyingOtio } from '@craft-agent/shared/timeline/jianying-otio'
@@ -293,13 +291,6 @@ const HELP = [
   '  apply --ops <json|@file> [--expected-revision N] [--label "…"] [--dry-run] [--json]',
   '                                        1–50 ops, applied whole or not at all; answers a diff of the',
   '                                        source (--dry-run shows it and writes nothing)',
-  '  voice --text "…" | --text-file <path> [--voice <id>] [--language zh-CN|…] [--speed 0.5-2]',
-  '         [--instructions "温柔自然,热情"] [--track <id>] [--at <s>]',
-  '         [--subtitles [--replace]] [--subtitle-track <id|new>] [--srt [<path>]] [--json]',
-  '                                        火山 Seed TTS → an audio track, optionally with captions;',
-  '                                        --subtitle-track picks a caption lane (or creates one);',
-  '                                        --srt writes the cues beside the audio (or at <path>);',
-  '                                        --json returns start, duration, end, clip id, cues and srt',
   '',
   'Output',
   '  export [--out <path>] [--container mp4|webm|mp3] [--audio-only] [--from <s> --to <s>]',
@@ -311,8 +302,6 @@ const HELP = [
   '  export --status [<id>] / export --cancel <id>',
   '  subtitles [--track <id>] [--out <path>]',
   '                                        SRT from every caption track, or one named track',
-  '  subtitles --auto (--src <path> | --clip <id>) [--track <id>] [--language zh|en|…]',
-  '         [--preset <name>] [--replace]  speech → subtitle overlays on that track',
   '  fcpxml [--out <path>]                 FCPXML 1.9 for FCP / Resolve / Premiere',
   '  jianying [--flavor jianying|capcut] [--name <draft>]',
   '                                        剪映 / CapCut 草稿（需桌面端；装进草稿列表）',
@@ -334,20 +323,19 @@ const HELP = [
   '  Guide: docs/design/motion-components-guide.md; sample bundle: examples/motion/blue-butterfly-ad.',
   '',
   'Captions & voice',
-  '  Speech → subtitles: `subtitles --auto --clip <id>` (or --src <path>) — one call; --replace',
-  '  clears that caption track first. A host without a recogniser can still do it in two:',
-  '  `asr_tool transcribe <file> --format srt --out x.srt`, then `apply add_subtitles`.',
+  '  Voice-over: `tts_tool synthesize "<script>" --out <file>` writes the audio, then `apply`',
+  '  `add_clip` places it on an audio track; duck music under it with `apply_ducking`. For cues',
+  '  on the speech clock, add `--srt` to `tts_tool` or run `asr_tool transcribe <file>` and pass',
+  '  the SRT/cues to `apply` `add_subtitles`.',
+  '  Speech → subtitles: `asr_tool transcribe <file> --format srt --out x.srt`, then `apply`',
+  '  `add_subtitles`; pass `sourceClipId` to map source seconds through that clip’s window and',
+  '  speed. To retake a track, `clear_subtitles` first so the old lines do not stack.',
   '  Captions live on caption tracks; titles/花字 live on text tracks; PiP on graphics tracks.',
   '  One track is one lane: items on the same track cannot overlap in time (a colliding write is',
   '  refused; hand-edited overlaps are reported by `check` as `item-overlap`). Put simultaneous',
   '  subtitles on separate caption tracks and give them different `box` positions.',
   '  `add_track { kind: "caption" }` adds a second language; `--track` / `trackId` scopes a',
   '  caption batch to one track, and each track exports its own SRT.',
-  '  Voice-over: `voice --text "…" [--voice <id>] [--speed 1.0] [--instructions "温柔自然"]`',
-  '  — 火山 Seed TTS writes the file and places it on an audio track; `--subtitles` also lays',
-  '  the script down; `--subtitle-track <id|new>` picks or adds the caption lane (`--replace`',
-  '  clears only that lane); `--srt [<path>]` writes a local .srt; `--json` returns',
-  '  start/duration/end, clip id and cues. Duck the music under it with `apply_ducking` afterwards.',
   '  Text overlays wrap and shrink themselves: balanced lines (no orphan character, no split',
   '  Latin word, no closing punctuation at a line start), captions and the subtitle preset at',
   '  most 2 lines, font shrinking from the declared size down to 60% only when the box cannot',
@@ -454,21 +442,6 @@ const HELP_DETAIL = [
   '  subtitles [--file <path>] [--track <id>] [--out <path>]',
   '                                        the timeline’s subtitles as SRT from every caption track,',
   '                                        or from the one --track names (stdout, or --out)',
-  '  subtitles --auto [--src <path> | --clip <id>] [--track <id>] [--language zh|en|…]',
-  '           [--preset <name>] [--replace]',
-  '                                        transcribe a source with the person’s speech settings',
-  '                                        and write the cues onto that caption track; --clip maps',
-  '                                        source seconds through that clip’s window and speed',
-  '  voice --text "…" | --text-file <path> [--voice <id>] [--language zh-CN|…]',
-  '        [--speed 0.5-2] [--instructions "温柔自然,…"] [--track <id>] [--at <s>]',
-  '        [--subtitles [--replace]] [--subtitle-track <id|new>] [--srt [<path>]] [--json]',
-  '                                        synthesize with 火山 Seed TTS, write the mp3 under',
-  '                                        timelines/assets, and place it on an audio track; --subtitles',
-  '                                        lays cues on the speech clocks (word alignment when the',
-  '                                        provider returns it); --subtitle-track targets a caption lane',
-  '                                        (or `new` to add one; --replace clears only that lane);',
-  '                                        --srt writes those cues to a local .srt; --json returns',
-  '                                        start/duration/end, cues and srt',
   '  fcpxml [--file <path>] [--out <path>]',
   '                                        the timeline as FCPXML for FCP / Resolve / Premiere',
   '  jianying [--file <path>] [--flavor jianying|capcut] [--name <draft>] [--json]',
@@ -526,7 +499,8 @@ const HELP_DETAIL = [
   'caption per line on the named (or first) caption track, and accepts shared overlay fields',
   '(`box`, `animation`, `opacity`, `style`, `preset`) so a second lane can be positioned in one call.',
   'It can also start from a 花字 `template` (e.g. bilingual-main / bilingual-sub), with explicit',
-  'fields overriding the template defaults.',
+  'fields overriding the template defaults. Pass `sourceClipId` when the cues are in a source file’s',
+  'seconds: each cue is clipped to that clip’s window and mapped through its `in` / `start` / speed',
   'Add a second language with `add_track { kind: "caption", language?, style?, name? }`, then place',
   'its cues with `trackId`; `set_track` can change language/style/flags later, and a track style is',
   'merged into every item on the lane.',
@@ -537,8 +511,8 @@ const HELP_DETAIL = [
   'is `clear_subtitles` (same range/track) followed by `add_subtitles`, so the old lines do not stack.',
   '`move_overlay` moves an item to another matching lane; `add_overlay.trackId` picks one at',
   'creation. A track paints above the ones before it, and `state` names each item\'s lane.',
-  'One lane holds one item at a time: `add_overlay`, `add_subtitles`, `update_overlay`,',
-  '`move_overlay` and `voice --subtitles` refuse an item whose window overlaps another on the same',
+  'One lane holds one item at a time: `add_overlay`, `add_subtitles`, `update_overlay` and',
+  '`move_overlay` refuse an item whose window overlaps another on the same',
   'track (use a second caption/text/graphics track for simultaneous content; `check` reports',
   'hand-edited overlaps as `item-overlap`).',
   'A text overlay can arrive and leave — `animation: { preset, inDuration?, outDuration? }` with',
@@ -726,6 +700,7 @@ const HELP_DETAIL = [
   '  { "op": "add_overlay", "overlay": { "kind": "shape", "shape": "arrow", "start": 1, "duration": 2, "box": { "x": 0.2, "y": 0.5, "w": 0.3, "h": 0.08 }, "stroke": { "width": 8, "color": "#ff3b30" }, "rotate": -15 } }',
   '  { "op": "add_overlay", "overlay": { "kind": "shape", "shape": "ellipse", "start": 1, "duration": 2, "box": { "x": 0.3, "y": 0.3, "w": 0.4, "h": 0.4 }, "fill": "#ffe066", "stroke": { "width": 4, "color": "#111111" }, "opacity": 0.9 } }',
   '  { "op": "add_subtitles", "path": "assets/voice.srt", "trackId": "subtitle-1" }',
+  '  { "op": "add_subtitles", "path": "assets/a.srt", "sourceClipId": "clip-1", "trackId": "subtitle-1" }',
   '  { "op": "add_subtitles", "srt": "1\\n00:00:01,000 --> 00:00:03,000\\n你好\\n" }',
   '  { "op": "add_subtitles", "cues": [{ "start": 1, "end": 3, "text": "你好" }], "style": { "fontSize": 54 },',
   '      "box": { "x": 0.08, "y": 0.78, "w": 0.84, "h": 0.16 }, "animation": { "preset": "fade" } }',
@@ -817,7 +792,6 @@ const VERBS = new Set([
   'snapshot',
   'export',
   'subtitles',
-  'voice',
   'fcpxml',
   'jianying',
   'jianying-otio',
@@ -1222,36 +1196,6 @@ function readCut(path: string): EditDocument {
  */
 function cutChanged(base: EditDocument, latest: EditDocument): boolean {
   return latest.revision !== base.revision || printTimelineSource(latest) !== printTimelineSource(base)
-}
-
-/**
- * Write one revision, refusing a stale base.
- *
- * The composite verbs (`voice`, `subtitles --auto`) commit the same way a batch does: frame-snap
- * first, then re-read and refuse if the panel landed a revision while this one was being built.
- * Without that guard two writers silently replace each other.
- */
-function commitCut(
-  path: string,
-  doc: EditDocument,
-  next: EditDocument,
-): { written?: EditDocument; error?: ToolResult } {
-  const quantized = quantizeDocument(next)
-  const written: EditDocument = { ...quantized, revision: doc.revision + 1 }
-  try {
-    const latest = readCut(path)
-    if (cutChanged(doc, latest)) {
-      return {
-        error: fail(
-          `This timeline moved to revision ${latest.revision} while the change was being built (you read ${doc.revision}). Read it again, then retry.`,
-        ),
-      }
-    }
-    writeTimelineFile(path, written)
-  } catch (error) {
-    return { error: fail(`Could not write ${path}: ${(error as Error).message}`) }
-  }
-  return { written }
 }
 
 // ── Source diff: what an `apply` actually changed ────────────────────────────
@@ -3280,300 +3224,6 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     )
   }
 
-  // Speech → subtitles in one call. The recogniser is a host seam (the agent runtime has the
-  // person's speech settings and decoder), and a clip maps the source's clock onto the timeline —
-  // its window and speed decide where a cue lands.
-  if (verb === 'subtitles' && flags.has('auto')) {
-    const transcriber = timelineTranscriber()
-    if (!transcriber) {
-      return fail(
-        '这个宿主没有语音识别器：自动字幕要由 agent 运行时提供。先用 asr_tool 转写，再用 add_subtitles。',
-      )
-    }
-    const clipFlag = (flags.get('clip') ?? '').trim()
-    const target = clipFlag ? findClip(doc, clipFlag) : null
-    if (clipFlag && !target) return fail(`No clip ${clipFlag} in this timeline.`)
-    const srcFlag = (flags.get('src') ?? '').trim()
-    let source: string | null = target?.src ?? null
-    if (srcFlag) {
-      const resolved = resolveFilePath(srcFlag, roots)
-      if (!resolved.ok) return fail(resolved.error)
-      source = resolved.path
-    }
-    if (!source) {
-      return fail('subtitles --auto needs --src <media>, or --clip <id> to use that clip’s file.')
-    }
-
-    const language = (flags.get('language') ?? '').trim()
-    const transcript = await transcriber({
-      sessionId: ctx.sessionId,
-      workspaceRootPath: ctx.workspacePath,
-      path: source,
-      ...(language && language !== 'auto' ? { language } : {}),
-    })
-    if (!transcript.ok || !transcript.cues?.length) {
-      return fail(transcript.message ?? 'No speech was detected in that recording.')
-    }
-
-    const speed = Math.max(0.1, target?.speed ?? 1)
-    const cues: SubtitleCue[] = target
-      ? transcript.cues.flatMap((cue) => {
-          const from = Math.max(cue.start, target.in)
-          const to = Math.min(cue.end, target.in + target.duration * speed)
-          if (to - from <= 0.01) return []
-          return [
-            {
-              start: target.start + (from - target.in) / speed,
-              end: target.start + (to - target.in) / speed,
-              text: cue.text,
-            },
-          ]
-        })
-      : transcript.cues
-    if (cues.length === 0) {
-      return fail('Speech was found, but none of it falls inside that clip’s window.')
-    }
-
-    const presetFlag = (flags.get('preset') ?? '').trim()
-    if (presetFlag && !isTextPreset(presetFlag)) {
-      return fail(
-        `Unknown subtitle preset ${presetFlag}. Choose: ${Object.keys(TEXT_PRESETS).join(', ')}.`,
-      )
-    }
-    const trackFlag = (flags.get('track') ?? '').trim()
-    let subtitleTrack: string | undefined
-    if (trackFlag) {
-      const track = doc.tracks.find((candidate) => candidate.id === trackFlag)
-      if (!track) return fail(`No track ${trackFlag} in this timeline.`)
-      if (track.kind !== 'caption') {
-        return fail(`${trackFlag} is a ${track.kind} track; subtitles live on caption tracks.`)
-      }
-      subtitleTrack = track.id
-    } else {
-      subtitleTrack = doc.tracks.find((track) => track.kind === 'caption')?.id
-    }
-    // `--replace` is the retake path: re-transcribing should not stack the old lines. It only
-    // clears the target track, so a second language keeps its own captions.
-    let next = flags.has('replace')
-      ? clearSubtitles(doc, subtitleTrack ? { trackId: subtitleTrack } : undefined)
-      : doc
-    for (const overlay of overlaysFromCues(cues, {
-      ...(presetFlag ? { preset: presetFlag as TextPreset } : {}),
-    })) {
-      next = addOverlay(next, subtitleTrack ? { ...overlay, trackId: subtitleTrack } : overlay)
-    }
-    next = quantizeDocument(next)
-    const written: EditDocument = { ...next, revision: doc.revision + 1 }
-    try {
-      const latest = readCut(path)
-      if (latest.revision !== doc.revision) {
-        return fail(
-          `This timeline moved to revision ${latest.revision} while the transcript was being built (you read ${doc.revision}). Read it again, then retry.`,
-        )
-      }
-      writeTimelineFile(path, written)
-    } catch (error) {
-      return fail(`Could not write ${path}: ${(error as Error).message}`)
-    }
-    return text(
-      `Transcribed ${source} into ${cues.length} subtitle cue(s)${target ? ` mapped onto clip ${target.id}` : ''} → ${path}, now revision ${written.revision}.`,
-    )
-  }
-
-  // Text → a voice-over in one call: synthesize, write the file, place it on an audio track, and
-  // (when asked) lay the script down as subtitles. The audio is the artifact; the timeline points
-  // at it. Music ducking stays a separate `apply_ducking`, because it needs the music's peaks.
-  if (verb === 'voice') {
-    const synth = timelineSynthesizer()
-    if (!synth) {
-      return fail('这个宿主没有语音合成器：要由 agent 运行时提供。')
-    }
-    const fileFlag = (flags.get('text-file') ?? '').trim()
-    let spoken = (flags.get('text') ?? '').trim()
-    if (fileFlag) {
-      const resolved = resolveFilePath(fileFlag, roots)
-      if (!resolved.ok) return fail(resolved.error)
-      spoken = readFileSync(resolved.path, 'utf8').trim()
-    }
-    if (!spoken) return fail('voice needs --text "…" or --text-file <path>.')
-
-    const voiceId = (flags.get('voice') ?? '').trim()
-    const language = (flags.get('language') ?? '').trim()
-    const speedFlag = flags.get('speed')
-    const speed = speedFlag === undefined ? undefined : Number(speedFlag)
-    if (speed !== undefined && (!Number.isFinite(speed) || speed < 0.5 || speed > 2)) {
-      return fail('--speed must be between 0.5 and 2.0.')
-    }
-    const instructions = (flags.get('instructions') ?? '')
-      .split(',')
-      .map((entry) => entry.trim())
-      .filter(Boolean)
-    const atFlag = flags.get('at')
-    const at = atFlag === undefined ? undefined : Number(atFlag)
-    if (at !== undefined && (!Number.isFinite(at) || at < 0)) {
-      return fail('--at must be seconds on the timeline.')
-    }
-
-    // Target track: the one named, the first audio track, or a new one (created once the take
-    // succeeds). Placement is decided before synthesis so a bad track flag fails fast.
-    const trackFlag = (flags.get('track') ?? '').trim()
-    const namedTrack = trackFlag ? doc.tracks.find((candidate) => candidate.id === trackFlag) : undefined
-    if (trackFlag && !namedTrack) return fail(`No track ${trackFlag} in this timeline.`)
-    if (namedTrack && namedTrack.kind !== 'audio') {
-      return fail(`${namedTrack.id} is a ${namedTrack.kind} track; a voice-over needs an audio track.`)
-    }
-    const existingAudio = namedTrack ?? doc.tracks.find((candidate) => candidate.kind === 'audio')
-    const start =
-      at ??
-      (existingAudio
-        ? existingAudio.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0)
-        : 0)
-    const outPath = join(cutsDir, 'assets', `${safeName(doc.name)}-voice-${Date.now().toString(36)}.mp3`)
-
-    const wantsSubtitles = flags.has('subtitles')
-    const wantsSrt = flags.has('srt')
-    const subtitleTrackFlag = (flags.get('subtitle-track') ?? '').trim()
-    if (subtitleTrackFlag && !wantsSubtitles) return fail('--subtitle-track needs --subtitles.')
-    const newSubtitleTrack = subtitleTrackFlag === 'new'
-    const namedCaptionTrack =
-      subtitleTrackFlag && !newSubtitleTrack
-        ? doc.tracks.find((candidate) => candidate.id === subtitleTrackFlag)
-        : undefined
-    if (subtitleTrackFlag && !newSubtitleTrack) {
-      if (!namedCaptionTrack) return fail(`No track ${subtitleTrackFlag} in this timeline.`)
-      if (namedCaptionTrack.kind !== 'caption') {
-        return fail(`${namedCaptionTrack.id} is a ${namedCaptionTrack.kind} track; subtitles need a caption track.`)
-      }
-    }
-    let srtPath: string | undefined
-    if (wantsSrt) {
-      const srtFlag = (flags.get('srt') ?? '').trim()
-      if (srtFlag) {
-        const resolved = resolveFilePath(srtFlag, roots)
-        if (!resolved.ok) return fail(resolved.error)
-        srtPath = resolved.path
-        if (!srtPath.toLowerCase().endsWith('.srt')) {
-          return fail('--srt writes SubRip — name the file .srt.')
-        }
-      } else {
-        srtPath = outPath.replace(/\.mp3$/, '.srt')
-      }
-    }
-
-    // The host answers with the same synthesis runner `tts_tool` uses: masking, provider call,
-    // file write, duration, cues (sentence or word clocks, with an estimated fallback) and SRT.
-    const result = await synth({
-      sessionId: ctx.sessionId,
-      workspaceRootPath: ctx.workspacePath,
-      text: spoken,
-      outPath,
-      start,
-      ...(voiceId ? { voiceId } : {}),
-      ...(language && language !== 'auto' ? { language } : {}),
-      ...(speed !== undefined ? { speed } : {}),
-      ...(instructions.length > 0 ? { instructions } : {}),
-      ...(srtPath ? { srtPath } : {}),
-      ...(wantsSubtitles || wantsSrt ? { wantTimestamps: true, allowEstimatedCues: true } : {}),
-    })
-    if (!result.ok) return fail(result.message ?? '语音合成失败。')
-    const audioPath = result.audioPath ?? outPath
-    let duration = result.duration ?? 0
-    if (!(duration > 0)) {
-      return fail(`合成好了，但量不出这段音频的长度：${audioPath}。用 add_clip 手动放上时间线。`)
-    }
-    duration = Math.max(0.05, Math.round(duration * 1000) / 1000)
-    if (srtPath && !result.srtWritten) {
-      return fail(
-        result.srtError
-          ? `Could not write ${srtPath}: ${result.srtError}`
-          : `Could not write ${srtPath}: the provider returned no timing data.`,
-      )
-    }
-    const cues: SubtitleCue[] = result.cues ?? []
-
-    let next = doc
-    let track = existingAudio
-    if (!track) {
-      next = addTrack(next, 'audio')
-      track = next.tracks[next.tracks.length - 1]!
-    }
-    const knownClips = new Set(track.clips.map((clip) => clip.id))
-    next = addClip(next, { src: audioPath, duration, start, trackId: track.id })
-    const placedClip = next.tracks
-      .find((candidate) => candidate.id === track.id)
-      ?.clips.find((clip) => !knownClips.has(clip.id))
-
-    let subtitleTrackId: string | undefined
-    if (wantsSubtitles) {
-      let subtitleTrack = namedCaptionTrack?.id
-      if (!subtitleTrack && newSubtitleTrack) {
-        next = addTrack(next, 'caption')
-        subtitleTrack = next.tracks[next.tracks.length - 1]!.id
-      }
-      if (!subtitleTrack) {
-        subtitleTrack = next.tracks.find((candidate) => candidate.kind === 'caption')?.id
-      }
-      if (flags.has('replace')) {
-        next = clearSubtitles(next, subtitleTrack ? { trackId: subtitleTrack } : undefined)
-      }
-      const captionSizes = new Map(
-        next.tracks.filter((candidate) => candidate.kind === 'caption').map((candidate) => [candidate.id, candidate.items.length]),
-      )
-      try {
-        for (const overlay of overlaysFromCues(cues)) {
-          next = appendOverlay(next, subtitleTrack ? { ...overlay, trackId: subtitleTrack } : overlay)
-        }
-      } catch (error) {
-        return fail((error as Error).message)
-      }
-      subtitleTrackId = next.tracks.find(
-        (candidate) =>
-          candidate.kind === 'caption' && candidate.items.length > (captionSizes.get(candidate.id) ?? 0),
-      )?.id
-    }
-
-    const committed = commitCut(path, doc, next)
-    if (committed.error) return committed.error
-    if (flags.has('json')) {
-      return text(
-        JSON.stringify(
-          {
-            path,
-            revision: committed.written!.revision,
-            audio: audioPath,
-            format: result.format ?? 'mp3',
-            ...(result.voice ? { voice: result.voice } : {}),
-            trackId: track.id,
-            ...(placedClip ? { clipId: placedClip.id } : {}),
-            start,
-            duration,
-            end: start + duration,
-            ...(subtitleTrackId ? { subtitleTrackId } : {}),
-            ...(srtPath ? { srt: srtPath } : {}),
-            ...(cues.length > 0
-              ? {
-                  cues: cues.map((cue) => ({
-                    start: cue.start,
-                    end: cue.end,
-                    text: cue.text,
-                  })),
-                }
-              : {}),
-          },
-          null,
-          2,
-        ),
-      )
-    }
-    return text(
-      `Voice-over: ${audioPath} (${duration.toFixed(2)}s, ${result.voice ?? 'default voice'}) on ` +
-        `${track.id} at ${start.toFixed(2)}s` +
-        `${wantsSubtitles && cues.length > 0 ? `, with ${cues.length} subtitle line(s)` : ''}` +
-        `${srtPath ? `, SRT: ${srtPath}` : ''} → ${path}, now revision ` +
-        `${committed.written!.revision}. Duck music under it with \`apply_ducking\`.`,
-    )
-  }
-
   // Subtitles out: the same overlays the panel shows, as SRT another tool can take.
   if (verb === 'subtitles') {
     const trackFlag = (flags.get('track') ?? '').trim()
@@ -4263,6 +3913,32 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             throw new Error(
               'add_subtitles needs srt text, a path to an .srt file, or cues[{start,end,text}] — and found no cues',
             )
+          }
+          const sourceClipId =
+            typeof op.sourceClipId === 'string' ? op.sourceClipId.trim() : ''
+          if (sourceClipId) {
+            const target = findClip(next, sourceClipId)
+            if (!target) {
+              throw new Error(`add_subtitles.sourceClipId: no clip ${sourceClipId} in this timeline`)
+            }
+            const speed = Math.max(0.1, target.speed ?? 1)
+            cues = cues.flatMap((cue) => {
+              const from = Math.max(cue.start, target.in)
+              const to = Math.min(cue.end, target.in + target.duration * speed)
+              if (to - from <= 0.01) return []
+              return [
+                {
+                  start: target.start + (from - target.in) / speed,
+                  end: target.start + (to - target.in) / speed,
+                  text: cue.text,
+                },
+              ]
+            })
+            if (cues.length === 0) {
+              throw new Error(
+                `add_subtitles.sourceClipId: no cue falls inside clip ${target.id}'s source window`,
+              )
+            }
           }
           const trackId = subtitleTrackId(next, op, true)
           const templateId = typeof op.template === 'string' ? op.template.trim() : ''

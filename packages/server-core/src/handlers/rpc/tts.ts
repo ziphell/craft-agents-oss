@@ -93,9 +93,7 @@ export function registerTtsHandlers(server: RpcServer, deps: HandlerDeps): void 
         text: string
         outPath: string
         voiceId?: string
-        language?: string
         speed?: number
-        instructions?: string[]
       },
     ) => {
       const workspaceId =
@@ -109,11 +107,7 @@ export function registerTtsHandlers(server: RpcServer, deps: HandlerDeps): void 
       const synth = await synthesizeSpeech({
         text: request.text,
         ...(request.voiceId ? { voiceId: request.voiceId } : {}),
-        ...(request.language ? { language: request.language } : {}),
         ...(request.speed !== undefined ? { speed: request.speed } : {}),
-        ...(request.instructions && request.instructions.length > 0
-          ? { instructions: request.instructions }
-          : {}),
       })
       if (!synth.ok || !synth.audio) {
         return { ok: false, message: synth.message ?? '语音合成失败。' }

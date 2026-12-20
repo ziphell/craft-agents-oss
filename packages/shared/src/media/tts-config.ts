@@ -3,9 +3,10 @@
  *
  * Like recognition (`asr.json`) and understanding (`omni.json`), speech synthesis is not a media
  * generation channel — the wire is provider knowledge, and only the key belongs to the person.
- * Two wires are offered:
+ * Three wires are offered:
  *
  * - 火山引擎 Seed TTS 3.0 — fixed endpoint, the default.
+ * - MiniMax 同步语音合成 (`t2a_v2`) — fixed system-voice catalogue in `minimax-voices.ts`.
  * - OpenAI-compatible — any server answering `POST /audio/speech` (OpenAI, vLLM, Kokoro, a relay);
  *   the base URL is the person's, and a server on this machine may ask for no key.
  *
@@ -13,6 +14,8 @@
  */
 
 import { cleanBaseUrl } from './base-url.ts'
+import { MINIMAX_VOICES } from './minimax-voices.ts'
+export { MINIMAX_VOICES } from './minimax-voices.ts'
 
 export interface TtsVoice {
   id: string
@@ -101,8 +104,30 @@ export const TTS_VOICES: readonly TtsVoice[] = [
   { id: 'multi_male_joker_v3_uranus_bigtts', name: 'Joker', hint: '趣味口音 · 英语（美式口音）', preview: 'https://portal.volccdn.com/obj/volcfe/cloud-universal-doc/upload_e0062e52630ab48b37484a620b8daf4d.mp3' },
 ]
 
+/** The MiniMax speech synthesis models this app offers. */
+export const MINIMAX_TTS_MODELS = [
+  'speech-2.8-hd',
+  'speech-2.8-turbo',
+  'speech-2.6-hd',
+  'speech-2.6-turbo',
+  'speech-02-hd',
+  'speech-02-turbo',
+  'speech-01-hd',
+  'speech-01-turbo',
+] as const
+
+export const MINIMAX_TTS_DEFAULT_BASE_URL = 'https://api.minimax.cn'
+
+/** The MiniMax `t2a_v2` endpoint; accepts a host, `/v1`, or the full endpoint. */
+export function resolveMinimaxTtsEndpoint(baseUrl: string | undefined): string {
+  const base = cleanBaseUrl(baseUrl) ?? MINIMAX_TTS_DEFAULT_BASE_URL
+  if (/\/t2a_v2$/i.test(base)) return base
+  if (/\/v1$/i.test(base)) return `${base}/t2a_v2`
+  return `${base}/v1/t2a_v2`
+}
+
 export interface TtsProviderDef {
-  id: 'volcengine' | 'openai'
+  id: 'volcengine' | 'minimax' | 'openai'
   name: string
   docs: string
   defaultModel: string
@@ -120,6 +145,14 @@ export const TTS_PROVIDERS: readonly TtsProviderDef[] = [
     defaultVoice: 'multi_female_tuanzi_v3_uranus_bigtts',
   },
   {
+    id: 'minimax',
+    name: 'MiniMax 语音合成',
+    docs: 'https://platform.minimax.cn/docs/api-reference/speech-t2a-http',
+    defaultModel: 'speech-2.8-turbo',
+    models: MINIMAX_TTS_MODELS,
+    defaultVoice: 'male-qn-qingse',
+  },
+  {
     id: 'openai',
     name: 'OpenAI 兼容',
     docs: 'https://platform.openai.com/docs/api-reference/audio/createSpeech',
@@ -130,9 +163,6 @@ export const TTS_PROVIDERS: readonly TtsProviderDef[] = [
 ]
 
 export type TtsProvider = TtsProviderDef['id']
-
-/** Volcengine's language codes. */
-export const TTS_LANGUAGES = ['auto', 'zh-CN', 'zh-CN-x-sichuan', 'en-US'] as const
 
 /** Default API roots per wire; `TtsConfig.baseUrl` overrides them (e.g. a gateway). */
 export const VOLCENGINE_TTS_DEFAULT_BASE_URL = 'https://voice.cn-beijing.volces.com'
@@ -170,12 +200,8 @@ export interface TtsConfig {
   voiceId: string
   /** The model id the wire answers to. */
   model: string
-  /** `auto`, a language code, or a dialect code; each provider maps it to its own vocabulary. */
-  language: string
   /** 0.5–2.0. */
   speed: number
-  /** Expression instructions, e.g. `["温柔自然"]`; empty means the voice's own default. */
-  instructions: string[]
   /**
    * Optional API base URL override for any provider (a gateway/proxy). Accepts a host, a prefix
    * path, or the full endpoint; empty uses the provider's official endpoint. For OpenAI-compatible
@@ -189,9 +215,7 @@ export const DEFAULT_TTS_CONFIG: TtsConfig = {
   provider: 'volcengine',
   voiceId: TTS_PROVIDERS[0]!.defaultVoice,
   model: TTS_PROVIDERS[0]!.defaultModel,
-  language: 'auto',
   speed: 1,
-  instructions: [],
 }
 
 const text = (value: unknown): string | undefined => {
@@ -218,12 +242,6 @@ export function ttsVoice(id: string | undefined): TtsVoice | undefined {
 export function normalizeTtsConfig(value: unknown): TtsConfig {
   const source = (value ?? {}) as Record<string, unknown>
   const provider = ttsProvider(text(source.provider)) ?? TTS_PROVIDERS[0]!
-  const instructions = Array.isArray(source.instructions)
-    ? source.instructions
-        .map((entry) => (typeof entry === 'string' ? entry.trim() : ''))
-        .filter((entry) => entry.length > 0)
-        .slice(0, 4)
-    : []
   const baseUrl = cleanBaseUrl(text(source.baseUrl))
 
   if (provider.id === 'openai') {
@@ -232,22 +250,37 @@ export function normalizeTtsConfig(value: unknown): TtsConfig {
       provider: 'openai',
       voiceId: text(source.voiceId) ?? provider.defaultVoice,
       model: text(source.model) ?? provider.defaultModel,
-      language: 'auto',
       speed: clampSpeed(source.speed, 1),
-      instructions,
       baseUrl: baseUrl ?? OPENAI_TTS_DEFAULT_BASE_URL,
+    }
+  }
+
+  if (provider.id === 'minimax') {
+    const requestedModel = text(source.model)
+    const model =
+      requestedModel && (MINIMAX_TTS_MODELS as readonly string[]).includes(requestedModel)
+        ? requestedModel
+        : provider.defaultModel
+    return {
+      version: 1,
+      provider: 'minimax',
+      // The catalogue is a picker, not a whitelist: an id outside it is kept verbatim.
+      voiceId: text(source.voiceId) ?? provider.defaultVoice,
+      model,
+      speed: clampSpeed(source.speed, 1),
+      ...(baseUrl ? { baseUrl } : {}),
     }
   }
 
   return {
     version: 1,
     provider: 'volcengine',
-    voiceId: ttsVoice(text(source.voiceId))?.id ?? provider.defaultVoice,
+    // The catalogue is a picker, not a whitelist: an id outside it is kept verbatim rather than
+    // silently reset to the default.
+    voiceId: text(source.voiceId) ?? provider.defaultVoice,
     // Seed TTS 3.0 exposes one model id; a value left in the file is not a choice.
     model: provider.defaultModel,
-    language: text(source.language) ?? 'auto',
     speed: clampSpeed(source.speed, 1),
-    instructions,
     ...(baseUrl ? { baseUrl } : {}),
   }
 }

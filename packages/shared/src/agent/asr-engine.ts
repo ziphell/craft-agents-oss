@@ -15,15 +15,19 @@ import { readFileSync } from 'node:fs'
 import {
   asrCloudChannel,
   asrCloudProvider,
+  MINIMAX_ASR_LIMITS,
   MediaFailure,
   mimeOfFile,
   readAsrCloudSecret,
   readAsrConfig,
+  transcribeInChunks,
+  transcribeMinimaxOverApi,
   transcribeOpenAiOverApi,
   type AsrConfig,
   type AsrResult,
 } from '../media/index.ts'
 import { runBundledCliTool } from '../media/local-cli.ts'
+import { probeTimelineSources } from '../timeline/probe-node.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
 
 export interface TranscribeRequest {
@@ -72,6 +76,16 @@ export type TranscribeOutcome =
   | { ok: false; message: string }
 
 const fail = (message: string): TranscribeOutcome => ({ ok: false, message })
+
+/** A recording's length in seconds, or null when the container cannot be probed. */
+async function recordingSeconds(path: string): Promise<number | null> {
+  try {
+    const [info] = await probeTimelineSources([path])
+    return typeof info?.duration === 'number' && info.duration > 0 ? info.duration : null
+  } catch {
+    return null
+  }
+}
 
 /** One transcript through whichever route the person configured. */
 export async function transcribeRecording(request: TranscribeRequest): Promise<TranscribeOutcome> {
@@ -176,6 +190,62 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
 
   const startedAt = Date.now()
   try {
+    // MiniMax: one multipart upload returns segments with clocks and speaker labels. Anything
+    // over its 500 s / 50 MB ceiling is cut on silence and each piece is shifted back on.
+    if (ready.id === 'minimax') {
+      const bytes = new Uint8Array(readFileSync(request.path))
+      const fileName = request.path.split(/[\\/]/).pop() ?? 'recording'
+      const language = cloudLanguage && cloudLanguage !== 'auto' ? cloudLanguage : undefined
+      const seconds = await recordingSeconds(request.path)
+      const overCeiling =
+        bytes.byteLength > MINIMAX_ASR_LIMITS.maxBytes ||
+        (seconds !== null && seconds > MINIMAX_ASR_LIMITS.maxSeconds - 20)
+      let result: AsrResult
+      if (!overCeiling) {
+        result = await transcribeMinimaxOverApi({
+          baseUrl: ready.baseUrl,
+          apiKey,
+          model: ready.model,
+          ...(ready.submitPath ? { submitPath: ready.submitPath } : {}),
+          ...(language ? { language } : {}),
+          bytes,
+          fileName,
+          mimeType: mimeOfFile(request.path),
+          ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
+        })
+      } else {
+        const chunked = await transcribeInChunks({
+          audioPath: request.path,
+          maxChunkSeconds: MINIMAX_ASR_LIMITS.maxSeconds - 20,
+          maxChunkBytes: MINIMAX_ASR_LIMITS.maxBytes,
+          acceptsSampleRates: [16000],
+          recognize: async (chunk) => {
+            const piece = await transcribeMinimaxOverApi({
+              baseUrl: ready.baseUrl,
+              apiKey,
+              model: ready.model,
+              ...(ready.submitPath ? { submitPath: ready.submitPath } : {}),
+              ...(language ? { language } : {}),
+              bytes: chunk.bytes,
+              fileName: `chunk-${chunk.index + 1}.wav`,
+              mimeType: 'audio/wav',
+              ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
+            })
+            return { text: piece.text, utterances: piece.utterances }
+          },
+        })
+        result = {
+          text: chunked.text,
+          utterances: chunked.utterances,
+          ...(chunked.durationMs !== undefined ? { durationMs: chunked.durationMs } : {}),
+          via: 'minimax-asr',
+          silent: chunked.text.length === 0,
+        }
+      }
+      drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })
+      return { ok: true, result, facts: { channel: provider.name, model: ready.model } }
+    }
+
     // An OpenAI-compatible server takes the file in the request and owns its model list.
     if (ready.id === 'openai') {
       const result = await transcribeOpenAiOverApi({

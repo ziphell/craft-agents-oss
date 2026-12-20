@@ -2,7 +2,13 @@ import { describe, expect, it, afterEach } from 'bun:test'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { ASR_LANGUAGES, normalizeAsrConfig, type AsrConfig } from '../asr-config.ts'
+import {
+  ASR_LANGUAGES,
+  ASR_MINIMAX_LANGUAGES,
+  asrLanguagesFor,
+  normalizeAsrConfig,
+  type AsrConfig,
+} from '../asr-config.ts'
 import { asrCloudChannel, asrConfigProblem, asrReady, srtOf } from '../asr.ts'
 
 const roots: string[] = []
@@ -61,8 +67,8 @@ describe('speech settings on disk', () => {
       config({
         mode: 'cloud',
         cloud: {
-          // The OpenAI-compatible wire is the only cloud wire, so an old provider name settles on it.
-          provider: 'openai',
+          // MiniMax is the first cloud wire, so an old provider name settles on it.
+          provider: 'minimax',
           baseUrl: 'http://127.0.0.1:9000',
           model: 'whisper',
           language: 'zh',
@@ -73,6 +79,16 @@ describe('speech settings on disk', () => {
 
   it('offers the languages the local models know', () => {
     expect([...ASR_LANGUAGES]).toEqual(['auto', 'zh', 'en', 'ja', 'ko', 'yue'])
+  })
+
+  it('offers MiniMax its full BCP-47 list and keeps the short list for the local and OpenAI wires', () => {
+    expect(ASR_MINIMAX_LANGUAGES).toContain('yue')
+    for (const code of ['th', 'vi', 'fil', 'fr', 'de', 'ru', 'uk', 'ar', 'tr']) {
+      expect(ASR_MINIMAX_LANGUAGES as readonly string[]).toContain(code)
+    }
+    expect(asrLanguagesFor('minimax')).toBe(ASR_MINIMAX_LANGUAGES)
+    expect(asrLanguagesFor('openai')).toBe(ASR_LANGUAGES)
+    expect(asrLanguagesFor(undefined)).toBe(ASR_LANGUAGES)
   })
 })
 
@@ -116,18 +132,43 @@ describe('when the speech door is offered', () => {
 
   it('accepts cloud recognition as soon as a provider is chosen', () => {
     expect(asrReady(config({ mode: 'cloud' }))).toBe(false)
-    expect(asrReady(config({ mode: 'cloud', cloud: { provider: 'openai' } }))).toBe(true)
+    expect(asrReady(config({ mode: 'cloud', cloud: { provider: 'minimax' } }))).toBe(true)
   })
 })
 
 describe('the cloud side', () => {
   it('needs a provider, not a local model', () => {
     expect(asrConfigProblem(config({ mode: 'cloud' }))).toContain('没有选择服务商')
-    expect(asrConfigProblem(config({ mode: 'cloud', cloud: { provider: 'openai' } }))).toBeUndefined()
+    expect(asrConfigProblem(config({ mode: 'cloud', cloud: { provider: 'minimax' } }))).toBeUndefined()
   })
 
   it('is null when no provider was chosen — never a fallback', () => {
     expect(asrCloudChannel(config({ mode: 'cloud' }))).toBeNull()
+  })
+
+  it('keeps the MiniMax model fixed and lets its address be overridden', () => {
+    const channel = asrCloudChannel(
+      config({
+        mode: 'cloud',
+        cloud: {
+          provider: 'minimax',
+          baseUrl: 'https://gateway.example',
+          model: 'large-v3',
+        },
+      }),
+      'k-1',
+    )
+    expect(channel).toMatchObject({
+      id: 'minimax',
+      name: 'MiniMax 语音识别',
+      baseUrl: 'https://gateway.example',
+      submitPath: '/v1/speech_to_text',
+      model: 'asr-1.0',
+      apiKey: 'k-1',
+    })
+    expect(asrCloudChannel(config({ mode: 'cloud', cloud: { provider: 'minimax' } }))).toMatchObject({
+      baseUrl: 'https://api.minimax.cn',
+    })
   })
 
   it('lets the OpenAI-compatible wire name its own address, model, and no key', () => {

@@ -1,10 +1,10 @@
 /**
- * `tts_tool help inline-tags` — 火山 Seed TTS 3.0's inline tag reference.
+ * `tts_tool help inline-tags` — the inline tag reference of 火山 Seed TTS 3.0 and MiniMax TTS.
  *
- * The model reads `[tag]` inside the script text with its own tag set. Kept out of the tool brief
- * and out of `tts-tool.md`: only the provider's own paragraph is briefed, and the full list enters
- * the context when a session asks for it. Plain markdown tables so the answer is equally readable
- * to a person and to a model.
+ * Each reads its tags inside the script text with its own syntax and spelling. Kept out of the
+ * tool brief and out of `tts-tool.md`: only the provider's own paragraph is briefed, and the full
+ * list enters the context when a session asks for it. Plain markdown tables so the answer is
+ * equally readable to a person and to a model.
  */
 export const TTS_INLINE_TAGS_HELP = `火山 Seed TTS 3.0 inline tags — emotion, pace, pitch, volume and inserted sounds.
 
@@ -26,7 +26,7 @@ Rules
    Write [laughs] 这个主意太好了！ — never [laughs] 哈哈哈，这个主意太好了！.
 6. Tag length ≤ 100 characters; a longer bracket is read aloud as ordinary text.
 7. One idea per tag: [happy excited] is not a tag; use [excited].
-8. Inline tags and SSML are mutually exclusive. Inline tags combine freely with --instructions and --speed.
+8. Inline tags and SSML are mutually exclusive. Inline tags combine freely with --speed.
 9. Markdown links collide with tags: [文字](url) may be parsed as a tag and dropped. Keep URLs and Markdown links out of the synthesized text.
 10. Paralinguistic tags add real time to the audio ([laughs] + [sighs] measured about +2.1 s). When the voice-over must match a video or subtitle track, synthesize first, check the length, or place the sound between sentences.
 
@@ -98,4 +98,17 @@ Typical mistakes
 | [happy] read aloud | brackets not half-width, or tag misspelled | fix brackets and spelling |
 | Markdown [文字](url) in the script | link text parsed as a tag | keep links out of the script |
 | No room for inserted sounds | audio longer than the video/subtitles | synthesize first, or move sounds between sentences |`;
+
+export const TTS_MINIMAX_INLINE_TAGS_HELP = `MiniMax TTS inline tags (语气词标签) — inserted sounds.
+
+Only speech-2.8-hd and speech-2.8-turbo read these; other MiniMax models speak the brackets as written.
+Write them in half-width parentheses inside the text — a tag is never read aloud.
+Example: 今天是不是很开心呀(laughs)，当然了！
+
+Tags (19): (laughs) (chuckle) (coughs) (clear-throat) (groans) (breath) (pant) (inhale) (exhale) (gasps) (sniffs) (sighs) (snorts) (burps) (lip-smacking) (humming) (hissing) (emm) (sneezes)
+
+Rules
+1. Half-width parentheses only: (laughs) works; [laughs] or （laughs） are read aloud.
+2. Each tag inserts a sound at that spot; it does not change the mood of the surrounding text.
+3. Plain text only — SSML is not supported by MiniMax. --speed still applies alongside the tags.`;
 

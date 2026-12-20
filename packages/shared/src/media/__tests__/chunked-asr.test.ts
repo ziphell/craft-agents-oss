@@ -120,4 +120,28 @@ describe('sending pieces that are already cut', () => {
     expect(result.chunks).toBe(0)
     expect(result.utterances).toEqual([])
   })
+
+  it('keeps a piece’s own clocks and speakers, and keeps speakers distinct across pieces', async () => {
+    const result = await transcribePieces([piece(0, 2), piece(2, 2)], rate, {
+      concurrency: 2,
+      recognize: async (request) => ({
+        text: request.index === 0 ? '第一句。' : '第二句。',
+        utterances: [
+          {
+            startMs: 100,
+            endMs: 900,
+            text: request.index === 0 ? '第一句。' : '第二句。',
+            speaker: 'S1',
+          },
+        ],
+      }),
+    })
+
+    expect(result.text).toBe('第一句。第二句。')
+    expect(result.utterances).toEqual([
+      { startMs: 100, endMs: 900, text: '第一句。', speaker: 'S1 (chunk 1)' },
+      { startMs: 2100, endMs: 2900, text: '第二句。', speaker: 'S1 (chunk 2)' },
+    ])
+    expect(result.durationMs).toBe(2900)
+  })
 })

@@ -223,6 +223,8 @@ export function getToolBriefCapabilities(): string[] {
   const provider = readTtsConfig().config.provider
   if (provider === 'volcengine') {
     capabilities.push(TOOL_BRIEF_CAPABILITY.ttsVolcengineInlineTags)
+  } else if (provider === 'minimax') {
+    capabilities.push(TOOL_BRIEF_CAPABILITY.ttsMinimaxInlineTags)
   }
   return capabilities
 }

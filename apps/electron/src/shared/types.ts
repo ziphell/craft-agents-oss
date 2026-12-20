@@ -1056,9 +1056,7 @@ export interface ElectronAPI {
     text: string;
     outPath: string;
     voiceId?: string;
-    language?: string;
     speed?: number;
-    instructions?: string[];
   }): Promise<{
     ok: boolean;
     path?: string;

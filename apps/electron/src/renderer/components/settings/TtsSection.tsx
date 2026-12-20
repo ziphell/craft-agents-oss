@@ -1,5 +1,6 @@
 /**
- * Where text becomes speech: one workspace-wide voice, on 火山 Seed TTS or an OpenAI-compatible server.
+ * Where text becomes speech: one workspace-wide voice, on 火山 Seed TTS, MiniMax TTS or an
+ * OpenAI-compatible server.
  *
  * Like recognition and understanding, the wire is written down in `tts-config.ts` and only the key
  * belongs to the person.
@@ -19,12 +20,15 @@ import { SettingsMenuSelect } from './SettingsMenuSelect'
 import { SettingsSection } from './SettingsSection'
 import {
   DEFAULT_TTS_CONFIG,
+  MINIMAX_TTS_DEFAULT_BASE_URL,
+  MINIMAX_TTS_MODELS,
+  MINIMAX_VOICES,
   OPENAI_TTS_DEFAULT_BASE_URL,
-  TTS_LANGUAGES,
   TTS_PROVIDERS,
   TTS_VOICES,
   VOLCENGINE_TTS_DEFAULT_BASE_URL,
   normalizeTtsConfig,
+  resolveMinimaxTtsEndpoint,
   resolveOpenAiSpeechEndpoint,
   resolveVolcengineTtsEndpoint,
   ttsProvider,
@@ -110,7 +114,6 @@ export function TtsSection() {
       provider: provider.id,
       model: provider.defaultModel,
       voiceId: provider.defaultVoice,
-      language: 'auto',
       baseUrl: provider.id === 'openai' ? OPENAI_TTS_DEFAULT_BASE_URL : undefined,
     }))
     setApiKey('')
@@ -144,17 +147,44 @@ export function TtsSection() {
   const keyPresent = hasKey && config.provider === savedProvider
   /** Each wire asks for its own key, from its own console — never one shared sentence. */
   const keyPlaceholderKey =
-    provider.id === 'openai'
-      ? 'settings.tts.apiKeyPlaceholderOpenai'
-      : 'settings.tts.apiKeyPlaceholderVolcengine'
+    provider.id === 'minimax'
+      ? 'settings.tts.apiKeyPlaceholderMinimax'
+      : provider.id === 'openai'
+        ? 'settings.tts.apiKeyPlaceholderOpenai'
+        : 'settings.tts.apiKeyPlaceholderVolcengine'
   const docsHintKey =
-    provider.id === 'openai'
-      ? 'settings.tts.docsHintOpenai'
-      : 'settings.tts.docsHintVolcengine'
+    provider.id === 'minimax'
+      ? 'settings.tts.docsHintMinimax'
+      : provider.id === 'openai'
+        ? 'settings.tts.docsHintOpenai'
+        : 'settings.tts.docsHintVolcengine'
   const endpointPreview = React.useMemo(() => {
+    if (provider.id === 'minimax') return resolveMinimaxTtsEndpoint(config.baseUrl)
     if (provider.id === 'openai') return resolveOpenAiSpeechEndpoint(config.baseUrl)
     return resolveVolcengineTtsEndpoint(config.baseUrl, config.voiceId)
   }, [provider.id, config.baseUrl, config.voiceId])
+  const minimaxVoiceOptions = React.useMemo(() => {
+    const options = MINIMAX_VOICES.map((voice) => ({
+      value: voice.id,
+      label: voice.hint ? `${voice.name} · ${voice.hint}` : voice.name,
+    }))
+    // An id outside the system catalogue (saved by hand) stays selectable rather than vanishing.
+    if (config.voiceId && !MINIMAX_VOICES.some((voice) => voice.id === config.voiceId)) {
+      options.unshift({ value: config.voiceId, label: config.voiceId })
+    }
+    return options
+  }, [config.voiceId])
+  const volcengineVoiceOptions = React.useMemo(() => {
+    const options = TTS_VOICES.map((voice) => ({
+      value: voice.id,
+      label: voice.hint ? `${voice.name} · ${voice.hint}` : voice.name,
+    }))
+    // An id outside the catalogue (saved by hand or a newer release) stays selectable.
+    if (config.voiceId && !TTS_VOICES.some((voice) => voice.id === config.voiceId)) {
+      options.unshift({ value: config.voiceId, label: config.voiceId })
+    }
+    return options
+  }, [config.voiceId])
 
   return (
     <SettingsSection
@@ -219,6 +249,37 @@ export function TtsSection() {
               disabled={disabled}
             />
           </>
+        ) : provider.id === 'minimax' ? (
+          <>
+            <SettingsRow label={t('settings.tts.model')}>
+              <SettingsMenuSelect
+                value={config.model}
+                onValueChange={(model) => setConfig((current) => ({ ...current, model }))}
+                options={MINIMAX_TTS_MODELS.map((model) => ({ value: model, label: model }))}
+                disabled={disabled}
+              />
+            </SettingsRow>
+
+            <SettingsRow label={t('settings.tts.voice')}>
+              <SettingsMenuSelect
+                value={config.voiceId}
+                onValueChange={(voiceId) => setConfig((current) => ({ ...current, voiceId }))}
+                options={minimaxVoiceOptions}
+                disabled={disabled}
+                className="max-w-[260px]"
+              />
+            </SettingsRow>
+
+            <SettingsInput
+              inCard
+              label={t('settings.tts.baseUrl')}
+              description={t('settings.tts.baseUrlOverrideHint')}
+              value={config.baseUrl ?? ''}
+              onChange={(baseUrl) => setConfig((current) => ({ ...current, baseUrl }))}
+              placeholder={MINIMAX_TTS_DEFAULT_BASE_URL}
+              disabled={disabled}
+            />
+          </>
         ) : (
           <>
             <SettingsRow label={t('settings.tts.model')} description={t('settings.tts.modelFixedHint')}>
@@ -230,10 +291,7 @@ export function TtsSection() {
                 <SettingsMenuSelect
                   value={config.voiceId}
                   onValueChange={(voiceId) => setConfig((current) => ({ ...current, voiceId }))}
-                  options={TTS_VOICES.map((voice) => ({
-                    value: voice.id,
-                    label: voice.hint ? `${voice.name} · ${voice.hint}` : voice.name,
-                  }))}
+                  options={volcengineVoiceOptions}
                   disabled={disabled}
                   className="max-w-[260px]"
                 />
@@ -266,15 +324,6 @@ export function TtsSection() {
               </div>
             </SettingsRow>
 
-            <SettingsRow label={t('settings.tts.language')}>
-              <SettingsMenuSelect
-                value={config.language}
-                onValueChange={(language) => setConfig((current) => ({ ...current, language }))}
-                options={TTS_LANGUAGES.map((language) => ({ value: language, label: language }))}
-                disabled={disabled}
-              />
-            </SettingsRow>
-
             <SettingsInput
               inCard
               label={t('settings.tts.baseUrl')}
@@ -297,25 +346,6 @@ export function TtsSection() {
             disabled={disabled}
           />
         </SettingsRow>
-
-        <SettingsInput
-          inCard
-          label={t('settings.tts.instructions')}
-          description={t('settings.tts.instructionsHint')}
-          value={config.instructions.join(', ')}
-          onChange={(value) =>
-            setConfig((current) => ({
-              ...current,
-              instructions: value
-                .split(/[,，]/)
-                .map((entry) => entry.trim())
-                .filter(Boolean)
-                .slice(0, 4),
-            }))
-          }
-          placeholder={t('settings.tts.instructionsPlaceholder')}
-          disabled={disabled}
-        />
 
         <p className="px-4 pb-3 text-[11px] text-muted-foreground break-all">
           {t('settings.tts.endpointPreview', { url: endpointPreview })}
