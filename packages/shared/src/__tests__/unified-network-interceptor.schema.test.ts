@@ -25,7 +25,7 @@ describe('unified-network-interceptor schema metadata injection', () => {
     expect(result.required).toContain('_intent');
   });
 
-  it('preserves existing properties and required keys while prepending metadata keys', () => {
+  it('preserves existing properties and required keys while appending metadata keys', () => {
     const schema = {
       type: 'object',
       properties: {
@@ -37,7 +37,8 @@ describe('unified-network-interceptor schema metadata injection', () => {
     const result = injectMetadataIntoToolSchema(schema);
 
     expect(result.properties.url).toEqual({ type: 'string' });
-    expect(result.required).toEqual(['_displayName', '_intent', 'url']);
+    expect(Object.keys(result.properties)).toEqual(['url', '_displayName', '_intent']);
+    expect(result.required).toEqual(['url', '_displayName', '_intent']);
   });
 
   it('does not duplicate metadata keys when already present in required', () => {

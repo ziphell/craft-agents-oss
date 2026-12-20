@@ -179,12 +179,15 @@ function injectMetadataFields(
     [key: string]: unknown;
   };
   const newProperties = {
+    ...rest,
     _displayName: _displayName || displayNameSchema,
     _intent: _intent || intentSchema,
-    ...rest,
   };
   const otherRequired = (required || []).filter(r => r !== '_displayName' && r !== '_intent');
-  return { properties: newProperties, required: ['_displayName', '_intent', ...otherRequired] };
+  // Appended, not prepended: the model emits a tool call as name → arguments, so
+  // leading `_`-prefixed metadata keys sit right next to the tool-name slot and
+  // weak models occasionally slip them into the name (`_bash`, `_displayName`).
+  return { properties: newProperties, required: [...otherRequired, '_displayName', '_intent'] };
 }
 
 /**
@@ -763,12 +766,11 @@ const anthropicAdapter: ApiAdapter = {
 
         const stored = toolMetadataStore.get(block.id);
         if (stored) {
-          const newInput: Record<string, unknown> = {};
-          if (!hasDisplayName && stored.displayName) newInput._displayName = stored.displayName;
-          if (!hasIntent && stored.intent) newInput._intent = stored.intent;
-          if (Object.keys(newInput).length > 0) {
-            Object.assign(newInput, block.input);
-            block.input = newInput;
+          const extra: Record<string, unknown> = {};
+          if (!hasDisplayName && stored.displayName) extra._displayName = stored.displayName;
+          if (!hasIntent && stored.intent) extra._intent = stored.intent;
+          if (Object.keys(extra).length > 0) {
+            block.input = { ...block.input, ...extra };
             injectedCount++;
           }
         }
@@ -1253,12 +1255,11 @@ const openAiAdapter: ApiAdapter = {
 
         const stored = toolMetadataStore.get(tc.id);
         if (stored) {
-          const newArgs: Record<string, unknown> = {};
-          if (!hasDisplayName && stored.displayName) newArgs._displayName = stored.displayName;
-          if (!hasIntent && stored.intent) newArgs._intent = stored.intent;
-          if (Object.keys(newArgs).length > 0) {
-            Object.assign(newArgs, args);
-            tc.function.arguments = JSON.stringify(newArgs);
+          const extra: Record<string, unknown> = {};
+          if (!hasDisplayName && stored.displayName) extra._displayName = stored.displayName;
+          if (!hasIntent && stored.intent) extra._intent = stored.intent;
+          if (Object.keys(extra).length > 0) {
+            tc.function.arguments = JSON.stringify({ ...args, ...extra });
             injectedCount++;
           }
         }
@@ -1473,12 +1474,11 @@ const openAiResponsesAdapter: ApiAdapter = {
       const stored = toolMetadataStore.get(entry.call_id);
       if (!stored) continue;
 
-      const newArgs: Record<string, unknown> = {};
-      if (!hasDisplayName && stored.displayName) newArgs._displayName = stored.displayName;
-      if (!hasIntent && stored.intent) newArgs._intent = stored.intent;
-      if (Object.keys(newArgs).length > 0) {
-        Object.assign(newArgs, args);
-        entry.arguments = JSON.stringify(newArgs);
+      const extra: Record<string, unknown> = {};
+      if (!hasDisplayName && stored.displayName) extra._displayName = stored.displayName;
+      if (!hasIntent && stored.intent) extra._intent = stored.intent;
+      if (Object.keys(extra).length > 0) {
+        entry.arguments = JSON.stringify({ ...args, ...extra });
         injectedCount++;
       }
     }
