@@ -14,29 +14,25 @@ the API base URL can also be overridden there to point at a compatible gateway (
 ```
 generate (--prompt-file <path> | --prompt "…" | <path>)
          [--out <path>] [--format mp3|wav] [--sample-rate 44100]
-         [--voice <voice_id>]
          [--ref-audio <file>]... [--ref-image <file>]
          [--speed 0.5-2] [--loudness 0.5-2] [--pitch -12..12]
          [--srt [<path>]] [--json]
 separate --audio <file> (--prompt-file <path> | --prompt "…")
          [--out-dir <dir>] [--format mp3|wav] [--sample-rate 44100] [--json]
-voices [--search <text>] [--limit <n>]
 help [prompt]
 ```
 
 - `generate` writes one audio file (default under this conversation's `assets/`) and answers its
-  path, length and format. `--voice` pins a preset voice id from `voices`; leave it out to describe
-  the voice in the prompt.
+  path, length and format. Describe the voice in the prompt, or pass `--ref-audio` to pin it by
+  example.
 - Reference material is local files only: `--ref-audio` takes wav/mp3 files (≤ 15 MB, 2–30 s each,
-  up to 6 with the voice and ≤ 180 s in total); `--ref-image` takes one image file (≤ 10 MB; aspect
+  up to 6 and ≤ 180 s in total); `--ref-image` takes one image file (≤ 10 MB; aspect
   ratio 0.4–2.5, side 300–6000 px are checked by the provider). An image cannot be mixed with
-  audio or a voice.
+  audio.
 - `separate` splits one recording (local wav/mp3, 2–360 s, ≤ 90 MB) into up to 6 tracks — `speaker`,
   `sfx`, `bgm` or `composite` — with the prompt saying how to split or group them.
 - `--srt [<path>]` writes the provider's sentence-level SubRip beside the audio (or at `<path>`);
   `--json` returns the path, duration, format and written SRT.
-- `voices` lists the Doubao TTS 2.0 preset voices usable as `--voice`; `--search` narrows the
-  466 ids by id, name or language/scene.
 - `help` prints the flags; `help prompt` is the prompt-writing reference (lines, speaker, mood,
   `[start:end]` timing, music/sfx, multi-speaker `@音频1` references).
 
@@ -44,7 +40,7 @@ help [prompt]
 
 Generation prompts are covered by `~/.craft-agent/docs/seed-audio-1-5.md` — the three description
 granularities plus a scenario-by-scenario guide with introductions and examples: 文生音频（T2A）、
-文 + 参考音频 → 音频（TA2A）、文 + 参考音色生音频（TA2A）、含背景配乐的三人对话时间轴、单人配音：
+文 + 参考音频 → 音频（TA2A）、含背景配乐的三人对话时间轴、单人配音：
 控制停顿与情绪变化、文 + 参考图片 → 音频（TI2A）— along with voice/dialogue/ambience/music rules
 and reference `@音频N` usage.
 `help prompt` prints the short version.

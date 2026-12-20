@@ -3,7 +3,7 @@
  *
  * The model generates a whole audio clip from a prompt: dialogue, performance, music, sound
  * effects and ambience together. That is why it is its own tool beside `tts_tool` — the input is a
- * prompt, not a script; the voice is described in the prompt or pinned by a preset voice id; and
+ * prompt, not a script; the voice is described in the prompt or pinned by reference audio; and
  * the result is one audio file plus optional subtitles. The tool surface only takes local files;
  * how they reach the provider (base64) stays inside.
  *
@@ -21,7 +21,6 @@ import {
   type AudioConfig,
   type SeedAudioFormat,
 } from '../media/audio-config.ts'
-import { SEED_AUDIO_VOICES } from '../media/seed-audio-voices.ts'
 import { probeTimelineSources } from '../timeline/probe-node.ts'
 import { resolveContentFolders, resolveFilePath, type ContentFolders } from './content-paths.ts'
 import { tokenizeCommand, type BrowserCommandResult } from './command-cli.ts'
@@ -90,7 +89,6 @@ const HELP = [
   '',
   '  generate (--prompt-file <path> | --prompt "…" | <path>)',
   '           [--out <path>] [--format mp3|wav] [--sample-rate 44100]',
-  '           [--voice <voice_id>]',
   '           [--ref-audio <file>]... [--ref-image <file>]',
   '           [--speed 0.5-2] [--loudness 0.5-2] [--pitch -12..12]',
   '           [--srt [<path>]] [--json]',
@@ -101,9 +99,6 @@ const HELP = [
   '           [--out-dir <dir>] [--format mp3|wav] [--sample-rate 44100] [--json]',
   '                                        split one recording into up to 6 tracks (speaker / sfx /',
   '                                        bgm / composite); the prompt says how to split or group',
-  '  voices [--search <text>] [--limit <n>]',
-  '                                        preset voice ids for --voice; a voice described in the',
-  '                                        prompt needs no id',
   '  help [prompt|separate]                 this reference; `help prompt` — generation prompt',
   '                                        rules; `help separate` — audio separation prompt rules',
   '',
@@ -130,15 +125,14 @@ const PROMPT_HELP = [
   '  句首伴随一声水滴声，结尾响起风铃. Dry narration stays dry; pure music stays instrumental.',
   '- Timing: put [开始秒:结束秒] before a line only when the user gave those times or asked to design',
   '  a timeline; a total duration alone does not authorize splitting into segments (max 6 min).',
-  '- Multiple speakers: each audio reference in content order is @音频N — `--voice` (if given)',
-  '  is @音频1, then `--ref-audio` files in flag order as @音频2, @音频3 …; bind speakers to their',
-  '  @音频N explicitly.',
+  '- Multiple speakers: `--ref-audio` files in flag order are @音频1, @音频2 …; bind speakers to',
+  '  their @音频N explicitly.',
   '- Reference image (TI2A): `--ref-image <file>` matches the pictured person\'s voice; prompt still',
-  '  names the speaker and writes lines/delivery; cannot be combined with audio or a voice.',
+  '  names the speaker and writes lines/delivery; cannot be combined with audio.',
   '- Keep the prompt under 10000 characters; plain descriptive language, not SSML. Do not invent',
   '  materials, counts or BPM the user did not give.',
   '- Pick the lightest granularity that works: simple description → sound script → [start:end]',
-  '  timeline. Examples for T2A, reference audio, preset voice, 3-speaker timeline with BGM and',
+  '  timeline. Examples for T2A, reference audio, 3-speaker timeline with BGM and',
   '  single-voice pause/emotion control are in the full guide.',
   '',
   'Full guide: ~/.craft-agent/docs/seed-audio-1-5.md.',
@@ -300,33 +294,8 @@ export async function executeAudioToolCommand(
     return say(HELP)
   }
 
-  if (verb === 'voices') {
-    const search = valueOf(tokens, '--search')?.trim().toLowerCase()
-    const limitRaw = valueOf(tokens, '--limit')
-    const limit = limitRaw === undefined ? 60 : Math.max(1, Math.min(SEED_AUDIO_VOICES.length, Number(limitRaw) || 60))
-    const matches = search
-      ? SEED_AUDIO_VOICES.filter((voice) =>
-          `${voice.id} ${voice.name} ${voice.hint ?? ''}`.toLowerCase().includes(search),
-        )
-      : SEED_AUDIO_VOICES
-    if (matches.length === 0) return say(`No preset speaker matches "${search}".`)
-    const shown = matches.slice(0, limit)
-    const lines = shown.map(
-      (voice) => `${voice.id} — ${voice.name}${voice.hint ? ` (${voice.hint})` : ''}`,
-    )
-    const more = matches.length - shown.length
-    return say(
-      `${SEED_AUDIO_VOICES.length} preset voice ids (pass one with --voice — ` +
-        `describing the voice in the prompt needs no id)` +
-        (search ? ` — ${matches.length} match "${search}"` : '') +
-        ':\n' +
-        lines.join('\n') +
-        (more > 0 ? `\n… ${more} more; narrow with --search <text> or --limit <n>.` : ''),
-    )
-  }
-
   if (verb !== 'generate' && verb !== 'separate') {
-    return say(`Unknown command "${tokens[0]}". Commands: generate, separate, voices, help.`, true)
+    return say(`Unknown command "${tokens[0]}". Commands: generate, separate, help.`, true)
   }
 
   const resolvedRoots = rootsOf(args)
@@ -383,8 +352,6 @@ export async function executeAudioToolCommand(
       return say(pitchResult.error, true)
     }
 
-    const voiceId = valueOf(tokens, '--voice')?.trim() || undefined
-
     const referenceAudios: string[] = []
     for (const raw of valuesOf(tokens, '--ref-audio')) {
       const resolved = resolveSource(raw, roots)
@@ -398,8 +365,8 @@ export async function executeAudioToolCommand(
       if (!resolved.ok) return say(resolved.message, true)
       referenceImage = resolved.value
     }
-    if (referenceImage && (voiceId || referenceAudios.length > 0)) {
-      return say('参考图片不能和参考音频或音色同时传入。', true)
+    if (referenceImage && referenceAudios.length > 0) {
+      return say('参考图片不能和参考音频同时传入。', true)
     }
     if (referenceAudios.length > 0) {
       const durations = await Promise.all(referenceAudios.map(audioDurationOf))
@@ -456,7 +423,6 @@ export async function executeAudioToolCommand(
         command: 'generate',
         provider: 'Seed-Audio 1.5 (Volcano Engine Ark)',
         model: SEED_AUDIO_MODEL,
-        ...(voiceId ? { voice: voiceId } : {}),
         chars: prompt.length,
         ...(args.maskingEnabled ? { masked: true } : {}),
       },
@@ -465,7 +431,6 @@ export async function executeAudioToolCommand(
     const startedAt = Date.now()
     const result = await generateSeedAudio({
       prompt,
-      ...(voiceId ? { voiceId } : {}),
       ...(referenceAudios.length > 0 ? { referenceAudios } : {}),
       ...(referenceImage ? { referenceImage } : {}),
       format,
@@ -538,7 +503,6 @@ export async function executeAudioToolCommand(
             ...(duration > 0 ? { duration } : {}),
             provider: SEED_AUDIO_PROVIDER,
             model: SEED_AUDIO_MODEL,
-            ...(voiceId ? { voice: voiceId } : {}),
             ...(srtWritten ? { srt: srtPath } : {}),
           },
           null,

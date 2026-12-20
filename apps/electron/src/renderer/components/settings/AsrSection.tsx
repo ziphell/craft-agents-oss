@@ -1,10 +1,10 @@
 /**
- * Where a recording becomes words: on this machine, or through a cloud recogniser.
+ * Where a recording becomes words: on this machine, or through an OpenAI-compatible cloud server.
  *
- * Two sides, one form. Local is a folder of ONNX models read by `asr-tool`; cloud is a fixed wire
- * with the person's own key, which never leaves the credential store. The wires are written down
- * in `asr-config.ts` — recognition is not a media generation account — so picking DeepSeek asks
- * for one key and nothing else, while the OpenAI-compatible wire also asks where its server lives.
+ * Two sides, one form. Local is a folder of ONNX models read by `asr-tool`; cloud is an
+ * OpenAI-compatible wire, whose address the person sets and whose key — usually empty for a local
+ * server — never leaves the credential store. The wires are written down in `asr-config.ts` —
+ * recognition is not a media generation account.
  *
  * The saved file is `~/.craft-agent/asr.json`; what is actually usable locally is measured here
  * (`asr:models`) rather than inferred, so a missing folder is a sentence rather than a silent
@@ -24,13 +24,9 @@ import { SettingsSection } from './SettingsSection'
 import { SettingsSegmentedControl } from './SettingsSegmentedControl'
 import { SettingsSelectRow } from './SettingsSelect'
 import {
-  ASR_BAILIAN_LANGUAGES,
-  ASR_BAILIAN_MODELS,
-  ASR_BAILIAN_REGIONS,
   ASR_CLOUD_PROVIDERS,
   ASR_LANGUAGES,
   normalizeAsrConfig,
-  type AsrBailianRegion,
   type AsrCloudProvider,
   type AsrConfig,
 } from '@craft-agent/shared/media/asr-config'
@@ -113,35 +109,6 @@ export function AsrSection() {
       }
       return { ...current, mode }
     })
-  }
-
-  const setProvider = (id: AsrCloudProvider) => {
-    setConfig((current) => {
-      // Each wire has its own model vocabulary; carrying one vendor's model into another would be a
-      // request that cannot be answered.
-      const keepModel =
-        id !== 'bailian' ||
-        (current.cloud.model !== undefined &&
-          (ASR_BAILIAN_MODELS as readonly string[]).includes(current.cloud.model))
-      return {
-        ...current,
-        cloud: {
-          provider: id,
-          // Address/workspace belong to their own wires; keep them so switching away and back does
-          // not lose them. DeepSeek ignores all of these, and the language hint is kept either way.
-          ...(current.cloud.baseUrl ? { baseUrl: current.cloud.baseUrl } : {}),
-          ...(keepModel && current.cloud.model
-            ? { model: current.cloud.model }
-            : id === 'bailian'
-              ? { model: ASR_BAILIAN_MODELS[0] }
-              : {}),
-          ...(current.cloud.language ? { language: current.cloud.language } : {}),
-          ...(current.cloud.workspaceId ? { workspaceId: current.cloud.workspaceId } : {}),
-          ...(current.cloud.region ? { region: current.cloud.region } : {}),
-        },
-      }
-    })
-    setApiKey('')
   }
 
   const provider = ASR_CLOUD_PROVIDERS.find((entry) => entry.id === config.cloud.provider) ?? null
@@ -359,131 +326,47 @@ export function AsrSection() {
           </>
         ) : (
           <>
-            <SettingsRow label={t('settings.asr.provider')}>
-              <SettingsMenuSelect
-                value={config.cloud.provider ?? ''}
-                onValueChange={(value) => setProvider(value as AsrCloudProvider)}
-                options={ASR_CLOUD_PROVIDERS.map((entry) => ({ value: entry.id, label: entry.name }))}
-                placeholder="—"
-                disabled={disabled}
-              />
-            </SettingsRow>
+            <SettingsInput
+              inCard
+              label={t('settings.asr.baseUrl')}
+              description={t('settings.asr.baseUrlHint')}
+              value={config.cloud.baseUrl ?? ''}
+              onChange={(baseUrl) =>
+                setConfig((current) => ({
+                  ...current,
+                  cloud: { ...current.cloud, baseUrl },
+                }))
+              }
+              placeholder={provider?.baseUrl ?? ASR_CLOUD_PROVIDERS[0].baseUrl}
+              disabled={disabled}
+            />
 
-            {provider?.id === 'bailian' ? (
-              <>
-                <SettingsInput
-                  inCard
-                  label={t('settings.asr.workspaceId')}
-                  description={t('settings.asr.workspaceIdHint')}
-                  value={config.cloud.workspaceId ?? ''}
-                  onChange={(workspaceId) =>
-                    setConfig((current) => ({
-                      ...current,
-                      cloud: { ...current.cloud, workspaceId },
-                    }))
-                  }
-                  placeholder={t('settings.asr.workspaceIdPlaceholder')}
-                  disabled={disabled}
-                />
+            <SettingsInput
+              inCard
+              label={t('settings.speech.model')}
+              value={config.cloud.model ?? ''}
+              onChange={(model) =>
+                setConfig((current) => ({
+                  ...current,
+                  cloud: { ...current.cloud, model },
+                }))
+              }
+              placeholder={t('settings.asr.modelFreePlaceholder')}
+              disabled={disabled}
+            />
 
-                <SettingsRow label={t('settings.asr.region')}>
-                  <SettingsMenuSelect
-                    value={config.cloud.region ?? 'cn-beijing'}
-                    onValueChange={(region) =>
-                      setConfig((current) => ({
-                        ...current,
-                        cloud: { ...current.cloud, region: region as AsrBailianRegion },
-                      }))
-                    }
-                    options={ASR_BAILIAN_REGIONS.map((region) => ({
-                      value: region,
-                      label: region,
-                    }))}
-                    disabled={disabled}
-                  />
-                </SettingsRow>
-
-                <SettingsRow label={t('settings.speech.model')}>
-                  <SettingsMenuSelect
-                    value={config.cloud.model ?? ASR_BAILIAN_MODELS[0]}
-                    onValueChange={(model) =>
-                      setConfig((current) => ({
-                        ...current,
-                        cloud: { ...current.cloud, model },
-                      }))
-                    }
-                    options={ASR_BAILIAN_MODELS.map((model) => ({ value: model, label: model }))}
-                    disabled={disabled}
-                  />
-                </SettingsRow>
-
-                <SettingsSelectRow
-                  label={t('settings.asr.language')}
-                  value={config.cloud.language || 'auto'}
-                  onValueChange={(language) =>
-                    setConfig((current) => ({
-                      ...current,
-                      cloud: { ...current.cloud, language: language === 'auto' ? '' : language },
-                    }))
-                  }
-                  options={ASR_BAILIAN_LANGUAGES.map((language) => ({
-                    value: language,
-                    label: language,
-                  }))}
-                  disabled={disabled}
-                />
-              </>
-            ) : null}
-
-            {provider?.id === 'openai' ? (
-              <SettingsInput
-                inCard
-                label={t('settings.asr.baseUrl')}
-                description={t('settings.asr.baseUrlHint')}
-                value={config.cloud.baseUrl ?? ''}
-                onChange={(baseUrl) =>
-                  setConfig((current) => ({
-                    ...current,
-                    cloud: { ...current.cloud, baseUrl },
-                  }))
-                }
-                placeholder={provider.baseUrl}
-                disabled={disabled}
-              />
-            ) : null}
-
-            {provider?.id === 'openai' ? (
-              <SettingsInput
-                inCard
-                label={t('settings.speech.model')}
-                value={config.cloud.model ?? ''}
-                onChange={(model) =>
-                  setConfig((current) => ({
-                    ...current,
-                    cloud: { ...current.cloud, model },
-                  }))
-                }
-                placeholder={t('settings.asr.modelFreePlaceholder')}
-                disabled={disabled}
-              />
-            ) : null}
-
-            {/* DeepSeek detects the language itself and takes no hint; Bailian has its own list
-                above. The OpenAI-compatible wire takes this one. */}
-            {provider?.id === 'openai' ? (
-              <SettingsSelectRow
-                label={t('settings.asr.language')}
-                value={config.cloud.language || 'auto'}
-                onValueChange={(language) =>
-                  setConfig((current) => ({
-                    ...current,
-                    cloud: { ...current.cloud, language: language === 'auto' ? '' : language },
-                  }))
-                }
-                options={ASR_LANGUAGES.map((language) => ({ value: language, label: language }))}
-                disabled={disabled}
-              />
-            ) : null}
+            <SettingsSelectRow
+              label={t('settings.asr.language')}
+              value={config.cloud.language || 'auto'}
+              onValueChange={(language) =>
+                setConfig((current) => ({
+                  ...current,
+                  cloud: { ...current.cloud, language: language === 'auto' ? '' : language },
+                }))
+              }
+              options={ASR_LANGUAGES.map((language) => ({ value: language, label: language }))}
+              disabled={disabled}
+            />
 
             <div>
               <SettingsSecretInput

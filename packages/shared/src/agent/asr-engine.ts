@@ -4,8 +4,8 @@
  * `asr_tool` and `understand_tool` both need "this audio file, as words". What differs is only
  * how they ask and what they do with the answer: the tool parses a command and formats a reply,
  * understand feeds the words into a model question. So the route decision (local engine vs cloud
- * provider), the provider/key wiring, chunking and the masking refusal live here — once — and
- * each door keeps its own surface.
+ * provider), the provider/key wiring and the masking refusal live here — once — and each door
+ * keeps its own surface.
  *
  * The engine never formats a reply and never writes a transcript file: it returns the same
  * `AsrResult` the adapters already use, and the door decides what the caller sees.
@@ -19,9 +19,6 @@ import {
   mimeOfFile,
   readAsrCloudSecret,
   readAsrConfig,
-  transcribeBailianOverApi,
-  transcribeDeepseekOverApi,
-  transcribeInChunks,
   transcribeOpenAiOverApi,
   type AsrConfig,
   type AsrResult,
@@ -159,9 +156,6 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
   if (!provider) {
     return fail('语音识别被设成云端，却没有配置服务商。请在设置 › 语音 › 语音识别里保存一次，或改成本地。')
   }
-  if (provider.id === 'bailian' && !config.cloud.workspaceId?.trim()) {
-    return fail('百炼语音识别还没有业务空间 ID（WorkspaceId）：在 设置 → 语音 → 语音识别 里填上。')
-  }
   const key = request.cloudKey !== undefined ? request.cloudKey : await readAsrCloudSecret(provider.id)
   const ready = asrCloudChannel(config, key ?? undefined)
   if (!ready) {
@@ -191,63 +185,13 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
         ...(ready.auth ? { auth: ready.auth } : {}),
         ...(ready.submitPath ? { submitPath: ready.submitPath } : {}),
         ...(cloudLanguage && cloudLanguage !== 'auto' ? { language: cloudLanguage } : {}),
-        fileName: request.path.split(/[\\/]/).pop() ?? 'recording',        bytes: new Uint8Array(readFileSync(request.path)),
-        mimeType: mimeOfFile(request.path),
-        ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
-      })
-      drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })
-      return { ok: true, result, facts: { channel: provider.name, model: ready.model } }
-    }
-
-    // 百炼 takes the audio as a Data URI and returns sentence clocks in SSE. The synchronous route
-    // caps input at five minutes; a longer file is refused with that limit in the message.
-    if (ready.id === 'bailian') {
-      const fileName = request.path.split(/[\\/]/).pop() ?? 'recording'
-      const format = (fileName.split('.').pop() ?? 'wav').toLowerCase()
-      const result = await transcribeBailianOverApi({
-        baseUrl: ready.baseUrl,
-        apiKey,
-        model: ready.model,
+        fileName: request.path.split(/[\\/]/).pop() ?? 'recording',
         bytes: new Uint8Array(readFileSync(request.path)),
-        fileName,
         mimeType: mimeOfFile(request.path),
-        format,
-        ...(cloudLanguage && cloudLanguage !== 'auto' ? { language: cloudLanguage } : {}),
         ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
       })
       drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })
       return { ok: true, result, facts: { channel: provider.name, model: ready.model } }
-    }
-
-    // A wire with a request ceiling and no clock: cut the recording, send the pieces, and rebuild
-    // the timeline from where the cuts fell. 110 seconds sits just inside the provider's 120.
-    if (ready.id === 'deepseek') {
-      const result = await transcribeInChunks({
-        audioPath: request.path,
-        maxChunkSeconds: 110,
-        maxChunkBytes: 8 * 1024 * 1024,
-        // What DeepSeek documents it takes: 16-bit PCM WAV at any of these, mono or stereo.
-        acceptsSampleRates: [16000, 8000, 22050, 24000, 32000, 44100, 48000],
-        recognize: async (chunk) => {
-          const piece = await transcribeDeepseekOverApi({
-            baseUrl: ready.baseUrl,
-            apiKey,
-            bytes: chunk.bytes,
-            ...(ready.submitPath ? { submitPath: ready.submitPath } : {}),
-            ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
-          })
-          return piece.text
-        },
-      })
-      const combined: AsrResult = {
-        text: result.text,
-        utterances: result.utterances,
-        ...(result.durationMs !== undefined ? { durationMs: result.durationMs } : {}),
-        via: 'deepseek-asr',
-        silent: result.text.length === 0,
-      }
-      drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })
-      return { ok: true, result: combined, facts: { channel: provider.name, model: ready.model } }
     }
 
     // The provider list is closed; a wire this build does not know is a settings file from

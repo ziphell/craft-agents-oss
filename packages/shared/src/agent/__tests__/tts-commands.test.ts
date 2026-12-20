@@ -25,25 +25,6 @@ function streamResponse(lines: string[]): Response {
 
 const encoder = (value: unknown): string => JSON.stringify(value)
 
-/** A Bailian SSE body: each event is one `data:` line. */
-function sseResponse(lines: string[]): Response {
-  const payload = lines.map((line) => `data: ${line}\n\n`).join('')
-  let sent = false
-  const reader = {
-    read: async () => {
-      if (sent) return { done: true, value: undefined }
-      sent = true
-      return { done: false, value: new TextEncoder().encode(payload) }
-    },
-  }
-  return {
-    ok: true,
-    status: 200,
-    body: { getReader: () => reader },
-    text: async () => payload,
-  } as unknown as Response
-}
-
 describe('tts_tool', () => {
   test('synthesize writes an mp3 and names it', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-tts-command-'))
@@ -148,60 +129,6 @@ describe('tts_tool', () => {
     expect(result.output).toContain('没有提供掩码能力')
   })
 
-  test('--srt uses Bailian streaming timings and writes SubRip beside the audio', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'craft-tts-srt-'))
-    try {
-      const words = [
-        { text: '第', begin_time: 0, end_time: 200 },
-        { text: '一', begin_time: 200, end_time: 400 },
-        { text: '句', begin_time: 400, end_time: 600 },
-      ]
-      const response = sseResponse([
-        encoder({ output: { type: 'sentence-begin', original_text: '第一句', sentence: { index: 0 } } }),
-        encoder({
-          output: {
-            type: 'sentence-synthesis',
-            sentence: { index: 0, words },
-            audio: { data: Buffer.from([1, 2]).toString('base64') },
-          },
-        }),
-        encoder({
-          output: {
-            type: 'sentence-end',
-            sentence: { index: 0, words },
-            finish_reason: 'stop',
-          },
-        }),
-      ])
-      const config = {
-        ...DEFAULT_TTS_CONFIG,
-        provider: 'bailian' as const,
-        workspaceId: 'ws-abc',
-        region: 'cn-beijing' as const,
-        model: 'qwen-audio-3.0-tts-flash',
-        voiceId: 'longanhuan_v3.6',
-        language: 'zh',
-      }
-
-      const result = await executeTtsToolCommand({
-        command: ['synthesize', '--text', '第一句', '--out', 'voice.mp3', '--srt', 'voice.srt'],
-        sessionWorkingDirectory: dir,
-        config,
-        apiKey: 'test-key',
-        fetchImpl: (async () => response) as unknown as typeof fetch,
-      })
-
-      expect(result.appendReleaseHint).toBe(false)
-      expect(Array.from(readFileSync(join(dir, 'voice.mp3')))).toEqual([1, 2])
-      const srt = readFileSync(join(dir, 'voice.srt'), 'utf8')
-      expect(srt).toContain('00:00:00,000 --> 00:00:00,600')
-      expect(srt).toContain('第一句')
-      expect(result.output).toContain('SRT:')
-    } finally {
-      rmSync(dir, { recursive: true, force: true })
-    }
-  })
-
   test('--srt follows 火山 word timings and --json returns the length, cues and SRT path', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-tts-words-'))
     try {
@@ -258,21 +185,10 @@ describe('tts_tool', () => {
     }
   })
 
-  test('help shows inline-tag guidance for 火山 and 百炼 only, each with its own tag set', async () => {
+  test('help shows inline-tag guidance for 火山 only, and none for OpenAI-compatible', async () => {
     const volcano = await executeTtsToolCommand({ command: 'help', config: DEFAULT_TTS_CONFIG })
     expect(volcano.output).toContain('inline tags')
     expect(volcano.output).toContain('help inline-tags')
-
-    const bailianConfig = {
-      ...DEFAULT_TTS_CONFIG,
-      provider: 'bailian' as const,
-      workspaceId: 'ws-abc',
-      model: 'qwen-audio-3.0-tts-flash',
-      voiceId: 'longanhuan_v3.6',
-    }
-    const bailian = await executeTtsToolCommand({ command: 'help', config: bailianConfig })
-    expect(bailian.output).toContain('inline tags')
-    expect(bailian.output).toContain('help inline-tags')
 
     const openaiConfig = {
       ...DEFAULT_TTS_CONFIG,
@@ -293,17 +209,6 @@ describe('tts_tool', () => {
     expect(topic.output).toContain('[laughs]')
     expect(topic.output).toContain('82')
 
-    const bailianTopic = await executeTtsToolCommand({
-      command: ['help', 'inline-tags'],
-      config: bailianConfig,
-    })
-    expect(bailianTopic.output).toContain('[excited]')
-    expect(bailianTopic.output).toContain('[laughing]')
-    expect(bailianTopic.output).toContain('[deep and loud shouting]')
-    expect(bailianTopic.output).toContain('[whispers]')
-    expect(bailianTopic.output).toContain('30 tags')
-    expect(bailianTopic.output).not.toContain('[happy]')
-
     const openaiTopic = await executeTtsToolCommand({
       command: ['help', 'inline-tags'],
       config: openaiConfig,
@@ -315,20 +220,6 @@ describe('tts_tool', () => {
     const voices = await executeTtsToolCommand({ command: 'voices' })
     expect(voices.appendReleaseHint).toBe(false)
     expect(voices.output).toContain('multi_female_tuanzi_v3_uranus_bigtts')
-
-    const bailian = await executeTtsToolCommand({
-      command: 'voices',
-      config: {
-        ...DEFAULT_TTS_CONFIG,
-        provider: 'bailian',
-        workspaceId: 'ws-abc',
-        model: 'qwen-audio-3.1-tts-flash',
-        voiceId: 'longanhuan_v3.1',
-      },
-    })
-    expect(bailian.output).toContain('qwen-audio-3.1-tts-flash system voices')
-    expect(bailian.output).toContain('longanlingxin_v3.1')
-    expect(bailian.output).toContain('qwen-audio-3.1-tts-flash-hiraya_tl')
 
     const unknown = await executeTtsToolCommand({ command: 'speak hi' })
     expect(unknown.appendReleaseHint).toBe(true)

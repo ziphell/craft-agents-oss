@@ -1,9 +1,8 @@
 /**
- * Where text becomes speech: one workspace-wide voice, on 火山 Seed TTS or 百炼 Qwen-Audio-TTS.
+ * Where text becomes speech: one workspace-wide voice, on 火山 Seed TTS or an OpenAI-compatible server.
  *
  * Like recognition and understanding, the wire is written down in `tts-config.ts` and only the key
- * belongs to the person. 百炼 also needs its business workspace id (the endpoint subdomain), and
- * the person picks the model there: 3.0 is charged by characters, 3.1 by tokens.
+ * belongs to the person.
  *
  * The saved file is `~/.craft-agent/tts.json`; the key never leaves the credential store.
  */
@@ -19,24 +18,17 @@ import { SettingsInput, SettingsSecretInput } from './SettingsInput'
 import { SettingsMenuSelect } from './SettingsMenuSelect'
 import { SettingsSection } from './SettingsSection'
 import {
-  BAILIAN_LANGUAGES,
-  BAILIAN_MODELS,
-  BAILIAN_REGIONS,
   DEFAULT_TTS_CONFIG,
   OPENAI_TTS_DEFAULT_BASE_URL,
   TTS_LANGUAGES,
   TTS_PROVIDERS,
   TTS_VOICES,
   VOLCENGINE_TTS_DEFAULT_BASE_URL,
-  bailianVoices,
-  defaultBailianVoice,
   normalizeTtsConfig,
-  resolveBailianTtsEndpoint,
   resolveOpenAiSpeechEndpoint,
   resolveVolcengineTtsEndpoint,
   ttsProvider,
   ttsVoice,
-  type BailianRegion,
   type TtsConfig,
   type TtsVoice,
 } from '@craft-agent/shared/media/tts-config'
@@ -117,27 +109,11 @@ export function TtsSection() {
       ...current,
       provider: provider.id,
       model: provider.defaultModel,
-      voiceId:
-        provider.id === 'bailian'
-          ? defaultBailianVoice(provider.defaultModel)
-          : provider.defaultVoice,
+      voiceId: provider.defaultVoice,
       language: 'auto',
-      ...(provider.id === 'bailian'
-        ? { region: current.region ?? ('cn-beijing' as BailianRegion) }
-        : {}),
       baseUrl: provider.id === 'openai' ? OPENAI_TTS_DEFAULT_BASE_URL : undefined,
     }))
     setApiKey('')
-  }
-
-  const setBailianModel = (model: string) => {
-    setConfig((current) => ({
-      ...current,
-      model,
-      // 3.0 voices carry `_v3.6`, 3.1 voices `_v3.1`; a model change resets to its default voice
-      // rather than sending a voice the new model does not own.
-      voiceId: defaultBailianVoice(model),
-    }))
   }
 
   const save = async (clearKey = false) => {
@@ -166,44 +142,19 @@ export function TtsSection() {
   const provider = ttsProvider(config.provider) ?? TTS_PROVIDERS[0]!
   const selectedVoice = ttsVoice(config.voiceId)
   const keyPresent = hasKey && config.provider === savedProvider
-  const bailian = provider.id === 'bailian'
   /** Each wire asks for its own key, from its own console — never one shared sentence. */
   const keyPlaceholderKey =
-    provider.id === 'bailian'
-      ? 'settings.tts.apiKeyPlaceholderBailian'
-      : provider.id === 'openai'
-        ? 'settings.tts.apiKeyPlaceholderOpenai'
-        : 'settings.tts.apiKeyPlaceholderVolcengine'
+    provider.id === 'openai'
+      ? 'settings.tts.apiKeyPlaceholderOpenai'
+      : 'settings.tts.apiKeyPlaceholderVolcengine'
   const docsHintKey =
-    provider.id === 'bailian'
-      ? 'settings.tts.docsHintBailian'
-      : provider.id === 'openai'
-        ? 'settings.tts.docsHintOpenai'
-        : 'settings.tts.docsHintVolcengine'
+    provider.id === 'openai'
+      ? 'settings.tts.docsHintOpenai'
+      : 'settings.tts.docsHintVolcengine'
   const endpointPreview = React.useMemo(() => {
-    if (provider.id === 'bailian') {
-      return resolveBailianTtsEndpoint({
-        baseUrl: config.baseUrl,
-        workspaceId: config.workspaceId,
-        region: config.region,
-      })
-    }
     if (provider.id === 'openai') return resolveOpenAiSpeechEndpoint(config.baseUrl)
     return resolveVolcengineTtsEndpoint(config.baseUrl, config.voiceId)
-  }, [provider.id, config.baseUrl, config.workspaceId, config.region, config.voiceId])
-  const bailianVoiceOptions = React.useMemo(() => {
-    const voices = bailianVoices(config.model)
-    const options = voices.map((voice) => ({
-      value: voice.id,
-      label: voice.hint ? `${voice.name} · ${voice.hint}` : voice.name,
-    }))
-    // A saved voice that this model's catalogue does not list (a custom or cloned id) is kept as
-    // an option instead of silently disappearing from the form.
-    if (config.voiceId && !voices.some((voice) => voice.id === config.voiceId)) {
-      options.unshift({ value: config.voiceId, label: config.voiceId })
-    }
-    return options
-  }, [config.model, config.voiceId])
+  }, [provider.id, config.baseUrl, config.voiceId])
 
   return (
     <SettingsSection
@@ -236,70 +187,7 @@ export function TtsSection() {
           />
         </SettingsRow>
 
-        {bailian ? (
-          <>
-            <SettingsInput
-              inCard
-              label={t('settings.tts.workspaceId')}
-              description={t('settings.tts.workspaceIdHint')}
-              value={config.workspaceId ?? ''}
-              onChange={(workspaceId) => setConfig((current) => ({ ...current, workspaceId }))}
-              placeholder={t('settings.tts.workspaceIdPlaceholder')}
-              disabled={disabled}
-            />
-
-            <SettingsRow label={t('settings.tts.region')}>
-              <SettingsMenuSelect
-                value={config.region ?? 'cn-beijing'}
-                onValueChange={(region) =>
-                  setConfig((current) => ({ ...current, region: region as BailianRegion }))
-                }
-                options={BAILIAN_REGIONS.map((region) => ({ value: region, label: region }))}
-                disabled={disabled}
-              />
-            </SettingsRow>
-
-            <SettingsRow label={t('settings.tts.model')}>
-              <SettingsMenuSelect
-                value={config.model}
-                onValueChange={setBailianModel}
-                options={BAILIAN_MODELS.map((model) => ({ value: model, label: model }))}
-                disabled={disabled}
-              />
-            </SettingsRow>
-
-            <SettingsRow label={t('settings.tts.voice')}>
-              <SettingsMenuSelect
-                value={config.voiceId}
-                onValueChange={(voiceId) => setConfig((current) => ({ ...current, voiceId }))}
-                options={bailianVoiceOptions}
-                disabled={disabled}
-              />
-            </SettingsRow>
-
-            <SettingsRow label={t('settings.tts.language')}>
-              <SettingsMenuSelect
-                value={config.language}
-                onValueChange={(language) => setConfig((current) => ({ ...current, language }))}
-                options={BAILIAN_LANGUAGES.map((language) => ({
-                  value: language,
-                  label: language,
-                }))}
-                disabled={disabled}
-              />
-            </SettingsRow>
-
-            <SettingsInput
-              inCard
-              label={t('settings.tts.baseUrl')}
-              description={t('settings.tts.baseUrlOverrideHint')}
-              value={config.baseUrl ?? ''}
-              onChange={(baseUrl) => setConfig((current) => ({ ...current, baseUrl }))}
-              placeholder="https://<workspaceId>.cn-beijing.maas.aliyuncs.com"
-              disabled={disabled}
-            />
-          </>
-        ) : provider.id === 'openai' ? (
+        {provider.id === 'openai' ? (
           <>
             <SettingsInput
               inCard
@@ -430,9 +318,7 @@ export function TtsSection() {
         />
 
         <p className="px-4 pb-3 text-[11px] text-muted-foreground break-all">
-          {endpointPreview
-            ? t('settings.tts.endpointPreview', { url: endpointPreview })
-            : t('settings.tts.endpointNeedsWorkspace')}
+          {t('settings.tts.endpointPreview', { url: endpointPreview })}
         </p>
 
         <div>

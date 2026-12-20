@@ -3,20 +3,16 @@
  *
  * Like recognition (`asr.json`) and understanding (`omni.json`), speech synthesis is not a media
  * generation channel — the wire is provider knowledge, and only the key belongs to the person.
- * Three wires are offered:
+ * Two wires are offered:
  *
  * - 火山引擎 Seed TTS 3.0 — fixed endpoint, the default.
- * - 阿里云百炼 Qwen-Audio-TTS — regional endpoint keyed by a business workspace id; the person
- *   picks 3.0 (charged by characters) or 3.1 (charged by tokens).
  * - OpenAI-compatible — any server answering `POST /audio/speech` (OpenAI, vLLM, Kokoro, a relay);
  *   the base URL is the person's, and a server on this machine may ask for no key.
  *
  * This module is deliberately pure: the settings page imports it, and nothing here touches disk.
  */
 
-import { BAILIAN_VOICES_BY_MODEL } from './bailian-voices.ts'
 import { cleanBaseUrl } from './base-url.ts'
-export { BAILIAN_VOICES_BY_MODEL } from './bailian-voices.ts'
 
 export interface TtsVoice {
   id: string
@@ -105,61 +101,8 @@ export const TTS_VOICES: readonly TtsVoice[] = [
   { id: 'multi_male_joker_v3_uranus_bigtts', name: 'Joker', hint: '趣味口音 · 英语（美式口音）', preview: 'https://portal.volccdn.com/obj/volcfe/cloud-universal-doc/upload_e0062e52630ab48b37484a620b8daf4d.mp3' },
 ]
 
-/**
- * The Bailian models this app offers. 3.0 is charged by characters; 3.1 by tokens.
- * Flash is for low-latency interaction; plus is for content production (audiobooks, dubbing).
- */
-export const BAILIAN_MODELS = [
-  'qwen-audio-3.0-tts-flash',
-  'qwen-audio-3.1-tts-flash',
-  'qwen-audio-3.1-tts-plus',
-  'qwen-audio-3.0-tts-plus',
-] as const
-
-/** The voices a Bailian model owns; an unknown model falls back to the 3.1 catalogue. */
-export function bailianVoices(model: string): readonly TtsVoice[] {
-  return (
-    BAILIAN_VOICES_BY_MODEL[model] ??
-    BAILIAN_VOICES_BY_MODEL['qwen-audio-3.1-tts-flash'] ??
-    []
-  )
-}
-
-/** Regional endpoints; the workspace id is the subdomain. */
-export const BAILIAN_REGIONS = ['cn-beijing', 'ap-southeast-1'] as const
-export type BailianRegion = (typeof BAILIAN_REGIONS)[number]
-
-export const BAILIAN_LANGUAGES = [
-  'auto',
-  'zh',
-  'yue',
-  'en',
-  'ja',
-  'ko',
-  'fr',
-  'de',
-  'es',
-  'pt',
-  'it',
-  'ru',
-  'th',
-  'vi',
-  'id',
-  'ms',
-  'ar',
-] as const
-
-/**
- * The default voice for a Bailian model: 3.1 voices carry `_v3.1`, 3.0 flash voices `_v3.6`, and
- * 3.0 plus owns neither suffix (`longanlingxin` / `longanlufeng`).
- */
-export function defaultBailianVoice(model: string): string {
-  if (model === 'qwen-audio-3.0-tts-plus') return 'longanlingxin'
-  return model.startsWith('qwen-audio-3.1') ? 'longanhuan_v3.1' : 'longanhuan_v3.6'
-}
-
 export interface TtsProviderDef {
-  id: 'volcengine' | 'bailian' | 'openai'
+  id: 'volcengine' | 'openai'
   name: string
   docs: string
   defaultModel: string
@@ -177,14 +120,6 @@ export const TTS_PROVIDERS: readonly TtsProviderDef[] = [
     defaultVoice: 'multi_female_tuanzi_v3_uranus_bigtts',
   },
   {
-    id: 'bailian',
-    name: '阿里云百炼（Qwen-Audio-TTS）',
-    docs: 'https://docs.bailian.console.aliyun.com/zh/model-studio/qwen-audio-tts-http-api',
-    defaultModel: 'qwen-audio-3.0-tts-flash',
-    models: BAILIAN_MODELS,
-    defaultVoice: defaultBailianVoice('qwen-audio-3.0-tts-flash'),
-  },
-  {
     id: 'openai',
     name: 'OpenAI 兼容',
     docs: 'https://platform.openai.com/docs/api-reference/audio/createSpeech',
@@ -196,7 +131,7 @@ export const TTS_PROVIDERS: readonly TtsProviderDef[] = [
 
 export type TtsProvider = TtsProviderDef['id']
 
-/** Volcengine's language codes; Bailian has its own list above. */
+/** Volcengine's language codes. */
 export const TTS_LANGUAGES = ['auto', 'zh-CN', 'zh-CN-x-sichuan', 'en-US'] as const
 
 /** Default API roots per wire; `TtsConfig.baseUrl` overrides them (e.g. a gateway). */
@@ -220,35 +155,6 @@ export function resolveVolcengineTtsEndpoint(baseUrl: string | undefined, voiceI
   return `${base}/api/v3/text-to-speech/${voice}/streaming`
 }
 
-/**
- * The 百炼 Qwen-Audio-TTS endpoint. A custom base may be a gateway root, a base ending in
- * `/api/v1` (or further along the route), or the full `…/SpeechSynthesizer` endpoint. Without a
- * custom base the workspace id is the subdomain of the regional host.
- */
-export function resolveBailianTtsEndpoint(input: {
-  baseUrl?: string
-  workspaceId?: string
-  region?: string
-}): string | null {
-  const path = '/api/v1/services/audio/tts/SpeechSynthesizer'
-  const custom = cleanBaseUrl(input.baseUrl)
-  if (custom) {
-    if (/\/speechsynthesizer$/i.test(custom)) return custom
-    if (/\/services\/audio\/tts$/i.test(custom)) return `${custom}/SpeechSynthesizer`
-    if (/\/services\/audio$/i.test(custom)) return `${custom}/tts/SpeechSynthesizer`
-    if (/\/services$/i.test(custom)) return `${custom}/audio/tts/SpeechSynthesizer`
-    if (/\/api\/v1$/i.test(custom)) return `${custom}/services/audio/tts/SpeechSynthesizer`
-    return `${custom}${path}`
-  }
-  const workspaceId = input.workspaceId?.trim()
-  if (!workspaceId) return null
-  const host =
-    input.region === 'ap-southeast-1'
-      ? 'ap-southeast-1.maas.aliyuncs.com'
-      : 'cn-beijing.maas.aliyuncs.com'
-  return `https://${workspaceId}.${host}${path}`
-}
-
 /** The OpenAI-compatible speech endpoint; accepts a host, `/v1`, `/audio`, or the full path. */
 export function resolveOpenAiSpeechEndpoint(baseUrl: string | undefined): string {
   const base = cleanBaseUrl(baseUrl) ?? OPENAI_TTS_DEFAULT_BASE_URL
@@ -270,10 +176,6 @@ export interface TtsConfig {
   speed: number
   /** Expression instructions, e.g. `["温柔自然"]`; empty means the voice's own default. */
   instructions: string[]
-  /** Bailian only: the business workspace id from the console (the endpoint subdomain). */
-  workspaceId?: string
-  /** Bailian only: which regional endpoint. */
-  region?: BailianRegion
   /**
    * Optional API base URL override for any provider (a gateway/proxy). Accepts a host, a prefix
    * path, or the full endpoint; empty uses the provider's official endpoint. For OpenAI-compatible
@@ -334,31 +236,6 @@ export function normalizeTtsConfig(value: unknown): TtsConfig {
       speed: clampSpeed(source.speed, 1),
       instructions,
       baseUrl: baseUrl ?? OPENAI_TTS_DEFAULT_BASE_URL,
-    }
-  }
-
-  if (provider.id === 'bailian') {
-    const requestedModel = text(source.model)
-    const model =
-      requestedModel && (BAILIAN_MODELS as readonly string[]).includes(requestedModel)
-        ? requestedModel
-        : provider.defaultModel
-    const voiceId = text(source.voiceId) ?? defaultBailianVoice(model)
-    const region = BAILIAN_REGIONS.includes(text(source.region) as BailianRegion)
-      ? (text(source.region) as BailianRegion)
-      : 'cn-beijing'
-    const workspaceId = text(source.workspaceId)
-    return {
-      version: 1,
-      provider: 'bailian',
-      voiceId,
-      model,
-      language: text(source.language) ?? 'auto',
-      speed: clampSpeed(source.speed, 1),
-      instructions,
-      ...(workspaceId ? { workspaceId } : {}),
-      region,
-      ...(baseUrl ? { baseUrl } : {}),
     }
   }
 

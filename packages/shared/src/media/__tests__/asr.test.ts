@@ -61,9 +61,8 @@ describe('speech settings on disk', () => {
       config({
         mode: 'cloud',
         cloud: {
-          // DeepSeek is the wire a fresh cloud choice lands on: on sale, cheap, and its
-          // per-request ceiling is handled by cutting rather than by refusing the file.
-          provider: 'deepseek',
+          // The OpenAI-compatible wire is the only cloud wire, so an old provider name settles on it.
+          provider: 'openai',
           baseUrl: 'http://127.0.0.1:9000',
           model: 'whisper',
           language: 'zh',
@@ -117,26 +116,14 @@ describe('when the speech door is offered', () => {
 
   it('accepts cloud recognition as soon as a provider is chosen', () => {
     expect(asrReady(config({ mode: 'cloud' }))).toBe(false)
-    expect(asrReady(config({ mode: 'cloud', cloud: { provider: 'deepseek' } }))).toBe(true)
+    expect(asrReady(config({ mode: 'cloud', cloud: { provider: 'openai' } }))).toBe(true)
   })
 })
 
 describe('the cloud side', () => {
   it('needs a provider, not a local model', () => {
     expect(asrConfigProblem(config({ mode: 'cloud' }))).toContain('没有选择服务商')
-    expect(asrConfigProblem(config({ mode: 'cloud', cloud: { provider: 'deepseek' } }))).toBeUndefined()
-  })
-
-  it('builds the wire it wrote down itself, with the key the caller found', () => {
-    const channel = asrCloudChannel(config({ mode: 'cloud', cloud: { provider: 'deepseek' } }), 'k-1')
-    expect(channel).toMatchObject({
-      id: 'deepseek',
-      name: 'DeepSeek 语音识别',
-      baseUrl: 'https://api.deepseek.com',
-      submitPath: '/v1/tools/asr',
-      model: '',
-      apiKey: 'k-1',
-    })
+    expect(asrConfigProblem(config({ mode: 'cloud', cloud: { provider: 'openai' } }))).toBeUndefined()
   })
 
   it('is null when no provider was chosen — never a fallback', () => {

@@ -209,7 +209,6 @@ import {
 import {
   DEFAULT_TTS_CONFIG,
   TTS_VOICES,
-  bailianVoices,
 } from '@craft-agent/shared/media/tts-config'
 import { TEXT_TEMPLATES, type TextTemplate } from '@craft-agent/shared/timeline/text-templates'
 import {
@@ -2339,11 +2338,10 @@ export function EditSurface({
   const [voiceText, setVoiceText] = React.useState('')
   const [voiceId, setVoiceId] = React.useState(DEFAULT_TTS_CONFIG.voiceId)
   const [voiceSpeed, setVoiceSpeed] = React.useState('1')
-  /** Which wire the saved speech settings use, and the model whose voice catalogue applies. */
+  /** Which wire the saved speech settings use. */
   const [ttsProviderId, setTtsProviderId] = React.useState<
-    'volcengine' | 'bailian' | 'openai' | null
+    'volcengine' | 'openai' | null
   >(null)
-  const [ttsModel, setTtsModel] = React.useState(DEFAULT_TTS_CONFIG.model)
 
   React.useEffect(() => {
     if (!voiceOpen) return
@@ -2353,7 +2351,6 @@ export function EditSurface({
       .then((saved) => {
         if (cancelled) return
         setTtsProviderId(saved.config.provider)
-        setTtsModel(saved.config.model)
         setVoiceId(saved.config.voiceId ?? '')
       })
       .catch(() => {
@@ -7227,22 +7224,7 @@ export function EditSurface({
                     />
                     <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
                       <span className="text-muted-foreground">{t('edit.voiceVoice')}</span>
-                      {ttsProviderId === 'bailian' ? (
-                        <select
-                          value={voiceId}
-                          onChange={(event) => setVoiceId(event.target.value)}
-                          className="max-w-[150px] rounded border border-border/60 bg-transparent px-1 py-0.5 text-[12px] outline-none"
-                        >
-                          {bailianVoices(ttsModel).map((voice) => (
-                            <option key={voice.id} value={voice.id}>
-                              {voice.name}
-                            </option>
-                          ))}
-                          {voiceId && !bailianVoices(ttsModel).some((voice) => voice.id === voiceId) ? (
-                            <option value={voiceId}>{voiceId}</option>
-                          ) : null}
-                        </select>
-                      ) : ttsProviderId === 'openai' ? (
+                      {ttsProviderId === 'openai' ? (
                         <input
                           value={voiceId}
                           onChange={(event) => setVoiceId(event.target.value)}

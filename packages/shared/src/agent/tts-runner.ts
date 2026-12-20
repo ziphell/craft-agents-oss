@@ -119,13 +119,7 @@ export async function runTtsSynthesis(options: TtsRunOptions): Promise<TtsRunRes
 
   const offset = options.start ?? 0
   let cues: SubtitleCue[] = []
-  if (result.sentences && result.sentences.length > 0) {
-    cues = result.sentences.map((sentence) => ({
-      start: offset + sentence.start,
-      end: offset + sentence.end,
-      text: sentence.text,
-    }))
-  } else if (result.words && result.words.length > 0) {
+  if (result.words && result.words.length > 0) {
     cues = cuesFromWords(result.words).map((cue) => ({
       start: offset + cue.start,
       end: offset + cue.end,

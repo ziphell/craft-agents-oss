@@ -285,17 +285,17 @@ describe('asr_tool', () => {
     expect(result.output).toContain('hello world')
   })
 
-  it('refuses to transcribe in the cloud without a key', async () => {
+  it('refuses cloud transcription when the saved provider is not one this app calls', async () => {
     mkdirSync(join(dir, 'assets'), { recursive: true })
     const recording = join(dir, 'assets', 'e.wav')
     writeFileSync(recording, 'not-really-wav')
     const result = await executeAsrToolCommand({
       command: ['transcribe', recording],
       workspaceRootPath: dir,
-      config: asrConfig('cloud', { provider: 'deepseek' }),
+      config: asrConfig('cloud', { provider: 'deepseek' as never }),
       cloudKey: null,
     })
-    expect(result.output).toContain('还没有密钥')
+    expect(result.output).toContain('没有配置服务商')
   })
 
   it('separates a video soundtrack before transcribing it', async () => {

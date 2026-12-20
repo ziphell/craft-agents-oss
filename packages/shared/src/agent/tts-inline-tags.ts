@@ -1,11 +1,10 @@
 /**
- * `tts_tool help inline-tags` — the inline tag reference of the configured provider.
+ * `tts_tool help inline-tags` — 火山 Seed TTS 3.0's inline tag reference.
  *
- * 火山 Seed TTS 3.0 and 百炼 Qwen-Audio-TTS each read `[tag]` inside the script text, but with
- * their own tag sets and spellings, so each has its own reference. Kept out of the tool brief and
- * out of `tts-tool.md`: only the provider's own paragraph is briefed, and the full list enters the
- * context when a session asks for it. Plain markdown tables so the answer is equally readable to a
- * person and to a model.
+ * The model reads `[tag]` inside the script text with its own tag set. Kept out of the tool brief
+ * and out of `tts-tool.md`: only the provider's own paragraph is briefed, and the full list enters
+ * the context when a session asks for it. Plain markdown tables so the answer is equally readable
+ * to a person and to a model.
  */
 export const TTS_INLINE_TAGS_HELP = `火山 Seed TTS 3.0 inline tags — emotion, pace, pitch, volume and inserted sounds.
 
@@ -13,9 +12,7 @@ Write [tag] directly inside the script text: no extra flag is needed and the tag
 Example: [happy] 这家路边摊的麻辣烫绝了呀。[coughs] 我的妈呀，辣死我了。[hurried] 快点快点，把冰水递给我！[sighs] 总算活过来了。
 
 The tool requests the 82-tag tier (fidelity_boost: false), so the whole set below is active.
-OpenAI-compatible providers have no inline tags: brackets are spoken as written there. 百炼
-Qwen-Audio-TTS has its own, different tag set — see 'help inline-tags' with the 百炼 provider
-configured.
+OpenAI-compatible providers have no inline tags: brackets are spoken as written there.
 
 Rules
 1. English square brackets only: [happy] works; 【开心】, (happy) or [*happy*] are filtered out silently.
@@ -102,38 +99,3 @@ Typical mistakes
 | Markdown [文字](url) in the script | link text parsed as a tag | keep links out of the script |
 | No room for inserted sounds | audio longer than the video/subtitles | synthesize first, or move sounds between sentences |`;
 
-export const TTS_BAILIAN_INLINE_TAGS_HELP = `百炼 Qwen-Audio-TTS inline tags (情感与富语言标签) — emotion, style and inserted sounds.
-
-Applies to qwen-audio-3.1-tts-plus, qwen-audio-3.1-tts-flash, qwen-audio-3.0-tts-plus and qwen-audio-3.0-tts-flash.
-Write tags directly into the text: no extra parameter is needed, and a tag is never read aloud.
-Examples:
-  [excited]今天的天气真不错！[laughing]我们一起出去玩吧！
-  [serious]请注意安全事项。[excited]好了，现在让我们开始吧！
-
-Rules
-1. English square brackets, and only from the lists below (30 tags). Spellings are 百炼's own and differ from 火山 Seed TTS 3.0 — e.g. [laughing] not [laughs], [sighing] not [sighs], [gasp] not [gasps], [cough] not [coughs], [whispers] not [whispering], [clears throat] is shared.
-2. Control tags set the emotion or style of the text that follows, until the next control tag. When a long sentence is split automatically, the scope ends at the split — re-tag the text that follows.
-3. Rich-language tags insert a non-verbal sound at that spot and do not change the mood around it.
-4. --speed and --instructions still apply alongside the tags.
-
-Control tags (23) — set the emotion or style of the text that follows.
-
-| Tag | 说明 | Tag | 说明 | Tag | 说明 |
-|---|---|---|---|---|---|
-| [sad] | 悲伤 | [amazed] | 惊叹 | [deep and loud shouting] | 深沉大声呐喊 |
-| [trembling] | 颤抖 | [angry] | 愤怒 | [excited] | 兴奋 |
-| [sarcastic] | 讽刺 | [curious] | 好奇 | [like dracula] | 吸血鬼语气 |
-| [bored] | 无聊 | [tired] | 疲倦 | [scornful] | 轻蔑 |
-| [shouting] | 大喊 | [asmr] | ASMR 轻声 | [panicked] | 惊慌 |
-| [mischievously] | 调皮 | [empathetic] | 共情 | [whispers] | 低声耳语 |
-| [reluctantly] | 不情愿 | [crying] | 哭泣 | [serious] | 严肃 |
-| [very slowly] | 非常缓慢 | [very fast] | 非常快速 |  |  |
-
-Rich-language tags (7) — insert a sound at that spot; the mood around it is unchanged.
-
-| Tag | 说明 | Tag | 说明 |
-|---|---|---|---|
-| [gasp] | 倒吸气 | [sighing] | 叹息 |
-| [clears throat] | 清嗓 | [giggles] | 咯咯笑 |
-| [laughing] | 大笑 | [cough] | 咳嗽 |
-| [snorts] | 哼声、嗤笑 |  |  |`;

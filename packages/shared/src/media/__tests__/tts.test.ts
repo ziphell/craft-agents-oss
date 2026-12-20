@@ -1,14 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { synthesizeSpeech } from '../tts.ts'
 import {
-  BAILIAN_MODELS,
   DEFAULT_TTS_CONFIG,
   OPENAI_TTS_DEFAULT_BASE_URL,
   VOLCENGINE_TTS_DEFAULT_BASE_URL,
-  bailianVoices,
-  defaultBailianVoice,
-  normalizeTtsConfig,
-  resolveBailianTtsEndpoint,
   resolveOpenAiSpeechEndpoint,
   resolveVolcengineTtsEndpoint,
   type TtsConfig,
@@ -64,93 +59,6 @@ describe('synthesizeSpeech', () => {
     expect(result.duration).toBe(1.2)
     expect(result.words).toHaveLength(2)
     expect(result.facts?.voiceId).toBe(DEFAULT_TTS_CONFIG.voiceId)
-  })
-
-  test('delegates to Bailian and downloads the audio URL it returns', async () => {
-    const audio = new Uint8Array([9, 8, 7])
-    let body: Record<string, unknown> = {}
-    const calls: string[] = []
-    const fetchImpl = async (url: string, init?: RequestInit) => {
-      calls.push(url)
-      if (url.includes('/SpeechSynthesizer')) {
-        body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
-        return {
-          ok: true,
-          status: 200,
-          text: async () =>
-            JSON.stringify({
-              output: { audio: { url: 'https://cdn.example/out.mp3' } },
-              usage: { characters: 2 },
-            }),
-        } as unknown as Response
-      }
-      return {
-        ok: true,
-        status: 200,
-        arrayBuffer: async () => audio.buffer,
-      } as unknown as Response
-    }
-    const config: TtsConfig = {
-      ...DEFAULT_TTS_CONFIG,
-      provider: 'bailian',
-      workspaceId: 'ws-abc',
-      region: 'cn-beijing',
-      model: 'qwen-audio-3.0-tts-flash',
-      voiceId: 'longanhuan_v3.6',
-      language: 'zh',
-    }
-
-    const result = await synthesizeSpeech({
-      text: '你好',
-      config,
-      apiKey: 'test-key',
-      fetchImpl: fetchImpl as unknown as typeof fetch,
-    })
-
-    expect(result.ok).toBe(true)
-    expect(Array.from(result.audio ?? [])).toEqual([9, 8, 7])
-    expect(result.facts).toMatchObject({
-      provider: 'bailian',
-      model: 'qwen-audio-3.0-tts-flash',
-      voiceId: 'longanhuan_v3.6',
-    })
-    expect(body).toMatchObject({
-      model: 'qwen-audio-3.0-tts-flash',
-      input: {
-        text: '你好',
-        voice: 'longanhuan_v3.6',
-        format: 'mp3',
-        sample_rate: 48_000,
-        rate: 1,
-        language_hints: ['zh'],
-      },
-    })
-    expect(calls[0]).toBe(
-      'https://ws-abc.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
-    )
-    expect(calls[1]).toBe('https://cdn.example/out.mp3')
-  })
-
-  test('plus models are offered and default to a voice they own', () => {
-    expect(BAILIAN_MODELS).toContain('qwen-audio-3.1-tts-plus')
-    expect(BAILIAN_MODELS).toContain('qwen-audio-3.0-tts-plus')
-    for (const model of ['qwen-audio-3.1-tts-plus', 'qwen-audio-3.0-tts-plus']) {
-      const voice = defaultBailianVoice(model)
-      expect(bailianVoices(model).map((entry) => entry.id)).toContain(voice)
-      const normalized = normalizeTtsConfig({ provider: 'bailian', model, workspaceId: 'ws' })
-      expect(normalized.model).toBe(model)
-      expect(normalized.voiceId).toBe(voice)
-    }
-  })
-
-  test('Bailian without a workspace id is refused in words', async () => {
-    const result = await synthesizeSpeech({
-      text: '你好',
-      config: { ...DEFAULT_TTS_CONFIG, provider: 'bailian' },
-      apiKey: 'test-key',
-    })
-    expect(result.ok).toBe(false)
-    expect(result.message).toContain('WorkspaceId')
   })
 
   test('an OpenAI-compatible endpoint posts JSON and returns audio bytes without a key', async () => {
@@ -284,39 +192,6 @@ describe('synthesizeSpeech', () => {
     )
   })
 
-  test('Bailian accepts a custom baseUrl without a workspace id', async () => {
-    const urls: string[] = []
-    const fetchImpl = async (url: string) => {
-      urls.push(String(url))
-      if (String(url).includes('SpeechSynthesizer')) {
-        return {
-          ok: true,
-          status: 200,
-          text: async () =>
-            JSON.stringify({ output: { audio: { url: 'https://cdn.example/b.mp3' } } }),
-        } as unknown as Response
-      }
-      return {
-        ok: true,
-        status: 200,
-        arrayBuffer: async () => new Uint8Array([1]).buffer,
-      } as unknown as Response
-    }
-    const result = await synthesizeSpeech({
-      text: '你好',
-      config: {
-        ...DEFAULT_TTS_CONFIG,
-        provider: 'bailian',
-        model: 'qwen-audio-3.0-tts-flash',
-        voiceId: 'longanhuan_v3.6',
-        baseUrl: 'https://gateway.example',
-      },
-      apiKey: 'k',
-      fetchImpl: fetchImpl as unknown as typeof fetch,
-    })
-    expect(result.ok).toBe(true)
-    expect(urls[0]).toBe('https://gateway.example/api/v1/services/audio/tts/SpeechSynthesizer')
-  })
 })
 
 describe('TTS endpoint resolution', () => {
@@ -342,30 +217,6 @@ describe('TTS endpoint resolution', () => {
     expect(resolveVolcengineTtsEndpoint('http://127.0.0.1:9000', 'v')).toBe(
       'http://127.0.0.1:9000/api/v3/text-to-speech/v/streaming',
     )
-  })
-
-  test('Bailian accepts gateway roots, partial paths and the full endpoint; workspace fallback', () => {
-    expect(resolveBailianTtsEndpoint({})).toBeNull()
-    expect(resolveBailianTtsEndpoint({ workspaceId: 'ws', region: 'cn-beijing' })).toBe(
-      'https://ws.cn-beijing.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
-    )
-    expect(resolveBailianTtsEndpoint({ workspaceId: 'ws', region: 'ap-southeast-1' })).toBe(
-      'https://ws.ap-southeast-1.maas.aliyuncs.com/api/v1/services/audio/tts/SpeechSynthesizer',
-    )
-    expect(resolveBailianTtsEndpoint({ baseUrl: 'https://gw.example' })).toBe(
-      'https://gw.example/api/v1/services/audio/tts/SpeechSynthesizer',
-    )
-    expect(resolveBailianTtsEndpoint({ baseUrl: 'https://gw.example/api/v1/' })).toBe(
-      'https://gw.example/api/v1/services/audio/tts/SpeechSynthesizer',
-    )
-    expect(
-      resolveBailianTtsEndpoint({ baseUrl: 'https://gw.example/api/v1/services/audio/tts' }),
-    ).toBe('https://gw.example/api/v1/services/audio/tts/SpeechSynthesizer')
-    expect(
-      resolveBailianTtsEndpoint({
-        baseUrl: 'https://gw.example/api/v1/services/audio/tts/SpeechSynthesizer',
-      }),
-    ).toBe('https://gw.example/api/v1/services/audio/tts/SpeechSynthesizer')
   })
 
   test('OpenAI accepts host, /v1, /audio, full path and adds a missing scheme', () => {

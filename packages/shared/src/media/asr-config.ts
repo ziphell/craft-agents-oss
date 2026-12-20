@@ -21,37 +21,11 @@ export type AsrMode = 'local' | 'cloud'
  * channels, and the vendor's resource id is provider knowledge rather than a person's choice. So
  * the wires live here, beside the settings that use them.
  *
- * The first entry is what a person gets when they switch to cloud without choosing one. DeepSeek
- * is the default: it is on sale, it is cheap, and its per-request ceiling is handled here rather
- * than by the recording. Doubao's hosted flash tier retired, so it is no longer offered; an old
- * settings file that named it settles on the first wire. The OpenAI-compatible wire is a server
- * on this machine (CrispASR and the like), whose address the person may set and whose key is
- * usually empty.
+ * Only one wire is offered: an OpenAI-compatible server (CrispASR and the like), whose address
+ * the person may set and whose key is usually empty. An old settings file that named a provider
+ * this app no longer calls settles on that wire.
  */
 export const ASR_CLOUD_PROVIDERS = [
-  {
-    id: 'deepseek',
-    name: 'DeepSeek 语音识别',
-    docs: 'https://api-docs.deepseek.com/zh-cn/guides/asr/',
-    baseUrl: 'https://api.deepseek.com',
-    // One upload, one answer — but a short one: 120 seconds and 8 MB per request, and no clock in
-    // the reply. `chunked-asr` cuts the recording to fit and puts the words back on the cut.
-    submitPath: '/v1/tools/asr',
-    auth: { header: 'Authorization', prefix: 'Bearer ' },
-    // The endpoint takes no model id; empty means "the wire's own".
-    model: '',
-  },
-  {
-    id: 'bailian',
-    name: '阿里云百炼（Qwen-Audio-ASR）',
-    docs: 'https://docs.bailian.console.aliyun.com/zh/model-studio/non-realtime-speech-recognition-user-guide',
-    // Built from the business workspace id; the region decides the host. A settings file that has
-    // no workspace id cannot resolve this wire, which is refused where the request is made.
-    baseUrl: '',
-    submitPath: '/api/v1/services/aigc/multimodal-generation/generation',
-    auth: { header: 'Authorization', prefix: 'Bearer ' },
-    model: 'qwen-audio-3.1-asr-flash',
-  },
   {
     id: 'openai',
     name: 'OpenAI 兼容',
@@ -64,13 +38,6 @@ export const ASR_CLOUD_PROVIDERS = [
     model: 'whisper-1',
   },
 ] as const
-
-/** The Bailian ASR models this app offers. 3.1 adds native polish and speaker labels. */
-export const ASR_BAILIAN_MODELS = ['qwen-audio-3.1-asr-flash', 'qwen-audio-3.0-asr-flash'] as const
-export const ASR_BAILIAN_REGIONS = ['cn-beijing', 'ap-southeast-1'] as const
-export type AsrBailianRegion = (typeof ASR_BAILIAN_REGIONS)[number]
-/** Bailian's language hints; `auto` lets the model detect. */
-export const ASR_BAILIAN_LANGUAGES = ['auto', 'zh', 'en', 'ja', 'ko'] as const
 
 export type AsrCloudProvider = (typeof ASR_CLOUD_PROVIDERS)[number]['id']
 
@@ -105,14 +72,10 @@ export interface AsrCloudSettings {
    */
   model?: string
   /**
-   * A language hint for cloud recognition (`auto` lets the service detect it). Each wire maps it to
-   * what it understands; empty means the provider's own default.
+   * A language hint for cloud recognition (`auto` lets the service detect it). The OpenAI-compatible
+   * wire maps it to what it understands; empty means the provider's own default.
    */
   language?: string
-  /** Bailian only: the business workspace id (the endpoint subdomain). */
-  workspaceId?: string
-  /** Bailian only: which regional endpoint. */
-  region?: AsrBailianRegion
 }
 
 export interface AsrConfig {
@@ -158,11 +121,6 @@ export function normalizeAsrConfig(value: unknown): AsrConfig {
   const baseUrl = text(cloud.baseUrl)
   const model = text(cloud.model)
   const cloudLanguage = text(cloud.language)
-  const workspaceId = text(cloud.workspaceId)
-  const region =
-    cloud.region === 'ap-southeast-1' || cloud.region === 'cn-beijing'
-      ? (cloud.region as AsrBailianRegion)
-      : undefined
   return {
     version: 1,
     mode,
@@ -174,14 +132,9 @@ export function normalizeAsrConfig(value: unknown): AsrConfig {
     cloud: provider
       ? {
           provider: provider.id,
-          // Kept across providers so switching away and back does not lose them; only the
-          // OpenAI-compatible wire reads the address, model and language hint — DeepSeek detects
-          // the language itself.
           ...(baseUrl ? { baseUrl } : {}),
           ...(model ? { model } : {}),
           ...(cloudLanguage ? { language: cloudLanguage } : {}),
-          ...(workspaceId ? { workspaceId } : {}),
-          ...(region ? { region } : {}),
         }
       : {},
   }

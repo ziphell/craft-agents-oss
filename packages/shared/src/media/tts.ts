@@ -16,7 +16,6 @@ import { CONFIG_DIR } from '../config/paths.ts'
 import {
   DEFAULT_TTS_CONFIG,
   normalizeTtsConfig,
-  resolveBailianTtsEndpoint,
   resolveOpenAiSpeechEndpoint,
   resolveVolcengineTtsEndpoint,
   ttsProvider,
@@ -72,19 +71,9 @@ export interface TtsWord {
   end: number
 }
 
-/** One spoken sentence with its own clock, used to build SRT beside the audio. */
-export interface TtsSentence {
-  start: number
-  end: number
-  text: string
-}
-
 export interface TtsSynthesisInput {
   text: string
-  /**
-   * Ask the provider for sentence/word timings as well. Bailian only returns them on its
-   * streaming route, so this switches that provider from `audio.url` to SSE.
-   */
+  /** Ask the provider for word timings as well; 火山 returns them on its streaming route. */
   wantTimestamps?: boolean
   /** Overrides the saved voice / model / language / speed / instructions for this request. */
   voiceId?: string
@@ -108,8 +97,6 @@ export interface TtsSynthesisResult {
   duration?: number
   /** Word-level alignment, when the provider returned it. */
   words?: TtsWord[]
-  /** Sentence cues, when the provider returned them (Bailian's streaming route). */
-  sentences?: TtsSentence[]
   message?: string
   facts?: { provider: string; voiceId: string; model: string }
 }
@@ -212,304 +199,6 @@ async function synthesizeOpenAiCompatible(
   }
 }
 
-interface BailianPayload {
-  code?: string
-  message?: string
-  output?: { audio?: { data?: string; url?: string } }
-}
-
-interface BailianSynthesis {
-  config: TtsConfig
-  text: string
-  voiceId: string
-  model: string
-  language: string
-  speed: number
-  instructions: string[]
-  apiKey: string
-  fetchImpl: typeof fetch
-  wantTimestamps?: boolean
-  signal?: AbortSignal
-}
-
-interface BailianStreamPayload {
-  code?: string
-  message?: string
-  output?: {
-    finish_reason?: string | null
-    type?: string
-    original_text?: string
-    sentence?: {
-      index?: number
-      words?: Array<{ text?: string; begin_time?: number; end_time?: number }>
-    }
-    audio?: { data?: string }
-  }
-}
-
-/**
- * 百炼 Qwen-Audio-TTS: one JSON request, then the audio URL it points at.
- *
- * The non-streaming route answers a 24-hour URL rather than bytes, so a second GET is part of the
- * call. Word timings only come from the streaming route, which this app does not need: callers that
- * want a length measure the written file instead.
- */
-async function synthesizeBailian(input: BailianSynthesis): Promise<TtsSynthesisResult> {
-  // Sentence/word clocks only exist on the SSE route; the URL route answers audio alone.
-  if (input.wantTimestamps) return synthesizeBailianStreaming(input)
-
-  const endpoint = resolveBailianTtsEndpoint({
-    baseUrl: input.config.baseUrl,
-    workspaceId: input.config.workspaceId,
-    region: input.config.region,
-  })
-  if (!endpoint) {
-    return fail('百炼语音合成还没有业务空间 ID（WorkspaceId）：在 设置 → 语音合成 里填上。')
-  }
-  const hint =
-    input.language && input.language !== 'auto'
-      ? input.language === 'yue'
-        ? 'zh-yue'
-        : input.language
-      : undefined
-  const body = {
-    model: input.model,
-    input: {
-      text: input.text,
-      voice: input.voiceId,
-      format: 'mp3',
-      sample_rate: 48_000,
-      rate: input.speed,
-      ...(hint ? { language_hints: [hint] } : {}),
-      ...(input.instructions.length > 0 ? { instruction: input.instructions.join('，') } : {}),
-    },
-  }
-
-  let response: Response
-  try {
-    response = await input.fetchImpl(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${input.apiKey}` },
-      body: JSON.stringify(body),
-      ...(input.signal ? { signal: input.signal } : {}),
-    })
-  } catch (error) {
-    return fail(`语音合成请求失败：${error instanceof Error ? error.message : String(error)}`)
-  }
-
-  const raw = await response.text().catch(() => '')
-  let payload: BailianPayload | null = null
-  try {
-    const parsed: unknown = JSON.parse(raw)
-    payload = parsed && typeof parsed === 'object' ? (parsed as BailianPayload) : null
-  } catch {
-    payload = null
-  }
-  if (!response.ok) {
-    return fail(
-      `语音合成失败（HTTP ${response.status}）：${
-        payload?.message ?? (raw.trim().slice(0, 300) || '服务没有给出原因')
-      }。`,
-    )
-  }
-  if (payload?.code) {
-    return fail(`语音合成失败：${payload.message ?? payload.code}。`)
-  }
-
-  const facts = { provider: 'bailian', voiceId: input.voiceId, model: input.model }
-  const inline = payload?.output?.audio?.data
-  if (typeof inline === 'string' && inline) {
-    return { ok: true, audio: new Uint8Array(Buffer.from(inline, 'base64')), format: 'mp3', facts }
-  }
-  const url = payload?.output?.audio?.url
-  if (typeof url !== 'string' || !url) return fail('百炼没有返回音频地址。')
-
-  try {
-    const audioResponse = await input.fetchImpl(url, {
-      ...(input.signal ? { signal: input.signal } : {}),
-    })
-    if (!audioResponse.ok) return fail(`下载合成音频失败（HTTP ${audioResponse.status}）。`)
-    const bytes = new Uint8Array(await audioResponse.arrayBuffer())
-    if (bytes.byteLength === 0) return fail('百炼返回了空音频。')
-    return { ok: true, audio: bytes, format: 'mp3', facts }
-  } catch (error) {
-    return fail(`下载合成音频失败：${error instanceof Error ? error.message : String(error)}`)
-  }
-}
-
-/**
- * 百炼's SSE route: audio chunks plus the sentence clocks, in one pass.
- *
- * The non-streaming route answers a URL and no timings; this one answers `sentence-synthesis`
- * events carrying Base64 audio and each sentence's words with millisecond begin/end times. Those
- * become the SRT cues for the same take, so a voice-over and its captions never drift apart.
- */
-async function synthesizeBailianStreaming(
-  input: BailianSynthesis,
-): Promise<TtsSynthesisResult> {
-  const endpoint = resolveBailianTtsEndpoint({
-    baseUrl: input.config.baseUrl,
-    workspaceId: input.config.workspaceId,
-    region: input.config.region,
-  })
-  if (!endpoint) {
-    return fail('百炼语音合成还没有业务空间 ID（WorkspaceId）：在 设置 → 语音合成 里填上。')
-  }
-  const hint =
-    input.language && input.language !== 'auto'
-      ? input.language === 'yue'
-        ? 'zh-yue'
-        : input.language
-      : undefined
-  const body = {
-    model: input.model,
-    input: {
-      text: input.text,
-      voice: input.voiceId,
-      format: 'mp3',
-      sample_rate: 48_000,
-      rate: input.speed,
-      word_timestamp_enabled: true,
-      ...(hint ? { language_hints: [hint] } : {}),
-      ...(input.instructions.length > 0 ? { instruction: input.instructions.join('，') } : {}),
-    },
-  }
-
-  let response: Response
-  try {
-    response = await input.fetchImpl(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${input.apiKey}`,
-        'X-DashScope-SSE': 'enable',
-      },
-      body: JSON.stringify(body),
-      ...(input.signal ? { signal: input.signal } : {}),
-    })
-  } catch (error) {
-    return fail(`语音合成请求失败：${error instanceof Error ? error.message : String(error)}`)
-  }
-
-  if (!response.ok) {
-    const raw = await response.text().catch(() => '')
-    let payload: BailianStreamPayload | null = null
-    try {
-      const parsed: unknown = JSON.parse(raw)
-      payload = parsed && typeof parsed === 'object' ? (parsed as BailianStreamPayload) : null
-    } catch {
-      payload = null
-    }
-    return fail(
-      `语音合成失败（HTTP ${response.status}）：${
-        payload?.message ?? (raw.trim().slice(0, 300) || '服务没有给出原因')
-      }。`,
-    )
-  }
-
-  const reader = response.body?.getReader()
-  if (!reader) return fail('百炼没有返回可读的音频流。')
-
-  const chunks: Uint8Array[] = []
-  const sentences = new Map<number, TtsSentence>()
-  let failure: string | null = null
-  const decoder = new TextDecoder()
-  let buffer = ''
-
-  const handle = (line: string): void => {
-    if (!line.startsWith('data:')) return
-    const raw = line.slice(5).trim()
-    if (!raw || raw === '[DONE]') return
-    let payload: BailianStreamPayload
-    try {
-      const parsed: unknown = JSON.parse(raw)
-      if (!parsed || typeof parsed !== 'object') return
-      payload = parsed as BailianStreamPayload
-    } catch {
-      return
-    }
-    if (payload.code) {
-      failure = payload.message ?? payload.code
-      return
-    }
-    const output = payload.output
-    if (!output) return
-    if (typeof output.audio?.data === 'string' && output.audio.data) {
-      chunks.push(new Uint8Array(Buffer.from(output.audio.data, 'base64')))
-    }
-    const index = output.sentence?.index ?? 0
-    const words = output.sentence?.words
-    if (Array.isArray(words) && words.length > 0) {
-      const starts = words
-        .map((word) => Number(word.begin_time))
-        .filter((value) => Number.isFinite(value))
-      const ends = words
-        .map((word) => Number(word.end_time))
-        .filter((value) => Number.isFinite(value))
-      const start = starts.length > 0 ? Math.min(...starts) / 1000 : 0
-      const end = ends.length > 0 ? Math.max(...ends) / 1000 : 0
-      const text = output.original_text?.trim() || words.map((word) => word.text ?? '').join('')
-      const previous = sentences.get(index)
-      sentences.set(index, {
-        start: previous ? Math.min(previous.start, start) : start,
-        end: previous ? Math.max(previous.end, end) : end,
-        text: text || previous?.text || '',
-      })
-      return
-    }
-    if (output.original_text?.trim()) {
-      const previous = sentences.get(index)
-      if (previous) {
-        if (!previous.text) previous.text = output.original_text.trim()
-      } else {
-        sentences.set(index, { start: 0, end: 0, text: output.original_text.trim() })
-      }
-    }
-  }
-
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      let newline = buffer.indexOf('\n')
-      while (newline >= 0) {
-        const line = buffer.slice(0, newline).replace(/\r$/, '')
-        buffer = buffer.slice(newline + 1)
-        if (line) handle(line)
-        newline = buffer.indexOf('\n')
-      }
-    }
-    if (buffer.trim()) handle(buffer)
-  } catch (error) {
-    if (input.signal?.aborted) return fail('语音合成已取消。')
-    return fail(`读取音频流失败：${error instanceof Error ? error.message : String(error)}`)
-  }
-
-  if (failure) return fail(failure)
-  if (chunks.length === 0) return fail('百炼没有返回音频。')
-
-  const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0)
-  const audio = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) {
-    audio.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  const cues = [...sentences.values()]
-    .filter((sentence) => sentence.end > sentence.start && sentence.text)
-    .sort((left, right) => left.start - right.start)
-  return {
-    ok: true,
-    audio,
-    format: 'mp3',
-    ...(cues.length > 0
-      ? { sentences: cues, duration: cues[cues.length - 1]!.end }
-      : {}),
-    facts: { provider: 'bailian', voiceId: input.voiceId, model: input.model },
-  }
-}
-
 /**
  * One synthesis, streamed and reassembled.
  *
@@ -558,22 +247,6 @@ export async function synthesizeSpeech(input: TtsSynthesisInput): Promise<TtsSyn
       speed,
       instructions,
       fetchImpl,
-      ...(input.signal ? { signal: input.signal } : {}),
-    })
-  }
-
-  if (provider.id === 'bailian') {
-    return synthesizeBailian({
-      config,
-      text,
-      voiceId: requestedVoice,
-      model,
-      language,
-      speed,
-      instructions,
-      apiKey: key,
-      fetchImpl,
-      wantTimestamps: input.wantTimestamps === true,
       ...(input.signal ? { signal: input.signal } : {}),
     })
   }

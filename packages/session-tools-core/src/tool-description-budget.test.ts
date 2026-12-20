@@ -94,13 +94,6 @@ describe('capability-gated brief paragraphs', () => {
     ])
     expect(volcano).toContain('火山 Seed TTS 3.0')
     expect(volcano).toContain('help inline-tags')
-
-    const bailian = composeToolDescription('tts_tool', TOOL_DESCRIPTIONS.tts_tool, [
-      TOOL_BRIEF_CAPABILITY.ttsBailianInlineTags,
-    ])
-    expect(bailian).toContain('百炼 Qwen-Audio-TTS')
-    expect(bailian).toContain('30-tag')
-    expect(bailian).not.toContain('With 火山 Seed TTS 3.0')
   })
 
   it('the JSON schema builder appends a paragraph only when its capability is reported', () => {
@@ -111,7 +104,6 @@ describe('capability-gated brief paragraphs', () => {
       }).find(def => def.name === 'mcp__session__tts_tool')!.description
     expect(brief()).not.toContain('inline tags')
     expect(brief([TOOL_BRIEF_CAPABILITY.ttsVolcengineInlineTags])).toContain('火山 Seed TTS 3.0')
-    expect(brief([TOOL_BRIEF_CAPABILITY.ttsBailianInlineTags])).toContain('百炼 Qwen-Audio-TTS')
   })
 })
 

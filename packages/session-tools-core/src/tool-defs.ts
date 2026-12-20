@@ -921,7 +921,7 @@ Read first: state prints settings, duration, and every clip/item id. apply write
 
 wav and mp3 are read everywhere; other containers only where this machine's side can decode them. A video is read too: its soundtrack is separated here first, by the same Chromium decoder \`recording_tool audio\` uses, then recognized (a host without that decoder can still be given a WAV made by that door).`,
 
-  tts_tool: `Turn text into speech with the workspace's configured provider (火山 Seed TTS 3.0 or 百炼 Qwen-Audio-TTS). One command per call. Offered only after speech synthesis is configured in Settings.
+  tts_tool: `Turn text into speech with the workspace's configured provider (火山 Seed TTS 3.0 or an OpenAI-compatible server). One command per call. Offered only after speech synthesis is configured in Settings.
 
 \`synthesize --text-file <path> | --text "…" [--out <path>] [--srt [<path>]] [--voice <id>] [--language auto|zh|…] [--speed 0.5-2] [--instructions "温柔自然,…"] [--json]\` — writes an mp3 (default under this conversation's assets/) and answers its path, length and voice. --srt writes SubRip beside the audio (or at <path>) from sentence or word timings; --json returns duration, cues and the SRT path. Prefer --text-file for long scripts: the text is read here once, not repeated in every call.
 
@@ -929,7 +929,7 @@ Only mp3 is produced. \`voices\` lists the voices; \`help\` prints every flag. T
 
   audio_tool: `Generate one audio clip with Doubao Seed-Audio 1.5 on Volcano Engine Ark — speech, multi-speaker dialogue, music, sound effects and ambience written together as a prompt. One command per call. Offered only after audio generation is configured in Settings.
 
-\`generate --prompt-file <path> | --prompt "…" [--out <path>] [--format mp3|wav] [--voice <voice_id>] [--ref-audio <file>]... [--ref-image <file>] [--speed 0.5-2] [--loudness 0.5-2] [--pitch -12..12] [--srt [<path>]] [--json]\` — writes one audio file (default under this conversation's assets/) and answers its path, length and format. The prompt writes every spoken line, the speaker, mood and any music/sound effects — the model never invents dialogue. \`voices\` lists preset voice ids for \`--voice\` (omit it to describe the voice in the prompt). \`separate --audio <file> --prompt "…"\` splits one recording into up to 6 tracks.
+\`generate --prompt-file <path> | --prompt "…" [--out <path>] [--format mp3|wav] [--ref-audio <file>]... [--ref-image <file>] [--speed 0.5-2] [--loudness 0.5-2] [--pitch -12..12] [--srt [<path>]] [--json]\` — writes one audio file (default under this conversation's assets/) and answers its path, length and format. The prompt writes every spoken line, the speaker, mood and any music/sound effects — the model never invents dialogue. \`separate --audio <file> --prompt "…"\` splits one recording into up to 6 tracks.
 
 Single clip ≤ 6 min; prompt ≤ 10000 chars; mp3 or wav. \`help\` prints flags; \`help prompt\` writes the prompt rules. Guide: \`~/.craft-agent/docs/audio-tool.md\`.`,
 
@@ -1238,8 +1238,6 @@ The target session receives your message with a sender envelope containing your 
 export const TOOL_BRIEF_CAPABILITY = {
   /** The configured speech provider is 火山 Seed TTS 3.0 (its own inline tag set). */
   ttsVolcengineInlineTags: 'tts:volcengine-inline-tags',
-  /** The configured speech provider is 百炼 Qwen-Audio-TTS (its own inline tag set). */
-  ttsBailianInlineTags: 'tts:bailian-inline-tags',
 } as const;
 
 /**
@@ -1254,7 +1252,6 @@ export const TOOL_BRIEF_CAPABILITY = {
 export const TOOL_BRIEF_CAPABILITIES: Record<string, Record<string, string>> = {
   tts_tool: {
     [TOOL_BRIEF_CAPABILITY.ttsVolcengineInlineTags]: `With 火山 Seed TTS 3.0 the script may embed inline tags such as \`[happy]\` or \`[laughs]\` for mood, pace, pitch, volume or an inserted sound — they are not read aloud. Only tags from the fixed list, English square brackets, re-tag at every mood turn, no written onomatopoeia, no Markdown links in the script. The 82 tags and rules: \`tts_tool help inline-tags\`.`,
-    [TOOL_BRIEF_CAPABILITY.ttsBailianInlineTags]: `With 百炼 Qwen-Audio-TTS the script may embed inline tags such as \`[excited]\` or \`[laughing]\` for mood and an inserted sound — they are not read aloud. Only tags from its own 30-tag list (spellings differ from 火山), English square brackets, a control tag covers the text after it until the next control tag. The 30 tags and rules: \`tts_tool help inline-tags\`.`,
   },
 };
 

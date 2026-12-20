@@ -1001,7 +1001,7 @@ describe('understand_tool', () => {
       expect(heard).toBe(1)
 
       // A different recogniser is a different transcript, even for the same clip.
-      modelKey = 'cloud:deepseek::::auto'
+      modelKey = 'cloud:openai::::auto'
       await run('And now?')
       expect(heard).toBe(2)
     } finally {

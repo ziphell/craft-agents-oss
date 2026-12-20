@@ -13,12 +13,12 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readTtsConfig } from '../media/tts.ts'
-import { bailianVoices, TTS_VOICES, ttsProvider, type TtsConfig } from '../media/tts-config.ts'
+import { TTS_VOICES, ttsProvider, type TtsConfig } from '../media/tts-config.ts'
 import { runTtsSynthesis } from './tts-runner.ts'
 import { resolveContentFolders, resolveFilePath, type ContentFolders } from './content-paths.ts'
 import { tokenizeCommand, type BrowserCommandResult } from './command-cli.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
-import { TTS_BAILIAN_INLINE_TAGS_HELP, TTS_INLINE_TAGS_HELP } from './tts-inline-tags.ts'
+import { TTS_INLINE_TAGS_HELP } from './tts-inline-tags.ts'
 
 export interface TtsCommandArgs {
   command: string | string[]
@@ -89,21 +89,13 @@ const HELP = [
   'overrides one for this call. The answer names the path, length and voice that was used.',
 ].join('\n')
 
-/** 火山 and 百炼 each read their own inline tag set; an OpenAI-compatible wire would speak brackets. */
-const HELP_INLINE_TAGS: Record<'volcengine' | 'bailian', string> = {
-  volcengine: [
-    '',
-    '火山 Seed TTS 3.0: the text may embed inline tags like [happy] or [laughs] for mood, pace,',
-    'pitch, volume or an inserted sound; they are not read aloud. `help inline-tags` lists the 82',
-    'tags and the rules for writing them.',
-  ].join('\n'),
-  bailian: [
-    '',
-    '百炼 Qwen-Audio-TTS: the text may embed inline tags like [excited] or [laughing] for mood and',
-    'inserted sounds; they are not read aloud. `help inline-tags` lists the 30 tags and the rules',
-    'for writing them.',
-  ].join('\n'),
-}
+/** 火山 reads its own inline tag set; an OpenAI-compatible wire would speak brackets. */
+const HELP_INLINE_TAGS = [
+  '',
+  '火山 Seed TTS 3.0: the text may embed inline tags like [happy] or [laughs] for mood, pace,',
+  'pitch, volume or an inserted sound; they are not read aloud. `help inline-tags` lists the 82',
+  'tags and the rules for writing them.',
+].join('\n')
 
 export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<BrowserCommandResult> {
   const tokens = Array.isArray(args.command) ? args.command : tokenizeCommand(args.command ?? '')
@@ -113,28 +105,14 @@ export async function executeTtsToolCommand(args: TtsCommandArgs): Promise<Brows
     const config = args.config ?? readTtsConfig().config
     if (tokens[1]?.toLowerCase() === 'inline-tags') {
       if (config.provider === 'volcengine') return say(TTS_INLINE_TAGS_HELP)
-      if (config.provider === 'bailian') return say(TTS_BAILIAN_INLINE_TAGS_HELP)
       return say(
         'The configured OpenAI-compatible provider has no inline tags: brackets in the script would be read aloud.',
       )
     }
-    return say(
-      config.provider === 'volcengine' || config.provider === 'bailian'
-        ? `${HELP}${HELP_INLINE_TAGS[config.provider]}`
-        : HELP,
-    )
+    return say(config.provider === 'volcengine' ? `${HELP}${HELP_INLINE_TAGS}` : HELP)
   }
   if (verb === 'voices') {
     const config = args.config ?? readTtsConfig().config
-    if (config.provider === 'bailian') {
-      const voices = bailianVoices(config.model)
-      return say(
-        `${config.model} system voices (pass one with --voice; cloned/designed ids also work):\n` +
-          voices
-            .map((voice) => `${voice.id} — ${voice.name}${voice.hint ? ` (${voice.hint})` : ''}`)
-            .join('\n'),
-      )
-    }
     if (config.provider === 'openai') {
       return say(
         'An OpenAI-compatible server names its own voices: pass one with --voice (e.g. alloy). ' +

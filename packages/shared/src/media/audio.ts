@@ -109,12 +109,6 @@ function imageDataUri(source: string, maxBytes: number): string {
   return `data:${mime};base64,${bytes.toString('base64')}`
 }
 
-/** The preset-speaker reference the wire expects for a voice id. */
-export function speakerUrl(voiceId: string): string {
-  const value = voiceId.trim()
-  return /^speaker:\/\//i.test(value) ? value : `speaker://${value}`
-}
-
 /** `--speed` / `--loudness` use 0.5–2.0; the wire's rate is -50…100 (100 ≈ 2×, -50 ≈ 0.5×). */
 function rateOf(value: number, flag: string): number {
   if (!Number.isFinite(value) || value < 0.5 || value > 2) {
@@ -135,9 +129,7 @@ interface SeedAudioResponse {
 
 export interface SeedAudioGenerateInput {
   prompt: string
-  /** A fixed speaker: bare speaker id, `speaker://…` or `file://…`. */
-  voiceId?: string
-  /** Local wav/mp3 paths or http(s) URLs; up to 6 with the voice. */
+  /** Local wav/mp3 paths or http(s) URLs; up to 6. */
   referenceAudios?: string[]
   /** A local image path or http(s) URL; cannot be mixed with audio references. */
   referenceImage?: string
@@ -167,7 +159,7 @@ export interface SeedAudioResult {
   /** The sentence-level SRT the provider returned, when asked. */
   srt?: string
   message?: string
-  facts?: { provider: 'seed-audio'; model: string; voiceId?: string }
+  facts?: { provider: 'seed-audio'; model: string }
 }
 
 type CallResult = { ok: true; payload: SeedAudioResponse } | { ok: false; message: string }
@@ -255,13 +247,11 @@ export async function generateSeedAudio(input: SeedAudioGenerateInput): Promise<
   }
 
   const references = (input.referenceAudios ?? []).map((entry) => entry.trim()).filter(Boolean)
-  const voice = input.voiceId?.trim()
-  if (input.referenceImage && (voice || references.length > 0)) {
-    return fail('参考图片不能和参考音频或音色同时传入。')
+  if (input.referenceImage && references.length > 0) {
+    return fail('参考图片不能和参考音频同时传入。')
   }
-  const counting = references.length + (voice ? 1 : 0)
-  if (counting > SEED_AUDIO_LIMITS.referenceAudios) {
-    return fail(`参考音频最多 ${SEED_AUDIO_LIMITS.referenceAudios} 段（含音色）。`)
+  if (references.length > SEED_AUDIO_LIMITS.referenceAudios) {
+    return fail(`参考音频最多 ${SEED_AUDIO_LIMITS.referenceAudios} 段。`)
   }
 
   let format: SeedAudioFormat
@@ -284,13 +274,6 @@ export async function generateSeedAudio(input: SeedAudioGenerateInput): Promise<
     loudnessRate = input.loudness !== undefined ? rateOf(input.loudness, '--loudness') : undefined
 
     audioContent = [{ type: 'text', text: prompt }]
-    if (voice) {
-      audioContent.push({
-        type: 'audio_url',
-        audio_url: { url: speakerUrl(voice) },
-        role: 'reference_audio',
-      })
-    }
     for (const source of references) {
       audioContent.push({
         type: 'audio_url',
@@ -370,7 +353,6 @@ export async function generateSeedAudio(input: SeedAudioGenerateInput): Promise<
     facts: {
       provider: 'seed-audio',
       model: SEED_AUDIO_MODEL,
-      ...(voice ? { voiceId: speakerUrl(voice) } : {}),
     },
   }
 }

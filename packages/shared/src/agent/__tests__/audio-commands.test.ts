@@ -93,7 +93,7 @@ describe('audio_tool', () => {
     }
   })
 
-  test('generate sends a fixed speaker and local reference audio', async () => {
+  test('generate sends local reference audio', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-audio-ref-'))
     try {
       writeFileSync(join(dir, 'voice.wav'), Buffer.from([0, 1, 2]))
@@ -114,8 +114,6 @@ describe('audio_tool', () => {
           '[0.0s:2.0s]“你好”',
           '--out',
           'a.mp3',
-          '--voice',
-          'zh_female_vv_uranus_bigtts',
           '--ref-audio',
           'voice.wav',
           '--ref-audio',
@@ -129,15 +127,11 @@ describe('audio_tool', () => {
 
       expect(result.appendReleaseHint).toBe(false)
       const content = body.content as Array<Record<string, unknown>>
-      expect(content[1]).toEqual({
-        type: 'audio_url',
-        audio_url: { url: 'speaker://zh_female_vv_uranus_bigtts' },
-        role: 'reference_audio',
-      })
-      expect((content[2] as { audio_url: { url: string } }).audio_url.url).toStartWith(
+      expect(content).toHaveLength(3)
+      expect((content[1] as { audio_url: { url: string } }).audio_url.url).toStartWith(
         'data:audio/wav;base64,',
       )
-      expect((content[3] as { audio_url: { url: string } }).audio_url.url).toStartWith(
+      expect((content[2] as { audio_url: { url: string } }).audio_url.url).toStartWith(
         'data:audio/mp3;base64,',
       )
     } finally {
@@ -149,14 +143,15 @@ describe('audio_tool', () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-audio-mix-'))
     try {
       writeFileSync(join(dir, 'face.png'), Buffer.from([1]))
+      writeFileSync(join(dir, 'voice.mp3'), Buffer.from([2]))
       let called = false
       const result = await executeAudioToolCommand({
         command: [
           'generate',
           '--prompt',
           '旁白说道：你好',
-          '--voice',
-          'zh_female_vv_uranus_bigtts',
+          '--ref-audio',
+          'voice.mp3',
           '--ref-image',
           'face.png',
         ],
@@ -225,7 +220,7 @@ describe('audio_tool', () => {
     }
   })
 
-  test('separate writes every returned track and voices search narrows the preset list', async () => {
+  test('separate writes every returned track; voices is gone and help prints the prompt guides', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-audio-sep-'))
     try {
       writeFileSync(join(dir, 'mix.wav'), Buffer.from([0, 1]))
@@ -268,9 +263,9 @@ describe('audio_tool', () => {
       for (const track of parsed.tracks) expect(existsSync(track.path)).toBe(true)
       expect(readFileSync(parsed.tracks[0]!.path)).toEqual(Buffer.from([1]))
 
-      const search = await executeAudioToolCommand({ command: ['voices', '--search', 'Vivi'] })
-      expect(search.output).toContain('zh_female_vv_uranus_bigtts')
-      expect(search.output).toContain('466 preset voice ids')
+      const voices = await executeAudioToolCommand({ command: ['voices'] })
+      expect(voices.appendReleaseHint).toBe(true)
+      expect(voices.output).toContain('Unknown command')
       const promptHelp = await executeAudioToolCommand({ command: ['help', 'prompt'] })
       expect(promptHelp.output).toContain('Seed-Audio 1.5')
       expect(promptHelp.output).toContain('@音频1')
