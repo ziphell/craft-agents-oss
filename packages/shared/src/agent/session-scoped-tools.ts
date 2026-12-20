@@ -478,6 +478,8 @@ export function getSessionScopedTools(
           return fn ? fn(text) : text;
         },
         allowedAttachmentRoots: [workspaceRootPath],
+        getMaskingFingerprint: () =>
+          getSessionScopedToolCallbacks(sessionId)?.maskingFingerprintFn?.() ?? 'off',
       }),
     );
 

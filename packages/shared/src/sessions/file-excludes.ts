@@ -37,6 +37,9 @@ export const SESSION_EXPLORER_EXCLUDES: readonly string[] = [
  */
 export const SESSION_WATCHER_EXCLUDES: readonly string[] = [
   'session.jsonl',
+  // Persisted model threads (`call_llm` / `understand_tool`): written while answering a tool, never
+  // something the person edits in the file tree.
+  '**/threads/**',
   ...SESSION_EXPLORER_EXCLUDES.map((pattern) => `${pattern}/**`),
   '**/node_modules/**',
   '**/.hg/store/**',

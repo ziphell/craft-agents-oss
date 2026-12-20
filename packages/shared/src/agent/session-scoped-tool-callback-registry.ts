@@ -79,6 +79,12 @@ export interface SessionScopedToolCallbacks {
   maskingEnabledFn?: () => boolean;
 
   /**
+   * A short fingerprint of the masking settings in force — what prepared-attachment caches key
+   * on, so a settings change never reuses content masked under the old rules.
+   */
+  maskingFingerprintFn?: () => string;
+
+  /**
    * Whether raw audio is kept off cloud routes while masking is on.
    *
    * Missing means on (the privacy-preserving default); `false` is the person's explicit choice to

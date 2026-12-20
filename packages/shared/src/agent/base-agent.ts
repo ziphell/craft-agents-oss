@@ -25,6 +25,7 @@ import { DEFAULT_THINKING_LEVEL, normalizeThinkingLevel } from './thinking-level
 import type { PermissionMode } from './mode-manager.ts';
 import type { LoadedSource } from '../sources/types.ts';
 import { buildCallLlmRequest, type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
+import { maskingSettingsFingerprint } from './masking-hook.ts';
 import { getLlmConnections, getDefaultLlmConnection } from '../config/storage.ts';
 import { loadAllSources } from '../sources/storage.ts';
 import type { ApiServerConfig } from '../mcp/mcp-pool.ts';
@@ -1173,6 +1174,7 @@ ${formattedMessages}
       maskText: (text) => this.maskOutboundFileText(text),
       // The model may name an absolute path it saw somewhere; keep reads inside the workspace.
       allowedAttachmentRoots: [this.config.workspace.rootPath],
+      getMaskingFingerprint: () => maskingSettingsFingerprint(this.config.session?.masking),
     });
     return this.queryLlm(request);
   }

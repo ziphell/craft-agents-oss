@@ -8,6 +8,35 @@ The call samples the frames and compresses the soundtrack itself: nothing is upl
 has to be extracted first, and no frame files or paths are produced. When the pictures themselves
 are the deliverable, that is `recording_tool frames`.
 
+## Asking a follow-up
+
+Every answer ends with its own thread handle:
+
+```
+The answer.
+
+— looked at 4 frames, via frames, model qwen-omni.
+— thread media-3f2a
+```
+
+Pass it back as `thread` with a new `prompt` — no `path`, no media options — when the new question
+needs that thread's earlier context: it refers to or builds on the earlier answer ("explain the
+second point", "which of those frames shows the error"), or it takes a different direction from an
+earlier answer — pass that earlier handle to branch from it. The model then has the earlier turns
+(frames, soundtrack, transcript and answers) in view. Each follow-up returns a new handle of its
+own; old answers never change, so other branches stay as they were.
+
+A thread is not the default. It replays the whole earlier conversation on every question — the
+media again plus every earlier prompt and answer — so tokens grow with the thread and the request
+can eventually exceed the model's body limit. For a question that needs none of the earlier
+context — even about the same recording or images — make a fresh call with `path` (and any
+options) instead: it reuses the media without replaying the earlier Q&A.
+
+- A follow-up takes only `thread` and `prompt`; passing `path`, `mode`, `sampling`, `fps`, `from`,
+  `to`, `frames` or `audio` together with `thread` is refused. Start a new call without `thread`
+  for another window, another file, or a question that needs none of the earlier context.
+- If a handle no longer works, the error says so; start a new call without `thread`.
+
 ## What this door buys you
 
 Your own model can already answer from a recording: `recording_tool frames` puts the pictures in

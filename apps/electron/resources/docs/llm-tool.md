@@ -25,6 +25,33 @@ There is no per-call model parameter: answers come from the session's **fast mod
 | `temperature` | number | Sampling temperature 0-1 |
 | `outputFormat` | enum | Predefined output format |
 | `outputSchema` | object | Custom JSON Schema |
+| `thread` | string | Handle from an earlier result to continue from (or branch from); when the question needs that earlier context |
+
+## Continuing a Conversation
+
+Every result ends with a handle for **that answer**:
+
+```
+The answer.
+
+— thread llm-3f2a
+```
+
+Pass it back as `thread` with the next `prompt` when the new question needs that thread's earlier
+context — it refers to or builds on the earlier answer, or takes a different direction from an
+earlier answer (pass that earlier handle to branch from it, leaving the other branches as they
+were). The model then has the earlier prompts, answers and attachments in view, and you can leave
+out `attachments` you already gave. New `attachments` are added to the new turn. Each follow-up
+returns a new handle of its own.
+
+A thread is not the default: it replays the whole earlier conversation on every turn, so tokens
+grow with the thread and the request can eventually exceed the model's body limit. For a question
+that needs none of the earlier context — even about the same files — make a fresh call without
+`thread` and pass the attachments again. Parallel calls without `thread` stay separate.
+
+- `systemPrompt` is fixed for a thread: leave it out on a follow-up, or start a new call without `thread`.
+- `outputFormat` / `outputSchema`, `maxTokens` and `temperature` can change per turn.
+- If a handle no longer works, the error says so; call again without `thread`.
 
 ## Attachments
 

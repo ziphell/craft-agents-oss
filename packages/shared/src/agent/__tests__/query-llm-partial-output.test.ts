@@ -89,6 +89,16 @@ describe('consumeLlmQueryMessages', () => {
     expect(result.warning).toBeUndefined();
   });
 
+  it('reports the SDK session id a follow-up resumes', async () => {
+    const init = { type: 'system', subtype: 'init', session_id: 'sdk-session-1' } as unknown as SDKMessage;
+    const iter = scriptIterator([init, assistantMsg('Hi.'), successResult()]);
+
+    const result = await consumeLlmQueryMessages(iter);
+
+    expect(result.text).toBe('Hi.');
+    expect(result.sessionId).toBe('sdk-session-1');
+  });
+
   it('max-turns thrown mid-stream — preserves partial text + warning', async () => {
     const { logs, onDebug } = collectDebug();
     const iter = scriptIterator(
@@ -202,6 +212,7 @@ describe('call_llm tool — warning prefix rendering', () => {
       temperature: undefined,
       outputFormat: undefined,
       outputSchema: undefined,
+      thread: undefined,
     };
   }
 

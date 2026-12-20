@@ -16,7 +16,7 @@
 
 import http from 'node:http';
 import { createInterface } from 'node:readline';
-import { join } from 'node:path';
+import { isAbsolute, join, relative } from 'node:path';
 import { mkdirSync, readdirSync, statSync, existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 
@@ -94,6 +94,15 @@ import { handleLargeResponse, estimateTokens, tokenLimitFor, setLargeResultFilte
 import { getSessionPlansPath, getSessionPath } from '../../shared/src/sessions/storage.ts';
 import { buildCallLlmRequest } from '../../shared/src/agent/llm-tool.ts';
 import type { LLMQueryRequest, LLMQueryResult } from '../../shared/src/agent/llm-tool.ts';
+import {
+  llmThreadNotFoundMessage,
+  llmThreadSystemPromptMismatchMessage,
+  llmThreadUnreadableMessage,
+  loadLlmThreadManifest,
+  newLlmThreadId,
+  writeLlmThreadManifest,
+  type LlmThreadManifest,
+} from '../../shared/src/agent/llm-thread.ts';
 import { PI_TOOL_NAME_MAP, THINKING_TO_PI } from '../../shared/src/agent/backend/pi/constants.ts';
 import { getDefaultSummarizationModel } from '../../shared/src/config/models.ts';
 import { getWebSearchProvider, getWebSearchEnabled, getWebFetchEnabled, getWebFetchMode } from '../../shared/src/config/storage.ts';
@@ -1270,6 +1279,70 @@ function buildProxyTools(): ToolDefinition<any, any>[] {
 }
 
 // ============================================================
+// call_llm threads: file-backed Pi sessions, one immutable node per answer
+// ============================================================
+
+/** The thread folder root of the current conversation — beside the trace log. */
+function piLlmThreadRoot(): string | undefined {
+  if (!initConfig) return undefined;
+  return join(getSessionPath(initConfig.workspaceRootPath, initConfig.sessionId), 'threads');
+}
+
+/**
+ * Run one prompt against a session and collect the assistant's text. `prompt()` resolves only
+ * after SDK retries/continuations settle, so the request-level coordinator owns the one actual
+ * deadline around this call.
+ */
+async function promptEphemeralSession(
+  session: AgentSession,
+  prompt: string,
+  images: Array<{ type: 'image'; data: string; mimeType: string }>,
+  lifecycle: EphemeralQueryContext,
+): Promise<string> {
+  let result = '';
+  let lastError = '';
+  const unsub = session.subscribe((event: AgentSessionEvent) => {
+    if (event.type !== 'message_end') return;
+
+    // Only capture assistant messages — Pi SDK emits message_end for user messages too.
+    const msg = event.message as {
+      role?: string;
+      content?: string | Array<{ type: string; text?: string }>;
+      stopReason?: string;
+      errorMessage?: string;
+    };
+    if (msg.role !== 'assistant') return;
+
+    // Capture API errors from message_end (e.g. auth failures, model errors).
+    if (msg.stopReason === 'error' && msg.errorMessage) {
+      lastError = msg.errorMessage;
+      debugLog(`[queryLlm] API error in message_end: ${msg.errorMessage}`);
+    }
+
+    if (typeof msg.content === 'string') {
+      result = msg.content;
+    } else if (Array.isArray(msg.content)) {
+      result = msg.content
+        .filter((c) => c.type === 'text' && c.text)
+        .map((c) => c.text!)
+        .join('');
+    }
+  });
+  try {
+    lifecycle.throwIfCancelled();
+    await session.prompt(prompt, images.length > 0 ? { images } : undefined);
+    lifecycle.throwIfCancelled();
+  } finally {
+    unsub();
+  }
+  // If we got no text but captured an error, throw so callers see the real issue.
+  if (!result.trim() && lastError) {
+    throw new Error(lastError);
+  }
+  return result.trim();
+}
+
+// ============================================================
 // LLM Query (ephemeral session for call_llm + mini completions)
 // ============================================================
 
@@ -1282,11 +1355,36 @@ async function queryLlm(
 
   debugLog('[queryLlm] Starting');
 
+  const threadRoot = piLlmThreadRoot();
+  const handle = request.threadId?.trim();
+
+  // Continue from a saved answer node; an unknown or unreadable handle is refused rather than
+  // silently starting a fresh chain.
+  let parent: LlmThreadManifest | undefined;
+  if (handle) {
+    parent = threadRoot ? await loadLlmThreadManifest(threadRoot, handle) : undefined;
+    if (!parent || parent.engine !== 'pi' || !parent.piSessionFile || !parent.systemPrompt) {
+      throw new Error(llmThreadNotFoundMessage(handle));
+    }
+    // A manifest lives in the conversation's own folder; refuse a session path that points out
+    // of its node directory (a hand-edited or corrupted index is not trusted to escape it).
+    if (
+      isAbsolute(parent.piSessionFile) ||
+      parent.piSessionFile.split(/[\\/]/).includes('..') ||
+      !existsSync(join(threadRoot!, parent.id, parent.piSessionFile))
+    ) {
+      throw new Error(llmThreadUnreadableMessage(handle));
+    }
+    if (request.systemPrompt !== undefined && request.systemPrompt !== parent.systemPrompt) {
+      throw new Error(llmThreadSystemPromptMismatchMessage());
+    }
+  }
+
   // Pick mini model. If the configured miniModel uses a different provider than
   // what the user authenticated with (e.g. gemini-2.5-pro when only anthropic
   // credentials exist), fall back to the default summarization model which uses
-  // the same provider family.
-  let model = request.model ?? initConfig.miniModel ?? getDefaultSummarizationModel();
+  // the same provider family. A follow-up keeps the parent's model unless the caller names one.
+  let model = request.model ?? parent?.model ?? initConfig.miniModel ?? getDefaultSummarizationModel();
 
   // Create authenticated runtime upfront — used by both the provider guard and the ephemeral session.
   const { modelRuntime, modelRegistry } = await createAuthenticatedRuntime();
@@ -1317,14 +1415,25 @@ async function queryLlm(
     }
   }
 
+  // Frames ride with the prompt, in order. This SDK takes them as a flat list, so an image is
+  // paired with its moment by position — which is why the prompt text names the offsets too.
+  const images = (request.images ?? []).map((image) => ({
+    type: 'image' as const,
+    data: image.data,
+    mimeType: image.mimeType,
+  }));
+
+  // Force the system prompt via the before_agent_start override registered
+  // on this session's resource loader (see system-prompt-override.ts).
+  const promptForSession = parent?.systemPrompt
+    ?? request.systemPrompt
+    ?? 'Reply with ONLY the requested text. No explanation.';
+  let createdThreadId: string | undefined;
+
   const runQueryWithModel = async (modelId: string): Promise<string> => {
     lifecycle.throwIfCancelled();
     debugLog(`[queryLlm] Using model: ${modelId}`);
 
-    // Resolve model — fail fast if unresolvable so we don't let the Pi SDK
-    // fall back to its own internal default (which may require a provider
-    // the user hasn't authenticated with, surfacing as a misleading
-    // "No API key found for <provider>" error).
     const piModel = resolvePiModel(modelRegistry, modelId, initConfig!.piAuth?.provider, shouldPreferCustomEndpoint(), customModelOverrides);
     if (!piModel) {
       throw new Error(
@@ -1332,112 +1441,100 @@ async function queryLlm(
       );
     }
 
-    // Create minimal ephemeral session. The resource loader mirrors the SDK
-    // default (same cwd, default agentDir) plus the system-prompt override.
-    const ephemeralSettings = createCraftSettingsManager('ephemeral');
-    const ephemeralPromptOverride = createSystemPromptOverride();
-    const ephemeralOptions: CreateAgentSessionOptions = {
+    // Every answer is its own node: a follow-up forks the parent's session file into the new
+    // node's folder, so the parent stays byte-for-byte as it was and can be continued again as a
+    // separate branch. Internal utility calls (`mini`: titles, summaries) ask without a tool door
+    // and leave no thread behind.
+    const keepsThread = request.traceOrigin !== 'mini';
+    const nodeId = threadRoot && keepsThread ? newLlmThreadId() : undefined;
+    const nodeDir = nodeId && threadRoot ? join(threadRoot, nodeId) : undefined;
+    let sessionManager: PiSessionManager;
+    if (nodeDir) {
+      const piDir = join(nodeDir, 'pi');
+      mkdirSync(piDir, { recursive: true });
+      if (parent && threadRoot) {
+        const parentFile = join(threadRoot, parent.id, parent.piSessionFile!);
+        try {
+          sessionManager = PiSessionManager.forkFrom(parentFile, resolvedCwd(), piDir);
+        } catch {
+          throw new Error(llmThreadUnreadableMessage(parent.id));
+        }
+      } else {
+        sessionManager = PiSessionManager.create(resolvedCwd(), piDir);
+      }
+    } else {
+      sessionManager = PiSessionManager.inMemory();
+    }
+
+    const settings = createCraftSettingsManager('ephemeral');
+    const promptOverride = createSystemPromptOverride();
+    promptOverride.set(promptForSession);
+    const { session } = await createAgentSession({
       cwd: resolvedCwd(),
       modelRuntime,
       tools: [],
-      sessionManager: PiSessionManager.inMemory(),
-      settingsManager: ephemeralSettings,
+      sessionManager,
+      settingsManager: settings,
       model: piModel,
       resourceLoader: await createCraftResourceLoader({
         cwd: resolvedCwd(),
         agentDir: getAgentDir(),
-        settingsManager: ephemeralSettings,
-        systemPromptOverride: ephemeralPromptOverride,
+        settingsManager: settings,
+        systemPromptOverride: promptOverride,
       }),
-    };
-
-    const { session: ephemeralSession } = await createAgentSession(ephemeralOptions);
+    });
     const resource: EphemeralQueryResource = {
-      abort: () => ephemeralSession.abort(),
-      dispose: () => ephemeralSession.dispose(),
+      abort: () => session.abort(),
+      dispose: () => session.dispose(),
     };
     lifecycle.setResource(resource);
-
-    let unsub: (() => void) | undefined;
     try {
       // Pi SDK ignores options.model for ephemeral sessions (same issue as options.tools).
       // Explicitly set the model after creation to ensure the mini model is used.
       try {
-        await ephemeralSession.setModel(piModel);
+        await session.setModel(piModel);
       } catch {
         debugLog(`[queryLlm] Failed to set model on ephemeral session, proceeding with default`);
       }
       lifecycle.throwIfCancelled();
+      debugLog(`[queryLlm] Created ephemeral session: ${session.sessionId}`);
+      const text = await promptEphemeralSession(session, request.prompt, images, lifecycle);
+      debugLog(`[queryLlm] Result length: ${text.length}`);
 
-      debugLog(`[queryLlm] Created ephemeral session: ${ephemeralSession.sessionId}`);
-
-      // Force the system prompt via the before_agent_start override registered
-      // on this session's resource loader (see system-prompt-override.ts).
-      const promptForSession =
-        request.systemPrompt ?? 'Reply with ONLY the requested text. No explanation.';
-      ephemeralPromptOverride.set(promptForSession);
-
-      // Collect response text and errors from events. `prompt()` resolves only
-      // after SDK retries/continuations settle, so the request-level coordinator
-      // owns the one actual deadline around this call.
-      let result = '';
-      let lastError = '';
-
-      unsub = ephemeralSession.subscribe((event: AgentSessionEvent) => {
-        if (event.type !== 'message_end') return;
-
-        // Only capture assistant messages — Pi SDK emits message_end for user messages too.
-        const msg = event.message as {
-          role?: string;
-          content?: string | Array<{ type: string; text?: string }>;
-          stopReason?: string;
-          errorMessage?: string;
-        };
-        if (msg.role !== 'assistant') return;
-
-        // Capture API errors from message_end (e.g. auth failures, model errors).
-        if (msg.stopReason === 'error' && msg.errorMessage) {
-          lastError = msg.errorMessage;
-          debugLog(`[queryLlm] API error in message_end: ${msg.errorMessage}`);
+      if (nodeId && nodeDir && threadRoot) {
+        const file = sessionManager.getSessionFile();
+        // Portable inside the manifest (the session folder may travel between machines).
+        const sessionFile = file ? relative(nodeDir, file).replace(/\\/g, '/') : undefined;
+        const now = Date.now();
+        try {
+          await writeLlmThreadManifest(threadRoot, {
+            version: 1,
+            id: nodeId,
+            ...(parent ? { parentId: parent.id } : {}),
+            engine: 'pi',
+            createdAt: now,
+            model: modelId,
+            systemPrompt: promptForSession,
+            ...(sessionFile ? { piSessionFile: sessionFile } : {}),
+            piSessionId: session.sessionId,
+          });
+          createdThreadId = nodeId;
+        } catch {
+          // The answer stands; without an index the node cannot be continued. Its files stay.
         }
-
-        if (typeof msg.content === 'string') {
-          result = msg.content;
-        } else if (Array.isArray(msg.content)) {
-          result = msg.content
-            .filter((c) => c.type === 'text' && c.text)
-            .map((c) => c.text!)
-            .join('');
-        }
-      });
-
-      // Frames ride with the prompt, in order. This SDK takes them as a flat list, so an image is
-      // paired with its moment by position — which is why the prompt text names the offsets too.
-      const images = (request.images ?? []).map((image) => ({
-        type: 'image' as const,
-        data: image.data,
-        mimeType: image.mimeType,
-      }));
-
-      lifecycle.throwIfCancelled();
-      await ephemeralSession.prompt(request.prompt, images.length > 0 ? { images } : undefined);
-      lifecycle.throwIfCancelled();
-      debugLog(`[queryLlm] Result length: ${result.trim().length}`);
-
-      // If we got no text but captured an error, throw so callers see the real issue.
-      if (!result.trim() && lastError) {
-        throw new Error(lastError);
       }
-
-      return result.trim();
+      return text;
     } finally {
-      unsub?.();
       lifecycle.clearResource(resource);
-      ephemeralSession.dispose();
+      try {
+        session.dispose();
+      } catch {
+        // Teardown is best effort.
+      }
     }
   };
 
-  return queryMiniModel({
+  const outcome = await queryMiniModel({
     model,
     miniModel: initConfig.miniModel,
     sessionModel: initConfig.model,
@@ -1448,6 +1545,7 @@ async function queryLlm(
       debugLog(`[queryLlm] Model ${rejectedModel} unavailable, retrying with ${retryModel}`);
     },
   }, runQueryWithModel);
+  return createdThreadId ? { ...outcome, threadId: createdThreadId } : outcome;
 }
 
 function runEphemeralLlmQuery(
@@ -1480,7 +1578,7 @@ async function runMiniCompletion(prompt: string): Promise<string | null> {
   try {
     const result = await runEphemeralLlmQuery(
       nextLocalEphemeralQueryId('summary'),
-      { prompt },
+      { prompt, traceOrigin: 'mini' },
     );
     const text = result.text || null;
     debugLog(`[runMiniCompletion] Result: ${text ? `"${text.slice(0, 200)}"` : 'null'}`);
@@ -1873,7 +1971,7 @@ async function handleMiniCompletion(msg: Extract<InboundMessage, { type: 'mini_c
   // as 'error' messages instead of being swallowed and returned as null.
   // runMiniCompletion is kept for the summarize callback where null is acceptable.
   try {
-    const result = await runEphemeralLlmQuery(msg.id, { prompt: msg.prompt });
+    const result = await runEphemeralLlmQuery(msg.id, { prompt: msg.prompt, traceOrigin: 'mini' });
     send({
       type: 'mini_completion_result',
       id: msg.id,

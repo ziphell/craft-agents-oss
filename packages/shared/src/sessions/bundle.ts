@@ -26,7 +26,7 @@ export { type BundleFile, MAX_BUNDLE_SIZE_BYTES } from '../utils/bundle-files.ts
  * Directories to skip when collecting session files for export.
  * tmp/ is regenerable; dotfiles are typically internal state.
  */
-const SKIP_DIRS = new Set(['tmp'])
+const SKIP_DIRS = new Set(['tmp', 'threads'])
 
 /**
  * Files to skip when collecting session files for export.

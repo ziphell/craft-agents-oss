@@ -30,6 +30,14 @@ import { loadPreferences, formatPreferencesForPrompt, getCoAuthorPreference } fr
 import type { FileAttachment } from '../utils/files.ts';
 import type { LLMQueryRequest, LLMQueryResult } from './llm-tool.ts';
 import { consumeLlmQueryMessages } from './claude-llm-query.ts';
+import {
+  llmThreadNotFoundMessage,
+  llmThreadSystemPromptMismatchMessage,
+  loadLlmThreadManifest,
+  newLlmThreadId,
+  writeLlmThreadManifest,
+} from './llm-thread.ts';
+import { join } from 'node:path';
 import { debug } from '../utils/debug.ts';
 import { estimateTokensDensityAware, guardLargeResult, tokenLimitFor } from '../utils/large-response.ts';
 import { PendingSteers } from './backend/claude/pending-steers.ts';
@@ -61,7 +69,7 @@ import {
   PERMISSION_MODE_CONFIG,
   SAFE_MODE_CONFIG,
 } from './mode-manager.ts';
-import { getSessionRuntime } from './masking-hook.ts';
+import { getSessionRuntime, maskingSettingsFingerprint } from './masking-hook.ts';
 import { pictureBytes } from './attachment-bytes.ts';
 import { maskImageForEgress, maskPdfForEgress } from './masking-media.ts';
 import { MASK_REFUSED } from '../masking/payload.ts';
@@ -549,6 +557,14 @@ const buildWindowsSkillsDirError = buildWindowsSkillsDirErrorFn;
 const bareSessionToolName = (toolName: string): string =>
   toolName.startsWith('mcp__session__') ? toolName.slice('mcp__session__'.length) : toolName;
 
+/** The answer node a `call_llm` turn continues from: its SDK session holds that lineage. */
+interface ClaudeLlmThread {
+  readonly id: string;
+  sdkSessionId: string;
+  model: string;
+  systemPrompt: string;
+}
+
 export class ClaudeAgent extends BaseAgent {
   protected backendName = 'Claude';
   // Note: ClaudeAgentConfig is compatible with BackendConfig, so we use the inherited this.config
@@ -624,6 +640,59 @@ export class ClaudeAgent extends BaseAgent {
   private traceToolInputs = new Map<string, { actual: unknown; masked?: unknown }>();
   /** Raw tool results, before masking; PostToolUse is the only place the plaintext still exists. */
   private traceToolResults = new Map<string, unknown>();
+  /**
+   * Resolve the answer node a call continues from (`threads/<handle>/thread.json`). The node's
+   * transcript lives in the SDK's own session; nothing about it is cached in memory.
+   */
+  private async findLlmParent(
+    threadId: string | undefined,
+    systemPrompt: string | undefined,
+    threadRoot: string | undefined,
+  ): Promise<ClaudeLlmThread | undefined> {
+    const handle = threadId?.trim();
+    if (!handle) return undefined;
+    const manifest = threadRoot ? await loadLlmThreadManifest(threadRoot, handle) : undefined;
+    if (!manifest || manifest.engine !== 'claude' || !manifest.sdkSessionId || !manifest.systemPrompt) {
+      throw new Error(llmThreadNotFoundMessage(handle));
+    }
+    if (systemPrompt !== undefined && systemPrompt !== manifest.systemPrompt) {
+      throw new Error(llmThreadSystemPromptMismatchMessage());
+    }
+    return {
+      id: manifest.id,
+      sdkSessionId: manifest.sdkSessionId,
+      model: manifest.model ?? '',
+      systemPrompt: manifest.systemPrompt,
+    };
+  }
+  /**
+   * Write one finished answer as a new node pointing at the answer it continued from; returns
+   * its handle, or `undefined` when it did not reach disk. Earlier nodes are never touched.
+   */
+  private async writeLlmNode(input: {
+    parentId?: string;
+    sdkSessionId: string;
+    model: string;
+    systemPrompt: string;
+    threadRoot: string;
+  }): Promise<string | undefined> {
+    const id = newLlmThreadId();
+    try {
+      await writeLlmThreadManifest(input.threadRoot, {
+        version: 1,
+        id,
+        ...(input.parentId ? { parentId: input.parentId } : {}),
+        engine: 'claude',
+        createdAt: Date.now(),
+        sdkSessionId: input.sdkSessionId,
+        model: input.model,
+        systemPrompt: input.systemPrompt,
+      });
+      return id;
+    } catch {
+      return undefined;
+    }
+  }
   /** This turn's finished calls, embedded into the next user turn's request record. */
   private tracePreviousToolCalls: TraceToolCallSnapshot[] = [];
   private maskingRuntimeForSession: MaskingRuntime | null | undefined;
@@ -1281,6 +1350,7 @@ export class ClaudeAgent extends BaseAgent {
       maskImageFn: (data, mimeType) => this.maskOutboundImage(data, mimeType),
       maskTextFn: (text) => this.maskOutboundFileText(text),
       maskingEnabledFn: () => this.config.session?.masking?.enabled === true,
+      maskingFingerprintFn: () => maskingSettingsFingerprint(this.config.session?.masking),
       audioFilteringFn: () => this.config.session?.masking?.audioFiltering !== false,
       traceEgress: (event) => {
         void traceToolEgress(
@@ -4393,10 +4463,17 @@ This is a branched conversation. All prior messages in this conversation are par
   // ============================================================
 
   async queryLlm(request: LLMQueryRequest): Promise<LLMQueryResult> {
-    const model = request.model ?? this.config.miniModel ?? getDefaultSummarizationModel();
+    const sessionId = this.config.session?.id;
+    const threadRoot = sessionId ? join(getSessionPath(this.workspaceRootPath, sessionId), 'threads') : undefined;
+    const parent = await this.findLlmParent(request.threadId, request.systemPrompt, threadRoot);
+    // A follow-up keeps the parent's model unless the caller names another; explicit switches are
+    // honoured (the cache misses under the new model, which is the caller's intent).
+    const model = request.model ?? parent?.model ?? this.config.miniModel ?? getDefaultSummarizationModel();
+    const systemPrompt = parent
+      ? parent.systemPrompt
+      : (request.systemPrompt ?? 'Reply with ONLY the requested text. No explanation.');
 
     // A drill-down record: the inner request and its answer, filed under the turn that made it.
-    const sessionId = this.config.session?.id;
     const traceOptions = sessionId
       ? { sessionDir: getSessionPath(this.workspaceRootPath, sessionId), backend: 'claude' as const, model, ...this.traceIdentity() }
       : undefined;
@@ -4418,7 +4495,29 @@ This is a branched conversation. All prior messages in this conversation are par
         })
       : undefined;
     const startedAt = Date.now();
-    const finish = async (result: LLMQueryResult): Promise<LLMQueryResult> => {
+    const finish = async (consumed: LLMQueryResult & { sessionId?: string }): Promise<LLMQueryResult> => {
+      const { sessionId: sdkSessionId, ...answer } = consumed;
+      if (parent && !answer.text.trim() && !answer.warning) {
+        // An empty reply on a resumed lineage usually means the resume went nowhere; report it
+        // rather than passing an empty answer off as done. The parent node stays as it was.
+        throw new Error(
+          `The follow-up on "${parent.id}" could not be answered — try again, or start a new call without thread.`,
+        );
+      }
+      // Every answer becomes its own node with its own SDK session (resume + forkSession below),
+      // so older nodes stay exactly as they were and can be branched from later. A handle is only
+      // returned once its index reached disk.
+      let threadId: string | undefined;
+      if (threadRoot && sdkSessionId && (answer.text.trim() || answer.warning)) {
+        threadId = await this.writeLlmNode({
+          ...(parent ? { parentId: parent.id } : {}),
+          sdkSessionId,
+          model,
+          systemPrompt,
+          threadRoot,
+        });
+      }
+      const result: LLMQueryResult = threadId ? { ...answer, threadId } : answer;
       if (traceOptions && traceId) {
         await traceReply(traceOptions, {
           requestId: traceId,
@@ -4439,7 +4538,11 @@ This is a branched conversation. All prior messages in this conversation are par
       // Reasoning-model outputs (Opus extended thinking) can span multiple SDK-counted
       // turns even with no tools exposed. Tool surface here is empty, so no tool-use loop risk.
       maxTurns: 10,
-      systemPrompt: request.systemPrompt ?? 'Reply with ONLY the requested text. No explanation.',
+      systemPrompt,
+      // Resume the parent's SDK session into a *fork*: the new node gets an independent session
+      // that keeps the identical prefix, while the parent's session is never modified — so any
+      // older node can be continued again later as a separate branch.
+      ...(parent ? { resume: parent.sdkSessionId, forkSession: true } : {}),
       ...(request.maxTokens ? { maxTokens: request.maxTokens } : {}),
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
       ...(request.outputSchema ? {

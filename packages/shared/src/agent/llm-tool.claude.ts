@@ -16,7 +16,8 @@ import { z } from 'zod';
 import { getDefaultSummarizationModel } from '../config/models.ts';
 import {
   OUTPUT_FORMATS,
-  processAttachment,
+  prepareCallLlmAttachment,
+  renderCallLlmText,
   type LlmQueryFn,
   type LLMQueryImage,
   type MaskImageFn,
@@ -107,6 +108,12 @@ export interface LLMToolOptions {
    * With this set, an absolute path outside the session directory and these roots is refused.
    */
   allowedAttachmentRoots?: readonly string[];
+  /**
+   * Fingerprint of the masking settings in force, when the caller can name them. With it,
+   * prepared attachment parts (read, normalised, masked) are cached under the session folder;
+   * without it the cache stays off.
+   */
+  getMaskingFingerprint?: () => string;
 }
 
 export function createLLMTool(options: LLMToolOptions) {
@@ -124,6 +131,7 @@ export function createLLMTool(options: LLMToolOptions) {
 Put text/content directly in the 'prompt' parameter. Do NOT pass inline text via attachments.
 Only use 'attachments' for existing file paths on disk - the tool loads file content automatically.
 Images are supported: give an image's file path and a model that can see reads it (the connection's vision model, or this model when it can see). Use this when the image cannot be sent to you directly. A recording (audio/video) is \`understand_tool\`'s job.
+Each result ends with a thread handle; pass it as 'thread' when a follow-up needs that thread's earlier turns or attachments (systemPrompt stays fixed per thread; pass an earlier handle to branch from that answer) — a thread replays the whole earlier conversation, costing more tokens and risking the request-size limit. For a question that needs none of the earlier context, even about the same files, make a fresh call without 'thread' and pass the attachments again.
 For large files (>2000 lines), use {path, startLine, endLine} to select a portion.`,
     {
       prompt: z.string().min(1, 'Prompt cannot be empty')
@@ -146,6 +154,9 @@ For large files (>2000 lines), use {path, startLine, endLine} to select a portio
 
       outputSchema: OutputSchemaParam.optional()
         .describe('Custom JSON Schema for structured output'),
+
+      thread: z.string().min(1).optional()
+        .describe('Handle of an earlier answer (the "— thread …" footer) to continue from. Pass it when the new prompt needs that thread\'s earlier context — its prompts, answers or attachments; pass an earlier handle to branch from that answer instead of the latest, leaving other branches unchanged. A thread replays the whole earlier conversation, costing more tokens and risking the request-size limit, so omit `thread` when the question needs none of it (pass attachments again).'),
     },
     async (args) => {
       // ========================================
@@ -196,22 +207,28 @@ For large files (>2000 lines), use {path, startLine, endLine} to select a portio
       if (args.attachments?.length) {
         for (let i = 0; i < args.attachments.length; i++) {
           const attachment = args.attachments[i]!;
-          const result = await processAttachment(attachment, i, options.sessionPath, options.allowedAttachmentRoots);
+          const result = await prepareCallLlmAttachment(attachment, i, {
+            sessionPath: options.sessionPath,
+            getImageModel: options.getImageModel,
+            maskText: options.maskText,
+            maskImage,
+            allowedAttachmentRoots: options.allowedAttachmentRoots,
+            getMaskingFingerprint: options.getMaskingFingerprint,
+            maskFilename: false,
+          });
 
           if (result.type === 'error') {
             return errorResponse(result.message);
           }
 
+          if (result.type === 'image-not-supported') {
+            return errorResponse(
+              `Attachment ${i + 1}: Image attachments are not supported. Use text files only.`
+            );
+          }
+
           if (result.type === 'image') {
-            if (!imageModel) {
-              return errorResponse(
-                `Attachment ${i + 1}: Image attachments are not supported. Use text files only.`
-              );
-            }
-            const image = maskImage
-              ? await maskImage(result.base64, result.mediaType)
-              : { data: result.base64, mimeType: result.mediaType };
-            totalImageBytes += Buffer.byteLength(image.data, 'base64');
+            totalImageBytes += Buffer.byteLength(result.data, 'base64');
             if (totalImageBytes > MAX_TOTAL_IMAGE_BYTES) {
               return errorResponse(
                 `Total image size exceeds ${MAX_TOTAL_IMAGE_BYTES / 1_000_000}MB limit.\n\n` +
@@ -221,7 +238,7 @@ For large files (>2000 lines), use {path, startLine, endLine} to select a portio
                 '3. Split into multiple call_llm calls'
               );
             }
-            images.push({ data: image.data, mimeType: image.mimeType });
+            images.push({ data: result.data, mimeType: result.mimeType });
             continue;
           }
 
@@ -239,8 +256,7 @@ For large files (>2000 lines), use {path, startLine, endLine} to select a portio
             }
 
             // Read from disk: values the model has never seen, so they go through masking.
-            const fileText = options.maskText ? await options.maskText(result.content) : result.content;
-            textParts.push(`<file path="${result.filename}">\n${fileText}\n</file>`);
+            textParts.push(`<file path="${result.filename}">\n${result.content}\n</file>`);
           }
         }
       }
@@ -251,31 +267,29 @@ For large files (>2000 lines), use {path, startLine, endLine} to select a portio
       // EXECUTE QUERY
       // ========================================
 
+      // A follow-up without new pictures keeps the thread's model — switching it would only throw
+      // away the prefix the provider cached. Pictures still route to the vision model.
+      const thread = args.thread?.trim() || undefined;
       const model = images.length > 0
         ? imageModel!
-        : getDefaultSummarizationModel();
+        : thread
+          ? undefined
+          : getDefaultSummarizationModel();
       const schema = args.outputSchema || (args.outputFormat ? OUTPUT_FORMATS[args.outputFormat] : null);
 
       try {
         const result = await queryFn({
           prompt: textParts.join('\n\n'),
           systemPrompt: args.systemPrompt || undefined,
-          model,
+          ...(model ? { model } : {}),
           maxTokens: args.maxTokens,
           temperature: args.temperature,
           outputSchema: schema ? (schema as Record<string, unknown>) : undefined,
           ...(images.length > 0 ? { images } : {}),
+          ...(thread ? { threadId: thread } : {}),
         });
 
-        if (!result.text && !result.warning) {
-          return { content: [{ type: 'text' as const, text: '(Model returned empty response)' }] };
-        }
-
-        const body = result.warning
-          ? `[Partial result — ${result.warning}]\n\n${result.text || '(no text produced before stop)'}`
-          : result.text;
-
-        return { content: [{ type: 'text' as const, text: body }] };
+        return { content: [{ type: 'text' as const, text: renderCallLlmText(result) }] };
       } catch (error) {
         if (error instanceof Error) {
           return errorResponse(`call_llm failed: ${error.message}`);

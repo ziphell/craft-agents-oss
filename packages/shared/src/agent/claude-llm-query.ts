@@ -8,6 +8,12 @@
 import type { SDKMessage, SDKResultError, SDKResultSuccess } from '@anthropic-ai/claude-agent-sdk';
 import type { LLMQueryResult } from './llm-tool.ts';
 
+/** What one consumed `query()` stream yields: the answer, and the SDK session it ran in. */
+export interface ConsumedLlmQuery extends LLMQueryResult {
+  /** The SDK session id, when the stream reported one — what a follow-up resumes. */
+  sessionId?: string;
+}
+
 type SdkResultErrorSubtype = SDKResultError['subtype'];
 
 const ERROR_SUBTYPE_LABELS: Record<SdkResultErrorSubtype, string> = {
@@ -38,13 +44,20 @@ export function summarizeSdkError(r: SDKResultError): string {
 export async function consumeLlmQueryMessages(
   iter: AsyncIterable<SDKMessage>,
   onDebug?: (msg: string) => void,
-): Promise<LLMQueryResult> {
+): Promise<ConsumedLlmQuery> {
   let text = '';
   let structuredOutput: unknown = undefined;
   let warning: string | undefined;
+  let sessionId: string | undefined;
 
   try {
     for await (const msg of iter) {
+      // Every SDK message carries the session it belongs to; the first one names the session
+      // a `call_llm` follow-up resumes.
+      const reportedSession = (msg as { session_id?: unknown }).session_id;
+      if (sessionId === undefined && typeof reportedSession === 'string' && reportedSession) {
+        sessionId = reportedSession;
+      }
       if (msg.type === 'assistant') {
         for (const block of msg.message.content) {
           if (block.type === 'text') {
@@ -78,7 +91,11 @@ export async function consumeLlmQueryMessages(
   }
 
   if (structuredOutput !== undefined) {
-    return { text: JSON.stringify(structuredOutput, null, 2), warning };
+    return {
+      text: JSON.stringify(structuredOutput, null, 2),
+      warning,
+      ...(sessionId ? { sessionId } : {}),
+    };
   }
-  return { text: text.trim(), warning };
+  return { text: text.trim(), warning, ...(sessionId ? { sessionId } : {}) };
 }

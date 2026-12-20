@@ -527,12 +527,159 @@ describe('understand_tool', () => {
       // Each frame carries its moment to the wire; the prose no longer lists them.
       expect(seen[0]!.images![0]).toMatchObject({ atMs: 0 })
       expect(seen[0]!.images![1]).toMatchObject({ atMs: 2_000 })
-      expect(seen[0]!.instruction).toContain('What happens here?')
+      // The stable facts stay in `instruction`; the question is sent last as its own part.
+      expect(seen[0]!.question).toBe('What happens here?')
+      expect(seen[0]!.instruction).not.toContain('What happens here?')
       expect(seen[0]!.instruction).not.toContain('Frames, in time order')
       expect(result.output).toContain('A cat crosses the room.')
       expect(result.output).toContain('heard 1s')
       expect(result.output).toContain('looked at 2 frames')
       expect(result.output).toContain('model qwen-omni')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the media prefix identical when the question changes', async () => {
+    const seen: OmniModelRequest[] = []
+    const run = (prompt: string) =>
+      understandMedia({
+        path: '/tmp/demo.mp4',
+        prompt,
+        mode: 'frames-audio',
+        audioBudget: { bytes: 10 * 1024 * 1024, maxMs: 120 * 60_000 },
+        capabilities: CAPABILITIES,
+        fns: {
+          sampleVideo: (async (args: { probeOnly?: boolean }) =>
+            args.probeOnly
+              ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+              : { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }) as BrowserPaneFns['sampleVideo'],
+          extractAudio: async ({ out }) => {
+            writeTinyWav(out, 1)
+            return { path: out, durationMs: 1_000, sampleRate: 16_000, byteLength: 32_044 }
+          },
+        },
+        ask: async (request) => {
+          seen.push(request)
+          return { ok: true, text: 'An answer.', model: 'qwen-omni' }
+        },
+      })
+
+    await run('What happens here?')
+    await run('Who is on screen?')
+
+    expect(seen).toHaveLength(2)
+    // Everything before the question is byte-identical — the prefix a provider caches.
+    expect(seen[1]!.instruction).toBe(seen[0]!.instruction)
+    expect(seen[0]!.instruction).not.toContain('What happens here?')
+    expect(seen[0]!.question).toBe('What happens here?')
+    expect(seen[1]!.question).toBe('Who is on screen?')
+    // The media itself is identical too, so the whole prefix in front of the question matches.
+    expect(seen[1]!.images).toEqual(seen[0]!.images)
+    expect(seen[1]!.audio!.data).toEqual(seen[0]!.audio!.data)
+  })
+
+  it('reuses the first extraction for a second question about the same recording', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-reuse-'))
+    try {
+      const file = join(dir, 'demo.mp4')
+      writeFileSync(file, Buffer.from('a recording on disk'))
+      const seen: OmniModelRequest[] = []
+      let probeCalls = 0
+      let frameCalls = 0
+      let audioCalls = 0
+      const fns = stubFns(
+        (async (args: { probeOnly?: boolean }) => {
+          if (args.probeOnly) {
+            probeCalls += 1
+            return { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+          }
+          frameCalls += 1
+          return { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: frames(2) }
+        }) as BrowserPaneFns['sampleVideo'],
+        async ({ out }) => {
+          audioCalls += 1
+          writeTinyWav(out, 1)
+          return { path: out, durationMs: 1_000, sampleRate: 16_000, byteLength: 32_044 }
+        },
+      )
+      const run = (prompt: string) =>
+        understandMedia({
+          path: file,
+          prompt,
+          mode: 'frames-audio',
+          audioBudget: { bytes: 10 * 1024 * 1024, maxMs: 120 * 60_000 },
+          capabilities: CAPABILITIES,
+          sessionId: 'reuse-session',
+          workspaceRootPath: dir,
+          fns,
+          ask: async (request) => {
+            seen.push(request)
+            return { ok: true, text: 'An answer.', model: 'qwen-omni' }
+          },
+        })
+
+      await run('What happens here?')
+      expect(probeCalls).toBe(1)
+      expect(audioCalls).toBe(1)
+      expect(frameCalls).toBeGreaterThan(0)
+      const first = { probeCalls, frameCalls, audioCalls }
+
+      await run('Who is on screen?')
+      expect(seen).toHaveLength(2)
+      // The same file and media options reuse the prepared prefix without decoding again.
+      expect({ probeCalls, frameCalls, audioCalls }).toEqual(first)
+      expect(seen[1]!.question).toBe('Who is on screen?')
+      expect(seen[1]!.instruction).toBe(seen[0]!.instruction)
+      expect(seen[1]!.images).toEqual(seen[0]!.images)
+      expect(seen[1]!.audio!.data).toEqual(seen[0]!.audio!.data)
+
+      // A changed file is a new input: it is sampled again rather than answered from the stale entry.
+      writeFileSync(file, Buffer.from('a recording on disk, edited'))
+      await run('What changed?')
+      expect(probeCalls).toBe(first.probeCalls + 1)
+      expect(audioCalls).toBe(first.audioCalls + 1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('masks a still image once and reuses its bytes for a second question', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-understand-image-reuse-'))
+    try {
+      const image = join(dir, 'chart.png')
+      writeFileSync(image, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+      const seen: OmniModelRequest[] = []
+      let masks = 0
+      const run = (prompt: string) =>
+        understandMedia({
+          path: image,
+          prompt,
+          capabilities: { omni: true, audio: false, images: true, asr: false },
+          sessionId: 'image-reuse-session',
+          workspaceRootPath: dir,
+          fns: stubFns(async () => {
+            throw new Error('an image needs no decoder')
+          }),
+          masking: {
+            maskImage: async (data, mimeType) => {
+              masks += 1
+              return { data: `MASKED:${data}`, mimeType }
+            },
+          },
+          ask: async (request) => {
+            seen.push(request)
+            return { ok: true, text: 'A chart.', model: 'omni-1' }
+          },
+        })
+
+      await run('What is shown?')
+      await run('What colour is the line?')
+      expect(seen).toHaveLength(2)
+      expect(masks).toBe(1)
+      expect(seen[1]!.question).toBe('What colour is the line?')
+      expect(seen[1]!.instruction).toBe(seen[0]!.instruction)
+      expect(seen[1]!.images).toEqual(seen[0]!.images)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

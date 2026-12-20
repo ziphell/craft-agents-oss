@@ -8,7 +8,8 @@
 import { describe, it, expect } from 'bun:test';
 import { buildCallLlmRequest } from '../llm-tool.ts';
 import { join } from 'path';
-import { writeFileSync, mkdirSync, rmSync } from 'fs';
+import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'node:os';
 
 // ============================================================
 // Test fixtures
@@ -162,19 +163,99 @@ describe('buildCallLlmRequest()', () => {
     ).rejects.toThrow('File not found');
   });
 
+  it('reuses prepared text content for a second question about the same file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'call-llm-cache-'));
+    try {
+      const session = join(dir, 'session');
+      mkdirSync(session, { recursive: true });
+      const file = join(dir, 'notes.txt');
+      writeFileSync(file, 'Customer 张伟 called.', 'utf8');
+      const masked: string[] = [];
+      const options = {
+        backendName: 'Test',
+        sessionPath: session,
+        maskText: async (text: string) => {
+          masked.push(text);
+          return text.replace('张伟', '⟦PER-1⟧');
+        },
+        getMaskingFingerprint: () => 'mask-a',
+      };
+
+      const first = await buildCallLlmRequest({ prompt: 'Summarize', attachments: [file] }, options);
+      expect(masked).toHaveLength(2);
+      expect(first.prompt).toContain('⟦PER-1⟧');
+
+      const second = await buildCallLlmRequest({ prompt: 'List issues', attachments: [file] }, options);
+      expect(masked).toHaveLength(2);
+      expect(second.prompt).toContain('⟦PER-1⟧');
+      expect(second.prompt).toContain('List issues');
+      const prefix = first.prompt.slice(0, first.prompt.indexOf('Summarize'));
+      expect(second.prompt.startsWith(prefix)).toBe(true);
+
+      // A different masking fingerprint cannot reuse content masked under the old rules.
+      await buildCallLlmRequest(
+        { prompt: 'Again', attachments: [file] },
+        { ...options, getMaskingFingerprint: () => 'mask-b' },
+      );
+      expect(masked.length).toBe(4);
+
+      // A changed file is a new input.
+      writeFileSync(file, 'Customer 张伟 called twice.', 'utf8');
+      await buildCallLlmRequest({ prompt: 'After edit', attachments: [file] }, options);
+      expect(masked.length).toBe(6);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses masked image bytes for a second question about the same image', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'call-llm-image-cache-'));
+    try {
+      const session = join(dir, 'session');
+      mkdirSync(session, { recursive: true });
+      const image = join(dir, 'shot.png');
+      writeFileSync(image, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      let masks = 0;
+      const options = {
+        backendName: 'Test',
+        sessionPath: session,
+        getImageModel: () => 'vision-1',
+        getMaskingFingerprint: () => 'image-mask-a',
+        maskImage: async (data: string, mimeType: string) => {
+          masks += 1;
+          return { data: `MASKED:${data}`, mimeType };
+        },
+      };
+
+      const first = await buildCallLlmRequest({ prompt: 'Describe', attachments: [image] }, options);
+      expect(masks).toBe(1);
+      expect(first.model).toBe('vision-1');
+
+      const second = await buildCallLlmRequest({ prompt: 'What colour?', attachments: [image] }, options);
+      expect(masks).toBe(1);
+      expect(second.model).toBe('vision-1');
+      expect(second.images).toEqual(first.images);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // --- Schema injection ---
 
-  it('injects outputFormat schema into systemPrompt', async () => {
+  it('appends outputFormat schema instruction to the end of the prompt, not the systemPrompt', async () => {
     const result = await buildCallLlmRequest(
       { prompt: 'test', outputFormat: 'summary' },
       { backendName: 'Test' }
     );
-    expect(result.systemPrompt).toContain('JSON');
-    expect(result.systemPrompt).toContain('summary');
-    expect(result.systemPrompt).toContain('key_points');
+    expect(result.systemPrompt).toBeUndefined();
+    expect(result.prompt).toContain('JSON');
+    expect(result.prompt).toContain('summary');
+    expect(result.prompt).toContain('key_points');
+    // The schema instruction is a suffix: the question stays ahead of it.
+    expect(result.prompt.indexOf('test')).toBeLessThan(result.prompt.indexOf('JSON'));
   });
 
-  it('injects custom outputSchema into systemPrompt', async () => {
+  it('appends custom outputSchema instruction to the end of the prompt', async () => {
     const schema = {
       type: 'object',
       properties: { name: { type: 'string' } },
@@ -184,17 +265,39 @@ describe('buildCallLlmRequest()', () => {
       { prompt: 'test', outputSchema: schema },
       { backendName: 'Test' }
     );
-    expect(result.systemPrompt).toContain('"name"');
-    expect(result.systemPrompt).toContain('JSON');
+    expect(result.systemPrompt).toBeUndefined();
+    expect(result.prompt).toContain('"name"');
+    expect(result.prompt).toContain('JSON');
   });
 
-  it('appends schema to existing systemPrompt', async () => {
+  it('leaves the systemPrompt untouched when a schema is chosen', async () => {
     const result = await buildCallLlmRequest(
       { prompt: 'test', systemPrompt: 'Custom instructions', outputFormat: 'classification' },
       { backendName: 'Test' }
     );
-    expect(result.systemPrompt).toContain('Custom instructions');
-    expect(result.systemPrompt).toContain('category');
+    expect(result.systemPrompt).toBe('Custom instructions');
+    expect(result.systemPrompt).not.toContain('category');
+    expect(result.prompt).toContain('category');
+  });
+
+  it('keeps systemPrompt and attachment prefix identical across calls with different prompts and schemas', async () => {
+    const base = {
+      systemPrompt: 'Custom instructions',
+      attachments: [join(TMP_DIR, 'test.ts')],
+    };
+    const first = await buildCallLlmRequest(
+      { ...base, prompt: 'Summarize', outputFormat: 'summary' },
+      { backendName: 'Test' }
+    );
+    const second = await buildCallLlmRequest(
+      { ...base, prompt: 'List the issues', outputFormat: 'analysis' },
+      { backendName: 'Test' }
+    );
+    expect(second.systemPrompt).toBe(first.systemPrompt);
+    // Everything in front of the question is byte-identical.
+    const prefix = first.prompt.slice(0, first.prompt.indexOf('Summarize'));
+    expect(prefix).toContain('<file path="test.ts">');
+    expect(second.prompt.startsWith(prefix)).toBe(true);
   });
 
   it('includes outputSchema in returned request from outputFormat', async () => {

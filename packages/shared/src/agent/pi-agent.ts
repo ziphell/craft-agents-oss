@@ -171,7 +171,7 @@ import type { RtkContext } from './core/rtk-rewrite.ts';
 import { extractWorkspaceSlug } from '../utils/workspace.ts';
 
 // LLM tool types
-import { LLM_QUERY_TIMEOUT_MS, type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
+import { LLM_QUERY_TIMEOUT_MS, renderCallLlmText, type LLMQueryRequest, type LLMQueryResult } from './llm-tool.ts';
 import { executeComputerToolCommand } from './computer-commands.ts'
 import { executeAndroidToolCommand } from './android-commands.ts';
 import { executeBrowserToolCommand } from './browser-commands.ts';
@@ -189,7 +189,7 @@ import { executeTtsToolCommand } from './tts-commands.ts';
 import { executeAudioToolCommand } from './audio-commands.ts';
 import { executeDeviceToolCommand, type DeviceToolName } from './device-tools.ts';
 import { saveBinaryResponse } from '../utils/binary-detection.ts';
-import { maskPrompt, getSessionRuntime } from './masking-hook.ts';
+import { maskPrompt, getSessionRuntime, maskingSettingsFingerprint } from './masking-hook.ts';
 import { maskImageForEgress } from './masking-media.ts';
 import {
   traceCompaction,
@@ -2727,7 +2727,7 @@ export class PiAgent extends BaseAgent {
       if (toolName === 'call_llm') {
         try {
           const result = await this.preExecuteCallLlm(args);
-          return { content: result.text || '(Model returned empty response)', isError: false };
+          return { content: renderCallLlmText(result), isError: false };
         } catch (error) {
           const msg = error instanceof Error ? error.message : String(error);
           return { content: `call_llm failed: ${msg}`, isError: true };
@@ -2834,7 +2834,10 @@ export class PiAgent extends BaseAgent {
         });
         try {
           const result = await executeUnderstandTool({
-            path: Array.isArray(args.path) ? args.path.map(String) : String(args.path ?? ''),
+            ...(args.path !== undefined
+              ? { path: Array.isArray(args.path) ? args.path.map(String) : String(args.path) }
+              : {}),
+            ...(typeof args.thread === 'string' && args.thread.trim() ? { thread: args.thread } : {}),
             prompt: String(args.prompt ?? ''),
             ...(args.frames !== undefined ? { frames: args.frames as number | 'off' } : {}),
             ...(typeof args.audio === 'boolean' ? { audio: args.audio } : {}),
@@ -3575,6 +3578,7 @@ export class PiAgent extends BaseAgent {
         maskImageFn: (data, mimeType) => this.maskOutboundImage(data, mimeType),
         maskTextFn: (text) => this.maskOutboundFileText(text),
         maskingEnabledFn: () => this.config.session?.masking?.enabled === true,
+        maskingFingerprintFn: () => maskingSettingsFingerprint(this.config.session?.masking),
         audioFilteringFn: () => this.config.session?.masking?.audioFiltering !== false,
         traceEgress: (event) => {
           void traceToolEgress(

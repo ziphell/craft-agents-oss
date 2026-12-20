@@ -45,12 +45,14 @@ function installFakeSubprocess(agent: PiAgent): { sent: Array<Record<string, unk
 }
 
 /**
- * queryLlm awaits ensureSubprocess() before it calls send(), so a microtask
- * has to drain before the outbound envelope is captured.
+ * queryLlm / runMiniCompletion await several async hops (masking runtime, trace request,
+ * ensureSubprocess) before they call send(), so drain a handful of microtask turns — a fixed
+ * two-await flush is not enough and depends on how many awaits happen to precede send().
  */
-async function flushMicrotasks(): Promise<void> {
-  await Promise.resolve();
-  await Promise.resolve();
+async function flushMicrotasks(rounds = 25): Promise<void> {
+  for (let i = 0; i < rounds; i++) {
+    await Promise.resolve();
+  }
 }
 
 afterEach(() => {
@@ -69,6 +71,7 @@ describe('PiAgent.queryLlm — subprocess RPC round-trip', () => {
       maxTokens: 512,
       temperature: 0.3,
       outputSchema: { type: 'object', properties: { title: { type: 'string' } } },
+      threadId: 'llm-3f2a',
     };
 
     // Start the query and complete it by injecting a result for the captured id.
@@ -292,6 +295,16 @@ describe('PiAgent.queryLlm — subprocess RPC round-trip', () => {
     }));
     await expect(second).resolves.toEqual({ text: 'ok', model: 'pi/gpt-5-mini' });
 
+    agent.destroy();
+  });
+
+  it('returns the subprocess thread handle in the call_llm tool output', async () => {
+    const agent = new PiAgent(createConfig());
+    (agent as any).preExecuteCallLlm = async () => ({ text: 'Answer.', threadId: 'llm-3f2a' });
+
+    const result = await (agent as any).executeSessionTool('call_llm', { prompt: 'hi' });
+
+    expect(result).toEqual({ content: 'Answer.\n\n— thread llm-3f2a', isError: false });
     agent.destroy();
   });
 

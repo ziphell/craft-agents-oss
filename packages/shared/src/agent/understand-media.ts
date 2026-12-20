@@ -15,12 +15,15 @@
 
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { createHash, randomBytes } from 'node:crypto'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import type { BrowserCommandResult } from './command-cli.ts'
 import type { BrowserPaneFns } from './browser-pane.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
 import { transcribeRecording } from './asr-engine.ts'
 import { resolveContentFolders } from './content-paths.ts'
+import { llmThreadFooter } from './llm-thread.ts'
 import { encodeMp3, encodeWavFileToMp3, readWavPcm, sliceWavPcm, type Mp3Bitrate, type WavPcm } from '../media/mp3.ts'
 import { pcm16Wav } from '../media/local-sherpa.ts'
 import { asrCloudChannel, asrModelChoice, asrRunsLocally, readAsrConfig } from '../media/asr.ts'
@@ -240,6 +243,273 @@ interface Frame {
   dataUrl: string
 }
 
+/** One frame as kept in the prepared-input cache — base64 payload, no `data:` wrapper. */
+interface CachedFrame {
+  offsetMs: number
+  mimeType: string
+  data: string
+}
+
+/**
+ * What one understand request sends in front of its question, as prepared from the file.
+ *
+ * A second independent question about the same file replays this prefix verbatim: no probe,
+ * no chopping, no masking again, and the provider sees the same bytes before the new question
+ * as it saw before the old one, so its prefix cache still matches. Keyed by the media inputs
+ * (not the question) and stored under the session's thread folder; the question itself is never
+ * part of the entry.
+ */
+interface CachedRecordingInput {
+  version: 1
+  kind: 'recording'
+  strategy: Exclude<UnderstandMode, 'auto'>
+  instruction: string
+  hasPicture: boolean
+  framesDropped: number
+  frames: CachedFrame[]
+  hasAudio: boolean
+  audioDurationMs?: number
+  /** Raw MP3 bytes, only when the route sends the soundtrack. */
+  audio?: { format: 'mp3'; data: string }
+}
+
+interface CachedImagesInput {
+  version: 1
+  kind: 'images'
+  instruction: string
+  images: Array<{ mimeType: string; data: string }>
+}
+
+type CachedUnderstandInput = CachedRecordingInput | CachedImagesInput
+
+/** What a request carries in front of its question, ready to be sent. */
+interface PreparedRecording {
+  strategy: Exclude<UnderstandMode, 'auto'>
+  instruction: string
+  hasPicture: boolean
+  frames: Frame[]
+  framesDropped: number
+  hasAudio: boolean
+  audioDurationMs?: number
+  audioBytes?: Uint8Array
+}
+
+/** The masking/locality decisions shared by route selection and the cache key. */
+interface MaskingPolicy {
+  maskingOn: boolean
+  audioFiltering: boolean
+  omniLocal: boolean
+  asrLocal: boolean
+  allowRawMedia: boolean
+  allowTranscript: boolean
+}
+
+const PREPARED_CACHE_DIR = 'prepared'
+const RECORDING_STRATEGIES: Exclude<UnderstandMode, 'auto'>[] = [
+  'frames-audio',
+  'audio',
+  'frames',
+  'transcript',
+  'transcript-frames',
+]
+
+function maskingPolicyOf(options: UnderstandMediaOptions): MaskingPolicy {
+  const masking = options.masking
+  const maskingOn = Boolean(masking)
+  const audioFiltering = maskingOn && options.audioFiltering !== false
+  const omniLocal = maskingOn ? (masking?.omniLocal ?? understandLocality().omniLocal) : true
+  const asrLocal = maskingOn ? (masking?.asrLocal ?? asrRunsLocally()) : true
+  return {
+    maskingOn,
+    audioFiltering,
+    omniLocal,
+    asrLocal,
+    allowRawMedia: !maskingOn || !audioFiltering || omniLocal,
+    allowTranscript: !maskingOn || !audioFiltering || asrLocal,
+  }
+}
+
+function base64DataUrl(mimeType: string, data: string): string {
+  return `data:${mimeType};base64,${data}`
+}
+
+function splitBase64DataUrl(url: string): { mimeType: string; data: string } | undefined {
+  const match = /^data:([^;,]+);base64,([\s\S]*)$/.exec(url)
+  return match ? { mimeType: match[1]!, data: match[2]! } : undefined
+}
+
+function cacheDigest(signature: unknown[]): string {
+  return createHash('sha256').update(JSON.stringify(signature)).digest('hex')
+}
+
+function preparedInputPath(threadRoot: string, key: string): string {
+  return join(threadRoot, PREPARED_CACHE_DIR, `${key}.json`)
+}
+
+function isCachedFrame(value: unknown): value is CachedFrame {
+  if (!value || typeof value !== 'object') return false
+  const frame = value as Partial<CachedFrame>
+  return (
+    typeof frame.offsetMs === 'number' &&
+    typeof frame.mimeType === 'string' &&
+    typeof frame.data === 'string'
+  )
+}
+
+function isCachedRecordingInput(value: unknown): value is CachedRecordingInput {
+  if (!value || typeof value !== 'object') return false
+  const entry = value as Partial<CachedRecordingInput>
+  if (entry.version !== 1 || entry.kind !== 'recording') return false
+  if (typeof entry.instruction !== 'string') return false
+  if (typeof entry.strategy !== 'string' || !RECORDING_STRATEGIES.includes(entry.strategy as Exclude<UnderstandMode, 'auto'>)) {
+    return false
+  }
+  if (typeof entry.hasPicture !== 'boolean' || typeof entry.hasAudio !== 'boolean') return false
+  if (typeof entry.framesDropped !== 'number' || !Array.isArray(entry.frames)) return false
+  if (!entry.frames.every(isCachedFrame)) return false
+  if (entry.audioDurationMs !== undefined && typeof entry.audioDurationMs !== 'number') return false
+  if (entry.audio !== undefined) {
+    if (!entry.audio || typeof entry.audio !== 'object') return false
+    if (entry.audio.format !== 'mp3' || typeof entry.audio.data !== 'string') return false
+  }
+  if ((entry.strategy === 'frames-audio' || entry.strategy === 'audio') && entry.hasAudio && !entry.audio) {
+    return false
+  }
+  return true
+}
+
+function isCachedImagesInput(value: unknown): value is CachedImagesInput {
+  if (!value || typeof value !== 'object') return false
+  const entry = value as Partial<CachedImagesInput>
+  if (entry.version !== 1 || entry.kind !== 'images') return false
+  if (typeof entry.instruction !== 'string' || !Array.isArray(entry.images)) return false
+  return entry.images.every((image) => {
+    if (!image || typeof image !== 'object') return false
+    const part = image as { mimeType?: unknown; data?: unknown }
+    return typeof part.mimeType === 'string' && typeof part.data === 'string'
+  })
+}
+
+async function readPreparedInput<T extends CachedUnderstandInput>(
+  threadRoot: string,
+  key: string,
+  kind: T['kind'],
+): Promise<T | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await readFile(preparedInputPath(threadRoot, key), 'utf8'))
+    if (kind === 'recording' ? isCachedRecordingInput(parsed) : isCachedImagesInput(parsed)) {
+      return parsed as T
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function writePreparedInput(
+  threadRoot: string,
+  key: string,
+  entry: CachedUnderstandInput,
+): Promise<void> {
+  try {
+    const dir = join(threadRoot, PREPARED_CACHE_DIR)
+    await mkdir(dir, { recursive: true })
+    const target = join(dir, `${key}.json`)
+    const temp = `${target}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`
+    await writeFile(temp, JSON.stringify(entry), 'utf8')
+    await rename(temp, target)
+  } catch {
+    // The cache is an optimisation; a failed write must not fail the answer.
+  }
+}
+
+function recordingCacheKey(
+  options: UnderstandMediaOptions,
+  capabilities: UnderstandCapabilities,
+  audioBudget: OmniAudioBudget,
+  policy: MaskingPolicy,
+): string | undefined {
+  if (options.sessionId === undefined) return undefined
+  const stamp = fileStamp(options.path)
+  if (stamp === undefined) return undefined
+  return cacheDigest([
+    'understand/recording/v1',
+    options.sessionId,
+    options.path,
+    stamp,
+    options.from ?? null,
+    options.to ?? null,
+    options.frames ?? null,
+    options.audio !== false,
+    options.mode ?? 'auto',
+    options.sampling ?? null,
+    options.fps ?? null,
+    options.labelsInWire !== false,
+    capabilities.omni,
+    capabilities.audio,
+    capabilities.images,
+    capabilities.asr,
+    audioBudget.bytes,
+    audioBudget.maxMs,
+    policy.maskingOn,
+    policy.audioFiltering,
+    policy.omniLocal,
+    policy.asrLocal,
+    options.asrModelKey?.() ?? configuredAsrModelKey(),
+  ])
+}
+
+function imagesCacheKey(options: UnderstandMediaOptions, paths: string[]): string | undefined {
+  if (options.sessionId === undefined) return undefined
+  const stamps = paths.map((path) => fileStamp(path))
+  if (stamps.some((stamp) => stamp === undefined)) return undefined
+  return cacheDigest([
+    'understand/images/v1',
+    options.sessionId,
+    paths.map((path, index) => [path, stamps[index]]),
+    Boolean(options.masking),
+  ])
+}
+
+function cacheEntryForRecording(prepared: PreparedRecording): CachedRecordingInput {
+  const frames: CachedFrame[] = []
+  for (const frame of prepared.frames) {
+    const part = splitBase64DataUrl(frame.dataUrl)
+    if (!part) continue
+    frames.push({ offsetMs: frame.offsetMs, mimeType: part.mimeType, data: part.data })
+  }
+  return {
+    version: 1,
+    kind: 'recording',
+    strategy: prepared.strategy,
+    instruction: prepared.instruction,
+    hasPicture: prepared.hasPicture,
+    framesDropped: prepared.framesDropped,
+    frames,
+    hasAudio: prepared.hasAudio,
+    ...(prepared.audioDurationMs !== undefined ? { audioDurationMs: prepared.audioDurationMs } : {}),
+    ...(prepared.audioBytes
+      ? { audio: { format: 'mp3' as const, data: Buffer.from(prepared.audioBytes).toString('base64') } }
+      : {}),
+  }
+}
+
+function restorePreparedRecording(entry: CachedRecordingInput): PreparedRecording {
+  return {
+    strategy: entry.strategy,
+    instruction: entry.instruction,
+    hasPicture: entry.hasPicture,
+    frames: entry.frames.map((frame) => ({
+      offsetMs: frame.offsetMs,
+      dataUrl: base64DataUrl(frame.mimeType, frame.data),
+    })),
+    framesDropped: entry.framesDropped,
+    hasAudio: entry.hasAudio,
+    ...(entry.audioDurationMs !== undefined ? { audioDurationMs: entry.audioDurationMs } : {}),
+    ...(entry.audio ? { audioBytes: Buffer.from(entry.audio.data, 'base64') } : {}),
+  }
+}
+
 /** Still pictures understood as one image, not as a recording to sample. */
 const IMAGE_MIME: Record<string, string> = {
   png: 'image/png',
@@ -269,6 +539,26 @@ function durationText(ms: number): string {
 
 function megabytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
+/**
+ * `<sessionDir>/threads` — where this conversation's persisted threads live. `undefined` when the
+ * call has no conversation folder (a standalone host or a test); the call then keeps no handle.
+ */
+export function resolveUnderstandThreadRoot(options: {
+  sessionId?: string
+  workspaceRootPath?: string
+  projectId?: string
+  sessionWorkingDirectory?: string
+}): string | undefined {
+  const roots = resolveContentFolders({
+    sessionId: options.sessionId,
+    workspaceRootPath: options.workspaceRootPath,
+    projectId: options.projectId,
+    workingDirectory: options.sessionWorkingDirectory,
+    hostFolder: options.sessionWorkingDirectory ?? options.workspaceRootPath,
+  })
+  return roots.ok ? join(roots.roots.sessionDir, 'threads') : undefined
 }
 
 /**
@@ -556,37 +846,62 @@ export async function understandImages(
     )
   }
 
-  const dataUrls: string[] = []
-  for (const path of paths) {
-    let data: string
-    try {
-      data = readFileSync(path).toString('base64')
-    } catch (error) {
-      return fail(`读不了这张图片：${error instanceof Error ? error.message : String(error)}`)
-    }
-    let mimeType = imageMimeOf(path) ?? 'image/jpeg'
-    if (options.masking) {
-      if (!options.masking.maskImage) return fail('掩码已开启，但没有可用的图像掩码器。')
-      try {
-        const masked = await options.masking.maskImage(data, mimeType)
-        data = masked.data
-        mimeType = masked.mimeType
-      } catch (error) {
-        return fail(`图片掩码失败：${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
-    dataUrls.push(`data:${mimeType};base64,${data}`)
-  }
+  const threadRoot = resolveUnderstandThreadRoot(options)
+  const cacheKey = imagesCacheKey(options, paths)
+  const cached =
+    cacheKey && threadRoot
+      ? await readPreparedInput<CachedImagesInput>(threadRoot, cacheKey, 'images')
+      : undefined
 
-  const instruction = [
-    options.prompt,
-    '',
-    paths.length === 1 ? 'The image is attached.' : `The ${paths.length} images are attached.`,
-    ...(options.masking ? ['The images were masked.'] : []),
-  ].join('\n')
+  let preparedImages: Array<{ mimeType: string; data: string }>
+  let instruction: string
+  if (cached) {
+    preparedImages = cached.images
+    instruction = cached.instruction
+  } else {
+    preparedImages = []
+    for (const path of paths) {
+      let data: string
+      try {
+        data = readFileSync(path).toString('base64')
+      } catch (error) {
+        return fail(`读不了这张图片：${error instanceof Error ? error.message : String(error)}`)
+      }
+      let mimeType = imageMimeOf(path) ?? 'image/jpeg'
+      if (options.masking) {
+        if (!options.masking.maskImage) return fail('掩码已开启，但没有可用的图像掩码器。')
+        try {
+          const masked = await options.masking.maskImage(data, mimeType)
+          data = masked.data
+          mimeType = masked.mimeType
+        } catch (error) {
+          return fail(`图片掩码失败：${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+      preparedImages.push({ mimeType, data })
+    }
+
+    // Stable context first, the question last: changing the question must not move anything in
+    // front of the pictures, so a provider's prefix cache can match them.
+    instruction = [
+      paths.length === 1 ? 'The image is attached.' : `The ${paths.length} images are attached.`,
+      ...(options.masking ? ['The images were masked.'] : []),
+    ].join('\n')
+    if (cacheKey && threadRoot) {
+      await writePreparedInput(threadRoot, cacheKey, {
+        version: 1,
+        kind: 'images',
+        instruction,
+        images: preparedImages,
+      })
+    }
+  }
+  const dataUrls = preparedImages.map((image) => base64DataUrl(image.mimeType, image.data))
   const request = {
     instruction,
+    question: options.prompt,
     images: dataUrls,
+    ...(threadRoot ? { threadRoot } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   }
 
@@ -615,7 +930,7 @@ export async function understandImages(
     options.onDrillDown?.({
       origin: 'ask_model',
       ...(answer.model ? { model: answer.model } : {}),
-      prompt: instruction,
+      prompt: [instruction, options.prompt].join('\n\n'),
       ...(options.traceParentId ? { parentRequestId: options.traceParentId } : {}),
       ...(answer.ok
         ? answer.text !== undefined
@@ -628,26 +943,27 @@ export async function understandImages(
   if (!answer.ok) return fail(answer.message ?? '模型没有给出答案。')
   const counted = `${paths.length} image${paths.length === 1 ? '' : 's'}`
   return {
-    output: `${answer.text}\n\n— looked at ${counted}, via frames${answer.model ? `, model ${answer.model}` : ''}.`,
+    output:
+      `${answer.text}\n\n— looked at ${counted}, via frames${answer.model ? `, model ${answer.model}` : ''}.` +
+      (answer.threadId ? `\n${llmThreadFooter(answer.threadId)}` : ''),
     appendReleaseHint: false,
   }
 }
 
-export async function understandMedia(options: UnderstandMediaOptions): Promise<BrowserCommandResult> {
-  // The tool has exactly one model. Refusing before decoding keeps the answer honest and avoids
-  // spending a probe (or a soundtrack extraction) for a call that cannot be answered.
-  const capabilities = options.capabilities ?? understandCapabilities()
-  if (!capabilities.omni) {
-    return {
-      output: capabilities.connected
-        ? 'Error: 这个会话还没有可用的模型连接：连上模型后再试。'
-        : 'Error: 这个工作区还没有配置多模态模型：在 设置 → 模型 → 多模态理解 里选一个服务商，再试。',
-      appendReleaseHint: true,
-    }
-  }
+type PrepareRecordingResult =
+  | { ok: true; prepared: PreparedRecording }
+  | { ok: false; result: BrowserCommandResult }
 
-  // A still picture is not a recording: no probe, no sampling, no soundtrack.
-  if (imageMimeOf(options.path)) return understandImages(options, [options.path], capabilities)
+async function prepareRecording(
+  options: UnderstandMediaOptions,
+  capabilities: UnderstandCapabilities,
+  audioBudget: OmniAudioBudget,
+  policy: MaskingPolicy,
+): Promise<PrepareRecordingResult> {
+  const fail = (output: string): PrepareRecordingResult => ({
+    ok: false,
+    result: { output, appendReleaseHint: true },
+  })
 
   const probe = await options.fns.sampleVideo({
     path: options.path,
@@ -667,21 +983,17 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
   const windowMs = toMs - fromMs
   const windowed = fromMs > 0 || toMs < probe.durationMs
   if (windowMs <= 0) {
-    return {
-      output:
-        `Error: 这个时间窗口是空的（${durationText(fromMs)}–${durationText(toMs)}）：` +
+    return fail(
+      `Error: 这个时间窗口是空的（${durationText(fromMs)}–${durationText(toMs)}）：` +
         `录音长 ${durationText(probe.durationMs)}，换一段再问。`,
-      appendReleaseHint: true,
-    }
+    )
   }
 
   if (windowMs > UNDERSTAND_MAX_MS) {
-    return {
-      output:
-        `Error: ${windowed ? '这段窗口' : '这段视频'} ${durationText(windowMs)}，超过 understand 的 120 分钟上限：` +
+    return fail(
+      `Error: ${windowed ? '这段窗口' : '这段视频'} ${durationText(windowMs)}，超过 understand 的 120 分钟上限：` +
         '先剪一段，或用 `recording_tool audio` + 分段提问。',
-      appendReleaseHint: true,
-    }
+    )
   }
 
   const hasPicture = Boolean(probe.viewport)
@@ -690,7 +1002,6 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
     : 0
 
   // The soundtrack is compressed before the route is chosen: whether it exists decides the route.
-  const audioBudget = options.audioBudget ?? omniAudioBudget()
   const audioBitrate = mp3BitrateFor(windowMs, audioBudget.bytes)
   const wav = join(tmpdir(), `craft-understand-${process.pid}-${Date.now()}.wav`)
   let audio: { bytes: Uint8Array; durationMs: number } | null = null
@@ -725,12 +1036,10 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
   }
 
   if (audio && audio.bytes.length > audioBudget.bytes) {
-    return {
-      output:
-        `Error: 音轨压成 ${audioBitrate}kbps 的 MP3 后仍有 ${megabytes(audio.bytes.length)}，超过单次请求的 ` +
+    return fail(
+      `Error: 音轨压成 ${audioBitrate}kbps 的 MP3 后仍有 ${megabytes(audio.bytes.length)}，超过单次请求的 ` +
         `${megabytes(audioBudget.bytes)}：先剪短，或分段提问。`,
-      appendReleaseHint: true,
-    }
+    )
   }
 
   const requested = options.mode ?? 'auto'
@@ -747,12 +1056,12 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
   // masked, and raw audio is used only when the omni model is on this machine — unless the person
   // turned audio filtering off, which explicitly allows raw audio and cloud ASR.
   const masking = options.masking
-  const maskingOn = Boolean(masking)
-  const audioFiltering = maskingOn && options.audioFiltering !== false
-  const omniLocal = maskingOn ? (masking?.omniLocal ?? understandLocality().omniLocal) : true
-  const asrLocal = maskingOn ? (masking?.asrLocal ?? asrRunsLocally()) : true
-  const allowRawMedia = !maskingOn || !audioFiltering || omniLocal
-  const allowTranscript = !maskingOn || !audioFiltering || asrLocal
+  const maskingOn = policy.maskingOn
+  const audioFiltering = policy.audioFiltering
+  const omniLocal = policy.omniLocal
+  const asrLocal = policy.asrLocal
+  const allowRawMedia = policy.allowRawMedia
+  const allowTranscript = policy.allowTranscript
   const allowedByMasking = (mode: Exclude<UnderstandMode, 'auto'>): boolean => {
     if (!maskingOn) return true
     if (mode === 'frames') return true
@@ -787,10 +1096,7 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
     // route hint call it "no sound".
     const wantsSound = requested === 'auto' || requested === 'frames-audio' || requested === 'audio'
     const soundFailure = audioFailure && wantsSound ? `（音轨读取失败：${audioFailure}）` : ''
-    return {
-      output: `Error: ${hint}${soundFailure}`,
-      appendReleaseHint: true,
-    }
+    return fail(`Error: ${hint}${soundFailure}`)
   }
 
   let frames: Frame[] = []
@@ -886,12 +1192,17 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
     return frames
   }
 
+  const via = strategy as Exclude<UnderstandMode, 'auto'>
+
   /** Whether this route really carries the soundtrack — frames-only and transcript routes do not. */
   const sendsAudio = (): boolean =>
-    (strategy === 'frames-audio' || strategy === 'audio') && audio !== null
+    (via === 'frames-audio' || via === 'audio') && audio !== null
 
   /**
-   * The instruction handed to the model.
+   * Stable context handed to the model — everything that does not change from question to
+   * question about the same recording and window. The question travels separately as `question`
+   * and is placed last, so the prefix stays byte-identical across questions and a provider's
+   * prefix cache can match it.
    *
    * `timeline` writes every frame's moment into the prose — right for a message that cannot label
    * a picture. The omni wire turns it off: there each moment is a text part right before its
@@ -899,8 +1210,6 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
    */
   const instruction = (opts: { extra?: string; timeline?: boolean } = {}): string =>
     [
-      options.prompt,
-      '',
       `The recording is ${durationText(probe.durationMs)} long.`,
       ...(windowed
         ? [`This question covers ${durationText(fromMs)}–${durationText(toMs)} of it.`]
@@ -933,133 +1242,44 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
               : 'Frames were masked, and no raw audio was sent to a remote model.',
           ]
         : []),
-      ...(opts.extra ? ['', opts.extra] : []),
+      ...(opts.extra ? [opts.extra] : []),
     ].join('\n')
 
-  const done = (text: string, model: string | undefined, via: UnderstandMode): BrowserCommandResult => {
-    const facts = [
-      ...(audio && sendsAudio() ? [`heard ${durationText(audio.durationMs)}`] : []),
-      ...(frames.length ? [`looked at ${frames.length} frame${frames.length === 1 ? '' : 's'}`] : []),
-      // A route that leaves a modality behind says so, so a partial answer is not taken for one
-      // about the whole recording.
-      ...(audio !== null && via === 'frames' ? ['sound not used'] : []),
-      ...(hasPicture && (via === 'audio' || via === 'transcript') ? ['picture not used'] : []),
-      ...(maskingOn && !sendsAudio() ? ['masked'] : []),
-      ...(maskingOn && sendsAudio() ? ['audio blocking off'] : []),
-      ...(framesDropped > 0
-        ? [`${framesDropped} frame${framesDropped === 1 ? '' : 's'} not shown (masking failed)`]
-        : []),
-      `via ${via}`,
-      ...(model ? [`model ${model}`] : []),
-    ]
-    return {
-      output: `${text}\n\n— ${facts.join(', ')}.`,
-      appendReleaseHint: false,
-    }
-  }
-
-  const failed = (message: string | undefined): BrowserCommandResult => ({
-    output: `Error: ${message ?? '模型没有给出答案。'}`,
-    appendReleaseHint: true,
-  })
-
-  const ask = options.ask ?? askOmniModel
-
-  /** Report one model hand-off; a fallback route reports its own. */
-  const reportEgress = (route: UnderstandMode) =>
-    options.onEgress?.({
-      toolName: 'understand_tool',
-      target: 'llm',
-      input: {
-        command: 'understand',
-        path: options.path,
-        route,
-        frames: frames.length,
-        audio: audio !== null,
-      },
-    })
-
-  /**
-   * Run one inner model call, timing it and filing a drill-down.
-   *
-   * From the main turn this is "one tool", but `understand` makes a model request of its own;
-   * without this it would be the one outbound request of the turn with no span under it.
-   */
-  const askTraced = async <T extends { ok: boolean; text?: string; model?: string; message?: string }>(
-    request: { instruction: string },
-    call: () => Promise<T>,
-  ): Promise<T> => {
-    const startedAt = Date.now()
-    try {
-      const answer = await call()
-      options.onDrillDown?.({
-        origin: 'ask_model',
-        ...(answer.model ? { model: answer.model } : {}),
-        prompt: request.instruction,
-        ...(options.traceParentId ? { parentRequestId: options.traceParentId } : {}),
-        ...(answer.ok
-          ? answer.text !== undefined
-            ? { responseText: answer.text }
-            : {}
-          : { error: answer.message ?? '模型没有给出答案。' }),
-        ms: Date.now() - startedAt,
-      })
-      return answer
-    } catch (error) {
-      options.onDrillDown?.({
-        origin: 'ask_model',
-        prompt: request.instruction,
-        ...(options.traceParentId ? { parentRequestId: options.traceParentId } : {}),
-        error: error instanceof Error ? error.message : String(error),
-        ms: Date.now() - startedAt,
-      })
-      throw error
-    }
-  }
-
-  /**
-   * One model call. The omni wire has no trace of its own, so it is filed here; the connected
-   * backend already records the call under this tool's span and must not be recorded twice.
-   */
-  const callModel = (request: Parameters<typeof ask>[0]) =>
-    options.modelCallTraced === false ? ask(request) : askTraced(request, () => ask(request))
-
-  if (strategy === 'frames') {
+  if (via === 'frames') {
     await loadFrames()
-    if (!frames.length) {
-      return {
-        output: 'Error: 没能从这段视频里取到画面，没法提问。',
-        appendReleaseHint: true,
-      }
-    }
+    if (!frames.length) return fail('Error: 没能从这段视频里取到画面，没法提问。')
     // The model reads the frames itself; there is no vision-connection hop. The omni wire labels
     // each moment beside its picture; a connected model may not, so there the prose carries them.
     const labelled = options.labelsInWire !== false
-    reportEgress('frames')
-    const request = {
-      instruction: instruction({ timeline: !labelled }),
-      images: labelled
-        ? frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs }))
-        : frames.map((frame) => frame.dataUrl),
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    return {
+      ok: true,
+      prepared: {
+        strategy: via,
+        instruction: instruction({ timeline: !labelled }),
+        hasPicture,
+        frames,
+        framesDropped,
+        hasAudio: audio !== null,
+        ...(audio ? { audioDurationMs: audio.durationMs } : {}),
+      },
     }
-    const answer = await callModel(request)
-    return answer.ok ? done(answer.text!, answer.model, strategy) : failed(answer.message)
   }
 
-  if (strategy === 'frames-audio' || strategy === 'audio') {
-    if (strategy !== 'audio') await loadFrames()
+  if (via === 'frames-audio' || via === 'audio') {
+    if (via !== 'audio') await loadFrames()
     // The omni wire carries each frame's moment next to the picture, so the prose keeps none.
-    const images = frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs }))
-    reportEgress(strategy)
-    const request = {
-      instruction: instruction({ timeline: false }),
-      ...(images.length ? { images } : {}),
-      ...(audio ? { audio: { data: audio.bytes, format: 'mp3' as const } } : {}),
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    return {
+      ok: true,
+      prepared: {
+        strategy: via,
+        instruction: instruction({ timeline: false }),
+        hasPicture,
+        frames,
+        framesDropped,
+        hasAudio: audio !== null,
+        ...(audio ? { audioDurationMs: audio.durationMs, audioBytes: audio.bytes } : {}),
+      },
     }
-    const answer = await callModel(request)
-    return answer.ok ? done(answer.text!, answer.model, strategy) : failed(answer.message)
   }
 
   let transcript: string
@@ -1082,7 +1302,7 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
       transcript = await masking.maskText(transcript)
     }
   } catch (error) {
-    return failed(error instanceof Error ? error.message : String(error))
+    return fail(`Error: ${error instanceof Error ? error.message : String(error)}`)
   } finally {
     if (windowWav) {
       try {
@@ -1092,27 +1312,237 @@ export async function understandMedia(options: UnderstandMediaOptions): Promise<
       }
     }
   }
-  if (strategy === 'transcript-frames') await loadFrames()
-  reportEgress(strategy)
+  if (via === 'transcript-frames') await loadFrames()
+  return {
+    ok: true,
+    prepared: {
+      strategy: via,
+      instruction: instruction({
+        // The omni wire labels each moment beside its picture; the prose carries them otherwise.
+        ...(frames.length && options.labelsInWire !== false ? { timeline: false } : {}),
+        extra: windowed
+          ? `Transcript for ${durationText(fromMs)}–${durationText(toMs)} only:\n${transcript}`
+          : `Transcript:\n${transcript}`,
+      }),
+      hasPicture,
+      frames,
+      framesDropped,
+      hasAudio: audio !== null,
+      ...(audio ? { audioDurationMs: audio.durationMs } : {}),
+    },
+  }
+}
+
+/**
+ * Send one prepared recording (fresh or restored from the cache) and report the answer.
+ *
+ * Everything in front of the question comes from `prepared.instruction` / its media, so a fresh
+ * question about the same file keeps the exact prefix the provider saw last time.
+ */
+async function answerPreparedRecording(
+  options: UnderstandMediaOptions,
+  prepared: PreparedRecording,
+  threadRoot: string | undefined,
+): Promise<BrowserCommandResult> {
+  const maskingOn = Boolean(options.masking)
+  const sendsAudio = (): boolean =>
+    (prepared.strategy === 'frames-audio' || prepared.strategy === 'audio') && prepared.hasAudio
+
+  const done = (
+    text: string,
+    model: string | undefined,
+    via: UnderstandMode,
+    threadId: string | undefined,
+  ): BrowserCommandResult => {
+    const facts = [
+      ...(prepared.hasAudio && sendsAudio() ? [`heard ${durationText(prepared.audioDurationMs ?? 0)}`] : []),
+      ...(prepared.frames.length
+        ? [`looked at ${prepared.frames.length} frame${prepared.frames.length === 1 ? '' : 's'}`]
+        : []),
+      // A route that leaves a modality behind says so, so a partial answer is not taken for one
+      // about the whole recording.
+      ...(prepared.hasAudio && via === 'frames' ? ['sound not used'] : []),
+      ...(prepared.hasPicture && (via === 'audio' || via === 'transcript') ? ['picture not used'] : []),
+      ...(maskingOn && !sendsAudio() ? ['masked'] : []),
+      ...(maskingOn && sendsAudio() ? ['audio blocking off'] : []),
+      ...(prepared.framesDropped > 0
+        ? [`${prepared.framesDropped} frame${prepared.framesDropped === 1 ? '' : 's'} not shown (masking failed)`]
+        : []),
+      `via ${via}`,
+      ...(model ? [`model ${model}`] : []),
+    ]
+    return {
+      output: `${text}\n\n— ${facts.join(', ')}.${threadId ? `\n${llmThreadFooter(threadId)}` : ''}`,
+      appendReleaseHint: false,
+    }
+  }
+
+  const failed = (message: string | undefined): BrowserCommandResult => ({
+    output: `Error: ${message ?? '模型没有给出答案。'}`,
+    appendReleaseHint: true,
+  })
+
+  const ask = options.ask ?? askOmniModel
+
+  /** Report one model hand-off; a fallback route reports its own. */
+  const reportEgress = (route: UnderstandMode) =>
+    options.onEgress?.({
+      toolName: 'understand_tool',
+      target: 'llm',
+      input: {
+        command: 'understand',
+        path: options.path,
+        route,
+        frames: prepared.frames.length,
+        audio: prepared.hasAudio,
+      },
+    })
+
+  /**
+   * Run one inner model call, timing it and filing a drill-down.
+   *
+   * From the main turn this is "one tool", but `understand` makes a model request of its own;
+   * without this it would be the one outbound request of the turn with no span under it.
+   */
+  const askTraced = async <T extends { ok: boolean; text?: string; model?: string; message?: string }>(
+    request: { instruction: string; question?: string },
+    call: () => Promise<T>,
+  ): Promise<T> => {
+    const tracePrompt = [request.instruction, request.question]
+      .filter((part): part is string => Boolean(part))
+      .join('\n\n')
+    const startedAt = Date.now()
+    try {
+      const answer = await call()
+      options.onDrillDown?.({
+        origin: 'ask_model',
+        ...(answer.model ? { model: answer.model } : {}),
+        prompt: tracePrompt,
+        ...(options.traceParentId ? { parentRequestId: options.traceParentId } : {}),
+        ...(answer.ok
+          ? answer.text !== undefined
+            ? { responseText: answer.text }
+            : {}
+          : { error: answer.message ?? '模型没有给出答案。' }),
+        ms: Date.now() - startedAt,
+      })
+      return answer
+    } catch (error) {
+      options.onDrillDown?.({
+        origin: 'ask_model',
+        prompt: tracePrompt,
+        ...(options.traceParentId ? { parentRequestId: options.traceParentId } : {}),
+        error: error instanceof Error ? error.message : String(error),
+        ms: Date.now() - startedAt,
+      })
+      throw error
+    }
+  }
+
+  /**
+   * One model call. The omni wire has no trace of its own, so it is filed here; the connected
+   * backend already records the call under this tool's span and must not be recorded twice.
+   */
+  const callModel = (request: Parameters<typeof ask>[0]) =>
+    options.modelCallTraced === false ? ask(request) : askTraced(request, () => ask(request))
+
+  if (prepared.strategy === 'frames') {
+    // The model reads the frames itself; there is no vision-connection hop. The omni wire labels
+    // each moment beside its picture; a connected model may not, so there the prose carries them.
+    const labelled = options.labelsInWire !== false
+    reportEgress('frames')
+    const request = {
+      instruction: prepared.instruction,
+      question: options.prompt,
+      images: labelled
+        ? prepared.frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs }))
+        : prepared.frames.map((frame) => frame.dataUrl),
+      ...(threadRoot ? { threadRoot } : {}),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    }
+    const answer = await callModel(request)
+    return answer.ok
+      ? done(answer.text!, answer.model, prepared.strategy, answer.threadId)
+      : failed(answer.message)
+  }
+
+  if (prepared.strategy === 'frames-audio' || prepared.strategy === 'audio') {
+    // The omni wire carries each frame's moment next to the picture, so the prose keeps none.
+    const images = prepared.frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs }))
+    reportEgress(prepared.strategy)
+    const request = {
+      instruction: prepared.instruction,
+      question: options.prompt,
+      ...(images.length ? { images } : {}),
+      ...(prepared.audioBytes
+        ? { audio: { data: prepared.audioBytes, format: 'mp3' as const } }
+        : {}),
+      ...(threadRoot ? { threadRoot } : {}),
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    }
+    const answer = await callModel(request)
+    return answer.ok
+      ? done(answer.text!, answer.model, prepared.strategy, answer.threadId)
+      : failed(answer.message)
+  }
+
+  reportEgress(prepared.strategy)
   const request = {
-    instruction: instruction({
-      // The omni wire labels each moment beside its picture; the prose carries them otherwise.
-      ...(frames.length && options.labelsInWire !== false ? { timeline: false } : {}),
-      extra: windowed
-        ? `Transcript for ${durationText(fromMs)}–${durationText(toMs)} only:\n${transcript}`
-        : `Transcript:\n${transcript}`,
-    }),
-    ...(frames.length
+    instruction: prepared.instruction,
+    question: options.prompt,
+    ...(prepared.frames.length
       ? {
           images:
             options.labelsInWire === false
-              ? frames.map((frame) => frame.dataUrl)
-              : frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs })),
+              ? prepared.frames.map((frame) => frame.dataUrl)
+              : prepared.frames.map((frame) => ({ url: frame.dataUrl, atMs: frame.offsetMs })),
         }
       : {}),
+    ...(threadRoot ? { threadRoot } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
   }
   // Recognition produces the words; the same multimodal model answers from them.
   const answer = await callModel(request)
-  return answer.ok ? done(answer.text!, answer.model, strategy) : failed(answer.message)
+  return answer.ok
+    ? done(answer.text!, answer.model, prepared.strategy, answer.threadId)
+    : failed(answer.message)
+}
+
+export async function understandMedia(options: UnderstandMediaOptions): Promise<BrowserCommandResult> {
+  // The tool has exactly one model. Refusing before decoding keeps the answer honest and avoids
+  // spending a probe (or a soundtrack extraction) for a call that cannot be answered.
+  const capabilities = options.capabilities ?? understandCapabilities()
+  if (!capabilities.omni) {
+    return {
+      output: capabilities.connected
+        ? 'Error: 这个会话还没有可用的模型连接：连上模型后再试。'
+        : 'Error: 这个工作区还没有配置多模态模型：在 设置 → 模型 → 多模态理解 里选一个服务商，再试。',
+      appendReleaseHint: true,
+    }
+  }
+
+  // A still picture is not a recording: no probe, no sampling, no soundtrack.
+  if (imageMimeOf(options.path)) return understandImages(options, [options.path], capabilities)
+
+  const threadRoot = resolveUnderstandThreadRoot(options)
+  const audioBudget = options.audioBudget ?? omniAudioBudget()
+  const policy = maskingPolicyOf(options)
+  const cacheKey = recordingCacheKey(options, capabilities, audioBudget, policy)
+  const cached =
+    cacheKey && threadRoot
+      ? await readPreparedInput<CachedRecordingInput>(threadRoot, cacheKey, 'recording')
+      : undefined
+
+  let prepared: PreparedRecording
+  if (cached) {
+    prepared = restorePreparedRecording(cached)
+  } else {
+    const outcome = await prepareRecording(options, capabilities, audioBudget, policy)
+    if (!outcome.ok) return outcome.result
+    prepared = outcome.prepared
+    if (cacheKey && threadRoot) {
+      await writePreparedInput(threadRoot, cacheKey, cacheEntryForRecording(prepared))
+    }
+  }
+  return answerPreparedRecording(options, prepared, threadRoot)
 }

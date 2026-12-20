@@ -153,6 +153,7 @@ export const CallLlmSchema = z.object({
     properties: z.record(z.string(), z.unknown()),
     required: z.array(z.string()).optional(),
   }).optional().describe('Custom JSON Schema for structured output'),
+  thread: z.string().optional().describe('Handle of an earlier answer (the "— thread …" footer) to continue from. Pass it when the new prompt needs that thread\'s earlier context — its prompts, answers or attachments; pass an earlier handle to branch from that answer instead of the latest, leaving other branches unchanged. A thread replays the whole earlier conversation, costing more tokens and risking the request-size limit, so omit `thread` when the question needs none of it (pass attachments again).'),
 });
 
 const DecideQuestionSchema = z.object({
@@ -306,8 +307,9 @@ export const RecordingToolSchema = z.object({
 });
 
 export const UnderstandToolSchema = z.object({
-  path: z.union([z.string(), z.array(z.string()).max(20)]).describe('What to read: one recording or image, or up to 20 images. Relative paths count from the conversation folder; a recording or audio file is one per call.'),
+  path: z.union([z.string(), z.array(z.string()).max(20)]).optional().describe('What to read: one recording or image, or up to 20 images. Relative paths count from the conversation folder; a recording or audio file is one per call. Omit on a follow-up that names a thread.'),
   prompt: z.string().describe('The question to answer about the recording.'),
+  thread: z.string().optional().describe('Handle of an earlier answer (the "— thread …" footer) to ask a follow-up about the same recording or images from that turn onward. Pass it when the new question needs the earlier context — the prior answer, or the media already read in that thread; pass an earlier handle to branch from that answer, leaving other branches unchanged. A thread replays the whole earlier conversation and can hit the request-size limit, so omit `thread` when the question needs none of it (repeat path instead). Omit path and the media options on a follow-up.'),
   mode: z.enum(['auto', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
     .describe('Name the route; omit for auto — the highest-fidelity route the settings allow. A route the file or settings cannot serve is refused.'),
   sampling: z.enum(['auto', 'changes', 'timeline']).optional()
@@ -945,11 +947,11 @@ The decoder is Chromium's — no ffmpeg. mp4 (H.264), webm and most mov read; HE
 
 For pictures you already hold, compose: \`frames\` then \`call_llm\` with the images and the moment each came from. Speech-to-text is \`asr_tool transcribe\`.`,
 
-  understand_tool: `Ask a model one question about a recording or images — video, screen capture, audio, or up to 20 pictures. One call, one subject.
+  understand_tool: `Ask a model about a recording or images — video, screen capture, audio, or up to 20 pictures. One call, one subject.
 
-\`path\` is the recording (relative paths count from the conversation folder), \`prompt\` the question. Nothing is uploaded whole or extracted first: the call samples frames and compresses the soundtrack itself, then picks a route for this conversation's model by default — frames when it can see, or speech recognition for words — or for the multimodal provider chosen in Settings, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit it for auto. \`sampling\` picks the moments: auto (default) is uniform under a minute and movement-based above; \`changes\` keeps only movement; \`timeline\` is uniform, with \`fps\` 0.1–10. The first and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 with length — or \`"off"\`; \`audio: false\` ignores the soundtrack. A route the file or settings cannot serve is refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
+\`path\` is the recording (relative paths count from the conversation folder), \`prompt\` the question. Nothing is uploaded whole or extracted first: the call samples frames and compresses the soundtrack itself, then picks a route for this conversation's model by default — frames when it can see, or speech recognition for words — or for the multimodal provider in Settings, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit it for auto. \`sampling\` picks the moments: auto (default) is uniform under a minute and movement-based above; \`changes\` keeps only movement; \`timeline\` is uniform, with \`fps\` 0.1–10. The first and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 with length — or \`"off"\`; \`audio: false\` ignores the soundtrack. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
 
-The answer comes back as text plus a short facts line — what it heard and how many frames it looked at. Decoding is Chromium's, so no ffmpeg. Full guide — routes, samplers, costs — is \`~/.craft-agent/docs/understand-tool.md\`. Frames as files are \`recording_tool frames\`; words alone are \`recording_tool audio\` + \`asr_tool transcribe\`.`,
+The answer is text, a short facts line and a thread handle; pass \`thread\` (no \`path\`, no media options) when a follow-up needs the earlier context, or pass an earlier handle to branch from that answer — a thread replays the whole thread and can hit the request-size limit. For a question that needs none of the earlier context, start a fresh call with \`path\`. Decoding is Chromium's, so no ffmpeg. Full guide — routes, samplers, costs, follow-ups — is \`~/.craft-agent/docs/understand-tool.md\`. Frames as files are \`recording_tool frames\`; words alone are \`recording_tool audio\` + \`asr_tool transcribe\`.`,
 
 
   html_tool: `Read and change an HTML file the way the editor sees it (one command per call).
@@ -1110,6 +1112,7 @@ Examples:
 Put text/content directly in the 'prompt' parameter. Do NOT pass inline text via attachments.
 Only use 'attachments' for existing file paths on disk - the tool loads file content automatically.
 Images are supported: give an image's file path and a vision-capable model reads it (the connection's vision model, or the main model when it can see). Use this when the image cannot be sent to you directly.
+Each result ends with a thread handle; pass it as 'thread' when a follow-up needs that thread's earlier turns or attachments (systemPrompt stays fixed per thread; pass an earlier handle to branch from that answer) — a thread replays the whole earlier conversation, costing more tokens and risking the request-size limit. For a question that needs none of the earlier context, even about the same files, make a fresh call without 'thread' and pass the attachments again.
 For large files (>2000 lines), use {path, startLine, endLine} to select a portion.`,
 
   decide: `Ask the decision model (Jev, TypeSafe System One) typed questions about text or JSON. It answers with probabilities, never prose: 'choice' picks one of your named options, 'score' places the state on an ordered rubric, 'noul' gives a yes/no probability. Fast (~0.1–0.5 s per call) and cheap; batch mode judges up to 200 items in one call.

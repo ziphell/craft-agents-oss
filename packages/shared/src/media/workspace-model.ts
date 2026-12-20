@@ -17,6 +17,17 @@ import { asrConfigProblem, readAsrConfig } from './asr.ts'
 import { omniUsesConnection, readOmniConfig } from './omni.ts'
 import { DEFAULT_OMNI_LIMITS, omniProvider, omniWire, type OmniLimits } from './omni-config.ts'
 import { readOmniSecret } from './secrets.ts'
+import {
+  loadLlmThreadManifest,
+  llmThreadNotFoundMessage,
+  llmThreadUnreadableMessage,
+  newLlmThreadId,
+  readLlmThreadTurn,
+  writeLlmThreadManifest,
+  writeLlmThreadTurn,
+  type LlmThreadManifest,
+  type LlmThreadTurn,
+} from '../agent/llm-thread.ts'
 
 export interface WorkspaceModelAnswer {
   ok: boolean
@@ -410,9 +421,38 @@ export interface OmniEndpoint {
   model: string
 }
 
+/** One message in an omni conversation, exactly as it went on the wire. */
+export interface OmniMessage {
+  role: 'user' | 'assistant'
+  content: unknown
+}
+
 export interface OmniModelRequest {
-  /** What to answer about the recording. */
+  /**
+   * Stable context about the recording — everything that does not change from question to
+   * question (facts, window, masking note, transcript). It rides before the media, so the prefix
+   * in front of the media stays byte-identical and a provider's prefix cache can match it. Empty
+   * on a plain follow-up, where nothing new is attached.
+   */
   instruction: string
+  /**
+   * The question, sent last — after the frames and the soundtrack. Kept apart from `instruction`
+   * so changing the question never touches the prefix the media sits in. Omitted by callers whose
+   * instruction is already the whole message.
+   */
+  question?: string
+  /**
+   * Continue from an earlier answer: the handle that answer's result carried. Every call
+   * creates a new answer node pointing at it, and its own (new) handle is returned; continuing
+   * from an older handle branches. Omitted starts a fresh chain.
+   */
+  threadId?: string
+  /**
+   * Where this conversation's threads live (`<sessionDir>/threads`). The omni wire is stateless,
+   * so each turn is frozen there and reloaded on a follow-up; absent means the call is one-shot
+   * and no handle is kept.
+   */
+  threadRoot?: string
   /**
    * Frames, in time order.
    *
@@ -442,6 +482,8 @@ export interface OmniModelAnswer {
   text?: string
   model?: string
   message?: string
+  /** Handle of the thread this answer belongs to — pass it back as `threadId` to continue. */
+  threadId?: string
 }
 
 const AUDIO_MIME: Record<NonNullable<OmniModelRequest['audio']>['format'], string> = {
@@ -449,6 +491,98 @@ const AUDIO_MIME: Record<NonNullable<OmniModelRequest['audio']>['format'], strin
   wav: 'audio/wav',
   m4a: 'audio/mp4',
   aac: 'audio/aac',
+}
+
+type OmniAudioFormat = NonNullable<OmniModelRequest['audio']>['format']
+
+/** Protocol-neutral pieces of one omni user turn as stored on disk. */
+type OmniStoredPart =
+  | { kind: 'text'; text: string }
+  | { kind: 'image'; mimeType: string; data: string }
+  | { kind: 'image-url'; url: string }
+  | { kind: 'audio'; format: OmniAudioFormat; data: string }
+
+/** Assemble today's turn as protocol-neutral parts (media kept as raw base64 payloads). */
+function storedPartsFor(request: OmniModelRequest): OmniStoredPart[] {
+  const parts: OmniStoredPart[] = []
+  if (request.instruction) parts.push({ kind: 'text', text: request.instruction })
+  for (const image of request.images ?? []) {
+    // The moment goes immediately before its picture, the way the providers' own video examples
+    // are written — a local pair reads more reliably than a timeline list far above the images.
+    if (typeof image !== 'string' && image.atMs !== undefined) {
+      parts.push({ kind: 'text', text: `${(image.atMs / 1000).toFixed(1)} second` })
+    }
+    const url = typeof image === 'string' ? image : image.url
+    const dataUrl = /^data:([^;]+);base64,([\s\S]*)$/.exec(url)
+    if (dataUrl) parts.push({ kind: 'image', mimeType: dataUrl[1]!, data: dataUrl[2]! })
+    else parts.push({ kind: 'image-url', url })
+  }
+  if (request.audio) {
+    parts.push({
+      kind: 'audio',
+      format: request.audio.format,
+      data: Buffer.from(request.audio.data).toString('base64'),
+    })
+  }
+  if (request.question) parts.push({ kind: 'text', text: request.question })
+  return parts
+}
+
+/**
+ * Build wire content for one turn from its protocol-neutral parts. This is the only place that
+ * knows the provider conventions: a `data:` URI vs bare base64 soundtrack follows the provider
+ * answering now, while the stored base64 payload is untouched. The same provider rebuilds the
+ * identical content (prefix cache intact); a switched provider only adapts the wrapper.
+ */
+function wireContentFromStored(stored: unknown, audioDataUri: boolean): unknown[] | undefined {
+  if (!Array.isArray(stored)) return undefined
+  const content: unknown[] = []
+  for (const raw of stored) {
+    if (!raw || typeof raw !== 'object') return undefined
+    const part = raw as {
+      kind?: unknown
+      text?: unknown
+      mimeType?: unknown
+      data?: unknown
+      url?: unknown
+      format?: unknown
+    }
+    if (part.kind === 'text') {
+      if (typeof part.text !== 'string') return undefined
+      content.push({ type: 'text', text: part.text })
+      continue
+    }
+    if (part.kind === 'image') {
+      if (typeof part.mimeType !== 'string' || typeof part.data !== 'string') return undefined
+      content.push({
+        type: 'image_url',
+        image_url: { url: `data:${part.mimeType};base64,${part.data}` },
+      })
+      continue
+    }
+    if (part.kind === 'image-url') {
+      if (typeof part.url !== 'string') return undefined
+      content.push({ type: 'image_url', image_url: { url: part.url } })
+      continue
+    }
+    if (part.kind === 'audio') {
+      if (typeof part.format !== 'string' || !(part.format in AUDIO_MIME) || typeof part.data !== 'string') {
+        return undefined
+      }
+      const format = part.format as OmniAudioFormat
+      content.push({
+        type: 'input_audio',
+        input_audio: {
+          // Ark's Chat API wants the bare string; DashScope wants a data URI. The provider decides.
+          data: audioDataUri ? `data:${AUDIO_MIME[format]};base64,${part.data}` : part.data,
+          format,
+        },
+      })
+      continue
+    }
+    return undefined
+  }
+  return content
 }
 
 /**
@@ -547,6 +681,27 @@ const DEFAULT_OMNI_MAX_TOKENS = 4096
  * Code and the pi adapters do not carry audio, so a listening question has its own wire.
  */
 export async function askOmniModel(request: OmniModelRequest): Promise<OmniModelAnswer> {
+  const threadRoot = request.threadRoot?.trim() || undefined
+  const parentId = request.threadId?.trim()
+
+  // Continue from a saved answer node; an unknown or unreadable handle is refused rather than
+  // silently starting a fresh chain.
+  let parent: LlmThreadManifest | undefined
+  if (parentId) {
+    parent = threadRoot ? await loadLlmThreadManifest(threadRoot, parentId) : undefined
+    if (!parent || parent.engine !== 'omni') {
+      return { ok: false, message: llmThreadNotFoundMessage(parentId) }
+    }
+  }
+
+  return askOmniModelTurn(request, parent, threadRoot)
+}
+
+async function askOmniModelTurn(
+  request: OmniModelRequest,
+  parent: LlmThreadManifest | undefined,
+  threadRoot: string | undefined,
+): Promise<OmniModelAnswer> {
   let endpoint = request.endpoint
   // The size budget belongs to the provider: Ark takes a much larger body than DashScope's
   // compatible mode. It is resolved with the wire below and the check runs after that, so a
@@ -591,7 +746,7 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
       audioBytes: request.audio?.data.byteLength,
       imageChars: imageChars.reduce((sum, chars) => sum + chars, 0),
       largestImageChars: imageChars.length ? Math.max(...imageChars) : undefined,
-      instructionChars: request.instruction.length,
+      instructionChars: request.instruction.length + (request.question?.length ?? 0),
     },
     limits,
   )
@@ -600,25 +755,58 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
   const url = /\/chat\/completions$/.test(endpoint.baseUrl)
     ? endpoint.baseUrl
     : `${endpoint.baseUrl.replace(/\/+$/, '')}/chat/completions`
-  const content: unknown[] = [{ type: 'text', text: request.instruction }]
-  for (const image of request.images ?? []) {
-    // The moment goes immediately before its picture, the way the providers' own video examples
-    // are written — a local pair reads more reliably than a timeline list far above the images.
-    if (typeof image !== 'string' && image.atMs !== undefined) {
-      content.push({ type: 'text', text: `${(image.atMs / 1000).toFixed(1)} second` })
+  // Stable context first, media next, the question last: the prefix stays identical across
+  // questions about the same recording, so providers can reuse their cached prefix.
+  const storedParts = storedPartsFor(request)
+  const content = wireContentFromStored(storedParts, audioDataUri)
+  if (!content) return { ok: false, message: '请求内容无法构造。' }
+
+  // The lineage is the parent chain of immutable answer nodes; each node's stored turn is read
+  // back and rebuilt into wire content with the same parts/strings/order, and today's turn is
+  // appended after the chain — the prefix in front stays byte-identical.
+  const history: OmniMessage[] = []
+  if (parent && threadRoot) {
+    const chain: LlmThreadManifest[] = []
+    const seen = new Set<string>()
+    let cursorId: string | undefined = parent.id
+    while (cursorId) {
+      if (seen.has(cursorId)) {
+        return { ok: false, message: llmThreadUnreadableMessage(parent.id) }
+      }
+      seen.add(cursorId)
+      const node: LlmThreadManifest | undefined =
+        cursorId === parent.id ? parent : await loadLlmThreadManifest(threadRoot, cursorId)
+      if (!node || node.engine !== 'omni' || !node.turn) {
+        return { ok: false, message: llmThreadUnreadableMessage(parent.id) }
+      }
+      chain.unshift(node)
+      cursorId = node.parentId
     }
-    content.push({ type: 'image_url', image_url: { url: typeof image === 'string' ? image : image.url } })
+    for (const node of chain) {
+      const turn = await readLlmThreadTurn(threadRoot, node.id, node.turn!)
+      const userContent = turn ? wireContentFromStored(turn.user, audioDataUri) : undefined
+      if (!turn || !userContent) {
+        return { ok: false, message: llmThreadUnreadableMessage(parent.id) }
+      }
+      history.push(
+        { role: 'user', content: userContent },
+        { role: 'assistant', content: turn.assistant },
+      )
+    }
   }
-  if (request.audio) {
-    const base64 = Buffer.from(request.audio.data).toString('base64')
-    content.push({
-      type: 'input_audio',
-      input_audio: {
-        // Ark's Chat API wants the bare string; DashScope wants a data URI. The provider decides.
-        data: audioDataUri ? `data:${AUDIO_MIME[request.audio.format]};base64,${base64}` : base64,
-        format: request.audio.format,
-      },
-    })
+  const messages: OmniMessage[] = [...history, { role: 'user', content }]
+  if (parent) {
+    // The wire has no server-side conversation: the whole body is re-sent, so the provider's
+    // whole-body ceiling applies to the accumulated turns, not just this one.
+    const totalBytes = Buffer.byteLength(JSON.stringify(messages), 'utf8')
+    if (totalBytes > limits.bodyBytes) {
+      return {
+        ok: false,
+        message:
+          `这次追问连同之前的对话约 ${megabytes(totalBytes)}，超过单次请求的 ${megabytes(limits.bodyBytes)} 上限：` +
+          '新开一个线程再问。',
+      }
+    }
   }
 
   const fetchImpl = request.fetchImpl ?? fetch
@@ -636,7 +824,7 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
       },
       body: JSON.stringify({
         model: endpoint.model,
-        messages: [{ role: 'user', content }],
+        messages,
         max_tokens: request.maxTokens ?? DEFAULT_OMNI_MAX_TOKENS,
       }),
       signal: controller.signal,
@@ -663,11 +851,13 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
         message: `模型「${endpoint.model}」没有给出内容`,
       }
     }
-    return {
-      ok: true,
-      text,
-      model: endpoint.model,
-    }
+    const threadId = await persistOmniTurn(
+      threadRoot,
+      parent?.id,
+      { user: storedParts, assistant: text },
+      Date.now(),
+    )
+    return { ok: true, text, model: endpoint.model, ...(threadId ? { threadId } : {}) }
   } catch (error) {
     return {
       ok: false,
@@ -678,5 +868,35 @@ export async function askOmniModel(request: OmniModelRequest): Promise<OmniModel
     }
   } finally {
     clearTimeout(timer)
+  }
+}
+
+/**
+ * Write one finished exchange as a new immutable answer node pointing at its parent. The turn
+ * file stores the protocol-neutral parts (raw base64 media payloads included), never a
+ * provider-shaped wire body; the wire layer rebuilds content from them. Losing the write must
+ * not lose the answer; earlier nodes are untouched either way.
+ */
+async function persistOmniTurn(
+  threadRoot: string | undefined,
+  parentId: string | undefined,
+  turn: LlmThreadTurn,
+  now: number,
+): Promise<string | undefined> {
+  if (!threadRoot) return undefined
+  try {
+    const threadId = newLlmThreadId('media')
+    const ref = await writeLlmThreadTurn(threadRoot, threadId, turn)
+    await writeLlmThreadManifest(threadRoot, {
+      version: 1,
+      id: threadId,
+      ...(parentId ? { parentId } : {}),
+      engine: 'omni',
+      createdAt: now,
+      turn: ref,
+    })
+    return threadId
+  } catch {
+    return undefined
   }
 }

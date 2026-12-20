@@ -14,11 +14,13 @@
  * All calls are delegated to the agent backend's queryLlm() implementation.
  */
 
-import { readFile, mkdtemp, rm } from 'fs/promises';
+import { readFile, mkdtemp, mkdir, rename, rm, writeFile } from 'fs/promises';
 import { existsSync, realpathSync, statSync } from 'fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createHash, randomBytes } from 'node:crypto';
 import { runCliTool } from '../utils/cli-tool.ts';
+import { llmThreadFooter } from './llm-thread.ts';
 
 // ============================================================================
 // QUERY INTERFACES (used by agent backends to implement queryFn)
@@ -65,10 +67,17 @@ export interface LLMQueryRequest {
   /** Structured output JSON schema — backends handle natively when possible */
   outputSchema?: Record<string, unknown>;
   /**
-   * How this call appears in the trace. `call_llm` unless a door that resolves its own model
-   * (`understand_tool`) asks to be filed as itself.
+   * Continue an existing thread: the handle an earlier result carried. The model answers with
+   * that thread's earlier prompts, answers and attachments in view; attachments given now are
+   * added to the new turn. Omitted means a fresh, independent call.
    */
-  traceOrigin?: 'call_llm' | 'understand';
+  threadId?: string;
+  /**
+   * How this call appears in the trace. `call_llm` unless a door that resolves its own model
+   * (`understand_tool`) asks to be filed as itself, or an internal one-shot utility call (`mini`)
+   * that must not leave a thread behind.
+   */
+  traceOrigin?: 'call_llm' | 'understand' | 'mini';
   /** The span this call belongs under, when the caller already opened one. */
   traceParentId?: string;
 }
@@ -83,6 +92,11 @@ export interface LLMQueryResult {
   outputTokens?: number;
   /** Non-fatal warning attached to a partially-successful result (e.g. SDK stopped at max_turns). */
   warning?: string;
+  /**
+   * Handle of the thread this call belongs to — pass it as `thread` to a later `call_llm` to
+   * continue. Absent when this backend (or stub) could not keep the conversation.
+   */
+  threadId?: string;
 }
 
 /**
@@ -222,6 +236,12 @@ export interface BuildCallLlmOptions {
    * refused — the model can otherwise name any file on the machine.
    */
   allowedAttachmentRoots?: readonly string[];
+  /**
+   * Fingerprint of the masking settings in force, when the caller can name them. With it,
+   * prepared attachment parts (read, normalised, masked) are cached under the session folder;
+   * without it the cache stays off, so an ad-hoc masker can never reuse another call's output.
+   */
+  getMaskingFingerprint?: () => string;
 }
 
 /** One outbound image, already masked when the session asked for it. */
@@ -254,28 +274,30 @@ export async function buildCallLlmRequest(
 
   if (attachments?.length) {
     for (let i = 0; i < attachments.length; i++) {
-      const result = await processAttachment(attachments[i]!, i, options.sessionPath, options.allowedAttachmentRoots);
+      const result = await prepareCallLlmAttachment(attachments[i]!, i, {
+        sessionPath: options.sessionPath,
+        getImageModel: options.getImageModel,
+        maskText: options.maskText,
+        maskImage: options.maskImage,
+        allowedAttachmentRoots: options.allowedAttachmentRoots,
+        getMaskingFingerprint: options.getMaskingFingerprint,
+        maskFilename: true,
+      });
       if (result.type === 'error') {
         throw new Error(result.message);
       }
+      if (result.type === 'image-not-supported') {
+        throw new Error(
+          `Attachment ${i + 1}: Image attachments are not supported in ${options.backendName} mode. Use text files only.`
+        );
+      }
       if (result.type === 'image') {
-        if (!imageModel) {
-          throw new Error(
-            `Attachment ${i + 1}: Image attachments are not supported in ${options.backendName} mode. Use text files only.`
-          );
-        }
-        const image = options.maskImage
-          ? await options.maskImage(result.base64, result.mediaType)
-          : { data: result.base64, mimeType: result.mediaType };
-        images.push({ data: image.data, mimeType: image.mimeType });
+        images.push({ data: result.data, mimeType: result.mimeType });
         continue;
       }
       if (result.type === 'text') {
-        // Read from disk: values the model has never seen, so they go through masking.
-        const fileText = options.maskText ? await options.maskText(result.content) : result.content;
         // The filename is text too — it can carry a person's name. The full path is not sent.
-        const displayName = options.maskText ? await options.maskText(result.filename) : result.filename;
-        textParts.push(`<file path="${displayName}">\n${fileText}\n</file>`);
+        textParts.push(`<file path="${result.maskedFilename}">\n${result.content}\n</file>`);
       }
     }
   }
@@ -286,8 +308,10 @@ export async function buildCallLlmRequest(
   // it; a text-only call leaves the model to the backend's fast-model default.
   const model = images.length > 0 ? imageModel : undefined;
 
-  // Build system prompt with structured output injection if needed
-  let systemPrompt = (input.systemPrompt as string) || '';
+  // The schema instruction rides at the end of the user message, not in the system prompt: the
+  // system prompt must stay identical from call to call (and across turns of a thread) so a
+  // provider's prefix cache can match it, while the schema is an explicit per-call choice.
+  const systemPrompt = (input.systemPrompt as string) || '';
   const outputFormat = input.outputFormat as string | undefined;
   const outputSchema = input.outputSchema as Record<string, unknown> | undefined;
 
@@ -300,8 +324,16 @@ export async function buildCallLlmRequest(
 
   if (schema) {
     const schemaJson = JSON.stringify(schema, null, 2);
-    systemPrompt += `${systemPrompt ? '\n\n' : ''}You MUST respond with valid JSON matching this schema:\n${schemaJson}\n\nRespond with ONLY the JSON object, no other text or markdown formatting.`;
+    textParts.push(
+      `You MUST respond with valid JSON matching this schema:\n${schemaJson}\n\nRespond with ONLY the JSON object, no other text or markdown formatting.`
+    );
   }
+
+  const rawThread = input.thread;
+  if (rawThread !== undefined && (typeof rawThread !== 'string' || !rawThread.trim())) {
+    throw new Error('thread must be a non-empty handle from an earlier call_llm result.');
+  }
+  const threadId = typeof rawThread === 'string' ? rawThread.trim() : undefined;
 
   return {
     prompt: textParts.join('\n\n'),
@@ -311,7 +343,21 @@ export async function buildCallLlmRequest(
     temperature: input.temperature as number | undefined,
     outputSchema: schema ?? undefined,
     ...(images.length > 0 ? { images } : {}),
+    ...(threadId ? { threadId } : {}),
   };
+}
+
+/**
+ * The text a `call_llm` result shows the agent: the answer, and — when the backend can continue
+ * it — the thread handle a follow-up passes back as `thread`.
+ */
+export function renderCallLlmText(result: LLMQueryResult): string {
+  const footer = result.threadId ? `\n\n${llmThreadFooter(result.threadId)}` : '';
+  if (!result.text && !result.warning) return `(Model returned empty response)${footer}`;
+  const body = result.warning
+    ? `[Partial result — ${result.warning}]\n\n${result.text || '(no text produced before stop)'}`
+    : result.text;
+  return `${body}${footer}`;
 }
 
 // ============================================================================
@@ -380,7 +426,7 @@ function isBinaryContent(content: string): boolean {
 // Handles file/image loading with validation and error reporting
 // ============================================================================
 
-interface AttachmentInput {
+export interface AttachmentInput {
   path: string;
   startLine?: number;
   endLine?: number;
@@ -651,4 +697,213 @@ ${sections.join('\n')}`,
     }
     return { type: 'error', message: `Attachment ${index + 1}: Failed to read file "${safeFilename}"` };
   }
+}
+
+// ============================================================
+// PREPARED ATTACHMENT CACHE
+// ============================================================
+
+export type PreparedCallLlmAttachment =
+  | { type: 'text'; content: string; filename: string; maskedFilename: string; bytes: number }
+  | { type: 'image'; data: string; mimeType: string; bytes: number }
+  | { type: 'image-not-supported' }
+  | { type: 'error'; message: string };
+
+interface CachedCallLlmAttachmentText {
+  version: 1;
+  kind: 'text';
+  content: string;
+  filename: string;
+  maskedFilename: string;
+  bytes: number;
+}
+
+interface CachedCallLlmAttachmentImage {
+  version: 1;
+  kind: 'image';
+  data: string;
+  mimeType: string;
+  bytes: number;
+}
+
+type CachedCallLlmAttachment = CachedCallLlmAttachmentText | CachedCallLlmAttachmentImage;
+
+export interface PrepareCallLlmAttachmentOptions {
+  sessionPath?: string;
+  getImageModel?: () => string | undefined;
+  maskText?: (text: string) => Promise<string>;
+  maskImage?: MaskImageFn;
+  allowedAttachmentRoots?: readonly string[];
+  /** Present means prepared parts may be cached; absent keeps the cache off. */
+  getMaskingFingerprint?: () => string;
+  /** Whether the display filename goes through `maskText` too (the shared pipeline does). */
+  maskFilename?: boolean;
+}
+
+function callLlmAttachmentCachePath(sessionPath: string, key: string): string {
+  return path.join(sessionPath, 'threads', 'prepared', 'call-llm', `${key}.json`);
+}
+
+function callLlmAttachmentCacheTarget(
+  input: string | AttachmentInput,
+  options: PrepareCallLlmAttachmentOptions,
+): { sessionPath: string; key: string } | undefined {
+  if (!options.getMaskingFingerprint || !options.sessionPath || !existsSync(options.sessionPath)) {
+    return undefined;
+  }
+  const attachment: AttachmentInput = typeof input === 'string' ? { path: input } : input;
+  let filePath = attachment.path;
+  if (filePath && !path.isAbsolute(filePath) && !filePath.startsWith('~')) {
+    filePath = path.resolve(options.sessionPath, filePath);
+  }
+  let stats;
+  try {
+    stats = statSync(filePath);
+  } catch {
+    return undefined;
+  }
+  if (stats.isDirectory()) return undefined;
+  try {
+    const key = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'call-llm/attachment/v1',
+          options.sessionPath,
+          filePath,
+          `${stats.size}:${Math.round(stats.mtimeMs)}`,
+          attachment.startLine ?? null,
+          attachment.endLine ?? null,
+          options.getMaskingFingerprint(),
+          options.maskFilename === true,
+          options.allowedAttachmentRoots ?? [],
+        ]),
+      )
+      .digest('hex');
+    return { sessionPath: options.sessionPath, key };
+  } catch {
+    return undefined;
+  }
+}
+
+function isCachedCallLlmAttachment(value: unknown): value is CachedCallLlmAttachment {
+  if (!value || typeof value !== 'object') return false;
+  const entry = value as Partial<CachedCallLlmAttachment>;
+  if (entry.version !== 1) return false;
+  if (entry.kind === 'text') {
+    return (
+      typeof entry.content === 'string' &&
+      typeof entry.filename === 'string' &&
+      typeof entry.maskedFilename === 'string' &&
+      typeof entry.bytes === 'number'
+    );
+  }
+  if (entry.kind === 'image') {
+    return (
+      typeof entry.data === 'string' &&
+      typeof entry.mimeType === 'string' &&
+      typeof entry.bytes === 'number'
+    );
+  }
+  return false;
+}
+
+async function readCachedCallLlmAttachment(
+  sessionPath: string,
+  key: string,
+): Promise<CachedCallLlmAttachment | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(
+      await readFile(callLlmAttachmentCachePath(sessionPath, key), 'utf8'),
+    );
+    return isCachedCallLlmAttachment(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeCachedCallLlmAttachment(
+  sessionPath: string,
+  key: string,
+  entry: CachedCallLlmAttachment,
+): Promise<void> {
+  try {
+    const target = callLlmAttachmentCachePath(sessionPath, key);
+    await mkdir(path.dirname(target), { recursive: true });
+    const temp = `${target}.${process.pid}.${randomBytes(3).toString('hex')}.tmp`;
+    await writeFile(temp, JSON.stringify(entry), 'utf8');
+    await rename(temp, target);
+  } catch {
+    // A cache is an optimisation: never fail the call because it could not be written.
+  }
+}
+
+/**
+ * Read, normalise and mask one `call_llm` attachment, reusing the prepared result for the same
+ * file and media inputs.
+ *
+ * The second independent question about the same attachment should neither pay HEIC conversion
+ * and masking again nor risk a byte changing in front of the question: the cached entry is the
+ * exact content that went out the first time, so the provider's prefix cache still matches.
+ * Only valid when the caller named its masking settings; the mapping lives under the session's
+ * `threads/prepared/` folder and follows the same bundle/watch exclusions as the thread store.
+ */
+export async function prepareCallLlmAttachment(
+  input: string | AttachmentInput,
+  index: number,
+  options: PrepareCallLlmAttachmentOptions,
+): Promise<PreparedCallLlmAttachment> {
+  const target = callLlmAttachmentCacheTarget(input, options);
+  if (target) {
+    const cached = await readCachedCallLlmAttachment(target.sessionPath, target.key);
+    if (cached) {
+      if (cached.kind === 'image') {
+        if (!options.getImageModel?.()) return { type: 'image-not-supported' };
+        return { type: 'image', data: cached.data, mimeType: cached.mimeType, bytes: cached.bytes };
+      }
+      return {
+        type: 'text',
+        content: cached.content,
+        filename: cached.filename,
+        maskedFilename: cached.maskedFilename,
+        bytes: cached.bytes,
+      };
+    }
+  }
+
+  const result = await processAttachment(input, index, options.sessionPath, options.allowedAttachmentRoots);
+  if (result.type === 'error') return result;
+
+  if (result.type === 'image') {
+    if (!options.getImageModel?.()) return { type: 'image-not-supported' };
+    const masked = options.maskImage
+      ? await options.maskImage(result.base64, result.mediaType)
+      : { data: result.base64, mimeType: result.mediaType };
+    if (target) {
+      await writeCachedCallLlmAttachment(target.sessionPath, target.key, {
+        version: 1,
+        kind: 'image',
+        data: masked.data,
+        mimeType: masked.mimeType,
+        bytes: result.bytes,
+      });
+    }
+    return { type: 'image', data: masked.data, mimeType: masked.mimeType, bytes: result.bytes };
+  }
+
+  const content = options.maskText ? await options.maskText(result.content) : result.content;
+  const maskedFilename =
+    options.maskFilename && options.maskText
+      ? await options.maskText(result.filename)
+      : result.filename;
+  if (target) {
+    await writeCachedCallLlmAttachment(target.sessionPath, target.key, {
+      version: 1,
+      kind: 'text',
+      content,
+      filename: result.filename,
+      maskedFilename,
+      bytes: result.bytes,
+    });
+  }
+  return { type: 'text', content, filename: result.filename, maskedFilename, bytes: result.bytes };
 }

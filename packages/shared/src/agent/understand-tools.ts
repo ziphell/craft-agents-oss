@@ -21,8 +21,9 @@ import type { LlmQueryFn } from './llm-tool.ts';
  * feeds the JSON Schema), and the SDK takes zod v4. The two describe the same fields.
  */
 const UnderstandToolShape = {
-  path: z.union([z.string(), z.array(z.string()).max(20)]).describe('What to read: one recording or image, or up to 20 images. Relative paths count from the conversation folder; a recording or audio file is one per call.'),
+  path: z.union([z.string(), z.array(z.string()).max(20)]).optional().describe('What to read: one recording or image, or up to 20 images. Relative paths count from the conversation folder; a recording or audio file is one per call. Omit on a follow-up that names a thread.'),
   prompt: z.string().describe('The question to answer about the recording.'),
+  thread: z.string().min(1).optional().describe('Handle of an earlier answer (the "— thread …" footer) to ask a follow-up about the same recording or images from that turn onward. Pass it when the new question needs the earlier context — the prior answer, or the media already read in that thread; pass an earlier handle to branch from that answer, leaving other branches unchanged. A thread replays the whole earlier conversation and can hit the request-size limit, so omit `thread` when the question needs none of it (repeat path instead). Omit path and the media options on a follow-up.'),
   mode: z.enum(['auto', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
     .describe('Name the route; omit for auto — the highest-fidelity route the settings allow.'),
   sampling: z.enum(['auto', 'changes', 'timeline']).optional()
@@ -124,7 +125,8 @@ export function createUnderstandTools(options: UnderstandToolOptions) {
           });
           try {
             const result = await executeUnderstandTool({
-              path: args.path,
+              ...(args.path !== undefined ? { path: args.path } : {}),
+              ...(args.thread ? { thread: args.thread } : {}),
               prompt: args.prompt,
               ...(args.frames !== undefined ? { frames: args.frames } : {}),
               ...(args.audio !== undefined ? { audio: args.audio } : {}),
