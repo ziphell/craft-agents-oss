@@ -1,5 +1,5 @@
 /**
- * The preview's sound — OpenReel's `RealtimeAudioGraph`, over our document.
+ * The preview's sound — OpenReel's `RealtimeAudioGraph`, over a timeline document.
  *
  * Nothing is played by a media element. Every sounding clip is decoded once into an `AudioBuffer`,
  * then a `AudioBufferSourceNode` is scheduled ahead of the clock, exactly like the exporter mixes
@@ -18,7 +18,12 @@
  *   a parameter write, not a re-schedule.
  *
  * The graph owns no time. It asks `MasterTimelineClock` for the moment and the `AudioContext` for
- * the moment to start at.
+ * the moment to start at. Before a transport starts, callers `await prepare()` so the clips about
+ * to sound are decoded: starting the clock first would let it run past a cold decode and skip the
+ * head of those clips.
+ *
+ * Shared by the NLE preview and the browser timeline preview (`timeline-runtime.js`) so both hear
+ * the document the same way the exporter renders it.
  */
 
 import {
@@ -29,17 +34,17 @@ import {
   type EditClip,
   type EditDocument,
   type EditTrack,
-} from '@craft-agent/shared/timeline/document'
-import { resolveOverlayVolume } from '@craft-agent/shared/timeline/overlay'
-import type { AudioEffect } from '@craft-agent/shared/timeline/audio-effects'
+} from '../document.ts'
+import { resolveOverlayVolume } from '../overlay.ts'
+import type { AudioEffect } from '../audio-effects.ts'
 import {
   audioRms,
   gateWindowCurve,
   noiseGateCurve,
   normalizationGain,
-} from '@craft-agent/shared/timeline/audio-mastering'
-import { createAudioEffectChain, type AudioEffectChain } from '@craft-agent/shared/timeline/audio-effects-web'
-import type { MasterTimelineClock } from './master-clock'
+} from '../audio-mastering.ts'
+import { createAudioEffectChain, type AudioEffectChain } from '../audio-effects-web.ts'
+import type { MasterTimelineClock } from './master-clock.ts'
 
 const IMAGE = /\.(png|jpe?g|webp|gif|avif|bmp|tiff?)$/i
 
@@ -198,6 +203,28 @@ export class RealtimeAudioGraph {
     if (restart && this.playing) this.lastScheduled = Math.min(this.lastScheduled, this.clock.time)
   }
 
+  /**
+   * Decode the sound the transport is about to need, so the first play does not skip a cold head.
+   *
+   * Only the clips that overlap the look-ahead from the clock's current moment are awaited; long
+   * sources are fetched and decoded in the background by `apply()`, and one that is still decoding
+   * when it starts later joins at the current moment like any late source.
+   */
+  async prepare(): Promise<void> {
+    if (!this.doc) return
+    const now = this.clock.time
+    const until = now + LOOK_AHEAD
+    const pending: Promise<AudioBuffer | null>[] = []
+    for (const item of this.itemsOf(this.doc).values()) {
+      if (item.start > until || item.start + item.duration <= now) continue
+      if (this.buffers.has(item.src)) continue
+      this.ensureBuffer(item.src)
+      const decoding = this.decoding.get(item.src)
+      if (decoding) pending.push(decoding)
+    }
+    if (pending.length > 0) await Promise.all(pending)
+  }
+
   /** Start scheduling from the clock's current moment. The clock must already be running. */
   play(): void {
     if (this.playing) return
@@ -297,7 +324,9 @@ export class RealtimeAudioGraph {
 
     // How much of the source is still playable at this rate, in timeline seconds.
     const playable = Math.min(remaining, (buffer.duration - sourceOffset) / item.speed)
-    const startAt = this.context.currentTime + Math.max(0, item.start - now)
+    // Anchored to the transport rather than `currentTime`: the clock may still be inside its start
+    // lead, and the source must begin exactly when the transport reaches its moment.
+    const startAt = this.clock.contextTimeOf(Math.max(now, item.start))
     source.start(startAt, sourceOffset)
     source.stop(startAt + playable)
     if (gate && info) {
@@ -338,7 +367,7 @@ export class RealtimeAudioGraph {
     const { item, gain } = entry
     const now = this.clock.time
     const offset = clampOffset(now - item.start, item.duration)
-    const at = this.context.currentTime + Math.max(0, item.start - now)
+    const at = this.clock.contextTimeOf(Math.max(now, item.start))
     gain.gain.cancelScheduledValues(at)
     gain.gain.setValueAtTime(item.gainAt(offset), at)
     for (const point of item.points) {

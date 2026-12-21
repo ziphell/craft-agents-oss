@@ -8,8 +8,9 @@ const readRuntime = (file: string) =>
 
 /** Size budgets kept in CI so runtime bloat or an accidental Three import fails a test. */
 const RUNTIME_MAX_BYTES = 150_000
-// 46 KB: the native video playback path and latest-frame scheduling added ~0.4 KB gzip.
-const RUNTIME_MAX_GZIP_BYTES = 46_000
+// 49 KB: the shared WebAudio preview graph + clock (decoded buffers, schedules ahead) and the
+// element fallback kept for `file://` pages, where fetch cannot decode neighbouring media.
+const RUNTIME_MAX_GZIP_BYTES = 49_000
 const THREE_MAX_BYTES = 900_000
 const THREE_MAX_GZIP_BYTES = 220_000
 
@@ -20,8 +21,11 @@ describe('timeline-runtime.js bundle', () => {
     expect(code).toContain('__timeline')
     // Reads the raw timeline markup from the `<script type="text/tlml">` block, not the DOM tree.
     expect(code).toContain('text/tlml')
-    // Plays sound through hidden <audio> elements (and the clip tone chain when one is set).
+    // Sound is scheduled as decoded buffers against `AudioContext.currentTime` (with the clip tone
+    // chain when one is set); only the `file://` fallback still uses hidden <audio> elements.
     expect(code).toContain('playbackRate')
+    expect(code).toContain('createBufferSource')
+    expect(code).toContain('createMediaElementSource')
     // Normalize measures the decoded buffer; denoise gates with the measured curve, with live fallbacks.
     expect(code).toContain('decodeAudioData')
     expect(code).toContain('createScriptProcessor')

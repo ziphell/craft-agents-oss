@@ -32,6 +32,8 @@ import {
   noiseGateCurve,
   normalizationGain,
 } from '../audio-mastering.ts'
+import { MasterTimelineClock, PLAY_START_LEAD } from '../preview/master-clock.ts'
+import { RealtimeAudioGraph } from '../preview/realtime-audio-graph.ts'
 
 export interface TimelineHandle {
   readonly doc: EditDocument
@@ -266,24 +268,20 @@ interface AudioEntry {
   rmsBuffer?: Float32Array<ArrayBuffer>
 }
 
-/** One hidden `<audio>` per sounding source, kept in step with the timeline clock. */
-class AudioBank {
+/**
+ * One hidden `<audio>` per sounding source, kept in step with the timeline clock.
+ *
+ * Only used for a `file://` page, where the browser refuses `fetch` on neighbouring files and so
+ * the WebAudio graph cannot decode them. Served pages (app browser, hub, preview cards) decode
+ * into buffers through `RealtimeAudioGraph`.
+ */
+class MediaElementAudioBank {
   private readonly entries = new Map<string, AudioEntry>()
   private readonly mastered = new Map<string, MasteredInfo | 'pending' | 'failed'>()
-  private ctx: AudioContext | null = null
+  constructor(private readonly ctx: AudioContext) {}
 
-  private context(): AudioContext | null {
-    if (this.ctx) return this.ctx
-    const Ctor =
-      window.AudioContext ??
-      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
-    if (!Ctor) return null
-    try {
-      this.ctx = new Ctor()
-      return this.ctx
-    } catch {
-      return null
-    }
+  private context(): AudioContext {
+    return this.ctx
   }
 
   /**
@@ -525,6 +523,55 @@ class AudioBank {
   }
 }
 
+/**
+ * The `file://` fallback engine: element-backed sound following the shared clock.
+ *
+ * Same interface as `RealtimeAudioGraph` so the transport does not know which one is running.
+ */
+class ElementAudioEngine {
+  private readonly bank: MediaElementAudioBank
+  private stop: (() => void) | null = null
+  private prefetched = false
+
+  constructor(
+    context: AudioContext,
+    private readonly clock: MasterTimelineClock,
+    private readonly sourcesAt: (time: number) => AudioSource[],
+    private readonly masteredUrls: ReadonlySet<string>,
+  ) {
+    this.bank = new MediaElementAudioBank(context)
+  }
+
+  async prepare(): Promise<void> {
+    if (this.prefetched) return
+    this.prefetched = true
+    if (this.masteredUrls.size > 0) this.bank.prefetch([...this.masteredUrls])
+  }
+
+  play(): void {
+    if (this.stop) return
+    this.bank.sync(this.sourcesAt(this.clock.time), true)
+    this.stop = this.clock.subscribe((time, running) => {
+      if (running) this.bank.sync(this.sourcesAt(time), true)
+    })
+  }
+
+  pause(): void {
+    this.stop?.()
+    this.stop = null
+    this.bank.pauseAll()
+  }
+
+  seek(_time: number): void {
+    // The next clock frame moves each element to the new place (drift > 0.25 s).
+    if (this.stop) this.bank.sync(this.sourcesAt(this.clock.time), true)
+  }
+
+  dispose(): void {
+    this.pause()
+  }
+}
+
 function boot(): void {
   // The source lives verbatim in a `<script type="text/tlml">` block: bare `<track>` is a void
   // HTML element and `<clip/>` is not, so DOM markup would be rewritten before we could read it.
@@ -685,7 +732,13 @@ function boot(): void {
     }
   }
 
-  const audios = new AudioBank()
+  /**
+   * The transport's clock is the audio context's own time, the same clock the NLE preview reads:
+   * picture and scheduled sound are two projections of one number, so they cannot drift.
+   */
+  const clock = new MasterTimelineClock()
+  clock.setLimit(duration)
+  /** Element-backed sound inputs, used only by the `file://` fallback engine. */
   const audioSourcesAt = (time: number): AudioSource[] => {
     const active: AudioSource[] = []
     for (const track of doc.tracks) {
@@ -720,8 +773,8 @@ function boot(): void {
     return active
   }
 
-  // Normalize/denoise sources are decoded on the first play, not on mount: a card that only
-  // shows its first frame should not fetch and decode every audio file behind it.
+  // Normalize/denoise sources for the element fallback decode on the first play; the WebAudio
+  // graph decodes every sounding source into a buffer on mount (through `apply` below).
   const masteredUrls = new Set<string>()
   for (const track of doc.tracks) {
     for (const clip of track.clips) {
@@ -729,6 +782,16 @@ function boot(): void {
       if (tone && (tone.normalize === true || tone.denoise === true)) masteredUrls.add(urlOf(clip.src))
     }
   }
+
+  /**
+   * Sound runs through the same decoded-buffer graph the NLE preview and the exporter use. A
+   * `file://` page cannot `fetch` its neighbour files, so only there the elements stay.
+   */
+  const audio: RealtimeAudioGraph | ElementAudioEngine =
+    location.protocol === 'file:'
+      ? new ElementAudioEngine(clock.context, clock, audioSourcesAt, masteredUrls)
+      : new RealtimeAudioGraph(clock)
+  if (audio instanceof RealtimeAudioGraph) audio.apply(doc, urlOf)
 
   const videos = new VideoBank()
   const pictureOf = async (clip: RenderClip, local: number): Promise<Picture | null> => {
@@ -842,16 +905,14 @@ function boot(): void {
 
   let current = 0
   let playing = false
+  /** Bumped on every play/pause so a start still waiting for buffers cannot start a newer stop. */
+  let startToken = 0
   let chain: Promise<void> = Promise.resolve()
-  let rafId: number | null = null
-  let playFrom = 0
-  let playStartedAt = 0
   /** True while the scrubber is being dragged: its thumb follows the pointer, not drawn frames. */
   let scrubbing = false
   /** The newest time asked to be drawn (play tick or scrubber); a fast stream coalesces to it. */
   let pendingTime: number | null = null
   let drawScheduled = false
-  let masteredPrefetched = false
   let lastHashWrite = 0
   /** Set when a scrub is released so the last drained frame writes the hash even inside its throttle. */
   let forceFinalHash = false
@@ -904,8 +965,6 @@ function boot(): void {
       videos.endFrame()
     }
     current = time
-    // During playback the wall-clock tick keeps audio in step; drawing only refreshes the picture.
-    if (!playing) audios.sync(audioSourcesAt(time), false)
     updateUi()
     const final = forceFinalHash && !playing && !scrubbing && pendingTime === null
     writeHash(time, final)
@@ -946,47 +1005,54 @@ function boot(): void {
   }
 
   const stopPlay = (): void => {
+    startToken += 1
     playing = false
     pendingTime = null
-    audios.pauseAll()
+    audio.pause()
     videos.pauseAll()
-    if (rafId !== null) cancelAnimationFrame(rafId)
-    rafId = null
+    clock.pause()
     playButton.textContent = '▶'
     updateUi()
     writeHash(current, true)
   }
 
-  const tick = (): void => {
-    if (!playing) return
-    const elapsed = (performance.now() - playStartedAt) / 1000
-    const next = playFrom + elapsed
-    if (next >= duration) {
-      const done = () => {
-        if (playing) stopPlay()
-      }
-      void scheduleDraw(duration).then(done, done)
-      return
-    }
-    audios.sync(audioSourcesAt(next), true)
-    void scheduleDraw(next)
-    rafId = requestAnimationFrame(tick)
-  }
-
   const startPlay = (): void => {
     if (playing || duration <= 0) return
     scrubbing = false
+    const from = current >= duration - 1e-3 ? 0 : current
+    clock.seek(from)
     playing = true
+    const token = ++startToken
     playButton.textContent = '⏸'
-    playFrom = current >= duration - 1e-3 ? 0 : current
-    playStartedAt = performance.now()
-    if (!masteredPrefetched && masteredUrls.size > 0) {
-      masteredPrefetched = true
-      audios.prefetch([...masteredUrls])
-    }
-    audios.sync(audioSourcesAt(playFrom), true)
-    rafId = requestAnimationFrame(tick)
+    void (async () => {
+      try {
+        // Warm the sound before the transport moves: a cold decode must not eat the cut's head.
+        await audio.prepare()
+        if (!playing || token !== startToken) return
+        await clock.play(PLAY_START_LEAD)
+        if (!playing) {
+          clock.pause()
+          return
+        }
+        if (token !== startToken) return
+        audio.play()
+      } catch {
+        if (token === startToken) stopPlay()
+      }
+    })()
   }
+
+  // The clock is the transport: its frames draw the picture, and stopping at the cut's end (or on
+  // a pause) is where playback unwinds.
+  clock.subscribe((time, running) => {
+    if (running) {
+      void scheduleDraw(time)
+      return
+    }
+    if (!playing) return
+    // The clock stopped itself at the end of the cut; paint the last frame, then unwind.
+    void scheduleDraw(time).then(() => stopPlay())
+  })
 
   playButton.addEventListener('click', () => {
     if (playing) stopPlay()
@@ -1052,7 +1118,14 @@ function boot(): void {
       return playing
     },
     applyFrame: (frame: number) => enqueue(() => drawAt(frame / fps)),
-    seek: (seconds: number) => enqueue(() => drawAt(seconds)),
+    seek: (seconds: number) => {
+      const target = clampTime(seconds)
+      if (playing) {
+        clock.seek(target)
+        audio.seek(target)
+      }
+      return enqueue(() => drawAt(target))
+    },
     play: startPlay,
     pause: stopPlay,
   }

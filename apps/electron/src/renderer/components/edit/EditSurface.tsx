@@ -241,8 +241,8 @@ import { BUILTIN_MOTION_IDS, builtinMotionSource } from '@craft-agent/shared/tim
 import { MotionHost, type MotionComponentSource } from '@craft-agent/shared/timeline/motion-host'
 import { MotionSandbox } from './motion-sandbox'
 import type { MotionFrameSource } from '@craft-agent/shared/timeline/canvas-compositor'
-import { MasterTimelineClock } from './preview/master-clock'
-import { RealtimeAudioGraph } from './preview/audio-graph'
+import { MasterTimelineClock, PLAY_START_LEAD } from '@craft-agent/shared/timeline/preview/master-clock'
+import { RealtimeAudioGraph } from '@craft-agent/shared/timeline/preview/realtime-audio-graph'
 import {
   createPlayheadStore,
   PlayheadMarker,
@@ -2103,6 +2103,8 @@ export function EditSurface({
    * scheduling against the clock, the same tone chain the exporter builds.
    */
   const audio = React.useMemo(() => new RealtimeAudioGraph(clock), [clock])
+  const playingRef = React.useRef(false)
+  playingRef.current = playing
   const playheadRef = React.useRef(0)
   playheadRef.current = playhead
   const seekPlayhead = React.useCallback(
@@ -3168,14 +3170,33 @@ export function EditSurface({
   }, [audio, doc, urlOf])
 
   React.useEffect(() => {
-    if (playing) {
-      void clock
-        .play()
-        .then(() => clock.playing && audio.play())
-        .catch(() => setPlaying(false))
-    } else {
+    if (!playing) {
       audio.pause()
       clock.pause()
+      return
+    }
+    let cancelled = false
+    void (async () => {
+      try {
+        // Decode what the first look-ahead needs before the clock moves: a cold decode must not
+        // let the playhead run past the head of the sound.
+        await audio.prepare()
+        if (cancelled) return
+        await clock.play(PLAY_START_LEAD)
+        if (cancelled) {
+          // The click was cancelled (or restarted) while the context was resuming.
+          if (!playingRef.current) clock.pause()
+          return
+        }
+        if (!clock.playing) return
+        audio.play()
+      } catch {
+        if (!cancelled) setPlaying(false)
+        else if (!playingRef.current) clock.pause()
+      }
+    })()
+    return () => {
+      cancelled = true
     }
   }, [audio, clock, playing])
 

@@ -248,6 +248,14 @@
     },
     "./timeline/runtime/timeline-runtime.js": "./src/timeline/runtime/timeline-runtime.js",
     "./timeline/runtime/timeline-three.js": "./src/timeline/runtime/timeline-three.js",
+    "./timeline/preview/master-clock": {
+      "types": "./src/timeline/preview/master-clock.ts",
+      "import": "./src/timeline/preview/master-clock.ts"
+    },
+    "./timeline/preview/realtime-audio-graph": {
+      "types": "./src/timeline/preview/realtime-audio-graph.ts",
+      "import": "./src/timeline/preview/realtime-audio-graph.ts"
+    },
     "./timeline/preview-host": {
       "types": "./src/timeline/preview-host.ts",
       "import": "./src/timeline/preview-host.ts"

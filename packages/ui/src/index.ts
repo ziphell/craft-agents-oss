@@ -91,6 +91,8 @@ export {
   MarkdownSpreadsheetBlock,
   MarkdownImageBlock,
   ImageCardStack,
+  AudioClipPlayer,
+  type AudioClipPlayerProps,
   type MarkdownProps,
   type RenderMode,
   TiptapMarkdownEditor,

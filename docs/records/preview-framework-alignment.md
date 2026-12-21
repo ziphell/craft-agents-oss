@@ -1,6 +1,6 @@
 # 预览框架：按 MiniMax / OpenReel 的节点逐个复刻
 
-> **状态：已实现。** 四个节点均已落地：`preview/master-clock.ts`、`audio-graph.ts`、`frame-source.ts`、`stage.tsx`；`canvas-compositor.ts` 已抽出并被预览与导出共用。本文是实施记录，不是待办计划。
+> **状态：已实现。** 四个节点均已落地：时钟与音频图在 `packages/shared/src/timeline/preview/{master-clock.ts,realtime-audio-graph.ts}`（NLE 预览与浏览器时间线预览共用），`frame-source.ts`、`stage.tsx` 在编辑器目录；`canvas-compositor.ts` 已抽出并被预览与导出共用。本文是实施记录，不是待办计划。
 
 
 ## Context
@@ -47,7 +47,7 @@
 
 ## 关键文件
 
-- 新增：`packages/shared/src/timeline/canvas-compositor.ts`；`apps/electron/src/renderer/components/edit/preview/{master-clock.ts,audio-graph.ts,frame-source.ts,stage.tsx}`
+- 新增：`packages/shared/src/timeline/canvas-compositor.ts`、`packages/shared/src/timeline/preview/{master-clock.ts,realtime-audio-graph.ts}`；`apps/electron/src/renderer/components/edit/preview/{frame-source.ts,stage.tsx}`
 - 改造：[EditSurface.tsx](file:///c:/Users/Ryan/code/craft-agents-oss/apps/electron/src/renderer/components/edit/EditSurface.tsx)、[edit-export-page.ts](file:///c:/Users/Ryan/code/craft-agents-oss/apps/electron/src/main/edit-export-page.ts)
 - 复用：`packages/shared/src/timeline/{document,overlay,effects,audio-effects-web}.ts`、`apps/electron/src/renderer/lib/media-url.ts`
 

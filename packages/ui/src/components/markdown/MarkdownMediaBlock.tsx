@@ -35,6 +35,7 @@ import { cn } from '../../lib/utils'
 import { mediaUrl } from '../../lib/media-url'
 import { useInView } from '../../hooks/useInView'
 import { CodeBlock } from './CodeBlock'
+import { AudioClipPlayer } from './AudioClipPlayer'
 import { parseMarkdownPreviewSpec, normalizePreviewItems } from './markdown-preview-helpers'
 import { describeFileContextMenu, resolveMarkdownLinkTarget, type FileLinkClick, type FileOpenHandler } from './link-target'
 import { ItemNavigator } from '../overlay/ItemNavigator'
@@ -513,18 +514,14 @@ export function MarkdownMediaBlock({
           // Same height as the offscreen cover below: mounting and unmounting the player while
           // scrolling must not move the message, or the scroll position jumps under the reader.
           <div className="flex h-[120px] items-center px-3">
-            <audio
-              ref={mediaElementRef}
+            <AudioClipPlayer
               key={source}
-              src={source ?? undefined}
-              controls
-              controlsList="nodownload noremoteplayback"
-              preload="metadata"
-              className="w-full"
-              onLoadedMetadata={(event) => preparePlayback(event.currentTarget)}
-              onPlay={() => setIsPlaying(true)}
-              onPause={() => setIsPlaying(false)}
-              onEnded={() => setIsPlaying(false)}
+              src={source ?? ''}
+              initialTime={src ? savedPositions.current.get(src) ?? 0 : 0}
+              onPlayingChange={setIsPlaying}
+              onTimeChange={(seconds) => {
+                if (src) savedPositions.current.set(src, seconds)
+              }}
             />
           </div>
         )

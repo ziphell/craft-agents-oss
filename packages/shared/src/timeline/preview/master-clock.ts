@@ -9,9 +9,21 @@
  *
  * The clock is deliberately tiny: play / pause / seek / subscribe. Duration is a limit, not a
  * property — the document owns it, the clock only stops at it.
+ *
+ * `play(lead)` starts the transport a short lead ahead of now (see `PLAY_START_LEAD`): sources are
+ * scheduled at that anchor, so the first buffer has a scheduling margin instead of starting in the
+ * same tick the clock reads. While the lead runs, `time` holds at the starting moment.
  */
 
 export type ClockListener = (time: number, playing: boolean) => void
+
+/**
+ * How far ahead of the request the transport anchors its first step, in seconds.
+ *
+ * A `AudioBufferSourceNode.start()` at the exact `currentTime` of a timer callback can already be
+ * late by the callback's own latency; a short lead absorbs that without being heard as a delay.
+ */
+export const PLAY_START_LEAD = 0.05
 
 export class MasterTimelineClock {
   readonly context: AudioContext
@@ -29,7 +41,8 @@ export class MasterTimelineClock {
   /** The moment the timeline is at, in seconds. */
   get time(): number {
     if (!this.running) return this.offset
-    return Math.min(this.limit, this.offset + this.context.currentTime - this.startedAt)
+    const elapsed = Math.max(0, this.context.currentTime - this.startedAt)
+    return Math.min(this.limit, this.offset + elapsed)
   }
 
   get playing(): boolean {
@@ -41,12 +54,23 @@ export class MasterTimelineClock {
     this.limit = Math.max(0.1, seconds)
   }
 
-  async play(): Promise<void> {
+  /**
+   * The audio context moment at which the timeline reaches `timelineTime`, while running.
+   *
+   * Scheduling against this rather than `context.currentTime` keeps sources anchored to the same
+   * start moment as the transport — including the lead before the clock's first step.
+   */
+  contextTimeOf(timelineTime: number): number {
+    if (!this.running) return this.context.currentTime
+    return this.startedAt + (timelineTime - this.offset)
+  }
+
+  async play(leadSeconds = 0): Promise<void> {
     if (this.running) return
     if (this.context.state === 'suspended') await this.context.resume()
     // Replaying from the very end starts over, like every player.
     if (this.offset >= this.limit - 1e-6) this.offset = 0
-    this.startedAt = this.context.currentTime
+    this.startedAt = this.context.currentTime + Math.max(0, leadSeconds)
     this.running = true
     this.emit()
     this.tick()

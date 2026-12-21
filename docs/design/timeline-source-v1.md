@@ -148,11 +148,13 @@ Built from `packages/shared/src/timeline/runtime/index.ts` (esbuild IIFE, classi
   timeline origin; on a `file://` page they stay file URLs.
 - Sources: images via `Image`; videos via hidden `<video>` seeked to `clipSourceTime`; relative
   sources resolve against the page URL, `file://` URLs and Windows absolute paths are handled.
-- Sound: one hidden `<audio>` per sounding clip (volume, fades, automation, mute/solo, speed,
-  picture-in-picture sound) through the same tone chain as the panel; `normalize` measures the
-  decoded source's RMS and `denoise` gates with the measured curve via `audio-mastering.ts`. When
-  the browser refuses to decode a `file://` source, both fall back to live signal estimation /
-  a real-time expander with the same thresholds and attack/release.
+- Sound: served pages decode each sounding source into an `AudioBuffer` and schedule it against
+  `AudioContext.currentTime` through the shared preview graph (`timeline/preview/` — the same class
+  the NLE preview uses, volume, fades, automation, mute/solo, speed, picture-in-picture sound,
+  the same tone chain and mastering curves as the exporter). The transport waits for the buffers in
+  its look-ahead before starting the clock, so the first play does not skip a cold head. A
+  `file://` page cannot `fetch` its neighbours, so only there the sound stays on hidden `<audio>`
+  elements (with live estimation / real-time expander fallbacks for `normalize` / `denoise`).
 - `window.__timeline`: `doc`, `duration`, `fps`, `frameCount`, `time`, `playing`,
   `applyFrame(n)`, `seek(seconds)`, `play()`, `pause()`.
 - `#t=12.5` seeks on load and on `hashchange`; seeking writes the hash back.

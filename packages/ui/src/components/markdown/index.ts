@@ -15,6 +15,7 @@ export {
   type MarkdownMediaBlockProps,
   type MarkdownMediaKind,
 } from './MarkdownMediaBlock'
+export { AudioClipPlayer, type AudioClipPlayerProps } from './AudioClipPlayer'
 export { MarkdownImage, type MarkdownImageProps } from './MarkdownImage'
 export { MarkdownDocBlock, type MarkdownDocBlockProps } from './MarkdownDocBlock'
 export { MarkdownEditorPane, type MarkdownEditorPaneProps } from './MarkdownEditorPane'
