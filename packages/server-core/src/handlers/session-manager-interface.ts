@@ -100,6 +100,8 @@ export interface ISessionManager {
   setSessionThinkingLevel(sessionId: string, level: ThinkingLevel): void
   /** Set this conversation's masking override (the session layer). */
   setSessionMasking(sessionId: string, enabled: boolean | null): void
+  /** Stop masking work running under old settings after the workspace or a project changed them. */
+  abortWorkspaceMaskingWork?(workspaceRootPath: string): void
   updateWorkingDirectory(sessionId: string, path: string): void
   setSessionSources(sessionId: string, sourceSlugs: string[]): Promise<void>
   setSessionLabels(sessionId: string, labels: string[]): void

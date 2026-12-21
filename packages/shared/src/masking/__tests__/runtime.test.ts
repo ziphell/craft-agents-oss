@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { MaskingRuntime } from '../runtime.ts';
+import { createAbortError } from '../abort.ts';
 import { DEFAULT_MASKING_SETTINGS, type MaskingSettings } from '../settings.ts';
 import type { MaskCodec } from '../store.ts';
 import type { MaskMap } from '../types.ts';
@@ -132,5 +133,31 @@ describe('masking runtime', () => {
     }
     const ids = maps.map((m) => [...m.entries.keys()].sort().join(','));
     expect(new Set(ids).size).toBe(1);
+  });
+
+  it('rethrows an abort instead of turning it into a redacted field or refusal', async () => {
+    const controller = new AbortController();
+    // A model layer that is cancelled mid-detection by a settings change.
+    const abortingNer = {
+      detect: async (_text: string, options?: { signal?: AbortSignal }) => {
+        controller.abort(new Error('settings changed'));
+        throw createAbortError(options?.signal?.reason);
+      },
+    };
+    const runtime = await MaskingRuntime.open({ dir, settings: settings(), codec, ner: abortingNer });
+
+    await expect(
+      runtime.mask({ content: '联系 星云科技' }, { onFailure: 'redact', signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError', message: 'settings changed' });
+  });
+
+  it('rejects an already-aborted call before doing any work', async () => {
+    const runtime = await MaskingRuntime.open({ dir, settings: settings({ terms: ['星云科技'] }), codec });
+    const controller = new AbortController();
+    controller.abort(new Error('session deleted'));
+
+    await expect(
+      runtime.maskText('客户 星云科技', { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError', message: 'session deleted' });
   });
 });

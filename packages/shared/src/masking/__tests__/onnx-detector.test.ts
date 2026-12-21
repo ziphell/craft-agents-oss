@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { createOnnxDetector } from '../onnx-detector.ts';
+import { createOnnxDetector, defaultDetectorThreads } from '../onnx-detector.ts';
 import type { Detector } from '../detect.ts';
 
 // The committed weights, five levels up from packages/shared/src/masking/__tests__.
@@ -68,6 +68,16 @@ describe.skipIf(!available)('onnx detector', () => {
     expect(spans.some((s) => s.type === 'PER' && text.slice(s.start, s.end) === '周敏')).toBe(true);
   });
 
+  it('detects names in pure-English text too — no language gate', async () => {
+    // Regression: the encoder is Chinese-trained, but it still tags English names and
+    // organisations. A "no CJK → skip the model" shortcut would let these through unmasked.
+    const text = 'Contact: Alice Johnson, CEO of Acme Corporation.'
+    const spans = await detector.detect(text)
+    const found = spans.map((s) => [s.type, text.slice(s.start, s.end)] as const)
+    expect(found.some(([, value]) => value.includes('Alice Johnson'))).toBe(true)
+    expect(found.some(([, value]) => value.includes('Acme Corporation'))).toBe(true)
+  })
+
   it('documents the cliff: one wide pass loses the tail, which is why the budget is 128', async () => {
     // Measured on these weights: a name at the tail is found up to ~125 characters
     // from the chunk start and lost from ~166. The encoder was trained at 128 tokens
@@ -116,5 +126,122 @@ describe('chunk cache', () => {
     expect(again.length).toBeGreaterThan(0)
     // Warm, it is memo lookups plus offsets; cold it is tens of inferences.
     expect(warm).toBeLessThan(50)
+  })
+})
+
+describe('main-process guardrails', () => {
+  function fakeOrt() {
+    const state = { runs: 0, active: 0, maxActive: 0, delayMs: 0 }
+    const ort = {
+      InferenceSession: {
+        create: async () => ({
+          run: async (feeds: Record<string, { dims: number[] }>) => {
+            state.runs += 1
+            state.active += 1
+            state.maxActive = Math.max(state.maxActive, state.active)
+            if (state.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, state.delayMs))
+            state.active -= 1
+            const limit = feeds.input_ids!.dims[1]!
+            const width = 13
+            return { logits: { data: new Float32Array(limit * width), dims: [1, limit, width] } }
+          },
+        }),
+      },
+      Tensor: class {
+        constructor(
+          public type: string,
+          public data: unknown,
+          public dims: number[],
+        ) {}
+      },
+    }
+    return { ort, state }
+  }
+
+  it('derives a conservative default thread count from the machine', () => {
+    expect(defaultDetectorThreads(1)).toBe(1)
+    expect(defaultDetectorThreads(2)).toBe(1)
+    expect(defaultDetectorThreads(4)).toBe(1)
+    expect(defaultDetectorThreads(8)).toBe(2)
+    expect(defaultDetectorThreads(16)).toBe(2)
+    expect(defaultDetectorThreads(64)).toBe(2)
+  })
+
+  it('runs one detection at a time even when callers overlap', async () => {
+    const { ort, state } = fakeOrt()
+    state.delayMs = 15
+    const det = await createOnnxDetector({ modelDir: MODEL_DIR, ort: ort as never })
+    await Promise.all([
+      det.detect('甲方法定代表人周敏签署合同。'),
+      det.detect('乙方由欧阳明月负责对接杭州云栖。'),
+      det.detect('本合同由陈立言签署。'),
+    ])
+    expect(state.runs).toBeGreaterThanOrEqual(3)
+    expect(state.maxActive).toBe(1)
+  })
+
+  it('keeps a repeated prompt resident across more than 512 unique chunks', async () => {
+    const { ort, state } = fakeOrt()
+    const det = await createOnnxDetector({ modelDir: MODEL_DIR, ort: ort as never })
+    const prompt = '系统提示：甲方法定代表人周敏签署合同。'
+
+    await det.detect(prompt)
+    expect(state.runs).toBeGreaterThan(0)
+    const runsAfterPrompt = state.runs
+
+    // More unique chunks than the old 512-entry cache could hold.
+    for (let i = 0; i < 600; i += 1) {
+      await det.detect(`第${i}号记录由陈立言签署。`)
+    }
+    const runsBeforeRepeat = state.runs
+
+    await det.detect(prompt)
+    // The prompt's chunk is still cached: no new inference.
+    expect(state.runs).toBe(runsBeforeRepeat)
+    expect(runsAfterPrompt).toBeGreaterThan(0)
+  })
+
+  it('stops between chunks when its signal aborts', async () => {
+    const { ort, state } = fakeOrt()
+    const controller = new AbortController()
+    let firstRun = true
+    const abortingOrt = {
+      InferenceSession: {
+        create: async () => ({
+          run: async (feeds: Record<string, { dims: number[] }>) => {
+            state.runs += 1
+            if (firstRun) {
+              firstRun = false
+              controller.abort(new Error('settings changed'))
+            }
+            const limit = feeds.input_ids!.dims[1]!
+            const width = 13
+            return { logits: { data: new Float32Array(limit * width), dims: [1, limit, width] } }
+          },
+        }),
+      },
+      Tensor: ort.Tensor,
+    }
+    const det = await createOnnxDetector({ modelDir: MODEL_DIR, ort: abortingOrt as never })
+    const text = Array.from({ length: 20 }, (_, i) => `第${i}条记录由陈立言签署合同并提交审批。`).join('\n')
+
+    await expect(det.detect(text, { signal: controller.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+      message: 'settings changed',
+    })
+    // Stopped at the next chunk boundary instead of processing the remaining ones.
+    expect(state.runs).toBe(1)
+  })
+
+  it('rejects an already-aborted call without running a chunk', async () => {
+    const { ort, state } = fakeOrt()
+    const det = await createOnnxDetector({ modelDir: MODEL_DIR, ort: ort as never })
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(
+      det.detect('甲方法定代表人周敏签署合同。', { signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(state.runs).toBe(0)
   })
 })

@@ -18,6 +18,8 @@ export {
 
 export { allocateId, DEFAULT_ID_LENGTH, deriveId } from './ids.ts';
 
+export { createAbortError, isAbortError, throwIfAborted } from './abort.ts';
+
 export { containsPlaceholder, maskText, unmaskText, type MaskResult, type UnmaskResult } from './mask.ts';
 export { restoreValues, type RestoreResult } from './restore.ts';
 
@@ -30,6 +32,7 @@ export {
   luhn,
   plausibleIdCard,
   regexDetector,
+  type DetectOptions,
   type Detector,
   type SyncDetector,
 } from './detect.ts';
@@ -71,7 +74,7 @@ export {
 
 export { maskingCodec } from './codec.ts';
 
-export { MaskingRuntime, type MaskingRuntimeOptions } from './runtime.ts';
+export { MaskingRuntime, type MaskingRuntimeOptions, type MaskingCallOptions } from './runtime.ts';
 
 export { pickModelDir, piiModelCandidates, resolvePiiModelDir } from './model-dir.ts';
 

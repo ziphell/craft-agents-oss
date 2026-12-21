@@ -16,6 +16,7 @@
  */
 import { detectWithLayers, type DetectorLayer, type DroppedSpan, type MergedSpan } from './compose.ts';
 import { regexDetector, type Detector } from './detect.ts';
+import { throwIfAborted } from './abort.ts';
 import { maskText } from './mask.ts';
 import { proseRanges } from './prose.ts';
 import { termsDetector, type RejectedTerm } from './terms.ts';
@@ -35,6 +36,8 @@ export interface MaskPipelineOptions {
   ner?: Detector;
   /** Replaces the default `[regex, terms, ner]` composition entirely. */
   detectors?: readonly DetectorLayer[];
+  /** Stops long detection between chunks; rejects with an `AbortError`. */
+  signal?: AbortSignal;
 }
 
 export interface MaskPipelineResult {
@@ -79,6 +82,7 @@ export async function maskForRequest(
   options: MaskPipelineOptions = {},
 ): Promise<MaskPipelineResult> {
   const map: MaskMap = options.map ?? { salt: options.salt ?? new Uint8Array(32), entries: new Map() };
+  const detectOptions = options.signal ? { signal: options.signal } : undefined;
 
   // Built once: the rejected terms belong to the list, not to a text, and rebuilding the
   // detector (which re-normalises every term) for every string was pure duplication.
@@ -99,7 +103,8 @@ export async function maskForRequest(
   const dropped: DroppedSpan[] = [];
   const merged: MergedSpan[] = [];
   for (const [start, end] of proseRanges(text)) {
-    const layerResult = await detectWithLayers(text.slice(start, end), layers);
+    throwIfAborted(options.signal);
+    const layerResult = await detectWithLayers(text.slice(start, end), layers, detectOptions);
     spans.push(...layerResult.spans.map((s) => ({ ...s, start: s.start + start, end: s.end + start })));
     dropped.push(...layerResult.dropped.map((d) => ({ ...d, span: { ...d.span, start: d.span.start + start, end: d.span.end + start } })));
     merged.push(
@@ -128,6 +133,7 @@ export async function maskForRequest(
   // A disabled type is not a residual — the person asked for it to stay readable.
   const residual: Span[] = [];
   for (const [start, end] of proseRanges(maskResult.text)) {
+    throwIfAborted(options.signal);
     for (const span of regexDetector.detect(maskResult.text.slice(start, end))) {
       if (!allowed.has(span.type as MaskableEntityType)) continue;
       residual.push({ ...span, start: span.start + start, end: span.end + start });

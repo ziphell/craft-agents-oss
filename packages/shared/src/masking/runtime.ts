@@ -22,6 +22,12 @@ import { MaskStore, type MaskCodec } from './store.ts';
 import { restoreValues, type RestoreResult } from './restore.ts';
 import type { MaskingSettings } from './settings.ts';
 import type { MaskMap } from './types.ts';
+import { throwIfAborted } from './abort.ts';
+
+/** Options for one runtime call; `signal` cancels long masking between chunks. */
+export interface MaskingCallOptions {
+  signal?: AbortSignal;
+}
 
 export interface MaskingRuntimeOptions {
   /** The session directory that holds `masking.map` — `sessions/<id>`. */
@@ -75,8 +81,14 @@ export class MaskingRuntime {
   }
 
   /** One string (a system prompt, a tool result) with the full stack. */
-  async maskText(text: string): Promise<MaskPipelineResult> {
-    const result = await maskForRequest(text, { ...this.layers(), map: this.store.map });
+  async maskText(text: string, options?: MaskingCallOptions): Promise<MaskPipelineResult> {
+    throwIfAborted(options?.signal);
+    const result = await maskForRequest(text, {
+      ...this.layers(),
+      map: this.store.map,
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    throwIfAborted(options?.signal);
     await this.commit(result.map);
     return result;
   }
@@ -88,14 +100,20 @@ export class MaskingRuntime {
    * line for a single image. The results keep their order so the caller can zip them back
    * to the boxes they came from.
    */
-  async maskLines(texts: readonly string[]): Promise<MaskPipelineResult[]> {
+  async maskLines(texts: readonly string[], options?: MaskingCallOptions): Promise<MaskPipelineResult[]> {
     const results: MaskPipelineResult[] = [];
     let map = this.store.map;
     for (const text of texts) {
-      const result = await maskForRequest(text, { ...this.layers(), map });
+      throwIfAborted(options?.signal);
+      const result = await maskForRequest(text, {
+        ...this.layers(),
+        map,
+        ...(options?.signal ? { signal: options.signal } : {}),
+      });
       map = result.map;
       results.push(result);
     }
+    throwIfAborted(options?.signal);
     if (results.length > 0) await this.commit(map);
     return results;
   }
@@ -109,8 +127,9 @@ export class MaskingRuntime {
    */
   async mask<T>(
     payload: T,
-    options: { onFailure?: 'refuse' | 'redact'; unknownKeys?: 'known' | 'full' } = {},
+    options: { onFailure?: 'refuse' | 'redact'; unknownKeys?: 'known' | 'full'; signal?: AbortSignal } = {},
   ): Promise<MaskPayloadResult<T>> {
+    throwIfAborted(options.signal);
     const result = await maskPayload(payload, {
       ...this.layers(),
       map: this.store.map,
@@ -121,7 +140,9 @@ export class MaskingRuntime {
       descriptions: 'skip',
       ...(options.unknownKeys ? { unknownKeys: options.unknownKeys } : {}),
       ...(options.onFailure ? { onFailure: options.onFailure } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
     });
+    throwIfAborted(options.signal);
     if (result.ok) await this.commit(result.masked.map);
     return result;
   }
@@ -151,7 +172,9 @@ export class MaskingRuntime {
    */
   async upgradeHistoryForMasking<T extends { role?: string; content?: string; toolResult?: string }>(
     messages: readonly T[],
+    options?: MaskingCallOptions,
   ): Promise<{ messages: T[]; detected: number; residual: number; report: NeutralizeReport }> {
+    throwIfAborted(options?.signal);
     const next = messages.map((message) => ({ ...message })) as T[]
     const targets: Array<{ index: number; field: 'content' | 'toolResult' }> = []
     next.forEach((message, index) => {
@@ -164,7 +187,10 @@ export class MaskingRuntime {
 
     let residual = 0
     if (targets.length > 0) {
-      const outcomes = await this.maskLines(targets.map((target) => next[target.index]![target.field] as string))
+      const outcomes = await this.maskLines(
+        targets.map((target) => next[target.index]![target.field] as string),
+        options,
+      )
       targets.forEach((target, index) => {
         const outcome = outcomes[index]
         if (!outcome) return

@@ -251,6 +251,9 @@ export function registerSettingsHandlers(
       config.defaults = config.defaults || {}
       config.defaults.masking = normalized.settings
       saveWorkspaceConfig(workspace.rootPath, config)
+      // Work already running under the old settings (a transcript upgrade, a save pass) would
+      // finish with answers nobody wants; stop it so the next pass re-reads these settings.
+      deps.sessionManager.abortWorkspaceMaskingWork?.(workspace.rootPath)
       return { ok: true, issues: normalized.issues }
     }
 

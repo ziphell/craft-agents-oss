@@ -25,8 +25,9 @@
  * `detectWithLayers` reports what was dropped, what was merged and by whom, so a
  * settings page can answer "why wasn't this masked" without guessing.
  */
-import type { Detector } from './detect.ts';
+import type { DetectOptions, Detector } from './detect.ts';
 import type { Span } from './types.ts';
+import { throwIfAborted } from './abort.ts';
 
 export interface DetectorLayer {
   /** Name used in the report and in the audit trail. */
@@ -88,13 +89,15 @@ const union = (earlier: Span, later: Span): Span => {
 export async function detectWithLayers(
   text: string,
   layers: readonly DetectorLayer[],
+  options?: DetectOptions,
 ): Promise<LayerResult> {
   const accepted: Array<{ span: Span; layer: string }> = [];
   const dropped: DroppedSpan[] = [];
   const merged: MergedSpan[] = [];
 
   for (const layer of layers) {
-    const found = await layer.detector.detect(text);
+    throwIfAborted(options?.signal);
+    const found = await layer.detector.detect(text, options);
     for (const raw of found) {
       if (raw.start < 0 || raw.end > text.length || raw.end <= raw.start) continue;
       let span = raw;
@@ -132,8 +135,8 @@ export async function detectWithLayers(
 /** The same thing as a plain `Detector`, for callers that only want spans. */
 export function composeDetectors(layers: readonly DetectorLayer[]): Detector {
   return {
-    async detect(text: string): Promise<Span[]> {
-      return (await detectWithLayers(text, layers)).spans;
+    async detect(text: string, options?: DetectOptions): Promise<Span[]> {
+      return (await detectWithLayers(text, layers, options)).spans;
     },
   };
 }

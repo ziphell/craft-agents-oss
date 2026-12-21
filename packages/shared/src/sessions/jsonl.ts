@@ -220,6 +220,55 @@ export function writeSessionJsonl(sessionFile: string, session: StoredSession): 
 }
 
 /**
+ * Patch metadata fields on the header line of a session file, leaving every message line exactly
+ * as it is on disk.
+ *
+ * A metadata change (status, labels, read state, name, ...) used to go through a whole-session
+ * save, which rebuilt and re-masked the entire transcript. Here the message lines stay
+ * byte-for-byte untouched — they may already be masked — so a one-field change costs one copy
+ * of the file and no detection. Keys set to `undefined` are removed from the header.
+ *
+ * Returns the header that was written, or null when the file or its header cannot be read.
+ */
+export function patchSessionHeaderFile(sessionFile: string, patch: Record<string, unknown>): SessionHeader | null {
+  let raw: Buffer;
+  try {
+    raw = readFileSync(sessionFile);
+  } catch {
+    return null;
+  }
+  const newline = raw.indexOf(0x0a);
+  const headerText = (newline >= 0 ? raw.subarray(0, newline) : raw).toString('utf-8');
+  if (!headerText.trim()) return null;
+
+  const sessionDir = dirname(sessionFile);
+  const header = parseSessionHeader(headerText, sessionDir);
+  if (!header) return null;
+
+  const next = { ...header } as Record<string, unknown>;
+  for (const [key, value] of Object.entries(patch)) {
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  }
+  const patched = makeSessionHeaderPortable(next as unknown as SessionHeader, sessionDir);
+  const line = JSON.stringify(patched);
+  // Message lines are kept as raw bytes — never decoded, parsed, re-serialized or masked here.
+  const rest = newline >= 0 ? raw.subarray(newline) : Buffer.from('\n', 'utf-8');
+
+  const tmpFile = sessionFile + '.tmp';
+  try {
+    writeFileSync(tmpFile, Buffer.concat([Buffer.from(line, 'utf-8'), rest]));
+    try { unlinkSync(sessionFile); } catch { /* ignore if it doesn't exist */ }
+    renameSync(tmpFile, sessionFile);
+    return patched;
+  } catch (error) {
+    debug('[jsonl] Failed to patch session header:', sessionFile, error);
+    try { unlinkSync(tmpFile); } catch { /* best effort */ }
+    return null;
+  }
+}
+
+/**
  * Create a SessionHeader from a StoredSession.
  * Pre-computes messageCount, preview, and lastMessageRole for fast list loading.
  * Uses pickSessionFields() to ensure all persistent fields are included.

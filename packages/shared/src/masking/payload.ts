@@ -37,6 +37,7 @@
 import { BYTE_KEYS } from './neutralize.ts';
 import { addReport, emptyReport, replaceKnownValues, type NeutralizeReport } from './replace.ts';
 import { maskForRequest, type MaskPipelineOptions } from './pipeline.ts';
+import { isAbortError, throwIfAborted } from './abort.ts';
 import { PROTOCOL_SKIP_KEYS } from './types.ts';
 import type { MaskMap, Span } from './types.ts';
 
@@ -220,6 +221,7 @@ export async function maskPayload<T>(
   };
 
   const walk = async (node: unknown, key: string, path: string): Promise<unknown> => {
+    throwIfAborted(pipeline.signal);
     if (isString(node)) {
       if (PROTOCOL_SKIP_KEYS.has(key) || BYTE_KEYS.has(key)) {
         report.skippedFields += 1;
@@ -273,7 +275,10 @@ export async function maskPayload<T>(
         addReport(report, replaced);
         report.known += 1;
         return replaced.text;
-      } catch {
+      } catch (error) {
+        // A cancelled pass is "not done", not a field we failed to mask: it must escape rather
+        // than turn into a redaction marker or a refusal count.
+        if (isAbortError(error)) throw error;
         report.errors += 1;
         return refuse(where, node);
       }
@@ -297,6 +302,7 @@ export async function maskPayload<T>(
   };
 
   const rebuilt = (await walk(payload, '', '')) as T;
+  throwIfAborted(pipeline.signal);
 
   const counts = { errors: report.errors, residual: report.residual.length, tooLarge: report.tooLarge };
   // `redact` is a decision to keep going with a visible marker, so it returns ok: true and

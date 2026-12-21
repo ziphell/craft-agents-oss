@@ -15,8 +15,14 @@
  */
 import type { EntityType, Span } from './types.ts';
 
+/** Options a caller may pass down to a detector for one `detect` call. */
+export interface DetectOptions {
+  /** Fired when the caller no longer needs the result; loops should stop between chunks. */
+  signal?: AbortSignal;
+}
+
 export interface Detector {
-  detect(text: string): Span[] | Promise<Span[]>;
+  detect(text: string, options?: DetectOptions): Span[] | Promise<Span[]>;
 }
 
 /** A detector that answers immediately — the regex layer, and test doubles. */

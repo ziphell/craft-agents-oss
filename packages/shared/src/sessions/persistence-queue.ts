@@ -3,7 +3,7 @@ import { dirname } from 'path'
 import type { StoredSession, SessionHeader } from './types.js'
 import { getSessionFilePath, ensureSessionsDir, ensureSessionDir } from './storage.js'
 import { toPortablePath } from '../utils/paths.js'
-import { createSessionHeader, makeSessionMessagePortable, makeSessionHeaderPortable, readSessionHeader } from './jsonl.js'
+import { createSessionHeader, makeSessionMessagePortable, makeSessionHeaderPortable, readSessionHeader, patchSessionHeaderFile } from './jsonl.js'
 import { debug } from '../utils/debug.js'
 
 interface PendingWrite {
@@ -60,6 +60,8 @@ class SessionPersistenceQueue {
   private pending = new Map<string, PendingWrite>()
   private writeInProgress = new Map<string, Promise<void>>()
   private lastWrittenHeaderSignature = new Map<string, string>()
+  /** Per-session tail of full writes and header patches, so they never interleave on one file. */
+  private sessionChains = new Map<string, Promise<void>>()
   private debounceMs: number
 
   constructor(debounceMs = 500) {
@@ -83,11 +85,65 @@ class SessionPersistenceQueue {
     this.pending.set(session.id, { data: session, timer })
   }
 
+  /** Run `task` after whatever full write or header patch is already queued for this session. */
+  private exclusive<T>(sessionId: string, task: () => T | Promise<T>): Promise<T> {
+    const previous = this.sessionChains.get(sessionId) ?? Promise.resolve()
+    const run = previous.catch(() => undefined).then(task)
+    const settled = run.then(() => undefined, () => undefined)
+    this.sessionChains.set(sessionId, settled)
+    void settled.then(() => {
+      if (this.sessionChains.get(sessionId) === settled) this.sessionChains.delete(sessionId)
+    })
+    return run
+  }
+
+  /**
+   * Patch only the header line of a session file, leaving every message line byte-for-byte alone.
+   *
+   * Metadata changes (status, labels, read state, name, ...) use this instead of a full snapshot
+   * write: the transcript on disk may already be masked and is never rebuilt or re-masked for a
+   * one-field change. `patch` keys set to `undefined` are removed from the header.
+   *
+   * A debounced snapshot still waiting to write is brought in step with the patch so its later
+   * write cannot revert the fields. Returns false when there is no readable session file to
+   * patch, so the caller can fall back to a full write.
+   */
+  patchHeader(sessionId: string, workspaceRootPath: string, patch: Record<string, unknown>): Promise<boolean> {
+    return this.exclusive(sessionId, () => {
+      // Match the full write's touch: a metadata save counts as using the session.
+      const withTouch = { lastUsedAt: Date.now(), ...patch }
+      this.mergePendingHeader(sessionId, withTouch)
+      const filePath = getSessionFilePath(workspaceRootPath, sessionId)
+      const patched = patchSessionHeaderFile(filePath, withTouch)
+      if (!patched) return false
+      // Recorded in the same task as the rename, before the watcher callback can run, so the
+      // echo is recognised as our own write instead of an external edit.
+      this.lastWrittenHeaderSignature.set(sessionId, getHeaderMetadataSignature(patched))
+      debug(`[PersistenceQueue] Patched header of session ${sessionId}`)
+      return true
+    })
+  }
+
+  /** Apply header metadata to a snapshot that is waiting for its debounced write. */
+  mergePendingHeader(sessionId: string, patch: Record<string, unknown>): void {
+    const entry = this.pending.get(sessionId)
+    if (!entry) return
+    const data = entry.data as unknown as Record<string, unknown>
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete data[key]
+      else data[key] = value
+    }
+  }
+
   /**
    * Write a session to disk immediately in JSONL format.
    * Uses atomic write (write-to-temp-then-rename) to prevent corruption on crash.
    */
-  private async write(sessionId: string): Promise<void> {
+  private write(sessionId: string): Promise<void> {
+    return this.exclusive(sessionId, () => this.writeNow(sessionId))
+  }
+
+  private async writeNow(sessionId: string): Promise<void> {
     const entry = this.pending.get(sessionId)
     if (!entry) return
 

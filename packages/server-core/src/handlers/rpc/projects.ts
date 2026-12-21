@@ -174,6 +174,11 @@ export function registerProjectsHandlers(server: RpcServer, deps: HandlerDeps): 
     }
     const updated = updateProject(workspace.rootPath, projectSlug, resolvedPatch)
 
+    if ('masking' in patch) {
+      // A masking layer changed: stop passes that were computed under the old settings.
+      deps.sessionManager.abortWorkspaceMaskingWork?.(workspace.rootPath)
+    }
+
     // A project default is inherited by conversations with no own pick; the top bar resolves
     // against it, so a change has to reach windows other than the one that saved it.
     if ('browserProfile' in patch) {

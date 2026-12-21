@@ -111,4 +111,55 @@ describe('sendMessage durability', () => {
     expect(ackedMessageId).not.toBeNull()
     expect(onDiskAtAck).toBe(true)
   })
+
+  it('flushSession waits only for the pass covering its call, not for later saves to drain', async () => {
+    const sessionId = 'flush-bounded'
+    const managed = buildSession(sessionId)
+    const sessionManager = sm as unknown as {
+      maskStoredSession: (m: unknown, snapshot: unknown) => Promise<unknown>
+      persistSession: (m: unknown) => void
+      flushSession: (id: string) => Promise<void>
+    }
+
+    // Hold every masking pass on a gate the test opens by hand.
+    const gates: Array<() => void> = []
+    sessionManager.maskStoredSession = async (_m, snapshot) => {
+      await new Promise<void>((resolve) => gates.push(resolve))
+      return snapshot
+    }
+    const nextGate = async (): Promise<() => void> => {
+      while (gates.length === 0) await new Promise((r) => setTimeout(r, 0))
+      return gates.shift()!
+    }
+    const persist = (content: string) => {
+      managed.messages.push({ id: `m-${content}`, role: 'user', content, timestamp: Date.now() } as never)
+      sessionManager.persistSession(managed)
+    }
+
+    persist('one')
+    const gate1 = await nextGate() // pass 1 is running
+
+    persist('two')
+    const flushed = sessionManager.flushSession(sessionId)
+
+    gate1()
+    const gate2 = await nextGate() // pass 2 covers 'two'
+
+    // A save arriving while the covering pass runs belongs to pass 3 — flush must not wait for it.
+    persist('three')
+    gate2()
+
+    const outcome = await Promise.race([
+      flushed.then(() => 'flushed'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('timeout'), 300)),
+    ])
+    expect(outcome).toBe('flushed')
+    // Pass 3 is still parked on its gate, and what landed on disk covers 'two'.
+    expect(gates.length).toBe(1)
+    expect(readPersistedMessageIds(sessionId)).toContain('m-two')
+
+    // Let the parked pass finish so no state outlives the test.
+    gates.shift()?.()
+    await sessionManager.flushSession(sessionId)
+  })
 })

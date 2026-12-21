@@ -864,6 +864,11 @@ export function canUpdateSdkCwd(session: StoredSession): boolean {
 
 /**
  * Update session metadata
+ *
+ * Patches only the header line of `session.jsonl`: the message lines are left byte-for-byte as
+ * they are on disk (they may already be masked). Rebuilding the whole record through
+ * `loadSession` + `saveSession` parsed and re-serialized every message — minutes of masking
+ * work on a long conversation for a one-field change.
  */
 export async function updateSessionMetadata(
   workspaceRootPath: string,
@@ -888,28 +893,22 @@ export async function updateSessionMetadata(
     | 'projectId'
   >>
 ): Promise<void> {
-  const session = loadSession(workspaceRootPath, sessionId);
-  if (!session) return;
+  recoverInterruptedConversationSwap(workspaceRootPath, sessionId);
+  const jsonlPath = getSessionFilePath(workspaceRootPath, sessionId);
+  if (!existsSync(jsonlPath)) return;
 
-  if (updates.isFlagged !== undefined) session.isFlagged = updates.isFlagged;
-  if (updates.name !== undefined) session.name = updates.name;
-  if (updates.sessionStatus !== undefined) session.sessionStatus = updates.sessionStatus;
-  if (updates.labels !== undefined) session.labels = updates.labels;
-  if (updates.enabledSourceSlugs !== undefined) session.enabledSourceSlugs = updates.enabledSourceSlugs;
-  if (updates.workingDirectory !== undefined) session.workingDirectory = updates.workingDirectory;
-  if (updates.sdkCwd !== undefined) session.sdkCwd = updates.sdkCwd;
-  if (updates.permissionMode !== undefined) session.permissionMode = updates.permissionMode;
-  if ('lastReadMessageId' in updates) session.lastReadMessageId = updates.lastReadMessageId;
-  if ('hasUnread' in updates) session.hasUnread = updates.hasUnread;
-  if ('sharedUrl' in updates) session.sharedUrl = updates.sharedUrl;
-  if ('sharedId' in updates) session.sharedId = updates.sharedId;
-  if (updates.model !== undefined) session.model = updates.model;
-  if (updates.llmConnection !== undefined) session.llmConnection = updates.llmConnection;
-  if (updates.isArchived !== undefined) session.isArchived = updates.isArchived;
-  if ('archivedAt' in updates) session.archivedAt = updates.archivedAt;
-  if ('projectId' in updates) session.projectId = updates.projectId;
+  // Keys whose `undefined` is a real value that clears the field.
+  const clearable = new Set(['lastReadMessageId', 'hasUnread', 'sharedUrl', 'sharedId', 'archivedAt', 'projectId']);
+  const patch: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(updates)) {
+    if (value === undefined && !clearable.has(key)) continue;
+    patch[key] = key === 'workingDirectory' || key === 'sdkCwd'
+      ? (value === undefined ? undefined : toPortablePath(value as string))
+      : value;
+  }
+  if (Object.keys(patch).length === 0) return;
 
-  await saveSession(session);
+  await sessionPersistenceQueue.patchHeader(sessionId, workspaceRootPath, patch);
 }
 
 /**

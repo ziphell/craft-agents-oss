@@ -54,7 +54,7 @@ import {
   type WorkspaceInfo,
 } from '@craft-agent/shared/config'
 import type { ActiveSessionInfo, ContextUsageSnapshot, PermissionRisk, SessionProcessingStatus } from '@craft-agent/core/types'
-import { resolveMaskingSettings, MaskingError, unmaskText, restoreValues, restoreTranscript, maskingCodec, MASK_MAP_FILENAME, type MaskingSettings, type MaskingSettingsInput, type MaskingRuntime } from '@craft-agent/shared/masking'
+import { resolveMaskingSettings, MaskingError, MASK_REFUSED, isAbortError, throwIfAborted, unmaskText, restoreValues, restoreTranscript, maskingCodec, MASK_MAP_FILENAME, type MaskingSettings, type MaskingSettingsInput, type MaskingRuntime } from '@craft-agent/shared/masking'
 import { getSessionRuntime, getSessionMaskMap, readSessionMaskMap, maskingSettingsFingerprint, maskingTextSettingsFingerprint, forgetMaskingRuntime } from '@craft-agent/shared/agent/masking-hook'
 import { loadWorkspaceConfig } from '@craft-agent/shared/workspaces'
 import { loadProjectById, loadProjectConfig, LOOP_MAX_ROUNDS, buildLoopContinuePrompt, buildLoopJudgePrompt, parseLoopVerdict, type LoopVerdictLine } from '@craft-agent/shared/projects'
@@ -69,7 +69,6 @@ import {
   saveSession as saveStoredSession,
   createSession as createStoredSession,
   deleteSession as deleteStoredSession,
-  updateSessionMetadata,
   canUpdateSdkCwd,
   setPendingPlanExecution as setStoredPendingPlanExecution,
   markCompactionComplete as markStoredCompactionComplete,
@@ -143,6 +142,7 @@ import { isContinuation } from '../decisions/mid-turn-messages'
 import { candidatesUsedBy, collectSuggestionCandidates, formatSuggestionHint, pickSuggestion, suggestionFollowUp, wantsSuggestion, type SuggestionTrace } from '../decisions/suggestions'
 import { isDecisionFeatureActive, type DecisionLayerFeature, type DecisionResult } from '@craft-agent/shared/decisions'
 import { setLargeResultFilter } from '@craft-agent/shared/utils'
+import { toPortablePath } from '@craft-agent/shared/utils/paths'
 import { buildLargeResultFilter, finishLargeResultExcerpts, noteLargeResultFileUse } from '../decisions/large-results'
 import { buildGuardedModeCheck } from '../decisions/guarded-mode'
 import { assessPermissionRisks } from '../decisions/permission-risks'
@@ -1470,6 +1470,18 @@ type MaskedMessageFields = {
   attachments?: StoredAttachment[]
 }
 
+/** In-flight save state for one session: one masking pass at a time, versioned for flushers. */
+type SessionPersistState = {
+  running: boolean
+  dirty: boolean
+  /** Bumped by every persistSession request. */
+  version: number
+  /** Highest version whose masked snapshot has been handed to the write queue. */
+  doneVersion: number
+  /** flushSession callers waiting for a pass that covers their version. */
+  waiters: Array<{ version: number; resolve: () => void }>
+}
+
 export class SessionManager implements ISessionManager {
   private sessions: Map<string, ManagedSession> = new Map()
   // Delta batching for performance - reduces IPC events from 50+/sec to ~20/sec
@@ -1567,7 +1579,7 @@ export class SessionManager implements ISessionManager {
       .filter((entry, index, all) => !existingLabels.includes(entry) && all.indexOf(entry) === index)
     if (newEntries.length === 0) return
     managed.labels = [...existingLabels, ...newEntries]
-    this.persistSession(managed)
+    this.persistHeaderMetadataSoon(managed, { labels: managed.labels })
     this.sendEvent({
       type: 'labels_changed',
       sessionId: managed.id,
@@ -2739,9 +2751,26 @@ export class SessionManager implements ISessionManager {
     if (changed) {
       sessionLog.info(`External metadata change detected for session ${sessionId}`)
 
-      // Prevent stale pending writes from reverting externally-updated metadata.
-      sessionPersistenceQueue.cancel(sessionId)
-      this.persistSession(managed)
+      if (this.persistStates.has(sessionId)) {
+        // A snapshot pass is running and took its snapshot before this change; cancel the stale
+        // queued write and let the full path rebuild one from memory. The transcript cache is
+        // warm here (a pass only exists once messages were loaded), so this is cheap.
+        sessionPersistenceQueue.cancel(sessionId)
+        this.persistSession(managed)
+      } else {
+        // The external writer already put these fields on disk; do not rebuild the snapshot
+        // (which would hydrate and re-mask a cold transcript) just to write them again. Only a
+        // debounced local write that was taken before the change needs the new header.
+        sessionPersistenceQueue.mergePendingHeader(sessionId, {
+          labels: managed.labels,
+          isFlagged: managed.isFlagged,
+          sessionStatus: managed.sessionStatus,
+          name: managed.name,
+          projectId: managed.projectId,
+          mode: managed.mode,
+          kanbanColumn: managed.kanbanColumn,
+        })
+      }
     }
 
     return changed
@@ -3374,9 +3403,15 @@ export class SessionManager implements ISessionManager {
    * masking. The cache is guarded by the settings fingerprint, so any term/type/switch change
    * invalidates it in one step.
    */
-  private async maskStoredSession(managed: ManagedSession, stored: StoredSession): Promise<StoredSession> {
+  private async maskStoredSession(
+    managed: ManagedSession,
+    stored: StoredSession,
+    signal?: AbortSignal,
+  ): Promise<StoredSession> {
+    throwIfAborted(signal)
     const { settings, runtime } = await this.maskingContextFor(managed)
     if (!runtime) return stored
+    throwIfAborted(signal)
 
     // Text-only cache: `seal` / `pdfPageWidth` cannot change a text mask, so a picture setting
     // must not force a full transcript re-run.
@@ -3429,10 +3464,26 @@ export class SessionManager implements ISessionManager {
           toolInput: message.toolInput,
         }
       })
-      const result = await runtime.mask(projection)
-      // Refusing to write is the whole point: a save that silently kept plaintext would be worse
-      // than a save that failed and was retried.
+      // A field that cannot be masked — larger than the inspection bound, a structured value
+      // that survived detection, or a detector that failed — is written as the visible marker
+      // `⟦MASK-REFUSED⟧` in its own slot instead of refusing the whole snapshot. Refusing used
+      // to drop the save: the message never reached disk, and because the cache is only filled
+      // on success every later save of that session was refused the same way, so the session
+      // silently stopped persisting altogether (one >200k-char tool result was enough). The
+      // disk still never holds the plaintext, and the marker makes the loss visible on reload.
+      const result = await runtime.mask(projection, {
+        onFailure: 'redact',
+        ...(signal ? { signal } : {}),
+      })
+      throwIfAborted(signal)
       if (!result.ok) throw result.failure
+      if (result.report.failedFields.length > 0) {
+        sessionLog.warn(
+          `[masking] session ${managed.id}: ${result.report.failedFields.length} field(s) stored as ${MASK_REFUSED} ` +
+          `(tooLarge=${result.report.tooLarge}, residual=${result.report.residual.length}, errors=${result.report.errors}): ` +
+          result.report.failedFields.slice(0, 3).join(', '),
+        )
+      }
 
       // Attachment names are prose the model reads, but their paths are the app's index and must
       // stay literal — so they are masked here, field by field, not through the payload walk.
@@ -3443,8 +3494,12 @@ export class SessionManager implements ISessionManager {
         })
       }
       const maskedNames = nameSlots.length > 0
-        ? await runtime.maskLines(nameSlots.map((slot) => slot.name))
+        ? await runtime.maskLines(
+            nameSlots.map((slot) => slot.name),
+            signal ? { signal } : undefined,
+          )
         : []
+      throwIfAborted(signal)
       const maskedNameBySlot = new Map<string, string>()
       nameSlots.forEach((slot, position) => {
         const masked = maskedNames[position]
@@ -3470,8 +3525,12 @@ export class SessionManager implements ISessionManager {
     // The carried summary is a header field, not a message: mask it here too, or a summary
     // created while masking was off would stay plaintext on disk after the switch is turned on.
     const summary = stored.transferredSessionSummary
-      ? String((await runtime.maskText(stored.transferredSessionSummary)).masked)
+      ? String((await runtime.maskText(
+          stored.transferredSessionSummary,
+          signal ? { signal } : undefined,
+        )).masked)
       : undefined
+    throwIfAborted(signal)
 
     return {
       ...stored,
@@ -3485,15 +3544,14 @@ export class SessionManager implements ISessionManager {
       const id = managed.id
       let state = this.persistStates.get(id)
       if (!state) {
-        let resolveIdle!: () => void
-        const idle = new Promise<void>((resolve) => {
-          resolveIdle = resolve
-        })
-        state = { running: false, dirty: false, idle, resolveIdle }
+        state = { running: false, dirty: false, version: 0, doneVersion: 0, waiters: [] }
         this.persistStates.set(id, state)
       }
       // A save already queued will pick this message up on its next pass, so rapid events
-      // coalesce instead of each masking the whole transcript.
+      // coalesce instead of each masking the whole transcript. `version` names the state each
+      // request expects on disk; a pass covers every version that existed when it took its
+      // snapshot.
+      state.version += 1
       state.dirty = true
       if (state.running) return
       state.running = true
@@ -3501,22 +3559,87 @@ export class SessionManager implements ISessionManager {
         try {
           while (state!.dirty) {
             state!.dirty = false
+            const passVersion = state!.version
             const snapshot = this.buildStoredSession(managed)
             try {
-              sessionPersistenceQueue.enqueue(await this.maskStoredSession(managed, snapshot))
+              const masked = await this.runMaskingWork(id, (signal) =>
+                this.maskStoredSession(managed, snapshot, signal),
+              )
+              sessionPersistenceQueue.enqueue(masked)
+              state!.doneVersion = Math.max(state!.doneVersion, passVersion)
             } catch (error) {
-              sessionLog.error(`[masking] refusing to persist session ${id}:`, error)
+              if (isAbortError(error)) {
+                if (this.sessions.get(id) === managed) {
+                  // The masking settings changed under this pass: run it again with the new
+                  // ones rather than writing an answer computed with the old settings.
+                  state!.dirty = true
+                  sessionLog.info(`[masking] pass for ${id} stopped (${error instanceof Error ? error.message : String(error)}); re-running with current settings`)
+                } else {
+                  // The session was deleted: its work is over, do not retry or write it.
+                  state!.dirty = false
+                  sessionLog.info(`[masking] pass for ${id} stopped: session deleted`)
+                }
+              } else {
+                sessionLog.error(`[masking] refusing to persist session ${id}:`, error)
+              }
             }
+            this.releasePersistWaiters(state!)
           }
         } finally {
           state!.running = false
           this.persistStates.delete(id)
-          state!.resolveIdle()
+          // A refused pass must not leave flushSession callers hanging.
+          this.releasePersistWaiters(state!, true)
         }
       })()
     } catch (error) {
       sessionLog.error(`Failed to queue session ${managed.id} for persistence:`, error)
     }
+  }
+
+  /** Resolve flushSession callers whose version is covered; `force` releases all of them. */
+  private releasePersistWaiters(state: SessionPersistState, force = false): void {
+    if (state.waiters.length === 0) return
+    const waiting: SessionPersistState['waiters'] = []
+    for (const waiter of state.waiters) {
+      if (force || state.doneVersion >= waiter.version) waiter.resolve()
+      else waiting.push(waiter)
+    }
+    state.waiters = waiting
+  }
+
+  /**
+   * Land a metadata-only change without rebuilding or re-masking the transcript.
+   *
+   * The message lines in `session.jsonl` are already masked on disk (memory keeps plaintext), so
+   * the full-snapshot path has to mask the whole transcript for a one-field change — and on a
+   * cold session it first hydrates every message from disk. Patching just the header line leaves
+   * those message lines exactly as they are: one file copy, no detection, no hydration.
+   *
+   * Falls back to the full snapshot path when a masking pass is already in flight for this
+   * session (its snapshot was taken before this change and would otherwise race the patch), or
+   * when there is no session file to patch yet.
+   */
+  private async persistHeaderMetadata(managed: ManagedSession, patch: Record<string, unknown>): Promise<void> {
+    const normalized: Record<string, unknown> = { ...patch }
+    // Same path spelling the full write stores in the header.
+    for (const key of ['workingDirectory', 'sdkCwd'] as const) {
+      if (typeof normalized[key] === 'string') normalized[key] = toPortablePath(normalized[key] as string)
+    }
+
+    if (!this.persistStates.has(managed.id)) {
+      const ok = await sessionPersistenceQueue.patchHeader(managed.id, managed.workspace.rootPath, normalized)
+      if (ok) return
+    }
+    this.persistSession(managed)
+    await this.flushSession(managed.id)
+  }
+
+  /** Fire-and-forget variant for metadata setters that are synchronous (queued like persistSession). */
+  private persistHeaderMetadataSoon(managed: ManagedSession, patch: Record<string, unknown>): void {
+    void this.persistHeaderMetadata(managed, patch).catch((error) => {
+      sessionLog.error(`Failed to persist session header metadata for ${managed.id}:`, error)
+    })
   }
 
   // Flush a specific session immediately (call on session close/switch).
@@ -3525,9 +3648,15 @@ export class SessionManager implements ISessionManager {
   async flushSession(sessionId: string): Promise<void> {
     // The masking step runs before the write is queued, so a flush that did not wait for it
     // would report "flushed" while the newest message was still unmasked in the chain.
-    // A save requested while we wait joins the same state and is covered by `idle`.
+    // Wait only for the pass that covers the state as of this call: waiting for the loop to
+    // go idle let a stream of saves from a running turn keep re-dirtying it, which starved
+    // sendMessage's ack past the RPC timeout while a build was streaming large outputs.
     const state = this.persistStates.get(sessionId)
-    if (state) await state.idle.catch(() => undefined)
+    if (state && state.version > state.doneVersion) {
+      await new Promise<void>((resolve) => {
+        state.waiters.push({ version: state.version, resolve })
+      })
+    }
     await sessionPersistenceQueue.flush(sessionId)
   }
 
@@ -4898,10 +5027,57 @@ export class SessionManager implements ISessionManager {
 }
 
   /** One masking pass per session; `dirty` coalesces rapid saves into that pass. */
-  private persistStates = new Map<
-    string,
-    { running: boolean; dirty: boolean; idle: Promise<void>; resolveIdle: () => void }
-  >()
+  private persistStates = new Map<string, SessionPersistState>()
+
+  /** Controllers for the masking work (transcript upgrade, save pass) running per session. */
+  private maskingAborts = new Map<string, Set<AbortController>>()
+
+  /**
+   * Run masking work for a session so it can be stopped between chunks.
+   *
+   * Long masking (a whole-transcript upgrade, a large save pass) checks the signal between
+   * model chunks; aborting it is how a deleted session or a changed masking setting stops work
+   * that would otherwise keep burning CPU for minutes and then write a result nobody wants.
+   */
+  private runMaskingWork<T>(sessionId: string, task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController()
+    let set = this.maskingAborts.get(sessionId)
+    if (!set) {
+      set = new Set()
+      this.maskingAborts.set(sessionId, set)
+    }
+    const owned = set
+    owned.add(controller)
+    return task(controller.signal).finally(() => {
+      owned.delete(controller)
+      if (owned.size === 0 && this.maskingAborts.get(sessionId) === owned) {
+        this.maskingAborts.delete(sessionId)
+      }
+    })
+  }
+
+  /** Stop the masking work currently running for one session. */
+  private abortMaskingWork(sessionId: string, reason: string): void {
+    const set = this.maskingAborts.get(sessionId)
+    if (!set) return
+    this.maskingAborts.delete(sessionId)
+    for (const controller of set) controller.abort(new Error(reason))
+  }
+
+  /**
+   * Stop masking work for every session in a workspace.
+   *
+   * Called when the workspace (or a project) masking settings change: a pass running under the
+   * old settings would finish with the wrong answers, and the next pass re-reads the settings.
+   */
+  abortWorkspaceMaskingWork(workspaceRootPath: string): void {
+    for (const [sessionId, set] of [...this.maskingAborts]) {
+      const managed = this.sessions.get(sessionId)
+      if (managed?.workspace.rootPath !== workspaceRootPath) continue
+      this.maskingAborts.delete(sessionId)
+      for (const controller of set) controller.abort(new Error('masking settings changed'))
+    }
+  }
 
   /**
    * Masked form of each stored message, keyed by message id.
@@ -4918,6 +5094,7 @@ export class SessionManager implements ISessionManager {
   private async upgradeTranscriptForMasking(
     managed: ManagedSession,
     settings: MaskingSettings,
+    signal?: AbortSignal,
   ): Promise<void> {
     const dir = getSessionStoragePath(managed.workspace.rootPath, managed.id)
     const runtime = await getSessionRuntime(dir, settings)
@@ -4926,7 +5103,14 @@ export class SessionManager implements ISessionManager {
     // The transcript is about to be rewritten; any cached masked form describes the old state.
     this.maskedMessageCache.delete(managed.id)
     await this.ensureMessagesLoaded(managed)
-    const { messages, detected, residual, report } = await runtime.upgradeHistoryForMasking(managed.messages)
+    throwIfAborted(signal)
+    const { messages, detected, residual, report } = await runtime.upgradeHistoryForMasking(
+      managed.messages,
+      signal ? { signal } : undefined,
+    )
+    // Stopped rather than finished: leave the transcript as it was so the caller can re-run
+    // with the settings that replaced these.
+    throwIfAborted(signal)
 
     // A structured value that survived detection must not go out: refuse the turn instead
     // of sending a history the switch promised to mask.
@@ -5168,27 +5352,34 @@ export class SessionManager implements ISessionManager {
       // Masking, resolved per build: session override → project → workspace → off. Written into
       // the session config so the agent (which only reads `config.session.masking`) sees the
       // effective value, not just the local one.
-      const maskingSettings: MaskingSettings = resolveMaskingSettings({
-        ...(managed.masking ? { session: managed.masking } : {}),
-        ...this.maskingLayersFor(managed),
-      }).settings
+      let maskingSettings: MaskingSettings = this.maskingSettingsFor(managed)
 
       // Lazy upgrade, on the send path and not on the switch: an older transcript is brought
       // under masking here, right before the agent is built. Dropping the SDK session id is
       // what stops the provider from replaying the plaintext history.
-      if (!maskingSettings.enabled && managed.transcriptMasked) {
-        // Turning the switch off means the conversation goes back to being a conversation: the
-        // placeholders in memory and in the file are replaced by the values the map remembers.
-        // Anything the map cannot resolve stays a placeholder and is reported — that is a
-        // property of the map, not of turning the switch off, and it is the same limit the display
-        // path already has. Nothing here runs detection: it is a substitution, a pass over the
-        // messages and one write.
-        await this.restoreTranscriptAfterMasking(managed)
-      }
-      if (maskingSettings.enabled && !managed.transcriptMasked) {
+      for (;;) {
+        if (!maskingSettings.enabled && managed.transcriptMasked) {
+          // Turning the switch off means the conversation goes back to being a conversation: the
+          // placeholders in memory and in the file are replaced by the values the map remembers.
+          // Anything the map cannot resolve stays a placeholder and is reported — that is a
+          // property of the map, not of turning the switch off, and it is the same limit the display
+          // path already has. Nothing here runs detection: it is a substitution, a pass over the
+          // messages and one write.
+          await this.restoreTranscriptAfterMasking(managed)
+        }
+        if (!(maskingSettings.enabled && !managed.transcriptMasked)) break
         try {
-          await this.upgradeTranscriptForMasking(managed, maskingSettings)
+          await this.runMaskingWork(managed.id, (signal) =>
+            this.upgradeTranscriptForMasking(managed, maskingSettings, signal),
+          )
+          break
         } catch (error) {
+          if (isAbortError(error) && this.sessions.get(managed.id) === managed) {
+            // The switch changed while the upgrade was running: re-resolve and do what the new
+            // settings call for (restore, upgrade again, or nothing) instead of failing the turn.
+            maskingSettings = this.maskingSettingsFor(managed)
+            continue
+          }
           // A refusal is the right behaviour — a history that cannot be masked must not be sent —
           // but its message has to be a sentence a person can act on, not a code path. The detail
           // stays in the log, the sentence goes to the turn.
@@ -7364,9 +7555,7 @@ export class SessionManager implements ISessionManager {
     const managed = this.sessions.get(sessionId)
     if (managed) {
       managed.isFlagged = true
-      // Persist in-memory state directly to avoid race with pending queue writes
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      await this.persistHeaderMetadata(managed, { isFlagged: true })
       // Notify all windows for this workspace
       this.sendEvent({ type: 'session_flagged', sessionId }, managed.workspace.id)
       // Workaround: Bun's fs.watch({ recursive: true }) on Linux doesn't track
@@ -7381,9 +7570,7 @@ export class SessionManager implements ISessionManager {
     const managed = this.sessions.get(sessionId)
     if (managed) {
       managed.isFlagged = false
-      // Persist in-memory state directly to avoid race with pending queue writes
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      await this.persistHeaderMetadata(managed, { isFlagged: false })
       // Notify all windows for this workspace
       this.sendEvent({ type: 'session_unflagged', sessionId }, managed.workspace.id)
       // Workaround: Bun's fs.watch({ recursive: true }) on Linux doesn't track
@@ -7402,9 +7589,7 @@ export class SessionManager implements ISessionManager {
     if (managed) {
       managed.isArchived = true
       managed.archivedAt = Date.now()
-      // Persist in-memory state directly to avoid race with pending queue writes
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      await this.persistHeaderMetadata(managed, { isArchived: true, archivedAt: managed.archivedAt })
       // Notify all windows for this workspace
       this.sendEvent({ type: 'session_archived', sessionId }, managed.workspace.id)
       this.emitUnreadSummaryChanged()
@@ -7429,8 +7614,7 @@ export class SessionManager implements ISessionManager {
     }
     if (managed.hidden === hidden) return
     managed.hidden = hidden
-    this.persistSession(managed)
-    await this.flushSession(managed.id)
+    await this.persistHeaderMetadata(managed, { hidden })
     this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { hidden } }, managed.workspace.id)
     this.emitUnreadSummaryChanged()
   }
@@ -7443,9 +7627,7 @@ export class SessionManager implements ISessionManager {
     if (managed) {
       managed.isArchived = false
       managed.archivedAt = undefined
-      // Persist in-memory state directly to avoid race with pending queue writes
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      await this.persistHeaderMetadata(managed, { isArchived: false, archivedAt: undefined })
       // Notify all windows for this workspace
       this.sendEvent({ type: 'session_unarchived', sessionId }, managed.workspace.id)
       this.emitUnreadSummaryChanged()
@@ -7457,9 +7639,7 @@ export class SessionManager implements ISessionManager {
     if (managed) {
       managed.sessionStatus = sessionStatus
       this.setMetadataWriteGuard(managed)
-      // Persist in-memory state directly to avoid race with pending queue writes
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      await this.persistHeaderMetadata(managed, { sessionStatus })
       // Notify all windows for this workspace
       this.sendEvent({ type: 'session_status_changed', sessionId, sessionStatus }, managed.workspace.id)
       // Workaround: Bun's fs.watch({ recursive: true }) on Linux doesn't track
@@ -7506,9 +7686,7 @@ export class SessionManager implements ISessionManager {
     // An explicit pick pins the session, so later ambient config drift can't
     // silently re-route it.
     managed.connectionLocked = true
-    // Persist in-memory state directly to avoid race with pending queue writes
-    this.persistSession(managed)
-    await this.flushSession(managed.id)
+    await this.persistHeaderMetadata(managed, { llmConnection: connectionSlug, connectionLocked: true })
     sessionLog.info(`Set LLM connection for session ${sessionId} to ${connectionSlug} (was ${previousSlug ?? 'unset'})`)
 
     // Notify UI that connection changed (triggers capabilities refresh)
@@ -7621,8 +7799,7 @@ export class SessionManager implements ISessionManager {
       })
     }
 
-    this.persistSession(managed)
-    await this.flushSession(managed.id)
+    await this.persistHeaderMetadata(managed, { browserProfile: next })
     sessionLog.info(`Set browser profile for session ${sessionId} to ${next ?? 'workspace default'} (was ${previous ?? 'workspace default'})`)
 
     this.sendEvent(
@@ -7653,8 +7830,7 @@ export class SessionManager implements ISessionManager {
     if (next) managed.androidSerial = next
     else delete managed.androidSerial
 
-    this.persistSession(managed)
-    await this.flushSession(managed.id)
+    await this.persistHeaderMetadata(managed, { androidSerial: next })
     sessionLog.info(`Set Android phone for session ${sessionId} to ${next ?? 'the only attached one'} (was ${previous ?? 'automatic'})`)
 
     this.sendEvent(
@@ -7922,8 +8098,7 @@ export class SessionManager implements ISessionManager {
       // Store shared info in session
       managed.sharedUrl = data.url
       managed.sharedId = data.id
-      const workspaceRootPath = managed.workspace.rootPath
-      await updateSessionMetadata(workspaceRootPath, sessionId, {
+      await this.persistHeaderMetadata(managed, {
         sharedUrl: data.url,
         sharedId: data.id,
       })
@@ -8025,8 +8200,7 @@ export class SessionManager implements ISessionManager {
       // Clear shared info
       delete managed.sharedUrl
       delete managed.sharedId
-      const workspaceRootPath = managed.workspace.rootPath
-      await updateSessionMetadata(workspaceRootPath, sessionId, {
+      await this.persistHeaderMetadata(managed, {
         sharedUrl: undefined,
         sharedId: undefined,
       })
@@ -8102,7 +8276,7 @@ export class SessionManager implements ISessionManager {
     }
 
     // Persist the session with updated sources
-    this.persistSession(managed)
+    await this.persistHeaderMetadata(managed, { enabledSourceSlugs: sourceSlugs })
 
     // Notify renderer of the source change
     this.sendEvent({
@@ -8221,8 +8395,7 @@ export class SessionManager implements ISessionManager {
 
     // Persist changes
     if (needsPersist) {
-      const workspaceRootPath = managed.workspace.rootPath
-      await updateSessionMetadata(workspaceRootPath, sessionId, updates)
+      await this.persistHeaderMetadata(managed, updates)
       this.emitUnreadSummaryChanged()
     }
   }
@@ -8236,9 +8409,7 @@ export class SessionManager implements ISessionManager {
     if (managed) {
       managed.hasUnread = true
       managed.lastReadMessageId = undefined
-      // Persist to disk
-      const workspaceRootPath = managed.workspace.rootPath
-      await updateSessionMetadata(workspaceRootPath, sessionId, { hasUnread: true, lastReadMessageId: undefined })
+      await this.persistHeaderMetadata(managed, { hasUnread: true, lastReadMessageId: undefined })
       this.emitUnreadSummaryChanged()
     }
   }
@@ -8256,7 +8427,7 @@ export class SessionManager implements ISessionManager {
       if (!managed.hasUnread) continue
       managed.hasUnread = false
       updates.push(
-        updateSessionMetadata(managed.workspace.rootPath, managed.id, { hasUnread: false })
+        this.persistHeaderMetadata(managed, { hasUnread: false })
       )
     }
     if (updates.length > 0) {
@@ -8269,7 +8440,7 @@ export class SessionManager implements ISessionManager {
     const managed = this.sessions.get(sessionId)
     if (managed) {
       managed.name = name
-      this.persistSession(managed)
+      await this.persistHeaderMetadata(managed, { name })
       // Notify renderer of the name change
       this.sendEvent({ type: 'title_generated', sessionId, title: name }, managed.workspace.id)
       // Workaround: Bun's fs.watch({ recursive: true }) on Linux doesn't track
@@ -8388,7 +8559,7 @@ export class SessionManager implements ISessionManager {
       if (title) {
         managed.name = title
         managed.autoTitle = title
-        this.persistSession(managed)
+        await this.persistHeaderMetadata(managed, { name: title })
         // title_generated will also clear isRegeneratingTitle via the event handler
         this.sendEvent({ type: 'title_generated', sessionId, title }, managed.workspace.id)
         sessionLog.info(`Refreshed title for session ${sessionId}: "${title}"`)
@@ -8464,7 +8635,10 @@ export class SessionManager implements ISessionManager {
         }
       }
 
-      this.persistSession(managed)
+      this.persistHeaderMetadataSoon(managed, {
+        workingDirectory: path,
+        ...(shouldUpdateSdkCwd ? { sdkCwd: path } : {}),
+      })
       // Notify renderer of the working directory change
       this.sendEvent({ type: 'working_directory_changed', sessionId, workingDirectory: path }, managed.workspace.id)
     }
@@ -8495,7 +8669,7 @@ export class SessionManager implements ISessionManager {
       if (connection && !managed.connectionLocked) {
         updates.llmConnection = connection
       }
-      await updateSessionMetadata(managed.workspace.rootPath, sessionId, updates)
+      await this.persistHeaderMetadata(managed, updates)
       // Update agent model if it already exists (takes effect on next query —
       // the model for a turn is fixed when the turn is sent)
       if (managed.agent) {
@@ -9380,8 +9554,12 @@ export class SessionManager implements ISessionManager {
       this.deltaFlushTimers.delete(sessionId)
     }
     this.pendingDeltas.delete(sessionId)
+    // Stop any masking pass or transcript upgrade for the session before its files go away.
+    this.abortMaskingWork(sessionId, 'session deleted')
     this.maskedMessageCache.delete(sessionId)
+    const persistState = this.persistStates.get(sessionId)
     this.persistStates.delete(sessionId)
+    persistState?.waiters.splice(0).forEach((waiter) => waiter.resolve())
     clearBrowserProfilePromptState(sessionId)
     clearAndroidPhonePromptState(sessionId)
     clearBrowserHostState(sessionId)
@@ -10764,7 +10942,7 @@ export class SessionManager implements ISessionManager {
         // User is not watching - mark as unread for NEW badge
         if (!managed.hasUnread) {
           managed.hasUnread = true
-          await updateSessionMetadata(managed.workspace.rootPath, sessionId, { hasUnread: true })
+          await this.persistHeaderMetadata(managed, { hasUnread: true })
           this.emitUnreadSummaryChanged()
         }
       }
@@ -11526,7 +11704,10 @@ export class SessionManager implements ISessionManager {
         transitionDisplay: diagnostics.transitionDisplay,
       }, managed.workspace.id)
       // Persist to disk
-      this.persistSession(managed)
+      this.persistHeaderMetadataSoon(managed, {
+        permissionMode: mode,
+        previousPermissionMode: diagnostics.previousPermissionMode,
+      })
     }
   }
 
@@ -11597,9 +11778,7 @@ export class SessionManager implements ISessionManager {
         sessionId: managed.id,
         labels: managed.labels,
       }, managed.workspace.id)
-      // Persist in-memory state directly to avoid race with pending queue writes
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      await this.persistHeaderMetadata(managed, { labels })
       // Workaround: Bun's fs.watch({ recursive: true }) on Linux doesn't track
       // directories created after the watcher started.
       // https://github.com/oven-sh/bun/issues/15939
@@ -11672,8 +11851,7 @@ export class SessionManager implements ISessionManager {
         projectId: managed.projectId ?? null,
       }, managed.workspace.id)
 
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      await this.persistHeaderMetadata(managed, { projectId: projectId ?? undefined })
       const watcher = this.configWatchers.get(managed.workspace.rootPath)
       watcher?.notifyFileChange(`sessions/${sessionId}/session.jsonl`)
     }
@@ -11734,8 +11912,7 @@ export class SessionManager implements ISessionManager {
         mode: managed.mode ?? null,
       }, managed.workspace.id)
 
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      await this.persistHeaderMetadata(managed, { mode: mode ?? undefined })
       const watcher = this.configWatchers.get(managed.workspace.rootPath)
       watcher?.notifyFileChange(`sessions/${sessionId}/session.jsonl`)
     }
@@ -11751,8 +11928,7 @@ export class SessionManager implements ISessionManager {
       managed.kanbanColumn = column ?? undefined
       this.setMetadataWriteGuard(managed)
 
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      await this.persistHeaderMetadata(managed, { kanbanColumn: column ?? undefined })
       // Self-writes don't re-emit through the file watcher (kanbanColumn isn't in the header
       // signature), so push a live metadata event for the board to consume.
       this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { kanbanColumn: column ?? undefined } }, managed.workspace.id)
@@ -11771,8 +11947,7 @@ export class SessionManager implements ISessionManager {
       managed.taskNodeCount = count
       this.setMetadataWriteGuard(managed)
 
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      await this.persistHeaderMetadata(managed, { taskNodeCount: count })
       // Self-writes don't re-emit through the file watcher (taskNodeCount isn't in the header
       // signature), so push a live metadata event so the progress denominator updates immediately.
       this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { taskNodeCount: count } }, managed.workspace.id)
@@ -11794,8 +11969,7 @@ export class SessionManager implements ISessionManager {
       managed.taskAwaitingApproval = count
       this.setMetadataWriteGuard(managed)
 
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
+      await this.persistHeaderMetadata(managed, { taskAwaitingApproval: count })
       this.sendEvent({ type: 'session_metadata_changed', sessionId, changes: { taskAwaitingApproval: count } }, managed.workspace.id)
       const watcher = this.configWatchers.get(managed.workspace.rootPath)
       watcher?.notifyFileChange(`sessions/${sessionId}/session.jsonl`)
@@ -11868,8 +12042,13 @@ export class SessionManager implements ISessionManager {
     if (modeChanged) this.setSessionPermissionMode(sessionId, reconcile!.permissionMode!)
 
     this.setMetadataWriteGuard(managed)
-    this.persistSession(managed)
-    await this.flushSession(managed.id)
+    await this.persistHeaderMetadata(managed, {
+      taskSlug,
+      taskDraft: false,
+      ...(reconcile?.projectId !== undefined ? { projectId: reconcile.projectId } : {}),
+      ...(connectionChanged ? { llmConnection: reconcile!.llmConnection } : {}),
+      ...(renamed ? { name: managed.name } : {}),
+    })
 
     // One-shot board promotion: clearing taskDraft (sent as `false`, never `undefined` — undefined
     // is dropped over the JSON wire) reveals the already-announced tile; taskSlug/projectId
@@ -11956,8 +12135,13 @@ export class SessionManager implements ISessionManager {
     if (modeChanged) this.setSessionPermissionMode(sessionId, reconcile!.permissionMode!)
 
     this.setMetadataWriteGuard(managed)
-    this.persistSession(managed)
-    await this.flushSession(managed.id)
+    await this.persistHeaderMetadata(managed, {
+      taskSlug,
+      taskDraft: false,
+      ...(reconcile?.projectId !== undefined ? { projectId: reconcile.projectId } : {}),
+      ...(connectionChanged ? { llmConnection: reconcile!.llmConnection } : {}),
+      ...(renamed ? { name: managed.name } : {}),
+    })
 
     const changes: { taskDraft: boolean; taskSlug: string; projectId?: string } = { taskDraft: false, taskSlug }
     if (reconcile?.projectId !== undefined) changes.projectId = reconcile.projectId
@@ -11996,7 +12180,7 @@ export class SessionManager implements ISessionManager {
 
       sessionLog.info(`Session ${sessionId}: thinking level set to ${level}`)
       // Persist to disk
-      this.persistSession(managed)
+      this.persistHeaderMetadataSoon(managed, { thinkingLevel: level })
     }
   }
 
@@ -12020,12 +12204,15 @@ export class SessionManager implements ISessionManager {
     } else {
       managed.masking = { ...(managed.masking ?? {}), enabled }
     }
+    // Stop any masking pass or transcript upgrade still running under the old settings; the
+    // save loop re-runs its pass and a send re-resolves its upgrade with these new values.
+    this.abortMaskingWork(sessionId, 'session masking setting changed')
     // The runtime caches its settings at open time, and the masked-message cache is guarded by
     // the settings fingerprint. Drop both so this change applies to the very next save/turn
     // instead of at the next app restart.
     forgetMaskingRuntime(getSessionStoragePath(managed.workspace.rootPath, managed.id))
     this.maskedMessageCache.delete(managed.id)
-    this.persistSession(managed)
+    this.persistHeaderMetadataSoon(managed, { masking: managed.masking })
     const effective = enabled === null
       ? `inherited (${this.maskingStateFor(managed).source})`
       : enabled ? 'enabled' : 'disabled'
@@ -12109,11 +12296,8 @@ export class SessionManager implements ISessionManager {
       } else if (title) {
         managed.name = title
         managed.autoTitle = title
-        this.persistSession(managed)
-        // Flush immediately to ensure disk is up-to-date before notifying renderer.
-        // This prevents race condition where lazy loading reads stale disk data
-        // (the persistence queue has a 500ms debounce).
-        await this.flushSession(managed.id)
+        // Header-only write is on disk before it resolves, so lazy loading never reads a stale title.
+        await this.persistHeaderMetadata(managed, { name: title })
         // Now safe to notify renderer - disk is authoritative
         this.sendEvent({ type: 'title_generated', sessionId: managed.id, title }, managed.workspace.id)
         sessionLog.info(`Generated title for session ${managed.id}: "${title}"`)
