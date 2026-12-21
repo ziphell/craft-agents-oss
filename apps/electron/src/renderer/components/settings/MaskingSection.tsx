@@ -2,8 +2,8 @@
  * Privacy filtering controls, shared by the workspace default and the project override.
  *
  * The user-facing model is deliberately small: one master switch, one "what gets replaced"
- * block that stays collapsed behind a summary, one list of extra words, and a collapsed
- * advanced block for PDF handling. Detail is available, but it never competes with the switch.
+ * block that stays collapsed behind a summary, and one list of extra words. Detail is available,
+ * but it never competes with the switch.
  *
  * Layers are section-level, not field-level: a project either follows the workspace (read-only
  * summary) or customizes the section. Inside a customized section, a control that is changed
@@ -21,7 +21,6 @@ import { useTranslation } from 'react-i18next'
 import { ChevronDown, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { SettingsCard, SettingsCardContent } from './SettingsCard'
-import { SettingsInputRow } from './SettingsInput'
 import { SettingsSection } from './SettingsSection'
 import { SettingsSegmentedControl } from './SettingsSegmentedControl'
 import { SettingsToggle } from './SettingsToggle'
@@ -98,10 +97,8 @@ export interface MaskingFieldsProps {
 /** The masking controls, controlled: the caller decides where the value is stored. */
 export function MaskingFields({ settings, saving, scope, inherited, onUseWorkspace, onChange }: MaskingFieldsProps) {
   const { t } = useTranslation()
-  const [widthDraft, setWidthDraft] = React.useState('1240')
   const [termDraft, setTermDraft] = React.useState('')
   const [typesOpen, setTypesOpen] = React.useState(false)
-  const [advancedOpen, setAdvancedOpen] = React.useState(false)
 
   const layer = settings ?? {}
   const parent = inherited ?? {}
@@ -113,7 +110,6 @@ export function MaskingFields({ settings, saving, scope, inherited, onUseWorkspa
   const enabled = layer.enabled !== undefined ? layer.enabled : parent.enabled === true
   const seal = (layer.seal ?? parent.seal) ?? true
   const audioFiltering = (layer.audioFiltering ?? parent.audioFiltering) ?? true
-  const pdfPageWidth = (layer.pdfPageWidth ?? parent.pdfPageWidth) ?? 1240
 
   // Terms resolve per entry: start with the layer above, then let this layer override
   // individual entries (a `false` here switches off an inherited term).
@@ -153,10 +149,6 @@ export function MaskingFields({ settings, saving, scope, inherited, onUseWorkspa
     }
     void save({ types: next })
   }
-
-  React.useEffect(() => {
-    setWidthDraft(String(pdfPageWidth))
-  }, [pdfPageWidth])
 
   const save = (patch: MaskingSettingsInput) => onChange(patch)
 
@@ -462,45 +454,6 @@ export function MaskingFields({ settings, saving, scope, inherited, onUseWorkspa
               </div>
             )}
           </SettingsCardContent>
-
-          <SettingsCardContent className="flex items-center justify-between gap-4">
-            <div className="min-w-0">
-              <Label className={settingsUI.label}>{t('settings.ai.masking.advanced')}</Label>
-              <p className={cn(settingsUI.description, settingsUI.labelDescriptionGap)}>
-                {t('settings.ai.masking.advancedDesc')}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setAdvancedOpen((open) => !open)}
-              aria-expanded={advancedOpen}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-foreground/5 hover:text-foreground"
-            >
-              {advancedOpen ? t('settings.ai.masking.typesCollapse') : t('settings.ai.masking.typesAdjust')}
-              <ChevronDown className={cn('h-3.5 w-3.5 transition-transform', advancedOpen && 'rotate-180')} />
-            </button>
-          </SettingsCardContent>
-
-          {advancedOpen && (
-            <SettingsInputRow
-              label={t('settings.ai.masking.pdfWidth')}
-              description={t('settings.ai.masking.pdfWidthDesc')}
-              value={widthDraft}
-              onChange={setWidthDraft}
-              onBlur={() => {
-                const parsed = Number(widthDraft)
-                if (!Number.isFinite(parsed)) {
-                  setWidthDraft(String(pdfPageWidth))
-                  return
-                }
-                const clamped = Math.min(2400, Math.max(600, Math.round(parsed)))
-                setWidthDraft(String(clamped))
-                if (clamped !== pdfPageWidth) void save({ pdfPageWidth: clamped })
-              }}
-              placeholder="1240"
-              disabled={saving}
-            />
-          )}
         </>
       )}
     </SettingsCard>
