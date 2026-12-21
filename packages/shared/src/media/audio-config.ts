@@ -1,15 +1,16 @@
 /**
  * Where audio is generated: Doubao Seed-Audio 1.5 on 火山方舟 (Ark), the one wire `audio_tool` speaks.
  *
- * Unlike speech synthesis (`tts.json`), there is only one provider here and one model, and the
- * generation parameters travel per call (`--speed`, `--ref-audio`, …). `audio.json` exists to opt in —
- * saving the settings file is what offers the tool — while the Ark API key lives in the credential
- * store beside the other speech keys. This module is deliberately pure.
+ * Unlike speech synthesis (`tts.json`), there is one provider here and the generation parameters
+ * travel per call (`--speed`, `--ref-audio`, …). The model defaults to Seed-Audio 1.5 and can be
+ * overridden in Settings for compatible deployments. `audio.json` exists to opt in — saving the
+ * settings file is what offers the tool — while the Ark API key lives in the credential store beside
+ * the other speech keys. This module is deliberately pure.
  */
 
 import { cleanBaseUrl } from './base-url.ts'
 
-/** The one model `audio_tool` calls. */
+/** The default model `audio_tool` calls. */
 export const SEED_AUDIO_MODEL = 'doubao-seed-audio-1-5-261128'
 
 /**
@@ -44,6 +45,8 @@ export interface AudioConfig {
   version: 1
   /** Optional API root override (e.g. `https://gateway.example.com/api/v3`); empty means 火山方舟. */
   baseUrl?: string
+  /** Optional model id override; empty means `SEED_AUDIO_MODEL`. */
+  model?: string
 }
 
 export const DEFAULT_AUDIO_CONFIG: AudioConfig = { version: 1 }
@@ -52,12 +55,22 @@ export const DEFAULT_AUDIO_CONFIG: AudioConfig = { version: 1 }
 export function normalizeAudioConfig(value: unknown): AudioConfig {
   const source = (value ?? {}) as Record<string, unknown>
   const baseUrl = cleanBaseUrl(typeof source.baseUrl === 'string' ? source.baseUrl : undefined)
-  return { version: 1, ...(baseUrl ? { baseUrl } : {}) }
+  const model = typeof source.model === 'string' ? source.model.trim() : ''
+  return {
+    version: 1,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(model ? { model } : {}),
+  }
 }
 
 /** The API root in effect for these settings, without a trailing slash. */
 export function audioBaseUrl(config?: Pick<AudioConfig, 'baseUrl'>): string {
   return cleanBaseUrl(config?.baseUrl) ?? SEED_AUDIO_BASE_URL
+}
+
+/** The model id in effect for these settings. */
+export function audioModel(config?: Pick<AudioConfig, 'model'>): string {
+  return config?.model?.trim() || SEED_AUDIO_MODEL
 }
 
 /** The generation endpoint; a pasted full `/contents/generations` URL is used as-is. */

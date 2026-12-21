@@ -14,10 +14,10 @@ import { CONFIG_DIR } from '../config/paths.ts'
 import {
   DEFAULT_AUDIO_CONFIG,
   audioGenerationEndpoint,
+  audioModel,
   normalizeAudioConfig,
   SEED_AUDIO_FORMATS,
   SEED_AUDIO_LIMITS,
-  SEED_AUDIO_MODEL,
   SEED_AUDIO_PROVIDER,
   SEED_AUDIO_SAMPLE_RATES,
   type AudioConfig,
@@ -308,8 +308,9 @@ export async function generateSeedAudio(input: SeedAudioGenerateInput): Promise<
 
   const fetchImpl = input.fetchImpl ?? fetch
   const config = input.config ?? readAudioConfig().config
+  const model = audioModel(config)
   const body: Record<string, unknown> = {
-    model: SEED_AUDIO_MODEL,
+    model,
     content: audioContent,
     output_format: format,
     ...(Object.keys(audioConfig).length > 0 ? { audio_config: audioConfig } : {}),
@@ -352,7 +353,7 @@ export async function generateSeedAudio(input: SeedAudioGenerateInput): Promise<
     ...(srt ? { srt } : {}),
     facts: {
       provider: 'seed-audio',
-      model: SEED_AUDIO_MODEL,
+      model,
     },
   }
 }
@@ -416,8 +417,9 @@ export async function separateSeedAudio(
 
   const fetchImpl = input.fetchImpl ?? fetch
   const config = input.config ?? readAudioConfig().config
+  const model = audioModel(config)
   const body: Record<string, unknown> = {
-    model: SEED_AUDIO_MODEL,
+    model,
     content: [
       { type: 'text', text: prompt },
       { type: 'audio_url', audio_url: { url: source }, role: 'separate_audio' },
@@ -451,7 +453,7 @@ export async function separateSeedAudio(
     tracks,
     format,
     ...(duration !== undefined ? { duration } : {}),
-    facts: { provider: 'seed-audio', model: SEED_AUDIO_MODEL },
+    facts: { provider: 'seed-audio', model },
   }
 }
 

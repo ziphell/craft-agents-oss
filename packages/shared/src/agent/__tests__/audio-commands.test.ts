@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { executeAudioToolCommand } from '../audio-commands.ts'
-import { DEFAULT_AUDIO_CONFIG } from '../../media/audio-config.ts'
+import { DEFAULT_AUDIO_CONFIG, normalizeAudioConfig } from '../../media/audio-config.ts'
 
 const jsonResponse = (payload: unknown, status = 200): Response =>
   ({
@@ -384,6 +384,50 @@ describe('audio_tool', () => {
       })
       expect(result.appendReleaseHint).toBe(true)
       expect(result.output).toContain('只接受本地文件')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('a configured model override is sent and reported by generate and separate', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-audio-model-'))
+    try {
+      writeFileSync(join(dir, 'mix.wav'), Buffer.from([0, 1]))
+      const bodies: Array<Record<string, unknown>> = []
+      const fetchImpl = async (url: string, init?: RequestInit) => {
+        if (String(url).endsWith('/contents/generations')) {
+          bodies.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>)
+          return jsonResponse({
+            content: { audios: [{ url: 'https://cdn.example/out.mp3', type: 'speaker' }] },
+          })
+        }
+        return audioResponse(new Uint8Array([7]))
+      }
+      const config = normalizeAudioConfig({ version: 1, model: '  custom-audio-model  ' })
+      expect(config.model).toBe('custom-audio-model')
+      expect(normalizeAudioConfig({ version: 1, model: '   ' })).toEqual({ version: 1 })
+
+      const generated = await executeAudioToolCommand({
+        command: ['generate', '--prompt', '旁白说道：你好', '--out', 'g.mp3', '--json'],
+        sessionWorkingDirectory: dir,
+        config,
+        apiKey: 'k',
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })
+      expect(generated.appendReleaseHint).toBe(false)
+      expect(bodies[0]?.model).toBe('custom-audio-model')
+      expect((JSON.parse(generated.output) as { model: string }).model).toBe('custom-audio-model')
+
+      const separated = await executeAudioToolCommand({
+        command: ['separate', '--audio', 'mix.wav', '--prompt', '分出人声', '--json'],
+        sessionWorkingDirectory: dir,
+        config,
+        apiKey: 'k',
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+      })
+      expect(separated.appendReleaseHint).toBe(false)
+      expect(bodies[1]?.model).toBe('custom-audio-model')
+      expect((JSON.parse(separated.output) as { model: string }).model).toBe('custom-audio-model')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

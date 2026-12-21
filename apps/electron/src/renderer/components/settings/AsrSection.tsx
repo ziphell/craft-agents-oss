@@ -26,6 +26,7 @@ import { SettingsSelectRow } from './SettingsSelect'
 import {
   ASR_CLOUD_PROVIDERS,
   ASR_LANGUAGES,
+  asrCloudEndpoint,
   asrLanguagesFor,
   normalizeAsrConfig,
   type AsrCloudProvider,
@@ -129,6 +130,27 @@ export function AsrSection() {
   const provider = ASR_CLOUD_PROVIDERS.find((entry) => entry.id === config.cloud.provider) ?? null
   /** A key belongs to the provider that was saved; another provider in the form has none yet. */
   const keyPresent = hasKey && config.cloud.provider === savedProvider
+  const endpointPreview = asrCloudEndpoint(
+    provider?.id ?? ASR_CLOUD_PROVIDERS[0].id,
+    config.cloud.baseUrl,
+  )
+  const localMode = config.mode === 'local'
+  const languageValue = localMode
+    ? config.local.language || 'auto'
+    : config.cloud.language || 'auto'
+  const languageOptions = localMode
+    ? ASR_LANGUAGES
+    : asrLanguagesFor(config.cloud.provider)
+  const onLanguageChange = (language: string) => {
+    if (localMode) {
+      patch({ language: language === 'auto' ? '' : language })
+    } else {
+      setConfig((current) => ({
+        ...current,
+        cloud: { ...current.cloud, language: language === 'auto' ? '' : language },
+      }))
+    }
+  }
 
   const save = async () => {
     if (saving) return
@@ -261,16 +283,19 @@ export function AsrSection() {
           </div>
         </SettingsRow>
 
-        {config.mode === 'local' ? (
-          <>
-            <SettingsSelectRow
-              label={t('settings.asr.language')}
-              value={config.local.language || 'auto'}
-              onValueChange={(language) => patch({ language: language === 'auto' ? '' : language })}
-              options={ASR_LANGUAGES.map((language) => ({ value: language, label: language }))}
+        {!localMode ? (
+          <SettingsRow label={t('settings.asr.provider')}>
+            <SettingsMenuSelect
+              value={config.cloud.provider ?? ASR_CLOUD_PROVIDERS[0].id}
+              onValueChange={(value) => setProvider(value as AsrCloudProvider)}
+              options={ASR_CLOUD_PROVIDERS.map((entry) => ({ value: entry.id, label: entry.name }))}
               disabled={disabled}
             />
+          </SettingsRow>
+        ) : null}
 
+        {localMode ? (
+          <div>
             <SettingsRow
               label={t('settings.speech.model')}
               {...(chosen
@@ -318,17 +343,6 @@ export function AsrSection() {
               </div>
             ) : null}
 
-            {!chosen && !busy && mirrors.length > 0 ? (
-              <SettingsRow label={t('settings.asr.downloadSource')}>
-                <SettingsMenuSelect
-                  value={mirror}
-                  onValueChange={(value) => setMirror(value as ModelMirror)}
-                  options={mirrors.map((item) => ({ value: item.id, label: item.label }))}
-                  disabled={disabled}
-                />
-              </SettingsRow>
-            ) : null}
-
             {download?.phase === 'failed' && !chosen ? (
               <p className="px-4 pb-3.5 text-[11px] text-amber-600 dark:text-amber-400">
                 {download.message ?? t('settings.asr.downloadFailed')}
@@ -336,112 +350,104 @@ export function AsrSection() {
             ) : null}
 
             {chosen && !vad ? (
-              <p className="px-4 pb-3.5 text-[11px] text-muted-foreground">{t('settings.asr.vadOff')}</p>
+              <p className="-mt-2 px-4 pb-3.5 text-[11px] text-muted-foreground">
+                {t('settings.asr.vadOff')}
+              </p>
             ) : null}
-          </>
-        ) : (
-          <>
-            <SettingsRow label={t('settings.asr.provider')}>
-              <SettingsMenuSelect
-                value={config.cloud.provider ?? ASR_CLOUD_PROVIDERS[0].id}
-                onValueChange={(value) => setProvider(value as AsrCloudProvider)}
-                options={ASR_CLOUD_PROVIDERS.map((entry) => ({ value: entry.id, label: entry.name }))}
-                disabled={disabled}
-              />
-            </SettingsRow>
+          </div>
+        ) : null}
 
-            {provider?.id === 'openai' ? (
-              <>
-                <SettingsInput
-                  inCard
-                  label={t('settings.asr.baseUrl')}
-                  description={t('settings.asr.baseUrlHint')}
-                  value={config.cloud.baseUrl ?? ''}
-                  onChange={(baseUrl) =>
-                    setConfig((current) => ({
-                      ...current,
-                      cloud: { ...current.cloud, baseUrl },
-                    }))
-                  }
-                  placeholder={provider.baseUrl}
-                  disabled={disabled}
-                />
-
-                <SettingsInput
-                  inCard
-                  label={t('settings.speech.model')}
-                  value={config.cloud.model ?? ''}
-                  onChange={(model) =>
-                    setConfig((current) => ({
-                      ...current,
-                      cloud: { ...current.cloud, model },
-                    }))
-                  }
-                  placeholder={t('settings.asr.modelFreePlaceholder')}
-                  disabled={disabled}
-                />
-              </>
-            ) : provider?.id === 'minimax' ? (
-              <>
-                <SettingsRow label={t('settings.speech.model')}>
-                  <span className="text-[13px] text-muted-foreground">{provider.model}</span>
-                </SettingsRow>
-
-                <SettingsInput
-                  inCard
-                  label={t('settings.asr.baseUrl')}
-                  description={t('settings.asr.baseUrlOverrideHint')}
-                  value={config.cloud.baseUrl ?? ''}
-                  onChange={(baseUrl) =>
-                    setConfig((current) => ({
-                      ...current,
-                      cloud: { ...current.cloud, baseUrl },
-                    }))
-                  }
-                  placeholder={provider.baseUrl}
-                  disabled={disabled}
-                />
-              </>
-            ) : null}
-
-            <SettingsSelectRow
-              label={t('settings.asr.language')}
-              value={config.cloud.language || 'auto'}
-              onValueChange={(language) =>
-                setConfig((current) => ({
-                  ...current,
-                  cloud: { ...current.cloud, language: language === 'auto' ? '' : language },
-                }))
-              }
-              options={asrLanguagesFor(config.cloud.provider).map((language) => ({
-                value: language,
-                label: language,
-              }))}
+        {localMode && !chosen && !busy && mirrors.length > 0 ? (
+          <SettingsRow label={t('settings.asr.downloadSource')}>
+            <SettingsMenuSelect
+              value={mirror}
+              onValueChange={(value) => setMirror(value as ModelMirror)}
+              options={mirrors.map((item) => ({ value: item.id, label: item.label }))}
               disabled={disabled}
             />
+          </SettingsRow>
+        ) : null}
 
-            <div>
-              <SettingsSecretInput
-                inCard
-                label={t('settings.asr.apiKey')}
-                value={apiKey}
-                onChange={setApiKey}
-                placeholder={keyPresent ? t('settings.asr.apiKeySaved') : t('settings.asr.apiKeyPlaceholder')}
-                disabled={disabled}
-              />
-              {keyPresent ? (
+        {!localMode && provider?.id === 'openai' ? (
+          <SettingsInput
+            inCard
+            label={t('settings.speech.model')}
+            value={config.cloud.model ?? ''}
+            onChange={(model) =>
+              setConfig((current) => ({
+                ...current,
+                cloud: { ...current.cloud, model },
+              }))
+            }
+            placeholder={t('settings.asr.modelFreePlaceholder')}
+            disabled={disabled}
+          />
+        ) : null}
+
+        {!localMode && provider?.id === 'minimax' ? (
+          <SettingsRow label={t('settings.speech.model')}>
+            <span className="text-[13px] text-muted-foreground">{provider.model}</span>
+          </SettingsRow>
+        ) : null}
+
+        <SettingsSelectRow
+          label={t('settings.asr.language')}
+          value={languageValue}
+          onValueChange={onLanguageChange}
+          options={languageOptions.map((language) => ({ value: language, label: language }))}
+          disabled={disabled}
+        />
+
+        {!localMode ? (
+          <SettingsInput
+            inCard
+            label={t('settings.asr.baseUrl')}
+            description={t(
+              provider?.id === 'openai'
+                ? 'settings.asr.baseUrlHint'
+                : 'settings.asr.baseUrlOverrideHint',
+            )}
+            value={config.cloud.baseUrl ?? ''}
+            onChange={(baseUrl) =>
+              setConfig((current) => ({
+                ...current,
+                cloud: { ...current.cloud, baseUrl },
+              }))
+            }
+            placeholder={provider?.baseUrl ?? ASR_CLOUD_PROVIDERS[0].baseUrl}
+            disabled={disabled}
+            footer={
+              endpointPreview ? (
+                <div className="rounded-md bg-muted/50 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground break-all">
+                  {t('settings.asr.endpointPreview', { url: endpointPreview })}
+                </div>
+              ) : undefined
+            }
+          />
+        ) : null}
+
+        {!localMode ? (
+          <SettingsSecretInput
+            inCard
+            label={t('settings.asr.apiKey')}
+            value={apiKey}
+            onChange={setApiKey}
+            placeholder={keyPresent ? t('settings.asr.apiKeySaved') : t('settings.asr.apiKeyPlaceholder')}
+            disabled={disabled}
+            footer={
+              keyPresent ? (
                 <button
                   type="button"
-                  className="-mt-2 px-4 pb-3 text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+                  className="text-[11px] text-muted-foreground underline-offset-2 hover:underline"
                   disabled={disabled}
                   onClick={() => void removeKey()}
                 >
                   {t('settings.asr.apiKeyClear')}
                 </button>
-              ) : null}
-            </div>
-          </>
-        )}
+              ) : undefined
+            }
+          />
+        ) : null}
       </SettingsCard>
     </SettingsSection>
   )

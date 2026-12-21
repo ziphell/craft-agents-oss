@@ -10,6 +10,8 @@
  * disk. Reading and writing live in `asr.ts`.
  */
 
+import { cleanBaseUrl } from './base-url.ts'
+
 /** Where recognition runs. */
 export type AsrMode = 'local' | 'cloud'
 
@@ -146,6 +148,29 @@ const text = (value: unknown): string | undefined => {
 export function asrCloudProvider(value: string | undefined) {
   const wanted = value?.trim()
   return ASR_CLOUD_PROVIDERS.find((provider) => provider.id === wanted) ?? null
+}
+
+/**
+ * Join a base URL with a wire's submit path without repeating its own `/v1`.
+ *
+ * The wire's path already carries `/v1/...`, while OpenAI's docs describe the base as ending in `/v1`.
+ * A full endpoint pasted as the base is kept as written.
+ */
+export function asrEndpoint(baseUrl: string, submitPath: string): string {
+  const base = baseUrl.replace(/\/+$/, '')
+  if (submitPath.startsWith('/v1/') && /\/v1$/.test(base)) return `${base}${submitPath.slice(3)}`
+  if (base.toLowerCase().endsWith(submitPath.toLowerCase())) return base
+  return `${base}${submitPath}`
+}
+
+/** The exact URL a cloud recogniser will POST to; undefined for an unknown provider. */
+export function asrCloudEndpoint(
+  providerId: string | undefined,
+  baseUrl?: string,
+): string | undefined {
+  const provider = asrCloudProvider(providerId)
+  if (!provider) return undefined
+  return asrEndpoint(cleanBaseUrl(baseUrl) ?? provider.baseUrl, provider.submitPath)
 }
 
 /** A file on disk read as the settings this app understands; unknown keys are dropped. */

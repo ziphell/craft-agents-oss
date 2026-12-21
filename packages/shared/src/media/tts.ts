@@ -366,7 +366,12 @@ export async function synthesizeSpeech(input: TtsSynthesisInput): Promise<TtsSyn
   try {
     response = await fetchImpl(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Api-Key': key },
+      headers: {
+        'Content-Type': 'application/json',
+        // Official endpoint reads X-Api-Key; OpenAI-compatible gateways read Bearer.
+        'X-Api-Key': key,
+        Authorization: `Bearer ${key}`,
+      },
       body: JSON.stringify(body),
       ...(input.signal ? { signal: input.signal } : {}),
     })

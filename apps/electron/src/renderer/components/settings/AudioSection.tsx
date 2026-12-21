@@ -98,9 +98,15 @@ export function AudioSection() {
           <div className="px-4 py-3 text-sm text-amber-600 dark:text-amber-400">{problem}</div>
         ) : null}
 
-        <SettingsRow label={t('settings.audio.model')} description={t('settings.audio.modelFixedHint')}>
-          <span className="text-[13px] text-muted-foreground">{SEED_AUDIO_MODEL}</span>
-        </SettingsRow>
+        <SettingsInput
+          inCard
+          label={t('settings.audio.model')}
+          description={t('settings.audio.modelHint')}
+          value={config.model ?? ''}
+          onChange={(model) => setConfig((current) => ({ ...current, model }))}
+          placeholder={SEED_AUDIO_MODEL}
+          disabled={disabled}
+        />
 
         <SettingsInput
           inCard
@@ -110,34 +116,36 @@ export function AudioSection() {
           onChange={(baseUrl) => setConfig((current) => ({ ...current, baseUrl }))}
           placeholder={SEED_AUDIO_BASE_URL}
           disabled={disabled}
+          footer={
+            <div className="rounded-md bg-muted/50 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground break-all">
+              {t('settings.audio.endpointPreview', { url: audioGenerationEndpoint(config) })}
+            </div>
+          }
         />
 
-        <p className="px-4 pb-3 text-[11px] text-muted-foreground break-all">
-          {t('settings.audio.endpointPreview', { url: audioGenerationEndpoint(config) })}
-        </p>
-
-        <div>
-          <SettingsSecretInput
-            inCard
-            label={t('settings.audio.apiKey')}
-            value={apiKey}
-            onChange={setApiKey}
-            placeholder={keyPresent ? t('settings.audio.apiKeySaved') : t('settings.audio.apiKeyPlaceholder')}
-            disabled={disabled}
-          />
-          {keyPresent ? (
-            <button
-              type="button"
-              className="-mt-2 px-4 pb-3 text-[11px] text-muted-foreground underline-offset-2 hover:underline"
-              disabled={disabled}
-              onClick={() => void save(true)}
-            >
-              {t('settings.audio.apiKeyClear')}
-            </button>
-          ) : null}
-        </div>
-
-        <p className="px-4 pb-3 text-[11px] text-muted-foreground">{t('settings.audio.docsHint')}</p>
+        <SettingsSecretInput
+          inCard
+          label={t('settings.audio.apiKey')}
+          value={apiKey}
+          onChange={setApiKey}
+          placeholder={keyPresent ? t('settings.audio.apiKeySaved') : t('settings.audio.apiKeyPlaceholder')}
+          disabled={disabled}
+          footer={
+            <div className="space-y-1.5 text-[11px] leading-relaxed text-muted-foreground">
+              {keyPresent ? (
+                <button
+                  type="button"
+                  className="underline-offset-2 hover:underline"
+                  disabled={disabled}
+                  onClick={() => void save(true)}
+                >
+                  {t('settings.audio.apiKeyClear')}
+                </button>
+              ) : null}
+              <p>{t('settings.audio.docsHint')}</p>
+            </div>
+          }
+        />
       </SettingsCard>
     </SettingsSection>
   )

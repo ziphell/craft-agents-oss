@@ -10,6 +10,7 @@
  * first and there is no submit/query pair to keep in step.
  */
 
+import { asrEndpoint } from '../asr-config.ts'
 import { MediaFailure } from '../types.ts'
 
 export interface AsrUtterance {
@@ -83,21 +84,6 @@ const DEFAULT_OPENAI_PATH = '/v1/audio/transcriptions'
 const DEFAULT_OPENAI_MODEL = 'whisper-1'
 
 /**
- * The address to POST to.
- *
- * The wire's path already carries `/v1/audio/transcriptions`, while OpenAI's docs and SDKs describe
- * the base as `https://api.openai.com/v1`. Joining those two literally would ask for `/v1/v1/...`,
- * so a base that already ends in the path's own `/v1` hands that segment over instead of repeating
- * it.
- */
-function endpointOf(baseUrl: string, path: string): string {
-  const base = baseUrl.replace(/\/+$/, '')
-  if (path.startsWith('/v1/') && /\/v1$/.test(base)) return `${base}${path.slice(3)}`
-  if (base.toLowerCase().endsWith(path.toLowerCase())) return base
-  return `${base}${path}`
-}
-
-/**
  * An OpenAI-compatible transcription server: one multipart request, `verbose_json` for the cues.
  *
  * The key is optional: a server on this machine usually has none, and sending an empty `Bearer `
@@ -106,7 +92,7 @@ function endpointOf(baseUrl: string, path: string): string {
  */
 export async function transcribeOpenAiOverApi(request: AsrUploadRequest): Promise<AsrResult> {
   const fetchImpl = request.fetch ?? fetch
-  const url = endpointOf(request.baseUrl, request.submitPath ?? DEFAULT_OPENAI_PATH)
+  const url = asrEndpoint(request.baseUrl, request.submitPath ?? DEFAULT_OPENAI_PATH)
   const form = new FormData()
   const model = request.model?.trim() || DEFAULT_OPENAI_MODEL
   form.append('model', model)
@@ -220,7 +206,7 @@ interface MinimaxTranscribePayload {
  */
 export async function transcribeMinimaxOverApi(request: MinimaxAsrRequest): Promise<AsrResult> {
   const fetchImpl = request.fetch ?? fetch
-  const url = endpointOf(request.baseUrl, request.submitPath ?? DEFAULT_MINIMAX_PATH)
+  const url = asrEndpoint(request.baseUrl, request.submitPath ?? DEFAULT_MINIMAX_PATH)
   const form = new FormData()
   form.append('model', request.model?.trim() || DEFAULT_MINIMAX_MODEL)
   // A fresh copy gives the Blob an ArrayBuffer of its own; the caller's view may be a slice.

@@ -7,7 +7,8 @@ carries the spoken lines, speaker, delivery, music, sound effects and ambience t
 does not invent dialogue. Unlike `tts_tool` (one voice, one script, mp3), the input is a prompt and
 the result can be speech, dialogue, music or a full mix. Set the Ark API key in Settings → Speech;
 the API base URL can also be overridden there to point at a compatible gateway (default
-`https://ark.cn-beijing.volces.com/api/v3`).
+`https://ark.cn-beijing.volces.com/api/v3`), and the model ID can be overridden (default
+`doubao-seed-audio-1-5-261128`).
 
 ## Commands
 

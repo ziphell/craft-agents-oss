@@ -32,6 +32,8 @@ export interface SettingsInputProps {
   error?: string
   /** Action button next to input */
   action?: React.ReactNode
+  /** Helper content directly below the input (endpoint preview, notes…) */
+  footer?: React.ReactNode
   /** Additional className */
   className?: string
   /** Whether inside a card */
@@ -63,6 +65,7 @@ export function SettingsInput({
   disabled,
   error,
   action,
+  footer,
   className,
   inCard = false,
   onBlur,
@@ -128,6 +131,7 @@ export function SettingsInput({
         {action}
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
+      {footer}
     </div>
   )
 }
@@ -234,6 +238,8 @@ export interface SettingsSecretInputProps {
   disabled?: boolean
   /** Error message */
   error?: string
+  /** Helper content directly below the input (clear-key action, notes…) */
+  footer?: React.ReactNode
   /** Additional className */
   className?: string
   /** Whether inside a card */
@@ -250,6 +256,7 @@ export function SettingsSecretInput({
   placeholder = 'Enter value...',
   disabled,
   error,
+  footer,
   className,
   inCard = false,
   onBlur,
@@ -303,6 +310,7 @@ export function SettingsSecretInput({
         </button>
       </div>
       {error && <p className="text-sm text-destructive">{error}</p>}
+      {footer}
     </div>
   )
 }

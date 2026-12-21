@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import {
   ASR_LANGUAGES,
   ASR_MINIMAX_LANGUAGES,
+  asrCloudEndpoint,
   asrLanguagesFor,
   normalizeAsrConfig,
   type AsrConfig,
@@ -190,6 +191,23 @@ describe('the cloud side', () => {
   it('falls back to the wire default when no model was typed', () => {
     const channel = asrCloudChannel(config({ mode: 'cloud', cloud: { provider: 'openai' } }))
     expect(channel).toMatchObject({ baseUrl: 'http://127.0.0.1:8080', model: 'whisper-1' })
+  })
+})
+
+describe('cloud endpoint preview', () => {
+  it('resolves each wire default and accepts a host, /v1 or the full endpoint', () => {
+    expect(asrCloudEndpoint('minimax')).toBe('https://api.minimax.cn/v1/speech_to_text')
+    expect(asrCloudEndpoint('minimax', 'https://gateway.example/v1')).toBe(
+      'https://gateway.example/v1/speech_to_text',
+    )
+    expect(asrCloudEndpoint('openai')).toBe('http://127.0.0.1:8080/v1/audio/transcriptions')
+    expect(asrCloudEndpoint('openai', 'http://127.0.0.1:9000/v1')).toBe(
+      'http://127.0.0.1:9000/v1/audio/transcriptions',
+    )
+    expect(asrCloudEndpoint('openai', 'http://127.0.0.1:9000/v1/audio/transcriptions')).toBe(
+      'http://127.0.0.1:9000/v1/audio/transcriptions',
+    )
+    expect(asrCloudEndpoint('unknown')).toBeUndefined()
   })
 })
 

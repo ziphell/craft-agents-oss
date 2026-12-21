@@ -18,6 +18,7 @@ import {
   SEED_AUDIO_MODEL,
   SEED_AUDIO_PROVIDER,
   SEED_AUDIO_SAMPLE_RATES,
+  audioModel,
   type AudioConfig,
   type SeedAudioFormat,
 } from '../media/audio-config.ts'
@@ -301,6 +302,9 @@ export async function executeAudioToolCommand(
   const resolvedRoots = rootsOf(args)
   if ('error' in resolvedRoots) return say(resolvedRoots.error, true)
   const roots = resolvedRoots.roots
+  const config = args.config ?? readAudioConfig().config
+  const model = audioModel(config)
+  const modelLabel = model === SEED_AUDIO_MODEL ? 'Seed-Audio 1.5' : model
 
   const promptResult = readPrompt(tokens, roots)
   if ('error' in promptResult) return say(promptResult.error, true)
@@ -330,7 +334,7 @@ export async function executeAudioToolCommand(
     args.onDrillDown?.({
       origin: 'audio',
       toolName,
-      model: SEED_AUDIO_MODEL,
+      model,
       prompt: `${verb} ${prompt.length} chars`,
       ...fields,
       ms: Date.now() - startedAt,
@@ -422,7 +426,7 @@ export async function executeAudioToolCommand(
       input: {
         command: 'generate',
         provider: 'Seed-Audio 1.5 (Volcano Engine Ark)',
-        model: SEED_AUDIO_MODEL,
+        model,
         chars: prompt.length,
         ...(args.maskingEnabled ? { masked: true } : {}),
       },
@@ -439,7 +443,7 @@ export async function executeAudioToolCommand(
       ...(typeof loudnessResult === 'number' ? { loudness: loudnessResult } : {}),
       ...(typeof pitchResult === 'number' ? { pitch: pitchResult } : {}),
       ...(srtPath ? { wantSubtitles: true } : {}),
-      ...(args.config ? { config: args.config } : {}),
+      config,
       ...(args.apiKey !== undefined ? { apiKey: args.apiKey } : {}),
       ...(args.fetchImpl ? { fetchImpl: args.fetchImpl } : {}),
     })
@@ -502,7 +506,7 @@ export async function executeAudioToolCommand(
             format,
             ...(duration > 0 ? { duration } : {}),
             provider: SEED_AUDIO_PROVIDER,
-            model: SEED_AUDIO_MODEL,
+            model,
             ...(srtWritten ? { srt: srtPath } : {}),
           },
           null,
@@ -513,7 +517,7 @@ export async function executeAudioToolCommand(
     return say(
       `Wrote ${outPath} — ${prompt.trim().length} chars prompt, ` +
         (duration > 0 ? `${duration.toFixed(2)}s` : 'length unknown') +
-        `, ${format} (Seed-Audio 1.5).` +
+        `, ${format} (${modelLabel}).` +
         srtNote +
         (args.maskingEnabled ? ' PII masked before generation.' : ''),
     )
@@ -548,7 +552,7 @@ export async function executeAudioToolCommand(
     input: {
       command: 'separate',
       provider: 'Seed-Audio 1.5 (Volcano Engine Ark)',
-      model: SEED_AUDIO_MODEL,
+      model,
       chars: prompt.length,
       ...(args.maskingEnabled ? { masked: true } : {}),
     },
@@ -560,7 +564,7 @@ export async function executeAudioToolCommand(
     audio: audioSource.value,
     format,
     ...(sampleRate !== undefined ? { sampleRate } : {}),
-    ...(args.config ? { config: args.config } : {}),
+    config,
     ...(args.apiKey !== undefined ? { apiKey: args.apiKey } : {}),
     ...(args.fetchImpl ? { fetchImpl: args.fetchImpl } : {}),
   })
@@ -604,7 +608,7 @@ export async function executeAudioToolCommand(
       JSON.stringify(
         {
           provider: SEED_AUDIO_PROVIDER,
-          model: SEED_AUDIO_MODEL,
+          model,
           format,
           ...(result.duration !== undefined ? { duration: result.duration } : {}),
           tracks: written,
@@ -615,7 +619,7 @@ export async function executeAudioToolCommand(
     )
   }
   return say(
-    `Wrote ${written.length} tracks (${format}, Seed-Audio 1.5):\n` +
+    `Wrote ${written.length} tracks (${format}, ${modelLabel}):\n` +
       written
         .map(
           (track) =>

@@ -49,11 +49,15 @@ describe('synthesizeSpeech', () => {
       encoder({ event: 'final', is_final: true, reason: 'TTS_STREAM_FINAL_REASON_CLOSED' }),
     ])
 
+    let seenHeaders: Record<string, string> | undefined
     const result = await synthesizeSpeech({
       text: '你好',
       config: DEFAULT_TTS_CONFIG,
       apiKey: 'test-key',
-      fetchImpl: (async () => response) as unknown as typeof fetch,
+      fetchImpl: (async (_url: string, init?: RequestInit) => {
+        seenHeaders = init?.headers as Record<string, string>
+        return response
+      }) as unknown as typeof fetch,
     })
 
     expect(result.ok).toBe(true)
@@ -61,6 +65,11 @@ describe('synthesizeSpeech', () => {
     expect(result.duration).toBe(1.2)
     expect(result.words).toHaveLength(2)
     expect(result.facts?.voiceId).toBe(DEFAULT_TTS_CONFIG.voiceId)
+    expect(seenHeaders).toMatchObject({
+      'Content-Type': 'application/json',
+      'X-Api-Key': 'test-key',
+      Authorization: 'Bearer test-key',
+    })
   })
 
   test('an OpenAI-compatible endpoint posts JSON and returns audio bytes without a key', async () => {

@@ -218,122 +218,82 @@ export function TtsSection() {
         </SettingsRow>
 
         {provider.id === 'openai' ? (
-          <>
-            <SettingsInput
-              inCard
-              label={t('settings.tts.baseUrl')}
-              description={t('settings.tts.baseUrlHint')}
-              value={config.baseUrl ?? ''}
-              onChange={(baseUrl) => setConfig((current) => ({ ...current, baseUrl }))}
-              placeholder={t('settings.tts.baseUrlPlaceholder')}
-              disabled={disabled}
-            />
+          <SettingsInput
+            inCard
+            label={t('settings.tts.model')}
+            description={t('settings.tts.compatModelHint')}
+            value={config.model}
+            onChange={(model) => setConfig((current) => ({ ...current, model }))}
+            placeholder={provider.defaultModel}
+            disabled={disabled}
+          />
+        ) : null}
 
-            <SettingsInput
-              inCard
-              label={t('settings.tts.model')}
-              description={t('settings.tts.compatModelHint')}
+        {provider.id === 'minimax' ? (
+          <SettingsRow label={t('settings.tts.model')}>
+            <SettingsMenuSelect
               value={config.model}
-              onChange={(model) => setConfig((current) => ({ ...current, model }))}
-              placeholder={provider.defaultModel}
+              onValueChange={(model) => setConfig((current) => ({ ...current, model }))}
+              options={MINIMAX_TTS_MODELS.map((model) => ({ value: model, label: model }))}
               disabled={disabled}
             />
+          </SettingsRow>
+        ) : null}
 
-            <SettingsInput
-              inCard
-              label={t('settings.tts.voice')}
-              description={t('settings.tts.openaiVoiceHint')}
-              value={config.voiceId}
-              onChange={(voiceId) => setConfig((current) => ({ ...current, voiceId }))}
-              placeholder={provider.defaultVoice}
-              disabled={disabled}
-            />
-          </>
-        ) : provider.id === 'minimax' ? (
-          <>
-            <SettingsRow label={t('settings.tts.model')}>
-              <SettingsMenuSelect
-                value={config.model}
-                onValueChange={(model) => setConfig((current) => ({ ...current, model }))}
-                options={MINIMAX_TTS_MODELS.map((model) => ({ value: model, label: model }))}
-                disabled={disabled}
-              />
-            </SettingsRow>
+        {provider.id === 'volcengine' ? (
+          <SettingsRow label={t('settings.tts.model')} description={t('settings.tts.modelFixedHint')}>
+            <span className="text-[13px] text-muted-foreground">{provider.defaultModel}</span>
+          </SettingsRow>
+        ) : null}
 
-            <SettingsRow label={t('settings.tts.voice')}>
+        {provider.id === 'openai' ? (
+          <SettingsInput
+            inCard
+            label={t('settings.tts.voice')}
+            description={t('settings.tts.openaiVoiceHint')}
+            value={config.voiceId}
+            onChange={(voiceId) => setConfig((current) => ({ ...current, voiceId }))}
+            placeholder={provider.defaultVoice}
+            disabled={disabled}
+          />
+        ) : (
+          <SettingsRow label={t('settings.tts.voice')}>
+            <div className="flex items-center gap-2">
               <SettingsMenuSelect
                 value={config.voiceId}
                 onValueChange={(voiceId) => setConfig((current) => ({ ...current, voiceId }))}
-                options={minimaxVoiceOptions}
+                options={provider.id === 'minimax' ? minimaxVoiceOptions : volcengineVoiceOptions}
                 disabled={disabled}
                 className="max-w-[260px]"
               />
-            </SettingsRow>
-
-            <SettingsInput
-              inCard
-              label={t('settings.tts.baseUrl')}
-              description={t('settings.tts.baseUrlOverrideHint')}
-              value={config.baseUrl ?? ''}
-              onChange={(baseUrl) => setConfig((current) => ({ ...current, baseUrl }))}
-              placeholder={MINIMAX_TTS_DEFAULT_BASE_URL}
-              disabled={disabled}
-            />
-          </>
-        ) : (
-          <>
-            <SettingsRow label={t('settings.tts.model')} description={t('settings.tts.modelFixedHint')}>
-              <span className="text-[13px] text-muted-foreground">{provider.defaultModel}</span>
-            </SettingsRow>
-
-            <SettingsRow label={t('settings.tts.voice')}>
-              <div className="flex items-center gap-2">
-                <SettingsMenuSelect
-                  value={config.voiceId}
-                  onValueChange={(voiceId) => setConfig((current) => ({ ...current, voiceId }))}
-                  options={volcengineVoiceOptions}
+              {provider.id === 'volcengine' && selectedVoice?.preview ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="shrink-0"
+                  onClick={() => togglePreview(selectedVoice)}
                   disabled={disabled}
-                  className="max-w-[260px]"
-                />
-                {selectedVoice?.preview ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="shrink-0"
-                    onClick={() => togglePreview(selectedVoice)}
-                    disabled={disabled}
-                    title={
-                      previewing === selectedVoice.id
-                        ? t('settings.tts.previewStop')
-                        : t('settings.tts.preview')
-                    }
-                  >
-                    {previewing === selectedVoice.id ? (
-                      <Square className="h-3.5 w-3.5" />
-                    ) : (
-                      <Play className="h-3.5 w-3.5" />
-                    )}
-                    <span className="ml-1.5">
-                      {previewing === selectedVoice.id
-                        ? t('settings.tts.previewStop')
-                        : t('settings.tts.preview')}
-                    </span>
-                  </Button>
-                ) : null}
-              </div>
-            </SettingsRow>
-
-            <SettingsInput
-              inCard
-              label={t('settings.tts.baseUrl')}
-              description={t('settings.tts.baseUrlOverrideHint')}
-              value={config.baseUrl ?? ''}
-              onChange={(baseUrl) => setConfig((current) => ({ ...current, baseUrl }))}
-              placeholder={VOLCENGINE_TTS_DEFAULT_BASE_URL}
-              disabled={disabled}
-            />
-          </>
+                  title={
+                    previewing === selectedVoice.id
+                      ? t('settings.tts.previewStop')
+                      : t('settings.tts.preview')
+                  }
+                >
+                  {previewing === selectedVoice.id ? (
+                    <Square className="h-3.5 w-3.5" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  <span className="ml-1.5">
+                    {previewing === selectedVoice.id
+                      ? t('settings.tts.previewStop')
+                      : t('settings.tts.preview')}
+                  </span>
+                </Button>
+              ) : null}
+            </div>
+          </SettingsRow>
         )}
 
         <SettingsRow label={t('settings.tts.speed')}>
@@ -347,32 +307,54 @@ export function TtsSection() {
           />
         </SettingsRow>
 
-        <p className="px-4 pb-3 text-[11px] text-muted-foreground break-all">
-          {t('settings.tts.endpointPreview', { url: endpointPreview })}
-        </p>
+        <SettingsInput
+          inCard
+          label={t('settings.tts.baseUrl')}
+          description={t(
+            provider.id === 'openai'
+              ? 'settings.tts.baseUrlHint'
+              : 'settings.tts.baseUrlOverrideHint',
+          )}
+          value={config.baseUrl ?? ''}
+          onChange={(baseUrl) => setConfig((current) => ({ ...current, baseUrl }))}
+          placeholder={
+            provider.id === 'minimax'
+              ? MINIMAX_TTS_DEFAULT_BASE_URL
+              : provider.id === 'openai'
+                ? OPENAI_TTS_DEFAULT_BASE_URL
+                : VOLCENGINE_TTS_DEFAULT_BASE_URL
+          }
+          disabled={disabled}
+          footer={
+            <div className="rounded-md bg-muted/50 px-2.5 py-2 text-[11px] leading-relaxed text-muted-foreground break-all">
+              {t('settings.tts.endpointPreview', { url: endpointPreview })}
+            </div>
+          }
+        />
 
-        <div>
-          <SettingsSecretInput
-            inCard
-            label={t('settings.tts.apiKey')}
-            value={apiKey}
-            onChange={setApiKey}
-            placeholder={keyPresent ? t('settings.tts.apiKeySaved') : t(keyPlaceholderKey)}
-            disabled={disabled}
-          />
-          {keyPresent ? (
-            <button
-              type="button"
-              className="-mt-2 px-4 pb-3 text-[11px] text-muted-foreground underline-offset-2 hover:underline"
-              disabled={disabled}
-              onClick={() => void save(true)}
-            >
-              {t('settings.tts.apiKeyClear')}
-            </button>
-          ) : null}
-        </div>
-
-        <p className="px-4 pb-3 text-[11px] text-muted-foreground">{t(docsHintKey)}</p>
+        <SettingsSecretInput
+          inCard
+          label={t('settings.tts.apiKey')}
+          value={apiKey}
+          onChange={setApiKey}
+          placeholder={keyPresent ? t('settings.tts.apiKeySaved') : t(keyPlaceholderKey)}
+          disabled={disabled}
+          footer={
+            <div className="space-y-1.5 text-[11px] leading-relaxed text-muted-foreground">
+              {keyPresent ? (
+                <button
+                  type="button"
+                  className="underline-offset-2 hover:underline"
+                  disabled={disabled}
+                  onClick={() => void save(true)}
+                >
+                  {t('settings.tts.apiKeyClear')}
+                </button>
+              ) : null}
+              <p>{t(docsHintKey)}</p>
+            </div>
+          }
+        />
       </SettingsCard>
     </SettingsSection>
   )
