@@ -44,12 +44,20 @@ describe('the omni provider presets', () => {
     ).toBe(120 * 60_000)
   })
 
-  test('the audio data form follows the provider', () => {
-    // Ark's Chat API takes the bare base64 string; DashScope's compatible mode and every
-    // OpenAI-compatible relay take a Base64 Data URL.
+  test('the audio data form follows the provider, and the OpenAI-compatible wire can switch it', () => {
+    // The standard Chat API takes the bare base64 string; DashScope's compatible mode is the
+    // exception and takes a Base64 Data URL.
     expect(omniWire({ version: 1, provider: 'volcengine' })?.audioDataUri).toBe(false)
     expect(omniWire({ version: 1, provider: 'bailian' })?.audioDataUri).toBe(true)
-    expect(omniWire({ version: 1, provider: 'openai', model: 'm' })?.audioDataUri).toBe(true)
+    expect(omniWire({ version: 1, provider: 'openai', model: 'm' })?.audioDataUri).toBe(false)
+    // A Bailian-style relay can opt into Data URI on the escape hatch; presets keep their own.
+    expect(omniWire({ version: 1, provider: 'openai', model: 'm', audioDataUri: true })?.audioDataUri).toBe(true)
+    expect(
+      omniWire({ version: 1, provider: 'volcengine', audioDataUri: true })?.audioDataUri,
+    ).toBe(false)
+    expect(
+      omniWire({ version: 1, provider: 'bailian', audioDataUri: false })?.audioDataUri,
+    ).toBe(true)
   })
 
   test('the presets accept both sound and frames', () => {
@@ -97,14 +105,31 @@ describe('what the settings resolve to', () => {
     expect(omniReady({ version: 1, provider: 'bailian' })).toBe(true)
   })
 
-  test('a picked model wins over the catalogue default', () => {
+  test('a picked model overrides the catalogue default', () => {
     const wire = omniWire({ version: 1, provider: 'volcengine', model: 'doubao-seed-2-0-mini-260428' })
     expect(wire?.model).toBe('doubao-seed-2-0-mini-260428')
   })
 
-  test('a preset ignores a left-behind base URL', () => {
-    const wire = omniWire({ version: 1, provider: 'volcengine', baseUrl: 'http://127.0.0.1:8000/v1' })
-    expect(wire?.baseUrl).toBe('https://ark.cn-beijing.volces.com/api/v3')
+  test('a preset takes a custom base URL, or its own when empty', () => {
+    expect(
+      omniWire({ version: 1, provider: 'volcengine', baseUrl: ' https://proxy.example.com/api/v3 ' })
+        ?.baseUrl,
+    ).toBe('https://proxy.example.com/api/v3')
+    expect(omniWire({ version: 1, provider: 'bailian', baseUrl: '   ' })?.baseUrl).toBe(
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    )
+    expect(omniWire({ version: 1, provider: 'openai', model: 'm' })?.baseUrl).toBe(
+      'http://127.0.0.1:8000/v1',
+    )
+  })
+
+  test('a preset takes a model id outside its catalogue', () => {
+    expect(omniWire({ version: 1, provider: 'bailian', model: 'qwen3.5-omni-plus' })?.model).toBe(
+      'qwen3.5-omni-plus',
+    )
+    expect(omniWire({ version: 1, provider: 'volcengine', model: 'ep-20260101-custom' })?.model).toBe(
+      'ep-20260101-custom',
+    )
   })
 
   test('the OpenAI-compatible wire takes the person’s address, or its local default', () => {
@@ -142,6 +167,26 @@ describe('a file on disk read as settings', () => {
     expect(
       normalizeOmniConfig({ provider: 'openai', model: 'm', inputAudio: false, inputImages: 'no' }),
     ).toEqual({ version: 1, provider: 'openai', model: 'm', inputAudio: false })
+  })
+
+  test('the audio format survives only as a boolean', () => {
+    expect(normalizeOmniConfig({ provider: 'openai', model: 'm', audioDataUri: true })).toEqual({
+      version: 1,
+      provider: 'openai',
+      model: 'm',
+      audioDataUri: true,
+    })
+    expect(normalizeOmniConfig({ provider: 'openai', model: 'm', audioDataUri: false })).toEqual({
+      version: 1,
+      provider: 'openai',
+      model: 'm',
+      audioDataUri: false,
+    })
+    expect(normalizeOmniConfig({ provider: 'openai', model: 'm', audioDataUri: 'true' })).toEqual({
+      version: 1,
+      provider: 'openai',
+      model: 'm',
+    })
   })
 
   test('the audio ceiling survives as a positive whole number of seconds', () => {

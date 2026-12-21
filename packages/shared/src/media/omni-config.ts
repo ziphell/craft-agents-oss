@@ -78,7 +78,7 @@ export const OMNI_PROVIDERS = [
     name: '火山引擎（Doubao Seed）',
     docs: 'https://www.volcengine.com/docs/82379/1520757',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    models: ['doubao-seed-2-1-lite-260915', 'doubao-seed-2-0-lite-260428', 'doubao-seed-2-0-mini-260428'],
+    models: ['doubao-seed-2-1-lite-260915'],
     // Ark's base64 route: 25 MB of audio, 120 minutes, a 64 MB request body.
     limits: {
       mediaBase64Bytes: 50 * MB,
@@ -102,7 +102,8 @@ export const OMNI_PROVIDERS = [
     models: ['qwen3.8-omni-flash'],
     // Compatible mode rejects a base64 media string at 10 MB; the file ceilings follow from that.
     limits: DEFAULT_OMNI_LIMITS,
-    // Compatible mode wants `input_audio.data` as a full `data:audio/...;base64,...` URI.
+    // Qwen's compatible mode is the exception to the standard: it wants `input_audio.data` as a
+    // full `data:audio/...;base64,...` URI rather than the bare base64 string.
     audioDataUri: true,
     inputs: { audio: true, images: true },
   },
@@ -117,9 +118,10 @@ export const OMNI_PROVIDERS = [
     models: [] as string[],
     // Nothing is known about a server we have never seen, so the strictest budget applies.
     limits: DEFAULT_OMNI_LIMITS,
-    // Audio always travels as a Base64 Data URL: DashScope-compatible relays (a qwen-omni
-    // gateway) parse the bare base64 string as a URL and reject it.
-    audioDataUri: true,
+    // OpenAI's Chat Completions standard puts the bare base64 string in `input_audio.data` with
+    // `format` beside it; the escape hatch follows that, so it works with standard servers
+    // (including Ark-style ones). Qwen's data-URI exception lives on the Bailian preset.
+    audioDataUri: false,
     // A server we have never seen: assume it is what the section says it is until the person
     // declares otherwise.
     inputs: { audio: true, images: true },
@@ -146,16 +148,22 @@ export interface OmniConfig {
    */
   provider?: OmniProviderChoice
   /**
-   * The address of the OpenAI-compatible server; empty means its default on this machine. The
-   * preset providers ignore it: a fixed wire must not become another vendor's wire because a URL
-   * was left behind.
+   * The API base URL; empty means the provider's default (the selected vendor's endpoint, or the
+   * local OpenAI-compatible server). A preset may be pointed at a relay or another region.
    */
   baseUrl?: string
   /**
-   * The model id. On a preset provider this is one of its catalogue (empty means the first entry);
-   * on the OpenAI-compatible wire it is whatever the server answers to, and is required.
+   * The model id. On a preset provider it defaults to the first catalogue entry and may be
+   * overridden with any id the server answers to; on the OpenAI-compatible wire it is required.
    */
   model?: string
+  /**
+   * OpenAI-compatible only: send `input_audio.data` as a Base64 Data URL
+   * (`data:audio/...;base64,...`, what DashScope's compatible mode wants) instead of the bare
+   * base64 string. Absent means the provider's own default (bare base64 on the standard wire); a
+   * preset provider's own definition wins.
+   */
+  audioDataUri?: boolean
   /**
    * OpenAI-compatible only: whether the server's model accepts `input_audio`. Absent means yes;
    * a preset provider's own definition wins.
@@ -198,8 +206,8 @@ export function omniProvider(value: string | undefined) {
  * The wire these settings resolve to: the base URL, model and size budget a request will use.
  *
  * Null means not configured — the caller falls back to the vision/transcript routes rather than
- * guessing a provider. A preset's own base URL always wins; the OpenAI-compatible wire takes the
- * person's address, or its local default.
+ * guessing a provider. Every provider takes the person's address when given, or its own default;
+ * the same goes for a preset's model id, which may be overridden outside its catalogue.
  */
 export function omniWire(
   config: OmniConfig,
@@ -216,7 +224,7 @@ export function omniWire(
   const provider = omniProvider(config.provider)
   if (!provider) return null
   const openai = provider.id === 'openai'
-  const baseUrl = (openai && config.baseUrl?.trim()) || provider.baseUrl
+  const baseUrl = config.baseUrl?.trim() || provider.baseUrl
   const model = config.model?.trim() || provider.models[0] || ''
   // A preset is what it is; the escape hatch is the one place a person declares capability.
   const inputs: OmniInputs = openai
@@ -236,7 +244,7 @@ export function omniWire(
     baseUrl,
     model,
     limits,
-    audioDataUri: provider.audioDataUri,
+    audioDataUri: openai ? (config.audioDataUri ?? provider.audioDataUri) : provider.audioDataUri,
     inputs,
   }
 }
@@ -250,6 +258,7 @@ export function normalizeOmniConfig(value: unknown): OmniConfig {
     rawProvider === CONNECTED_PROVIDER ? CONNECTED_PROVIDER : (omniProvider(rawProvider)?.id ?? CONNECTED_PROVIDER)
   const baseUrl = text(source.baseUrl)
   const model = text(source.model)
+  const audioDataUri = typeof source.audioDataUri === 'boolean' ? source.audioDataUri : undefined
   const inputAudio = typeof source.inputAudio === 'boolean' ? source.inputAudio : undefined
   const inputImages = typeof source.inputImages === 'boolean' ? source.inputImages : undefined
   const maxAudioSeconds =
@@ -260,10 +269,11 @@ export function normalizeOmniConfig(value: unknown): OmniConfig {
     version: 1,
     provider,
     // Kept across providers so switching away and back does not lose them; only the
-    // OpenAI-compatible wire reads the address, the two capability flags and the audio ceiling,
-    // and a preset reads its own catalogue entry and definition.
+    // OpenAI-compatible wire reads the address, the audio format, the two capability flags and
+    // the audio ceiling, and a preset reads its own catalogue entry and definition.
     ...(baseUrl ? { baseUrl } : {}),
     ...(model ? { model } : {}),
+    ...(audioDataUri !== undefined ? { audioDataUri } : {}),
     ...(inputAudio !== undefined ? { inputAudio } : {}),
     ...(inputImages !== undefined ? { inputImages } : {}),
     ...(maxAudioSeconds !== undefined ? { maxAudioSeconds } : {}),

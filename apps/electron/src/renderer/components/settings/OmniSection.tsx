@@ -30,11 +30,14 @@ import {
   type OmniProviderChoice,
 } from '@craft-agent/shared/media/omni-config'
 
+const CUSTOM_MODEL = '__custom__'
+
 export function OmniSection() {
   const { t } = useTranslation()
   const [config, setConfig] = React.useState<OmniConfig>({ version: 1 })
   const [hasKey, setHasKey] = React.useState(false)
   const [savedProvider, setSavedProvider] = React.useState<OmniProviderChoice | undefined>(undefined)
+  const [customModel, setCustomModel] = React.useState(false)
   const [apiKey, setApiKey] = React.useState('')
   const [problem, setProblem] = React.useState<string | undefined>()
   const [loading, setLoading] = React.useState(true)
@@ -50,6 +53,15 @@ export function OmniSection() {
       setConfig(loaded)
       setHasKey(saved.hasKey)
       setSavedProvider(loaded.provider)
+      const loadedProvider = omniProvider(loaded.provider)
+      setCustomModel(
+        Boolean(
+          loadedProvider &&
+            loadedProvider.id !== 'openai' &&
+            loaded.model?.trim() &&
+            !(loadedProvider.models as readonly string[]).includes(loaded.model),
+        ),
+      )
       setApiKey('')
       setProblem(saved.problem)
     } catch (error) {
@@ -66,16 +78,19 @@ export function OmniSection() {
   const setProvider = (value: string) => {
     const next = value === CONNECTED_PROVIDER ? null : omniProvider(value)
     setConfig((current) => {
-      // The address and model are kept across providers so switching away and back does not lose
-      // them — but only a model the new provider actually serves: another vendor's id would
-      // become a request that cannot be answered.
+      // A custom address belongs to the provider it was typed for; switching providers starts
+      // from the new provider's default so one vendor's relay never receives another's request.
+      const sameProvider = current.provider === (next ? next.id : CONNECTED_PROVIDER)
+      // The model is kept across providers when the new provider serves it — or on the
+      // OpenAI-compatible wire, where any id is valid — so switching away and back keeps a pick.
       const model = current.model?.trim()
       const keepModel = model && (!next || next.id === 'openai' || (next.models as readonly string[]).includes(model))
       return {
         version: 1,
         provider: next ? next.id : CONNECTED_PROVIDER,
-        ...(current.baseUrl ? { baseUrl: current.baseUrl } : {}),
+        ...(sameProvider && current.baseUrl ? { baseUrl: current.baseUrl } : {}),
         ...(keepModel ? { model } : {}),
+        ...(current.audioDataUri !== undefined ? { audioDataUri: current.audioDataUri } : {}),
         // Capability declarations follow the form; a preset ignores them and uses its own.
         ...(current.inputAudio !== undefined ? { inputAudio: current.inputAudio } : {}),
         ...(current.inputImages !== undefined ? { inputImages: current.inputImages } : {}),
@@ -84,6 +99,7 @@ export function OmniSection() {
           : {}),
       }
     })
+    setCustomModel(false)
     setApiKey('')
   }
 
@@ -156,7 +172,7 @@ export function OmniSection() {
           </div>
         ) : null}
 
-        {provider?.id === 'openai' ? (
+        {provider ? (
           <SettingsInput
             inCard
             label={t('settings.omni.baseUrl')}
@@ -170,18 +186,46 @@ export function OmniSection() {
 
         {provider ? (
           provider.models.length > 0 ? (
-            <SettingsRow label={t('settings.omni.model')}>
-              <SettingsMenuSelect
-                value={
-                  config.model && (provider.models as readonly string[]).includes(config.model)
-                    ? config.model
-                    : (provider.models[0] ?? '')
-                }
-                onValueChange={(model) => setConfig((current) => ({ ...current, model }))}
-                options={provider.models.map((id) => ({ value: id, label: id }))}
-                disabled={disabled}
-              />
-            </SettingsRow>
+            <>
+              <SettingsRow label={t('settings.omni.model')}>
+                <SettingsMenuSelect
+                  value={
+                    customModel
+                      ? CUSTOM_MODEL
+                      : config.model && (provider.models as readonly string[]).includes(config.model)
+                        ? config.model
+                        : (provider.models[0] ?? '')
+                  }
+                  onValueChange={(model) => {
+                    if (model === CUSTOM_MODEL) {
+                      setCustomModel(true)
+                      setConfig((current) => ({
+                        ...current,
+                        model: current.model?.trim() || provider.models[0] || '',
+                      }))
+                      return
+                    }
+                    setCustomModel(false)
+                    setConfig((current) => ({ ...current, model }))
+                  }}
+                  options={[
+                    ...provider.models.map((id) => ({ value: id, label: id })),
+                    { value: CUSTOM_MODEL, label: t('settings.omni.modelCustom') },
+                  ]}
+                  disabled={disabled}
+                />
+              </SettingsRow>
+              {customModel ? (
+                <SettingsInput
+                  inCard
+                  label={t('settings.omni.modelCustomId')}
+                  value={config.model ?? ''}
+                  onChange={(model) => setConfig((current) => ({ ...current, model }))}
+                  placeholder={provider.models[0]}
+                  disabled={disabled}
+                />
+              ) : null}
+            </>
           ) : (
             <SettingsInput
               inCard
@@ -196,6 +240,19 @@ export function OmniSection() {
 
         {provider?.id === 'openai' ? (
           <>
+            <SettingsRow label={t('settings.omni.audioFormat')} description={t('settings.omni.audioFormatDesc')}>
+              <SettingsMenuSelect
+                value={config.audioDataUri === true ? 'data-uri' : 'base64'}
+                onValueChange={(value) =>
+                  setConfig((current) => ({ ...current, audioDataUri: value === 'data-uri' }))
+                }
+                options={[
+                  { value: 'base64', label: t('settings.omni.audioFormatBase64') },
+                  { value: 'data-uri', label: t('settings.omni.audioFormatDataUri') },
+                ]}
+                disabled={disabled}
+              />
+            </SettingsRow>
             {/* What this server's model accepts: a multimodal model may read frames without an
                 audio path, and a route that needs what it lacks is simply not offered. */}
             <SettingsToggle

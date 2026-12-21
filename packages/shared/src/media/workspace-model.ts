@@ -573,7 +573,8 @@ function wireContentFromStored(stored: unknown, audioDataUri: boolean): unknown[
       content.push({
         type: 'input_audio',
         input_audio: {
-          // Ark's Chat API wants the bare string; DashScope wants a data URI. The provider decides.
+          // The standard Chat API (Ark, OpenAI-compatible) wants the bare string; DashScope is the
+          // exception and wants a data URI. The provider decides.
           data: audioDataUri ? `data:${AUDIO_MIME[format]};base64,${part.data}` : part.data,
           format,
         },
