@@ -12,7 +12,7 @@
 
 import { FileAudio, Video } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { AudioClipPlayer, PreviewOverlay } from '@craft-agent/ui'
+import { PreviewOverlay } from '@craft-agent/ui'
 import { mediaUrl } from '@/lib/media-url'
 
 export function MediaPreviewOverlay({
@@ -58,7 +58,7 @@ export function MediaPreviewOverlay({
       ) : (
         <div className="flex min-h-full flex-col items-center justify-center gap-6 p-8">
           <FileAudio className="h-12 w-12 text-muted-foreground/30" />
-          <AudioClipPlayer key={filePath} src={mediaUrl(filePath)} className="w-full max-w-lg" />
+          <audio key={filePath} src={mediaUrl(filePath)} controls controlsList="nodownload noremoteplayback" className="w-full max-w-lg" />
         </div>
       )}
     </PreviewOverlay>

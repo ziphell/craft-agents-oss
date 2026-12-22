@@ -9,20 +9,12 @@
 | Fence | Body | Draws |
 |---|---|---|
 | `video-preview` | `{"src": "/abs/clip.mp4", "title": "…"}` | `<video controls>` |
-| `audio-preview` | `{"src": "/abs/recording.mp3", "title": "…"}` | `AudioClipPlayer` |
+| `audio-preview` | `{"src": "/abs/recording.mp3", "title": "…"}` | `<audio controls>` |
 
 One clip per block. `items` is `image-preview`'s shape; a media spec with only a list has no `src`
 and falls through to its source (a code block). `src` is an absolute path (a workspace file, which
 may live on the window's hub) or a public `https:` address; `file:` URLs are normalised to paths
 with the same rule a file link uses.
-
-A video block keeps a native `<video controls>`. An audio block (and the full-screen preview's
-audio) uses `AudioClipPlayer`: the bytes are fetched once and decoded into an `AudioBuffer`, and an
-`AudioBufferSourceNode` is started a short lead ahead on a shared `AudioContext`'s own clock. A
-native `<audio>` element starts while the output device is still coming up, which can drop the
-opening moments on a first play; the audio clock only advances once the device is rendering, so the
-first sample cannot fall behind. When the bytes cannot be fetched or decoded (a remote host without
-CORS, an unsupported codec), the player falls back to a native `<audio controls>` element.
 
 Both fences are in the fence table (`fences.ts`), so the reader, the rich editor's in-place blocks
 and the picker all know them from one place. `image-preview`'s inline image and these blocks are
