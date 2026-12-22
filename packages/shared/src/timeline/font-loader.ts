@@ -1,17 +1,21 @@
 /**
- * Project fonts for timeline text: load them into the browser and prove they can draw the text.
+ * Commercial-safe fonts for timeline text: load them into the browser and prove they can draw the text.
  *
- * Timeline styles name **project font ids** (`noto-sans-sc`, …). Before a renderer draws a text
- * overlay, this module:
+ * Timeline styles name a **commercial-safe catalog id** (`noto-sans-sc`, …). Before a renderer
+ * draws a text overlay, this module:
  *
- * 1. rejects any value that is not a project font id (system families, CSS stacks, generic names);
- * 2. reads `<fontDirectory>/<id>.ttf` (or `.otf`) through the caller's reader;
- * 3. parses the font's `cmap` and rejects the render if a visible character has no glyph.
+ * 1. rejects any value that is not a catalog id (restricted system families, CSS stacks, generic names);
+ * 2. reads `<fontDirectory>/<id>.ttf` (or `.otf`) through the caller's reader — or, when that file
+ *    is absent, resolves the same catalog font from this machine's installed fonts (思源黑体 /
+ *    Noto Sans SC …), so the project does not have to copy a font the system already has;
+ * 3. parses the font file's `cmap` and rejects the render if a visible character has no glyph
+ *    (an installed system copy has no file to parse; the browser shapes it directly).
  *
- * A missing font or a missing glyph is an error — never a silent fallback to a system font, which
- * on Chinese systems is often a proprietary family. Loaded fonts are registered under a unique
- * FontFace alias (`CraftTimelineFont-<id>`) so a locally installed font of the same name can never
- * be picked instead; `loadedFontFamilyCss` refuses ids that were not loaded.
+ * A missing font (no file and not installed) or a missing glyph in a project file is an error —
+ * restricted families such as Microsoft YaHei / PingFang are refused before this module runs.
+ * Project files are registered under a unique FontFace alias (`CraftTimelineFont-<id>`) so a
+ * locally installed font of the same name can never stand in for the file; `loadedFontFamilyCss`
+ * refuses ids that were not loaded.
  */
 
 import {
@@ -21,6 +25,7 @@ import {
   projectFontIdOf,
   quoteFontFamily,
   resolveProjectFontId,
+  safeFontOf,
 } from './fonts.ts'
 import {
   describeMissingGlyphs,
@@ -38,10 +43,12 @@ export interface TimelineFontReader {
 }
 
 interface LoadedFont {
-  coverage: FontCoverage
+  coverage?: FontCoverage
   path: string
   /** Owned copy of the font file, so it can be handed to a motion worker as an ArrayBuffer. */
-  bytes: Uint8Array<ArrayBuffer>
+  bytes?: Uint8Array<ArrayBuffer>
+  /** CSS family of the installed system copy, when no project font file was needed. */
+  systemFamily?: string
 }
 
 const FONT_EXTENSIONS = ['.ttf', '.otf'] as const
@@ -53,6 +60,42 @@ const pending = new Map<string, Promise<LoadedFont>>()
 
 const joinPath = (directory: string, file: string): string =>
   `${directory.replace(/[\\/]+$/, '')}/${file}`
+
+/** Candidate CSS families a catalog font may be installed under: family, aliases, then label. */
+function catalogFamilyNames(id: string): string[] {
+  const font = safeFontOf(id)
+  if (!font) return []
+  return [...new Set([font.family, ...font.aliases, font.label])]
+}
+
+/**
+ * A commercial-safe catalog font installed on this machine, when the browser can resolve it.
+ *
+ * The project file under `<fontDirectory>` is preferred; this is the second source so a cut can
+ * name 思源黑体 / Noto Sans SC without copying the file into `timelines/fonts/`. Canvas text
+ * silently falls back for a missing family, so availability is measured against generic families
+ * and only a width difference counts as installed. Restricted families never reach this function —
+ * `collectTimelineFontNeeds` refuses anything that is not a catalog id first.
+ */
+function systemFamilyOf(id: string): string | undefined {
+  if (typeof document === 'undefined') return undefined
+  const context = document.createElement('canvas').getContext('2d')
+  if (!context) return undefined
+  const sample = 'mmmmmmmmmmlliWw汉字测试0123456789'
+  const generics = ['monospace', 'serif', 'sans-serif']
+  const baseWidths = generics.map((generic) => {
+    context.font = `72px ${generic}`
+    return context.measureText(sample).width
+  })
+  for (const family of catalogFamilyNames(id)) {
+    const installed = generics.some((generic, index) => {
+      context.font = `72px ${quoteFontFamily(family)}, ${generic}`
+      return Math.abs(context.measureText(sample).width - baseWidths[index]!) > 0.01
+    })
+    if (installed) return family
+  }
+  return undefined
+}
 
 async function loadProjectFont(id: string, reader: TimelineFontReader): Promise<LoadedFont> {
   const known = loaded.get(id)
@@ -82,10 +125,19 @@ async function loadProjectFont(id: string, reader: TimelineFontReader): Promise<
       }
     }
     if (!bytes) {
-      throw new Error(
-        `Project font "${id}" is missing: put ${id}.ttf (or ${id}.otf) in ${directory}. ` +
-          'Text is not rendered with a fallback font.',
-      )
+      // No project file: an installed copy of the same commercial-safe font is next best.
+      const systemFamily = systemFamilyOf(id)
+      if (!systemFamily) {
+        const font = safeFontOf(id)
+        throw new Error(
+          `Project font "${id}" is missing: put ${id}.ttf (or ${id}.otf) in ${directory}` +
+            (font ? `, or install "${font.family}" (${font.label}) on this machine. ` : '. ') +
+            'Text is not rendered with a fallback font.',
+        )
+      }
+      const entry: LoadedFont = { path: systemFamily, systemFamily }
+      loaded.set(id, entry)
+      return entry
     }
     let coverage: FontCoverage
     try {
@@ -158,6 +210,8 @@ export async function ensureTimelineFonts(
   const needs = collectTimelineFontNeeds(overlays)
   for (const [id, texts] of needs) {
     const font = await loadProjectFont(id, reader)
+    // A system-installed copy has no bytes to read a cmap from; the browser shapes it directly.
+    if (!font.coverage) continue
     const missing: string[] = []
     for (const text of texts) {
       for (const char of missingTextCodePoints(font.coverage, text)) {
@@ -177,8 +231,11 @@ export async function ensureTimelineFonts(
 export interface ProjectFontResource {
   id: string
   path: string
-  bytes: Uint8Array<ArrayBuffer>
-  coverage: FontCoverage
+  /** Absent when the font resolved from a system-installed copy instead of a project file. */
+  bytes?: Uint8Array<ArrayBuffer>
+  coverage?: FontCoverage
+  /** CSS family of the installed system copy, when no project font file was used. */
+  systemFamily?: string
 }
 
 /** Load (or reuse) one project font resource without requiring a DOM FontFace. */
@@ -188,22 +245,30 @@ export async function loadProjectFontResource(
 ): Promise<ProjectFontResource> {
   const id = resolveProjectFontId(idOrValue)
   const font = await loadProjectFont(id, reader)
-  return { id, path: font.path, bytes: font.bytes, coverage: font.coverage }
+  return {
+    id,
+    path: font.path,
+    ...(font.bytes ? { bytes: font.bytes } : {}),
+    ...(font.coverage ? { coverage: font.coverage } : {}),
+    ...(font.systemFamily ? { systemFamily: font.systemFamily } : {}),
+  }
 }
 
 /**
  * CSS family for a text overlay — only for project fonts loaded by `ensureTimelineFonts`.
  *
  * Throws when the font was not loaded, so a renderer cannot accidentally ask the browser for a
- * system font with the catalog family name.
+ * system font with the catalog family name. A font that resolved from an installed system copy
+ * names that family; a project font file uses the unique FontFace alias registered for it.
  */
 export function loadedFontFamilyCss(value?: string | null): string {
   const id = resolveProjectFontId(value)
-  if (!loaded.has(id)) {
+  const font = loaded.get(id)
+  if (!font) {
     throw new Error(
       `Project font "${id}" is not loaded; call ensureTimelineFonts before drawing — ` +
         'system font fallback is disabled.',
     )
   }
-  return quoteFontFamily(projectFontAlias(id))
+  return quoteFontFamily(font.systemFamily ?? projectFontAlias(id))
 }

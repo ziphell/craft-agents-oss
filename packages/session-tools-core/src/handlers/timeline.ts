@@ -166,6 +166,7 @@ import {
   projectFontError,
   projectFontIdOf,
   restrictedFontError,
+  safeFontOf,
 } from '@craft-agent/shared/timeline/fonts'
 import {
   describeMissingGlyphs,
@@ -340,10 +341,11 @@ const HELP = [
   '  Latin word, no closing punctuation at a line start), captions and the subtitle preset at',
   '  most 2 lines, font shrinking from the declared size down to 60% only when the box cannot',
   '  hold the text. Write full sentences and pick a box/style; do not hand-wrap lines.',
-  '  fontFamily must be a project font id from `fonts` (default noto-sans-sc); system fonts, CSS',
-  '  stacks and generic families are refused on writes and reported by `check`. Font files live at',
-  '  <workspace>/timelines/fonts/<id>.ttf (or .otf); preview and export refuse to render text when',
-  '  the font file is missing or lacks a glyph, instead of falling back to a system font.',
+  '  fontFamily must be a project font id from `fonts` (default noto-sans-sc); restricted system',
+  '  fonts (微软雅黑, 苹方, 宋体…), CSS stacks and generic families are refused on writes and',
+  '  reported by `check`. A project font id resolves from <workspace>/timelines/fonts/<id>.ttf (or',
+  '  .otf), or from the same commercial-safe font installed on this machine (e.g. Noto Sans SC /',
+  '  思源黑体); preview and export refuse the render when neither exists or a project file lacks a glyph.',
   '',
   'Time',
   '  Times are seconds (float), never frames. A batch snaps timeline values — clip start,',
@@ -464,7 +466,10 @@ const HELP_DETAIL = [
   'carries the exact numbers; the text view rounds to two decimals.',
   'Tracks are video | audio | caption | text | graphics. Caption, text and graphics tracks carry',
   'no clips — their items live inside the track as `items`. A later track paints above an earlier',
-  'one; item tracks always paint above the picture. Each track has hidden / locked flags.',
+  'one; item tracks always paint above the picture. `add_track` places a new track right after the',
+  'ones of its kind (a second video track above V1; another caption/text lane above its own kind;',
+  'the first graphics lane between video and captions; sound at the end), and `move_track` takes',
+  'a 0-based position in that list. Each track has hidden / locked flags.',
   '`add_clip` may omit `duration`: the host reads it from the container and the window runs from',
   '`in` to the end of the file, so a batch of sources is one probe rather than one guess per clip.',
   '',
@@ -525,10 +530,11 @@ const HELP_DETAIL = [
   'write whole sentences and choose the box/font rather than hand-inserting line breaks.',
   '`fontFamily` takes a project font id (`fonts --json` lists ids; default noto-sans-sc), e.g.',
   '"noto-sans-sc", "alibaba-puhuiti", "smiley-sans", "lxgw-wenkai". Font files live at',
-  '<workspace>/timelines/fonts/<id>.ttf (or .otf); system fonts, CSS stacks and generic families',
-  'are refused on style writes (`add_overlay`, `add_subtitles`, `update_overlay`, `style_subtitles`,',
-  '`add_track`, `set_track`) and flagged by `check`. Preview and export refuse to draw text when a',
-  'font file is missing or lacks a glyph — there is no fallback to a system font.',
+  '<workspace>/timelines/fonts/<id>.ttf (or .otf) — or use the same commercial-safe font installed',
+  'on this machine; restricted system fonts (微软雅黑, 苹方…), CSS stacks and generic families are',
+  'refused on style writes (`add_overlay`, `add_subtitles`, `update_overlay`, `style_subtitles`,',
+  '`add_track`, `set_track`) and flagged by `check`. Preview and export refuse to draw text when',
+  'neither the font file nor an installed copy exists, or when the project file lacks a glyph.',
   'A text overlay may also name a 花字 template instead of hand-writing a style: `add_overlay` with',
   `"template": "<id>" (${TEXT_TEMPLATE_IDS.join(', ')}). The catalog is`,
   'shared with the panel gallery, so both produce the same overlay; stated fields win.',
@@ -626,8 +632,9 @@ const HELP_DETAIL = [
   '',
   'Tracks carry a name, and three flags beyond sound: `locked` refuses clip edits (the panel too),',
   '`hidden` drops a video track\'s picture while its sound keeps playing, and `move_track` reorders',
-  'the stack — for video, a higher position paints above the ones below it. `remove_track` drops a',
-  'track with its clips; the only video track is kept so the timeline still has a picture.',
+  'the stack by index (0-based, as `state` lists them) — a later track paints above an earlier',
+  'one. `remove_track` drops a track with its clips; the only video track is kept so the timeline',
+  'still has a picture.',
   '',
   '`set_settings` changes the composition: width and height are the output frame. Text sizes,',
   'stroke widths, shadow blur, picture-in-picture frame widths and clip blur scale with the height',
@@ -719,7 +726,7 @@ const HELP_DETAIL = [
   '  { "op": "set_track_audio", "trackId": "audio-1", "muted": false, "solo": true }',
   '  { "op": "set_track",   "trackId": "video-1", "name": "主画面", "locked": false, "hidden": false }',
   '  { "op": "set_track",   "trackId": "caption-2", "language": "en", "style": { "fontSize": 38, "color": "#ffe066" } }',
-  '  { "op": "move_track",  "trackId": "video-2", "index": 0 }',
+  '  { "op": "move_track",  "trackId": "video-1", "index": 1 }',
   '  { "op": "remove_track", "trackId": "video-2" }',
   '  { "op": "set_automation", "id": "clip-1", "points": [{ "time": 0, "value": 1 }, { "time": 4.2, "value": 0.35 }] }',
   '  { "op": "apply_ducking", "id": "clip-music", "sourceTrackId": "audio-2", "preset": "moderate" }',
@@ -1731,7 +1738,7 @@ async function renderCheckTimeline(report: TimelineCheckReport, file: string, ro
 }
 
 /** Validate one timeline file; every issue carries a hint the agent can act on. */
-function checkTimelineFile(file: string): TimelineCheckReport {
+async function checkTimelineFile(file: string): Promise<TimelineCheckReport> {
   const issues: TimelineCheckIssue[] = []
   const add = (issue: TimelineCheckIssue) => { issues.push(issue) }
 
@@ -2047,11 +2054,22 @@ function checkTimelineFile(file: string): TimelineCheckReport {
     }
   }
 
-  // Static font validation: every rendered text overlay needs its project font file and a glyph
-  // for every visible character. Same rules the preview/export enforce at draw time — caught here
-  // without rendering so a missing font or missing glyph is a report, not a failed export.
+  // Static font validation: every rendered text overlay needs a commercial-safe font — its project
+  // font file with a glyph for every visible character, or the same catalog font installed on this
+  // machine. Same rules the preview/export enforce at draw time — caught here without rendering so
+  // a missing font or missing glyph is a report, not a failed export.
   if (fontChecks.length > 0) {
     const fontDirectory = join(dirname(dir), 'fonts')
+    let installedFamilies: string[] | null = null
+    const probe = timelineFontProbe()
+    if (probe) {
+      try {
+        const result = await probe()
+        if (result.available) installedFamilies = result.families
+      } catch {
+        /* a host that cannot list fonts falls back to requiring the project file */
+      }
+    }
     const byFont = new Map<string, Array<{ text: string; where: string }>>()
     for (const entry of fontChecks) {
       const list = byFont.get(entry.fontId) ?? []
@@ -2081,13 +2099,19 @@ function checkTimelineFile(file: string): TimelineCheckReport {
         }
       }
       if (!bytes) {
-        if (!issues.some((issue) => issue.code === 'bad-font' && issue.path === `fonts/${fontId}`)) {
+        const font = safeFontOf(fontId)
+        const systemFamily =
+          font && installedFamilies ? installedFamilyOf(font, installedFamilies) : undefined
+        if (
+          !systemFamily &&
+          !issues.some((issue) => issue.code === 'bad-font' && issue.path === `fonts/${fontId}`)
+        ) {
           add({
             severity: 'error',
             code: 'missing-font',
             path: `fonts/${fontId}`,
             message: `Project font "${fontId}" is missing: expected ${join(fontDirectory, `${fontId}.ttf`)} (or .otf).`,
-            hint: 'Put the font file in timelines/fonts/ or choose another project font id; preview and export never fall back to a system font.',
+            hint: `Put the font file in timelines/fonts/ or install "${font?.family ?? fontId}" on this machine; restricted system fonts are never used as a fallback.`,
           })
         }
         continue
@@ -2284,7 +2308,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     const lines = [
       unavailable
         ? `Note: ${unavailable}`
-        : 'Project fonts (use the id in style.fontFamily; put <id>.ttf/.otf in timelines/fonts/):',
+        : 'Project fonts (use the id in style.fontFamily; an installed copy on this machine, or put <id>.ttf/.otf in timelines/fonts/):',
     ]
     for (const font of fonts) {
       const state =
@@ -2662,7 +2686,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           .join('\n')}`,
       )
     }
-    const report = checkTimelineFile(checkPath)
+    const report = await checkTimelineFile(checkPath)
     if (flags.has('render') && report.summary) {
       await renderCheckTimeline(report, checkPath, roots)
     }

@@ -671,8 +671,9 @@ function boot(): void {
   }
   const urlOf = (path: string): string => withPreview(timelineMediaUrl(path, baseUrl, pageOrigin))
 
-  // Project fonts live beside the timeline folder (`<workspace>/timelines/fonts/`). Load and check
-  // them before drawing: missing fonts/glyphs are shown as errors, never rendered via system fonts.
+  // Catalog fonts live beside the timeline folder (`<workspace>/timelines/fonts/`) or resolve from
+  // the same commercial-safe font installed on this machine; missing fonts/glyphs are shown as
+  // errors, never rendered via restricted system fonts.
   let fontsSettled = false
   const runtimeScript = Array.from(document.scripts).find((script) =>
     /\/timeline-runtime\.js(\?|$)/.test(script.src),

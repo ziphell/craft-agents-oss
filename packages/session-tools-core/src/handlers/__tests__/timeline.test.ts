@@ -565,12 +565,19 @@ describe('timeline_tool create', () => {
     expect(doc.tracks[0].hidden).toBe(true)
     expect(textOf(await handleTimelineTool(ctx(project), { command: 'state' }))).toContain('· hidden')
 
-    // A second track, then the newer one is raised above the first.
+    // A second track arrives above the first; moving the first after it raises the first.
     await handleTimelineTool(ctx(project), {
       command: ['apply', '--ops', '[{"op":"add_track","kind":"video"}]'],
     })
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(doc.tracks.map((track: { id: string }) => track.id)).toEqual([
+      'video-1',
+      'video-2',
+      'caption-1',
+      'text-1',
+    ])
     const moved = await handleTimelineTool(ctx(project), {
-      command: ['apply', '--ops', '[{"op":"move_track","trackId":"video-2","index":0}]'],
+      command: ['apply', '--ops', '[{"op":"move_track","trackId":"video-1","index":1}]'],
     })
     expect(moved.isError).toBeFalsy()
     doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
@@ -2955,6 +2962,31 @@ describe('timeline_tool check and vocabulary', () => {
     const clean = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'check --json' })))
     expect(clean.ok).toBe(true)
     expect(clean.issues.some((item: { code: string }) => item.code === 'missing-glyph')).toBe(false)
+  })
+
+  test('check accepts a commercial-safe catalog font installed on this machine without a file', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_overlay', overlay: { kind: 'text', text: '你好', start: 0, duration: 2 } },
+        ]),
+      ],
+    })
+    setTimelineFontProbe(async () => ({ available: true, families: ['Noto Sans SC'] }))
+    try {
+      const report = JSON.parse(
+        textOf(await handleTimelineTool(ctx(project), { command: 'check --json' })),
+      )
+      expect(report.ok).toBe(true)
+      expect(report.issues.some((item: { code: string }) => item.code === 'missing-font')).toBe(
+        false,
+      )
+    } finally {
+      setTimelineFontProbe(null)
+    }
   })
 
   test('writes refuse items that overlap on the same track', async () => {

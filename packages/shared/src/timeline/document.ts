@@ -662,7 +662,36 @@ export function audioClipsAt(doc: EditDocument, time: number): ClipPlacement[] {
 export const clipAt = (doc: EditDocument, time: number): ClipPlacement | null =>
   videoClipAt(doc, time)
 
-/** One more track of a kind, with an id no other track already uses. */
+/** The stack each kind lives in, bottom to top. Sound tracks are listed at the end of the
+ * document — they have no paint order, only a place in the panel. */
+const TRACK_KIND_RANK: Record<TrackKind, number> = {
+  video: 0,
+  graphics: 1,
+  caption: 2,
+  text: 3,
+  audio: 4,
+}
+
+/**
+ * Where a new track of a kind goes by default: right after the tracks already of that kind, so
+ * it tops its own run (a second video track sits above V1, a second caption lane above the
+ * first). The first track of a kind lands in the stack's order instead: video at the bottom,
+ * graphics above the picture and below captions and titles, sound at the end.
+ */
+function defaultTrackIndex(tracks: readonly EditTrack[], kind: TrackKind): number {
+  const rank = TRACK_KIND_RANK[kind]
+  let lastOfKind = -1
+  let firstAfter = tracks.length
+  for (const [index, track] of tracks.entries()) {
+    if (track.kind === kind) lastOfKind = index
+    else if (lastOfKind < 0 && firstAfter === tracks.length && TRACK_KIND_RANK[track.kind] > rank) {
+      firstAfter = index
+    }
+  }
+  return lastOfKind >= 0 ? lastOfKind + 1 : firstAfter
+}
+
+/** One more track of a kind, with an id no other track already uses, placed at its default layer. */
 export const addTrack = (
   doc: EditDocument,
   kind: TrackKind,
@@ -678,21 +707,17 @@ export const addTrack = (
   const name = options.name?.trim()
   const language = options.language?.trim()
   const style = options.style && Object.keys(options.style).length > 0 ? options.style : undefined
-  return {
-    ...doc,
-    tracks: [
-      ...doc.tracks,
-      {
-        id,
-        kind,
-        clips: [],
-        items: [],
-        ...(name ? { name } : {}),
-        ...(language ? { language } : {}),
-        ...(style ? { style } : {}),
-      },
-    ],
-  }
+  const tracks = [...doc.tracks]
+  tracks.splice(defaultTrackIndex(doc.tracks, kind), 0, {
+    id,
+    kind,
+    clips: [],
+    items: [],
+    ...(name ? { name } : {}),
+    ...(language ? { language } : {}),
+    ...(style ? { style } : {}),
+  })
+  return { ...doc, tracks }
 }
 
 /**

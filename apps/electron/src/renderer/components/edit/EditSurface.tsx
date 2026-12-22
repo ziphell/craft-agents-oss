@@ -5440,8 +5440,13 @@ export function EditSurface({
   }
 
   const tracks: EditTrack[] = doc.tracks
-  const clipTracks = tracks.filter((track) => !isItemTrackKind(track.kind))
+  // Drawn the way the preview paints the stack: overlays top-most first, then the picture with
+  // the highest video layer on top, and sound underneath.
   const overlayTracks = tracks.filter((track) => isItemTrackKind(track.kind))
+  const clipTracks = [
+    ...tracks.filter((track) => track.kind === 'video').reverse(),
+    ...tracks.filter((track) => track.kind === 'audio'),
+  ]
   const markers = markersOf(doc)
   const textOverlays = itemsOf(doc).filter(
     (overlay) => overlay.kind === 'caption' || overlay.kind === 'text',
@@ -6382,6 +6387,25 @@ export function EditSurface({
     const currentDoc = docRef.current
     if (!currentDoc) return
     commit(moveTrack(currentDoc, trackId, toIndex))
+  }
+
+  /**
+   * Move a media track one row in the panel. Video rows are the layer stack, top-most first, so
+   * raising one puts it later in the document (painted above the ones below); sound rows have no
+   * paint order and simply swap with their neighbour.
+   */
+  const moveClipTrack = (trackId: string, direction: -1 | 1) => {
+    const currentDoc = docRef.current
+    const track = currentDoc?.tracks.find((candidate) => candidate.id === trackId)
+    if (!currentDoc || !track) return
+    const sameKind = currentDoc.tracks.filter((candidate) => candidate.kind === track.kind)
+    const at = sameKind.findIndex((candidate) => candidate.id === trackId)
+    const neighbour = track.kind === 'video' ? sameKind[at - direction] : sameKind[at + direction]
+    if (!neighbour) return
+    const rest = currentDoc.tracks.filter((candidate) => candidate.id !== trackId)
+    const neighbourAt = rest.findIndex((candidate) => candidate.id === neighbour.id)
+    const afterNeighbour = track.kind === 'video' ? direction < 0 : direction > 0
+    commit(moveTrack(currentDoc, trackId, afterNeighbour ? neighbourAt + 1 : neighbourAt))
   }
 
   /** A track can go, with its clips. The last video track stays so the cut keeps a picture. */
@@ -9310,9 +9334,14 @@ export function EditSurface({
               )
             })}
             {clipTracks.map((track) => {
-              const index =
-                clipTracks.filter((candidate) => candidate.kind === track.kind).indexOf(track) + 1
-              const globalIndex = tracks.indexOf(track)
+              const sameKind = tracks.filter((candidate) => candidate.kind === track.kind)
+              const index = sameKind.indexOf(track) + 1
+              const atInKind = sameKind.findIndex((candidate) => candidate.id === track.id)
+              // Video rows read top-most layer first; sound rows in list order.
+              const canMoveUp =
+                track.kind === 'video' ? atInKind < sameKind.length - 1 : atInKind > 0
+              const canMoveDown =
+                track.kind === 'video' ? atInKind > 0 : atInKind < sameKind.length - 1
               const tone = trackToneOf(tracks, track.id)
               const baseLabel = track.name ?? `${track.kind === 'audio' ? 'A' : 'V'}${index}`
               const label = track.language ? `${baseLabel} · ${track.language}` : baseLabel
@@ -9374,8 +9403,8 @@ export function EditSurface({
                     ) : null}
                     <button
                       type="button"
-                      disabled={globalIndex === 0}
-                      onClick={() => moveTrackTo(track.id, globalIndex - 1)}
+                      disabled={!canMoveUp}
+                      onClick={() => moveClipTrack(track.id, -1)}
                       title={t('edit.moveTrack')}
                       className="grid h-4 w-3.5 shrink-0 place-items-center rounded hover:bg-foreground/[0.08] disabled:opacity-25"
                     >
@@ -9383,8 +9412,8 @@ export function EditSurface({
                     </button>
                     <button
                       type="button"
-                      disabled={globalIndex === tracks.length - 1}
-                      onClick={() => moveTrackTo(track.id, globalIndex + 1)}
+                      disabled={!canMoveDown}
+                      onClick={() => moveClipTrack(track.id, 1)}
                       title={t('edit.moveTrack')}
                       className="grid h-4 w-3.5 shrink-0 place-items-center rounded hover:bg-foreground/[0.08] disabled:opacity-25"
                     >

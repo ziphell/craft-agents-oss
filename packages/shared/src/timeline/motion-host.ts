@@ -17,7 +17,7 @@ import {
   type MotionParamValue,
 } from './motion-component.ts'
 import type { Picture } from './canvas-compositor.ts'
-import { DEFAULT_FONT_ID, projectFontAlias, timelineFontCss } from './fonts.ts'
+import { DEFAULT_FONT_ID, projectFontAlias, quoteFontFamily, timelineFontCss } from './fonts.ts'
 import { describeMissingGlyphs, missingTextCodePoints } from './font-coverage.ts'
 import { loadProjectFontResource, type TimelineFontReader } from './font-loader.ts'
 
@@ -579,27 +579,36 @@ export class MotionHost {
       if (reader) {
         try {
           const resource = await loadProjectFontResource(fontId, reader)
-          const texts: string[] = []
-          for (const def of source.manifest.contentParams) {
-            const value = params[def.key]
-            if (typeof value === 'string') texts.push(value)
-            else if (Array.isArray(value)) {
-              for (const item of value) if (typeof item === 'string') texts.push(item)
+          if (resource.systemFamily) {
+            // No project file: the catalog font is installed on this machine. The worker names
+            // that family directly; there is no file to read a glyph coverage table from.
+            fallbackFamily = quoteFontFamily(resource.systemFamily)
+          } else {
+            if (!resource.bytes || !resource.coverage) {
+              throw new Error(`Project font "${fontId}" has no readable font file`)
             }
-          }
-          const missing: string[] = []
-          for (const text of texts) {
-            for (const char of missingTextCodePoints(resource.coverage, text)) {
-              if (!missing.includes(char)) missing.push(char)
+            const texts: string[] = []
+            for (const def of source.manifest.contentParams) {
+              const value = params[def.key]
+              if (typeof value === 'string') texts.push(value)
+              else if (Array.isArray(value)) {
+                for (const item of value) if (typeof item === 'string') texts.push(item)
+              }
             }
+            const missing: string[] = []
+            for (const text of texts) {
+              for (const char of missingTextCodePoints(resource.coverage, text)) {
+                if (!missing.includes(char)) missing.push(char)
+              }
+            }
+            if (missing.length > 0) {
+              throw new Error(
+                `Project font "${fontId}" has no glyph for ${describeMissingGlyphs(missing)}`,
+              )
+            }
+            const copy = resource.bytes.slice()
+            font = { family: projectFontAlias(resource.id), bytes: copy.buffer as ArrayBuffer }
           }
-          if (missing.length > 0) {
-            throw new Error(
-              `Project font "${fontId}" has no glyph for ${describeMissingGlyphs(missing)}`,
-            )
-          }
-          const copy = resource.bytes.slice()
-          font = { family: projectFontAlias(resource.id), bytes: copy.buffer as ArrayBuffer }
         } catch (error) {
           if (!this.options.allowFontFallback) {
             throw new MotionFailureError(

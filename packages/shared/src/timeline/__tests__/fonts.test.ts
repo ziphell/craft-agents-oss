@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import type { EditOverlay } from '../overlay.ts'
 import {
   DEFAULT_FONT_FAMILY,
   DEFAULT_FONT_ID,
@@ -11,6 +12,7 @@ import {
   safeFontOf,
   timelineFontCss,
 } from '../fonts.ts'
+import { ensureTimelineFonts, loadedFontFamilyCss } from '../font-loader.ts'
 
 describe('font policy', () => {
   test('refuses proprietary system and foundry families, including CSS stacks', () => {
@@ -89,5 +91,71 @@ describe('font policy', () => {
     expect(timelineFontCss()).not.toContain('sans-serif')
     expect(projectFontAlias('smiley-sans')).toBe('CraftTimelineFont-smiley-sans')
     expect(projectFontAlias('noto-sans-sc')).toBe('CraftTimelineFont-noto-sans-sc')
+  })
+})
+
+describe('system-installed catalog fonts', () => {
+  const withFakeCanvas = async (installed: string, run: () => Promise<void>) => {
+    const original = (globalThis as { document?: unknown }).document
+    const context = {
+      _font: '',
+      get font() {
+        return this._font
+      },
+      set font(value: string) {
+        this._font = value
+      },
+      measureText() {
+        // Only the installed family changes the measured width; a missing one falls back.
+        return { width: this._font.includes(installed) ? 120 : 100 }
+      },
+    }
+    ;(globalThis as { document?: unknown }).document = {
+      createElement: () => ({ getContext: () => context }),
+    }
+    try {
+      await run()
+    } finally {
+      if (original === undefined) delete (globalThis as { document?: unknown }).document
+      else (globalThis as { document?: unknown }).document = original
+    }
+  }
+  const reader = {
+    fontDirectory: '/workspace/timelines/fonts',
+    readFile: async (): Promise<Uint8Array> => {
+      throw new Error('no project font file')
+    },
+  }
+  const textOverlay = (id: string, fontFamily: string): EditOverlay =>
+    ({
+      id,
+      kind: 'text',
+      text: '你好',
+      start: 0,
+      duration: 1,
+      style: { fontFamily },
+    }) as unknown as EditOverlay
+
+  test('resolves a catalog font from the installed copy when the project file is missing', async () => {
+    await withFakeCanvas('"Noto Sans SC"', async () => {
+      await ensureTimelineFonts([textOverlay('o1', 'noto-sans-sc')], reader)
+      expect(loadedFontFamilyCss('noto-sans-sc')).toBe('"Noto Sans SC"')
+    })
+  })
+
+  test('still refuses when neither the file nor an installed copy exists, and names how to fix it', async () => {
+    await withFakeCanvas('"Never Installed"', async () => {
+      await expect(ensureTimelineFonts([textOverlay('o2', 'smiley-sans')], reader)).rejects.toThrow(
+        'install "Smiley Sans"',
+      )
+    })
+  })
+
+  test('never resolves restricted families through the installed-font path', async () => {
+    await withFakeCanvas('"Microsoft YaHei"', async () => {
+      await expect(
+        ensureTimelineFonts([textOverlay('o3', 'Microsoft YaHei')], reader),
+      ).rejects.toThrow('project font id')
+    })
   })
 })

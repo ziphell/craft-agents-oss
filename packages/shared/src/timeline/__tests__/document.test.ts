@@ -363,13 +363,15 @@ describe('resizing the composition', () => {
 
     const resized = resizeComposition(doc, { width: 1080, height: 1920 })
     expect(resized.settings).toEqual({ width: 1080, height: 1920, frameRate: 30 })
+    const text = itemsOf(resized).find((item) => item.kind === 'text')!
+    const media = itemsOf(resized).find((item) => item.kind === 'media')!
     // 1920 / 1080 = 1.777…, applied to every composition-pixel measure.
-    expect(itemsOf(resized)[0]!.style!.fontSize).toBeCloseTo(81.8)
-    expect(itemsOf(resized)[0]!.style!.strokeWidth).toBeCloseTo(3.6)
-    expect(itemsOf(resized)[0]!.style!.shadowBlur).toBeCloseTo(14.2)
-    expect(itemsOf(resized)[1]!.frame!.width).toBeCloseTo(10.7)
+    expect(text.style!.fontSize).toBeCloseTo(81.8)
+    expect(text.style!.strokeWidth).toBeCloseTo(3.6)
+    expect(text.style!.shadowBlur).toBeCloseTo(14.2)
+    expect(media.frame!.width).toBeCloseTo(10.7)
     // Boxes are fractions of the frame, so they need no rewrite.
-    expect(itemsOf(resized)[1]!.box).toBeUndefined()
+    expect(media.box).toBeUndefined()
   })
 
   test('rescale: false changes the canvas alone', () => {
@@ -523,8 +525,8 @@ describe('tracks: name, lock, hide and order', () => {
     expect(doc.tracks[0]!.name).toBe('主画面')
     expect(doc.tracks[0]!.locked).toBe(true)
 
-    // Video tracks paint in document order, so raising the second one puts it on top.
-    const reordered = moveTrack(doc, 'video-2', 0)
+    // Video tracks paint in document order, so raising the first puts it after the second.
+    const reordered = moveTrack(doc, 'video-1', 1)
     expect(reordered.tracks.map((track) => track.id)).toEqual([
       'video-2',
       'video-1',
@@ -547,9 +549,27 @@ describe('tracks: name, lock, hide and order', () => {
     expect(clipsOf(removed)).toHaveLength(1)
     expect(addTrack(removed, 'video').tracks.map((track) => track.id)).toEqual([
       'video-1',
+      'video-2',
       'caption-1',
       'text-1',
+    ])
+  })
+
+  test('a new track lands on top of its own kind, not at the end of the stack', () => {
+    let doc = addTrack(emptyDocument('cut'), 'video')
+    doc = addTrack(doc, 'audio')
+    doc = addTrack(doc, 'graphics')
+    doc = addTrack(doc, 'caption')
+    doc = addTrack(doc, 'text')
+    expect(doc.tracks.map((track) => track.id)).toEqual([
+      'video-1',
       'video-2',
+      'graphics-1',
+      'caption-1',
+      'caption-2',
+      'text-1',
+      'text-2',
+      'audio-1',
     ])
   })
 
@@ -825,8 +845,8 @@ describe('item tracks — captions, text and graphics are lanes', () => {
     })
     expect(renderItemsOf(doc).map((overlay) => overlay.text)).toEqual(['字幕', '标题'])
 
-    // Raising the text lane paints it above the caption lane.
-    const raised = moveTrack(doc, 'text-1', 0)
+    // Raising the caption lane above the title paints it last.
+    const raised = moveTrack(doc, 'caption-1', 2)
     expect(renderItemsOf(raised).map((overlay) => overlay.text)).toEqual(['标题', '字幕'])
 
     const hidden = setTrack(doc, 'text-1', { hidden: true })
