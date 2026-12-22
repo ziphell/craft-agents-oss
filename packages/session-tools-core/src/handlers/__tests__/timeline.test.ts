@@ -110,8 +110,6 @@ describe('timeline_tool create', () => {
     expect(doc.settings).toEqual({ width: 1920, height: 1080, frameRate: 24 })
     expect(doc.tracks).toEqual([
       { id: 'video-1', kind: 'video', clips: [], items: [] },
-      { id: 'caption-1', kind: 'caption', clips: [], items: [] },
-      { id: 'text-1', kind: 'text', clips: [], items: [] },
     ])
   })
 
@@ -573,8 +571,6 @@ describe('timeline_tool create', () => {
     expect(doc.tracks.map((track: { id: string }) => track.id)).toEqual([
       'video-1',
       'video-2',
-      'caption-1',
-      'text-1',
     ])
     const moved = await handleTimelineTool(ctx(project), {
       command: ['apply', '--ops', '[{"op":"move_track","trackId":"video-1","index":1}]'],
@@ -584,8 +580,6 @@ describe('timeline_tool create', () => {
     expect(doc.tracks.map((track: { id: string }) => track.id)).toEqual([
       'video-2',
       'video-1',
-      'caption-1',
-      'text-1',
     ])
 
     // Locking video-1 refuses a clip edit on it, and unlocking restores the write.
@@ -627,18 +621,14 @@ describe('timeline_tool create', () => {
       ],
     })
     let doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
-    expect(doc.tracks).toHaveLength(4)
+    expect(doc.tracks).toHaveLength(2)
 
     const removed = await handleTimelineTool(ctx(project), {
       command: ['apply', '--ops', '[{"op":"remove_track","trackId":"video-2"}]'],
     })
     expect(removed.isError).toBeFalsy()
     doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
-    expect(doc.tracks.map((track: { id: string }) => track.id)).toEqual([
-      'video-1',
-      'caption-1',
-      'text-1',
-    ])
+    expect(doc.tracks.map((track: { id: string }) => track.id)).toEqual(['video-1'])
     expect(doc.tracks[0].clips).toHaveLength(1)
 
     // The picture must have somewhere to live: the last video track is refused.
@@ -1069,6 +1059,7 @@ describe('timeline_tool subtitle batches', () => {
         'apply',
         '--ops',
         JSON.stringify([
+          { op: 'add_track', kind: 'caption' },
           { op: 'add_track', kind: 'caption' },
           { op: 'add_subtitles', cues: [{ start: 0, end: 2, text: '你好' }] },
           { op: 'add_subtitles', trackId: 'caption-2', cues: [{ start: 3, end: 5, text: 'Hello' }] },
@@ -3208,6 +3199,7 @@ describe('timeline_tool check and vocabulary', () => {
         'apply',
         '--ops',
         JSON.stringify([
+          { op: 'add_track', kind: 'caption' },
           {
             op: 'add_track',
             kind: 'caption',

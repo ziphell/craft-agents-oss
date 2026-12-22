@@ -493,16 +493,14 @@ export function setCover(doc: EditDocument, cover: string | null): EditDocument 
   return { ...doc, cover }
 }
 
+// A new cut starts with only the picture track; every other lane (caption, text, graphics,
+// sound) is created on demand when the first thing lands on it.
 export const emptyDocument = (name: string, settings: EditSettings = DEFAULT_SETTINGS): EditDocument => ({
   schemaVersion: 3,
   revision: 0,
   name,
   settings,
-  tracks: [
-    { id: 'video-1', kind: 'video', clips: [], items: [] },
-    { id: 'caption-1', kind: 'caption', clips: [], items: [] },
-    { id: 'text-1', kind: 'text', clips: [], items: [] },
-  ],
+  tracks: [{ id: 'video-1', kind: 'video', clips: [], items: [] }],
 })
 
 /** The one track things are added to until there is a reason for a second. */

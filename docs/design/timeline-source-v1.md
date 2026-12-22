@@ -121,9 +121,10 @@ tracks; `<media>` only on graphics tracks; `<marker>` and `<mask>` directly unde
 `compileTimelineSource(html, { name, resolveSrc? })` → `EditDocument` (schemaVersion 3):
 
 1. `width`/`height`/`fps`/`revision` → document settings + revision.
-2. First source track of a kind reuses the default track from `emptyDocument` (`video-1`,
-   `caption-1`, `text-1`); later ones call `addTrack`. Track order in the document matches the
-   source; unused default tracks are dropped.
+2. A source track without an explicit id gets the first free `<kind>-<n>` id (`video-1`,
+   `caption-1`, `text-1`, …). Track order in the document matches the source. A new cut starts
+   with only `video-1`; caption, text, graphics and sound tracks appear when a source has them
+   or when the first item/clip lands on one.
 3. Clips use `addClip` + `setClipTransform` / `setClipAudio` / `setClipFade` / `setClipKeyframes` /
    `setTransition`; a custom `id` is kept when valid and unique.
 4. `<cue>` → caption overlay; `<title>` → text overlay (box + style).

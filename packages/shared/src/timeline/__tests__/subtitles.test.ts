@@ -78,7 +78,7 @@ describe('subtitle batches — dialogue only', () => {
   })
 
   test('a trackId scopes a batch to one caption track', () => {
-    let doc = addTrack(emptyDocument('cut'), 'caption')
+    let doc = addTrack(addTrack(emptyDocument('cut'), 'caption'), 'caption')
     doc = addOverlay(doc, { kind: 'caption', text: '中文', start: 0, duration: 1, preset: 'subtitle' })
     doc = addOverlay(doc, {
       kind: 'caption',

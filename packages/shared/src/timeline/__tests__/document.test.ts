@@ -99,13 +99,26 @@ const withClip = (
 describe('a cut with more than one track', () => {
   test('a new track gets an id no other track uses', () => {
     const doc = addTrack(addTrack(emptyDocument('cut'), 'audio'), 'audio')
-    expect(doc.tracks.map((track) => track.id)).toEqual([
-      'video-1',
-      'caption-1',
-      'text-1',
-      'audio-1',
-      'audio-2',
-    ])
+    expect(doc.tracks.map((track) => track.id)).toEqual(['video-1', 'audio-1', 'audio-2'])
+  })
+
+  test('a new cut starts with only the picture track; other lanes appear with their first item', () => {
+    expect(emptyDocument('cut').tracks.map((track) => track.id)).toEqual(['video-1'])
+    let doc = addOverlay(emptyDocument('cut'), {
+      kind: 'text',
+      text: '标题',
+      start: 0,
+      duration: 1,
+      preset: 'title',
+    })
+    doc = addOverlay(doc, {
+      kind: 'caption',
+      text: '字幕',
+      start: 0,
+      duration: 1,
+      preset: 'subtitle',
+    })
+    expect(doc.tracks.map((track) => track.id)).toEqual(['video-1', 'caption-1', 'text-1'])
   })
 
   test('the later video track is what the viewer sees when pictures overlap', () => {
@@ -527,12 +540,7 @@ describe('tracks: name, lock, hide and order', () => {
 
     // Video tracks paint in document order, so raising the first puts it after the second.
     const reordered = moveTrack(doc, 'video-1', 1)
-    expect(reordered.tracks.map((track) => track.id)).toEqual([
-      'video-2',
-      'video-1',
-      'caption-1',
-      'text-1',
-    ])
+    expect(reordered.tracks.map((track) => track.id)).toEqual(['video-2', 'video-1'])
 
     const cleared = setTrack(reordered, 'video-1', { name: null, locked: false })
     expect(cleared.tracks[1]!.name).toBeUndefined()
@@ -545,18 +553,16 @@ describe('tracks: name, lock, hide and order', () => {
     doc = withClip(doc, 'video-2', 0, 4).doc
 
     const removed = removeTrack(doc, 'video-2')
-    expect(removed.tracks.map((track) => track.id)).toEqual(['video-1', 'caption-1', 'text-1'])
+    expect(removed.tracks.map((track) => track.id)).toEqual(['video-1'])
     expect(clipsOf(removed)).toHaveLength(1)
-    expect(addTrack(removed, 'video').tracks.map((track) => track.id)).toEqual([
-      'video-1',
-      'video-2',
-      'caption-1',
-      'text-1',
-    ])
+    expect(addTrack(removed, 'video').tracks.map((track) => track.id)).toEqual(['video-1', 'video-2'])
   })
 
   test('a new track lands on top of its own kind, not at the end of the stack', () => {
-    let doc = addTrack(emptyDocument('cut'), 'video')
+    let doc = emptyDocument('cut')
+    doc = addTrack(doc, 'caption')
+    doc = addTrack(doc, 'text')
+    doc = addTrack(doc, 'video')
     doc = addTrack(doc, 'audio')
     doc = addTrack(doc, 'graphics')
     doc = addTrack(doc, 'caption')
@@ -769,7 +775,7 @@ describe('item tracks — captions, text and graphics are lanes', () => {
   })
 
   test('a second caption track holds another language, and a cue can move between tracks', () => {
-    let doc = addTrack(emptyDocument('cut'), 'caption')
+    let doc = addTrack(addTrack(emptyDocument('cut'), 'caption'), 'caption')
     doc = addOverlay(doc, {
       kind: 'caption',
       text: 'Hello',
