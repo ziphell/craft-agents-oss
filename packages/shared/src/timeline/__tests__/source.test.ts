@@ -212,7 +212,6 @@ describe('timeline-source expresses every EditDocument field', () => {
       {
         id: 'video-main',
         kind: 'video',
-        name: '主画面',
         muted: true,
         solo: true,
         locked: true,
@@ -308,7 +307,6 @@ describe('timeline-source expresses every EditDocument field', () => {
       {
         id: 'audio-1',
         kind: 'audio',
-        name: '配乐',
         clips: [
           {
             id: 'clip-music',

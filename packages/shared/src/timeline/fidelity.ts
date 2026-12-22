@@ -42,7 +42,6 @@ export function timelineFidelity(doc: EditDocument): FidelityReport {
   }
   push('track/clip timing (start, in, duration, speed windows)', clips.length, 'native', 'clip + gap on a track')
   push('clip sources', clips.length, 'native', 'external media reference')
-  push('track names', doc.tracks.filter((track) => track.name).length, 'native')
   push('markers', markersOf(doc).length, 'approximable', 'named points; depends on the NLE keeping them')
   push('clip markers', clips.reduce((count, clip) => count + (clip.markers?.length ?? 0), 0), 'approximable', 'source-time notes; OTIO exports them as Marker.2')
   push('clip takes', clips.filter((clip) => (clip.takes?.length ?? 0) > 0).length, 'approximable', 'alternate media references; depends on the NLE')

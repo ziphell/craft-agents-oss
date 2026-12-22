@@ -1162,7 +1162,6 @@
   "edit.removeOverlay": "删除叠加层",
   "edit.removeTransition": "移除转场",
   "edit.renameHint": "点击重命名；回车保存，Esc 取消",
-  "edit.renameTrack": "双击重命名",
   "edit.replaceTransition": "替换",
   "edit.resetTransform": "重置",
   "edit.rippleDelete": "波纹删除",

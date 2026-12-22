@@ -2041,9 +2041,6 @@ export function EditSurface({
   /** Export tasks of this workspace: live rows from the host, plus the one just clicked. */
   const exportTasks = useExportTasks()
   const { begin: beginExportTask, settle: settleExportTask, beginLocal: beginLocalExportTask } = exportTasks
-  /** The track whose name is being edited in the timeline header, and the draft it holds. */
-  const [renamingTrack, setRenamingTrack] = React.useState<string | null>(null)
-  const [trackNameDraft, setTrackNameDraft] = React.useState('')
   /** The cut's own name, drafted locally so typing is one undo step. */
   const [nameDraft, setNameDraft] = React.useState('')
   /** Canvas settings: width, height, frame rate, and whether content scales with the height. */
@@ -6419,19 +6416,12 @@ export function EditSurface({
     }
     if (
       (track.clips.length > 0 || track.items.length > 0) &&
-      !window.confirm(t('edit.deleteTrackConfirm', { name: track.name ?? track.id }))
+      !window.confirm(t('edit.deleteTrackConfirm', { name: track.id }))
     ) {
       return
     }
     clearClipSelection()
     commit(removeTrack(currentDoc, trackId))
-  }
-
-  const commitTrackName = (trackId: string, name: string) => {
-    const currentDoc = docRef.current
-    setRenamingTrack(null)
-    if (!currentDoc) return
-    commit(setTrack(currentDoc, trackId, { name }))
   }
 
   /** The frame shape / size / frame-rate fields, shared by the desktop popover and the compact dialog. */
@@ -9222,12 +9212,10 @@ export function EditSurface({
                 moveTrackTo(track.id, tracks.indexOf(target))
               }
               const tone = trackToneOf(tracks, track.id)
-              const baseLabel =
-                track.name ?? `${track.kind === 'caption' ? 'S' : track.kind === 'text' ? 'T' : 'G'}${index}`
+              const baseLabel = `${track.kind === 'caption' ? 'S' : track.kind === 'text' ? 'T' : 'G'}${index}`
               const label = track.language ? `${baseLabel} · ${track.language}` : baseLabel
               const styleKeys = track.style ? Object.keys(track.style) : []
               const trackHint = [
-                t('edit.renameTrack'),
                 ...(track.language ? [`${t('edit.trackLanguage')}: ${track.language}`] : []),
                 ...(styleKeys.length > 0 ? [`${t('edit.trackStyle')}: ${styleKeys.join(', ')}`] : []),
               ].join(' · ')
@@ -9246,37 +9234,14 @@ export function EditSurface({
                     ) : (
                       <Shapes className={`h-3 w-3 shrink-0 ${tone.text}`} />
                     )}
-                    {renamingTrack === track.id ? (
-                      <input
-                        autoFocus
-                        value={trackNameDraft}
-                        onChange={(event) => setTrackNameDraft(event.target.value)}
-                        onBlur={() => commitTrackName(track.id, trackNameDraft)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault()
-                            commitTrackName(track.id, trackNameDraft)
-                          } else if (event.key === 'Escape') {
-                            event.preventDefault()
-                            setRenamingTrack(null)
-                          }
-                        }}
-                        className="h-4 w-full min-w-0 rounded border border-border/60 bg-transparent px-0.5 text-[11px] text-foreground outline-none focus:border-foreground/40"
-                      />
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => clearClipSelection()}
-                        onDoubleClick={() => {
-                          setRenamingTrack(track.id)
-                          setTrackNameDraft(track.name ?? '')
-                        }}
-                        title={trackHint}
-                        className="min-w-0 flex-1 truncate text-left hover:text-foreground"
-                      >
-                        {label}
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => clearClipSelection()}
+                      title={trackHint || undefined}
+                      className="min-w-0 flex-1 truncate text-left hover:text-foreground"
+                    >
+                      {label}
+                    </button>
                     {styleKeys.length > 0 ? (
                       <span
                         title={`${t('edit.trackStyle')}: ${styleKeys.join(', ')}`}
@@ -9343,11 +9308,10 @@ export function EditSurface({
               const canMoveDown =
                 track.kind === 'video' ? atInKind > 0 : atInKind < sameKind.length - 1
               const tone = trackToneOf(tracks, track.id)
-              const baseLabel = track.name ?? `${track.kind === 'audio' ? 'A' : 'V'}${index}`
+              const baseLabel = `${track.kind === 'audio' ? 'A' : 'V'}${index}`
               const label = track.language ? `${baseLabel} · ${track.language}` : baseLabel
               const styleKeys = track.style ? Object.keys(track.style) : []
               const trackHint = [
-                t('edit.renameTrack'),
                 ...(track.language ? [`${t('edit.trackLanguage')}: ${track.language}`] : []),
                 ...(styleKeys.length > 0 ? [`${t('edit.trackStyle')}: ${styleKeys.join(', ')}`] : []),
               ].join(' · ')
@@ -9364,37 +9328,14 @@ export function EditSurface({
                     ) : (
                       <Film className={`h-3 w-3 shrink-0 ${tone.text}`} />
                     )}
-                    {renamingTrack === track.id ? (
-                      <input
-                        autoFocus
-                        value={trackNameDraft}
-                        onChange={(event) => setTrackNameDraft(event.target.value)}
-                        onBlur={() => commitTrackName(track.id, trackNameDraft)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') {
-                            event.preventDefault()
-                            commitTrackName(track.id, trackNameDraft)
-                          } else if (event.key === 'Escape') {
-                            event.preventDefault()
-                            setRenamingTrack(null)
-                          }
-                        }}
-                        className="h-4 w-full min-w-0 rounded border border-border/60 bg-transparent px-0.5 text-[11px] text-foreground outline-none focus:border-foreground/40"
-                      />
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => clearClipSelection()}
-                        onDoubleClick={() => {
-                          setRenamingTrack(track.id)
-                          setTrackNameDraft(track.name ?? '')
-                        }}
-                        title={trackHint}
-                        className="min-w-0 flex-1 truncate text-left hover:text-foreground"
-                      >
-                        {label}
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => clearClipSelection()}
+                      title={trackHint || undefined}
+                      className="min-w-0 flex-1 truncate text-left hover:text-foreground"
+                    >
+                      {label}
+                    </button>
                     {styleKeys.length > 0 ? (
                       <span
                         title={`${t('edit.trackStyle')}: ${styleKeys.join(', ')}`}
@@ -9592,7 +9533,7 @@ export function EditSurface({
                   overlays={track.items}
                   selected={selectedOverlays}
                   pxPerSecond={pxPerSecond}
-                  label={track.name ?? `${track.kind === 'caption' ? 'S' : track.kind === 'text' ? 'T' : 'G'}${index}`}
+                  label={`${track.kind === 'caption' ? 'S' : track.kind === 'text' ? 'T' : 'G'}${index}`}
                   tone={trackToneOf(tracks, track.id)}
                   locked={track.locked}
                   hidden={track.hidden}
@@ -10033,7 +9974,7 @@ export function EditSurface({
                         ) : (
                           <Film className="h-3.5 w-3.5" />
                         )}
-                        {t('edit.moveOverlayTo', { name: track.name ?? track.id })}
+                        {t('edit.moveOverlayTo', { name: track.id })}
                       </button>
                     ))}
                   <div className="my-1 h-px bg-border" />
@@ -10187,7 +10128,7 @@ export function EditSurface({
                         }}
                       >
                         <Type className="h-3.5 w-3.5" />
-                        {t('edit.moveOverlayTo', { name: track.name ?? track.id })}
+                        {t('edit.moveOverlayTo', { name: track.id })}
                       </button>
                     ))}
                   <div className="my-1 h-px bg-border" />

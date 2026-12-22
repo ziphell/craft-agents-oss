@@ -542,7 +542,7 @@ describe('timeline_tool create', () => {
     expect(textOf(refused)).toContain('adjacent')
   })
 
-  test('tracks can be named, hidden, locked and reordered — and a lock refuses clip edits', async () => {
+  test('tracks can be hidden, locked and reordered — and a lock refuses clip edits', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
     await handleTimelineTool(ctx(project), {
       command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
@@ -554,12 +554,11 @@ describe('timeline_tool create', () => {
       command: [
         'apply',
         '--ops',
-        '[{"op":"set_track","trackId":"video-1","name":"主画面","hidden":true}]',
+        '[{"op":"set_track","trackId":"video-1","hidden":true}]',
       ],
     })
     expect(named.isError).toBeFalsy()
     doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
-    expect(doc.tracks[0].name).toBe('主画面')
     expect(doc.tracks[0].hidden).toBe(true)
     expect(textOf(await handleTimelineTool(ctx(project), { command: 'state' }))).toContain('· hidden')
 
@@ -3203,7 +3202,6 @@ describe('timeline_tool check and vocabulary', () => {
           {
             op: 'add_track',
             kind: 'caption',
-            name: 'English',
             language: 'en',
             style: { fontSize: 36, color: '#ffe066' },
           },
@@ -3222,7 +3220,6 @@ describe('timeline_tool check and vocabulary', () => {
     let doc = await readDoc()
     let track = doc.tracks.find((candidate) => candidate.id === 'caption-2')
     expect(track).toMatchObject({
-      name: 'English',
       language: 'en',
       style: { fontSize: 36, color: '#ffe066' },
     })

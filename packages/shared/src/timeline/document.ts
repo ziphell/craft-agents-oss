@@ -199,8 +199,6 @@ export interface EditTrack {
   /** Caption tracks: the language these cues are in, and the default look they inherit. */
   language?: string
   style?: TextStyle
-  /** What the timeline calls this lane; omitted means "V1" / "A1" by position. */
-  name?: string
   /** The track's own sound is off. The picture on a video track keeps playing. */
   muted?: boolean
   /** While anything is soloed, only soloed tracks are heard. */
@@ -693,7 +691,7 @@ function defaultTrackIndex(tracks: readonly EditTrack[], kind: TrackKind): numbe
 export const addTrack = (
   doc: EditDocument,
   kind: TrackKind,
-  options: { name?: string; language?: string; style?: TextStyle } = {},
+  options: { language?: string; style?: TextStyle } = {},
 ): EditDocument => {
   const used = new Set(doc.tracks.map((track) => track.id))
   let index = doc.tracks.filter((track) => track.kind === kind).length + 1
@@ -702,7 +700,6 @@ export const addTrack = (
     index += 1
     id = `${kind}-${index}`
   }
-  const name = options.name?.trim()
   const language = options.language?.trim()
   const style = options.style && Object.keys(options.style).length > 0 ? options.style : undefined
   const tracks = [...doc.tracks]
@@ -711,7 +708,6 @@ export const addTrack = (
     kind,
     clips: [],
     items: [],
-    ...(name ? { name } : {}),
     ...(language ? { language } : {}),
     ...(style ? { style } : {}),
   })
@@ -1387,9 +1383,6 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
         kind,
         clips,
         items,
-        ...(typeof candidate.name === 'string' && candidate.name.trim()
-          ? { name: candidate.name.trim() }
-          : {}),
         ...(typeof candidate.language === 'string' && candidate.language.trim()
           ? { language: candidate.language.trim() }
           : {}),
@@ -2350,14 +2343,13 @@ export const trackOfClip = (doc: EditDocument, clipId: string): EditTrack | unde
   doc.tracks.find((track) => track.clips.some((clip) => clip.id === clipId))
 
 /**
- * Rename, lock, hide or silence one track. A blank name clears the label back to "V1" / "A1";
+ * Lock, hide, mute, solo or tune one track.
  * `false` clears a flag rather than leaving it in the file.
  */
 export const setTrack = (
   doc: EditDocument,
   trackId: string,
   change: {
-    name?: string | null
     locked?: boolean
     hidden?: boolean
     muted?: boolean
@@ -2372,11 +2364,6 @@ export const setTrack = (
   tracks: doc.tracks.map((track) => {
     if (track.id !== trackId) return track
     const next: EditTrack = { ...track }
-    if (change.name !== undefined) {
-      const name = typeof change.name === 'string' ? change.name.trim() : ''
-      if (name) next.name = name
-      else delete next.name
-    }
     if (change.language !== undefined) {
       const language = typeof change.language === 'string' ? change.language.trim() : ''
       if (language) next.language = language

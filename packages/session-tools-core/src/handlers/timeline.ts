@@ -506,7 +506,7 @@ const HELP_DETAIL = [
   'It can also start from a 花字 `template` (e.g. bilingual-main / bilingual-sub), with explicit',
   'fields overriding the template defaults. Pass `sourceClipId` when the cues are in a source file’s',
   'seconds: each cue is clipped to that clip’s window and mapped through its `in` / `start` / speed',
-  'Add a second language with `add_track { kind: "caption", language?, style?, name? }`, then place',
+  'Add a second language with `add_track { kind: "caption", language?, style? }`, then place',
   'its cues with `trackId`; `set_track` can change language/style/flags later, and a track style is',
   'merged into every item on the lane.',
   'A batch can tidy one transcript without touching titles or 花字: `shift_subtitles` moves every',
@@ -688,7 +688,7 @@ const HELP_DETAIL = [
   '`flipX: true` to mirror the picture horizontally (a keyframed flip switches halfway through).',
   '',
   'Operations (a batch of 1–50):',
-  '  { "op": "add_track",   "kind": "video" | "audio" | "caption" | "text" | "graphics", "name"?: "…", "language"?: "zh-CN", "style"?: { "fontSize": 46 } }',
+  '  { "op": "add_track",   "kind": "video" | "audio" | "caption" | "text" | "graphics", "language"?: "zh-CN", "style"?: { "fontSize": 46 } }',
   '  { "op": "add_clip",    "src": "assets/a.mp4", "duration": 4.2, "in": 0, "start": 0, "trackId": "video-1", "volume": 0.8 }',
   '  { "op": "move_clip",   "id": "clip-1", "start": 4.5 }',
   '  { "op": "trim_clip",   "id": "clip-1", "head": 1.2, "tail": 0.8 }',
@@ -724,7 +724,7 @@ const HELP_DETAIL = [
   '  { "op": "detach_audio", "id": "clip-1" }',
   '  { "op": "set_fade",    "id": "clip-1", "fadeIn": 0.5, "fadeOut": 0.8 }',
   '  { "op": "set_track_audio", "trackId": "audio-1", "muted": false, "solo": true }',
-  '  { "op": "set_track",   "trackId": "video-1", "name": "主画面", "locked": false, "hidden": false }',
+  '  { "op": "set_track",   "trackId": "video-1", "locked": false, "hidden": false }',
   '  { "op": "set_track",   "trackId": "caption-2", "language": "en", "style": { "fontSize": 38, "color": "#ffe066" } }',
   '  { "op": "move_track",  "trackId": "video-1", "index": 1 }',
   '  { "op": "remove_track", "trackId": "video-2" }',
@@ -1342,7 +1342,7 @@ function summarize(path: string, doc: EditDocument): string {
     `${doc.settings.width}×${doc.settings.height} @ ${doc.settings.frameRate}fps · ${durationOf(doc).toFixed(2)}s (${Math.round(durationOf(doc) * doc.settings.frameRate)}f) · ${clipsOf(doc).length} clip(s)`,
   ]
   for (const track of doc.tracks) {
-    const flags = `${track.name ? ` · ${track.name}` : ''}${track.muted ? ' · muted' : ''}${track.solo ? ' · solo' : ''}${track.locked ? ' · locked' : ''}${track.hidden ? ' · hidden' : ''}`
+    const flags = `${track.muted ? ' · muted' : ''}${track.solo ? ' · solo' : ''}${track.locked ? ' · locked' : ''}${track.hidden ? ' · hidden' : ''}`
     lines.push(`  ${track.id} (${track.kind})${flags}`)
     for (const clip of track.clips) {
       const audio = clip.muted
@@ -3530,12 +3530,10 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           ) {
             throw new Error('add_track.style must be a style object')
           }
-          const name = typeof op.name === 'string' ? op.name.trim() : undefined
           const language = typeof op.language === 'string' ? op.language.trim() : undefined
           checkTextStyle(op.style, 'add_track.style')
           const style = op.style && typeof op.style === 'object' ? (op.style as TextStyle) : undefined
           next = addTrack(next, kind, {
-            ...(name ? { name } : {}),
             ...(language ? { language } : {}),
             ...(style ? { style } : {}),
           })
@@ -4220,7 +4218,6 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           const trackId = String(op.trackId ?? op.id ?? '')
           if (!next.tracks.some((track) => track.id === trackId)) throw new Error(`no track ${trackId} in this timeline`)
           const change: {
-            name?: string | null
             locked?: boolean
             hidden?: boolean
             muted?: boolean
@@ -4228,7 +4225,6 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             language?: string | null
             style?: TextStyle | null
           } = {}
-          if (op.name !== undefined) change.name = op.name === null ? null : String(op.name)
           if (op.language !== undefined) {
             change.language = op.language === null ? null : String(op.language)
           }
@@ -4246,7 +4242,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             if (typeof op[key] === 'boolean') change[key] = op[key] as boolean
           }
           if (Object.keys(change).length === 0) {
-            throw new Error('set_track needs a name, language, style, locked, hidden, muted or solo')
+            throw new Error('set_track needs a language, style, locked, hidden, muted or solo')
           }
           next = setTrack(next, trackId, change)
           break

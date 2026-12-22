@@ -519,7 +519,7 @@ describe('cutting on a grid', () => {
   })
 })
 
-describe('tracks: name, lock, hide and order', () => {
+describe('tracks: lock, hide and order', () => {
   test('a hidden video track keeps its clips but stops being the picture', () => {
     let doc = addTrack(emptyDocument('cut'), 'video')
     doc = withClip(doc, 'video-1', 0, 4).doc
@@ -532,18 +532,16 @@ describe('tracks: name, lock, hide and order', () => {
     expect(clipsOf(hidden)).toHaveLength(2)
   })
 
-  test('a track can be renamed, cleared, locked and reordered', () => {
+  test('a track can be locked, cleared and reordered', () => {
     let doc = addTrack(emptyDocument('cut'), 'video')
-    doc = setTrack(doc, 'video-1', { name: ' 主画面 ', locked: true })
-    expect(doc.tracks[0]!.name).toBe('主画面')
+    doc = setTrack(doc, 'video-1', { locked: true })
     expect(doc.tracks[0]!.locked).toBe(true)
 
     // Video tracks paint in document order, so raising the first puts it after the second.
     const reordered = moveTrack(doc, 'video-1', 1)
     expect(reordered.tracks.map((track) => track.id)).toEqual(['video-2', 'video-1'])
 
-    const cleared = setTrack(reordered, 'video-1', { name: null, locked: false })
-    expect(cleared.tracks[1]!.name).toBeUndefined()
+    const cleared = setTrack(reordered, 'video-1', { locked: false })
     expect(cleared.tracks[1]!.locked).toBeUndefined()
   })
 
@@ -588,7 +586,6 @@ describe('tracks: name, lock, hide and order', () => {
       },
       'cut',
     )
-    expect(doc.tracks[0]!.name).toBe('A-cam')
     expect(doc.tracks[0]!.locked).toBe(true)
     expect(doc.tracks[0]!.hidden).toBe(true)
   })

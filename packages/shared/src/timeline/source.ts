@@ -10,7 +10,7 @@
  *
  * The vocabulary is closed and covers every field of EditDocument:
  *   <timeline width height fps revision?>
- *     <track kind="video|audio|caption|text|graphics" id? name? lang?
+ *     <track kind="video|audio|caption|text|graphics" id? lang?
  *            muted? solo? locked? hidden? ...style attrs>
  *       <clip id? src at? in? for transition? x? y? scale? rotate? border-radius? opacity?
  *             flip-x? blend? volume? muted? fade-in? fade-out? speed? freeze? crop-x? crop-y? crop-w? crop-h?>
@@ -384,6 +384,7 @@ const STYLE_ATTRS = [
   'line-height',
   'typesetting',
 ]
+// "name" remains accepted on legacy files but is ignored: tracks have no custom names.
 const TRACK_ATTRS = new Set(['kind', 'id', 'name', 'lang', 'muted', 'solo', 'locked', 'hidden', ...STYLE_ATTRS])
 const CLIP_ATTRS = new Set([
   'id', 'src', 'at', 'in', 'for', 'transition', 'blend',
@@ -2227,7 +2228,6 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
       kind,
       clips,
       items,
-      ...(trackAttrs.name !== undefined && trackAttrs.name.trim() ? { name: trackAttrs.name } : {}),
       ...(trackAttrs.lang !== undefined && trackAttrs.lang.trim() ? { language: trackAttrs.lang } : {}),
       ...(trackStyle ? { style: trackStyle } : {}),
       ...(trackMuted === true ? { muted: true } : {}),
@@ -2658,7 +2658,6 @@ export function printTimelineSource(doc: EditDocument): string {
   for (const track of doc.tracks) {
     const trackAttrs: string[] = [`kind="${track.kind}"`]
     if (track.id) trackAttrs.push(`id="${escapeAttr(track.id)}"`)
-    if (track.name) trackAttrs.push(`name="${escapeAttr(track.name)}"`)
     if (track.language) trackAttrs.push(`lang="${escapeAttr(track.language)}"`)
     if (track.muted === true) trackAttrs.push('muted="true"')
     if (track.solo === true) trackAttrs.push('solo="true"')
