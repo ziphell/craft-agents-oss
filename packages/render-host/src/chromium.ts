@@ -177,6 +177,9 @@ export interface TimelineExportPageJob {
   fps: number
   videoBitrate?: number
   quality?: 'low' | 'medium' | 'high' | 'very-high'
+  motionComponents?: Record<string, unknown>
+  /** Absolute directory holding the project's font files (`<id>.ttf` / `<id>.otf`). */
+  fontDirectory?: string
   container: 'mp4' | 'webm' | 'mp3'
   audioOnly?: boolean
 }

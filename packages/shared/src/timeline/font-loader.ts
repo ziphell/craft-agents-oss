@@ -103,34 +103,35 @@ async function loadProjectFont(id: string, reader: TimelineFontReader): Promise<
   const inFlight = pending.get(id)
   if (inFlight) return inFlight
   const task = (async (): Promise<LoadedFont> => {
-    const directory = reader.fontDirectory?.trim()
-    if (!directory) {
-      throw new Error(
-        `Project font "${id}" needs a font directory (expected <workspace>/timelines/fonts).`,
-      )
-    }
+    const directory = reader.fontDirectory?.trim() ?? ''
     let bytes: Uint8Array | null = null
     let path = ''
-    for (const extension of FONT_EXTENSIONS) {
-      const candidate = joinPath(directory, `${id}${extension}`)
-      try {
-        const found = await reader.readFile(candidate)
-        if (found.byteLength > 0) {
-          bytes = found
-          path = candidate
-          break
+    if (directory) {
+      for (const extension of FONT_EXTENSIONS) {
+        const candidate = joinPath(directory, `${id}${extension}`)
+        try {
+          const found = await reader.readFile(candidate)
+          if (found.byteLength > 0) {
+            bytes = found
+            path = candidate
+            break
+          }
+        } catch {
+          /* try the next extension */
         }
-      } catch {
-        /* try the next extension */
       }
     }
     if (!bytes) {
-      // No project file: an installed copy of the same commercial-safe font is next best.
+      // No project file (or no directory given): an installed copy of the same commercial-safe
+      // font is next best, and still better than refusing a renderer that simply received no path.
       const systemFamily = systemFamilyOf(id)
       if (!systemFamily) {
         const font = safeFontOf(id)
+        const where = directory
+          ? `put ${id}.ttf (or ${id}.otf) in ${directory}`
+          : 'no font directory was given (expected <workspace>/timelines/fonts)'
         throw new Error(
-          `Project font "${id}" is missing: put ${id}.ttf (or ${id}.otf) in ${directory}` +
+          `Project font "${id}" is missing: ${where}` +
             (font ? `, or install "${font.family}" (${font.label}) on this machine. ` : '. ') +
             'Text is not rendered with a fallback font.',
         )

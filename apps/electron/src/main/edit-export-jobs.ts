@@ -69,6 +69,8 @@ export const timelineExportJobs: TimelineExportHost = {
           ...(input.audioOnly ? { audioOnly: true } : {}),
           ...(input.options ? { options: input.options } : {}),
           pathOf: input.pathOf,
+          ...(input.motionComponents ? { motionComponents: input.motionComponents } : {}),
+          ...(input.fontDirectory ? { fontDirectory: input.fontDirectory } : {}),
           signal: controller.signal,
           onStart: () => {
             job.status = 'running'

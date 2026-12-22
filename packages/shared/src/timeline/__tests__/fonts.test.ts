@@ -151,6 +151,31 @@ describe('system-installed catalog fonts', () => {
     })
   })
 
+  test('resolves an installed copy when the renderer was given no font directory', async () => {
+    await withFakeCanvas('"LXGW WenKai"', async () => {
+      await ensureTimelineFonts([textOverlay('o4', 'lxgw-wenkai')], {
+        fontDirectory: '',
+        readFile: async (): Promise<Uint8Array> => {
+          throw new Error('no project font file')
+        },
+      })
+      expect(loadedFontFamilyCss('lxgw-wenkai')).toBe('"LXGW WenKai"')
+    })
+  })
+
+  test('names the missing directory when neither a file nor an installed copy exists', async () => {
+    await withFakeCanvas('"Never Installed"', async () => {
+      await expect(
+        ensureTimelineFonts([textOverlay('o5', 'alibaba-puhuiti')], {
+          fontDirectory: '',
+          readFile: async (): Promise<Uint8Array> => {
+            throw new Error('no project font file')
+          },
+        }),
+      ).rejects.toThrow('no font directory was given')
+    })
+  })
+
   test('never resolves restricted families through the installed-font path', async () => {
     await withFakeCanvas('"Microsoft YaHei"', async () => {
       await expect(
