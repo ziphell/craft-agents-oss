@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { transcribeMinimaxOverApi, transcribeOpenAiOverApi } from '../providers/api-asr.ts'
+import {
+  transcribeMinimaxOverApi,
+  transcribeOpenAiOverApi,
+  transcribeQwenOverApi,
+} from '../providers/api-asr.ts'
 import { MediaFailure } from '../types.ts'
 
 type Init = { headers?: Record<string, string>; body?: unknown }
@@ -224,5 +228,172 @@ describe('MiniMax speech to text', () => {
     expect(rejected.message).toContain('audio too long')
     expect(throttled).toBeInstanceOf(MediaFailure)
     expect(throttled.retryable).toBe(true)
+  })
+})
+
+describe('Qwen-Audio-ASR speech to text', () => {
+  test('posts the audio as a JSON Data URI, collects every finished sentence from SSE, and reads the usage', async () => {
+    let seenUrl = ''
+    let seenHeaders: Record<string, string> | undefined
+    let sent: {
+      model?: string
+      input?: { messages?: Array<{ content?: Array<{ input_audio?: { data?: string } }> }> }
+      parameters?: Record<string, unknown>
+    } | undefined
+    const events = [
+      {
+        output: {
+          sentence: { sentence_id: 1, begin_time: 120, end_time: null, text: '第一句', sentence_end: false },
+          text: '第一句',
+        },
+      },
+      {
+        output: {
+          sentence: { sentence_id: 1, begin_time: 120, end_time: 2000, text: '第一句。', sentence_end: true },
+          text: '第一句。',
+        },
+      },
+      {
+        output: {
+          sentence: { sentence_id: 2, begin_time: 2100, end_time: 4000, text: '第二句。', sentence_end: true },
+          text: '第一句。第二句。',
+        },
+        usage: { duration: 4, input_tokens: 10, output_tokens: 5 },
+      },
+    ]
+    const fetchImpl = (async (url: string, init?: Init) => {
+      seenUrl = String(url)
+      seenHeaders = init?.headers
+      sent = JSON.parse(String(init?.body)) as typeof sent
+      const stream = events.map((event) => `data:${JSON.stringify(event)}`).join('\n\n')
+      return new Response(`${stream}\n\n`, {
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    }) as unknown as typeof fetch
+
+    const result = await transcribeQwenOverApi({
+      baseUrl: 'https://llm-1.cn-beijing.maas.aliyuncs.com',
+      apiKey: 'k',
+      language: 'zh',
+      bytes,
+      fileName: 'a.wav',
+      mimeType: 'audio/wav',
+      format: 'wav',
+      fetch: fetchImpl,
+    })
+
+    expect(seenUrl).toBe(
+      'https://llm-1.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
+    )
+    expect(seenHeaders?.Authorization).toBe('Bearer k')
+    expect(seenHeaders?.['X-DashScope-SSE']).toBe('enable')
+    expect(sent?.model).toBe('qwen-audio-3.1-asr-flash')
+    expect(sent?.input?.messages?.[0]?.content?.[0]?.input_audio?.data).toBe(
+      `data:audio/wav;base64,${Buffer.from(bytes).toString('base64')}`,
+    )
+    expect(sent?.parameters).toEqual({ format: 'wav', language_hints: ['zh'] })
+    expect(result.text).toBe('第一句。第二句。')
+    expect(result.utterances).toEqual([
+      { startMs: 120, endMs: 2000, text: '第一句。' },
+      { startMs: 2100, endMs: 4000, text: '第二句。' },
+    ])
+    expect(result.durationMs).toBe(4000)
+    expect(result.via).toBe('qwen-asr')
+    expect(result.silent).toBe(false)
+  })
+
+  test('reads a whole-JSON answer with speaker labels and sends the diarization switch instead of a hint', async () => {
+    let sent: { parameters?: Record<string, unknown> } | undefined
+    const fetchImpl = (async (_url: string, init?: Init) => {
+      sent = JSON.parse(String(init?.body)) as typeof sent
+      return json({
+        output: {
+          text: '你好。再见。',
+          sentences: [
+            { sentence_id: 1, begin_time: 0, end_time: 1000, text: '你好。', speaker_id: 0 },
+            { sentence_id: 2, begin_time: 1000, end_time: 1900, text: '再见。', speaker_id: 1 },
+          ],
+        },
+        usage: { duration: 1.9 },
+      })
+    }) as unknown as typeof fetch
+
+    const result = await transcribeQwenOverApi({
+      baseUrl: 'https://llm-1.cn-beijing.maas.aliyuncs.com',
+      apiKey: 'k',
+      language: 'zh',
+      speakerDiarization: true,
+      keepDialect: true,
+      bytes,
+      fileName: 'a.wav',
+      mimeType: 'audio/wav',
+      format: 'wav',
+      sampleRate: 16000,
+      fetch: fetchImpl,
+    })
+
+    expect(sent?.parameters).toEqual({
+      format: 'wav',
+      sample_rate: '16000',
+      speaker_diarization_enabled: true,
+      keep_dialect: true,
+    })
+    expect(result.utterances).toEqual([
+      { startMs: 0, endMs: 1000, text: '你好。', speaker: 'S1' },
+      { startMs: 1000, endMs: 1900, text: '再见。', speaker: 'S2' },
+    ])
+    expect(result.durationMs).toBe(1900)
+  })
+
+  test('names the rejection, marks throttling retryable, and catches an error inside a 200 body', async () => {
+    const rejecting = (async () =>
+      new Response(JSON.stringify({ code: 'InvalidParameter', message: 'format mismatch' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      })) as unknown as typeof fetch
+    const busy = (async () =>
+      new Response(JSON.stringify({ message: 'too many requests' }), {
+        status: 429,
+        headers: { 'Content-Type': 'application/json' },
+      })) as unknown as typeof fetch
+    const errorInBody = (async () =>
+      json({ code: 'InvalidApiKey', message: 'bad key' })) as unknown as typeof fetch
+
+    const rejected = await transcribeQwenOverApi({
+      baseUrl: 'https://qwen.test',
+      apiKey: 'k',
+      bytes,
+      fileName: 'a.wav',
+      mimeType: 'audio/wav',
+      format: 'wav',
+      fetch: rejecting,
+    }).catch((reason) => reason)
+    const throttled = await transcribeQwenOverApi({
+      baseUrl: 'https://qwen.test',
+      apiKey: 'k',
+      bytes,
+      fileName: 'a.wav',
+      mimeType: 'audio/wav',
+      format: 'wav',
+      fetch: busy,
+    }).catch((reason) => reason)
+    const failed = await transcribeQwenOverApi({
+      baseUrl: 'https://qwen.test',
+      apiKey: 'k',
+      bytes,
+      fileName: 'a.wav',
+      mimeType: 'audio/wav',
+      format: 'wav',
+      fetch: errorInBody,
+    }).catch((reason) => reason)
+
+    expect(rejected).toBeInstanceOf(MediaFailure)
+    expect(rejected.retryable).toBe(false)
+    expect(rejected.message).toContain('format mismatch')
+    expect(throttled).toBeInstanceOf(MediaFailure)
+    expect(throttled.retryable).toBe(true)
+    expect(failed).toBeInstanceOf(MediaFailure)
+    expect(failed.message).toContain('bad key')
   })
 })

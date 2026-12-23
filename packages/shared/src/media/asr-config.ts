@@ -15,6 +15,20 @@ import { cleanBaseUrl } from './base-url.ts'
 /** Where recognition runs. */
 export type AsrMode = 'local' | 'cloud'
 
+/** One cloud recogniser's wire: where it lives, how it authenticates, and which model answers. */
+export interface AsrCloudProviderSpec {
+  readonly id: 'qwen' | 'minimax' | 'openai'
+  readonly name: string
+  readonly docs: string
+  /** Default origin; empty when the origin itself carries the account's workspace id. */
+  readonly baseUrl: string
+  /** A host pattern with `{workspaceId}` for wires whose origin is per workspace. */
+  readonly workspaceBaseUrl?: string
+  readonly submitPath: string
+  readonly auth: { readonly header: string; readonly prefix: string }
+  readonly model: string
+}
+
 /**
  * The cloud recognisers this app calls, wire and all.
  *
@@ -22,12 +36,26 @@ export type AsrMode = 'local' | 'cloud'
  * channels, and the vendor's resource id is provider knowledge rather than a person's choice. So
  * the wires live here, beside the settings that use them.
  *
- * Two wires are offered: MiniMax's hosted recogniser (speaker separation and timestamps in one
- * upload) and an OpenAI-compatible server (CrispASR and the like, usually on this machine and
- * usually keyless). The first entry is what a cloud mode with no chosen provider lands on; an old
- * settings file that named a provider this app no longer calls settles on it too.
+ * Three wires are offered: Qwen-Audio-ASR on Bailian (sync JSON with sentence/word timestamps,
+ * optional speaker labels) and MiniMax's hosted recogniser (speaker separation and timestamps in
+ * one multipart upload) both read the person's own key, while an OpenAI-compatible server
+ * (CrispASR and the like, usually on this machine and usually keyless) takes an address. The first
+ * entry is what a cloud mode with no chosen provider lands on; an old settings file that named a
+ * provider this app no longer calls settles on it too.
  */
-export const ASR_CLOUD_PROVIDERS = [
+export const ASR_CLOUD_PROVIDERS: readonly AsrCloudProviderSpec[] = [
+  {
+    id: 'qwen',
+    name: '通义千问语音识别',
+    docs: 'https://help.aliyun.com/zh/model-studio/qwen-audio-asr-http-api',
+    // The host is workspace-scoped: https://{workspaceId}.cn-beijing.maas.aliyuncs.com, so the
+    // address is built from the workspace id the person saves (or a full baseUrl override).
+    baseUrl: '',
+    workspaceBaseUrl: 'https://{workspaceId}.cn-beijing.maas.aliyuncs.com',
+    submitPath: '/api/v1/services/aigc/multimodal-generation/generation',
+    auth: { header: 'Authorization', prefix: 'Bearer ' },
+    model: 'qwen-audio-3.1-asr-flash',
+  },
   {
     id: 'minimax',
     name: 'MiniMax 语音识别',
@@ -49,7 +77,13 @@ export const ASR_CLOUD_PROVIDERS = [
     auth: { header: 'Authorization', prefix: 'Bearer ' },
     model: 'whisper-1',
   },
-] as const
+]
+
+/** The wire ceiling of Qwen-Audio-ASR's sync call: one upload of at most 5 minutes / 2 GB. */
+export const QWEN_ASR_LIMITS = {
+  maxSeconds: 300,
+  maxBytes: 2 * 1024 ** 3,
+} as const
 
 /** The wire ceiling of MiniMax's recogniser: one upload of at most 500 seconds / 50 MB. */
 export const MINIMAX_ASR_LIMITS = {
@@ -57,10 +91,10 @@ export const MINIMAX_ASR_LIMITS = {
   maxBytes: 50 * 1024 * 1024,
 } as const
 
-export type AsrCloudProvider = (typeof ASR_CLOUD_PROVIDERS)[number]['id']
+export type AsrCloudProvider = AsrCloudProviderSpec['id']
 
 /** A provider's wire, with the key and the address/model it will actually call. */
-export type AsrCloudWire = Omit<(typeof ASR_CLOUD_PROVIDERS)[number], 'baseUrl' | 'model'> & {
+export type AsrCloudWire = Omit<AsrCloudProviderSpec, 'baseUrl' | 'model'> & {
   baseUrl: string
   model: string
   apiKey?: string
@@ -79,6 +113,12 @@ export interface AsrCloudSettings {
   /** The provider a key was saved under; the wire itself is provider knowledge. */
   provider?: AsrCloudProvider
   /**
+   * The Bailian workspace id some wires live under (Qwen-Audio-ASR's host starts with it). The
+   * settings form clears it when the provider changes so one vendor's workspace never rides along
+   * to another.
+   */
+  workspaceId?: string
+  /**
    * Optional API base URL override for the chosen wire (a gateway or proxy) — a host, `/v1`, or
    * the full endpoint. Empty uses the provider's official address. The settings form clears it
    * when the provider changes so one vendor's address never rides along to another.
@@ -94,6 +134,11 @@ export interface AsrCloudSettings {
    * what it understands; empty means the provider's own default.
    */
   language?: string
+  /**
+   * Whether the provider labels who spoke each sentence (`S1`, `S2`…). Only Qwen-Audio-ASR offers
+   * this as an opt-in; off keeps its language hint and dialect handling working.
+   */
+  speakerLabels?: boolean
 }
 
 export interface AsrConfig {
@@ -108,6 +153,70 @@ export const DEFAULT_ASR_CONFIG: AsrConfig = { version: 1, mode: 'local', local:
 
 /** The languages the local models are known by; `auto` is SenseVoice's own detection. */
 export const ASR_LANGUAGES = ['auto', 'zh', 'en', 'ja', 'ko', 'yue'] as const
+
+/** The language codes Qwen-Audio-ASR takes as hints; `auto` lets it detect the language itself. */
+export const ASR_QWEN_LANGUAGES = [
+  'auto',
+  'zh',
+  'en',
+  'ja',
+  'ko',
+  'vi',
+  'th',
+  'id',
+  'ms',
+  'tl',
+  'hi',
+  'ar',
+  'fr',
+  'de',
+  'es',
+  'pt',
+  'ru',
+  'it',
+  'nl',
+  'sv',
+  'da',
+  'fi',
+  'no',
+  'el',
+  'pl',
+  'cs',
+  'hu',
+  'ro',
+  'bg',
+  'hr',
+  'sk',
+  'tr',
+  'fa',
+  'mr',
+  'ml',
+  'ne',
+  'ky',
+  'az',
+  'ka',
+  'hy',
+  'sl',
+  'sq',
+  'et',
+  'lv',
+  'lt',
+  'ca',
+  'eu',
+  'gl',
+  'or',
+  'dv',
+  'as',
+  'kmr',
+  'tig',
+  'fy',
+  'ba',
+  'be',
+  'tt',
+  'ia',
+  'mhr',
+  'tok',
+] as const
 
 /** The BCP-47 hints MiniMax's recogniser takes; `auto` lets it detect or mix languages. */
 export const ASR_MINIMAX_LANGUAGES = [
@@ -136,6 +245,7 @@ export const ASR_MINIMAX_LANGUAGES = [
 
 /** The language options a wire offers; the local engine and an OpenAI-compatible server share the short list. */
 export function asrLanguagesFor(provider: string | undefined): readonly string[] {
+  if (provider === 'qwen') return ASR_QWEN_LANGUAGES
   return provider === 'minimax' ? ASR_MINIMAX_LANGUAGES : ASR_LANGUAGES
 }
 
@@ -151,6 +261,26 @@ export function asrCloudProvider(value: string | undefined) {
 }
 
 /**
+ * The origin a provider's wire lives at, or empty when its address still needs a workspace id.
+ *
+ * A saved `baseUrl` override wins — that is how a gateway, a proxy, or a Singapore workspace is
+ * pointed at. Otherwise the provider's own host applies; for Qwen that host starts with the
+ * Bailian workspace id, so without one there is no address to call yet.
+ */
+export function asrCloudBaseUrl(
+  provider: AsrCloudProviderSpec,
+  settings: Pick<AsrCloudSettings, 'baseUrl' | 'workspaceId'>,
+): string {
+  const override = cleanBaseUrl(settings.baseUrl)
+  if (override) return override
+  if (provider.workspaceBaseUrl) {
+    const workspaceId = settings.workspaceId?.trim()
+    return workspaceId ? provider.workspaceBaseUrl.replace('{workspaceId}', workspaceId) : ''
+  }
+  return provider.baseUrl
+}
+
+/**
  * Join a base URL with a wire's submit path without repeating its own `/v1`.
  *
  * The wire's path already carries `/v1/...`, while OpenAI's docs describe the base as ending in `/v1`.
@@ -163,14 +293,20 @@ export function asrEndpoint(baseUrl: string, submitPath: string): string {
   return `${base}${submitPath}`
 }
 
-/** The exact URL a cloud recogniser will POST to; undefined for an unknown provider. */
+/** The exact URL a cloud recogniser will POST to; undefined for an unknown provider or a missing workspace id. */
 export function asrCloudEndpoint(
   providerId: string | undefined,
   baseUrl?: string,
+  workspaceId?: string,
 ): string | undefined {
   const provider = asrCloudProvider(providerId)
   if (!provider) return undefined
-  return asrEndpoint(cleanBaseUrl(baseUrl) ?? provider.baseUrl, provider.submitPath)
+  const resolved = asrCloudBaseUrl(provider, {
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+  })
+  if (!resolved) return undefined
+  return asrEndpoint(resolved, provider.submitPath)
 }
 
 /** A file on disk read as the settings this app understands; unknown keys are dropped. */
@@ -189,9 +325,11 @@ export function normalizeAsrConfig(value: unknown): AsrConfig {
   // A cloud mode always names a wire: an old settings file that chose a provider this app no longer
   // calls settles on the first one, and a missing key is reported where the request is made.
   const provider = asrCloudProvider(text(cloud.provider)) ?? (mode === 'cloud' ? ASR_CLOUD_PROVIDERS[0] : null)
+  const workspaceId = text(cloud.workspaceId)
   const baseUrl = text(cloud.baseUrl)
   const model = text(cloud.model)
   const cloudLanguage = text(cloud.language)
+  const speakerLabels = cloud.speakerLabels === true
   return {
     version: 1,
     mode,
@@ -203,9 +341,11 @@ export function normalizeAsrConfig(value: unknown): AsrConfig {
     cloud: provider
       ? {
           provider: provider.id,
+          ...(workspaceId ? { workspaceId } : {}),
           ...(baseUrl ? { baseUrl } : {}),
           ...(model ? { model } : {}),
           ...(cloudLanguage ? { language: cloudLanguage } : {}),
+          ...(speakerLabels ? { speakerLabels: true } : {}),
         }
       : {},
   }

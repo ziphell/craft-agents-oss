@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { CONFIG_DIR } from '../config/paths.ts'
 import {
+  asrCloudBaseUrl,
   asrCloudProvider,
   normalizeAsrConfig,
   DEFAULT_ASR_CONFIG,
@@ -47,9 +48,11 @@ export function asrCloudChannel(config: AsrConfig, apiKey?: string): AsrCloudWir
   const provider = asrCloudProvider(config.cloud.provider)
   if (!provider) return null
   const key = apiKey?.trim()
-  // Any wire may point at a gateway through `baseUrl`; only the OpenAI-compatible wire takes a
-  // model name — a hosted wire keeps its own model id.
-  const baseUrl = config.cloud.baseUrl?.trim() || provider.baseUrl
+  // Any wire may point at a gateway through `baseUrl`; a workspace-scoped wire builds its origin
+  // from the workspace id instead. Only the OpenAI-compatible wire takes a model name — a hosted
+  // wire keeps its own model id.
+  const baseUrl = asrCloudBaseUrl(provider, config.cloud)
+  if (!baseUrl) return null
   const model =
     provider.id === 'openai' && config.cloud.model?.trim() ? config.cloud.model.trim() : provider.model
   return { ...provider, baseUrl, model, ...(key ? { apiKey: key } : {}) }
@@ -87,7 +90,12 @@ export function writeAsrConfig(config: AsrConfig): AsrConfig {
  */
 export function asrConfigProblem(config: AsrConfig): string | undefined {
   if (config.mode === 'cloud') {
-    return asrCloudProvider(config.cloud.provider) ? undefined : '云端识别还没有选择服务商。'
+    const provider = asrCloudProvider(config.cloud.provider)
+    if (!provider) return '云端识别还没有选择服务商。'
+    if (!asrCloudBaseUrl(provider, config.cloud)) {
+      return `云端识别还没有填写业务空间 ID：在设置 › 语音 › 语音识别里填一次。`
+    }
+    return undefined
   }
 
   const modelDir = config.local.modelDir?.trim()

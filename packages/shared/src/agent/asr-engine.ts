@@ -18,11 +18,14 @@ import {
   MINIMAX_ASR_LIMITS,
   MediaFailure,
   mimeOfFile,
+  QWEN_ASR_LIMITS,
+  QWEN_AUDIO_MIME,
   readAsrCloudSecret,
   readAsrConfig,
   transcribeInChunks,
   transcribeMinimaxOverApi,
   transcribeOpenAiOverApi,
+  transcribeQwenOverApi,
   type AsrConfig,
   type AsrResult,
 } from '../media/index.ts'
@@ -44,6 +47,13 @@ export interface TranscribeRequest {
   /** Injected by a test: the key for the chosen provider. `null` means "there is none". */
   cloudKey?: string | null
   language?: string
+  /**
+   * Force speaker labels on or off for this call. Omitted follows the saved setting, which is off
+   * unless the person enabled it — subtitles do not need speakers. Qwen asks the service for
+   * diarization; MiniMax always separates and the labels are dropped here while off. Routes that
+   * cannot separate speakers refuse an explicit on.
+   */
+  speakers?: boolean
   /** Cloud recognition is refused while masking is on; local recognition still runs. */
   maskingEnabled?: boolean
   /**
@@ -124,6 +134,9 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
   }
 
   if (config.mode === 'local') {
+    if (request.speakers === true) {
+      return fail('本机识别不区分说话人：去掉 --speakers on，或改成云端识别。')
+    }
     const startedAt = Date.now()
     const run = await runBundledCliTool(
       'asr-tool',
@@ -173,7 +186,9 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
   const key = request.cloudKey !== undefined ? request.cloudKey : await readAsrCloudSecret(provider.id)
   const ready = asrCloudChannel(config, key ?? undefined)
   if (!ready) {
-    return fail(`「${provider.name}」的识别接入方式不可用：改成本地，或重新保存一次设置。`)
+    return fail(
+      `「${provider.name}」还需要填写业务空间 ID：在设置 › 语音 › 语音识别里填一次。`,
+    )
   }
   const apiKey = ready.apiKey?.trim() ?? ''
   // A server on this machine usually has no key; the hosted wire always needs one.
@@ -190,6 +205,77 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
 
   const startedAt = Date.now()
   try {
+    // Qwen-Audio-ASR: one sync JSON call returns the whole transcript and the sentence clocks.
+    // Anything over its 5 minute / 2 GB ceiling — or in a container the service does not name in
+    // its `format` list — is cut on silence into 16 kHz WAV pieces and each piece is shifted back.
+    if (ready.id === 'qwen') {
+      const bytes = new Uint8Array(readFileSync(request.path))
+      const fileName = request.path.split(/[\\/]/).pop() ?? 'recording'
+      const language = cloudLanguage && cloudLanguage !== 'auto' ? cloudLanguage : undefined
+      const extension = request.path.split('.').pop()?.toLowerCase() ?? ''
+      const format = extension in QWEN_AUDIO_MIME ? extension : undefined
+      const seconds = await recordingSeconds(request.path)
+      const overCeiling =
+        bytes.byteLength > QWEN_ASR_LIMITS.maxBytes ||
+        (seconds !== null && seconds > QWEN_ASR_LIMITS.maxSeconds - 20) ||
+        !format
+      const speakerDiarization = request.speakers ?? (config.cloud.speakerLabels === true)
+      const call = (input: {
+        bytes: Uint8Array
+        fileName: string
+        format: string
+        mimeType: string
+        sampleRate?: number
+      }) =>
+        transcribeQwenOverApi({
+          baseUrl: ready.baseUrl,
+          apiKey,
+          model: ready.model,
+          ...(ready.submitPath ? { submitPath: ready.submitPath } : {}),
+          ...(language ? { language } : {}),
+          ...(speakerDiarization ? { speakerDiarization: true } : {}),
+          bytes: input.bytes,
+          fileName: input.fileName,
+          mimeType: input.mimeType,
+          format: input.format,
+          ...(input.sampleRate !== undefined ? { sampleRate: input.sampleRate } : {}),
+          ...(request.fetchImpl ? { fetch: request.fetchImpl } : {}),
+        })
+      let result: AsrResult
+      if (!overCeiling && format) {
+        result = await call({
+          bytes,
+          fileName,
+          format,
+          mimeType: QWEN_AUDIO_MIME[format]!,
+        })
+      } else {
+        const chunked = await transcribeInChunks({
+          audioPath: request.path,
+          maxChunkSeconds: QWEN_ASR_LIMITS.maxSeconds - 20,
+          recognize: async (chunk) => {
+            const piece = await call({
+              bytes: chunk.bytes,
+              fileName: `chunk-${chunk.index + 1}.wav`,
+              format: 'wav',
+              mimeType: 'audio/wav',
+              sampleRate: chunk.sampleRate,
+            })
+            return { text: piece.text, utterances: piece.utterances }
+          },
+        })
+        result = {
+          text: chunked.text,
+          utterances: chunked.utterances,
+          ...(chunked.durationMs !== undefined ? { durationMs: chunked.durationMs } : {}),
+          via: 'qwen-asr',
+          silent: chunked.text.length === 0,
+        }
+      }
+      drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })
+      return { ok: true, result, facts: { channel: provider.name, model: ready.model } }
+    }
+
     // MiniMax: one multipart upload returns segments with clocks and speaker labels. Anything
     // over its 500 s / 50 MB ceiling is cut on silence and each piece is shifted back on.
     if (ready.id === 'minimax') {
@@ -242,12 +328,29 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
           silent: chunked.text.length === 0,
         }
       }
+      // MiniMax's verbose_json always separates speakers. Labels are kept only when asked for
+      // (flag or saved setting) and dropped here otherwise, so subtitles and plain transcripts
+      // read the same as a provider without them.
+      const wantSpeakers = request.speakers ?? (config.cloud.speakerLabels === true)
+      if (!wantSpeakers) {
+        result = {
+          ...result,
+          utterances: result.utterances.map((line) => ({
+            startMs: line.startMs,
+            endMs: line.endMs,
+            text: line.text,
+          })),
+        }
+      }
       drillDown({ channel: provider.name, model: ready.model, responseText: result.text, startedAt })
       return { ok: true, result, facts: { channel: provider.name, model: ready.model } }
     }
 
     // An OpenAI-compatible server takes the file in the request and owns its model list.
     if (ready.id === 'openai') {
+      if (request.speakers === true) {
+        return fail('OpenAI 兼容服务不区分说话人：去掉 --speakers on，或改用通义千问、MiniMax。')
+      }
       const result = await transcribeOpenAiOverApi({
         baseUrl: ready.baseUrl,
         apiKey,

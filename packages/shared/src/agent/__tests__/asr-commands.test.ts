@@ -177,7 +177,7 @@ describe('asr_tool', () => {
     expect(calls).toBe(0)
   })
 
-  it('MiniMax uploads in one request and answers JSON with speaker labels', async () => {
+  it('MiniMax uploads in one request and answers JSON with speaker labels when asked', async () => {
     mkdirSync(join(dir, 'assets'), { recursive: true })
     const recording = join(dir, 'assets', 'meeting.wav')
     writeFileSync(recording, 'not-really-wav')
@@ -204,7 +204,7 @@ describe('asr_tool', () => {
     }) as unknown as typeof fetch
 
     const result = await executeAsrToolCommand({
-      command: ['transcribe', recording, '--format', 'json'],
+      command: ['transcribe', recording, '--format', 'json', '--speakers', 'on'],
       workspaceRootPath: dir,
       config: asrConfig('cloud', { provider: 'minimax', language: 'zh' }),
       cloudKey: 'k',
@@ -223,6 +223,170 @@ describe('asr_tool', () => {
       { startMs: 100, endMs: 900, text: '你好。', speaker: 'S1' },
       { startMs: 1000, endMs: 1800, text: '再见。', speaker: 'S2' },
     ])
+  })
+
+  it('Qwen-Audio-ASR builds the workspace host, sends the audio as JSON, and answers with sentences', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const recording = join(dir, 'assets', 'meeting.wav')
+    writeFileSync(recording, 'not-really-wav')
+
+    let seenUrl = ''
+    let seenAuth: string | null = 'unset'
+    let seenBody: {
+      model?: string
+      input?: { messages?: Array<{ content?: Array<{ input_audio?: { data?: string } }> }> }
+      parameters?: Record<string, unknown>
+    } | undefined
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      seenUrl = String(url)
+      seenAuth = new Headers(init?.headers).get('Authorization')
+      seenBody = JSON.parse(String(init?.body)) as typeof seenBody
+      return new Response(
+        JSON.stringify({
+          output: {
+            text: '你好。再见。',
+            sentence: { sentence_id: 1, begin_time: 100, end_time: 1800, text: '你好。再见。', sentence_end: true },
+          },
+          usage: { duration: 1.8 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as unknown as typeof fetch
+
+    const result = await executeAsrToolCommand({
+      command: ['transcribe', recording, '--format', 'json'],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', { provider: 'qwen', workspaceId: 'llm-1', language: 'zh' }),
+      cloudKey: 'k',
+      fetchImpl,
+    })
+
+    expect(seenUrl).toBe(
+      'https://llm-1.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
+    )
+    expect(seenAuth).toBe('Bearer k')
+    expect(seenBody?.model).toBe('qwen-audio-3.1-asr-flash')
+    expect(seenBody?.input?.messages?.[0]?.content?.[0]?.input_audio?.data).toBe(
+      `data:audio/wav;base64,${Buffer.from('not-really-wav').toString('base64')}`,
+    )
+    expect(seenBody?.parameters).toEqual({ format: 'wav', language_hints: ['zh'] })
+    const payload = JSON.parse(result.output) as {
+      text: string
+      utterances: Array<{ startMs: number; endMs: number; text: string }>
+      channel?: string
+    }
+    expect(payload.channel).toBe('通义千问语音识别')
+    expect(payload.text).toBe('你好。再见。')
+    expect(payload.utterances).toEqual([
+      { startMs: 100, endMs: 1800, text: '你好。再见。' },
+    ])
+  })
+
+  it('--speakers on enables Qwen diarization over the saved setting and drops the language hint', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const recording = join(dir, 'assets', 'meeting.wav')
+    writeFileSync(recording, 'not-really-wav')
+
+    let parameters: Record<string, unknown> | undefined
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      parameters = (JSON.parse(String(init?.body)) as { parameters?: Record<string, unknown> })
+        .parameters
+      return new Response(
+        JSON.stringify({
+          output: {
+            text: '你好。再见。',
+            sentences: [
+              { sentence_id: 1, begin_time: 0, end_time: 900, text: '你好。', speaker_id: 0 },
+              { sentence_id: 2, begin_time: 1000, end_time: 1900, text: '再见。', speaker_id: 1 },
+            ],
+          },
+          usage: { duration: 1.9 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as unknown as typeof fetch
+
+    const result = await executeAsrToolCommand({
+      command: ['transcribe', recording, '--format', 'json', '--language', 'zh', '--speakers', 'on'],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', { provider: 'qwen', workspaceId: 'llm-1', language: 'zh' }),
+      cloudKey: 'k',
+      fetchImpl,
+    })
+
+    expect(parameters).toEqual({ format: 'wav', speaker_diarization_enabled: true })
+    const payload = JSON.parse(result.output) as {
+      utterances: Array<{ startMs: number; endMs: number; text: string; speaker?: string }>
+    }
+    expect(payload.utterances).toEqual([
+      { startMs: 0, endMs: 900, text: '你好。', speaker: 'S1' },
+      { startMs: 1000, endMs: 1900, text: '再见。', speaker: 'S2' },
+    ])
+  })
+
+  it('MiniMax drops the speaker labels it always computes unless speakers are asked for', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const recording = join(dir, 'assets', 'meeting.wav')
+    writeFileSync(recording, 'not-really-wav')
+
+    const fetchImpl = (async () =>
+      new Response(
+        JSON.stringify({
+          text: '你好。再见。',
+          duration: 1.8,
+          n_speakers: 2,
+          segments: [
+            { id: 0, start: 0.1, end: 0.9, speaker: 'S1', text: '你好。' },
+            { id: 1, start: 1.0, end: 1.8, speaker: 'S2', text: '再见。' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )) as unknown as typeof fetch
+
+    const result = await executeAsrToolCommand({
+      command: ['transcribe', recording, '--format', 'json'],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', { provider: 'minimax' }),
+      cloudKey: 'k',
+      fetchImpl,
+    })
+
+    const payload = JSON.parse(result.output) as {
+      utterances: Array<{ startMs: number; endMs: number; text: string; speaker?: string }>
+    }
+    expect(payload.utterances).toEqual([
+      { startMs: 100, endMs: 900, text: '你好。' },
+      { startMs: 1000, endMs: 1800, text: '再见。' },
+    ])
+  })
+
+  it('refuses --speakers on where the route cannot separate speakers, before any request', async () => {
+    const recording = join(dir, 'a.wav')
+    writeFileSync(recording, 'not-really-wav')
+    let calls = 0
+    const fetchImpl = (async () => {
+      calls += 1
+      return new Response('', { status: 200 })
+    }) as unknown as typeof fetch
+
+    const refused = await executeAsrToolCommand({
+      command: ['transcribe', recording, '--speakers', 'on'],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', { provider: 'openai' }),
+      cloudKey: 'k',
+      fetchImpl,
+    })
+    const malformed = await executeAsrToolCommand({
+      command: ['transcribe', recording, '--speakers', 'maybe'],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', { provider: 'minimax' }),
+      cloudKey: 'k',
+      fetchImpl,
+    })
+
+    expect(refused.output).toContain('不区分说话人')
+    expect(malformed.output).toContain('--speakers must be on or off')
+    expect(calls).toBe(0)
   })
 
   it('an OpenAI-compatible server needs no key and uses the address and model it was given', async () => {

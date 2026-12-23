@@ -118,7 +118,8 @@ export function AsrSection() {
       ...current,
       cloud: {
         provider: id,
-        // The address is per wire: a leftover gateway URL must not ride along to another vendor.
+        // The address and workspace are per wire: a leftover gateway URL or workspace id must not
+        // ride along to another vendor, and neither must one vendor's speaker-label switch.
         // The model and language hint are kept so switching away and back does not lose them.
         ...(current.cloud.model ? { model: current.cloud.model } : {}),
         ...(current.cloud.language ? { language: current.cloud.language } : {}),
@@ -133,8 +134,12 @@ export function AsrSection() {
   const endpointPreview = asrCloudEndpoint(
     provider?.id ?? ASR_CLOUD_PROVIDERS[0].id,
     config.cloud.baseUrl,
+    config.cloud.workspaceId,
   )
   const localMode = config.mode === 'local'
+  const speakerLabelsSupported =
+    !localMode && (provider?.id === 'qwen' || provider?.id === 'minimax')
+  const speakerLabelsOn = speakerLabelsSupported && config.cloud.speakerLabels === true
   const languageValue = localMode
     ? config.local.language || 'auto'
     : config.cloud.language || 'auto'
@@ -384,9 +389,59 @@ export function AsrSection() {
           />
         ) : null}
 
-        {!localMode && provider?.id === 'minimax' ? (
+        {!localMode && (provider?.id === 'qwen' || provider?.id === 'minimax') ? (
           <SettingsRow label={t('settings.speech.model')}>
             <span className="text-[13px] text-muted-foreground">{provider.model}</span>
+          </SettingsRow>
+        ) : null}
+
+        {!localMode && provider?.id === 'qwen' ? (
+          <SettingsInput
+            inCard
+            label={t('settings.asr.workspaceId')}
+            description={t('settings.asr.workspaceIdHint')}
+            value={config.cloud.workspaceId ?? ''}
+            onChange={(workspaceId) =>
+              setConfig((current) => ({
+                ...current,
+                cloud: { ...current.cloud, workspaceId },
+              }))
+            }
+            placeholder={t('settings.asr.workspaceIdPlaceholder')}
+            disabled={disabled}
+          />
+        ) : null}
+
+        {speakerLabelsSupported ? (
+          <SettingsRow
+            label={t('settings.asr.speakerLabels')}
+            description={t(
+              provider?.id === 'qwen'
+                ? 'settings.asr.speakerLabelsHint'
+                : 'settings.asr.speakerLabelsHintPlain',
+            )}
+          >
+            <div className={disabled ? 'pointer-events-none opacity-50' : undefined}>
+              <SettingsSegmentedControl
+                size="sm"
+                value={speakerLabelsOn ? 'on' : 'off'}
+                onValueChange={(value) =>
+                  setConfig((current) => ({
+                    ...current,
+                    cloud: {
+                      ...current.cloud,
+                      ...(value === 'on'
+                        ? { speakerLabels: true }
+                        : { speakerLabels: undefined }),
+                    },
+                  }))
+                }
+                options={[
+                  { value: 'off', label: t('settings.asr.speakerLabelsOff') },
+                  { value: 'on', label: t('settings.asr.speakerLabelsOn') },
+                ]}
+              />
+            </div>
           </SettingsRow>
         ) : null}
 
@@ -395,7 +450,7 @@ export function AsrSection() {
           value={languageValue}
           onValueChange={onLanguageChange}
           options={languageOptions.map((language) => ({ value: language, label: language }))}
-          disabled={disabled}
+          disabled={disabled || (speakerLabelsOn && provider?.id === 'qwen')}
         />
 
         {!localMode ? (
@@ -405,7 +460,9 @@ export function AsrSection() {
             description={t(
               provider?.id === 'openai'
                 ? 'settings.asr.baseUrlHint'
-                : 'settings.asr.baseUrlOverrideHint',
+                : provider?.id === 'qwen'
+                  ? 'settings.asr.baseUrlQwenHint'
+                  : 'settings.asr.baseUrlOverrideHint',
             )}
             value={config.cloud.baseUrl ?? ''}
             onChange={(baseUrl) =>
@@ -414,7 +471,9 @@ export function AsrSection() {
                 cloud: { ...current.cloud, baseUrl },
               }))
             }
-            placeholder={provider?.baseUrl ?? ASR_CLOUD_PROVIDERS[0].baseUrl}
+            placeholder={
+              provider?.baseUrl || provider?.workspaceBaseUrl || ASR_CLOUD_PROVIDERS[0].baseUrl
+            }
             disabled={disabled}
             footer={
               endpointPreview ? (

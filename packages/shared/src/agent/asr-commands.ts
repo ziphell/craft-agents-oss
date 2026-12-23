@@ -65,7 +65,7 @@ const positionalAfter = (tokens: string[], command: string): string[] => {
 export function asrHelp(): string {
   return `Read an audio or video file into words.
 
-\`transcribe <file> [--out <path>] [--format text|srt|json] [--language <code>]\`
+\`transcribe <file> [--out <path>] [--format text|srt|json] [--language <code>] [--speakers on|off]\`
 
 \`transcribe\` prints the words; \`--out\` writes them (.txt, .md, .srt or .json — the name decides,
 and \`--format\` overrides it). Without \`--out\` the reply is text by default, or SRT/JSON when
@@ -77,11 +77,17 @@ video is read too: its soundtrack is separated here first, by the same Chromium 
 \`recording_tool audio\` uses, and the temp WAV is what gets recognized. On a host without that
 decoder, take the sound out first with \`recording_tool audio <file> --out words.wav\`.
 
-\`--language\` is a hint for the local engine and for cloud recognition (MiniMax or an
-OpenAI-compatible server): \`auto\` or a BCP-47 code. The local model knows zh, en, ja, ko, yue;
-MiniMax cloud also takes th, vi, id, ms, fil, fr, de, es, it, pt, pl, ru, uk, ar, tr. MiniMax
-also returns speaker labels (\`S1\`, \`S2\`…) in \`--format json\`; long recordings are cut on
-silence and reassembled around its 500 s limit.`
+\`--language\` is a hint for the local engine and for cloud recognition: \`auto\` or a code. The
+local model knows zh, en, ja, ko, yue; Qwen cloud takes its own codes (zh, en, ja, ko, vi, th, id,
+ms, tl, hi, ar, fr, de, es, pt, ru, it, nl, tr, … — the full list is in Settings); MiniMax cloud
+also takes th, vi, id, ms, fil, fr, de, es, it, pt, pl, ru, uk, ar, tr.
+
+\`--speakers on|off\` controls speaker labels (\`S1\`, \`S2\`… on each utterance in \`--format json\`
+or \`--out transcript.json\`; text and SRT carry no labels). Off by default — subtitles need none;
+turn it on when who-said-what matters. Omitted follows the saved setting; Qwen ignores \`--language\`
+while on, MiniMax keeps the S1/S2 it always computes. On-device recognition and an OpenAI-compatible
+server cannot separate speakers — \`--speakers on\` is refused there. Long recordings are cut on
+silence and reassembled around the provider's limit (Qwen 5 min, MiniMax 500 s).`
 }
 
 function rootsOf(args: {
@@ -229,6 +235,14 @@ export async function executeAsrToolCommand(args: AsrCommandArgs): Promise<Brows
     }
     // The flag wins; the engine falls back to the cloud language saved in Settings.
     const language = valueOf(tokens, '--language')
+    const speakersAt = tokens.indexOf('--speakers')
+    let speakers: boolean | undefined
+    if (speakersAt >= 0) {
+      const speakersRaw = tokens[speakersAt + 1]?.trim().toLowerCase()
+      if (speakersRaw === 'on' || speakersRaw === 'true') speakers = true
+      else if (speakersRaw === 'off' || speakersRaw === 'false') speakers = false
+      else return say('--speakers must be on or off.', true)
+    }
 
     // A video is not something a recogniser reads. Separate its soundtrack here, with the same
     // Chromium decoder `recording_tool audio` uses, and recognize the temp WAV instead.
@@ -268,6 +282,7 @@ export async function executeAsrToolCommand(args: AsrCommandArgs): Promise<Brows
         ...(args.config ? { config: args.config } : {}),
         ...(args.cloudKey !== undefined ? { cloudKey: args.cloudKey } : {}),
         ...(language ? { language } : {}),
+        ...(speakers !== undefined ? { speakers } : {}),
         ...(args.maskingEnabled ? { maskingEnabled: true } : {}),
         ...(args.audioFiltering === false ? { audioFiltering: false } : {}),
         ...(args.fetchImpl ? { fetchImpl: args.fetchImpl } : {}),

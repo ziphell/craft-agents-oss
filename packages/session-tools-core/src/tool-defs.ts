@@ -919,9 +919,11 @@ Read first: state prints settings, duration, and every clip/item id. apply write
 \`timeline_tool help\` is the compact reference — commands, units, op groups, transition rules; \`timeline_tool help all\` lists every op shape and field.`,
   asr_tool: `Read an audio or video file into words. One command per call.
 
-\`transcribe <audio> [--out <path>] [--format text|srt|json] [--language <code>]\` — the words. Without \`--out\` the reply is text by default, or SRT/JSON when \`--format\` asks for it; \`--out\` writes them, and the name decides (.txt, .md, .srt, .json) unless \`--format\` overrides. \`--language\` takes \`auto\` or a code: the local model knows zh/en/ja/ko/yue; MiniMax cloud also knows th/vi/id/ms/fil/fr/de/es/it/pt/pl/ru/uk/ar/tr.
+\`transcribe <audio> [--out <path>] [--format text|srt|json] [--language <code>] [--speakers on|off]\` — the words. Without \`--out\` the reply is text by default, or SRT/JSON when \`--format\` asks for it; \`--out\` writes them, and the name decides (.txt, .md, .srt, .json) unless \`--format\` overrides. \`--language\` takes \`auto\` or a code: the local model knows zh/en/ja/ko/yue; Qwen cloud has its own codes (full list in Settings); MiniMax cloud also knows th/vi/id/ms/fil/fr/de/es/it/pt/pl/ru/uk/ar/tr.
 
-wav and mp3 are read everywhere; other containers only where this machine's side can decode them. A video is read too: its soundtrack is separated here first, by the same Chromium decoder \`recording_tool audio\` uses, then recognized (a host without that decoder can still be given a WAV made by that door). Cloud recognition through MiniMax adds speaker labels (\`S1\`, \`S2\`…) to the JSON utterances.`,
+\`--speakers\` sets speaker labels (\`S1\`, \`S2\`… on each JSON utterance; text and SRT have none), off by default — subtitles need none; turn on when who-said-what matters. Omitted follows Settings: Qwen ignores \`--language\` while on, MiniMax keeps its S1/S2 only when on; local and OpenAI-compatible cannot separate speakers (on is refused).
+
+wav and mp3 are read everywhere; other containers only where this machine's side can decode them. A video is read too: its soundtrack is separated here first, by the same Chromium decoder \`recording_tool audio\` uses, then recognized (a host without that decoder can still be given a WAV made by that door).`,
 
   tts_tool: `Turn text into speech with the workspace's configured provider (火山 Seed TTS 3.0, MiniMax 语音合成 or an OpenAI-compatible server). One command per call. Offered only after speech synthesis is configured in Settings.
 

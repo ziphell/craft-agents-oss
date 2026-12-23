@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import {
   ASR_LANGUAGES,
   ASR_MINIMAX_LANGUAGES,
+  ASR_QWEN_LANGUAGES,
   asrCloudEndpoint,
   asrLanguagesFor,
   normalizeAsrConfig,
@@ -68,8 +69,8 @@ describe('speech settings on disk', () => {
       config({
         mode: 'cloud',
         cloud: {
-          // MiniMax is the first cloud wire, so an old provider name settles on it.
-          provider: 'minimax',
+          // Qwen is the first cloud wire, so an old provider name settles on it.
+          provider: 'qwen',
           baseUrl: 'http://127.0.0.1:9000',
           model: 'whisper',
           language: 'zh',
@@ -88,6 +89,9 @@ describe('speech settings on disk', () => {
       expect(ASR_MINIMAX_LANGUAGES as readonly string[]).toContain(code)
     }
     expect(asrLanguagesFor('minimax')).toBe(ASR_MINIMAX_LANGUAGES)
+    expect(asrLanguagesFor('qwen')).toBe(ASR_QWEN_LANGUAGES)
+    expect(ASR_QWEN_LANGUAGES).toContain('zh')
+    expect(ASR_QWEN_LANGUAGES).not.toContain('yue')
     expect(asrLanguagesFor('openai')).toBe(ASR_LANGUAGES)
     expect(asrLanguagesFor(undefined)).toBe(ASR_LANGUAGES)
   })
@@ -134,6 +138,10 @@ describe('when the speech door is offered', () => {
   it('accepts cloud recognition as soon as a provider is chosen', () => {
     expect(asrReady(config({ mode: 'cloud' }))).toBe(false)
     expect(asrReady(config({ mode: 'cloud', cloud: { provider: 'minimax' } }))).toBe(true)
+    expect(asrReady(config({ mode: 'cloud', cloud: { provider: 'qwen' } }))).toBe(false)
+    expect(
+      asrReady(config({ mode: 'cloud', cloud: { provider: 'qwen', workspaceId: 'llm-1' } })),
+    ).toBe(true)
   })
 })
 
@@ -143,8 +151,60 @@ describe('the cloud side', () => {
     expect(asrConfigProblem(config({ mode: 'cloud', cloud: { provider: 'minimax' } }))).toBeUndefined()
   })
 
+  it('asks Qwen for a workspace id, or an address that already carries one', () => {
+    expect(
+      asrConfigProblem(config({ mode: 'cloud', cloud: { provider: 'qwen' } })),
+    ).toContain('业务空间 ID')
+    expect(
+      asrConfigProblem(
+        config({ mode: 'cloud', cloud: { provider: 'qwen', workspaceId: 'llm-1' } }),
+      ),
+    ).toBeUndefined()
+    expect(
+      asrConfigProblem(
+        config({
+          mode: 'cloud',
+          cloud: { provider: 'qwen', baseUrl: 'https://llm-1.ap-southeast-1.maas.aliyuncs.com' },
+        }),
+      ),
+    ).toBeUndefined()
+  })
+
   it('is null when no provider was chosen — never a fallback', () => {
     expect(asrCloudChannel(config({ mode: 'cloud' }))).toBeNull()
+  })
+
+  it('builds the Qwen host from the workspace id, keeps its model fixed, and takes an override', () => {
+    const channel = asrCloudChannel(
+      config({
+        mode: 'cloud',
+        cloud: { provider: 'qwen', workspaceId: 'llm-1', model: 'large-v3', speakerLabels: true },
+      }),
+      'k-1',
+    )
+    expect(channel).toMatchObject({
+      id: 'qwen',
+      name: '通义千问语音识别',
+      baseUrl: 'https://llm-1.cn-beijing.maas.aliyuncs.com',
+      submitPath: '/api/v1/services/aigc/multimodal-generation/generation',
+      model: 'qwen-audio-3.1-asr-flash',
+      apiKey: 'k-1',
+    })
+    expect(
+      asrCloudChannel(config({ mode: 'cloud', cloud: { provider: 'qwen', workspaceId: 'llm-1' } }))
+        ?.baseUrl,
+    ).toBe('https://llm-1.cn-beijing.maas.aliyuncs.com')
+    expect(
+      asrCloudChannel(
+        config({
+          mode: 'cloud',
+          cloud: { provider: 'qwen', workspaceId: 'llm-1', baseUrl: 'https://gateway.example' },
+        }),
+      ),
+    ).toMatchObject({ baseUrl: 'https://gateway.example' })
+    expect(
+      asrCloudChannel(config({ mode: 'cloud', cloud: { provider: 'qwen' } })),
+    ).toBeNull()
   })
 
   it('keeps the MiniMax model fixed and lets its address be overridden', () => {
@@ -196,6 +256,12 @@ describe('the cloud side', () => {
 
 describe('cloud endpoint preview', () => {
   it('resolves each wire default and accepts a host, /v1 or the full endpoint', () => {
+    expect(
+      asrCloudEndpoint('qwen', undefined, 'llm-1'),
+    ).toBe(
+      'https://llm-1.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
+    )
+    expect(asrCloudEndpoint('qwen')).toBeUndefined()
     expect(asrCloudEndpoint('minimax')).toBe('https://api.minimax.cn/v1/speech_to_text')
     expect(asrCloudEndpoint('minimax', 'https://gateway.example/v1')).toBe(
       'https://gateway.example/v1/speech_to_text',
