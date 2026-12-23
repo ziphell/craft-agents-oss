@@ -53,7 +53,10 @@ export interface RenderClip {
   transition?: { kind: TransitionKind; duration: number }
   /** Playback speed; not painted, but a frame source needs it to run the element at the rate. */
   speed?: number
-  /** The track is hidden: its sound is mixed, its picture is not drawn. */
+  /**
+   * The track is hidden: only its picture is dropped. A video track's sound still mixes; a
+   * legacy hidden sound track is already silent via `trackAudible`.
+   */
   hidden?: boolean
   /** Shape masks over this clip, combined in order (normal adds, inverted subtracts). */
   masks?: EditMask[]
@@ -104,6 +107,21 @@ export function renderClipsOf(doc: EditDocument): RenderClip[] {
 export function renderItemsOf(doc: EditDocument): EditOverlay[] {
   return doc.tracks
     .filter((track) => isItemTrackKind(track.kind) && !track.hidden)
+    .flatMap((track) =>
+      track.items.map((item) =>
+        track.style ? { ...item, style: { ...track.style, ...item.style } } : item,
+      ),
+    )
+}
+
+/**
+ * The items on hidden lanes: `hidden` only drops their picture. A media item's sound is still
+ * mixed (when it asks for sound), so the exporter reads its audio from here while the painter
+ * never sees it.
+ */
+export function hiddenItemsOf(doc: EditDocument): EditOverlay[] {
+  return doc.tracks
+    .filter((track) => isItemTrackKind(track.kind) && track.hidden)
     .flatMap((track) =>
       track.items.map((item) =>
         track.style ? { ...item, style: { ...track.style, ...item.style } } : item,

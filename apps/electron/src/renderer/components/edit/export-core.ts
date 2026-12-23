@@ -124,7 +124,10 @@ export interface ExportClip {
   blendMode?: BlendMode
   /** The transition that brings this clip in from the clip immediately before it. */
   transition?: { kind: TransitionKind; duration: number }
-  /** The track is hidden: its sound is mixed, its picture is not drawn. */
+  /**
+   * The track is hidden: only its picture is dropped, its sound is still mixed unless the clip
+   * itself is muted. A legacy hidden sound track arrives with `muted: true`.
+   */
   hidden?: boolean
   /** Shape masks over this clip, applied after its transform. */
   masks?: EditMask[]
@@ -134,9 +137,19 @@ export interface ExportJob {
   clips: ExportClip[]
   /** Subtitles, styled text and picture-in-picture boxes above the tracks. */
   overlays: EditOverlay[]
+  /**
+   * Media overlays on hidden overlay tracks: not painted, but a sound-carrying one is still mixed
+   * like `overlays` (its own `muted` / `volume` decides).
+   */
+  audioOverlays?: EditOverlay[]
   width: number
   height: number
   fps: number
+  /**
+   * Whole cut length in seconds, hidden tracks included. Omitted by callers that only send a flat
+   * clip/overlay list; the longest visible item decides the film then.
+   */
+  duration?: number
   /** Delivery bitrate in bits per second; absent means `quality` decides. */
   videoBitrate?: number
   /** Named quality tier when no explicit bitrate was asked for. */
@@ -306,9 +319,16 @@ export async function renderExportJob(
   /** Sound only: the picture loop is empty, so no frame is ever drawn or encoded. */
   const audioOnly = job.audioOnly === true || job.container === 'mp3'
 
+  // The document's own length when the plan carried it: a hidden overlay's tail still occupies
+  // the timeline, so the film keeps the duration the player shows (trailing black/silence).
   const duration = Math.max(
+    job.duration ?? 0,
     job.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0),
     job.overlays.reduce((end, overlay) => Math.max(end, overlay.start + overlay.duration), 0),
+    (job.audioOverlays ?? []).reduce(
+      (end, overlay) => Math.max(end, overlay.start + overlay.duration),
+      0,
+    ),
   )
   if (duration <= 0) throw new Error('this cut has no duration')
   // Text is drawn only after every project font is loaded and proven to cover its glyphs; a
@@ -494,8 +514,9 @@ export async function renderExportJob(
           ...(clip.audioEffect ? { audioEffect: clip.audioEffect } : {}),
         })),
       // A picture-in-picture carries sound only when it says so; the panel keeps it silent by
-      // default, so an added box never talks over the picture unexpectedly.
-      ...job.overlays
+      // default, so an added box never talks over the picture unexpectedly. Hidden overlay tracks
+      // only drop their picture: a sound-carrying box there is mixed from `audioOverlays`.
+      ...([...job.overlays, ...(job.audioOverlays ?? [])])
         .filter(
           (overlay) =>
             overlay.kind === 'media' &&

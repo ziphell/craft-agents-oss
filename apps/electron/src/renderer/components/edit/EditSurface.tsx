@@ -2104,12 +2104,17 @@ export function EditSurface({
   playingRef.current = playing
   const playheadRef = React.useRef(0)
   playheadRef.current = playhead
+  /** The cut's own length (hidden tracks included), kept in step with the document. */
+  const durationLimitRef = React.useRef(Number.POSITIVE_INFINITY)
   const seekPlayhead = React.useCallback(
     (value: number | ((previous: number) => number)) => {
-      const next =
+      const raw =
         typeof value === 'function'
           ? (value as (previous: number) => number)(playheadRef.current)
           : value
+      // The ruler ends at the cut's own length (hidden tracks included); a scrub past the end
+      // stops on the end frame, never a moment the export does not contain.
+      const next = Math.max(0, Math.min(durationLimitRef.current, Number.isFinite(raw) ? raw : 0))
       playheadRef.current = next
       clock.seek(next)
       audio.seek(next)
@@ -3157,8 +3162,14 @@ export function EditSurface({
   )
 
   React.useEffect(() => {
-    if (doc) clock.setLimit(durationOf(doc))
-  }, [clock, doc])
+    if (!doc) return
+    const length = durationOf(doc)
+    durationLimitRef.current = length
+    clock.setLimit(length)
+    // A cut can shrink under the playhead (the clip under it deleted, an undo, an external
+    // edit): keep the ruler inside the cut — an empty cut returns to 0.
+    if (playheadRef.current > length + 1e-6) seekPlayhead(length)
+  }, [clock, doc, seekPlayhead])
 
   // The document is what the audio graph plays: decode what it names, update gains and tone, and
   // queue anything that starts inside the look-ahead window.
@@ -5214,13 +5225,18 @@ export function EditSurface({
           audioEffect?: AudioEffect
           speed?: number
           transition?: { kind: TransitionKind; duration: number }
-          /** A hidden video track keeps its sound; the render draws no picture for it. */
+          /**
+           * A hidden video track keeps its sound; the render draws no picture for it. A hidden
+           * sound track arrives with `muted: true`.
+           */
           hidden?: boolean
         }>
         overlays: EditOverlay[]
+        audioOverlays?: EditOverlay[]
         width: number
         height: number
         fps: number
+        duration?: number
         videoBitrate?: number
         quality?: 'low' | 'medium' | 'high' | 'very-high'
         outPath: string

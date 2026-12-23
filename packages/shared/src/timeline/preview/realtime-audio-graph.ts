@@ -398,6 +398,8 @@ export class RealtimeAudioGraph {
       }
     }
     // A media overlay's box can carry sound too; it is mixed like a clip on its own lane.
+    // Hiding a track drops its picture only: a hidden overlay's sound still mixes unless the
+    // overlay itself is muted — the same rule the exporter follows.
     for (const overlay of itemsOf(doc)) {
       if (overlay.kind !== 'media' || !overlay.src || IMAGE.test(overlay.src)) continue
       const volume = resolveOverlayVolume(overlay)

@@ -530,6 +530,20 @@ describe('tracks: lock, hide and order', () => {
     expect(videoClipAt(hidden, 1)?.track.id).toBe('video-1')
     // Hiding is about the picture: the clips are still there, so their sound is still mixed.
     expect(clipsOf(hidden)).toHaveLength(2)
+    expect(trackAudible(hidden, hidden.tracks.find((track) => track.id === 'video-2')!)).toBe(true)
+  })
+
+  test('a hidden sound track is silent, in the preview and the export plan alike', () => {
+    let doc = addTrack(emptyDocument('cut'), 'audio')
+    doc = withClip(doc, 'video-1', 0, 4).doc
+    doc = withClip(doc, 'audio-1', 0, 4).doc
+    expect(audioClipsAt(doc, 1).map(({ track }) => track.id)).toEqual(['audio-1'])
+
+    const hidden = setTrack(doc, 'audio-1', { hidden: true })
+    expect(trackAudible(hidden, hidden.tracks.find((track) => track.id === 'audio-1')!)).toBe(false)
+    expect(audioClipsAt(hidden, 1)).toEqual([])
+    // The picture track's sound is unaffected.
+    expect(trackAudible(hidden, hidden.tracks.find((track) => track.id === 'video-1')!)).toBe(true)
   })
 
   test('a track can be locked, cleared and reordered', () => {

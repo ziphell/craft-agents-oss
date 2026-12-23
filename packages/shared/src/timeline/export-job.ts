@@ -19,13 +19,13 @@ import type {
   TransformKeyframe,
   TransitionKind,
 } from './document.ts'
-import { masksForClip } from './document.ts'
+import { durationOf, masksForClip, trackAudible } from './document.ts'
 import type { EditOverlay } from './overlay.ts'
 import type { VolumePoint } from './ducking.ts'
 import type { ClipEffect } from './effects.ts'
 import type { AudioEffect } from './audio-effects.ts'
 import type { BlendMode } from './blend.ts'
-import { isStill, renderItemsOf } from './render-clips.ts'
+import { hiddenItemsOf, isStill, renderItemsOf } from './render-clips.ts'
 import { resolveExportSettings, type ExportQuality, type ExportSettings } from './export-presets.ts'
 import type { MotionComponentSource } from './motion-component.ts'
 
@@ -71,7 +71,10 @@ export interface EditExportClip {
   blendMode?: BlendMode
   /** The transition that brings this clip in from the clip immediately before it. */
   transition?: { kind: TransitionKind; duration: number }
-  /** A hidden video track keeps its sound; no picture is drawn for it. */
+  /**
+   * The track is hidden: only its picture is dropped, its sound still mixes (unless the clip is
+   * muted). A legacy hidden sound track arrives with every clip muted.
+   */
   hidden?: boolean
   /** Shape masks over this clip, applied after its transform. */
   masks?: EditMask[]
@@ -81,6 +84,11 @@ export interface TimelineExportPlan {
   clips: EditExportClip[]
   /** Words and picture-in-picture boxes painted above the tracks. */
   overlays: EditOverlay[]
+  /**
+   * Media overlays on hidden overlay tracks: not painted, but a sound-carrying one is still mixed
+   * exactly like `overlays` (its own `muted` / `volume` decides).
+   */
+  audioOverlays?: EditOverlay[]
   width: number
   height: number
   fps: number
@@ -88,6 +96,12 @@ export interface TimelineExportPlan {
   videoBitrate?: number
   /** Named quality tier, used only when `videoBitrate` is absent. */
   quality?: ExportQuality
+  /**
+   * Whole cut length in seconds, hidden tracks included. Present when the plan came from a
+   * document, so a hidden tail renders as trailing black/silence instead of shortening the film.
+   * Omitted by callers that only send a flat clip/overlay list — the page then derives it.
+   */
+  duration?: number
   /** Motion component sources referenced by `overlays`; read from the bundle's `templates/`. */
   motionComponents?: Record<string, MotionComponentSource>
   /** Absolute directory holding the project's font files (`<id>.ttf` / `<id>.otf`). */
@@ -107,9 +121,8 @@ export function exportPlanOf(
   pathOf: (src: string) => string,
   settings?: ExportSettings,
 ): TimelineExportPlan {
-  const soloed = doc.tracks.some((track) => track.solo)
   const clips: EditExportClip[] = doc.tracks.flatMap((track, trackIndex) => {
-    const audible = !track.muted && (!soloed || track.solo === true)
+    const audible = trackAudible(doc, track)
     return track.clips.map((clip) => {
       const masks = masksForClip(doc, clip.id)
       return {
@@ -146,11 +159,16 @@ export function exportPlanOf(
   })
 
   const output = resolveExportSettings(doc, settings)
+  const absoluteOverlay = (overlay: EditOverlay): EditOverlay =>
+    overlay.src ? { ...overlay, src: pathOf(overlay.src) } : overlay
+  const audioOverlays = hiddenItemsOf(doc)
+    .filter((overlay) => overlay.kind === 'media' && !!overlay.src)
+    .map(absoluteOverlay)
   return {
     clips,
-    overlays: renderItemsOf(doc).map((overlay) =>
-      overlay.src ? { ...overlay, src: pathOf(overlay.src) } : overlay,
-    ),
+    overlays: renderItemsOf(doc).map(absoluteOverlay),
+    ...(audioOverlays.length ? { audioOverlays } : {}),
+    duration: durationOf(doc),
     width: output.width,
     height: output.height,
     fps: output.fps,

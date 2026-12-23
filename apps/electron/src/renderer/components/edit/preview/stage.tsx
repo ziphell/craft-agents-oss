@@ -17,7 +17,7 @@ import {
   type EditOverlay,
   type OverlayBox,
 } from '@craft-agent/shared/timeline/overlay'
-import { itemsOf, type EditDocument } from '@craft-agent/shared/timeline/document'
+import type { EditDocument } from '@craft-agent/shared/timeline/document'
 import {
   drawComposition,
   type MotionFrameSource,
@@ -144,7 +144,7 @@ export function PreviewStage({
   /** Derived document views change only with `doc`, not with the playhead. */
   const clips = React.useMemo(() => renderClipsOf(doc), [doc])
   const overlays = React.useMemo(() => renderItemsOf(doc), [doc])
-  const items = React.useMemo(() => itemsOf(doc), [doc])
+  const items = React.useMemo(() => renderItemsOf(doc), [doc])
   /** Layers on a locked track: selectable to inspect, but never dragged, resized or given handles. */
   const lockedIds = React.useMemo(() => {
     const ids = new Set<string>()

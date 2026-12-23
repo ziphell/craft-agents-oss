@@ -172,9 +172,13 @@ const PROBE_CONTAINERS = [
 export interface TimelineExportPageJob {
   clips: Array<Record<string, unknown>>
   overlays: Array<Record<string, unknown>>
+  /** Media overlays on hidden tracks: sound only, never painted. */
+  audioOverlays?: Array<Record<string, unknown>>
   width: number
   height: number
   fps: number
+  /** Whole cut length in seconds, hidden tracks included; omitted means derive from items. */
+  duration?: number
   videoBitrate?: number
   quality?: 'low' | 'medium' | 'high' | 'very-high'
   motionComponents?: Record<string, unknown>

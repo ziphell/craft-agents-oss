@@ -111,7 +111,7 @@ export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): 
       for (const clip of request.clips) {
         if (typeof clip.path === 'string') await validateFilePath(clip.path, allowed)
       }
-      for (const overlay of request.overlays) {
+      for (const overlay of [...request.overlays, ...(request.audioOverlays ?? [])]) {
         const src = (overlay as { src?: unknown }).src
         if (typeof src === 'string') await validateFilePath(src, allowed)
       }
@@ -119,9 +119,13 @@ export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): 
       const plan: TimelineExportPlan = {
         clips: request.clips,
         overlays: request.overlays,
+        ...(Array.isArray(request.audioOverlays) ? { audioOverlays: request.audioOverlays } : {}),
         width: request.width,
         height: request.height,
         fps: request.fps,
+        ...(typeof request.duration === 'number' && Number.isFinite(request.duration)
+          ? { duration: request.duration }
+          : {}),
         ...(request.videoBitrate !== undefined ? { videoBitrate: request.videoBitrate } : {}),
         ...(request.quality !== undefined ? { quality: request.quality } : {}),
         ...(request.motionComponents ? { motionComponents: request.motionComponents } : {}),

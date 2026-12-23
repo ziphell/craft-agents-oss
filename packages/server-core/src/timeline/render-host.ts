@@ -116,9 +116,11 @@ async function renderTimelinePlan(
       JSON.stringify({
         clips: request.plan.clips,
         overlays: request.plan.overlays,
+        ...(request.plan.audioOverlays ? { audioOverlays: request.plan.audioOverlays } : {}),
         width: request.plan.width,
         height: request.plan.height,
         fps: request.plan.fps,
+        ...(request.plan.duration !== undefined ? { duration: request.plan.duration } : {}),
         ...(request.plan.videoBitrate !== undefined
           ? { videoBitrate: request.plan.videoBitrate }
           : {}),
@@ -562,7 +564,12 @@ function lastEnvelope(lines: string[]): Record<string, unknown> | null {
 
 function planDuration(plan: TimelineExportPlan): number {
   const endOf = (item: { start: number; duration: number }): number => item.start + item.duration
-  return Math.max(0, ...plan.clips.map(endOf), ...plan.overlays.map(endOf))
+  return Math.max(
+    plan.duration ?? 0,
+    ...plan.clips.map(endOf),
+    ...plan.overlays.map(endOf),
+    ...(plan.audioOverlays ?? []).map(endOf),
+  )
 }
 
 async function removeQuietly(path: string): Promise<void> {

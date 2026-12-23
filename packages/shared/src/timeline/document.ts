@@ -205,7 +205,11 @@ export interface EditTrack {
   solo?: boolean
   /** The panel will not move, trim or drop onto it. The agent's explicit writes still land. */
   locked?: boolean
-  /** A hidden video track keeps its sound but paints nothing. Sound tracks have no picture. */
+  /**
+   * `hidden` hides only this track's picture. A hidden video track keeps its sound, a hidden
+   * overlay track keeps its media items' sound (controlled by the item's muted/volume), and a
+   * legacy hidden sound track is treated as silent.
+   */
   hidden?: boolean
 }
 
@@ -597,9 +601,16 @@ const withItemTrack = (doc: EditDocument, kind: ItemTrackKind): EditDocument =>
 const insertItem = (items: EditOverlay[], item: EditOverlay): EditOverlay[] =>
   [...items, item].sort((left, right) => left.start - right.start)
 
-/** Whether one track is heard: not muted, and soloed when anything else is. */
+/**
+ * Whether one track is heard: not muted, and soloed when anything else is.
+ *
+ * `hidden` hides a track's picture only: a hidden video track keeps its sound. Sound is
+ * otherwise `muted` / `solo`; a legacy hidden sound track (no hide control is offered for sound
+ * tracks) has nothing else to drop and is treated as silent.
+ */
 export function trackAudible(doc: EditDocument, track: EditTrack): boolean {
   if (track.muted) return false
+  if (track.kind === 'audio' && track.hidden) return false
   return !doc.tracks.some((candidate) => candidate.solo) || track.solo === true
 }
 

@@ -166,4 +166,59 @@ describe('exportPlanOf', () => {
     // The picture of a silenced track still travels.
     expect(plan.clips[0]?.kind).toBe('video')
   })
+
+  test('a hidden sound track is muted, a hidden video keeps its sound, and duration spans hidden tails', () => {
+    const plan = exportPlanOf(
+      {
+        schemaVersion: 3,
+        revision: 1,
+        name: '隐藏',
+        settings: { width: 640, height: 360, frameRate: 30 },
+        tracks: [
+          {
+            id: 'video-1',
+            kind: 'video',
+            clips: [{ id: 'c1', src: 'assets/a.mp4', start: 0, in: 0, duration: 1 }],
+            items: [],
+          },
+          {
+            id: 'video-2',
+            kind: 'video',
+            hidden: true,
+            clips: [{ id: 'c2', src: 'assets/b.mp4', start: 0, in: 0, duration: 1 }],
+            items: [],
+          },
+          {
+            id: 'audio-1',
+            kind: 'audio',
+            hidden: true,
+            clips: [{ id: 'c3', src: 'assets/music.mp3', start: 0, in: 0, duration: 5 }],
+            items: [],
+          },
+          {
+            id: 'graphics-1',
+            kind: 'graphics',
+            hidden: true,
+            clips: [],
+            items: [{ id: 'ov-1', kind: 'media', src: 'assets/pip.mp4', start: 0, duration: 7 }],
+          },
+        ],
+      },
+      pathOf,
+    )
+
+    // Hidden video keeps its sound (only `hidden` marks its picture off); legacy hidden sound is muted.
+    expect(plan.clips[0]?.hidden).toBeUndefined()
+    expect(plan.clips[0]?.muted).toBeUndefined()
+    expect(plan.clips[1]?.hidden).toBe(true)
+    expect(plan.clips[1]?.muted).toBeUndefined()
+    expect(plan.clips[2]?.muted).toBe(true)
+    // A hidden overlay track paints nothing — its media item moves to the sound-only list and
+    // still occupies the timeline's length.
+    expect(plan.overlays).toEqual([])
+    expect(plan.audioOverlays).toEqual([
+      expect.objectContaining({ id: 'ov-1', kind: 'media', src: '/project/assets/pip.mp4' }),
+    ])
+    expect(plan.duration).toBe(7)
+  })
 })

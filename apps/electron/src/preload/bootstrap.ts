@@ -242,9 +242,11 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
  */
 ;(api as any).editExport = (request: {
   clips: Array<{ path: string; in: number; duration: number }>
+  audioOverlays?: unknown[]
   width: number
   height: number
   fps: number
+  duration?: number
   videoBitrate?: number
   quality?: 'low' | 'medium' | 'high' | 'very-high'
   outPath: string

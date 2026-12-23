@@ -155,9 +155,11 @@ async function writeCutToFile(
     const result = await exportCut({
       clips: request.clips,
       overlays: request.overlays ?? [],
+      ...(request.audioOverlays?.length ? { audioOverlays: request.audioOverlays } : {}),
       width: request.width,
       height: request.height,
       fps: request.fps,
+      ...(request.duration !== undefined ? { duration: request.duration } : {}),
       ...(request.videoBitrate !== undefined ? { videoBitrate: request.videoBitrate } : {}),
       ...(request.quality !== undefined ? { quality: request.quality } : {}),
       ...(request.motionComponents ? { motionComponents: request.motionComponents } : {}),
@@ -207,10 +209,12 @@ export async function exportCutToFile(input: TimelineExportInput): Promise<Timel
   )
   if (!result.ok) return result
 
-  const duration = Math.max(
-    plan.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0),
-    plan.overlays.reduce((end, overlay) => Math.max(end, overlay.start + overlay.duration), 0),
-  )
+  const duration =
+    plan.duration ??
+    Math.max(
+      plan.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0),
+      plan.overlays.reduce((end, overlay) => Math.max(end, overlay.start + overlay.duration), 0),
+    )
   return { ok: true, path: input.outPath, duration }
 }
 
@@ -374,11 +378,13 @@ async function run(job: EditExportJob): Promise<{
       width: job.width,
       height: job.height,
       fps: job.fps,
+      ...(job.duration !== undefined ? { duration: job.duration } : {}),
       videoBitrate: job.videoBitrate,
       quality: job.quality,
       container: job.container,
       audioOnly: job.audioOnly === true,
       overlays: job.overlays,
+      ...(job.audioOverlays ? { audioOverlays: job.audioOverlays } : {}),
       ...(job.motionComponents ? { motionComponents: job.motionComponents } : {}),
       ...(job.fontDirectory ? { fontDirectory: job.fontDirectory } : {}),
     }
