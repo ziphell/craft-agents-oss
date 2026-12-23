@@ -57,7 +57,6 @@ const FORMAT_BY_EXTENSION: Record<string, CreationFormat> = {
   webp: 'image',
   svg: 'image',
   bmp: 'image',
-  // Media parses as a format, but Creations does not track it.
   mp4: 'video',
   mov: 'video',
   m4v: 'video',
@@ -87,8 +86,9 @@ const FORMAT_BY_EXTENSION: Record<string, CreationFormat> = {
  * the library read like a directory listing with extra steps, which is the one thing it must not
  * be. They still open in their own previews; they simply are not *works*.
  *
- * **Images, videos and audio are not works.** They belong to the asset library, which lists the
- * files in `assets/`; Creations tracks documents only.
+ * **Media counts as a work too.** A picture, video or recording an agent or CLI produced is a
+ * deliverable people look for in the library, so `image`, `video` and `audio` are kept beside the
+ * documents.
  */
 export const WORK_FORMATS: ReadonlySet<CreationFormat> = new Set<CreationFormat>([
   'md',
@@ -99,6 +99,9 @@ export const WORK_FORMATS: ReadonlySet<CreationFormat> = new Set<CreationFormat>
   'xlsx',
   'pptx',
   'pdf',
+  'image',
+  'video',
+  'audio',
 ])
 
 export function isWorkFormat(format: CreationFormat): boolean {

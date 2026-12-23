@@ -43,11 +43,15 @@ describe('how a format gets its picture', () => {
     }
   })
 
-  it('names a route for every format the library lists as a work', () => {
+  it('names a route for every document format and for images, and lets video and audio keep their badge', () => {
     // `WORK_FORMATS` in the shared package — kept here as a list rather than imported, so adding a
     // work format without a route fails in this file instead of in a card with no picture.
-    for (const format of ['md', 'html', 'drawio', 'xmind', 'docx', 'xlsx', 'pptx', 'pdf']) {
+    for (const format of ['md', 'html', 'drawio', 'xmind', 'docx', 'xlsx', 'pptx', 'pdf', 'image']) {
       expect(posterSourceFor(format)).not.toBeNull()
+    }
+    // Video and audio are works too, but there is no still to draw yet.
+    for (const format of ['video', 'audio']) {
+      expect(posterSourceFor(format)).toBeNull()
     }
   })
 })

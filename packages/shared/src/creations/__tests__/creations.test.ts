@@ -124,6 +124,21 @@ describe('extractArtifacts', () => {
     expect(extractArtifacts('transform_data', { outputFile: 'rows.json' })[0]?.raw).toBe('data/rows.json')
   })
 
+  it('reads the file a media generate writes, and ignores a task it only watches', () => {
+    expect(
+      extractArtifacts('media_tool', {
+        command: ['generate', '--prompt', 'x', '--out', 'assets/a.png'],
+      }),
+    ).toEqual([{ raw: 'assets/a.png', role: 'created', explicit: true, tool: 'media_tool' }])
+
+    expect(
+      extractArtifacts('media_tool', { command: 'transcribe --in a.mp3 --out a.md' }),
+    ).toEqual([])
+
+    // `task`/`cancel` name the artifact they wait for; naming it is not producing it.
+    expect(extractArtifacts('media_tool', { command: 'task --out assets/a.png' })).toEqual([])
+  })
+
   it('says nothing about a tool it does not know', () => {
     expect(extractArtifacts('read_file', { path: 'C:\\a\\b.md' })).toEqual([])
     expect(extractArtifacts('Write', { content: 'no path here' })).toEqual([])
@@ -184,8 +199,7 @@ describe('refreshCreations', () => {
 
     writeFileSync(join(sessionDir, 'data', 'report.md'), '# report\n', 'utf8')
     writeFileSync(join(sessionDir, 'data', 'rows.json'), '{}\n', 'utf8')
-    // A picture is not a work for now: the library answers "what did this turn write", and a
-    // gallery has its own questions (see `WORK_FORMATS`).
+    // Media is a work too: a picture, video or recording a turn produced belongs in the library.
     writeFileSync(join(sessionDir, 'data', 'screenshot.png'), 'not really a png', 'utf8')
     writeFileSync(join(root, 'sources', 'api', 'guide.md'), '# guide\n', 'utf8')
     writeFileSync(join(root, 'projects', 'p1', 'deck.html'), '<html></html>', 'utf8')
@@ -255,10 +269,10 @@ describe('refreshCreations', () => {
     const root = buildWorkspace()
     try {
       const snapshot = await refreshCreations(root, createCreationsCache())
-      // `MEMORY.md` (the project's own memory), the skill file, the `.json` and the `.png` are all
-      // absent: a work is a document, not the agent's scratchpad, its data, or its pictures.
+      // `MEMORY.md` (the project's own memory), the skill file and the `.json` are absent: a work
+      // is a document or media, not the agent's scratchpad or its data.
       const titles = snapshot.creations.map((creation) => creation.title).sort()
-      expect(titles).toEqual(['deck.html', 'report.md'])
+      expect(titles).toEqual(['deck.html', 'report.md', 'screenshot.png'])
 
       const report = snapshot.creations.find((creation) => creation.title === 'report.md')!
       expect(report.place).toBe('session')
@@ -339,6 +353,50 @@ describe('refreshCreations', () => {
     }
   })
 
+  it('takes pictures and clips a command names as outputs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'creations-media-'))
+    try {
+      const sessionDir = join(root, 'sessions', 's1')
+      mkdirSync(sessionDir, { recursive: true })
+      writeFileSync(join(sessionDir, 'poster.png'), 'png', 'utf8')
+      writeFileSync(join(sessionDir, 'clip.mp4'), 'mp4', 'utf8')
+      writeFileSync(
+        join(sessionDir, 'session.jsonl'),
+        [
+          JSON.stringify({ id: 's1', name: '媒体生成', workingDirectory: sessionDir }),
+          JSON.stringify({
+            id: 'm1',
+            type: 'tool',
+            timestamp: 10,
+            toolName: 'Bash',
+            toolInput: { command: 'gen-image --prompt cat --out poster.png' },
+          }),
+          JSON.stringify({
+            id: 'm2',
+            type: 'tool',
+            timestamp: 11,
+            toolName: 'media_tool',
+            toolInput: { command: ['generate', '--kind', 'video', '--out', 'clip.mp4'] },
+          }),
+        ].join('\n') + '\n',
+      )
+
+      const snapshot = await refreshCreations(root, createCreationsCache())
+      const titles = snapshot.creations.map((creation) => creation.title).sort()
+      expect(titles).toEqual(['clip.mp4', 'poster.png'])
+
+      const poster = snapshot.creations.find((creation) => creation.title === 'poster.png')!
+      expect(poster.format).toBe('image')
+      expect(poster.last).toMatchObject({ tool: 'Bash', messageId: 'm1', role: 'created' })
+
+      const clip = snapshot.creations.find((creation) => creation.title === 'clip.mp4')!
+      expect(clip.format).toBe('video')
+      expect(clip.last).toMatchObject({ tool: 'media_tool', messageId: 'm2', role: 'created' })
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('re-parses only the session that changed', async () => {
     const root = buildWorkspace()
     try {
@@ -381,6 +439,7 @@ describe('refreshCreations', () => {
         'deck.html',
         'guide.md',
         'report.md',
+        'screenshot.png',
       ])
     } finally {
       rmSync(root, { recursive: true, force: true })
@@ -433,19 +492,24 @@ describe('refreshCreations', () => {
     }
   })
 
-  it('finds a document on disk that no tool ever named, and says which session folder it was in', async () => {
+  it('finds documents and media on disk that no tool ever named, and says which session folder they were in', async () => {
     const root = mkdtempSync(join(tmpdir(), 'creations-disk-'))
     try {
       const sessionDir = join(root, 'sessions', 's9')
       mkdirSync(join(sessionDir, 'data'), { recursive: true })
       mkdirSync(join(sessionDir, 'downloads'), { recursive: true })
-      mkdirSync(join(root, 'projects', 'p9'), { recursive: true })
+      mkdirSync(join(sessionDir, 'assets'), { recursive: true })
+      mkdirSync(join(root, 'projects', 'p9', 'assets'), { recursive: true })
       // Made by a command line, so no tool call names it.
       writeFileSync(join(sessionDir, 'data', 'report.docx'), 'x', 'utf8')
       writeFileSync(join(root, 'projects', 'p9', 'book.xlsx'), 'x', 'utf8')
       // `data/` is the session's own output folder, so even a text file there is something it
       // made — the folder is the evidence and the extension is not.
       writeFileSync(join(sessionDir, 'data', 'scraped.md'), 'x', 'utf8')
+      // Media a CLI wrote straight into the project or session output folder is found by folder.
+      writeFileSync(join(root, 'projects', 'p9', 'assets', 'poster.png'), 'png', 'utf8')
+      writeFileSync(join(root, 'projects', 'p9', 'clip.mp4'), 'mp4', 'utf8')
+      writeFileSync(join(sessionDir, 'assets', 'voice.mp3'), 'mp3', 'utf8')
       // `downloads/` is the opposite: this page was brought in, and a capture is not a work.
       writeFileSync(join(sessionDir, 'downloads', 'page.html'), '<!doctype html>', 'utf8')
       writeFileSync(
@@ -456,7 +520,7 @@ describe('refreshCreations', () => {
 
       const snapshot = await refreshCreations(root, createCreationsCache())
       const titles = snapshot.creations.map((creation) => creation.title).sort()
-      expect(titles).toEqual(['book.xlsx', 'report.docx', 'scraped.md'])
+      expect(titles).toEqual(['book.xlsx', 'clip.mp4', 'poster.png', 'report.docx', 'scraped.md', 'voice.mp3'])
 
       const docx = snapshot.creations.find((creation) => creation.title === 'report.docx')!
       expect(docx.last).toMatchObject({ tool: 'disk', sessionId: 's9', sessionName: '测试会话', messageId: '' })
@@ -465,8 +529,19 @@ describe('refreshCreations', () => {
       expect(xlsx.place).toBe('project')
       expect(xlsx.projectSlug).toBe('p9')
       expect(xlsx.last.sessionId).toBe('')
-      // Two engine-written files plus the text one in `data/`; the capture in `downloads/` is not.
-      expect(snapshot.stats.discovered).toBe(3)
+
+      const poster = snapshot.creations.find((creation) => creation.title === 'poster.png')!
+      expect(poster.format).toBe('image')
+      expect(poster.place).toBe('project')
+
+      const clip = snapshot.creations.find((creation) => creation.title === 'clip.mp4')!
+      expect(clip.format).toBe('video')
+
+      const voice = snapshot.creations.find((creation) => creation.title === 'voice.mp3')!
+      expect(voice.format).toBe('audio')
+      expect(voice.place).toBe('session')
+      // Every listed file was discovered from disk; the capture in `downloads/` is not.
+      expect(snapshot.stats.discovered).toBe(6)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

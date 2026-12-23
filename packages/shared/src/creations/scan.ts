@@ -185,9 +185,7 @@ async function parseSession(
     const recordHit = (path: string, hit: ArtifactHit) => {
       const format = formatOfPath(path)
       if (!format) return
-      // Documents are works. A picture, clip or recording is one only when a tool **named it as an
-      // output**: `Write` of a png is a copied file, while `media_tool generate --out`, a drawio
-      // export or a converted image is something produced. Data files stay out either way.
+      // Documents and media are works; data files stay out either way.
       if (!isWorkFormat(format)) return
       // The app's own scratchpad is not something the agent made for a person.
       if (isBookkeepingPath(path, workspaceRootPath)) return
@@ -294,18 +292,33 @@ const SKIP_DIRS = new Set(['node_modules', '.git', '.craft', 'dist', 'build', '.
 const DISCOVERY_FORMATS: ReadonlySet<CreationFormat> = new Set<CreationFormat>(['docx', 'xlsx', 'pptx', 'pdf'])
 
 /**
+ * Formats a project folder is read for.
+ *
+ * The folder is the project's own work area, so a document or media file that sits there is a
+ * deliverable even when no tool call named it — a CLI that renders a picture or a clip writes it
+ * straight to disk, and there is no transcript record to wait for.
+ */
+const PROJECT_DISCOVERY_FORMATS: ReadonlySet<CreationFormat> = new Set<CreationFormat>([
+  ...DISCOVERY_FORMATS,
+  'image',
+  'video',
+  'audio',
+])
+
+/**
  * What each of a session's folders means — which is what decides how much discovery trusts it.
  *
- * **The folder is the evidence, not the extension.** `data/` and `plans/` are the session's own
- * output folders: what is in them was produced here, so every format a work can have counts — a
- * script's `index.html` or a heredoc's `report.md` would otherwise be invisible, because no tool
- * call names it and the extension is not an engine's. `downloads/` and `attachments/` are the
- * opposite: things brought *in*, where a text file is a capture (a saved page, a pasted note) and
- * only the formats an engine writes are worth listing.
+ * **The folder is the evidence, not the extension.** `data/`, `plans/` and `assets/` are the
+ * session's own output folders: what is in them was produced here, so every format a work can
+ * have counts — a script's `index.html`, a heredoc's `report.md` or a generated picture would
+ * otherwise be invisible, because no tool call names it and the extension is not an engine's.
+ * `downloads/` and `attachments/` are the opposite: things brought *in*, where a text file is a
+ * capture (a saved page, a pasted note) and only the formats an engine writes are worth listing.
  */
 const SESSION_FOLDERS: ReadonlyArray<{ dir: string; formats: ReadonlySet<CreationFormat> }> = [
   { dir: 'data', formats: WORK_FORMATS },
   { dir: 'plans', formats: WORK_FORMATS },
+  { dir: 'assets', formats: WORK_FORMATS },
   { dir: 'downloads', formats: DISCOVERY_FORMATS },
   { dir: 'attachments', formats: DISCOVERY_FORMATS },
   { dir: 'long_responses', formats: DISCOVERY_FORMATS },
@@ -367,7 +380,8 @@ async function worksIn(dir: string): Promise<string[]> {
  *
  * A file under `sessions/<id>/data/` was written by that session — the folder is the session's own
  * output folder, and the path is the evidence. A file under `projects/<slug>/` belongs to that
- * project and to no conversation in particular, which is what its card says.
+ * project and to no conversation in particular, which is what its card says — documents and media
+ * alike, so a picture or clip a CLI wrote into the project folder is found without a transcript.
  *
  * `already` is the transcript's own set: a file a tool named keeps its real provenance and is not
  * re-attributed to "found on disk". That distinction matters — "turn 7 of *Report v2* wrote this"
@@ -406,7 +420,9 @@ function discoverDocuments(
   } catch {
     projectSlugs = []
   }
-  for (const slug of projectSlugs) documentsIn(join(projectsRoot, slug), found, PROJECT_MAX_DEPTH)
+  for (const slug of projectSlugs) {
+    documentsIn(join(projectsRoot, slug), found, PROJECT_MAX_DEPTH, PROJECT_DISCOVERY_FORMATS)
+  }
 
   const creations: Creation[] = []
   for (const path of found) {

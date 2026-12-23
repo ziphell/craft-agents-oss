@@ -212,6 +212,18 @@ export function extractArtifacts(toolName: string, input: unknown): ArtifactHit[
     return hits
   }
 
+  // The account door names its output the same way the document tools do. `generate` writes a file;
+  // `task`/`cancel`/`channels` name a path they watch, not one they produced, so they are not hits.
+  if (toolName === 'media_tool') {
+    const tokens = splitCommand(args.command ?? args.args)
+    const verb = tokens[0]?.toLowerCase()
+    if (verb !== 'generate') return hits
+    for (const raw of outFlags(tokens)) {
+      hits.push({ raw, role: 'created', explicit: true, tool: toolName })
+    }
+    return hits
+  }
+
   // The mind-map door writes `--out` (create/read), `--to` (export), and edits its positional
   // with `apply` — the same three facts the document doors have, in one command line.
   if (toolName === 'xmind_tool') {
@@ -285,6 +297,7 @@ export const ARTIFACT_TOOLS: readonly string[] = [
   ...OFFICE_DOC_TOOLS,
   'drawio_tool',
   'xmind_tool',
+  'media_tool',
   'browser_tool',
   'transform_data',
 ]

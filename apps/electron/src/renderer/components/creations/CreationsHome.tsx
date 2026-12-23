@@ -104,8 +104,7 @@ const FORMAT_META: Record<CreationFormat, { icon: typeof FileText; tint: string 
  *
  * Two dimensions, and neither is "where the file sits":
  *
- * - **what it is** — documents only. `json`/`csv`/`text` are data files and have no chip, and
- *   images, videos and audio belong to the asset library rather than to Creations.
+ * - **what it is** — documents and media. `json`/`csv`/`text` are data files and have no chip.
  * - **which project it was made for** — the fact a person actually looks for. It is not the folder
  *   (`place`), because an agent writes into `sessions/<id>/`: the folder names a project for almost
  *   nothing. `projectSlugs` folds the folder together with the project each origin conversation
@@ -124,6 +123,9 @@ const FORMAT_ORDER: CreationFormat[] = [
   'xlsx',
   'pptx',
   'pdf',
+  'image',
+  'video',
+  'audio',
 ]
 
 /** A category reads as a word; a document format keeps its extension, which is what people call it. */

@@ -39,8 +39,11 @@
  *
  * Version 10 stops tracking images, videos and audio altogether: a cached session that kept a
  * media hit must be parsed again so those entries leave the library.
+ *
+ * Version 11 brings media back as works: a cached session parsed under version 10 has already
+ * dropped those hits, so it must be parsed again rather than trusted.
  */
-export const CREATIONS_INDEX_VERSION = 10
+export const CREATIONS_INDEX_VERSION = 11
 
 /** What kind of document a creation is. Drives the badge and which host opens it. */
 export type CreationFormat =

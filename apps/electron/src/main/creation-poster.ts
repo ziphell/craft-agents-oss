@@ -194,10 +194,7 @@ export type PosterSource =
   | { kind: 'drawio-engine' }
   /** The mind-map editor canvas, photographed after the workbook finishes rendering. */
   | { kind: 'xmind-engine' }
-  /**
-   * The file is already a picture. Unreachable while the library excludes images; kept as the other
-   * half of that switch, so a format that comes back needs no new pipeline.
-   */
+  /** The file is already a picture. */
   | { kind: 'image' }
   | null
 
@@ -222,7 +219,8 @@ export function posterSourceFor(format: string): PosterSource {
     case 'image':
       return { kind: 'image' }
     default:
-      // `csv`, `json`, `text`: data files, not works. A card for one keeps its format badge.
+      // `csv`, `json`, `text`: data files, not works. Video and audio have no still to draw yet;
+      // a card for those keeps its format badge.
       return null
   }
 }

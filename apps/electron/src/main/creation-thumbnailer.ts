@@ -7,7 +7,7 @@
  *
  * | format | where the picture comes from |
  * | --- | --- |
- * | image | the file itself, resized (not shown for now — see `WORK_FORMATS`) |
+ * | image | the file itself, resized |
  * | docx / xlsx / pptx | page one as the document's **own editor** lays it out, photographed |
  * | pdf | its own page one, drawn by pdfium — no window at all |
  * | html | the page at its own `file://` address with its scripts run, photographed after they paint |
@@ -150,7 +150,7 @@ async function captureSource(input: CreationThumbInput): Promise<Buffer | null> 
   if (!source) return null
 
   switch (source.kind) {
-    // A picture is already a picture. Unreachable while the library excludes images (`WORK_FORMATS`).
+    // A picture is already a picture.
     case 'image':
       return readFile(input.path)
 
