@@ -10,8 +10,10 @@ import { compileTimelineSource } from '../source.ts'
 describe('built-in motion components', () => {
   test('ship valid manifests with contentParams and deterministic source', () => {
     expect(BUILTIN_MOTION_IDS).toEqual([
+      'builtin/album-card',
       'builtin/annotation-callout',
       'builtin/bar-chart',
+      'builtin/before-after',
       'builtin/chat-bubble',
       'builtin/checklist',
       'builtin/confetti-burst',
@@ -27,11 +29,14 @@ describe('built-in motion components', () => {
       'builtin/lower-third',
       'builtin/neon-flicker-title',
       'builtin/photo-card-3d',
+      'builtin/photo-wall',
+      'builtin/product-stand',
       'builtin/progress-bar',
       'builtin/promo-badge',
       'builtin/quote-card',
       'builtin/ranking-list',
       'builtin/score-stars',
+      'builtin/screen-mockup',
       'builtin/title-rise',
       'builtin/vlog-stamp',
       'builtin/waveform-visualizer',

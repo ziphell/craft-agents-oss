@@ -3879,9 +3879,1112 @@ const PHOTO_CARD_3D_CODE = `
 })()
 `
 
+const PRODUCT_STAND_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'image', label: '产品图（透明 PNG 更佳）', type: 'asset', default: '' },
+    { key: 'title', label: '标题', type: 'string', default: '新品首发' },
+    { key: 'price', label: '价格 / 标签', type: 'string', default: '¥199' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'mode', label: '悬浮方式', type: 'enum', options: ['float', 'pulse', 'swing'], default: 'float' },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 4, step: 0.1, default: 1 },
+  ],
+}
+
+const PRODUCT_STAND_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    this.product = null
+    if (params.image && typeof host.loadImage === 'function') {
+      try { this.product = await host.loadImage(String(params.image)) } catch (_) { this.product = null }
+    }
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    const back = function (t) {
+      if (t <= 0) return 0
+      if (t >= 1) return 1
+      const c1 = 1.70158
+      const c3 = c1 + 1
+      return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+    }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#38bdf8')
+    const mode = String(p.mode ?? 'float')
+    const dur = Math.max(0.2, Number(p.duration ?? 1))
+    const enter = easeOut(clamp(time / 0.4))
+    const cx = W / 2
+    const floorY = H * 0.74
+    const bg = ctx.createRadialGradient(cx, H * 0.5, H * 0.05, cx, H * 0.6, Math.max(W, H) * 0.75)
+    bg.addColorStop(0, 'rgba(30,41,59,0.95)')
+    bg.addColorStop(0.55, '#0b1220')
+    bg.addColorStop(1, '#05070d')
+    ctx.fillStyle = bg
+    ctx.fillRect(0, 0, W, H)
+    const glow = ctx.createRadialGradient(cx, floorY, 10, cx, floorY, Math.min(W, H) * 0.5)
+    glow.addColorStop(0, accent)
+    glow.addColorStop(0.35, 'rgba(0,0,0,0)')
+    ctx.save()
+    ctx.globalAlpha = 0.28 * enter
+    ctx.fillStyle = glow
+    ctx.fillRect(0, 0, W, H)
+    ctx.restore()
+    // pedestal
+    const pedW = Math.min(W * 0.46, H * 0.62)
+    const pedH = pedW * 0.2
+    ctx.save()
+    ctx.globalAlpha = enter
+    ctx.fillStyle = 'rgba(15,23,42,0.9)'
+    ctx.beginPath()
+    ctx.ellipse(cx, floorY + pedH * 0.55, pedW / 2, pedH / 2, 0, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.lineWidth = Math.max(2, H * 0.004)
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)'
+    ctx.stroke()
+    const pulse = 0.85 + 0.15 * Math.sin(time * 2.6)
+    ctx.strokeStyle = accent
+    ctx.shadowColor = accent
+    ctx.shadowBlur = H * 0.03
+    ctx.globalAlpha = enter * 0.75 * pulse
+    ctx.beginPath()
+    ctx.ellipse(cx, floorY + pedH * 0.55, pedW / 2 * pulse, pedH / 2 * pulse, 0, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.restore()
+    // product image
+    const pop = back(clamp(time / dur))
+    const bob = mode === 'float' ? Math.sin(time * 1.7) * H * 0.012 : 0
+    const swing = mode === 'swing' ? Math.sin(time * 1.5) * 0.06 : 0
+    const scalePulse = mode === 'pulse' ? 1 + 0.03 * Math.sin(time * 2.8) : 1
+    const img = this.product
+    const maxH = H * 0.44
+    const maxW = W * 0.5
+    if (img) {
+      const fit = Math.min(maxW / img.width, maxH / img.height)
+      const dw = img.width * fit * (0.8 + 0.2 * pop) * scalePulse
+      const dh = img.height * fit * (0.8 + 0.2 * pop) * scalePulse
+      const cyp = floorY - dh / 2 + bob
+      ctx.save()
+      ctx.globalAlpha = clamp(pop * 1.3)
+      // shadow
+      ctx.fillStyle = 'rgba(0,0,0,0.35)'
+      ctx.beginPath()
+      ctx.ellipse(cx, floorY + pedH * 0.32, dw * 0.36, pedH * 0.2, 0, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.translate(cx, cyp)
+      ctx.rotate(swing)
+      ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh)
+      ctx.restore()
+    } else {
+      ctx.save()
+      ctx.globalAlpha = pop
+      ctx.fillStyle = 'rgba(255,255,255,0.08)'
+      ctx.beginPath()
+      ctx.roundRect(cx - maxW * 0.35, floorY - maxH * 0.8, maxW * 0.7, maxH * 0.75, H * 0.03)
+      ctx.fill()
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.font = '700 ' + Math.round(H * 0.055) + 'px ' + family
+      ctx.fillText('PRODUCT', cx, floorY - maxH * 0.42)
+      ctx.restore()
+    }
+    // title
+    const title = String(p.title ?? '').trim()
+    if (title) {
+      const ts = Math.max(18, Math.round(H * 0.06))
+      ctx.save()
+      ctx.globalAlpha = enter
+      ctx.font = '800 ' + ts + 'px ' + family
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.shadowColor = 'rgba(0,0,0,0.4)'
+      ctx.shadowBlur = ts * 0.3
+      ctx.fillText(title, cx, H * 0.16 + (1 - enter) * H * 0.02)
+      ctx.restore()
+    }
+    // price badge
+    const price = String(p.price ?? '').trim()
+    if (price) {
+      const pp = easeOut(clamp((time - dur * 0.35) / 0.5))
+      if (pp > 0) {
+        const ps = Math.max(16, Math.round(H * 0.052))
+        ctx.save()
+        ctx.font = '800 ' + ps + 'px ' + family
+        const padX = ps * 0.9
+        const w = ctx.measureText(price).width + padX * 2
+        const h = ps * 1.6
+        const bx = cx - w / 2
+        const by = H * 0.84 - h / 2
+        ctx.globalAlpha = pp
+        ctx.translate(cx, H * 0.84)
+        const sc = 0.8 + 0.2 * back(pp)
+        ctx.scale(sc, sc)
+        ctx.translate(-cx, -H * 0.84)
+        ctx.fillStyle = accent
+        ctx.shadowColor = accent
+        ctx.shadowBlur = h * 0.5
+        ctx.beginPath()
+        ctx.roundRect(bx, by, w, h, h / 2)
+        ctx.fill()
+        ctx.shadowColor = 'transparent'
+        ctx.shadowBlur = 0
+        ctx.fillStyle = '#0b1220'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(price, cx, H * 0.84 + ps * 0.04)
+        ctx.restore()
+      }
+    }
+  },
+  dispose() {
+    if (this.product && typeof this.product.close === 'function') this.product.close()
+    this.product = null
+  },
+})
+`
+
+const ALBUM_CARD_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 5,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'cover', label: '专辑封面', type: 'asset', default: '' },
+    { key: 'title', label: '歌曲 / 节目名', type: 'string', default: 'Night Drive' },
+    { key: 'artist', label: '歌手 / 作者', type: 'string', default: 'VIVAT Radio' },
+    { key: 'accent', label: '主色', type: 'color', default: '#f472b6' },
+  ],
+  params: [
+    { key: 'style', label: '样式', type: 'enum', options: ['vinyl', 'bars', 'minimal'], default: 'vinyl' },
+    { key: 'duration', label: '循环周期（秒）', type: 'number', min: 1, max: 30, step: 0.5, default: 5 },
+  ],
+}
+
+const ALBUM_CARD_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    this.cover = null
+    if (params.cover && typeof host.loadImage === 'function') {
+      try { this.cover = await host.loadImage(String(params.cover)) } catch (_) { this.cover = null }
+    }
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#f472b6')
+    const style = String(p.style ?? 'vinyl')
+    const dur = Math.max(0.5, Number(p.duration ?? 5))
+    const loop = (time % dur) / dur
+    const title = String(p.title ?? '').trim()
+    const artist = String(p.artist ?? '').trim()
+    const cover = this.cover
+    const alphaIn = easeOut(clamp(time / 0.45))
+    const drawCover = function (x, y, w, h, r) {
+      ctx.save()
+      ctx.shadowColor = 'rgba(0,0,0,0.45)'
+      ctx.shadowBlur = h * 0.08
+      ctx.shadowOffsetY = h * 0.03
+      ctx.beginPath()
+      ctx.roundRect(x, y, w, h, r)
+      ctx.fillStyle = '#111827'
+      ctx.fill()
+      ctx.shadowColor = 'transparent'
+      ctx.shadowBlur = 0
+      ctx.shadowOffsetY = 0
+      ctx.beginPath()
+      ctx.roundRect(x, y, w, h, r)
+      ctx.clip()
+      if (cover) {
+        const fit = Math.max(w / cover.width, h / cover.height)
+        const dw = cover.width * fit
+        const dh = cover.height * fit
+        ctx.drawImage(cover, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh)
+      } else {
+        const g = ctx.createLinearGradient(x, y, x + w, y + h)
+        g.addColorStop(0, '#1e293b')
+        g.addColorStop(1, accent)
+        ctx.fillStyle = g
+        ctx.fillRect(x, y, w, h)
+        ctx.fillStyle = 'rgba(255,255,255,0.85)'
+        ctx.font = '700 ' + Math.round(h * 0.12) + 'px ' + family
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText('ALBUM', x + w / 2, y + h / 2)
+      }
+      ctx.restore()
+      ctx.lineWidth = Math.max(1, h * 0.01)
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)'
+      ctx.beginPath()
+      ctx.roundRect(x, y, w, h, r)
+      ctx.stroke()
+    }
+    const drawVinyl = function (cx, cy, r) {
+      ctx.save()
+      ctx.translate(cx, cy)
+      ctx.rotate(time * 0.9)
+      const g = ctx.createRadialGradient(0, 0, r * 0.1, 0, 0, r)
+      g.addColorStop(0, '#1f2937')
+      g.addColorStop(1, '#030712')
+      ctx.fillStyle = g
+      ctx.beginPath()
+      ctx.arc(0, 0, r, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.strokeStyle = 'rgba(255,255,255,0.08)'
+      ctx.lineWidth = Math.max(1, r * 0.015)
+      for (let i = 1; i <= 5; i++) {
+        ctx.beginPath()
+        ctx.arc(0, 0, r * (0.45 + i * 0.09), 0, Math.PI * 2)
+        ctx.stroke()
+      }
+      ctx.fillStyle = accent
+      ctx.beginPath()
+      ctx.arc(0, 0, r * 0.3, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#0b1220'
+      ctx.beginPath()
+      ctx.arc(0, 0, r * 0.06, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.restore()
+    }
+    const drawBars = function (x, y, w, h, count) {
+      for (let i = 0; i < count; i++) {
+        const t = (i + 1) * 12.9898
+        const ph = t - Math.floor(t)
+        const lv = clamp(0.2 + 0.55 * Math.abs(Math.sin(time * 2.4 + i * 0.55 + ph * 1.3)) * (0.5 + 0.5 * Math.abs(Math.sin(time * 1.3 + i * 0.21))))
+        const bw = w / count * 0.55
+        const bh = Math.max(3, h * lv)
+        const bx = x + i * (w / count) + (w / count - bw) / 2
+        ctx.fillStyle = i / count <= loop ? accent : 'rgba(255,255,255,0.24)'
+        ctx.beginPath()
+        ctx.roundRect(bx, y + (h - bh) / 2, bw, bh, bw / 2)
+        ctx.fill()
+      }
+    }
+    const fitText = function (text, size, weight, maxW) {
+      let s = size
+      ctx.font = weight + ' ' + s + 'px ' + family
+      while (s > 11 && ctx.measureText(text).width > maxW) {
+        s = Math.round(s * 0.93)
+        ctx.font = weight + ' ' + s + 'px ' + family
+      }
+      return s
+    }
+    ctx.save()
+    ctx.globalAlpha = alphaIn
+    ctx.translate(0, (1 - alphaIn) * H * 0.04)
+    const landscape = W >= H * 1.05
+    if (landscape) {
+      const size = Math.min(H * 0.6, W * 0.32)
+      const leftX = W * 0.08
+      const top = H * 0.5 - size / 2
+      if (style === 'vinyl') drawVinyl(leftX + size * 0.86 + Math.sin(time * 0.8) * size * 0.012, H * 0.5, size * 0.34)
+      drawCover(leftX, top, size, size, size * 0.06)
+      const textX = leftX + size + (style === 'vinyl' ? size * 0.34 : W * 0.045)
+      const maxTextW = W - textX - W * 0.08
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      const titleSize = fitText(title || ' ', Math.max(20, Math.round(H * 0.075)), '800', maxTextW)
+      ctx.fillStyle = '#ffffff'
+      ctx.fillText(title, textX, H * 0.34)
+      const artistSize = fitText(artist || ' ', Math.max(13, Math.round(H * 0.042)), '500', maxTextW)
+      ctx.fillStyle = 'rgba(255,255,255,0.66)'
+      ctx.fillText(artist, textX, H * 0.34 + titleSize * 0.95)
+      ctx.fillStyle = accent
+      ctx.beginPath()
+      ctx.roundRect(textX, H * 0.34 + titleSize * 0.95 + artistSize * 0.95, Math.min(maxTextW * 0.2, 120), Math.max(3, H * 0.005), 3)
+      ctx.fill()
+      const waveY = H * 0.62
+      drawBars(textX, waveY, Math.min(maxTextW, W * 0.34), H * 0.11, style === 'bars' ? 26 : 18)
+      const trackY = H * 0.78
+      const trackW = Math.min(maxTextW, W * 0.34)
+      ctx.fillStyle = 'rgba(255,255,255,0.16)'
+      ctx.beginPath()
+      ctx.roundRect(textX, trackY, trackW, Math.max(4, H * 0.007), 4)
+      ctx.fill()
+      ctx.fillStyle = accent
+      ctx.beginPath()
+      ctx.roundRect(textX, trackY, Math.max(4, trackW * loop), Math.max(4, H * 0.007), 4)
+      ctx.fill()
+      ctx.beginPath()
+      ctx.arc(textX + trackW * loop, trackY + Math.max(2, H * 0.0035), Math.max(5, H * 0.011), 0, Math.PI * 2)
+      ctx.fill()
+    } else {
+      const size = Math.min(W * 0.56, H * 0.3)
+      const leftX = W * 0.5 - size / 2 - (style === 'vinyl' ? size * 0.1 : 0)
+      const top = H * 0.14
+      if (style === 'vinyl') drawVinyl(leftX + size * 0.86, top + size * 0.5, size * 0.33)
+      drawCover(leftX, top, size, size, size * 0.06)
+      const textY = top + size + H * 0.09
+      const maxW = W * 0.78
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      const titleSize = fitText(title || ' ', Math.max(20, Math.round(H * 0.042)), '800', maxW)
+      ctx.fillStyle = '#ffffff'
+      ctx.fillText(title, W / 2, textY)
+      ctx.fillStyle = 'rgba(255,255,255,0.66)'
+      ctx.font = '500 ' + Math.round(titleSize * 0.56) + 'px ' + family
+      ctx.fillText(artist, W / 2, textY + titleSize * 0.95)
+      const waveY = textY + titleSize * 1.9
+      drawBars(W * 0.12, waveY, W * 0.76, H * 0.09, style === 'bars' ? 24 : 18)
+      const trackY = waveY + H * 0.115
+      ctx.fillStyle = 'rgba(255,255,255,0.16)'
+      ctx.beginPath()
+      ctx.roundRect(W * 0.12, trackY, W * 0.76, Math.max(4, H * 0.004), 4)
+      ctx.fill()
+      ctx.fillStyle = accent
+      ctx.beginPath()
+      ctx.roundRect(W * 0.12, trackY, Math.max(4, W * 0.76 * loop), Math.max(4, H * 0.004), 4)
+      ctx.fill()
+    }
+    ctx.restore()
+  },
+  dispose() {
+    if (this.cover && typeof this.cover.close === 'function') this.cover.close()
+    this.cover = null
+  },
+})
+`
+
+const SCREEN_MOCKUP_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: true,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'image', label: '屏幕截图 / 画面', type: 'asset', default: '' },
+    { key: 'title', label: '地址栏文字（浏览器）', type: 'string', default: 'vivat.ai' },
+    { key: 'caption', label: '底部说明', type: 'string', default: '' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'device', label: '设备', type: 'enum', options: ['browser', 'phone', 'tablet'], default: 'browser' },
+    { key: 'motion', label: '运镜', type: 'enum', options: ['float', 'sway', 'flip'], default: 'float' },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 4, step: 0.1, default: 1 },
+  ],
+}
+
+const SCREEN_MOCKUP_CODE = `
+(function () {
+  function roundedShape(T, w, h, r) {
+    const s = new T.Shape()
+    const x = -w / 2, y = -h / 2
+    const rr = Math.min(r, w / 2, h / 2)
+    s.moveTo(x + rr, y)
+    s.lineTo(x + w - rr, y)
+    s.quadraticCurveTo(x + w, y, x + w, y + rr)
+    s.lineTo(x + w, y + h - rr)
+    s.quadraticCurveTo(x + w, y + h, x + w - rr, y + h)
+    s.lineTo(x + rr, y + h)
+    s.quadraticCurveTo(x, y + h, x, y + h - rr)
+    s.lineTo(x, y + rr)
+    s.quadraticCurveTo(x, y, x + rr, y)
+    return s
+  }
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2)
+    ctx.beginPath()
+    ctx.moveTo(x + rr, y)
+    ctx.lineTo(x + w - rr, y)
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr)
+    ctx.lineTo(x + w, y + h - rr)
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h)
+    ctx.lineTo(x + rr, y + h)
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr)
+    ctx.lineTo(x, y + rr)
+    ctx.quadraticCurveTo(x, y, x + rr, y)
+    ctx.closePath()
+  }
+  function screenCanvas(T, device, bitmap, title, accent, family) {
+    let cw = 1280, ch = 800
+    if (device === 'phone') { cw = 720; ch = 1440 }
+    else if (device === 'tablet') { cw = 930; ch = 1170 }
+    const canvas = new OffscreenCanvas(cw, ch)
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#0b1220'
+    ctx.fillRect(0, 0, cw, ch)
+    let top = 0
+    if (device === 'browser') top = 68
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(0, top, cw, ch - top)
+    ctx.clip()
+    if (bitmap) {
+      const fit = Math.max(cw / bitmap.width, (ch - top) / bitmap.height)
+      const dw = bitmap.width * fit
+      const dh = bitmap.height * fit
+      ctx.drawImage(bitmap, (cw - dw) / 2, top + (ch - top - dh) / 2, dw, dh)
+    } else {
+      const g = ctx.createLinearGradient(0, top, cw, ch)
+      g.addColorStop(0, '#111827')
+      g.addColorStop(1, accent)
+      ctx.fillStyle = g
+      ctx.fillRect(0, top, cw, ch - top)
+      ctx.fillStyle = 'rgba(255,255,255,0.9)'
+      ctx.font = '700 ' + Math.round(cw * 0.075) + 'px ' + family
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('SCREENSHOT', cw / 2, top + (ch - top) / 2)
+    }
+    ctx.restore()
+    if (device === 'browser') {
+      ctx.fillStyle = '#1e293b'
+      ctx.fillRect(0, 0, cw, top)
+      const colors = ['#f87171', '#fbbf24', '#34d399']
+      for (let i = 0; i < 3; i++) {
+        ctx.fillStyle = colors[i]
+        ctx.beginPath()
+        ctx.arc(42 + i * 34, top / 2, 10, 0, Math.PI * 2)
+        ctx.fill()
+      }
+      roundRectPath(ctx, 170, top * 0.2, cw - 230, top * 0.6, top * 0.3)
+      ctx.fillStyle = '#0f172a'
+      ctx.fill()
+      ctx.fillStyle = 'rgba(255,255,255,0.8)'
+      ctx.font = '500 ' + Math.round(top * 0.36) + 'px ' + family
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(title || 'vivat.ai', 198, top * 0.52)
+    } else if (device === 'phone') {
+      roundRectPath(ctx, cw / 2 - 110, 26, 220, 34, 17)
+      ctx.fillStyle = '#020617'
+      ctx.fill()
+    }
+    const texture = new T.CanvasTexture(canvas)
+    if ('SRGBColorSpace' in T) texture.colorSpace = T.SRGBColorSpace
+    texture.needsUpdate = true
+    return texture
+  }
+  function captionTexture(T, text, accent, family) {
+    const cw = 1024
+    const ch = 160
+    const canvas = new OffscreenCanvas(cw, ch)
+    const ctx = canvas.getContext('2d')
+    ctx.clearRect(0, 0, cw, ch)
+    let size = 64
+    ctx.font = '700 ' + size + 'px ' + family
+    while (size > 24 && ctx.measureText(text).width > cw - 80) {
+      size = Math.round(size * 0.92)
+      ctx.font = '700 ' + size + 'px ' + family
+    }
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = '#ffffff'
+    ctx.shadowColor = 'rgba(0,0,0,0.5)'
+    ctx.shadowBlur = 16
+    ctx.fillText(text, cw / 2, ch * 0.44)
+    ctx.shadowColor = 'transparent'
+    ctx.shadowBlur = 0
+    ctx.fillStyle = accent
+    ctx.beginPath()
+    ctx.roundRect(cw / 2 - 60, ch * 0.78, 120, 8, 4)
+    ctx.fill()
+    const texture = new T.CanvasTexture(canvas)
+    if ('SRGBColorSpace' in T) texture.colorSpace = T.SRGBColorSpace
+    texture.needsUpdate = true
+    return texture
+  }
+  window.CraftMotion.define({
+    async mount(host, params) {
+      const T = host.THREE ?? (typeof THREE !== 'undefined' ? THREE : null)
+      if (!T) throw new Error('timeline-three.js is missing')
+      this.width = host.width
+      this.height = host.height
+      this.params = params
+      const family = host.fontFamily
+      if (!family) throw new Error('project font is not loaded for this motion component')
+      const accent = String(params.accent ?? '#38bdf8')
+      const device = String(params.device ?? 'browser')
+      let bitmap = null
+      if (params.image && typeof host.loadImage === 'function') {
+        try { bitmap = await host.loadImage(String(params.image)) } catch (_) { bitmap = null }
+      }
+      const renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true })
+      renderer.setPixelRatio(1)
+      renderer.setSize(host.width, host.height, false)
+      renderer.setClearColor(0x000000, 0)
+      this.renderer = renderer
+      const scene = new T.Scene()
+      const aspect = host.width / host.height
+      const camera = new T.PerspectiveCamera(38, aspect, 0.1, 100)
+      this.scene = scene
+      this.camera = camera
+      const group = new T.Group()
+      scene.add(group)
+      this.group = group
+      this.disposables = []
+      let W = 2.4, H = 1.5, radius = 0.1
+      if (device === 'phone') { W = 1.0; H = 2.0; radius = 0.14 }
+      else if (device === 'tablet') { W = 1.55; H = 1.95; radius = 0.12 }
+      const halfH = H * 0.5 + (String(params.caption ?? '').trim() ? 0.55 : 0.18)
+      camera.position.set(0, 0, Math.max(3.0, halfH / Math.tan(19 * Math.PI / 180) * 1.08, W * 0.62 / (Math.tan(19 * Math.PI / 180) * Math.max(0.25, aspect))))
+      const bodyGeo = new T.ExtrudeGeometry(roundedShape(T, W * 1.04, H * 1.03, radius), {
+        depth: 0.08,
+        bevelEnabled: true,
+        bevelThickness: 0.025,
+        bevelSize: 0.025,
+        bevelSegments: 2,
+        curveSegments: 12,
+        steps: 1,
+      })
+      bodyGeo.translate(0, 0, -0.02)
+      const bodyMat = new T.MeshStandardMaterial({ color: new T.Color(0x0f172a), roughness: 0.3, metalness: 0.55 })
+      const body = new T.Mesh(bodyGeo, bodyMat)
+      group.add(body)
+      this.disposables.push(bodyGeo, bodyMat)
+      const texture = screenCanvas(T, device, bitmap, String(params.title ?? ''), accent, family)
+      if (bitmap && typeof bitmap.close === 'function') bitmap.close()
+      const screenGeo = new T.PlaneGeometry(W * 0.96, H * 0.96)
+      const screenMat = new T.MeshBasicMaterial({ map: texture, transparent: true, toneMapped: false })
+      const screen = new T.Mesh(screenGeo, screenMat)
+      screen.position.z = 0.1
+      screen.renderOrder = 2
+      group.add(screen)
+      this.disposables.push(texture, screenGeo, screenMat)
+      this.screenMat = screenMat
+      let captionMesh = null
+      const caption = String(params.caption ?? '').trim()
+      if (caption) {
+        const ctex = captionTexture(T, caption, accent, family)
+        const cgeo = new T.PlaneGeometry(2.2, 0.344)
+        const cmat = new T.MeshBasicMaterial({ map: ctex, transparent: true, depthWrite: false, toneMapped: false })
+        captionMesh = new T.Mesh(cgeo, cmat)
+        captionMesh.position.set(0, -H / 2 - 0.28, 0.09)
+        group.add(captionMesh)
+        this.disposables.push(ctex, cgeo, cmat)
+        this.captionMat = cmat
+      }
+      const glowGeo = new T.PlaneGeometry(W * 1.35, H * 1.25)
+      const glowMat = new T.MeshBasicMaterial({ color: new T.Color(accent), transparent: true, opacity: 0.16, depthWrite: false })
+      const glow = new T.Mesh(glowGeo, glowMat)
+      glow.position.z = -0.12
+      group.add(glow)
+      this.disposables.push(glowGeo, glowMat)
+      this.glowMat = glowMat
+      const key = new T.DirectionalLight(0xffffff, 2.0)
+      key.position.set(3, 4, 5)
+      scene.add(key)
+      const rim = new T.PointLight(new T.Color(accent), 12, 12)
+      rim.position.set(-2.5, 2.5, 3.5)
+      scene.add(rim)
+      scene.add(new T.AmbientLight(0xffffff, 0.75))
+    },
+    renderFrame(time) {
+      const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+      const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+      const back = function (t) {
+        if (t <= 0) return 0
+        if (t >= 1) return 1
+        const c1 = 1.70158
+        const c3 = c1 + 1
+        return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+      }
+      const p = this.params
+      const mode = String(p.motion ?? 'float')
+      const dur = Math.max(0.2, Number(p.duration ?? 1))
+      const enter = clamp(time / dur)
+      const eased = easeOut(enter)
+      let scale = 0.78 + 0.22 * back(enter)
+      if (mode === 'float') {
+        this.group.rotation.y = Math.sin(time * 0.85) * 0.26
+        this.group.rotation.x = Math.sin(time * 0.65) * 0.1
+        this.group.position.y = Math.sin(time * 0.75) * 0.05
+      } else if (mode === 'sway') {
+        this.group.rotation.y = Math.sin(time * 1.05) * 0.62
+        this.group.rotation.z = Math.sin(time * 1.05) * 0.05
+        this.group.position.y = Math.sin(time * 1.05) * 0.03
+      } else {
+        this.group.rotation.y = (1 - eased) * Math.PI * 0.85 + Math.sin(time * 0.85) * 0.16
+        this.group.rotation.x = Math.sin(time * 0.65) * 0.05
+        scale = 0.8 + 0.2 * eased
+      }
+      this.group.scale.setScalar(scale)
+      const a = easeOut(clamp(time / 0.35))
+      this.screenMat.opacity = a
+      this.glowMat.opacity = 0.16 * a
+      if (this.captionMat) this.captionMat.opacity = a
+      this.renderer.render(this.scene, this.camera)
+    },
+    dispose() {
+      for (const item of this.disposables ?? []) {
+        if (item && typeof item.dispose === 'function') item.dispose()
+      }
+      this.disposables = []
+      this.renderer?.dispose?.()
+      this.renderer = null
+    },
+  })
+})()
+`
+
+const BEFORE_AFTER_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'before', label: 'Before 图片', type: 'asset', default: '' },
+    { key: 'after', label: 'After 图片', type: 'asset', default: '' },
+    { key: 'beforeLabel', label: 'Before 标签', type: 'string', default: 'BEFORE' },
+    { key: 'afterLabel', label: 'After 标签', type: 'string', default: 'AFTER' },
+    { key: 'accent', label: '主色', type: 'color', default: '#ffffff' },
+  ],
+  params: [
+    { key: 'mode', label: '模式', type: 'enum', options: ['wipe', 'slider'], default: 'wipe' },
+    { key: 'direction', label: '方向', type: 'enum', options: ['left-to-right', 'right-to-left', 'top-to-bottom'], default: 'left-to-right' },
+    { key: 'duration', label: '对比时长（秒）', type: 'number', min: 0.5, max: 20, step: 0.1, default: 3 },
+    { key: 'showLabels', label: '显示标签', type: 'boolean', default: true },
+  ],
+}
+
+const BEFORE_AFTER_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    const load = async function (ref) {
+      if (!ref || typeof host.loadImage !== 'function') return null
+      try { return await host.loadImage(String(ref)) } catch (_) { return null }
+    }
+    this.beforeImg = await load(params.before)
+    this.afterImg = await load(params.after)
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const smooth = function (t) { return t * t * (3 - 2 * t) }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#ffffff')
+    const mode = String(p.mode ?? 'wipe')
+    const dir = String(p.direction ?? 'left-to-right')
+    const dur = Math.max(0.2, Number(p.duration ?? 3))
+    const k = smooth(clamp(time / dur))
+    const drawCover = function (img, fallbackA, fallbackB, label) {
+      if (img) {
+        const fit = Math.max(W / img.width, H / img.height)
+        const dw = img.width * fit
+        const dh = img.height * fit
+        ctx.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh)
+      } else {
+        const g = ctx.createLinearGradient(0, 0, W, H)
+        g.addColorStop(0, fallbackA)
+        g.addColorStop(1, fallbackB)
+        ctx.fillStyle = g
+        ctx.fillRect(0, 0, W, H)
+        ctx.fillStyle = 'rgba(255,255,255,0.85)'
+        ctx.font = '800 ' + Math.round(Math.min(W, H) * 0.09) + 'px ' + family
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(label, W / 2, H / 2)
+      }
+    }
+    drawCover(this.beforeImg, '#334155', '#0f172a', 'BEFORE')
+    ctx.save()
+    if (dir === 'left-to-right') {
+      ctx.beginPath()
+      ctx.rect(0, 0, W * k, H)
+    } else if (dir === 'right-to-left') {
+      ctx.beginPath()
+      ctx.rect(W * (1 - k), 0, W * k, H)
+    } else {
+      ctx.beginPath()
+      ctx.rect(0, 0, W, H * k)
+    }
+    ctx.clip()
+    drawCover(this.afterImg, '#0ea5e9', '#7c3aed', 'AFTER')
+    ctx.restore()
+    const horizontal = dir !== 'top-to-bottom'
+    const edge = dir === 'left-to-right' ? W * k : dir === 'right-to-left' ? W * (1 - k) : H * k
+    if (mode === 'slider' || k > 0.02) {
+      ctx.save()
+      ctx.strokeStyle = 'rgba(255,255,255,0.9)'
+      ctx.lineWidth = Math.max(2, Math.min(W, H) * 0.0035)
+      ctx.shadowColor = 'rgba(0,0,0,0.5)'
+      ctx.shadowBlur = 8
+      ctx.beginPath()
+      if (horizontal) {
+        ctx.moveTo(edge, 0)
+        ctx.lineTo(edge, H)
+      } else {
+        ctx.moveTo(0, edge)
+        ctx.lineTo(W, edge)
+      }
+      ctx.stroke()
+      ctx.restore()
+      if (mode === 'slider') {
+        const r = Math.max(14, Math.min(W, H) * 0.04)
+        const hx = horizontal ? edge : W / 2
+        const hy = horizontal ? H / 2 : edge
+        ctx.save()
+        ctx.fillStyle = accent
+        ctx.shadowColor = 'rgba(0,0,0,0.45)'
+        ctx.shadowBlur = 12
+        ctx.beginPath()
+        ctx.arc(hx, hy, r, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.shadowColor = 'transparent'
+        ctx.shadowBlur = 0
+        ctx.strokeStyle = '#0f172a'
+        ctx.lineWidth = Math.max(2, r * 0.14)
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        const s = r * 0.36
+        ctx.beginPath()
+        ctx.moveTo(hx - s * 0.5, hy - s)
+        ctx.lineTo(hx - s * 1.3, hy)
+        ctx.lineTo(hx - s * 0.5, hy + s)
+        ctx.moveTo(hx + s * 0.5, hy - s)
+        ctx.lineTo(hx + s * 1.3, hy)
+        ctx.lineTo(hx + s * 0.5, hy + s)
+        ctx.stroke()
+        ctx.restore()
+      }
+    }
+    if (p.showLabels !== false) {
+      const labelSize = Math.max(12, Math.round(Math.min(W, H) * 0.042))
+      const padX = labelSize * 0.75
+      const padY = labelSize * 0.4
+      const drawLabel = function (text, x, y, rightAlign) {
+        if (!text) return
+        ctx.save()
+        ctx.font = '700 ' + labelSize + 'px ' + family
+        const tw = ctx.measureText(text).width
+        const bw = tw + padX * 2
+        const bh = labelSize + padY * 2
+        const bx = rightAlign ? x - bw : x
+        const by = y
+        ctx.fillStyle = 'rgba(15,23,42,0.72)'
+        ctx.beginPath()
+        ctx.roundRect(bx, by, bw, bh, bh * 0.3)
+        ctx.fill()
+        ctx.lineWidth = Math.max(1, labelSize * 0.06)
+        ctx.strokeStyle = 'rgba(255,255,255,0.25)'
+        ctx.stroke()
+        ctx.fillStyle = '#ffffff'
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(text, bx + padX, by + bh / 2 + labelSize * 0.03)
+        ctx.restore()
+      }
+      const margin = Math.min(W, H) * 0.05
+      const beforeLabel = String(p.beforeLabel ?? '').trim()
+      const afterLabel = String(p.afterLabel ?? '').trim()
+      if (dir === 'right-to-left') {
+        drawLabel(beforeLabel, margin, margin, false)
+        drawLabel(afterLabel, W - margin, margin, true)
+      } else {
+        drawLabel(beforeLabel, margin, margin, false)
+        drawLabel(afterLabel, W - margin, margin, true)
+      }
+    }
+  },
+  dispose() {
+    if (this.beforeImg && typeof this.beforeImg.close === 'function') this.beforeImg.close()
+    if (this.afterImg && typeof this.afterImg.close === 'function') this.afterImg.close()
+    this.beforeImg = null
+    this.afterImg = null
+  },
+})
+`
+
+const PHOTO_WALL_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: true,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 5,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'images', label: '图片列表（每行 图片|说明，最多 6 张）', type: 'multiline', default: '' },
+    { key: 'title', label: '标题（可空）', type: 'string', default: 'MEMORIES' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'motion', label: '运镜', type: 'enum', options: ['orbit', 'pan', 'float'], default: 'orbit' },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 8, step: 0.1, default: 1.2 },
+    { key: 'gap', label: '卡片间距', type: 'number', min: 0.9, max: 2.4, step: 0.05, default: 1.45 },
+  ],
+}
+
+const PHOTO_WALL_CODE = `
+(function () {
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2)
+    ctx.beginPath()
+    ctx.moveTo(x + rr, y)
+    ctx.lineTo(x + w - rr, y)
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr)
+    ctx.lineTo(x + w, y + h - rr)
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h)
+    ctx.lineTo(x + rr, y + h)
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr)
+    ctx.lineTo(x, y + rr)
+    ctx.quadraticCurveTo(x, y, x + rr, y)
+    ctx.closePath()
+  }
+  function cardTexture(T, bitmap, caption, accent, family) {
+    const cw = 600
+    const ch = 750
+    const canvas = new OffscreenCanvas(cw, ch)
+    const ctx = canvas.getContext('2d')
+    ctx.clearRect(0, 0, cw, ch)
+    roundRectPath(ctx, 0, 0, cw, ch, 34)
+    ctx.fillStyle = '#f8fafc'
+    ctx.fill()
+    const px = 34, py = 34, pw = cw - 68, ph = 560
+    ctx.save()
+    roundRectPath(ctx, px, py, pw, ph, 20)
+    ctx.clip()
+    if (bitmap) {
+      const fit = Math.max(pw / bitmap.width, ph / bitmap.height)
+      const dw = bitmap.width * fit
+      const dh = bitmap.height * fit
+      ctx.drawImage(bitmap, px + (pw - dw) / 2, py + (ph - dh) / 2, dw, dh)
+    } else {
+      const g = ctx.createLinearGradient(px, py, px + pw, py + ph)
+      g.addColorStop(0, '#1e293b')
+      g.addColorStop(1, accent)
+      ctx.fillStyle = g
+      ctx.fillRect(px, py, pw, ph)
+      ctx.fillStyle = 'rgba(255,255,255,0.85)'
+      ctx.font = '700 56px ' + family
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('PHOTO', cw / 2, py + ph / 2)
+    }
+    ctx.restore()
+    if (caption) {
+      let size = 44
+      ctx.font = '700 ' + size + 'px ' + family
+      while (size > 22 && ctx.measureText(caption).width > pw) {
+        size = Math.round(size * 0.92)
+        ctx.font = '700 ' + size + 'px ' + family
+      }
+      ctx.fillStyle = '#0f172a'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(caption, cw / 2, 650)
+    }
+    roundRectPath(ctx, cw / 2 - 44, 700, 88, 7, 3)
+    ctx.fillStyle = accent
+    ctx.fill()
+    const texture = new T.CanvasTexture(canvas)
+    if ('SRGBColorSpace' in T) texture.colorSpace = T.SRGBColorSpace
+    texture.needsUpdate = true
+    return texture
+  }
+  function titleTexture(T, text, family) {
+    const cw = 1024, ch = 140
+    const canvas = new OffscreenCanvas(cw, ch)
+    const ctx = canvas.getContext('2d')
+    ctx.clearRect(0, 0, cw, ch)
+    let size = 76
+    ctx.font = '800 ' + size + 'px ' + family
+    while (size > 28 && ctx.measureText(text).width > cw - 40) {
+      size = Math.round(size * 0.92)
+      ctx.font = '800 ' + size + 'px ' + family
+    }
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = '#ffffff'
+    ctx.shadowColor = 'rgba(0,0,0,0.5)'
+    ctx.shadowBlur = 18
+    ctx.fillText(text, cw / 2, ch / 2)
+    const texture = new T.CanvasTexture(canvas)
+    if ('SRGBColorSpace' in T) texture.colorSpace = T.SRGBColorSpace
+    texture.needsUpdate = true
+    return texture
+  }
+  window.CraftMotion.define({
+    async mount(host, params) {
+      const T = host.THREE ?? (typeof THREE !== 'undefined' ? THREE : null)
+      if (!T) throw new Error('timeline-three.js is missing')
+      this.width = host.width
+      this.height = host.height
+      this.params = params
+      const family = host.fontFamily
+      if (!family) throw new Error('project font is not loaded for this motion component')
+      const accent = String(params.accent ?? '#38bdf8')
+      const entries = []
+      const lines = String(params.images ?? '').split(String.fromCharCode(10))
+      for (const line of lines) {
+        const trimmed = line.trim()
+        if (!trimmed) continue
+        const sep = trimmed.indexOf('|')
+        entries.push({ ref: sep >= 0 ? trimmed.slice(0, sep).trim() : trimmed, caption: sep >= 0 ? trimmed.slice(sep + 1).trim() : '' })
+        if (entries.length >= 6) break
+      }
+      const loaded = []
+      for (const entry of entries) {
+        let bmp = null
+        if (entry.ref && typeof host.loadImage === 'function') {
+          try { bmp = await host.loadImage(entry.ref) } catch (_) { bmp = null }
+        }
+        loaded.push({ bitmap: bmp, caption: entry.caption })
+      }
+      const renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true })
+      renderer.setPixelRatio(1)
+      renderer.setSize(host.width, host.height, false)
+      renderer.setClearColor(0x000000, 0)
+      this.renderer = renderer
+      const scene = new T.Scene()
+      const aspect = host.width / host.height
+      const n = Math.max(1, loaded.length)
+      const gap = Math.max(0.8, Number(params.gap ?? 1.45))
+      const cardW = 1.15
+      const cardH = 1.44
+      const span = Math.max(cardW, (n - 1) * gap + cardW)
+      const camera = new T.PerspectiveCamera(38, aspect, 0.1, 100)
+      const needZ = Math.max(3.4, (span * 0.6) / (Math.tan(19 * Math.PI / 180) * Math.max(0.25, aspect)), (cardH * 0.6 + 0.95) / Math.tan(19 * Math.PI / 180))
+      camera.position.set(0, 0, needZ)
+      this.scene = scene
+      this.camera = camera
+      const group = new T.Group()
+      scene.add(group)
+      this.group = group
+      this.disposables = []
+      this.cards = []
+      if (loaded.length === 0) {
+        const tex = cardTexture(T, null, '', accent, family)
+        const geo = new T.PlaneGeometry(cardW, cardH)
+        const mat = new T.MeshBasicMaterial({ map: tex, transparent: true, toneMapped: false })
+        const mesh = new T.Mesh(geo, mat)
+        group.add(mesh)
+        this.cards.push({ mesh: mesh, mat: mat, baseY: 0, baseZ: 0, baseRot: 0 })
+        this.disposables.push(tex, geo, mat)
+      } else {
+        for (let i = 0; i < loaded.length; i++) {
+          const entry = loaded[i]
+          const tex = cardTexture(T, entry.bitmap, entry.caption, accent, family)
+          if (entry.bitmap && typeof entry.bitmap.close === 'function') entry.bitmap.close()
+          const geo = new T.PlaneGeometry(cardW, cardH)
+          const mat = new T.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false })
+          const mesh = new T.Mesh(geo, mat)
+          const bx = (i - (loaded.length - 1) / 2) * gap
+          const by = (i % 2 === 0 ? 0.12 : -0.1)
+          const bz = (i % 2 === 0 ? 0.1 : -0.22)
+          mesh.position.set(bx, by, bz)
+          mesh.rotation.y = (i - (loaded.length - 1) / 2) * -0.08
+          mesh.rotation.z = (i % 2 === 0 ? -0.025 : 0.025)
+          group.add(mesh)
+          this.cards.push({ mesh: mesh, mat: mat, baseY: by, baseZ: bz, baseRot: mesh.rotation.y, phase: i * 0.9 })
+          this.disposables.push(tex, geo, mat)
+        }
+      }
+      const title = String(params.title ?? '').trim()
+      if (title) {
+        const ttex = titleTexture(T, title, family)
+        const tgeo = new T.PlaneGeometry(2.6, 0.355)
+        const tmat = new T.MeshBasicMaterial({ map: ttex, transparent: true, depthWrite: false, toneMapped: false })
+        const tmesh = new T.Mesh(tgeo, tmat)
+        tmesh.position.set(0, cardH * 0.5 + 0.55, 0.1)
+        group.add(tmesh)
+        this.disposables.push(ttex, tgeo, tmat)
+        this.titleMat = tmat
+      }
+      scene.add(new T.AmbientLight(0xffffff, 1))
+    },
+    renderFrame(time) {
+      const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+      const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+      const back = function (t) {
+        if (t <= 0) return 0
+        if (t >= 1) return 1
+        const c1 = 1.70158
+        const c3 = c1 + 1
+        return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+      }
+      const p = this.params
+      const mode = String(p.motion ?? 'orbit')
+      const dur = Math.max(0.2, Number(p.duration ?? 1.2))
+      const enter = clamp(time / dur)
+      const eased = easeOut(enter)
+      this.group.scale.setScalar(0.84 + 0.16 * back(enter))
+      if (mode === 'orbit') {
+        this.group.rotation.y = Math.sin(time * 0.55) * 0.34
+        this.group.rotation.x = Math.sin(time * 0.4) * 0.05
+        this.group.position.x = Math.sin(time * 0.35) * 0.25
+      } else if (mode === 'pan') {
+        this.group.rotation.y = Math.sin(time * 0.45) * 0.12
+        this.group.position.x = Math.sin(time * 0.7) * 0.55
+      } else {
+        this.group.rotation.y = Math.sin(time * 0.6) * 0.18
+        this.group.rotation.x = Math.sin(time * 0.5) * 0.06
+        this.group.position.y = Math.sin(time * 0.8) * 0.06
+      }
+      const a = easeOut(clamp(time / 0.35))
+      for (const c of this.cards) {
+        c.mat.opacity = a
+        if (mode === 'float') {
+          c.mesh.position.y = c.baseY + Math.sin(time * 1.1 + c.phase) * 0.05
+          c.mesh.rotation.y = c.baseRot + Math.sin(time * 0.7 + c.phase) * 0.06
+        }
+      }
+      if (this.titleMat) this.titleMat.opacity = a
+      this.globalAlpha = eased
+      this.renderer.render(this.scene, this.camera)
+    },
+    dispose() {
+      for (const item of this.disposables ?? []) {
+        if (item && typeof item.dispose === 'function') item.dispose()
+      }
+      this.disposables = []
+      this.cards = []
+      this.renderer?.dispose?.()
+      this.renderer = null
+    },
+  })
+})()
+`
+
 const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
+  'builtin/album-card': { manifest: ALBUM_CARD_MANIFEST, code: ALBUM_CARD_CODE },
   'builtin/annotation-callout': { manifest: ANNOTATION_CALLOUT_MANIFEST, code: ANNOTATION_CALLOUT_CODE },
   'builtin/bar-chart': { manifest: BAR_CHART_MANIFEST, code: BAR_CHART_CODE },
+  'builtin/before-after': { manifest: BEFORE_AFTER_MANIFEST, code: BEFORE_AFTER_CODE },
   'builtin/chat-bubble': { manifest: CHAT_BUBBLE_MANIFEST, code: CHAT_BUBBLE_CODE },
   'builtin/checklist': { manifest: CHECKLIST_MANIFEST, code: CHECKLIST_CODE },
   'builtin/confetti-burst': { manifest: CONFETTI_BURST_MANIFEST, code: CONFETTI_BURST_CODE },
@@ -3897,11 +5000,14 @@ const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/lower-third': { manifest: LOWER_THIRD_MANIFEST, code: LOWER_THIRD_CODE },
   'builtin/neon-flicker-title': { manifest: NEON_FLICKER_TITLE_MANIFEST, code: NEON_FLICKER_TITLE_CODE },
   'builtin/photo-card-3d': { manifest: PHOTO_CARD_3D_MANIFEST, code: PHOTO_CARD_3D_CODE },
+  'builtin/photo-wall': { manifest: PHOTO_WALL_MANIFEST, code: PHOTO_WALL_CODE },
+  'builtin/product-stand': { manifest: PRODUCT_STAND_MANIFEST, code: PRODUCT_STAND_CODE },
   'builtin/progress-bar': { manifest: PROGRESS_BAR_MANIFEST, code: PROGRESS_BAR_CODE },
   'builtin/promo-badge': { manifest: PROMO_BADGE_MANIFEST, code: PROMO_BADGE_CODE },
   'builtin/quote-card': { manifest: QUOTE_CARD_MANIFEST, code: QUOTE_CARD_CODE },
   'builtin/ranking-list': { manifest: RANKING_LIST_MANIFEST, code: RANKING_LIST_CODE },
   'builtin/score-stars': { manifest: SCORE_STARS_MANIFEST, code: SCORE_STARS_CODE },
+  'builtin/screen-mockup': { manifest: SCREEN_MOCKUP_MANIFEST, code: SCREEN_MOCKUP_CODE },
   'builtin/title-rise': { manifest: TITLE_RISE_MANIFEST, code: TITLE_RISE_CODE },
   'builtin/vlog-stamp': { manifest: VLOG_STAMP_MANIFEST, code: VLOG_STAMP_CODE },
   'builtin/waveform-visualizer': { manifest: WAVEFORM_VISUALIZER_MANIFEST, code: WAVEFORM_VISUALIZER_CODE },
