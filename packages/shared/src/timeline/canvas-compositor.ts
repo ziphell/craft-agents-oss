@@ -839,6 +839,23 @@ export function ownerAt(clips: readonly RenderClip[], time: number): RenderClip 
   return owner
 }
 
+/**
+ * The clip on one picture track that covers a moment, when clips on that track overlap.
+ * The later start wins — the same rule `ownerAt` and `videoClipAt` use.
+ */
+export function activeClipOnTrack(
+  clips: readonly RenderClip[],
+  time: number,
+): RenderClip | null {
+  let active: RenderClip | null = null
+  for (const clip of clips) {
+    if (clip.kind === 'audio' || clip.hidden) continue
+    if (time < clip.start || time >= clip.start + clip.duration) continue
+    if (!active || clip.start >= active.start) active = clip
+  }
+  return active
+}
+
 /** Picture clips grouped by track, so a transition can find both of its sides. */
 export function pictureTracksOf(clips: readonly RenderClip[]): Map<number, RenderClip[]> {
   const tracks = new Map<number, RenderClip[]>()
@@ -864,47 +881,55 @@ const held = (target: RenderClip, local: number) =>
   Math.min(Math.max(0, local), Math.max(0, target.duration - 1e-3))
 
 /**
- * Mirrors `transitionAt` in the document, over a flat clip list. A transition is centred on the
- * cut; whichever side is outside its own window holds its edge frame.
+ * Mirrors `transitionAt` in the document for one track. A transition is centred on the cut;
+ * whichever side is outside its own window holds its edge frame.
  */
+export function transitionFrameOnTrack(
+  clips: readonly RenderClip[],
+  time: number,
+): TransitionFrame | null {
+  const current = clips.find((item) => time >= item.start && time < item.start + item.duration)
+  if (!current) return null
+  const next = clips.find((item) => Math.abs(item.start - (current.start + current.duration)) < 1e-6)
+  const previous = clips.find((item) => Math.abs(item.start + item.duration - current.start) < 1e-6)
+  if (next?.transition) {
+    const half = next.transition.duration / 2
+    const cut = current.start + current.duration
+    if (time >= cut - half) {
+      return {
+        kind: next.transition.kind,
+        progress: Math.min(1, Math.max(0, (time - (cut - half)) / next.transition.duration)),
+        from: { clip: current, local: held(current, time - current.start) },
+        to: { clip: next, local: held(next, time - next.start) },
+      }
+    }
+  }
+  if (current.transition && previous) {
+    const half = current.transition.duration / 2
+    if (time < current.start + half) {
+      return {
+        kind: current.transition.kind,
+        progress: Math.min(
+          1,
+          Math.max(0, (time - (current.start - half)) / current.transition.duration),
+        ),
+        from: { clip: previous, local: held(previous, time - previous.start) },
+        to: { clip: current, local: held(current, time - current.start) },
+      }
+    }
+  }
+  return null
+}
+
+/** The topmost track's transition at a moment (kept for callers that only ask about one). */
 export function transitionFrameAt(
   tracks: Map<number, RenderClip[]>,
   time: number,
 ): TransitionFrame | null {
   const trackIndexes = [...tracks.keys()].sort((left, right) => right - left)
   for (const trackIndex of trackIndexes) {
-    const clips = tracks.get(trackIndex)!
-    const current = clips.find((item) => time >= item.start && time < item.start + item.duration)
-    if (!current) continue
-    const next = clips.find((item) => Math.abs(item.start - (current.start + current.duration)) < 1e-6)
-    const previous = clips.find((item) => Math.abs(item.start + item.duration - current.start) < 1e-6)
-    if (next?.transition) {
-      const half = next.transition.duration / 2
-      const cut = current.start + current.duration
-      if (time >= cut - half) {
-        return {
-          kind: next.transition.kind,
-          progress: Math.min(1, Math.max(0, (time - (cut - half)) / next.transition.duration)),
-          from: { clip: current, local: held(current, time - current.start) },
-          to: { clip: next, local: held(next, time - next.start) },
-        }
-      }
-    }
-    if (current.transition && previous) {
-      const half = current.transition.duration / 2
-      if (time < current.start + half) {
-        return {
-          kind: current.transition.kind,
-          progress: Math.min(
-            1,
-            Math.max(0, (time - (current.start - half)) / current.transition.duration),
-          ),
-          from: { clip: previous, local: held(previous, time - previous.start) },
-          to: { clip: current, local: held(current, time - current.start) },
-        }
-      }
-    }
-    return null
+    const transition = transitionFrameOnTrack(tracks.get(trackIndex)!, time)
+    if (transition) return transition
   }
   return null
 }
@@ -1084,8 +1109,9 @@ export interface CompositionFrame {
 }
 
 /**
- * Paint one composition frame: black ground, the picture (and its transition), then overlays back
- * to front. Callers supply the frame sources; everything else is the document's own answer.
+ * Paint one composition frame: black ground, every visible picture track from bottom to top (each
+ * with its own transition), then overlays back to front. Callers supply the frame sources;
+ * everything else is the document's own answer.
  */
 export async function drawComposition(frame: CompositionFrame): Promise<void> {
   const { ctx, canvas, clips, overlays, time, pictureOf, overlayPictureOf, motionOf, fontFamilyOf } = frame
@@ -1097,8 +1123,6 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
   ctx.restore()
 
   const pictures = pictureTracksOf(clips)
-  const transition = transitionFrameAt(pictures, time)
-  const owner = ownerAt(clips, time)
 
   const drawClip = async (clip: RenderClip, local: number, alphaScale: number) => {
     const source = pictureOf(clip, local)
@@ -1150,7 +1174,7 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
     picture.release?.()
   }
 
-  if (transition) {
+  const drawTransition = async (transition: TransitionFrame) => {
     if (isLayeredTransition(transition.kind)) {
       // The outgoing picture is the base; the incoming one arrives on top with its own motion.
       await drawClip(transition.from.clip, transition.from.local, 1)
@@ -1179,8 +1203,21 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
       ctx.fillRect(0, 0, canvas.width, canvas.height)
       ctx.restore()
     }
-  } else if (owner) {
-    await drawClip(owner, time - owner.start, 1)
+  }
+
+  // Paint every visible picture track in order: lower tracks first, higher tracks above. A track
+  // with no clip (or a transparent area inside a transformed/scaled clip) lets the lower picture
+  // show through instead of covering the whole frame.
+  const trackIndexes = [...pictures.keys()].sort((left, right) => left - right)
+  for (const trackIndex of trackIndexes) {
+    const onTrack = pictures.get(trackIndex)!
+    const transition = transitionFrameOnTrack(onTrack, time)
+    if (transition) {
+      await drawTransition(transition)
+      continue
+    }
+    const active = activeClipOnTrack(onTrack, time)
+    if (active) await drawClip(active, time - active.start, 1)
   }
 
   // Overlays are painted back to front: words, then boxes with a picture.

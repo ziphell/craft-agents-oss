@@ -56,6 +56,44 @@ async function paint(overlay: EditOverlay): Promise<string[]> {
   return drawn
 }
 
+describe('drawComposition picture tracks', () => {
+  test('paints every visible picture track bottom-to-top and keeps lower tracks visible through gaps', async () => {
+    const painted: string[] = []
+    const { ctx } = fakeContext()
+    const clips = [
+      { path: 'lower', in: 0, duration: 6, start: 0, kind: 'video' as const, track: 0 },
+      { path: 'upper-a', in: 0, duration: 2, start: 0, kind: 'video' as const, track: 1 },
+      { path: 'upper-b', in: 0, duration: 2, start: 4, kind: 'video' as const, track: 1 },
+    ]
+    const pictureOf = (clip: { path: string }) => ({
+      width: 100,
+      height: 100,
+      draw: () => {
+        painted.push(clip.path)
+      },
+    })
+    const compose = (time: number) =>
+      drawComposition({
+        ctx,
+        canvas: { width: 100, height: 100 },
+        clips,
+        overlays: [],
+        time,
+        pictureOf,
+        overlayPictureOf: () => null,
+      })
+
+    await compose(1)
+    expect(painted).toEqual(['lower', 'upper-a'])
+    painted.length = 0
+    await compose(3)
+    expect(painted).toEqual(['lower'])
+    painted.length = 0
+    await compose(5)
+    expect(painted).toEqual(['lower', 'upper-b'])
+  })
+})
+
 describe('drawComposition overlays', () => {
   test('paints a caption cue as text', async () => {
     const drew = await paint({

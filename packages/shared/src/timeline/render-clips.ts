@@ -34,7 +34,7 @@ export interface RenderClip {
   /** Where this piece sits on the timeline. */
   start: number
   kind: 'video' | 'image' | 'audio'
-  /** Higher tracks cover lower ones when pictures overlap. */
+  /** Higher tracks paint above lower ones; transparent areas let the lower picture show through. */
   track: number
   transform?: ClipTransform
   /** 0..1; omitted means fully opaque. */
