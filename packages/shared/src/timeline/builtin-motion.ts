@@ -6964,6 +6964,892 @@ window.CraftMotion.define({
 `
 
 
+const TIMELINE_EVENTS_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 5,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'title', label: '标题（可选）', type: 'string', default: '品牌历程' },
+    { key: 'events', label: '事件（每行 时间|标题|说明）', type: 'multiline', default: '2021|工作室成立|从三个人开始做第一支片子\n2023|首款产品上线|半年积累 10 万用户\n2025|出海|进入 12 个国家和地区\n2026|AI 视频 Agent|一句话生成完整短片' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'orientation', label: '排布', type: 'enum', options: ['auto', 'horizontal', 'vertical'], default: 'auto' },
+    { key: 'showDesc', label: '显示说明', type: 'boolean', default: true },
+    { key: 'showCards', label: '显示卡片底板', type: 'boolean', default: true },
+    { key: 'duration', label: '展开时长（秒）', type: 'number', min: 0.3, max: 10, step: 0.1, default: 2.4 },
+  ],
+}
+
+const TIMELINE_EVENTS_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    const events = []
+    const lines = String(params.events ?? '').split(String.fromCharCode(10))
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      const parts = trimmed.split('|')
+      const when = (parts[0] ?? '').trim()
+      const name = (parts[1] ?? '').trim()
+      let desc = ''
+      if (parts.length > 2) desc = parts.slice(2).join('|').trim()
+      if (!when && !name) continue
+      if (!name) {
+        events.push({ when: '', name: when, desc: desc })
+      } else {
+        events.push({ when: when, name: name, desc: desc })
+      }
+      if (events.length >= 6) break
+    }
+    this.events = events
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    const back = function (t) {
+      if (t <= 0) return 0
+      if (t >= 1) return 1
+      const c1 = 1.70158
+      const c3 = c1 + 1
+      return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+    }
+    ctx.clearRect(0, 0, W, H)
+    const S = Math.min(W, H)
+    const accent = String(p.accent ?? '#38bdf8')
+    const duration = Math.max(0.3, Number(p.duration ?? 2.4))
+    const lineTime = Math.max(0.25, duration * 0.82)
+    const fLinear = clamp(time / lineTime)
+    const lineP = easeOut(fLinear)
+    const events = this.events || []
+    if (events.length === 0) return
+    const n = events.length
+    const title = String(p.title ?? '').trim()
+    const showDesc = p.showDesc !== false
+    const showCards = p.showCards !== false
+    const horizontal = String(p.orientation ?? 'auto') === 'horizontal' || (String(p.orientation ?? 'auto') === 'auto' && W >= H)
+    const aIn = easeOut(clamp(time / 0.35))
+    ctx.save()
+    ctx.globalAlpha = aIn
+    const marginX = W * 0.07
+    const titleSize = Math.max(18, Math.round(Math.min(S * 0.055, H * 0.075)))
+    let top = H * 0.08
+    if (title) {
+      let ts = titleSize
+      ctx.font = '800 ' + ts + 'px ' + family
+      while (ts > 14 && ctx.measureText(title).width > W - marginX * 2) {
+        ts -= 2
+        ctx.font = '800 ' + ts + 'px ' + family
+      }
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.shadowColor = 'rgba(0,0,0,0.42)'
+      ctx.shadowBlur = S * 0.025
+      ctx.fillText(title, marginX, top + ts * 0.55)
+      ctx.shadowColor = 'transparent'
+      ctx.shadowBlur = 0
+      const uw = S * 0.085 * easeOut(clamp(time / 0.55))
+      ctx.fillStyle = accent
+      ctx.beginPath()
+      ctx.roundRect(marginX, top + ts * 1.28, uw, Math.max(3, S * 0.006), S * 0.003)
+      ctx.fill()
+      top += ts * 1.9
+    } else {
+      top = H * 0.1
+    }
+    const bottom = H * 0.9
+    if (horizontal) {
+      drawHorizontal()
+    } else {
+      drawVertical()
+    }
+    ctx.restore()
+    function posOf(i) {
+      return n > 1 ? i / (n - 1) : 0.5
+    }
+    function nodeProg(i, pos) {
+      return easeOut(clamp((fLinear - pos * 0.82) / 0.18))
+    }
+    function wrap(c, raw, maxW, maxLines) {
+      const out = []
+      const paragraphs = String(raw ?? '').split(String.fromCharCode(10))
+      for (const paraRaw of paragraphs) {
+        const para = paraRaw.trim()
+        if (!para) continue
+        let line = ''
+        for (let i = 0; i < para.length; i++) {
+          const test = line + para[i]
+          if (c.measureText(test).width > maxW && line) {
+            out.push(line)
+            line = para[i]
+            if (out.length >= maxLines) break
+          } else {
+            line = test
+          }
+        }
+        if (out.length >= maxLines) break
+        if (line) out.push(line)
+        if (out.length >= maxLines) break
+      }
+      if (out.length >= maxLines) {
+        const last = out[out.length - 1] || ''
+        const total = raw.length
+        let used = 0
+        for (const l of out) used += l.length
+        if (used < total) {
+          let cut = last
+          while (cut.length > 1 && c.measureText(cut + '…').width > maxW) cut = cut.slice(0, -1)
+          out[out.length - 1] = cut + '…'
+        }
+      }
+      return out
+    }
+    function drawHorizontal() {
+      const axisY = top + (bottom - top) * 0.5
+      const startX = marginX + W * 0.055
+      const endX = W - marginX - W * 0.055
+      const span = endX - startX
+      const lineW = Math.max(2, S * 0.0045)
+      ctx.save()
+      ctx.lineCap = 'round'
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)'
+      ctx.lineWidth = lineW
+      ctx.beginPath()
+      ctx.moveTo(startX, axisY)
+      ctx.lineTo(endX, axisY)
+      ctx.stroke()
+      if (lineP > 0) {
+        const px = startX + span * lineP
+        ctx.strokeStyle = accent
+        ctx.shadowColor = accent
+        ctx.shadowBlur = S * 0.025
+        ctx.beginPath()
+        ctx.moveTo(startX, axisY)
+        ctx.lineTo(px, axisY)
+        ctx.stroke()
+        ctx.shadowColor = 'transparent'
+        ctx.shadowBlur = 0
+      }
+      ctx.restore()
+      const connector = Math.max(10, S * 0.045)
+      let activeIdx = -1
+      for (let i = 0; i < n; i++) {
+        if (fLinear >= posOf(i) * 0.82) activeIdx = i
+      }
+      const slotW = n > 1 ? span / (n - 1) : W * 0.5
+      const cardW = n > 1 ? Math.min(W * 0.3, slotW * 0.96) : Math.min(W * 0.36, S * 0.6)
+      const pad = Math.max(8, Math.min(cardW * 0.075, S * 0.022))
+      const avail = Math.max(40, (bottom - top) * 0.5 - connector - S * 0.02)
+      for (let i = 0; i < n; i++) {
+        const ev = events[i]
+        const pos = posOf(i)
+        const np = nodeProg(i, pos)
+        if (np <= 0) continue
+        const nodeX = startX + span * pos
+        const above = i % 2 === 0
+        const cx = Math.max(marginX + cardW / 2, Math.min(W - marginX - cardW / 2, nodeX))
+        const cardX = cx - cardW / 2
+        const innerW = cardW - pad * 2
+        let scale = 1
+        let yearSize = Math.max(11, Math.round(Math.min(S * 0.032, 26)))
+        let nameSize = Math.max(13, Math.round(Math.min(S * 0.037, 30)))
+        let descSize = Math.max(10, Math.round(Math.min(S * 0.026, 20)))
+        let descLines = []
+        let blockH = 0
+        for (let attempt = 0; attempt < 8; attempt++) {
+          yearSize = Math.max(10, Math.round(Math.min(S * 0.032, 26) * scale))
+          nameSize = Math.max(12, Math.round(Math.min(S * 0.037, 30) * scale))
+          descSize = Math.max(9, Math.round(Math.min(S * 0.026, 20) * scale))
+          blockH = 0
+          if (ev.when) blockH += yearSize * 1.28
+          ctx.font = '800 ' + nameSize + 'px ' + family
+          const nameLines = wrap(ctx, ev.name, innerW, 2)
+          blockH += nameLines.length * nameSize * 1.3
+          descLines = []
+          if (showDesc && ev.desc) {
+            ctx.font = '500 ' + descSize + 'px ' + family
+            descLines = wrap(ctx, ev.desc, innerW, 2)
+            blockH += descLines.length * descSize * 1.38 + descSize * 0.25
+          }
+          if (blockH + pad * 2 <= avail || scale <= 0.62) break
+          scale *= 0.9
+          if (attempt === 7) break
+        }
+        const cardH = Math.min(avail, blockH + pad * 2)
+        let cardY = above ? axisY - connector - cardH : axisY + connector
+        if (cardY < top) cardY = top
+        if (cardY + cardH > bottom) cardY = bottom - cardH
+        const yStart = above ? axisY - connector : axisY + connector
+        const yCardEdge = above ? cardY + cardH : cardY
+        ctx.save()
+        ctx.globalAlpha = aIn * np
+        ctx.strokeStyle = hexA(accent, 0.55)
+        ctx.lineWidth = Math.max(1.5, S * 0.0025)
+        ctx.beginPath()
+        ctx.moveTo(nodeX, yStart)
+        ctx.lineTo(nodeX, yCardEdge)
+        ctx.stroke()
+        ctx.translate(0, (1 - np) * (above ? S * 0.018 : -S * 0.018))
+        if (showCards) {
+          ctx.shadowColor = 'rgba(0,0,0,0.4)'
+          ctx.shadowBlur = S * 0.03
+          ctx.shadowOffsetY = S * 0.008
+          ctx.fillStyle = 'rgba(10,15,28,0.88)'
+          ctx.beginPath()
+          ctx.roundRect(cardX, cardY, cardW, cardH, S * 0.02)
+          ctx.fill()
+          ctx.shadowColor = 'transparent'
+          ctx.shadowBlur = 0
+          ctx.shadowOffsetY = 0
+          ctx.lineWidth = Math.max(1, S * 0.0014)
+          ctx.strokeStyle = 'rgba(255,255,255,0.13)'
+          ctx.stroke()
+          ctx.fillStyle = accent
+          ctx.beginPath()
+          ctx.roundRect(cardX, cardY + S * 0.018, Math.max(3, S * 0.004), Math.max(12, cardH - S * 0.036), S * 0.002)
+          ctx.fill()
+        }
+        let ty = cardY + pad
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'middle'
+        if (ev.when) {
+          ctx.font = '700 ' + yearSize + 'px ' + family
+          ctx.fillStyle = accent
+          ctx.fillText(ev.when, cardX + pad, ty + yearSize * 0.62)
+          ty += yearSize * 1.28
+        }
+        ctx.font = '800 ' + nameSize + 'px ' + family
+        ctx.fillStyle = '#ffffff'
+        const nameLines = wrap(ctx, ev.name, innerW, 2)
+        for (let li = 0; li < nameLines.length; li++) {
+          ctx.fillText(nameLines[li], cardX + pad, ty + nameSize * 0.64)
+          ty += nameSize * 1.3
+        }
+        if (descLines.length > 0) {
+          ctx.font = '500 ' + descSize + 'px ' + family
+          ctx.fillStyle = 'rgba(255,255,255,0.72)'
+          ty += descSize * 0.15
+          for (let li = 0; li < descLines.length; li++) {
+            ctx.fillText(descLines[li], cardX + pad, ty + descSize * 0.66)
+            ty += descSize * 1.38
+          }
+        }
+        ctx.restore()
+      }
+      const nodeR = Math.max(6, S * 0.016)
+      for (let i = 0; i < n; i++) {
+        const pos = posOf(i)
+        const np = nodeProg(i, pos)
+        if (np <= 0) continue
+        const nodeX = startX + span * pos
+        const sc = back(np)
+        ctx.save()
+        ctx.globalAlpha = aIn * np
+        if (i === activeIdx) {
+          const pulse = 0.5 + 0.5 * Math.sin(time * 3)
+          ctx.fillStyle = hexA(accent, 0.16 + 0.08 * pulse)
+          ctx.beginPath()
+          ctx.arc(nodeX, axisY, nodeR * 2.25, 0, Math.PI * 2)
+          ctx.fill()
+        }
+        ctx.fillStyle = np >= 0.99 ? accent : 'rgba(10,16,30,0.96)'
+        ctx.strokeStyle = accent
+        ctx.lineWidth = Math.max(2, S * 0.004)
+        ctx.beginPath()
+        ctx.arc(nodeX, axisY, nodeR * sc, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+        ctx.fillStyle = np >= 0.99 ? '#071018' : accent
+        ctx.beginPath()
+        ctx.arc(nodeX, axisY, nodeR * 0.38 * sc, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.restore()
+      }
+    }
+    function drawVertical() {
+      const axisX = marginX + W * 0.085
+      const spanY = bottom - top
+      const lineW = Math.max(2, S * 0.0045)
+      ctx.save()
+      ctx.lineCap = 'round'
+      ctx.strokeStyle = 'rgba(255,255,255,0.16)'
+      ctx.lineWidth = lineW
+      ctx.beginPath()
+      ctx.moveTo(axisX, top)
+      ctx.lineTo(axisX, bottom)
+      ctx.stroke()
+      if (lineP > 0) {
+        const py = top + spanY * lineP
+        ctx.strokeStyle = accent
+        ctx.shadowColor = accent
+        ctx.shadowBlur = S * 0.025
+        ctx.beginPath()
+        ctx.moveTo(axisX, top)
+        ctx.lineTo(axisX, py)
+        ctx.stroke()
+        ctx.shadowColor = 'transparent'
+        ctx.shadowBlur = 0
+      }
+      ctx.restore()
+      let activeIdx = -1
+      for (let i = 0; i < n; i++) {
+        if (fLinear >= posOf(i) * 0.82) activeIdx = i
+      }
+      const textX = axisX + S * 0.06
+      const rightEdge = W - marginX
+      const pad = Math.max(8, Math.min(S * 0.026, 26))
+      const cardX = textX - pad
+      const cardW = rightEdge - cardX
+      const innerW = cardW - pad * 2
+      const nodeR = Math.max(6, S * 0.016)
+      const nodePositions = []
+      for (let i = 0; i < n; i++) {
+        const pos = posOf(i)
+        const nodeY = top + spanY * pos
+        nodePositions.push(nodeY)
+        const np = nodeProg(i, pos)
+        if (np <= 0) continue
+        const ev = events[i]
+        let scale = 1
+        let yearSize = Math.max(11, Math.round(Math.min(S * 0.03, 50)))
+        let nameSize = Math.max(14, Math.round(Math.min(S * 0.042, 72)))
+        let descSize = Math.max(10, Math.round(Math.min(S * 0.028, 46)))
+        let descLines = []
+        let blockH = 0
+        const maxCardH = n > 1 ? Math.max(60, (spanY / (n - 1)) - S * 0.025) : spanY * 0.8
+        for (let attempt = 0; attempt < 8; attempt++) {
+          yearSize = Math.max(10, Math.round(Math.min(S * 0.03, 50) * scale))
+          nameSize = Math.max(13, Math.round(Math.min(S * 0.042, 72) * scale))
+          descSize = Math.max(9, Math.round(Math.min(S * 0.028, 46) * scale))
+          blockH = 0
+          if (ev.when) blockH += yearSize * 1.26
+          ctx.font = '800 ' + nameSize + 'px ' + family
+          const nameLines = wrap(ctx, ev.name, innerW, 2)
+          blockH += nameLines.length * nameSize * 1.28
+          descLines = []
+          if (showDesc && ev.desc) {
+            ctx.font = '500 ' + descSize + 'px ' + family
+            descLines = wrap(ctx, ev.desc, innerW, 3)
+            blockH += descLines.length * descSize * 1.36 + descSize * 0.2
+          }
+          if (blockH + pad * 2 <= maxCardH || scale <= 0.6) break
+          scale *= 0.9
+          if (attempt === 7) break
+        }
+        const cardH = Math.min(maxCardH, blockH + pad * 2)
+        let cardY = nodeY - cardH / 2
+        if (i === 0) cardY = Math.max(top, nodeY - cardH * 0.35)
+        if (i === n - 1) cardY = Math.min(bottom - cardH, nodeY - cardH * 0.65)
+        if (cardY < top) cardY = top
+        if (cardY + cardH > bottom) cardY = bottom - cardH
+        ctx.save()
+        ctx.globalAlpha = aIn * np
+        ctx.strokeStyle = hexA(accent, 0.55)
+        ctx.lineWidth = Math.max(1.5, S * 0.0025)
+        ctx.beginPath()
+        ctx.moveTo(axisX + nodeR * 1.5, nodeY)
+        ctx.lineTo(cardX, nodeY)
+        ctx.stroke()
+        ctx.translate((1 - np) * S * 0.035, 0)
+        if (showCards) {
+          ctx.shadowColor = 'rgba(0,0,0,0.4)'
+          ctx.shadowBlur = S * 0.03
+          ctx.shadowOffsetY = S * 0.008
+          ctx.fillStyle = 'rgba(10,15,28,0.88)'
+          ctx.beginPath()
+          ctx.roundRect(cardX, cardY, cardW, cardH, S * 0.022)
+          ctx.fill()
+          ctx.shadowColor = 'transparent'
+          ctx.shadowBlur = 0
+          ctx.shadowOffsetY = 0
+          ctx.lineWidth = Math.max(1, S * 0.0014)
+          ctx.strokeStyle = 'rgba(255,255,255,0.13)'
+          ctx.stroke()
+          ctx.fillStyle = accent
+          ctx.beginPath()
+          ctx.roundRect(cardX, cardY + S * 0.02, Math.max(3, S * 0.0045), Math.max(14, cardH - S * 0.04), S * 0.002)
+          ctx.fill()
+        }
+        let ty = cardY + pad
+        const tx = textX
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'middle'
+        if (ev.when) {
+          ctx.font = '700 ' + yearSize + 'px ' + family
+          ctx.fillStyle = accent
+          ctx.fillText(ev.when, tx, ty + yearSize * 0.62)
+          ty += yearSize * 1.26
+        }
+        ctx.font = '800 ' + nameSize + 'px ' + family
+        ctx.fillStyle = '#ffffff'
+        const nameLines = wrap(ctx, ev.name, innerW, 2)
+        for (let li = 0; li < nameLines.length; li++) {
+          ctx.fillText(nameLines[li], tx, ty + nameSize * 0.64)
+          ty += nameSize * 1.28
+        }
+        if (descLines.length > 0) {
+          ctx.font = '500 ' + descSize + 'px ' + family
+          ctx.fillStyle = 'rgba(255,255,255,0.72)'
+          ty += descSize * 0.18
+          for (let li = 0; li < descLines.length; li++) {
+            ctx.fillText(descLines[li], tx, ty + descSize * 0.64)
+            ty += descSize * 1.36
+          }
+        }
+        ctx.restore()
+      }
+      for (let i = 0; i < n; i++) {
+        const pos = posOf(i)
+        const np = nodeProg(i, pos)
+        if (np <= 0) continue
+        const nodeY = nodePositions[i]
+        const sc = back(np)
+        ctx.save()
+        ctx.globalAlpha = aIn * np
+        if (i === activeIdx) {
+          const pulse = 0.5 + 0.5 * Math.sin(time * 3)
+          ctx.fillStyle = hexA(accent, 0.16 + 0.08 * pulse)
+          ctx.beginPath()
+          ctx.arc(axisX, nodeY, nodeR * 2.25, 0, Math.PI * 2)
+          ctx.fill()
+        }
+        ctx.fillStyle = np >= 0.99 ? accent : 'rgba(10,16,30,0.96)'
+        ctx.strokeStyle = accent
+        ctx.lineWidth = Math.max(2, S * 0.004)
+        ctx.beginPath()
+        ctx.arc(axisX, nodeY, nodeR * sc, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.stroke()
+        ctx.fillStyle = np >= 0.99 ? '#071018' : accent
+        ctx.beginPath()
+        ctx.arc(axisX, nodeY, nodeR * 0.38 * sc, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.restore()
+      }
+    }
+    function hexA(hex, a) {
+      const s = String(hex || '#38bdf8').replace('#', '')
+      const full = s.length === 3 ? s.split('').map(function (c) { return c + c }).join('') : s
+      const nn = parseInt(full, 16)
+      if (!isFinite(nn) || full.length !== 6) return 'rgba(56,189,248,' + a + ')'
+      return 'rgba(' + ((nn >> 16) & 255) + ',' + ((nn >> 8) & 255) + ',' + (nn & 255) + ',' + a + ')'
+    }
+  },
+  dispose() {},
+})
+`
+
+const INTERVIEW_SPLIT_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 5,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'title', label: '话题标题（可选）', type: 'string', default: '圆桌对谈' },
+    { key: 'leftVideo', label: '左侧视频', type: 'asset', default: '' },
+    { key: 'rightVideo', label: '右侧视频', type: 'asset', default: '' },
+    { key: 'leftImage', label: '左侧兜底图', type: 'asset', default: '' },
+    { key: 'rightImage', label: '右侧兜底图', type: 'asset', default: '' },
+    { key: 'leftName', label: '左侧姓名', type: 'string', default: '林小满' },
+    { key: 'leftRole', label: '左侧身份', type: 'string', default: '产品负责人' },
+    { key: 'rightName', label: '右侧姓名', type: 'string', default: '陈一鸣' },
+    { key: 'rightRole', label: '右侧身份', type: 'string', default: '特邀主持' },
+    { key: 'speakers', label: '发言时间表（left:0-2,right:2-4）', type: 'string', default: 'left:0-2.2,right:2.2-4.6,left:4.6-8' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'layout', label: '布局', type: 'enum', options: ['auto', 'horizontal', 'vertical'], default: 'auto' },
+    { key: 'highlight', label: '高亮方式', type: 'enum', options: ['schedule', 'left', 'right', 'none'], default: 'schedule' },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 4, step: 0.1, default: 1 },
+    { key: 'showWave', label: '显示声波', type: 'boolean', default: true },
+    { key: 'dimInactive', label: '非发言方压暗', type: 'number', min: 0, max: 0.8, step: 0.05, default: 0.45 },
+  ],
+}
+
+const INTERVIEW_SPLIT_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.host = host
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    const load = async function (ref) {
+      if (!ref || typeof host.loadImage !== 'function') return null
+      try { return await host.loadImage(String(ref)) } catch (_) { return null }
+    }
+    this.leftImage = await load(params.leftImage)
+    this.rightImage = await load(params.rightImage)
+    const segments = []
+    const tokens = String(params.speakers ?? '').split(',')
+    for (const tokenRaw of tokens) {
+      const token = tokenRaw.trim()
+      if (!token) continue
+      const colon = token.indexOf(':')
+      if (colon < 0) continue
+      const sideRaw = token.slice(0, colon).trim().toLowerCase()
+      const range = token.slice(colon + 1).trim()
+      const dash = range.indexOf('-')
+      if (dash <= 0) continue
+      const a = Number(range.slice(0, dash).trim())
+      const b = Number(range.slice(dash + 1).trim())
+      if (!isFinite(a) || !isFinite(b) || b <= a) continue
+      const side = sideRaw === 'r' || sideRaw === 'right' || sideRaw === '右' ? 'right' : 'left'
+      segments.push({ side: side, a: a, b: b })
+      if (segments.length >= 32) break
+    }
+    this.segments = segments
+  },
+  dispose() {
+    if (this.leftImage && typeof this.leftImage.close === 'function') this.leftImage.close()
+    if (this.rightImage && typeof this.rightImage.close === 'function') this.rightImage.close()
+    this.leftImage = null
+    this.rightImage = null
+  },
+  async renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const host = this.host
+    const p = this.params
+    const self = this
+    const fetchFrame = async function (ref) {
+      if (!ref || !host || typeof host.videoFrame !== 'function') return null
+      try { return await host.videoFrame(String(ref), time) } catch (_) { return null }
+    }
+    let leftFrame = null
+    let rightFrame = null
+    try {
+      const pair = await Promise.all([fetchFrame(p.leftVideo), fetchFrame(p.rightVideo)])
+      leftFrame = pair[0]
+      rightFrame = pair[1]
+      draw.call(self, ctx, leftFrame, rightFrame)
+    } finally {
+      if (leftFrame && typeof leftFrame.close === 'function') leftFrame.close()
+      if (rightFrame && typeof rightFrame.close === 'function') rightFrame.close()
+    }
+    function draw(c, lf, rf) {
+      const W = self.width
+      const H = self.height
+      const family = self.family
+      const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+      const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+      const back = function (t) {
+        if (t <= 0) return 0
+        if (t >= 1) return 1
+        const c1 = 1.70158
+        const c3 = c1 + 1
+        return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+      }
+      c.clearRect(0, 0, W, H)
+      const S = Math.min(W, H)
+      const accent = String(p.accent ?? '#38bdf8')
+      const duration = Math.max(0.2, Number(p.duration ?? 1))
+      const layout = String(p.layout ?? 'auto')
+      const horizontal = layout === 'horizontal' || (layout === 'auto' && W >= H)
+      const title = String(p.title ?? '').trim()
+      const showWave = p.showWave !== false
+      const dimInactive = Math.max(0, Math.min(0.8, Number(p.dimInactive ?? 0.45)))
+      const leftName = String(p.leftName ?? '')
+      const leftRole = String(p.leftRole ?? '')
+      const rightName = String(p.rightName ?? '')
+      const rightRole = String(p.rightRole ?? '')
+      const aIn = easeOut(clamp(time / 0.35))
+      const marginX = W * 0.06
+      let top = H * 0.07
+      if (title) {
+        let ts = Math.max(18, Math.round(Math.min(S * 0.055, W * 0.06)))
+        c.font = '800 ' + ts + 'px ' + family
+        while (ts > 14 && c.measureText(title).width > W - marginX * 2) {
+          ts -= 2
+          c.font = '800 ' + ts + 'px ' + family
+        }
+        c.fillStyle = '#ffffff'
+        c.textAlign = 'left'
+        c.textBaseline = 'middle'
+        c.shadowColor = 'rgba(0,0,0,0.45)'
+        c.shadowBlur = S * 0.025
+        c.fillText(title, marginX, top + ts * 0.55)
+        c.shadowColor = 'transparent'
+        c.shadowBlur = 0
+        const uw = S * 0.09 * easeOut(clamp(time / 0.55))
+        c.fillStyle = accent
+        c.beginPath()
+        c.roundRect(marginX, top + ts * 1.3, uw, Math.max(3, S * 0.006), S * 0.003)
+        c.fill()
+        top += ts * 1.9
+      } else {
+        top = H * 0.09
+      }
+      const bottom = H * 0.9
+      let leftRect = null
+      let rightRect = null
+      const gap = Math.max(12, S * 0.035)
+      if (horizontal) {
+        const paneW = (W - marginX * 2 - gap) / 2
+        const paneH = bottom - top
+        leftRect = { x: marginX, y: top, w: paneW, h: paneH }
+        rightRect = { x: marginX + paneW + gap, y: top, w: paneW, h: paneH }
+      } else {
+        const paneW = W - marginX * 2
+        const paneH = (bottom - top - gap) / 2
+        leftRect = { x: marginX, y: top, w: paneW, h: paneH }
+        rightRect = { x: marginX, y: top + paneH + gap, w: paneW, h: paneH }
+      }
+      const highlight = String(p.highlight ?? 'schedule')
+      let active = 'none'
+      if (highlight === 'left' || highlight === 'right') {
+        active = highlight
+      } else if (highlight === 'schedule') {
+        const segs = self.segments || []
+        for (const seg of segs) {
+          if (time >= seg.a && time < seg.b) {
+            active = seg.side
+            break
+          }
+        }
+      }
+      c.save()
+      c.globalAlpha = aIn
+      if (horizontal) {
+        const grad = c.createLinearGradient(0, top + gap, 0, bottom - gap)
+        grad.addColorStop(0, hexA(accent, 0))
+        grad.addColorStop(0.5, hexA(accent, 0.42))
+        grad.addColorStop(1, hexA(accent, 0))
+        c.fillStyle = grad
+        const midX = W / 2
+        c.fillRect(midX - Math.max(1, S * 0.0015), top + gap, Math.max(2, S * 0.003), bottom - top - gap * 2)
+        const r = Math.max(8, S * 0.02)
+        c.fillStyle = 'rgba(8,12,24,0.92)'
+        c.beginPath()
+        c.arc(midX, top + (bottom - top) / 2, r, 0, Math.PI * 2)
+        c.fill()
+        c.strokeStyle = accent
+        c.lineWidth = Math.max(1.5, S * 0.003)
+        c.stroke()
+        c.fillStyle = accent
+        c.beginPath()
+        c.arc(midX, top + (bottom - top) / 2, r * 0.32, 0, Math.PI * 2)
+        c.fill()
+      } else {
+        const midY = top + (bottom - top) / 2
+        const grad = c.createLinearGradient(marginX, 0, W - marginX, 0)
+        grad.addColorStop(0, hexA(accent, 0))
+        grad.addColorStop(0.5, hexA(accent, 0.42))
+        grad.addColorStop(1, hexA(accent, 0))
+        c.fillStyle = grad
+        c.fillRect(marginX, midY - Math.max(1, S * 0.0015), W - marginX * 2, Math.max(2, S * 0.003))
+        const r = Math.max(8, S * 0.02)
+        c.fillStyle = 'rgba(8,12,24,0.92)'
+        c.beginPath()
+        c.arc(W / 2, midY, r, 0, Math.PI * 2)
+        c.fill()
+        c.strokeStyle = accent
+        c.lineWidth = Math.max(1.5, S * 0.003)
+        c.stroke()
+        c.fillStyle = accent
+        c.beginPath()
+        c.arc(W / 2, midY, r * 0.32, 0, Math.PI * 2)
+        c.fill()
+      }
+      c.restore()
+      const enterL = easeOut(clamp(time / duration))
+      const enterR = easeOut(clamp((time - 0.1) / duration))
+      drawPanel(c, leftRect, lf, self.leftImage, leftName, leftRole, active === 'left', active !== 'none' && active !== 'left', 'left', enterL)
+      drawPanel(c, rightRect, rf, self.rightImage, rightName, rightRole, active === 'right', active !== 'none' && active !== 'right', 'right', enterR)
+      function roundPath(cc, x, y, w, h, r) {
+        const rr = Math.min(r, w / 2, h / 2)
+        cc.beginPath()
+        cc.moveTo(x + rr, y)
+        cc.lineTo(x + w - rr, y)
+        cc.quadraticCurveTo(x + w, y, x + w, y + rr)
+        cc.lineTo(x + w, y + h - rr)
+        cc.quadraticCurveTo(x + w, y + h, x + w - rr, y + h)
+        cc.lineTo(x + rr, y + h)
+        cc.quadraticCurveTo(x, y + h, x, y + h - rr)
+        cc.lineTo(x, y + rr)
+        cc.quadraticCurveTo(x, y, x + rr, y)
+        cc.closePath()
+      }
+      function drawPanel(c, rect, frame, fallback, name, role, isActive, isInactive, side, enter) {
+        if (enter <= 0) return
+        const px = rect.x
+        const py = rect.y
+        const pw = rect.w
+        const ph = rect.h
+        const shift = (1 - enter) * S * 0.055
+        const dx = horizontal ? (side === 'left' ? -shift : shift) : 0
+        const dy = horizontal ? 0 : (side === 'left' ? -shift : shift)
+        const radius = S * 0.035
+        const pad = Math.max(10, Math.min(pw, ph) * 0.055)
+        c.save()
+        c.globalAlpha = aIn * enter
+        c.translate(dx, dy)
+        c.save()
+        roundPath(c, px, py, pw, ph, radius)
+        c.clip()
+        const bg = c.createLinearGradient(px, py, px + pw, py + ph)
+        bg.addColorStop(0, 'rgba(30,41,59,0.96)')
+        bg.addColorStop(1, 'rgba(12,18,34,0.96)')
+        c.fillStyle = bg
+        c.fillRect(px, py, pw, ph)
+        const bmp = frame || fallback
+        if (bmp) {
+          const fit = Math.max(pw / bmp.width, ph / bmp.height)
+          const dw = bmp.width * fit
+          const dh = bmp.height * fit
+          c.drawImage(bmp, px + (pw - dw) / 2, py + (ph - dh) / 2, dw, dh)
+        } else {
+          const initial = (name || '?').trim().charAt(0) || '?'
+          c.font = '900 ' + Math.round(Math.min(pw, ph) * 0.3) + 'px ' + family
+          c.fillStyle = 'rgba(255,255,255,0.14)'
+          c.textAlign = 'center'
+          c.textBaseline = 'middle'
+          c.fillText(initial, px + pw / 2, py + ph / 2)
+        }
+        const shade = c.createLinearGradient(0, py + ph * 0.48, 0, py + ph)
+        shade.addColorStop(0, 'rgba(3,7,18,0)')
+        shade.addColorStop(1, 'rgba(3,7,18,0.86)')
+        c.fillStyle = shade
+        c.fillRect(px, py + ph * 0.48, pw, ph * 0.52)
+        c.restore()
+        if (isInactive && dimInactive > 0) {
+          c.save()
+          roundPath(c, px, py, pw, ph, radius)
+          c.clip()
+          c.fillStyle = 'rgba(2,6,16,' + dimInactive + ')'
+          c.fillRect(px, py, pw, ph)
+          c.restore()
+        }
+        if (isActive) {
+          c.save()
+          c.shadowColor = hexA(accent, 0.6)
+          c.shadowBlur = S * 0.05
+          c.strokeStyle = accent
+          c.lineWidth = Math.max(3, S * 0.006)
+          roundPath(c, px, py, pw, ph, radius)
+          c.stroke()
+          c.restore()
+        } else {
+          c.lineWidth = Math.max(1, S * 0.0018)
+          c.strokeStyle = 'rgba(255,255,255,0.16)'
+          roundPath(c, px, py, pw, ph, radius)
+          c.stroke()
+        }
+        const nameSize0 = Math.max(14, Math.round(Math.min(pw * 0.085, ph * 0.1, S * 0.038)))
+        const roleSize0 = Math.max(11, Math.round(nameSize0 * 0.62))
+        let nameSize = nameSize0
+        c.font = '800 ' + nameSize + 'px ' + family
+        const maxNameW = pw - pad * 2
+        while (nameSize > 11 && c.measureText(name).width > maxNameW) {
+          nameSize -= 1
+          c.font = '800 ' + nameSize + 'px ' + family
+        }
+        let roleSize = roleSize0
+        c.font = '500 ' + roleSize + 'px ' + family
+        while (roleSize > 9 && c.measureText(role).width > maxNameW) {
+          roleSize -= 1
+          c.font = '500 ' + roleSize + 'px ' + family
+        }
+        let ny = py + ph - pad
+        if (role) {
+          c.font = '500 ' + roleSize + 'px ' + family
+          c.fillStyle = 'rgba(255,255,255,0.76)'
+          c.textAlign = 'left'
+          c.textBaseline = 'middle'
+          c.fillText(role, px + pad, ny - roleSize * 0.5)
+          ny -= roleSize * 1.45
+        }
+        c.font = '800 ' + nameSize + 'px ' + family
+        c.fillStyle = '#ffffff'
+        c.shadowColor = 'rgba(0,0,0,0.5)'
+        c.shadowBlur = S * 0.016
+        c.textAlign = 'left'
+        c.textBaseline = 'middle'
+        c.fillText(name, px + pad, ny - nameSize * 0.5)
+        c.shadowColor = 'transparent'
+        c.shadowBlur = 0
+        if (isActive) {
+          const pillPop = back(clamp((time - 0.25) / 0.4))
+          if (pillPop > 0) {
+            const ps = Math.max(10, Math.round(S * 0.024))
+            c.font = '800 ' + ps + 'px ' + family
+            const label = '发言中'
+            const dotR = ps * 0.22
+            const pillH = ps * 1.9
+            const pillW = c.measureText(label).width + ps * 1.6 + dotR * 2
+            const bx = px + pad
+            const by = py + pad
+            c.save()
+            c.translate(bx + pillW / 2, by + pillH / 2)
+            c.scale(pillPop, pillPop)
+            c.fillStyle = accent
+            c.beginPath()
+            c.roundRect(-pillW / 2, -pillH / 2, pillW, pillH, pillH / 2)
+            c.fill()
+            c.fillStyle = '#071018'
+            c.beginPath()
+            c.arc(-pillW / 2 + ps * 0.95, 0, dotR * (0.7 + 0.3 * Math.sin(time * 5)), 0, Math.PI * 2)
+            c.fill()
+            c.fillStyle = '#071018'
+            c.textAlign = 'left'
+            c.textBaseline = 'middle'
+            c.fillText(label, -pillW / 2 + ps * 1.45, ps * 0.04)
+            c.restore()
+          }
+          if (showWave) {
+            const bars = 4
+            const barW = Math.max(3, S * 0.006)
+            const barGap = Math.max(2, barW * 0.55)
+            const maxH = Math.max(12, S * 0.04)
+            const totalW = bars * barW + (bars - 1) * barGap
+            const wx = px + pw - pad - totalW
+            const wy = py + pad + maxH
+            c.save()
+            for (let b = 0; b < bars; b++) {
+              const wave = 0.35 + 0.65 * Math.abs(Math.sin(time * 5.2 + b * 1.35))
+              const bh = Math.max(barW, maxH * wave)
+              c.fillStyle = accent
+              c.beginPath()
+              c.roundRect(wx + b * (barW + barGap), wy - bh, barW, bh, barW / 2)
+              c.fill()
+            }
+            c.restore()
+          }
+        }
+        c.restore()
+      }
+      function hexA(hex, a) {
+        const s = String(hex || '#38bdf8').replace('#', '')
+        const full = s.length === 3 ? s.split('').map(function (ch) { return ch + ch }).join('') : s
+        const nn = parseInt(full, 16)
+        if (!isFinite(nn) || full.length !== 6) return 'rgba(56,189,248,' + a + ')'
+        return 'rgba(' + ((nn >> 16) & 255) + ',' + ((nn >> 8) & 255) + ',' + (nn & 255) + ',' + a + ')'
+      }
+    }
+  },
+  dispose() {},
+})
+`
+
+
 const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/album-card': { manifest: ALBUM_CARD_MANIFEST, code: ALBUM_CARD_CODE },
   'builtin/annotation-callout': { manifest: ANNOTATION_CALLOUT_MANIFEST, code: ANNOTATION_CALLOUT_CODE },
@@ -6981,6 +7867,7 @@ const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/donut-chart': { manifest: DONUT_CHART_MANIFEST, code: DONUT_CHART_CODE },
   'builtin/glass-card-three': { manifest: GLASS_CARD_MANIFEST, code: GLASS_CARD_CODE },
   'builtin/image-parallax': { manifest: IMAGE_PARALLAX_MANIFEST, code: IMAGE_PARALLAX_CODE },
+  'builtin/interview-split': { manifest: INTERVIEW_SPLIT_MANIFEST, code: INTERVIEW_SPLIT_CODE },
   'builtin/karaoke-caption': { manifest: KARAOKE_CAPTION_MANIFEST, code: KARAOKE_CAPTION_CODE },
   'builtin/kinetic-title': { manifest: KINETIC_TITLE_MANIFEST, code: KINETIC_TITLE_CODE },
   'builtin/kpi-dashboard': { manifest: KPI_DASHBOARD_MANIFEST, code: KPI_DASHBOARD_CODE },
@@ -6999,6 +7886,7 @@ const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/score-stars': { manifest: SCORE_STARS_MANIFEST, code: SCORE_STARS_CODE },
   'builtin/screen-mockup': { manifest: SCREEN_MOCKUP_MANIFEST, code: SCREEN_MOCKUP_CODE },
   'builtin/spec-table': { manifest: SPEC_TABLE_MANIFEST, code: SPEC_TABLE_CODE },
+  'builtin/timeline-events': { manifest: TIMELINE_EVENTS_MANIFEST, code: TIMELINE_EVENTS_CODE },
   'builtin/title-rise': { manifest: TITLE_RISE_MANIFEST, code: TITLE_RISE_CODE },
   'builtin/vlog-stamp': { manifest: VLOG_STAMP_MANIFEST, code: VLOG_STAMP_CODE },
   'builtin/waveform-visualizer': { manifest: WAVEFORM_VISUALIZER_MANIFEST, code: WAVEFORM_VISUALIZER_CODE },
