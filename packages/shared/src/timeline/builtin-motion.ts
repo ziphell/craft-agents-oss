@@ -5405,21 +5405,1585 @@ const PREVIZ_SHOT_CODE = `
 })()
 `
 
+const CTA_ENDCARD_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'avatar', label: '头像 / Logo（可选）', type: 'asset', default: '' },
+    { key: 'name', label: '账号名称', type: 'string', default: '蓝蝶工作室' },
+    { key: 'handle', label: '账号 ID', type: 'string', default: '@vivat_studio' },
+    { key: 'headline', label: '主文案', type: 'string', default: '关注我，下期更精彩' },
+    { key: 'cta', label: '按钮文案', type: 'string', default: '关注' },
+    { key: 'counts', label: '互动数据（每行 标签|数值）', type: 'multiline', default: '点赞|12.8w\n评论|3860\n分享|2.4w' },
+    { key: 'accent', label: '主色', type: 'color', default: '#fe2c55' },
+  ],
+  params: [
+    { key: 'showBackdrop', label: '显示暗色底板', type: 'boolean', default: true },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 4, step: 0.1, default: 1.2 },
+  ],
+}
+
+const CTA_ENDCARD_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    this.avatar = null
+    if (params.avatar && typeof host.loadImage === 'function') {
+      try { this.avatar = await host.loadImage(String(params.avatar)) } catch (_) { this.avatar = null }
+    }
+    const counts = []
+    const lines = String(params.counts ?? '').split(String.fromCharCode(10))
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      const parts = trimmed.split('|')
+      counts.push({ label: parts.length > 1 ? parts[0].trim() : '', value: parts.length > 1 ? parts.slice(1).join('|').trim() : trimmed })
+      if (counts.length >= 3) break
+    }
+    this.counts = counts
+  },
+  dispose() {
+    if (this.avatar && typeof this.avatar.close === 'function') this.avatar.close()
+    this.avatar = null
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    const back = function (t) {
+      if (t <= 0) return 0
+      if (t >= 1) return 1
+      const c1 = 1.70158
+      const c3 = c1 + 1
+      return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+    }
+    ctx.clearRect(0, 0, W, H)
+    const S = Math.min(W, H)
+    const accent = String(p.accent ?? '#fe2c55')
+    const duration = Math.max(0.2, Number(p.duration ?? 1.2))
+    const name = String(p.name ?? '')
+    const handle = String(p.handle ?? '')
+    const headline = String(p.headline ?? '')
+    const cta = String(p.cta ?? '关注')
+    const counts = this.counts ?? []
+    const inAlpha = easeOut(clamp(time / 0.4))
+    const r = S * 0.088
+    const nameSize = Math.max(16, Math.round(S * 0.044))
+    const handleSize = Math.max(11, Math.round(S * 0.027))
+    const countSize = Math.max(11, Math.round(S * 0.026))
+    const btnH = Math.max(30, Math.round(S * 0.085))
+    const btnFont = Math.max(14, Math.round(S * 0.036))
+    let headSize = Math.max(20, Math.round(S * 0.06))
+    ctx.font = '800 ' + headSize + 'px ' + family
+    const maxHeadW = Math.min(W * 0.76, H * 1.1)
+    while (headSize > 15 && ctx.measureText(headline).width > maxHeadW) {
+      headSize = Math.round(headSize * 0.94)
+      ctx.font = '800 ' + headSize + 'px ' + family
+    }
+    ctx.font = '700 ' + btnFont + 'px ' + family
+    const btnW = Math.max(S * 0.3, ctx.measureText(cta).width + btnH * 1.5)
+    const countsH = counts.length > 0 ? countSize * 1.8 : 0
+    const blockH = r * 2 + S * 0.025 + nameSize * 1.25 + handleSize * 1.5 + S * 0.035 + headSize * 1.2 + S * 0.04 + btnH + (counts.length > 0 ? S * 0.04 + countsH : 0)
+    const cardW = Math.min(W * 0.86, H * 1.12)
+    const padY = S * 0.075
+    const cardH = blockH + padY * 2
+    const cardX = (W - cardW) / 2
+    const cardY = (H - cardH) / 2
+    const pop = back(clamp(time / 0.5))
+    ctx.save()
+    ctx.globalAlpha = inAlpha
+    if (p.showBackdrop !== false) {
+      ctx.save()
+      ctx.translate(W / 2, H / 2)
+      ctx.scale(0.96 + 0.04 * pop, 0.96 + 0.04 * pop)
+      ctx.translate(-W / 2, -H / 2)
+      const bg = ctx.createLinearGradient(0, cardY, 0, cardY + cardH)
+      bg.addColorStop(0, 'rgba(15,22,38,0.94)')
+      bg.addColorStop(1, 'rgba(8,12,24,0.96)')
+      ctx.fillStyle = bg
+      ctx.shadowColor = 'rgba(0,0,0,0.45)'
+      ctx.shadowBlur = S * 0.05
+      ctx.shadowOffsetY = S * 0.015
+      ctx.beginPath()
+      ctx.roundRect(cardX, cardY, cardW, cardH, S * 0.05)
+      ctx.fill()
+      ctx.shadowColor = 'transparent'
+      ctx.shadowBlur = 0
+      ctx.shadowOffsetY = 0
+      ctx.lineWidth = Math.max(1, S * 0.002)
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)'
+      ctx.stroke()
+      const glow = ctx.createRadialGradient(W / 2, cardY + padY + r, 0, W / 2, cardY + padY + r, r * 3.4)
+      glow.addColorStop(0, hexA(accent, 0.28))
+      glow.addColorStop(1, hexA(accent, 0))
+      ctx.fillStyle = glow
+      ctx.fillRect(cardX, cardY, cardW, Math.min(cardH, r * 7))
+      ctx.restore()
+    }
+    let y = cardY + padY
+    const cx = W / 2
+    const avatarCy = y + r
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(cx, avatarCy, r, 0, Math.PI * 2)
+    ctx.closePath()
+    ctx.clip()
+    const grad = ctx.createLinearGradient(cx - r, avatarCy - r, cx + r, avatarCy + r)
+    grad.addColorStop(0, accent)
+    grad.addColorStop(1, 'rgba(15,23,42,0.9)')
+    ctx.fillStyle = grad
+    ctx.fillRect(cx - r, avatarCy - r, r * 2, r * 2)
+    if (this.avatar) {
+      const fit = Math.max((r * 2) / this.avatar.width, (r * 2) / this.avatar.height)
+      const dw = this.avatar.width * fit
+      const dh = this.avatar.height * fit
+      ctx.drawImage(this.avatar, cx - dw / 2, avatarCy - dh / 2, dw, dh)
+    } else {
+      const initial = (name || 'V').trim().charAt(0) || 'V'
+      ctx.font = '800 ' + Math.round(r * 0.95) + 'px ' + family
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(initial, cx, avatarCy + r * 0.04)
+    }
+    ctx.restore()
+    ctx.lineWidth = Math.max(2, S * 0.006)
+    ctx.strokeStyle = accent
+    ctx.beginPath()
+    ctx.arc(cx, avatarCy, r + S * 0.008, 0, Math.PI * 2)
+    ctx.stroke()
+    y += r * 2 + S * 0.025
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.font = '800 ' + nameSize + 'px ' + family
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(name, cx, y + nameSize * 0.62)
+    y += nameSize * 1.25
+    ctx.font = '600 ' + handleSize + 'px ' + family
+    ctx.fillStyle = 'rgba(255,255,255,0.62)'
+    ctx.fillText(handle, cx, y + handleSize * 0.62)
+    y += handleSize * 1.5 + S * 0.035
+    ctx.font = '800 ' + headSize + 'px ' + family
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(headline, cx, y + headSize * 0.62)
+    y += headSize * 1.2 + S * 0.04
+    const press = clamp((time - 0.85) / 0.26)
+    const pressed = press >= 1
+    const pressScale = 1 - 0.07 * Math.sin(Math.PI * press)
+    const btnPop = back(clamp((time - 0.28) / 0.45))
+    const btnCx = cx
+    const btnCy = y + btnH / 2
+    const label = pressed ? '已关注' : cta
+    ctx.save()
+    ctx.translate(btnCx, btnCy)
+    ctx.scale(pressScale * btnPop, pressScale * btnPop)
+    if (pressed) {
+      const ring = clamp((time - 1.08) / 0.55)
+      if (ring < 1) {
+        ctx.strokeStyle = hexA(accent, (1 - ring) * 0.55)
+        ctx.lineWidth = Math.max(2, S * 0.006)
+        ctx.beginPath()
+        ctx.roundRect(-btnW / 2 - ring * btnH * 0.6, -btnH / 2 - ring * btnH * 0.45, btnW + ring * btnH * 1.2, btnH + ring * btnH * 0.9, btnH * 0.5)
+        ctx.stroke()
+      }
+    }
+    ctx.fillStyle = accent
+    ctx.beginPath()
+    ctx.roundRect(-btnW / 2, -btnH / 2, btnW, btnH, btnH / 2)
+    ctx.fill()
+    ctx.font = '800 ' + btnFont + 'px ' + family
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    const iconSize = btnFont * 0.62
+    const labelW = ctx.measureText(label).width
+    const contentW = iconSize * 1.5 + labelW
+    const startX = -contentW / 2
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(label, startX + iconSize * 1.5, btnFont * 0.04)
+    ctx.strokeStyle = '#ffffff'
+    ctx.lineWidth = Math.max(2, iconSize * 0.24)
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    ctx.beginPath()
+    if (!pressed) {
+      ctx.moveTo(startX + iconSize * 0.5, 0)
+      ctx.lineTo(startX + iconSize * 1.35, 0)
+      ctx.moveTo(startX + iconSize * 0.925, -iconSize * 0.42)
+      ctx.lineTo(startX + iconSize * 1.35, 0)
+      ctx.lineTo(startX + iconSize * 0.925, iconSize * 0.42)
+    } else {
+      ctx.moveTo(startX, 0)
+      ctx.lineTo(startX + iconSize * 0.38, iconSize * 0.36)
+      ctx.lineTo(startX + iconSize * 1.1, -iconSize * 0.36)
+    }
+    ctx.stroke()
+    ctx.restore()
+    y += btnH
+    if (counts.length > 0) {
+      y += S * 0.04
+      const slotW = Math.min(cardW * 0.8, S * 1.15) / counts.length
+      const startX = cx - (slotW * counts.length) / 2
+      for (let i = 0; i < counts.length; i++) {
+        const item = counts[i]
+        const itemProg = easeOut(clamp((time - 0.5 - i * 0.1) / 0.45))
+        if (itemProg <= 0) continue
+        const ix = startX + slotW * i + slotW / 2
+        const iconR = countSize * 0.62
+        ctx.save()
+        ctx.globalAlpha = inAlpha * itemProg
+        ctx.translate(ix, y + countSize * 0.8 + (1 - itemProg) * S * 0.02)
+        drawIcon(ctx, i, -countSize * 1.95, 0, iconR, accent)
+        ctx.font = '700 ' + countSize + 'px ' + family
+        ctx.fillStyle = '#ffffff'
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(item.value, -countSize * 0.9, 0)
+        if (item.label) {
+          ctx.font = '500 ' + Math.round(countSize * 0.78) + 'px ' + family
+          ctx.fillStyle = 'rgba(255,255,255,0.52)'
+          ctx.textAlign = 'center'
+          ctx.fillText(item.label, 0, countSize * 1.25)
+        }
+        ctx.restore()
+      }
+    }
+    ctx.restore()
+    function drawIcon(c, idx, x, y2, rad, color) {
+      c.save()
+      c.translate(x, y2)
+      c.fillStyle = hexA(color, 0.22)
+      c.beginPath()
+      c.arc(0, 0, rad * 1.35, 0, Math.PI * 2)
+      c.fill()
+      c.fillStyle = color
+      c.strokeStyle = color
+      c.lineWidth = Math.max(1.5, rad * 0.18)
+      if (idx % 3 === 0) {
+        const s = rad * 0.72
+        c.beginPath()
+        c.moveTo(0, s * 0.85)
+        c.bezierCurveTo(-s * 1.35, -s * 0.05, -s * 0.62, -s * 1.18, 0, -s * 0.4)
+        c.bezierCurveTo(s * 0.62, -s * 1.18, s * 1.35, -s * 0.05, 0, s * 0.85)
+        c.fill()
+      } else if (idx % 3 === 1) {
+        const s = rad * 0.72
+        c.beginPath()
+        c.roundRect(-s, -s * 0.82, s * 2, s * 1.45, s * 0.45)
+        c.fill()
+        c.beginPath()
+        c.moveTo(-s * 0.45, s * 0.55)
+        c.lineTo(-s * 0.55, s * 1.12)
+        c.lineTo(s * 0.12, s * 0.62)
+        c.closePath()
+        c.fill()
+        c.fillStyle = 'rgba(0,0,0,0.35)'
+        c.beginPath()
+        c.arc(-s * 0.42, 0, s * 0.13, 0, Math.PI * 2)
+        c.arc(0, 0, s * 0.13, 0, Math.PI * 2)
+        c.arc(s * 0.42, 0, s * 0.13, 0, Math.PI * 2)
+        c.fill()
+      } else {
+        const s = rad * 0.74
+        c.beginPath()
+        c.moveTo(-s * 0.75, -s * 0.75)
+        c.lineTo(s * 0.85, 0)
+        c.lineTo(-s * 0.75, s * 0.75)
+        c.lineTo(-s * 0.28, 0)
+        c.closePath()
+        c.fill()
+      }
+      c.restore()
+    }
+    function hexA(hex, alpha) {
+      const s = String(hex || '#fe2c55').replace('#', '')
+      const full = s.length === 3 ? s.split('').map(function (c) { return c + c }).join('') : s
+      const n = parseInt(full, 16)
+      if (!isFinite(n) || full.length !== 6) return 'rgba(254,44,85,' + alpha + ')'
+      const rr = (n >> 16) & 255
+      const gg = (n >> 8) & 255
+      const bb = n & 255
+      return 'rgba(' + rr + ',' + gg + ',' + bb + ',' + alpha + ')'
+    }
+  },
+  dispose() {},
+})
+`
+
+const COMMENT_CARD_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'avatar', label: '头像（可选）', type: 'asset', default: '' },
+    { key: 'name', label: '昵称', type: 'string', default: '@小蓝同学' },
+    { key: 'text', label: '评论内容', type: 'multiline', default: '这期真的讲透了，已收藏！' },
+    { key: 'meta', label: '时间 / 来源', type: 'string', default: '2小时前 · 回复' },
+    { key: 'likes', label: '点赞数', type: 'string', default: '1.2w' },
+    { key: 'reply', label: '作者回复（可选）', type: 'multiline', default: '谢谢支持～下期见' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'style', label: '主题', type: 'enum', options: ['dark', 'light'], default: 'dark' },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 4, step: 0.1, default: 1 },
+    { key: 'showLikes', label: '显示点赞', type: 'boolean', default: true },
+    { key: 'showReply', label: '显示作者回复', type: 'boolean', default: true },
+  ],
+}
+
+const COMMENT_CARD_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    this.avatar = null
+    if (params.avatar && typeof host.loadImage === 'function') {
+      try { this.avatar = await host.loadImage(String(params.avatar)) } catch (_) { this.avatar = null }
+    }
+  },
+  dispose() {
+    if (this.avatar && typeof this.avatar.close === 'function') this.avatar.close()
+    this.avatar = null
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const S = Math.min(W, H)
+    const accent = String(p.accent ?? '#38bdf8')
+    const light = String(p.style ?? 'dark') === 'light'
+    const duration = Math.max(0.2, Number(p.duration ?? 1))
+    const cardW = Math.min(W * 0.88, H * 1.12)
+    const pad = cardW * 0.045
+    const name = String(p.name ?? '')
+    const text = String(p.text ?? '')
+    const meta = String(p.meta ?? '')
+    const likes = String(p.likes ?? '')
+    const reply = p.showReply === false ? '' : String(p.reply ?? '').trim()
+    const showLikes = p.showLikes !== false
+    const avatarSize = Math.max(34, Math.min(cardW * 0.115, S * 0.1))
+    const textSize = Math.max(14, Math.round(Math.min(cardW * 0.052, S * 0.034)))
+    const nameSize = Math.max(13, Math.round(textSize * 0.95))
+    const metaSize = Math.max(10, Math.round(textSize * 0.76))
+    const lineH = Math.round(textSize * 1.46)
+    const textX = pad + avatarSize + pad * 0.7
+    const innerW = cardW - pad * 2
+    const textW = cardW - textX - pad
+    ctx.font = '500 ' + textSize + 'px ' + family
+    const textLines = wrapLines(ctx, text, textW, 5)
+    const replySize = Math.max(12, Math.round(textSize * 0.88))
+    const replyLineH = Math.round(replySize * 1.42)
+    const replyPad = replySize * 0.85
+    let replyLines = []
+    if (reply) {
+      ctx.font = '500 ' + replySize + 'px ' + family
+      replyLines = wrapLines(ctx, reply, innerW - replyPad * 2 - replySize * 0.8, 3)
+    }
+    const headerH = avatarSize
+    const textH = textLines.length * lineH
+    const likeH = showLikes && likes ? Math.round(metaSize * 2.4) : 0
+    const replyH = replyLines.length > 0 ? replyPad * 2 + replyLines.length * replyLineH + metaSize * 1.25 : 0
+    const gap1 = S * 0.016
+    const gap2 = S * 0.018
+    const cardH = pad + headerH + gap1 + textH + gap2 + likeH + (replyLines.length > 0 ? gap2 + replyH : 0) + pad
+    const cardX = (W - cardW) / 2
+    const cardY = (H - cardH) / 2
+    const enter = easeOut(clamp(time / duration))
+    const alpha = easeOut(clamp(time / 0.35))
+    ctx.save()
+    ctx.globalAlpha = alpha
+    ctx.translate(0, (1 - enter) * S * 0.055)
+    ctx.shadowColor = light ? 'rgba(15,23,42,0.18)' : 'rgba(0,0,0,0.45)'
+    ctx.shadowBlur = S * 0.04
+    ctx.shadowOffsetY = S * 0.012
+    ctx.fillStyle = light ? 'rgba(255,255,255,0.96)' : 'rgba(17,24,39,0.93)'
+    ctx.beginPath()
+    ctx.roundRect(cardX, cardY, cardW, cardH, S * 0.035)
+    ctx.fill()
+    ctx.shadowColor = 'transparent'
+    ctx.shadowBlur = 0
+    ctx.shadowOffsetY = 0
+    ctx.lineWidth = Math.max(1, S * 0.0016)
+    ctx.strokeStyle = light ? 'rgba(15,23,42,0.1)' : 'rgba(255,255,255,0.12)'
+    ctx.stroke()
+    const ax = cardX + pad
+    const ay = cardY + pad
+    ctx.save()
+    ctx.beginPath()
+    ctx.arc(ax + avatarSize / 2, ay + avatarSize / 2, avatarSize / 2, 0, Math.PI * 2)
+    ctx.clip()
+    const grad = ctx.createLinearGradient(ax, ay, ax + avatarSize, ay + avatarSize)
+    grad.addColorStop(0, accent)
+    grad.addColorStop(1, 'rgba(15,23,42,0.8)')
+    ctx.fillStyle = grad
+    ctx.fillRect(ax, ay, avatarSize, avatarSize)
+    if (this.avatar) {
+      const fit = Math.max(avatarSize / this.avatar.width, avatarSize / this.avatar.height)
+      const dw = this.avatar.width * fit
+      const dh = this.avatar.height * fit
+      ctx.drawImage(this.avatar, ax + (avatarSize - dw) / 2, ay + (avatarSize - dh) / 2, dw, dh)
+    } else {
+      const initial = (name.replace('@', '') || 'U').trim().charAt(0) || 'U'
+      ctx.font = '800 ' + Math.round(avatarSize * 0.46) + 'px ' + family
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(initial, ax + avatarSize / 2, ay + avatarSize / 2 + avatarSize * 0.02)
+    }
+    ctx.restore()
+    const nx = ax + avatarSize + pad * 0.65
+    ctx.font = '700 ' + nameSize + 'px ' + family
+    ctx.fillStyle = light ? '#0f172a' : '#ffffff'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(name, nx, ay + avatarSize * 0.33)
+    ctx.font = '500 ' + metaSize + 'px ' + family
+    ctx.fillStyle = light ? 'rgba(15,23,42,0.55)' : 'rgba(255,255,255,0.55)'
+    ctx.fillText(meta, nx, ay + avatarSize * 0.72)
+    if (showLikes && likes) {
+      const lx = cardX + cardW - pad
+      const ly = ay + avatarSize * 0.36
+      ctx.font = '600 ' + Math.round(metaSize * 1.05) + 'px ' + family
+      ctx.textAlign = 'right'
+      ctx.fillStyle = light ? 'rgba(15,23,42,0.62)' : 'rgba(255,255,255,0.72)'
+      ctx.fillText(likes, lx, ly)
+      const likesW = ctx.measureText(likes).width
+      const hx = lx - likesW - metaSize * 0.72
+      const beat = 1 + 0.14 * Math.sin(Math.PI * clamp((time - 0.75) / 0.4))
+      ctx.save()
+      ctx.translate(hx, ly)
+      ctx.scale(beat, beat)
+      ctx.fillStyle = accent
+      const hs = metaSize * 0.62
+      ctx.beginPath()
+      ctx.moveTo(0, hs * 0.9)
+      ctx.bezierCurveTo(-hs * 1.45, -hs * 0.05, -hs * 0.68, -hs * 1.2, 0, -hs * 0.42)
+      ctx.bezierCurveTo(hs * 0.68, -hs * 1.2, hs * 1.45, -hs * 0.05, 0, hs * 0.9)
+      ctx.fill()
+      ctx.restore()
+    }
+    let y = ay + headerH + gap1
+    ctx.font = '500 ' + textSize + 'px ' + family
+    ctx.fillStyle = light ? '#0f172a' : '#ffffff'
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    const textAlpha = easeOut(clamp((time - 0.12) / 0.45))
+    ctx.globalAlpha = alpha * textAlpha
+    for (let i = 0; i < textLines.length; i++) {
+      ctx.fillText(textLines[i], ax + textX, y + lineH * i + lineH * 0.5)
+    }
+    y += textH
+    ctx.globalAlpha = alpha
+    if (showLikes && likes) {
+      y += gap2
+      const rowY = y + likeH * 0.5
+      ctx.font = '500 ' + Math.round(metaSize * 0.95) + 'px ' + family
+      ctx.fillStyle = light ? 'rgba(15,23,42,0.45)' : 'rgba(255,255,255,0.45)'
+      ctx.textAlign = 'left'
+      ctx.fillText('♡  ' + likes + ' 人赞过', ax, rowY)
+      ctx.fillStyle = light ? 'rgba(15,23,42,0.35)' : 'rgba(255,255,255,0.35)'
+      ctx.textAlign = 'right'
+      ctx.fillText('回复', ax + innerW, rowY)
+      ctx.textAlign = 'left'
+      y += likeH
+    }
+    if (replyLines.length > 0) {
+      y += gap2
+      const rx = ax
+      const rw = innerW
+      const rh = replyH
+      ctx.fillStyle = hexA(accent, light ? 0.1 : 0.14)
+      ctx.beginPath()
+      ctx.roundRect(rx, y, rw, rh, S * 0.02)
+      ctx.fill()
+      ctx.fillStyle = accent
+      ctx.beginPath()
+      ctx.roundRect(rx, y + replyPad * 0.6, Math.max(3, S * 0.0035), rh - replyPad * 1.2, S * 0.002)
+      ctx.fill()
+      ctx.font = '700 ' + Math.round(metaSize * 0.98) + 'px ' + family
+      ctx.fillStyle = accent
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('作者回复', rx + replyPad, y + replyPad * 0.7)
+      const rAlpha = easeOut(clamp((time - 0.45) / 0.45))
+      ctx.save()
+      ctx.globalAlpha = alpha * rAlpha
+      ctx.font = '500 ' + replySize + 'px ' + family
+      ctx.fillStyle = light ? 'rgba(15,23,42,0.82)' : 'rgba(255,255,255,0.88)'
+      const ry = y + replyPad * 1.35 + metaSize * 0.9
+      for (let i = 0; i < replyLines.length; i++) {
+        ctx.fillText(replyLines[i], rx + replyPad + replySize * 0.25, ry + i * replyLineH + replyLineH * 0.3)
+      }
+      ctx.restore()
+    }
+    ctx.restore()
+    function wrapLines(c, raw, maxW, maxLines) {
+      const out = []
+      const paragraphs = String(raw ?? '').split(String.fromCharCode(10))
+      for (let pi = 0; pi < paragraphs.length; pi++) {
+        const para = paragraphs[pi].trim()
+        if (!para) continue
+        let line = ''
+        for (let i = 0; i < para.length; i++) {
+          const ch = para[i]
+          const test = line + ch
+          if (c.measureText(test).width > maxW && line) {
+            out.push(line)
+            line = ch
+            if (out.length >= maxLines) break
+          } else {
+            line = test
+          }
+        }
+        if (out.length >= maxLines) break
+        if (line) out.push(line)
+        if (out.length >= maxLines) break
+      }
+      if (out.length === maxLines) {
+        const joined = out.join('')
+        const totalLen = stripWs(String(raw ?? '')).length
+        if (stripWs(joined).length < totalLen) {
+          let last = out[out.length - 1]
+          while (last.length > 1 && c.measureText(last + '…').width > maxW) last = last.slice(0, -1)
+          out[out.length - 1] = last + '…'
+        }
+      }
+      return out
+    }
+    function stripWs(str) {
+      let o = ''
+      for (let i = 0; i < str.length; i++) {
+        if (str.charCodeAt(i) > 32) o += str.charAt(i)
+      }
+      return o
+    }
+    function hexA(hex, a) {
+      const s = String(hex || '#38bdf8').replace('#', '')
+      const full = s.length === 3 ? s.split('').map(function (c) { return c + c }).join('') : s
+      const n = parseInt(full, 16)
+      if (!isFinite(n) || full.length !== 6) return 'rgba(56,189,248,' + a + ')'
+      return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'
+    }
+  },
+  dispose() {},
+})
+`
+
+const CHAPTER_CARD_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'background', label: '背景图（可选）', type: 'asset', default: '' },
+    { key: 'chapter', label: '章节标签', type: 'string', default: '第 01 章' },
+    { key: 'title', label: '章节标题', type: 'string', default: '从零开始' },
+    { key: 'subtitle', label: '副标题', type: 'string', default: '先看清问题，再动手解决' },
+    { key: 'points', label: '回顾 / 要点（每行一条，可选）', type: 'multiline', default: '上一期：为什么总是三分钟热度\n本期看点：把目标拆到每天能完成' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'align', label: '对齐', type: 'enum', options: ['left', 'center'], default: 'left' },
+    { key: 'dim', label: '背景压暗', type: 'number', min: 0, max: 0.85, step: 0.05, default: 0.5 },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 4, step: 0.1, default: 1.2 },
+  ],
+}
+
+const CHAPTER_CARD_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    this.bg = null
+    if (params.background && typeof host.loadImage === 'function') {
+      try { this.bg = await host.loadImage(String(params.background)) } catch (_) { this.bg = null }
+    }
+    const points = []
+    const lines = String(params.points ?? '').split(String.fromCharCode(10))
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      points.push(trimmed)
+      if (points.length >= 4) break
+    }
+    this.points = points
+  },
+  dispose() {
+    if (this.bg && typeof this.bg.close === 'function') this.bg.close()
+    this.bg = null
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const S = Math.min(W, H)
+    const accent = String(p.accent ?? '#38bdf8')
+    const center = String(p.align ?? 'left') === 'center'
+    const duration = Math.max(0.2, Number(p.duration ?? 1.2))
+    const dim = Math.max(0, Math.min(0.85, Number(p.dim ?? 0.5)))
+    const chapter = String(p.chapter ?? '')
+    const title = String(p.title ?? '')
+    const subtitle = String(p.subtitle ?? '')
+    const points = this.points ?? []
+    const enter = easeOut(clamp(time / duration))
+    if (this.bg) {
+      const zoom = 1.06 - 0.06 * easeOut(clamp(time / 6))
+      const fit = Math.max(W / this.bg.width, H / this.bg.height) * zoom
+      const dw = this.bg.width * fit
+      const dh = this.bg.height * fit
+      ctx.save()
+      ctx.drawImage(this.bg, (W - dw) / 2, (H - dh) / 2, dw, dh)
+      ctx.fillStyle = 'rgba(3,7,18,' + dim + ')'
+      ctx.fillRect(0, 0, W, H)
+      const shade = ctx.createLinearGradient(0, 0, W, H)
+      shade.addColorStop(0, 'rgba(3,7,18,0.55)')
+      shade.addColorStop(0.55, 'rgba(3,7,18,0.12)')
+      shade.addColorStop(1, 'rgba(3,7,18,0.65)')
+      ctx.fillStyle = shade
+      ctx.fillRect(0, 0, W, H)
+      ctx.restore()
+    }
+    const margin = W * 0.09
+    const maxW = W - margin * 2
+    const eyebrowSize = Math.max(14, Math.round(S * 0.03))
+    const subSize = Math.max(13, Math.round(S * 0.036))
+    const pointSize = Math.max(12, Math.round(S * 0.031))
+    let titleSize = Math.max(28, Math.round(S * 0.12))
+    ctx.font = '900 ' + titleSize + 'px ' + family
+    const titleLines = []
+    const rawTitleLines = title.split(String.fromCharCode(10))
+    for (const raw of rawTitleLines) {
+      const t = raw.trim()
+      if (t) titleLines.push(t)
+    }
+    if (titleLines.length === 0) titleLines.push('')
+    while (titleSize > 18) {
+      ctx.font = '900 ' + titleSize + 'px ' + family
+      let widest = 0
+      for (const line of titleLines) widest = Math.max(widest, ctx.measureText(line).width)
+      if (widest <= maxW) break
+      titleSize = Math.round(titleSize * 0.94)
+    }
+    const titleLineH = Math.round(titleSize * 1.16)
+    const eyebrowH = eyebrowSize * 1.3
+    const subH = subtitle ? subSize * 1.6 : 0
+    const barH = Math.max(4, S * 0.006)
+    const pointsH = points.length > 0 ? S * 0.035 + points.length * pointSize * 2.1 : 0
+    const totalH = barH + S * 0.025 + eyebrowH + S * 0.012 + titleLineH * titleLines.length + S * 0.02 + subH + pointsH
+    let y = (H - totalH) / 2
+    const anchorX = center ? W / 2 : margin
+    ctx.textAlign = center ? 'center' : 'left'
+    ctx.textBaseline = 'middle'
+    ctx.save()
+    ctx.globalAlpha = easeOut(clamp(time / 0.35))
+    const barW = (S * 0.1) * easeOut(clamp(time / 0.45))
+    ctx.fillStyle = accent
+    ctx.beginPath()
+    ctx.roundRect(center ? anchorX - barW / 2 : anchorX, y, barW, barH, barH / 2)
+    ctx.fill()
+    y += barH + S * 0.025
+    ctx.font = '700 ' + eyebrowSize + 'px ' + family
+    ctx.fillStyle = accent
+    ctx.fillText(chapter, anchorX, y + eyebrowH * 0.45)
+    y += eyebrowH + S * 0.012
+    ctx.save()
+    ctx.globalAlpha = easeOut(clamp((time - 0.1) / 0.5))
+    ctx.font = '900 ' + titleSize + 'px ' + family
+    ctx.fillStyle = '#ffffff'
+    ctx.shadowColor = 'rgba(0,0,0,0.45)'
+    ctx.shadowBlur = S * 0.03
+    ctx.shadowOffsetY = S * 0.01
+    for (let i = 0; i < titleLines.length; i++) {
+      const lp = easeOut(clamp((time - 0.08 - i * 0.08) / 0.5))
+      ctx.save()
+      ctx.globalAlpha = ctx.globalAlpha * lp
+      ctx.fillText(titleLines[i], anchorX, y + titleLineH * i + titleLineH * 0.5 + (1 - lp) * S * 0.025)
+      ctx.restore()
+    }
+    ctx.restore()
+    y += titleLineH * titleLines.length + S * 0.02
+    if (subtitle) {
+      const sp = easeOut(clamp((time - 0.35) / 0.45))
+      ctx.save()
+      ctx.globalAlpha = sp
+      ctx.font = '500 ' + subSize + 'px ' + family
+      ctx.fillStyle = 'rgba(255,255,255,0.82)'
+      ctx.shadowColor = 'rgba(0,0,0,0.4)'
+      ctx.shadowBlur = S * 0.02
+      ctx.fillText(subtitle, anchorX, y + subH * 0.4)
+      ctx.restore()
+      y += subH
+    }
+    if (points.length > 0) {
+      y += S * 0.035
+      const dotR = Math.max(3, pointSize * 0.24)
+      const rowH = pointSize * 2.1
+      for (let i = 0; i < points.length; i++) {
+        const pp = easeOut(clamp((time - 0.5 - i * 0.12) / 0.45))
+        if (pp <= 0) continue
+        ctx.save()
+        ctx.globalAlpha = pp
+        const baseY = y + i * rowH + (1 - pp) * S * 0.015
+        let tx = anchorX
+        if (center) {
+          ctx.font = '500 ' + pointSize + 'px ' + family
+          const tw = ctx.measureText(points[i]).width
+          ctx.fillStyle = accent
+          ctx.beginPath()
+          ctx.arc(anchorX - tw / 2 - dotR * 2.2, baseY, dotR, 0, Math.PI * 2)
+          ctx.fill()
+          tx = anchorX
+        } else {
+          ctx.fillStyle = accent
+          ctx.beginPath()
+          ctx.arc(anchorX + dotR * 1.2, baseY, dotR, 0, Math.PI * 2)
+          ctx.fill()
+          tx = anchorX + dotR * 1.2 + pointSize * 1.1
+        }
+        ctx.font = '500 ' + pointSize + 'px ' + family
+        ctx.fillStyle = 'rgba(255,255,255,0.86)'
+        ctx.shadowColor = 'rgba(0,0,0,0.35)'
+        ctx.shadowBlur = S * 0.015
+        ctx.fillText(points[i], tx, baseY)
+        ctx.restore()
+      }
+    }
+    ctx.restore()
+  },
+  dispose() {},
+})
+`
+
+const SPEC_TABLE_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'title', label: '标题', type: 'string', default: '核心参数' },
+    { key: 'columns', label: '表头（列用 | 分隔）', type: 'string', default: '项目|标准版|Pro' },
+    { key: 'rows', label: '数据（每行 项目|值1|值2...）', type: 'multiline', default: '屏幕|6.1 英寸|6.7 英寸\n芯片|A18|A18 Pro\n续航|22 小时|29 小时\n起售价|¥5999|¥7999' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'highlightColumn', label: '高亮列（0 不高亮，列号从 1 起）', type: 'number', min: 0, max: 4, step: 1, default: 3 },
+    { key: 'zebra', label: '斑马纹', type: 'boolean', default: true },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 6, step: 0.1, default: 1.6 },
+  ],
+}
+
+const SPEC_TABLE_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    const columns = []
+    const heads = String(params.columns ?? '').split('|')
+    for (const raw of heads) {
+      const t = raw.trim()
+      if (t) columns.push(t)
+    }
+    const rows = []
+    const lines = String(params.rows ?? '').split(String.fromCharCode(10))
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      const cells = trimmed.split('|')
+      for (let i = 0; i < cells.length; i++) cells[i] = cells[i].trim()
+      rows.push(cells)
+      if (rows.length >= 8) break
+    }
+    if (columns.length === 0 && rows.length > 0) {
+      for (let i = 0; i < rows[0].length; i++) columns.push(i === 0 ? '项目' : '')
+    }
+    let nCols = columns.length
+    for (const r of rows) nCols = Math.max(nCols, r.length)
+    while (columns.length < nCols) columns.push('')
+    this.columns = columns
+    this.rows = rows
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const S = Math.min(W, H)
+    const accent = String(p.accent ?? '#38bdf8')
+    const duration = Math.max(0.2, Number(p.duration ?? 1.6))
+    const columns = this.columns || []
+    const rows = this.rows || []
+    if (columns.length === 0) return
+    const nCols = columns.length
+    const nRows = rows.length
+    const title = String(p.title ?? '').trim()
+    const highlight = Math.max(0, Math.min(nCols, Math.round(Number(p.highlightColumn ?? 0))))
+    const zebra = p.zebra !== false
+    const tableW = Math.min(W * 0.86, H * 1.42)
+    const tableX = (W - tableW) / 2
+    const titleSize = Math.max(18, Math.round(Math.min(S * 0.06, tableW * 0.075)))
+    const padX = tableW * 0.045
+    const colW = new Array(nCols)
+    const firstW = nCols <= 2 ? tableW * 0.42 : tableW * 0.34
+    colW[0] = firstW
+    if (nCols > 1) {
+      const rest = (tableW - firstW) / (nCols - 1)
+      for (let c = 1; c < nCols; c++) colW[c] = rest
+    }
+    let rowH = S * 0.075
+    const available = H * 0.8 - (title ? titleSize * 2 : 0)
+    rowH = Math.max(22, Math.min(rowH, available / (nRows + 1.1)))
+    const headerH = rowH * 0.92
+    const tableH = headerH + nRows * rowH
+    const blockH = (title ? titleSize * 2 : 0) + tableH
+    let y0 = (H - blockH) / 2
+    ctx.save()
+    ctx.globalAlpha = easeOut(clamp(time / 0.35))
+    if (title) {
+      ctx.font = '800 ' + titleSize + 'px ' + family
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.shadowColor = 'rgba(0,0,0,0.35)'
+      ctx.shadowBlur = S * 0.02
+      ctx.fillText(title, tableX, y0 + titleSize * 0.55)
+      ctx.shadowColor = 'transparent'
+      ctx.shadowBlur = 0
+      const under = easeOut(clamp(time / 0.55))
+      ctx.fillStyle = accent
+      ctx.beginPath()
+      ctx.roundRect(tableX, y0 + titleSize * 1.15, titleSize * 1.9 * under, Math.max(3, titleSize * 0.12), titleSize * 0.06)
+      ctx.fill()
+      y0 += titleSize * 2
+    }
+    ctx.save()
+    ctx.shadowColor = 'rgba(0,0,0,0.45)'
+    ctx.shadowBlur = S * 0.045
+    ctx.shadowOffsetY = S * 0.015
+    ctx.fillStyle = 'rgba(12,17,30,0.9)'
+    ctx.beginPath()
+    ctx.roundRect(tableX, y0, tableW, tableH, S * 0.03)
+    ctx.fill()
+    ctx.restore()
+    ctx.save()
+    ctx.beginPath()
+    ctx.roundRect(tableX, y0, tableW, tableH, S * 0.03)
+    ctx.clip()
+    if (highlight > 0) {
+      let hx = tableX
+      for (let c = 0; c < highlight - 1; c++) hx += colW[c]
+      ctx.fillStyle = hexA(accent, 0.11)
+      ctx.fillRect(hx, y0, colW[highlight - 1], tableH)
+    }
+    const headerAlpha = easeOut(clamp((time - 0.1) / 0.4))
+    ctx.globalAlpha = headerAlpha
+    ctx.fillStyle = 'rgba(255,255,255,0.055)'
+    ctx.fillRect(tableX, y0, tableW, headerH)
+    for (let c = 0; c < nCols; c++) {
+      const cw = colW[c]
+      let cx = tableX
+      for (let k = 0; k < c; k++) cx += colW[k]
+      const isHi = highlight > 0 && c === highlight - 1
+      const center = c > 0
+      let fs = Math.max(11, Math.round(Math.min(S * 0.029, headerH * 0.42)))
+      ctx.font = (isHi ? '800 ' : '700 ') + fs + 'px ' + family
+      const maxW0 = cw - padX * 1.4
+      while (fs > 9 && ctx.measureText(columns[c]).width > maxW0) {
+        fs -= 1
+        ctx.font = (isHi ? '800 ' : '700 ') + fs + 'px ' + family
+      }
+      ctx.fillStyle = isHi ? accent : 'rgba(255,255,255,0.82)'
+      ctx.textAlign = center ? 'center' : 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(columns[c], center ? cx + cw / 2 : cx + padX, y0 + headerH / 2)
+    }
+    if (highlight > 0) {
+      let hx = tableX
+      for (let c = 0; c < highlight - 1; c++) hx += colW[c]
+      ctx.fillStyle = accent
+      ctx.fillRect(hx, y0 + headerH - Math.max(2, S * 0.004), colW[highlight - 1], Math.max(2, S * 0.004))
+    }
+    ctx.globalAlpha = 1
+    const baseCell = Math.max(11, Math.round(Math.min(S * 0.032, rowH * 0.4)))
+    for (let r = 0; r < nRows; r++) {
+      const delay = 0.25 + r * 0.09
+      const prog = easeOut(clamp((time - delay) / 0.45))
+      if (prog <= 0) continue
+      const ry = y0 + headerH + r * rowH
+      ctx.save()
+      ctx.globalAlpha = prog
+      ctx.translate((1 - prog) * S * 0.025, 0)
+      if (zebra && r % 2 === 1) {
+        ctx.fillStyle = 'rgba(255,255,255,0.035)'
+        ctx.fillRect(tableX, ry, tableW, rowH)
+      }
+      if (r > 0) {
+        ctx.fillStyle = 'rgba(255,255,255,0.08)'
+        ctx.fillRect(tableX + padX * 0.6, ry, tableW - padX * 1.2, Math.max(1, S * 0.0012))
+      }
+      for (let c = 0; c < nCols; c++) {
+        const cw = colW[c]
+        let cx = tableX
+        for (let k = 0; k < c; k++) cx += colW[k]
+        const raw = rows[r][c] ?? ''
+        const isHi = highlight > 0 && c === highlight - 1
+        const center = c > 0
+        let fs = baseCell
+        ctx.font = (isHi ? '800 ' : c === 0 ? '600 ' : '500 ') + fs + 'px ' + family
+        const maxW = cw - padX * 1.5
+        while (fs > 9 && ctx.measureText(raw).width > maxW) {
+          fs -= 1
+          ctx.font = (isHi ? '800 ' : c === 0 ? '600 ' : '500 ') + fs + 'px ' + family
+        }
+        ctx.fillStyle = isHi ? accent : c === 0 ? 'rgba(255,255,255,0.78)' : '#ffffff'
+        ctx.textAlign = center ? 'center' : 'left'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(raw, center ? cx + cw / 2 : cx + padX, ry + rowH / 2)
+      }
+      ctx.restore()
+    }
+    ctx.restore()
+    ctx.restore()
+    function hexA(hex, a) {
+      const s = String(hex || '#38bdf8').replace('#', '')
+      const full = s.length === 3 ? s.split('').map(function (c) { return c + c }).join('') : s
+      const n = parseInt(full, 16)
+      if (!isFinite(n) || full.length !== 6) return 'rgba(56,189,248,' + a + ')'
+      return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'
+    }
+  },
+  dispose() {},
+})
+`
+
+const KPI_DASHBOARD_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 5,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'title', label: '标题', type: 'string', default: '2026 年度成绩单' },
+    { key: 'metrics', label: '指标（每行 标签|数值|单位|变化）', type: 'multiline', default: '用户增长|120|万|+38%\n内容播放|8.6|亿|+52%\n创作者|3.2|万|+24%\n满意度|98.6|%|+1.2%' },
+    { key: 'background', label: '背景图（可选）', type: 'asset', default: '' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'columns', label: '每行列数', type: 'number', min: 1, max: 4, step: 1, default: 2 },
+    { key: 'duration', label: '数字滚动时长（秒）', type: 'number', min: 0.3, max: 6, step: 0.1, default: 2.2 },
+    { key: 'showTrend', label: '显示变化', type: 'boolean', default: true },
+    { key: 'showBackdrop', label: '显示深色背景', type: 'boolean', default: true },
+  ],
+}
+
+const KPI_DASHBOARD_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    this.bg = null
+    if (params.background && typeof host.loadImage === 'function') {
+      try { this.bg = await host.loadImage(String(params.background)) } catch (_) { this.bg = null }
+    }
+    const metrics = []
+    const lines = String(params.metrics ?? '').split(String.fromCharCode(10))
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      const parts = trimmed.split('|')
+      const label = (parts[0] ?? '').trim()
+      const valueRaw = (parts[1] ?? '').trim()
+      const unit = (parts[2] ?? '').trim()
+      const delta = (parts[3] ?? '').trim()
+      let num = NaN
+      let decimals = 0
+      const cleaned = valueRaw.replace(/,/g, '')
+      if (cleaned !== '' && isFinite(Number(cleaned))) {
+        num = Number(cleaned)
+        const dot = cleaned.indexOf('.')
+        if (dot >= 0) decimals = Math.min(2, cleaned.length - dot - 1)
+      }
+      metrics.push({ label: label, valueRaw: valueRaw, num: num, decimals: decimals, unit: unit, delta: delta })
+      if (metrics.length >= 12) break
+    }
+    this.metrics = metrics
+  },
+  dispose() {
+    if (this.bg && typeof this.bg.close === 'function') this.bg.close()
+    this.bg = null
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const S = Math.min(W, H)
+    const accent = String(p.accent ?? '#38bdf8')
+    const duration = Math.max(0.2, Number(p.duration ?? 2.2))
+    const cols = Math.max(1, Math.min(4, Math.round(Number(p.columns ?? 2))))
+    const showTrend = p.showTrend !== false
+    const metrics = this.metrics || []
+    const title = String(p.title ?? '').trim()
+    const aIn = easeOut(clamp(time / 0.4))
+    ctx.save()
+    ctx.globalAlpha = aIn
+    if (this.bg) {
+      const fit = Math.max(W / this.bg.width, H / this.bg.height)
+      const dw = this.bg.width * fit
+      const dh = this.bg.height * fit
+      ctx.drawImage(this.bg, (W - dw) / 2, (H - dh) / 2, dw, dh)
+      ctx.fillStyle = 'rgba(4,8,18,0.62)'
+      ctx.fillRect(0, 0, W, H)
+    } else if (p.showBackdrop !== false) {
+      const bg = ctx.createLinearGradient(0, 0, W, H)
+      bg.addColorStop(0, 'rgba(7,12,24,0.94)')
+      bg.addColorStop(0.55, 'rgba(10,17,34,0.92)')
+      bg.addColorStop(1, 'rgba(5,9,20,0.96)')
+      ctx.fillStyle = bg
+      ctx.fillRect(0, 0, W, H)
+      const glow = ctx.createRadialGradient(W * 0.85, H * 0.1, 0, W * 0.85, H * 0.1, S * 0.9)
+      glow.addColorStop(0, hexA(accent, 0.18))
+      glow.addColorStop(1, hexA(accent, 0))
+      ctx.fillStyle = glow
+      ctx.fillRect(0, 0, W, H)
+      ctx.strokeStyle = 'rgba(255,255,255,0.035)'
+      ctx.lineWidth = 1
+      const step = S * 0.12
+      for (let gx = -H; gx < W + H; gx += step) {
+        ctx.beginPath()
+        ctx.moveTo(gx, 0)
+        ctx.lineTo(gx + H, H)
+        ctx.stroke()
+      }
+    }
+    const marginX = W * 0.08
+    const top = H * 0.08
+    const titleSize = Math.max(20, Math.round(Math.min(S * 0.058, W * 0.065)))
+    let cursorY = top
+    if (title) {
+      let ts = titleSize
+      ctx.font = '800 ' + ts + 'px ' + family
+      while (ts > 14 && ctx.measureText(title).width > W - marginX * 2) {
+        ts -= 2
+        ctx.font = '800 ' + ts + 'px ' + family
+      }
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(title, marginX, cursorY + ts * 0.6)
+      const lineW = S * 0.09 * easeOut(clamp(time / 0.55))
+      ctx.fillStyle = accent
+      ctx.beginPath()
+      ctx.roundRect(marginX, cursorY + ts * 1.28, lineW, Math.max(3, S * 0.006), S * 0.003)
+      ctx.fill()
+      cursorY += ts * 1.85
+    }
+    const gridTop = cursorY + S * 0.02
+    const gridBottom = H * 0.91
+    const gridH = Math.max(60, gridBottom - gridTop)
+    const gridW = W - marginX * 2
+    const n = metrics.length
+    if (n > 0) {
+      const rowsCount = Math.ceil(n / cols)
+      const gap = Math.max(8, S * 0.022)
+      const cardW = (gridW - gap * (cols - 1)) / cols
+      const cardH = (gridH - gap * (rowsCount - 1)) / rowsCount
+      const radius = Math.min(cardW, cardH) * 0.1
+      for (let i = 0; i < n; i++) {
+        const m = metrics[i]
+        const col = i % cols
+        const row = Math.floor(i / cols)
+        const cx = marginX + col * (cardW + gap)
+        const cy = gridTop + row * (cardH + gap)
+        const delay = 0.15 + i * 0.09
+        const cardIn = easeOut(clamp((time - delay) / 0.45))
+        if (cardIn <= 0) continue
+        const countProg = easeOut(clamp((time - delay - 0.1) / duration))
+        ctx.save()
+        ctx.globalAlpha = aIn * cardIn
+        ctx.translate(0, (1 - cardIn) * S * 0.035)
+        const cardBg = ctx.createLinearGradient(cx, cy, cx, cy + cardH)
+        cardBg.addColorStop(0, 'rgba(255,255,255,0.095)')
+        cardBg.addColorStop(1, 'rgba(255,255,255,0.045)')
+        ctx.fillStyle = cardBg
+        ctx.beginPath()
+        ctx.roundRect(cx, cy, cardW, cardH, radius)
+        ctx.fill()
+        ctx.lineWidth = Math.max(1, S * 0.0016)
+        ctx.strokeStyle = 'rgba(255,255,255,0.13)'
+        ctx.stroke()
+        ctx.fillStyle = accent
+        ctx.beginPath()
+        ctx.roundRect(cx + radius * 0.55, cy + radius * 0.55, radius * 0.95, Math.max(3, radius * 0.18), radius * 0.09)
+        ctx.fill()
+        const pad = Math.max(8, Math.min(cardW, cardH) * 0.11)
+        const labelSize = Math.max(11, Math.round(Math.min(cardW * 0.095, cardH * 0.14)))
+        ctx.font = '600 ' + labelSize + 'px ' + family
+        ctx.fillStyle = 'rgba(255,255,255,0.68)'
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'middle'
+        let labelText = m.label
+        while (labelSize > 9 && ctx.measureText(labelText).width > cardW - pad * 2) {
+          labelText = labelText.slice(0, -2)
+          if (!labelText) break
+        }
+        if (labelText && labelText !== m.label) labelText += '…'
+        ctx.fillText(labelText, cx + pad, cy + pad + labelSize * 0.75)
+        if (showTrend && m.delta) {
+          const chipSize = Math.max(9, Math.round(labelSize * 0.78))
+          ctx.font = '700 ' + chipSize + 'px ' + family
+          const deltaW = ctx.measureText(m.delta).width + chipSize * 2.5
+          const chipH = chipSize * 1.75
+          const chipX = cx + cardW - pad - deltaW
+          const chipY = cy + pad + labelSize * 0.75 - chipH / 2
+          const neg = m.delta.trim().charAt(0) === '-'
+          const neutral = !neg && m.delta.trim().charAt(0) !== '+'
+          const dc = neg ? '#f87171' : neutral ? 'rgba(255,255,255,0.75)' : '#34d399'
+          ctx.fillStyle = hexA(neg ? '#f87171' : neutral ? '#ffffff' : '#34d399', 0.14)
+          ctx.beginPath()
+          ctx.roundRect(chipX, chipY, deltaW, chipH, chipH / 2)
+          ctx.fill()
+          ctx.fillStyle = dc
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          const arrow = neg ? '▼ ' : neutral ? '' : '▲ '
+          ctx.fillText(arrow + m.delta, chipX + deltaW / 2, chipY + chipH / 2 + chipSize * 0.04)
+        }
+        const pct = easeOut(clamp((time - delay - 0.1) / duration))
+        let displayValue = m.valueRaw
+        if (isFinite(m.num)) {
+          const cur = m.num * pct
+          displayValue = cur.toFixed(m.decimals)
+        }
+        const unitSize = Math.max(11, Math.round(Math.min(cardW * 0.11, cardH * 0.17)))
+        let numSize = Math.max(22, Math.round(Math.min(cardW * 0.3, cardH * 0.36)))
+        ctx.font = '800 ' + numSize + 'px ' + family
+        const unitText = m.unit || ''
+        ctx.font = '700 ' + unitSize + 'px ' + family
+        const unitW = unitText ? ctx.measureText(unitText).width + unitSize * 0.2 : 0
+        const maxNumW = cardW - pad * 2 - unitW
+        ctx.font = '800 ' + numSize + 'px ' + family
+        while (numSize > 16 && ctx.measureText(displayValue).width > maxNumW) {
+          numSize -= 2
+          ctx.font = '800 ' + numSize + 'px ' + family
+        }
+        const numBaseline = cy + cardH - pad - numSize * 0.42
+        ctx.fillStyle = '#ffffff'
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'alphabetic'
+        ctx.fillText(displayValue, cx + pad, numBaseline)
+        if (unitText) {
+          const numW = ctx.measureText(displayValue).width
+          ctx.font = '700 ' + unitSize + 'px ' + family
+          ctx.fillStyle = hexA(accent, 0.95)
+          ctx.fillText(unitText, cx + pad + numW + unitSize * 0.2, numBaseline)
+        }
+        const barW = (cardW - pad * 2) * pct
+        ctx.fillStyle = hexA(accent, 0.5)
+        ctx.beginPath()
+        ctx.roundRect(cx + pad, cy + cardH - pad * 0.46, Math.max(2, barW), Math.max(2, S * 0.0035), S * 0.002)
+        ctx.fill()
+        ctx.restore()
+      }
+    }
+    ctx.restore()
+    function hexA(hex, a) {
+      const s = String(hex || '#38bdf8').replace('#', '')
+      const full = s.length === 3 ? s.split('').map(function (c) { return c + c }).join('') : s
+      const n = parseInt(full, 16)
+      if (!isFinite(n) || full.length !== 6) return 'rgba(56,189,248,' + a + ')'
+      return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'
+    }
+  },
+  dispose() {},
+})
+`
+
+const COMPARE_VS_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'title', label: '标题（可选）', type: 'string', default: '怎么选？' },
+    { key: 'leftImage', label: '左侧图片', type: 'asset', default: '' },
+    { key: 'rightImage', label: '右侧图片', type: 'asset', default: '' },
+    { key: 'leftName', label: '左侧名称', type: 'string', default: '方案 A' },
+    { key: 'rightName', label: '右侧名称', type: 'string', default: '方案 B' },
+    { key: 'features', label: '对比项（每行 项目|左值|右值）', type: 'multiline', default: '价格|¥399|¥299\n续航|30 天|14 天\n重量|180g|220g\n售后|1 年|2 年' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'winner', label: '胜出方', type: 'enum', options: ['none', 'left', 'right'], default: 'right' },
+    { key: 'showVS', label: '显示 VS 徽章', type: 'boolean', default: true },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 5, step: 0.1, default: 1.5 },
+  ],
+}
+
+const COMPARE_VS_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    const load = async function (ref) {
+      if (!ref || typeof host.loadImage !== 'function') return null
+      try { return await host.loadImage(String(ref)) } catch (_) { return null }
+    }
+    this.leftImg = await load(params.leftImage)
+    this.rightImg = await load(params.rightImage)
+    const rows = []
+    const lines = String(params.features ?? '').split(String.fromCharCode(10))
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      const parts = trimmed.split('|')
+      rows.push({ label: (parts[0] ?? '').trim(), left: (parts[1] ?? '').trim(), right: (parts[2] ?? '').trim() })
+      if (rows.length >= 7) break
+    }
+    this.rows = rows
+  },
+  dispose() {
+    if (this.leftImg && typeof this.leftImg.close === 'function') this.leftImg.close()
+    if (this.rightImg && typeof this.rightImg.close === 'function') this.rightImg.close()
+    this.leftImg = null
+    this.rightImg = null
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    const back = function (t) {
+      if (t <= 0) return 0
+      if (t >= 1) return 1
+      const c1 = 1.70158
+      const c3 = c1 + 1
+      return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+    }
+    ctx.clearRect(0, 0, W, H)
+    const S = Math.min(W, H)
+    const accent = String(p.accent ?? '#38bdf8')
+    const duration = Math.max(0.2, Number(p.duration ?? 1.5))
+    const winner = String(p.winner ?? 'right')
+    const title = String(p.title ?? '').trim()
+    const leftName = String(p.leftName ?? 'A')
+    const rightName = String(p.rightName ?? 'B')
+    const rows = this.rows || []
+    const aIn = easeOut(clamp(time / 0.35))
+    ctx.save()
+    ctx.globalAlpha = aIn
+    const marginX = W * 0.08
+    let top = H * 0.08
+    if (title) {
+      const ts = Math.max(20, Math.round(Math.min(S * 0.056, W * 0.06)))
+      ctx.font = '800 ' + ts + 'px ' + family
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.shadowColor = 'rgba(0,0,0,0.4)'
+      ctx.shadowBlur = S * 0.02
+      ctx.fillText(title, marginX, top + ts * 0.6)
+      ctx.shadowColor = 'transparent'
+      ctx.shadowBlur = 0
+      ctx.fillStyle = accent
+      const uw = S * 0.085 * easeOut(clamp(time / 0.5))
+      ctx.beginPath()
+      ctx.roundRect(marginX, top + ts * 1.3, uw, Math.max(3, S * 0.006), S * 0.003)
+      ctx.fill()
+      top += ts * 1.85
+    }
+    const bottom = H * 0.9
+    const gap = S * 0.05
+    const areaW = W - marginX * 2
+    const paneW = (areaW - gap) / 2
+    const nRows = rows.length
+    let rowH = Math.max(26, Math.min(S * 0.075, (bottom - top) * 0.42 / Math.max(1, nRows) / 0.86))
+    if (nRows === 0) rowH = 0
+    const rowsTotal = rowH * nRows + (nRows > 0 ? S * 0.025 : 0)
+    const imgTop = top
+    const imgH = Math.max(S * 0.22, bottom - top - rowsTotal)
+    const radius = S * 0.035
+    const leftX = marginX
+    const rightX = marginX + paneW + gap
+    const leftIn = easeOut(clamp(time / 0.55))
+    const rightIn = easeOut(clamp((time - 0.12) / 0.55))
+    drawPane.call(this, leftX, imgTop, paneW, imgH, this.leftImg, leftName, winner === 'left', leftIn, -1)
+    drawPane.call(this, rightX, imgTop, paneW, imgH, this.rightImg, rightName, winner === 'right', rightIn, 1)
+    if (p.showVS !== false) {
+      const vsPop = back(clamp((time - 0.3) / 0.5))
+      if (vsPop > 0) {
+        const cx = W / 2
+        const cy = imgTop + imgH * 0.5
+        const r = Math.max(22, S * 0.062) * vsPop
+        const pulse = 1 + 0.035 * Math.sin(time * 3.2)
+        ctx.save()
+        ctx.translate(cx, cy)
+        ctx.scale(pulse, pulse)
+        ctx.shadowColor = hexA(accent, 0.55)
+        ctx.shadowBlur = S * 0.05
+        ctx.fillStyle = '#0b1220'
+        ctx.beginPath()
+        ctx.arc(0, 0, r, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.shadowColor = 'transparent'
+        ctx.shadowBlur = 0
+        ctx.lineWidth = Math.max(2, r * 0.09)
+        ctx.strokeStyle = accent
+        ctx.stroke()
+        ctx.fillStyle = '#ffffff'
+        ctx.font = '900 ' + Math.round(r * 0.72) + 'px ' + family
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText('VS', 0, r * 0.04)
+        ctx.restore()
+      }
+    }
+    const rowsTop = imgTop + imgH + S * 0.025
+    for (let i = 0; i < nRows; i++) {
+      const row = rows[i]
+      const prog = easeOut(clamp((time - 0.4 - i * 0.09) / 0.45))
+      if (prog <= 0) continue
+      const ry = rowsTop + i * rowH
+      const rh = rowH * 0.84
+      const y = ry + (rowH - rh) / 2
+      ctx.save()
+      ctx.globalAlpha = aIn * prog
+      ctx.translate(0, (1 - prog) * S * 0.02)
+      ctx.fillStyle = 'rgba(255,255,255,0.07)'
+      ctx.beginPath()
+      ctx.roundRect(marginX, y, areaW, rh, rh * 0.22)
+      ctx.fill()
+      ctx.lineWidth = Math.max(1, S * 0.0012)
+      ctx.strokeStyle = 'rgba(255,255,255,0.1)'
+      ctx.stroke()
+      const labelW = areaW * 0.26
+      const cellW = (areaW - labelW) / 2
+      let fs = Math.max(11, Math.round(Math.min(S * 0.031, rh * 0.42)))
+      ctx.font = '600 ' + fs + 'px ' + family
+      ctx.fillStyle = 'rgba(255,255,255,0.62)'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      while (fs > 9 && ctx.measureText(row.label).width > labelW - S * 0.03) {
+        fs -= 1
+        ctx.font = '600 ' + fs + 'px ' + family
+      }
+      ctx.fillText(row.label, marginX + areaW * 0.035, y + rh / 2)
+      drawVal(ctx, row.left, marginX + labelW + cellW / 2, y + rh / 2, cellW - S * 0.02, rh, S, winner === 'left')
+      drawVal(ctx, row.right, marginX + labelW + cellW * 1.5, y + rh / 2, cellW - S * 0.02, rh, S, winner === 'right')
+      ctx.restore()
+    }
+    ctx.restore()
+    function drawPane(px, py, pw, ph, img, name, isWinner, prog, dir) {
+      if (prog <= 0) return
+      ctx.save()
+      ctx.globalAlpha = aIn * prog
+      ctx.translate(dir * (1 - prog) * S * 0.06, 0)
+      ctx.save()
+      ctx.beginPath()
+      ctx.roundRect(px, py, pw, ph, radius)
+      ctx.clip()
+      const grad = ctx.createLinearGradient(px, py, px + pw, py + ph)
+      grad.addColorStop(0, 'rgba(30,41,59,0.95)')
+      grad.addColorStop(1, 'rgba(15,23,42,0.95)')
+      ctx.fillStyle = grad
+      ctx.fillRect(px, py, pw, ph)
+      if (img) {
+        const fit = Math.max(pw / img.width, ph / img.height)
+        const dw = img.width * fit
+        const dh = img.height * fit
+        ctx.drawImage(img, px + (pw - dw) / 2, py + (ph - dh) / 2, dw, dh)
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.08)'
+        ctx.font = '900 ' + Math.round(Math.min(pw, ph) * 0.34) + 'px ' + family
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText((name || '?').trim().charAt(0) || '?', px + pw / 2, py + ph / 2)
+      }
+      const shade = ctx.createLinearGradient(0, py + ph * 0.45, 0, py + ph)
+      shade.addColorStop(0, 'rgba(3,7,18,0)')
+      shade.addColorStop(1, 'rgba(3,7,18,0.82)')
+      ctx.fillStyle = shade
+      ctx.fillRect(px, py + ph * 0.45, pw, ph * 0.55)
+      ctx.restore()
+      ctx.lineWidth = isWinner ? Math.max(2.5, S * 0.005) : Math.max(1, S * 0.0016)
+      ctx.strokeStyle = isWinner ? accent : 'rgba(255,255,255,0.16)'
+      if (isWinner) {
+        ctx.shadowColor = hexA(accent, 0.55)
+        ctx.shadowBlur = S * 0.035
+      }
+      ctx.beginPath()
+      ctx.roundRect(px, py, pw, ph, radius)
+      ctx.stroke()
+      ctx.shadowColor = 'transparent'
+      ctx.shadowBlur = 0
+      const nameSize = Math.max(14, Math.round(Math.min(pw * 0.095, ph * 0.14, S * 0.038)))
+      let ns = nameSize
+      ctx.font = '800 ' + ns + 'px ' + family
+      while (ns > 11 && ctx.measureText(name).width > pw - S * 0.04) {
+        ns -= 1
+        ctx.font = '800 ' + ns + 'px ' + family
+      }
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(name, px + S * 0.025, py + ph - Math.max(16, S * 0.032))
+      if (isWinner) {
+        const badgePop = back(clamp((time - 0.65) / 0.45))
+        if (badgePop > 0) {
+          const bs = Math.max(10, Math.round(S * 0.024))
+          ctx.font = '800 ' + bs + 'px ' + family
+          const label = '推荐'
+          const bw = ctx.measureText(label).width + bs * 2.4
+          const bh = bs * 1.85
+          const bx = px + pw - bw - S * 0.02
+          const by = py + S * 0.02
+          ctx.save()
+          ctx.translate(bx + bw / 2, by + bh / 2)
+          ctx.scale(badgePop, badgePop)
+          ctx.fillStyle = accent
+          ctx.beginPath()
+          ctx.roundRect(-bw / 2, -bh / 2, bw, bh, bh / 2)
+          ctx.fill()
+          ctx.fillStyle = '#071018'
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(label, 0, bs * 0.04)
+          ctx.restore()
+        }
+      }
+      ctx.restore()
+    }
+    function drawVal(c, raw, centerX, centerY, maxW, rh, S2, isWinner) {
+      let fs = Math.max(11, Math.round(Math.min(S2 * 0.031, rh * 0.42)))
+      c.font = (isWinner ? '800 ' : '500 ') + fs + 'px ' + family
+      while (fs > 9 && c.measureText(raw).width > maxW) {
+        fs -= 1
+        c.font = (isWinner ? '800 ' : '500 ') + fs + 'px ' + family
+      }
+      if (isWinner) {
+        const r = fs * 0.34
+        const tw = c.measureText(raw).width
+        const total = tw + r * 2.9
+        const startX = centerX - total / 2
+        c.fillStyle = accent
+        c.beginPath()
+        c.arc(startX + r, centerY, r, 0, Math.PI * 2)
+        c.fill()
+        c.strokeStyle = '#071018'
+        c.lineWidth = Math.max(1.5, r * 0.32)
+        c.lineCap = 'round'
+        c.lineJoin = 'round'
+        c.beginPath()
+        c.moveTo(startX + r * 0.55, centerY)
+        c.lineTo(startX + r * 0.9, centerY + r * 0.36)
+        c.lineTo(startX + r * 1.5, centerY - r * 0.34)
+        c.stroke()
+        c.fillStyle = accent
+        c.textAlign = 'left'
+        c.textBaseline = 'middle'
+        c.fillText(raw, startX + r * 2.9, centerY)
+      } else {
+        c.fillStyle = '#ffffff'
+        c.textAlign = 'center'
+        c.textBaseline = 'middle'
+        c.fillText(raw, centerX, centerY)
+      }
+    }
+    function hexA(hex, a) {
+      const s = String(hex || '#38bdf8').replace('#', '')
+      const full = s.length === 3 ? s.split('').map(function (c) { return c + c }).join('') : s
+      const n = parseInt(full, 16)
+      if (!isFinite(n) || full.length !== 6) return 'rgba(56,189,248,' + a + ')'
+      return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')'
+    }
+  },
+  dispose() {},
+})
+`
+
+
 const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/album-card': { manifest: ALBUM_CARD_MANIFEST, code: ALBUM_CARD_CODE },
   'builtin/annotation-callout': { manifest: ANNOTATION_CALLOUT_MANIFEST, code: ANNOTATION_CALLOUT_CODE },
   'builtin/bar-chart': { manifest: BAR_CHART_MANIFEST, code: BAR_CHART_CODE },
   'builtin/before-after': { manifest: BEFORE_AFTER_MANIFEST, code: BEFORE_AFTER_CODE },
+  'builtin/chapter-card': { manifest: CHAPTER_CARD_MANIFEST, code: CHAPTER_CARD_CODE },
   'builtin/chat-bubble': { manifest: CHAT_BUBBLE_MANIFEST, code: CHAT_BUBBLE_CODE },
   'builtin/checklist': { manifest: CHECKLIST_MANIFEST, code: CHECKLIST_CODE },
+  'builtin/comment-card': { manifest: COMMENT_CARD_MANIFEST, code: COMMENT_CARD_CODE },
+  'builtin/compare-vs': { manifest: COMPARE_VS_MANIFEST, code: COMPARE_VS_CODE },
   'builtin/confetti-burst': { manifest: CONFETTI_BURST_MANIFEST, code: CONFETTI_BURST_CODE },
   'builtin/count-up': { manifest: COUNT_UP_MANIFEST, code: COUNT_UP_CODE },
   'builtin/countdown-ring': { manifest: COUNTDOWN_RING_MANIFEST, code: COUNTDOWN_RING_CODE },
+  'builtin/cta-endcard': { manifest: CTA_ENDCARD_MANIFEST, code: CTA_ENDCARD_CODE },
   'builtin/donut-chart': { manifest: DONUT_CHART_MANIFEST, code: DONUT_CHART_CODE },
   'builtin/glass-card-three': { manifest: GLASS_CARD_MANIFEST, code: GLASS_CARD_CODE },
   'builtin/image-parallax': { manifest: IMAGE_PARALLAX_MANIFEST, code: IMAGE_PARALLAX_CODE },
   'builtin/karaoke-caption': { manifest: KARAOKE_CAPTION_MANIFEST, code: KARAOKE_CAPTION_CODE },
   'builtin/kinetic-title': { manifest: KINETIC_TITLE_MANIFEST, code: KINETIC_TITLE_CODE },
+  'builtin/kpi-dashboard': { manifest: KPI_DASHBOARD_MANIFEST, code: KPI_DASHBOARD_CODE },
   'builtin/line-chart': { manifest: LINE_CHART_MANIFEST, code: LINE_CHART_CODE },
   'builtin/logo-reveal-3d': { manifest: LOGO_REVEAL_3D_MANIFEST, code: LOGO_REVEAL_3D_CODE },
   'builtin/lower-third': { manifest: LOWER_THIRD_MANIFEST, code: LOWER_THIRD_CODE },
@@ -5434,6 +6998,7 @@ const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/ranking-list': { manifest: RANKING_LIST_MANIFEST, code: RANKING_LIST_CODE },
   'builtin/score-stars': { manifest: SCORE_STARS_MANIFEST, code: SCORE_STARS_CODE },
   'builtin/screen-mockup': { manifest: SCREEN_MOCKUP_MANIFEST, code: SCREEN_MOCKUP_CODE },
+  'builtin/spec-table': { manifest: SPEC_TABLE_MANIFEST, code: SPEC_TABLE_CODE },
   'builtin/title-rise': { manifest: TITLE_RISE_MANIFEST, code: TITLE_RISE_CODE },
   'builtin/vlog-stamp': { manifest: VLOG_STAMP_MANIFEST, code: VLOG_STAMP_CODE },
   'builtin/waveform-visualizer': { manifest: WAVEFORM_VISUALIZER_MANIFEST, code: WAVEFORM_VISUALIZER_CODE },
