@@ -837,7 +837,7 @@ function boot(): void {
       [...motionIds].map(async (id) => {
         const builtin = builtinMotionSource(id)
         if (builtin) {
-          components[id] = builtin
+          components[id] = { ...builtin, assetBase: withPreview(new URL('templates/', baseUrl).href) }
           return
         }
         const base = new URL(`${id.split('/').map(encodeURIComponent).join('/')}/`, new URL('templates/', baseUrl)).href

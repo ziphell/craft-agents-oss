@@ -160,6 +160,20 @@ function __motionResolveAsset(src) {
   if (typeof src !== 'string' || !src.trim()) return null;
   if (/^(https?:|data:|blob:|craft-local:|file:)/i.test(src)) return src;
   if (!__motionAssetBase) return null;
+  if (String(src).trim().indexOf('asset:') === 0) {
+    const assetId = String(src).trim().slice(6).trim();
+    if (!assetId || /[^A-Za-z0-9_-]/.test(assetId)) return null;
+    try {
+      const baseUrl = new URL(__motionAssetBase);
+      const marks = ['/templates/', '/motion-files/'];
+      let root = baseUrl.origin + '/';
+      for (const mark of marks) {
+        const idx = baseUrl.pathname.indexOf(mark);
+        if (idx >= 0) { root = baseUrl.origin + baseUrl.pathname.slice(0, idx + 1); break; }
+      }
+      return root + 'vivat-asset/' + encodeURIComponent(assetId);
+    } catch (_) { return null; }
+  }
   // Electron hosts map the component folder through the app media allowlist:
   // assetBase = "craft-local://media/?path=<encoded folder>/".
   if (__motionAssetBase.indexOf('craft-local://media/?path=') === 0) {
@@ -180,6 +194,16 @@ function __motionResolveAsset(src) {
     }
     return resolved.href;
   } catch { return null; }
+}
+async function __motionLoadImage(src) {
+  const url = __motionResolveAsset(src);
+  if (!url) return null;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await createImageBitmap(blob);
+  } catch (_) { return null; }
 }
 self.CraftMotion = {
   define: function (definition) {
@@ -236,6 +260,7 @@ self.onmessage = async function (event) {
         height: message.height,
         seed: message.seed,
         resolveAsset: __motionResolveAsset,
+        loadImage: __motionLoadImage,
         fontFamily: __motionFontFamily,
         THREE: typeof THREE !== 'undefined' ? THREE : undefined,
       };

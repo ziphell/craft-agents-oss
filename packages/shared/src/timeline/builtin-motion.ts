@@ -1343,7 +1343,7 @@ const RANKING_LIST_MANIFEST: MotionComponentManifest = {
   defaultBox: { x: 0, y: 0, w: 1, h: 1 },
   contentParams: [
     { key: 'title', label: '标题', type: 'string', default: 'TOP 榜单' },
-    { key: 'items', label: '条目（每行 名称|数值）', type: 'multiline', default: '星际漫游|9.6\n长夜将明|9.2\n海岸线|8.9\n风起时|8.5' },
+    { key: 'items', label: '条目（每行 名称|数值 或 图片|名称|数值）', type: 'multiline', default: '星际漫游|9.6\n长夜将明|9.2\n海岸线|8.9\n风起时|8.5' },
     { key: 'unit', label: '数值后缀', type: 'string', default: '分' },
     { key: 'accent', label: '主色', type: 'color', default: '#f59e0b' },
   ],
@@ -1362,6 +1362,52 @@ window.CraftMotion.define({
     this.params = params
     this.family = host.fontFamily
     if (!this.family) throw new Error('project font is not loaded for this motion component')
+    const toNum0 = function (raw) {
+      let s = ''
+      const str = String(raw ?? '')
+      for (let i = 0; i < str.length; i++) {
+        const c = str[i]
+        if ((c >= '0' && c <= '9') || c === '.' || c === '-') s += c
+      }
+      const n = Number(s)
+      return isFinite(n) ? n : 0
+    }
+    const rows = []
+    const lines = String(params.items ?? '').split(String.fromCharCode(10))
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      const parts = trimmed.split('|')
+      let label = trimmed
+      let valueRaw = trimmed
+      let imageRef = ''
+      if (parts.length >= 3) {
+        imageRef = parts[0].trim()
+        label = parts[1].trim()
+        valueRaw = parts.slice(2).join('|')
+      } else if (parts.length === 2) {
+        label = parts[0].trim()
+        valueRaw = parts[1]
+      }
+      rows.push({ label: label, value: toNum0(valueRaw), imageRef: imageRef })
+      if (rows.length >= 8) break
+    }
+    this.rows = rows
+    this.thumbs = []
+    for (let i = 0; i < rows.length; i++) {
+      let img = null
+      const ref = rows[i].imageRef
+      if (ref && typeof host.loadImage === 'function') {
+        try { img = await host.loadImage(ref) } catch (_) { img = null }
+      }
+      this.thumbs.push(img)
+    }
+  },
+  dispose() {
+    for (const img of this.thumbs ?? []) {
+      if (img && typeof img.close === 'function') img.close()
+    }
+    this.thumbs = []
   },
   renderFrame(time) {
     const ctx = this.ctx
@@ -1377,27 +1423,7 @@ window.CraftMotion.define({
     const unit = String(p.unit ?? '')
     const duration = Math.max(0.2, Number(p.duration ?? 1.4))
     const showBars = p.showBars !== false
-    const toNum = function (raw) {
-      let s = ''
-      const str = String(raw ?? '')
-      for (let i = 0; i < str.length; i++) {
-        const c = str[i]
-        if ((c >= '0' && c <= '9') || c === '.' || c === '-') s += c
-      }
-      const n = Number(s)
-      return isFinite(n) ? n : 0
-    }
-    const rows = []
-    const lines = String(p.items ?? '').split('\\n')
-    for (const line of lines) {
-      const trimmed = line.trim()
-      if (!trimmed) continue
-      const sep = trimmed.indexOf('|')
-      const label = sep >= 0 ? trimmed.slice(0, sep).trim() : trimmed
-      const value = sep >= 0 ? toNum(trimmed.slice(sep + 1)) : toNum(trimmed)
-      rows.push({ label: label, value: value })
-      if (rows.length >= 8) break
-    }
+    const rows = this.rows || []
     if (rows.length === 0) return
     let maxVal = 0
     for (const r of rows) maxVal = Math.max(maxVal, r.value)
@@ -1455,7 +1481,34 @@ window.CraftMotion.define({
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       ctx.fillText(String(i + 1), bx + badge / 2, by + badge / 2)
-      const textX = bx + badge + rowH * 0.22
+      const thumb = this.thumbs ? this.thumbs[i] : null
+      const thumbSize = rowH * 0.62
+      let nextX = bx + badge + rowH * 0.22
+      if (row.imageRef || thumb) {
+        const tx = bx + badge + rowH * 0.16
+        const ty = y + (rowH - thumbSize) / 2
+        ctx.save()
+        ctx.beginPath()
+        ctx.roundRect(tx, ty, thumbSize, thumbSize, thumbSize * 0.18)
+        ctx.clip()
+        if (thumb) {
+          const tfit = Math.max(thumbSize / thumb.width, thumbSize / thumb.height)
+          const tdw = thumb.width * tfit
+          const tdh = thumb.height * tfit
+          ctx.drawImage(thumb, tx + (thumbSize - tdw) / 2, ty + (thumbSize - tdh) / 2, tdw, tdh)
+        } else {
+          ctx.fillStyle = 'rgba(255,255,255,0.14)'
+          ctx.fillRect(tx, ty, thumbSize, thumbSize)
+        }
+        ctx.restore()
+        ctx.lineWidth = Math.max(1, rowH * 0.02)
+        ctx.strokeStyle = 'rgba(255,255,255,0.2)'
+        ctx.beginPath()
+        ctx.roundRect(tx, ty, thumbSize, thumbSize, thumbSize * 0.18)
+        ctx.stroke()
+        nextX = tx + thumbSize + rowH * 0.2
+      }
+      const textX = nextX
       const rightX = left + listW - rowH * 0.22
       const valueText = Number.isInteger(row.value) ? String(row.value) + unit : row.value.toFixed(1) + unit
       ctx.font = '700 ' + valueSize + 'px ' + family
@@ -3263,6 +3316,569 @@ window.CraftMotion.define({
 })
 `
 
+const IMAGE_PARALLAX_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'image', label: '主图', type: 'asset', default: '' },
+    { key: 'background', label: '背景层（可选）', type: 'asset', default: '' },
+    { key: 'foreground', label: '前景层（可选，透明 PNG）', type: 'asset', default: '' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'move', label: '运镜', type: 'enum', options: ['push-in', 'pull-out', 'pan-left', 'pan-right', 'drift'], default: 'push-in' },
+    { key: 'strength', label: '幅度', type: 'number', min: 0.4, max: 2, step: 0.1, default: 1 },
+    { key: 'duration', label: '运镜时长（秒）', type: 'number', min: 0.5, max: 20, step: 0.1, default: 4 },
+    { key: 'dim', label: '压暗程度', type: 'number', min: 0, max: 0.8, step: 0.05, default: 0.12 },
+  ],
+}
+
+const IMAGE_PARALLAX_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+    const load = async function (ref) {
+      if (!ref || typeof host.loadImage !== 'function') return null
+      try { return await host.loadImage(String(ref)) } catch (_) { return null }
+    }
+    this.layers = {
+      bg: await load(params.background),
+      main: await load(params.image),
+      fg: await load(params.foreground),
+    }
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const smooth = function (t) { return t * t * (3 - 2 * t) }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#38bdf8')
+    const move = String(p.move ?? 'push-in')
+    const strength = Math.max(0.1, Math.min(3, Number(p.strength ?? 1)))
+    const duration = Math.max(0.1, Number(p.duration ?? 4))
+    const dim = clamp(Number(p.dim ?? 0.12))
+    const k = smooth(clamp(time / duration))
+    let zoom = 1
+    let panX = 0
+    let panY = 0
+    if (move === 'push-in') zoom = 1 + 0.26 * strength * k
+    else if (move === 'pull-out') zoom = 1 + 0.26 * strength * (1 - k)
+    else if (move === 'pan-left') panX = (0.5 - k) * 0.14 * strength
+    else if (move === 'pan-right') panX = (k - 0.5) * 0.14 * strength
+    else {
+      zoom = 1 + 0.12 * strength * k
+      panX = Math.sin(time * 0.35) * 0.03 * strength
+      panY = (k - 0.5) * 0.05 * strength
+    }
+    const drawLayer = function (img, depth, contain) {
+      if (!img) return
+      const sc = 1 + (zoom - 1) * depth
+      const ox = panX * depth * W
+      const oy = panY * depth * H
+      const fit = contain ? Math.min(W / img.width, H / img.height) : Math.max(W / img.width, H / img.height)
+      const dw = img.width * fit * sc
+      const dh = img.height * fit * sc
+      ctx.drawImage(img, (W - dw) / 2 + ox, (H - dh) / 2 + oy, dw, dh)
+    }
+    const layers = this.layers || {}
+    if (layers.bg) {
+      drawLayer(layers.bg, 0.55, false)
+    } else {
+      const g = ctx.createLinearGradient(0, 0, W, H)
+      g.addColorStop(0, '#0b1220')
+      g.addColorStop(0.6, '#111827')
+      g.addColorStop(1, accent)
+      ctx.fillStyle = g
+      ctx.fillRect(0, 0, W, H)
+    }
+    if (layers.main) {
+      drawLayer(layers.main, 1, false)
+    } else {
+      ctx.save()
+      ctx.strokeStyle = accent
+      ctx.lineWidth = Math.max(2, Math.min(W, H) * 0.008)
+      ctx.beginPath()
+      ctx.arc(W / 2, H * 0.42, Math.min(W, H) * 0.13, 0, Math.PI * 2)
+      ctx.stroke()
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.font = '700 ' + Math.round(Math.min(W, H) * 0.06) + 'px ' + family
+      ctx.fillText('IMAGE PARALLAX', W / 2, H * 0.42)
+      ctx.restore()
+    }
+    if (dim > 0) {
+      ctx.fillStyle = 'rgba(0,0,0,' + dim.toFixed(3) + ')'
+      ctx.fillRect(0, 0, W, H)
+    }
+    if (layers.fg) drawLayer(layers.fg, 1.55, true)
+    const vg = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.34, W / 2, H / 2, Math.max(W, H) * 0.78)
+    vg.addColorStop(0, 'rgba(0,0,0,0)')
+    vg.addColorStop(1, 'rgba(0,0,0,0.42)')
+    ctx.fillStyle = vg
+    ctx.fillRect(0, 0, W, H)
+  },
+  dispose() {
+    const layers = this.layers || {}
+    for (const key of ['bg', 'main', 'fg']) {
+      const img = layers[key]
+      if (img && typeof img.close === 'function') img.close()
+    }
+    this.layers = null
+  },
+})
+`
+
+const LOGO_REVEAL_3D_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: true,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'logo', label: 'Logo 图片（PNG，可空）', type: 'asset', default: '' },
+    { key: 'name', label: '品牌名（无 Logo 时使用）', type: 'string', default: 'VIVAT' },
+    { key: 'tagline', label: '副标题', type: 'string', default: 'AI VIDEO AGENT' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'duration', label: '揭示时长（秒）', type: 'number', min: 0.3, max: 4, step: 0.1, default: 1.2 },
+    { key: 'spin', label: '摆动速度', type: 'number', min: 0, max: 2, step: 0.1, default: 0.35 },
+  ],
+}
+
+const LOGO_REVEAL_3D_CODE = `
+(function () {
+  function roundedShape(T, w, h, r) {
+    const s = new T.Shape()
+    const x = -w / 2, y = -h / 2
+    const rr = Math.min(r, w / 2, h / 2)
+    s.moveTo(x + rr, y)
+    s.lineTo(x + w - rr, y)
+    s.quadraticCurveTo(x + w, y, x + w, y + rr)
+    s.lineTo(x + w, y + h - rr)
+    s.quadraticCurveTo(x + w, y + h, x + w - rr, y + h)
+    s.lineTo(x + rr, y + h)
+    s.quadraticCurveTo(x, y + h, x, y + h - rr)
+    s.lineTo(x, y + rr)
+    s.quadraticCurveTo(x, y, x + rr, y)
+    return s
+  }
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2)
+    ctx.beginPath()
+    ctx.moveTo(x + rr, y)
+    ctx.lineTo(x + w - rr, y)
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr)
+    ctx.lineTo(x + w, y + h - rr)
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h)
+    ctx.lineTo(x + rr, y + h)
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr)
+    ctx.lineTo(x, y + rr)
+    ctx.quadraticCurveTo(x, y, x + rr, y)
+    ctx.closePath()
+  }
+  function logoTexture(T, bitmap, name, tagline, accent, family) {
+    const cw = 1024
+    const ch = 512
+    const canvas = new OffscreenCanvas(cw, ch)
+    const ctx = canvas.getContext('2d')
+    ctx.clearRect(0, 0, cw, ch)
+    if (bitmap) {
+      const maxW = 840
+      const maxH = 320
+      const fit = Math.min(maxW / bitmap.width, maxH / bitmap.height)
+      const dw = bitmap.width * fit
+      const dh = bitmap.height * fit
+      ctx.drawImage(bitmap, (cw - dw) / 2, 62 + (maxH - dh) / 2, dw, dh)
+    } else {
+      let size = 220
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.font = '800 ' + size + 'px ' + family
+      while (size > 40 && ctx.measureText(name).width > 860) {
+        size = Math.round(size * 0.92)
+        ctx.font = '800 ' + size + 'px ' + family
+      }
+      ctx.shadowColor = accent
+      ctx.shadowBlur = size * 0.25
+      ctx.fillStyle = '#ffffff'
+      ctx.fillText(name, cw / 2, 205)
+      ctx.shadowColor = 'transparent'
+      ctx.shadowBlur = 0
+    }
+    const barW = 120
+    const barH = 8
+    roundRectPath(ctx, cw / 2 - barW / 2, 396, barW, barH, barH / 2)
+    ctx.fillStyle = accent
+    ctx.fill()
+    if (tagline) {
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.font = '600 40px ' + family
+      ctx.fillStyle = 'rgba(255,255,255,0.8)'
+      ctx.fillText(tagline, cw / 2, 450)
+    }
+    const texture = new T.CanvasTexture(canvas)
+    if ('SRGBColorSpace' in T) texture.colorSpace = T.SRGBColorSpace
+    texture.needsUpdate = true
+    return texture
+  }
+  window.CraftMotion.define({
+    async mount(host, params) {
+      const T = host.THREE ?? (typeof THREE !== 'undefined' ? THREE : null)
+      if (!T) throw new Error('timeline-three.js is missing')
+      this.width = host.width
+      this.height = host.height
+      this.params = params
+      const family = host.fontFamily
+      if (!family) throw new Error('project font is not loaded for this motion component')
+      const accent = String(params.accent ?? '#38bdf8')
+      const name = String(params.name ?? '')
+      const tagline = String(params.tagline ?? '').trim()
+      let logoBitmap = null
+      if (params.logo && typeof host.loadImage === 'function') {
+        try { logoBitmap = await host.loadImage(String(params.logo)) } catch (_) { logoBitmap = null }
+      }
+      const renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true })
+      renderer.setPixelRatio(1)
+      renderer.setSize(host.width, host.height, false)
+      renderer.setClearColor(0x000000, 0)
+      this.renderer = renderer
+      const scene = new T.Scene()
+      const aspect = host.width / host.height
+      const camera = new T.PerspectiveCamera(36, aspect, 0.1, 100)
+      camera.position.set(0, 0, Math.max(3.3, 4.4 / Math.max(0.25, aspect)))
+      this.scene = scene
+      this.camera = camera
+      const group = new T.Group()
+      scene.add(group)
+      this.group = group
+      this.disposables = []
+      const plaqueGeo = new T.ExtrudeGeometry(roundedShape(T, 2.62, 1.36, 0.16), {
+        depth: 0.08,
+        bevelEnabled: true,
+        bevelThickness: 0.03,
+        bevelSize: 0.03,
+        bevelSegments: 2,
+        curveSegments: 12,
+        steps: 1,
+      })
+      plaqueGeo.translate(0, 0, -0.04)
+      const plaqueMat = new T.MeshStandardMaterial({
+        color: new T.Color(0x0b1220),
+        roughness: 0.2,
+        metalness: 0.45,
+        transparent: true,
+        opacity: 0.72,
+      })
+      const plaque = new T.Mesh(plaqueGeo, plaqueMat)
+      group.add(plaque)
+      this.disposables.push(plaqueGeo, plaqueMat)
+      this.plaqueMat = plaqueMat
+      const texture = logoTexture(T, logoBitmap, name, tagline, accent, family)
+      if (logoBitmap && typeof logoBitmap.close === 'function') logoBitmap.close()
+      const logoGeo = new T.PlaneGeometry(2.34, 1.17)
+      const logoMat = new T.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, toneMapped: false })
+      const logo = new T.Mesh(logoGeo, logoMat)
+      logo.position.z = 0.08
+      logo.renderOrder = 2
+      group.add(logo)
+      this.disposables.push(texture, logoGeo, logoMat)
+      this.logoMat = logoMat
+      const ringGeo = new T.TorusGeometry(1.5, 0.018, 12, 96)
+      const ringMat = new T.MeshBasicMaterial({ color: new T.Color(accent), transparent: true, opacity: 0.62 })
+      const ring = new T.Mesh(ringGeo, ringMat)
+      ring.position.z = -0.06
+      group.add(ring)
+      this.ring = ring
+      this.ringMat = ringMat
+      this.disposables.push(ringGeo, ringMat)
+      const ringGeo2 = new T.TorusGeometry(1.68, 0.01, 10, 96)
+      const ringMat2 = new T.MeshBasicMaterial({ color: new T.Color(accent), transparent: true, opacity: 0.25 })
+      const ring2 = new T.Mesh(ringGeo2, ringMat2)
+      ring2.position.z = -0.07
+      group.add(ring2)
+      this.ring2 = ring2
+      this.ringMat2 = ringMat2
+      this.disposables.push(ringGeo2, ringMat2)
+      const key = new T.DirectionalLight(0xffffff, 2.2)
+      key.position.set(3, 4, 5)
+      scene.add(key)
+      const rim = new T.PointLight(new T.Color(accent), 14, 14)
+      rim.position.set(-3, 2, 4)
+      scene.add(rim)
+      scene.add(new T.AmbientLight(0xffffff, 0.8))
+    },
+    renderFrame(time) {
+      const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+      const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+      const back = function (t) {
+        if (t <= 0) return 0
+        if (t >= 1) return 1
+        const c1 = 1.70158
+        const c3 = c1 + 1
+        return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+      }
+      const p = this.params
+      const dur = Math.max(0.2, Number(p.duration ?? 1.2))
+      const speed = Math.max(0, Number(p.spin ?? 0.35))
+      const enter = clamp(time / dur)
+      const eased = easeOut(enter)
+      const scale = 0.72 + 0.28 * back(enter)
+      this.group.scale.setScalar(scale)
+      this.group.rotation.y = (1 - eased) * -0.7 + Math.sin(time * speed) * 0.22
+      this.group.rotation.x = Math.sin(time * speed * 0.8) * 0.08
+      this.group.position.y = Math.sin(time * speed * 1.1) * 0.05
+      this.ring.rotation.z = time * speed * 0.9
+      this.ring2.rotation.z = -time * speed * 0.6
+      const a = easeOut(clamp(time / 0.4))
+      this.plaqueMat.opacity = 0.72 * a
+      this.logoMat.opacity = a
+      this.ringMat.opacity = 0.62 * a
+      this.ringMat2.opacity = 0.25 * a
+      this.renderer.render(this.scene, this.camera)
+    },
+    dispose() {
+      for (const item of this.disposables ?? []) {
+        if (item && typeof item.dispose === 'function') item.dispose()
+      }
+      this.disposables = []
+      this.renderer?.dispose?.()
+      this.renderer = null
+    },
+  })
+})()
+`
+
+const PHOTO_CARD_3D_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: true,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'image', label: '照片', type: 'asset', default: '' },
+    { key: 'caption', label: '图片说明', type: 'string', default: 'MEMORY · 2026' },
+    { key: 'accent', label: '主色', type: 'color', default: '#f59e0b' },
+  ],
+  params: [
+    { key: 'motion', label: '动效', type: 'enum', options: ['float', 'swing', 'flip'], default: 'float' },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 4, step: 0.1, default: 1 },
+  ],
+}
+
+const PHOTO_CARD_3D_CODE = `
+(function () {
+  function roundedShape(T, w, h, r) {
+    const s = new T.Shape()
+    const x = -w / 2, y = -h / 2
+    const rr = Math.min(r, w / 2, h / 2)
+    s.moveTo(x + rr, y)
+    s.lineTo(x + w - rr, y)
+    s.quadraticCurveTo(x + w, y, x + w, y + rr)
+    s.lineTo(x + w, y + h - rr)
+    s.quadraticCurveTo(x + w, y + h, x + w - rr, y + h)
+    s.lineTo(x + rr, y + h)
+    s.quadraticCurveTo(x, y + h, x, y + h - rr)
+    s.lineTo(x, y + rr)
+    s.quadraticCurveTo(x, y, x + rr, y)
+    return s
+  }
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const rr = Math.min(r, w / 2, h / 2)
+    ctx.beginPath()
+    ctx.moveTo(x + rr, y)
+    ctx.lineTo(x + w - rr, y)
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr)
+    ctx.lineTo(x + w, y + h - rr)
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h)
+    ctx.lineTo(x + rr, y + h)
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr)
+    ctx.lineTo(x, y + rr)
+    ctx.quadraticCurveTo(x, y, x + rr, y)
+    ctx.closePath()
+  }
+  function photoTexture(T, bitmap, caption, accent, family) {
+    const cw = 900
+    const ch = 1120
+    const canvas = new OffscreenCanvas(cw, ch)
+    const ctx = canvas.getContext('2d')
+    ctx.clearRect(0, 0, cw, ch)
+    roundRectPath(ctx, 0, 0, cw, ch, 52)
+    ctx.fillStyle = '#f8fafc'
+    ctx.fill()
+    const px = 54
+    const py = 54
+    const pw = 792
+    const ph = 792
+    ctx.save()
+    roundRectPath(ctx, px, py, pw, ph, 28)
+    ctx.clip()
+    if (bitmap) {
+      const fit = Math.max(pw / bitmap.width, ph / bitmap.height)
+      const dw = bitmap.width * fit
+      const dh = bitmap.height * fit
+      ctx.drawImage(bitmap, px + (pw - dw) / 2, py + (ph - dh) / 2, dw, dh)
+    } else {
+      const g = ctx.createLinearGradient(px, py, px + pw, py + ph)
+      g.addColorStop(0, '#1e293b')
+      g.addColorStop(1, accent)
+      ctx.fillStyle = g
+      ctx.fillRect(px, py, pw, ph)
+      ctx.fillStyle = 'rgba(255,255,255,0.88)'
+      ctx.font = '700 64px ' + family
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText('PHOTO', px + pw / 2, py + ph / 2)
+    }
+    ctx.restore()
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    let capSize = 54
+    ctx.font = '700 ' + capSize + 'px ' + family
+    while (capSize > 24 && ctx.measureText(caption).width > pw - 40) {
+      capSize = Math.round(capSize * 0.92)
+      ctx.font = '700 ' + capSize + 'px ' + family
+    }
+    ctx.fillStyle = '#0f172a'
+    ctx.fillText(caption, cw / 2, 906)
+    roundRectPath(ctx, cw / 2 - 54, 966, 108, 8, 4)
+    ctx.fillStyle = accent
+    ctx.fill()
+    ctx.font = '600 30px ' + family
+    ctx.fillStyle = 'rgba(15,23,42,0.5)'
+    ctx.fillText('CAPTURED MOMENT', cw / 2, 1030)
+    const texture = new T.CanvasTexture(canvas)
+    if ('SRGBColorSpace' in T) texture.colorSpace = T.SRGBColorSpace
+    texture.needsUpdate = true
+    return texture
+  }
+  window.CraftMotion.define({
+    async mount(host, params) {
+      const T = host.THREE ?? (typeof THREE !== 'undefined' ? THREE : null)
+      if (!T) throw new Error('timeline-three.js is missing')
+      this.width = host.width
+      this.height = host.height
+      this.params = params
+      const family = host.fontFamily
+      if (!family) throw new Error('project font is not loaded for this motion component')
+      const accent = String(params.accent ?? '#f59e0b')
+      let bitmap = null
+      if (params.image && typeof host.loadImage === 'function') {
+        try { bitmap = await host.loadImage(String(params.image)) } catch (_) { bitmap = null }
+      }
+      const renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true })
+      renderer.setPixelRatio(1)
+      renderer.setSize(host.width, host.height, false)
+      renderer.setClearColor(0x000000, 0)
+      this.renderer = renderer
+      const scene = new T.Scene()
+      const aspect = host.width / host.height
+      const camera = new T.PerspectiveCamera(38, aspect, 0.1, 100)
+      camera.position.set(0, 0, Math.max(3.2, 3.8 / Math.max(0.25, aspect)))
+      this.scene = scene
+      this.camera = camera
+      const group = new T.Group()
+      scene.add(group)
+      this.group = group
+      this.disposables = []
+      const W = 1.62
+      const H = 2.0
+      const bodyGeo = new T.ExtrudeGeometry(roundedShape(T, W, H, 0.14), {
+        depth: 0.06,
+        bevelEnabled: true,
+        bevelThickness: 0.02,
+        bevelSize: 0.02,
+        bevelSegments: 2,
+        curveSegments: 12,
+        steps: 1,
+      })
+      bodyGeo.translate(0, 0, -0.03)
+      const bodyMat = new T.MeshStandardMaterial({ color: new T.Color(0xf1f5f9), roughness: 0.35, metalness: 0.05 })
+      const body = new T.Mesh(bodyGeo, bodyMat)
+      group.add(body)
+      this.disposables.push(bodyGeo, bodyMat)
+      const texture = photoTexture(T, bitmap, String(params.caption ?? ''), accent, family)
+      if (bitmap && typeof bitmap.close === 'function') bitmap.close()
+      const faceGeo = new T.PlaneGeometry(W, H)
+      const faceMat = new T.MeshBasicMaterial({ map: texture, transparent: true, depthWrite: false, toneMapped: false })
+      const face = new T.Mesh(faceGeo, faceMat)
+      face.position.z = 0.055
+      face.renderOrder = 2
+      group.add(face)
+      this.disposables.push(texture, faceGeo, faceMat)
+      this.faceMat = faceMat
+      const shadowGeo = new T.PlaneGeometry(W * 1.12, H * 1.12)
+      const shadowMat = new T.MeshBasicMaterial({ color: new T.Color(0x000000), transparent: true, opacity: 0.32, depthWrite: false })
+      const shadow = new T.Mesh(shadowGeo, shadowMat)
+      shadow.position.z = -0.09
+      group.add(shadow)
+      this.disposables.push(shadowGeo, shadowMat)
+      const key = new T.DirectionalLight(0xffffff, 2.1)
+      key.position.set(3, 4, 5)
+      scene.add(key)
+      scene.add(new T.AmbientLight(0xffffff, 0.85))
+    },
+    renderFrame(time) {
+      const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+      const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+      const back = function (t) {
+        if (t <= 0) return 0
+        if (t >= 1) return 1
+        const c1 = 1.70158
+        const c3 = c1 + 1
+        return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+      }
+      const p = this.params
+      const motion = String(p.motion ?? 'float')
+      const dur = Math.max(0.2, Number(p.duration ?? 1))
+      const enter = clamp(time / dur)
+      let scale = 0.72 + 0.28 * back(enter)
+      if (motion === 'float') {
+        this.group.rotation.y = Math.sin(time * 0.9) * 0.32
+        this.group.rotation.x = Math.sin(time * 0.7) * 0.12
+        this.group.position.y = Math.sin(time * 0.8) * 0.06
+      } else if (motion === 'swing') {
+        this.group.rotation.y = Math.sin(time * 1.1) * 0.82
+        this.group.rotation.z = Math.sin(time * 1.1) * 0.06
+        this.group.position.y = Math.sin(time * 1.1) * 0.03
+      } else {
+        const flipEase = easeOut(clamp(time / Math.max(0.3, dur)))
+        this.group.rotation.y = (1 - flipEase) * Math.PI * 0.9 + Math.sin(time * 0.9) * 0.16
+        this.group.rotation.x = Math.sin(time * 0.7) * 0.06
+        this.group.position.y = Math.sin(time * 0.8) * 0.04
+        scale = 0.82 + 0.18 * flipEase
+      }
+      this.group.scale.setScalar(scale)
+      this.faceMat.opacity = easeOut(clamp(time / 0.3))
+      this.renderer.render(this.scene, this.camera)
+    },
+    dispose() {
+      for (const item of this.disposables ?? []) {
+        if (item && typeof item.dispose === 'function') item.dispose()
+      }
+      this.disposables = []
+      this.renderer?.dispose?.()
+      this.renderer = null
+    },
+  })
+})()
+`
+
 const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/annotation-callout': { manifest: ANNOTATION_CALLOUT_MANIFEST, code: ANNOTATION_CALLOUT_CODE },
   'builtin/bar-chart': { manifest: BAR_CHART_MANIFEST, code: BAR_CHART_CODE },
@@ -3273,11 +3889,14 @@ const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/countdown-ring': { manifest: COUNTDOWN_RING_MANIFEST, code: COUNTDOWN_RING_CODE },
   'builtin/donut-chart': { manifest: DONUT_CHART_MANIFEST, code: DONUT_CHART_CODE },
   'builtin/glass-card-three': { manifest: GLASS_CARD_MANIFEST, code: GLASS_CARD_CODE },
+  'builtin/image-parallax': { manifest: IMAGE_PARALLAX_MANIFEST, code: IMAGE_PARALLAX_CODE },
   'builtin/karaoke-caption': { manifest: KARAOKE_CAPTION_MANIFEST, code: KARAOKE_CAPTION_CODE },
   'builtin/kinetic-title': { manifest: KINETIC_TITLE_MANIFEST, code: KINETIC_TITLE_CODE },
   'builtin/line-chart': { manifest: LINE_CHART_MANIFEST, code: LINE_CHART_CODE },
+  'builtin/logo-reveal-3d': { manifest: LOGO_REVEAL_3D_MANIFEST, code: LOGO_REVEAL_3D_CODE },
   'builtin/lower-third': { manifest: LOWER_THIRD_MANIFEST, code: LOWER_THIRD_CODE },
   'builtin/neon-flicker-title': { manifest: NEON_FLICKER_TITLE_MANIFEST, code: NEON_FLICKER_TITLE_CODE },
+  'builtin/photo-card-3d': { manifest: PHOTO_CARD_3D_MANIFEST, code: PHOTO_CARD_3D_CODE },
   'builtin/progress-bar': { manifest: PROGRESS_BAR_MANIFEST, code: PROGRESS_BAR_CODE },
   'builtin/promo-badge': { manifest: PROMO_BADGE_MANIFEST, code: PROMO_BADGE_CODE },
   'builtin/quote-card': { manifest: QUOTE_CARD_MANIFEST, code: QUOTE_CARD_CODE },
