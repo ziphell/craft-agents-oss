@@ -212,6 +212,15 @@ export function checkAssets(electronDir: string): AssetCheck[] {
     'bun run fetch:ocr-models && bun run build:cli-tools',
   )
   addPath('pi-agent-server/index.js', join(resources, 'pi-agent-server', 'index.js'), false, 'staged by electron:build:main')
+  // The image codec the Pi SDK loads beside its bundle. Without it every image
+  // attachment (and every `call_llm` image) is replaced by "[Image omitted: …]"
+  // with no error anywhere, so a missing copy has to fail the build.
+  addPath(
+    'pi-agent-server/photon-node',
+    join(resources, 'pi-agent-server', 'node_modules', '@silvia-odwyer', 'photon-node', 'photon_rs_bg.wasm'),
+    true,
+    'staged by electron:build:main (scripts/build/pi-subprocess.ts)',
+  )
 
   // ── assets every build carries ──
   addPath('resources/docs', join(resources, 'docs'), true)

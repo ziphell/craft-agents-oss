@@ -174,6 +174,15 @@ mac:
     # Pi agent server subprocess (for Pi SDK sessions).
     - from: resources/pi-agent-server
       to: app/resources/pi-agent-server
+    # The image codec the Pi SDK loads from beside its bundle. It needs its own
+    # entry: electron-builder's file filter drops a `node_modules` directory
+    # sitting at the root of a `from` directory (util/filter.js:
+    # `relative === "node_modules"` → false), so the copy staged inside
+    # resources/pi-agent-server/ never reached the app — every image was then
+    # replaced by "[Image omitted: …]" and the model looked like it could not
+    # read pictures. Same layout the runtime resolves from.
+    - from: ../../node_modules/@silvia-odwyer/photon-node
+      to: app/resources/pi-agent-server/node_modules/@silvia-odwyer/photon-node
     # Desktop driver (`computer_tool`): the JS SDK, its platform payload, and the
     # N-API bridge it loads. Optional at build time — a machine without the
     # package still produces an app that simply does not advertise `computer`.
@@ -296,6 +305,11 @@ win:
     # Pi agent server subprocess (for Pi SDK sessions).
     - from: resources/pi-agent-server
       to: app/resources/pi-agent-server
+    # The image codec the Pi SDK loads from beside its bundle — see the macOS
+    # block: a nested `node_modules` inside a `from` directory is filtered out,
+    # so it ships as its own entry.
+    - from: ../../node_modules/@silvia-odwyer/photon-node
+      to: app/resources/pi-agent-server/node_modules/@silvia-odwyer/photon-node
     # Desktop driver (`computer_tool`) — optional at build time; absent means
     # `computer` is simply not advertised. See the macOS block for the layout.
     - from: ../../node_modules/@trycua/cua-driver
@@ -394,4 +408,9 @@ linux:
     # Pi agent server subprocess (for Pi SDK sessions).
     - from: resources/pi-agent-server
       to: app/resources/pi-agent-server
+    # The image codec the Pi SDK loads from beside its bundle — see the macOS
+    # block: a nested `node_modules` inside a `from` directory is filtered out,
+    # so it ships as its own entry.
+    - from: ../../node_modules/@silvia-odwyer/photon-node
+      to: app/resources/pi-agent-server/node_modules/@silvia-odwyer/photon-node
   # No platform-level `files` list here on purpose — see the note above `files`.
