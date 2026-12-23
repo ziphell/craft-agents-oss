@@ -282,6 +282,8 @@ export function filterSessionToolDefsForSurface<T extends { name: string }>(defs
         return surface.android
       case 'mcp__session__recording_tool':
         return surface.recording
+      case 'mcp__session__video_tool':
+        return surface.recording
       case 'mcp__session__understand_tool':
         // Decoding is a host capability; asking needs a model. Both must be there.
         return surface.recording && surface.understand

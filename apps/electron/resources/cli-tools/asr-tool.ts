@@ -192,7 +192,7 @@ try {
     error instanceof MediaFailure && error.code === 'unsupported' && error.field === 'audio'
   fail(
     convertible
-      ? `${message}\nInside the app, the sound can be converted first: recording_tool audio <file> --out <file>.wav.`
+      ? `${message}\nInside the app, the sound can be converted first: video_tool extract-audio <file> --out <file>.wav.`
       : message,
   )
 }

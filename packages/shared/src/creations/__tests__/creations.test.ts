@@ -137,6 +137,12 @@ describe('extractArtifacts', () => {
 
     // `task`/`cancel` name the artifact they wait for; naming it is not producing it.
     expect(extractArtifacts('media_tool', { command: 'task --out assets/a.png' })).toEqual([])
+
+    // video_tool transforms name their output with --out; probe/help read only.
+    expect(extractArtifacts('video_tool', { command: ['trim', 'in.mp4', '--from', '1s', '--to', '2s', '--out', 'cut.mp4'] })).toEqual([
+      { raw: 'cut.mp4', role: 'created', explicit: true, tool: 'video_tool' },
+    ])
+    expect(extractArtifacts('video_tool', { command: 'probe demo.mp4' })).toEqual([])
   })
 
   it('says nothing about a tool it does not know', () => {

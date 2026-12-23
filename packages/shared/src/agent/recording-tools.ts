@@ -1,5 +1,5 @@
 /**
- * `recording_tool` — recording work, beside `media_tool` (accounts) and `img-tool` (pictures).
+ * `recording_tool` — reading a recording, beside `video_tool` (edits) and `tts_tool`/`audio_tool` (accounts).
  *
  * `probe` says what a file is, `frames` decodes its pictures, `audio` writes its sound, and
  * `understand` asks the person's omni model one question about it. The first three are local; only

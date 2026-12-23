@@ -5,7 +5,7 @@
  * it and hand it on — and it is written by the agent, with `Write`/`Edit`, like every other file.
  * This door is where one becomes a **picture that travels**: an SVG, a PNG, a page, or a rendering
  * in the reply. It shares the pane's capability surface with the other doors for the same reason
- * `media_tool` does: the work is done by an engine the app already ships (drawio's webapp), in a
+ * `tts_tool` does: the work is done by an engine the app already ships (drawio's webapp), in a
  * hidden window of its own, and is a door of its own because drawing a diagram is not driving a page.
  */
 

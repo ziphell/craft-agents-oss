@@ -177,6 +177,7 @@ import { executeAndroidToolCommand } from './android-commands.ts';
 import { executeBrowserToolCommand } from './browser-commands.ts';
 import type { BrowserCommandImage } from './command-cli.ts';
 import { executeRecordingToolCommand } from './recording-commands.ts';
+import { executeVideoToolCommand } from './video-commands.ts';
 import { executeUnderstandTool } from './understand-tool.ts';
 import type { UnderstandMode, UnderstandSampling } from './understand-media.ts';
 import { executeDrawioToolCommand } from './drawio-commands.ts';
@@ -223,6 +224,7 @@ export const PI_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'tts_tool',
   'audio_tool',
   'recording_tool',
+  'video_tool',
   'understand_tool',
   'docx_tool',
   'xlsx_tool',
@@ -288,6 +290,7 @@ const PANE_TOOL_EXECUTORS: Record<string, typeof executeBrowserToolCommand> = {
   asr_tool: executeAsrToolCommand,
   tts_tool: executeTtsToolCommand,
   recording_tool: executeRecordingToolCommand,
+  video_tool: executeVideoToolCommand,
 };
 
 /**
@@ -2916,7 +2919,7 @@ export class PiAgent extends BaseAgent {
         // `recording_tool` and `asr_tool` are their own case: what they lack on a hub is the
         // decoder, not the window. A hub has no pane, but it may have staged the render host,
         // whose `sampleVideo` / `extractAudio` are the same capabilities these doors read.
-        const needsDecoder = toolName === 'recording_tool' || toolName === 'asr_tool';
+        const needsDecoder = toolName === 'recording_tool' || toolName === 'asr_tool' || toolName === 'video_tool';
         const decoder = needsDecoder ? browserFns ?? callbacks?.recordingFns : browserFns;
         if (!decoder && toolName === 'recording_tool') {
           return {
@@ -2936,6 +2939,7 @@ export class PiAgent extends BaseAgent {
           toolName !== 'markdown_tool' &&
           toolName !== 'html_tool' &&
           toolName !== 'asr_tool' &&
+          toolName !== 'video_tool' &&
           // A workbook is a file, not a page: reading, creating and editing need the disk alone.
           // Only `render` needs a renderer, and the command refuses by name where there is none.
           toolName !== 'xmind_tool'
@@ -2957,7 +2961,7 @@ export class PiAgent extends BaseAgent {
             captureMarkdownShot: callbacks?.officeMarkdownShotFn,
             // Undefined only for the doors that never read it (`office_tool`, the library, media).
             // For `recording_tool` this is the pane or the render host — whichever this host has.
-            fns: (decoder ?? browserFns) as NonNullable<typeof browserFns>,
+            fns: (toolName === 'video_tool' ? (decoder ?? {}) : (decoder ?? browserFns)) as NonNullable<typeof browserFns>,
             sessionId: this._sessionId,
             workspaceRootPath: this.config.workspace.rootPath,
             // The project this conversation is bound to: bare paths anchor to it, and a session in

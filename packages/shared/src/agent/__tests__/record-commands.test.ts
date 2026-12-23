@@ -52,7 +52,7 @@ describe('record-start', () => {
     expect(result.output).toContain('/tmp/records/20261001-120000.events.jsonl')
     expect(result.output).toContain('read it first')
     expect(result.output).toContain('understand_tool')
-    expect(result.output).toContain('recording_tool audio')
+    expect(result.output).toContain('video_tool extract-audio')
     expect(result.output).toContain('asr_tool transcribe')
   })
 

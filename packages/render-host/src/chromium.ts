@@ -982,7 +982,7 @@ export class ChromiumRenderer implements Renderer {
   }
 
   /**
-   * A recording's sound, as a 16 kHz mono WAV — `recording_tool audio` on a host with no window.
+   * A recording's sound, as a 16 kHz mono WAV — `video_tool extract-audio` on a host with no window.
    *
    * Same page, same script family as `sampleVideo`; only the answer differs. PCM comes back in
    * chunks because a long recording is tens of megabytes and one `evaluate` reply that size is

@@ -219,7 +219,7 @@ export function registerAsrHandlers(server: RpcServer, deps: HandlerDeps): void 
       if (!safePath) return { ok: false, message: '找不到这个音频文件' }
 
       // A video is recognized through its soundtrack, separated by the same Chromium decoder
-      // `recording_tool audio` uses. Without this adapter the command refuses a video by name.
+      // `video_tool extract-audio` uses. Without this adapter the command refuses a video by name.
       const extractor = deps.browserPaneManager
         ? {
             extractAudio: (args: { path: string; out: string }) =>

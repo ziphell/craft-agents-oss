@@ -306,6 +306,13 @@ export const RecordingToolSchema = z.object({
   ]).describe('Recording command as a string (e.g., "probe demo.mp4" or "frames demo.mp4 --out frames/demo") or array. One command per call — batches are not supported here.'),
 });
 
+export const VideoToolSchema = z.object({
+  command: z.union([
+    z.string(),
+    z.array(z.string()),
+  ]).describe('Video command as a string (e.g., "trim demo.mp4 --from 2s --to 6s --out cut.mp4") or array. One command per call — batches are not supported here.'),
+});
+
 export const UnderstandToolSchema = z.object({
   path: z.union([z.string(), z.array(z.string()).max(20)]).optional().describe('What to read: one recording or image, or up to 20 images. Relative paths count from the conversation folder; a recording or audio file is one per call. Omit on a follow-up that names a thread.'),
   prompt: z.string().describe('The question to answer about the recording.'),
@@ -849,7 +856,7 @@ recorded whether or not you are looking at it.
 A recording is two files: the film, and \`<stem>.events.jsonl\` beside it — navigations, requests,
 clicks and fills, each stamped on the film's own clock. Read the sidecar first. For the film
 itself, understanding is one call (\`understand_tool\` with the file and the question); a
-transcript is \`recording_tool audio <file> --out words.wav\` then \`asr_tool transcribe words.wav\`;
+transcript is \`video_tool extract-audio <file> --out words.wav\` then \`asr_tool transcribe words.wav\`;
 pictures you already hold are \`recording_tool frames\` then \`call_llm\`. Recording first and working
 out what to ask afterwards is the normal order.
 
@@ -923,7 +930,7 @@ Read first: state prints settings, duration, and every clip/item id. apply write
 
 \`--speakers\` sets speaker labels (\`S1\`, \`S2\`… on each JSON utterance; text and SRT have none), off by default — subtitles need none; turn on when who-said-what matters. Omitted follows Settings: Qwen ignores \`--language\` while on, MiniMax keeps its S1/S2 only when on; local and OpenAI-compatible cannot separate speakers (on is refused).
 
-wav and mp3 are read everywhere; other containers only where this machine's side can decode them. A video is read too: its soundtrack is separated here first, by the same Chromium decoder \`recording_tool audio\` uses, then recognized (a host without that decoder can still be given a WAV made by that door).`,
+wav and mp3 are read everywhere; other containers only where this machine's side can decode them. A video is read too: its soundtrack is separated here first, by the same Chromium decoder \`video_tool extract-audio\` uses, then recognized (a host without that decoder can still be given a WAV made by that door).`,
 
   tts_tool: `Turn text into speech with the workspace's configured provider (火山 Seed TTS 3.0, MiniMax 语音合成 or an OpenAI-compatible server). One command per call. Offered only after speech synthesis is configured in Settings.
 
@@ -937,25 +944,37 @@ Only mp3 is produced. \`voices [--search <text>] [--language <code>] [--limit <n
 
 Single clip ≤ 6 min; prompt ≤ 10000 chars; mp3 or wav. \`help\` prints flags; \`help prompt\` writes the prompt rules. Guide: \`~/.craft-agent/docs/audio-tool.md\`.`,
 
-  recording_tool: `Read a recording — what it is, the frames inside it, and its sound. One command per call. To ask a model one question about it, use \`understand_tool\` (by default the connected model — frames if it can see; a configured multimodal provider can also hear).
+  recording_tool: `Read a recording — what it is and the frames inside it. One command per call. To ask a model one question about it, use \`understand_tool\`. To change the file (trim / compress / crop / mute / extract audio), use \`video_tool\`.
 
 \`probe <path>\` — duration and picture size, header only (no frames).
 
 \`frames <path> [--out <dir>] [flags]\` — decode frames. Without \`--out\` they are the reply, as images; with it they are written as \`frame-0001.jpg\`, … and named in the reply. \`--every <dur>\` sets the spacing (default 1s), \`--changes\` keeps only frames that moved (with \`--threshold <0-1>\`), \`--from\` / \`--to\` bound the window (\`--to\` omitted means the end), \`--first\` / \`--last\` pick the two ends instead of a scan, \`--max <n>\` is the ceiling (default 1000; a longer recording is read more coarsely, not cut short), \`--max-edge <n>\` caps the longest edge (default: the recording's own size).
 
-\`audio <path> --out <file> [--copy] [--format wav|mp3] [--bitrate <kbps>]\` — separate the soundtrack of a video or an audio file into 16 kHz mono WAV (the file \`asr_tool transcribe\` reads) or MP3 (32 kbps by default); the name decides, \`--format\` overrides. With \`--copy\` the original audio stream is copied untouched into the container named by \`--out\` (\`.m4a\` for AAC, \`.webm\`/\`.ogg\` for Opus) — stereo and sample rate kept. A file with no audio track is refused by name.
-
-\`strip-audio <path> --out <file>\` — remove the sound from a video, copying the picture untouched into a container named by \`--out\` (e.g. \`.mp4\`, \`.mov\`, \`.mkv\`, \`.webm\`); no re-encode.
+Legacy aliases kept for compatibility: \`audio\` / \`strip-audio\` — prefer \`video_tool extract-audio\` / \`mute\`.
 
 The decoder is Chromium's — no ffmpeg. mp4 (H.264), webm and most mov read; HEVC needs a hardware decoder, ProRes not at all.
 
 For pictures you already hold, compose: \`frames\` then \`call_llm\` with the images and the moment each came from. Speech-to-text is \`asr_tool transcribe\`.`,
 
+  video_tool: `Change one media file — trim, split, compress, crop, mute, extract audio. One command per call; always writes a new file (never overwrites the source). recording_tool looks at a file; this door changes it.
+
+\`trim <path> --from <dur> [--to <dur>] --out <file> [--reencode] [--width n --height n --fps n --bitrate kbps --quality tier --container mp4|webm]\` — lossless packet copy by default (fast, keeps audio); \`--reencode\` or any picture/bitrate option re-encodes via WebCodecs.
+
+\`split <path> --at <t[,t...]> --out <dir>\` — lossless cuts at time points into \`segment-01.mp4\`, …
+
+\`compress <path> --out <file> [--width n] [--height n] [--fps n] [--bitrate kbps] [--quality low|medium|high|very-high] [--container mp4|webm]\` — re-encode the whole file; one side keeps the source aspect.
+
+\`crop <path> --w n --h n --out <file> [--x n] [--y n] [--width n] [--height n] [--quality tier] [--bitrate kbps] [--container mp4|webm]\` — crop a pixel rectangle from the source frame; output defaults to the cropped size.
+
+\`mute <path> --out <file>\` — remove sound losslessly (picture copied untouched). \`extract-audio <path> --out <file> [--copy] [--format wav|mp3] [--bitrate kbps]\` — write the soundtrack (16 kHz mono WAV or MP3; \`--copy\` keeps the original stream). \`probe\` is a convenience alias of \`recording_tool probe\`.
+
+Times: 2s, 500ms, 1m (bare number = seconds). Compress/crop/re-encode need the host renderer; lossless trim/split/mute/--copy run in Node. \`video_tool help\` lists every flag.`,
+
   understand_tool: `Ask a model about a recording or images — video, screen capture, audio, or up to 20 pictures. One call, one subject.
 
-\`path\` is the recording (relative paths count from the conversation folder), \`prompt\` the question. Nothing is uploaded whole or extracted first: the call samples frames and compresses the soundtrack itself, then picks a route for this conversation's model by default — frames when it can see, or speech recognition for words — or for the multimodal provider in Settings, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit it for auto. \`sampling\` picks the moments: auto (default) is uniform under a minute and movement-based above; \`changes\` keeps only movement; \`timeline\` is uniform, with \`fps\` 0.1–10. The first and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 with length — or \`"off"\`; \`audio: false\` ignores the soundtrack. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
+\`path\` is the recording (relative paths count from the conversation folder), \`prompt\` the question. The call samples frames and compresses the soundtrack itself, picking a route for this conversation's model by default (frames when it can see, or speech recognition for words) or for the configured multimodal provider, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit for auto. \`sampling\`: auto (default), \`changes\` (movement only) or \`timeline\` (uniform, with \`fps\` 0.1–10). First and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 — or \`"off"\`; \`audio: false\` ignores sound. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
 
-The answer is text, a short facts line and a thread handle; pass \`thread\` (no \`path\`, no media options) when a follow-up needs the earlier context, or pass an earlier handle to branch from that answer — a thread replays the whole thread and can hit the request-size limit. For a question that needs none of the earlier context, start a fresh call with \`path\`. Decoding is Chromium's, so no ffmpeg. Full guide — routes, samplers, costs, follow-ups — is \`~/.craft-agent/docs/understand-tool.md\`. Frames as files are \`recording_tool frames\`; words alone are \`recording_tool audio\` + \`asr_tool transcribe\`.`,
+The answer is text, a short facts line and a thread handle; pass \`thread\` (no \`path\` or media options) for follow-ups or branching — a thread replays the thread up to the request limit. Decoding is Chromium's, so no ffmpeg. Full guide: \`~/.craft-agent/docs/understand-tool.md\`. Frames as files: \`recording_tool frames\`; words alone: \`video_tool extract-audio\` + \`asr_tool transcribe\`.`,
 
 
   html_tool: `Read and change an HTML file the way the editor sees it (one command per call).
@@ -1377,6 +1396,7 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   { name: 'audio_tool', description: TOOL_DESCRIPTIONS.audio_tool, inputSchema: AudioToolSchema, executionMode: 'backend', safeMode: 'allow', egress: 'web', handler: null },
   // Video tool (backend — local decoding: probe / frames / audio; needs the app's Chromium)
   { name: 'recording_tool', description: TOOL_DESCRIPTIONS.recording_tool, inputSchema: RecordingToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
+  { name: 'video_tool', description: TOOL_DESCRIPTIONS.video_tool, inputSchema: VideoToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   // Video understanding (backend — one model question about a recording; its own door so the
   // surface is fixed: a tool that sometimes decodes locally and sometimes asks a model has no
   // single egress, and the trace (and masking policy) cannot say which it was from the name.)

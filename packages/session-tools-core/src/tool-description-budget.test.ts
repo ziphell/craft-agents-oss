@@ -35,6 +35,8 @@ const BUDGETS: Record<string, number> = {
   audio_tool: 350,
   // `recording_tool` is the local decoder: probe, frames and audio; no account and no model.
   recording_tool: 450,
+  // `video_tool` changes a file (trim/split/compress/crop/mute/extract-audio); details live in help.
+  video_tool: 350,
   // `understand_tool` is the one model question about a recording, and its own door.
   understand_tool: 300,
   // `timeline_tool` is a timeline door. The op list and document shape live in `timeline_tool help`,

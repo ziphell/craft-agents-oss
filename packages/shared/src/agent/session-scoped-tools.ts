@@ -47,6 +47,7 @@ import { createAsrTools } from './asr-tools.ts';
 import { createTtsTools } from './tts-tools.ts';
 import { createAudioTools } from './audio-tools.ts';
 import { createRecordingTools } from './recording-tools.ts';
+import { createVideoTools } from './video-tools.ts';
 import { createUnderstandTools } from './understand-tools.ts';
 import { createOfficeTools } from './office-tools.ts';
 import type { BrowserPaneFns } from './browser-pane.ts';
@@ -110,6 +111,7 @@ export const CLAUDE_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'tts_tool',
   'audio_tool',
   'recording_tool',
+  'video_tool',
   'understand_tool',
   'docx_tool',
   'xlsx_tool',
@@ -566,6 +568,21 @@ export function getSessionScopedTools(
                 ...(callbacks.maskTextFn ? { maskText: callbacks.maskTextFn } : {}),
               };
             },
+          })
+        : []),
+      // Single-file transforms: trim/split/compress/crop/mute/extract-audio. Shares the recording
+      // host gate (the same render host decodes frames and encodes exports); lossless commands run
+      // in Node and picture transforms use the timeline export host.
+      ...(surface.recording
+        ? createVideoTools({
+            workspaceRootPath,
+            sessionId,
+            getSessionInfo: () => {
+              const callbacks = getSessionScopedToolCallbacks(sessionId);
+              return callbacks?.getSessionInfoFn?.() ?? null;
+            },
+            getBrowserPaneFns: () => getSessionScopedToolCallbacks(sessionId)?.browserPaneFns,
+            getRecordingFns: () => getSessionScopedToolCallbacks(sessionId)?.recordingFns,
           })
         : []),
       // Asking a model about a recording is a different surface from decoding it: it needs the

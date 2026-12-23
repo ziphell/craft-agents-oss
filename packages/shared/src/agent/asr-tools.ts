@@ -3,7 +3,7 @@
  *
  * The route is the person's setting (`Settings › Speech`): this machine, or an account. Keeping the
  * choice behind one door is what lets the agent ask for "the words" without having to know which
- * side will do the work. Speaking text into a file is an account job, so it is `media_tool`'s.
+ * side will do the work. Speaking text into a file is an account job, so it is `tts_tool`'s.
  */
 
 import { tool } from '@anthropic-ai/claude-agent-sdk';

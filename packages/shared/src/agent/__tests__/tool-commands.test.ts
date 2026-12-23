@@ -269,7 +269,7 @@ describe('the pane tools', () => {
     it('answers --help with the two commands and their flags', async () => {
       const help = (await executeTool(tools, 'recording_tool', { command: '--help' })).content[0].text
 
-      expect(help).toContain('recording_tool — a recording on this machine')
+      expect(help).toContain('recording_tool — read a recording on this machine')
       expect(help).toContain('probe <path>')
       expect(help).toContain('frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]')
       expect(help).toContain('--out <dir>')

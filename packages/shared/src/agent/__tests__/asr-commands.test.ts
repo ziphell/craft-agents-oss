@@ -657,6 +657,6 @@ describe('asr_tool', () => {
       cloudKey: 'k',
     })
     expect(result.output).toContain('没有视频解码器')
-    expect(result.output).toContain('recording_tool audio')
+    expect(result.output).toContain('video_tool extract-audio')
   })
 })

@@ -98,6 +98,10 @@ describe('Claude session tool registration', () => {
     expect(names).toContain('timeline_tool')
   })
 
+  it('registers the media doors together: recording (read) and video (change)', () => {
+    expect(names).toEqual(expect.arrayContaining(['recording_tool', 'video_tool']))
+  })
+
   it('keeps the source doors for a host that never registered a pool', () => {
     // No callbacks registered for this session at all: unknown is not "nothing", so they stay.
     expect(names).toEqual(expect.arrayContaining([

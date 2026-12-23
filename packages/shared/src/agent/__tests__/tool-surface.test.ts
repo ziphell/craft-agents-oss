@@ -198,6 +198,7 @@ describe('getToolSurfaceState', () => {
 describe('doors in the tool list', () => {
   const defs = [
     { name: 'mcp__session__recording_tool' },
+    { name: 'mcp__session__video_tool' },
     { name: 'mcp__session__understand_tool' },
   ]
 
@@ -207,12 +208,12 @@ describe('doors in the tool list', () => {
       filterSessionToolDefsForSurface(defs, baseState({ recording: true, understand: false })).map(
         (def) => def.name,
       ),
-    ).toEqual(['mcp__session__recording_tool'])
+    ).toEqual(['mcp__session__recording_tool', 'mcp__session__video_tool'])
     expect(
       filterSessionToolDefsForSurface(defs, baseState({ recording: true, understand: true })).map(
         (def) => def.name,
       ),
-    ).toEqual(['mcp__session__recording_tool', 'mcp__session__understand_tool'])
+    ).toEqual(['mcp__session__recording_tool', 'mcp__session__video_tool', 'mcp__session__understand_tool'])
   })
 
   it('does not offer either door without a decoder', () => {

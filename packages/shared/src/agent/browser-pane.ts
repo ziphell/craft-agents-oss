@@ -2,7 +2,7 @@
  * The browser pane's capability surface.
  *
  * `BrowserPaneFns` is what the main process implements and what every command on every door calls
- * (`browser_tool` for the window itself, `media_tool` for frames out of a recording). Keeping it in
+ * (`browser_tool` for the window itself, `recording_tool` for frames out of a recording). Keeping it in
  * its own module is what lets those tools be separate files without any of them owning the
  * interface the others depend on.
  */
@@ -430,7 +430,7 @@ export interface BrowserPaneFns {
     frames: SampledVideoFrame[];
   }>;
   /**
-   * A recording's sound, as a 16 kHz mono WAV at `out` — `recording_tool audio`.
+   * A recording's sound, as a 16 kHz mono WAV at `out` — `video_tool extract-audio`.
    *
    * The same Chromium decode that samples frames: nothing here needs ffmpeg, and the file that
    * comes out is exactly what `asr-tool transcribe` reads. A clip with no audio track is refused
@@ -577,7 +577,7 @@ export interface BrowserPaneFns {
  * session's pane, and where the workspace is.
  *
  * Named after the pane rather than one of the tools, because every tool on this runtime —
- * `browser_tool`, `media_tool`, `drawio_tool` — takes the same options: they are doors onto one
+ * `browser_tool`, `recording_tool`, `drawio_tool` — takes the same options: they are doors onto one
  * window.
  */
 export interface BrowserPaneToolOptions {

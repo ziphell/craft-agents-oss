@@ -126,6 +126,7 @@ export const DOC_REFS = {
   understandTool: `${APP_ROOT}/docs/understand-tool.md`,
   ttsTool: `${APP_ROOT}/docs/tts-tool.md`,
   audioTool: `${APP_ROOT}/docs/audio-tool.md`,
+  videoTool: `${APP_ROOT}/docs/video-tool.md`,
   seedAudioGuide: `${APP_ROOT}/docs/seed-audio-1-5.md`,
   seedAudioSeparateGuide: `${APP_ROOT}/docs/seed-audio-1-5-separate.md`,
   browserTools: `${APP_ROOT}/docs/browser-tools.md`,

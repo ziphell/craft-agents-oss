@@ -214,10 +214,13 @@ export function extractArtifacts(toolName: string, input: unknown): ArtifactHit[
 
   // The account door names its output the same way the document tools do. `generate` writes a file;
   // `task`/`cancel`/`channels` name a path they watch, not one they produced, so they are not hits.
-  if (toolName === 'media_tool') {
+  if (toolName === 'media_tool' || toolName === 'video_tool') {
     const tokens = splitCommand(args.command ?? args.args)
     const verb = tokens[0]?.toLowerCase()
-    if (verb !== 'generate') return hits
+    // `media_tool generate` and every `video_tool` transform write their output to `--out`
+    // (`probe` / `help` / other read verbs do not).
+    if (toolName === 'media_tool' && verb !== 'generate') return hits
+    if (toolName === 'video_tool' && (!verb || verb === 'probe' || verb === 'help' || verb === '--help')) return hits
     for (const raw of outFlags(tokens)) {
       hits.push({ raw, role: 'created', explicit: true, tool: toolName })
     }
@@ -298,6 +301,7 @@ export const ARTIFACT_TOOLS: readonly string[] = [
   'drawio_tool',
   'xmind_tool',
   'media_tool',
+  'video_tool',
   'browser_tool',
   'transform_data',
 ]

@@ -992,7 +992,7 @@ async function prepareRecording(
   if (windowMs > UNDERSTAND_MAX_MS) {
     return fail(
       `Error: ${windowed ? '这段窗口' : '这段视频'} ${durationText(windowMs)}，超过 understand 的 120 分钟上限：` +
-        '先剪一段，或用 `recording_tool audio` + 分段提问。',
+        '先剪一段，或用 `video_tool extract-audio` + 分段提问。',
     )
   }
 

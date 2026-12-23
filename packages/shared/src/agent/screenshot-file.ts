@@ -7,7 +7,7 @@
  * says where they went, so a caller never has to reconcile a file against a second copy of the
  * same capture.
  *
- * The path rules are `media_tool --out`'s, so every door behaves the same: a directory gets the next
+ * The path rules are the media doors' `--out`, so every door behaves the same: a directory gets the next
  * `screenshot-0001.ext`, anything that reads as a file is written exactly there (its extension
  * corrected to the image's real format rather than leaving PNG bytes in a `.jpg`), and a relative
  * path counts from the session folder.

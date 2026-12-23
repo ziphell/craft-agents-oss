@@ -1,15 +1,11 @@
 /**
- * `recording_tool` — recording work: what a file is, the frames inside it, and its sound.
+ * `recording_tool` — read a recording: what it is and the frames inside it.
  *
- * `probe` / `frames` / `audio` are local primitives: one file in, one answer out, decoded by the
- * browser the app already ships. `strip-audio` and `audio --copy` move encoded packets between
- * containers without decoding (see `recording/remux`). Asking a model one question about the
- * recording is a different surface, and therefore a different door: `understand_tool`.
+ * `probe` / `frames` are local read-only primitives, decoded by the browser the app already ships.
+ * Changing a file (trim / split / compress / crop / mute / extract-audio) belongs to `video_tool`;
+ * the legacy `audio` and `strip-audio` verbs here forward to it for compatibility.
  */
 
-import { isAbsolute, join } from 'node:path'
-import { tmpdir } from 'node:os'
-import { unlinkSync, writeFileSync } from 'node:fs'
 import {
   type BrowserCommandImage,
   type BrowserCommandResult,
@@ -17,14 +13,12 @@ import {
   type ToolCommandContext,
   createCommandRunner,
   durationOption,
-  formatBytes,
   numberOption,
-  resolveLocalPath,
 } from './command-cli.ts';
-import { resolveContentFolders, resolveFilePath } from './content-paths.ts'
 import { frameFileName } from '../recording/sampler-script.ts'
-import { codecLabel, remuxRecording } from '../recording/remux.ts'
-import { encodeWavFileToMp3, type Mp3Bitrate } from '../media/mp3.ts'
+import { resolveMediaPath } from './media-paths.ts'
+import { durationText } from './media-util.ts'
+import { executeVideoToolCommand } from './video-commands.ts'
 import { understandCapabilities } from '../media/workspace-model.ts'
 import { getSessionScopedToolCallbacks } from './session-scoped-tool-callback-registry.ts'
 import { understandRouteMenu } from './understand-media.ts'
@@ -67,14 +61,7 @@ function widenedNote(offsets: number[], askedEveryMs: number): string | null {
   )
 }
 
-/** A duration as a person reads it: `6.5s`, `1m 5s`. */
-export function durationText(ms: number): string {
-  const seconds = ms / 1000
-  if (seconds < 60) return `${Number(seconds.toFixed(1))}s`
-  const minutes = Math.floor(seconds / 60)
-  const rest = Number((seconds - minutes * 60).toFixed(1))
-  return rest === 0 ? `${minutes}m` : `${minutes}m ${rest}s`
-}
+export { durationText } from './media-util.ts'
 
 /**
  * `--threshold <0..1>` — how much has to change for `--changes` to keep a frame.
@@ -115,7 +102,8 @@ function stringOption(parts: string[], flag: string): string | undefined {
 
 export function getRecordingToolHelp(): string {
   return [
-    'recording_tool — a recording on this machine, decoded by Chromium. One command per call.',
+    'recording_tool — read a recording on this machine: what it is and the frames inside it. One command per call.',
+    'To change a file (trim / split / compress / crop / mute / extract audio), use video_tool.',
     '',
     'Usage:',
     '  probe <path>',
@@ -123,6 +111,7 @@ export function getRecordingToolHelp(): string {
     '        header only, no frames',
     '  frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]',
     '        decode frames: the reply without --out, numbered JPEGs with it',
+    '  (legacy aliases kept for compatibility; prefer video_tool extract-audio / mute):',
     '  audio <path> --out <file> [--copy] [--format wav|mp3] [--bitrate <kbps>]',
     '        separate the soundtrack of a video or an audio file. Without --copy: 16 kHz mono WAV',
     '        (default) or MP3 (32 kbps unless --bitrate), the WAV being what asr_tool reads. With',
@@ -234,21 +223,7 @@ export interface RecordingPathContext {
  * the machine is still a recording.
  */
 export function resolveRecordingPath(raw: string, context: RecordingPathContext): string {
-  if (isAbsolute(raw)) return raw
-  const roots = resolveContentFolders({
-    sessionId: context.sessionId,
-    workspaceRootPath: context.workspaceRootPath,
-    projectId: context.projectId,
-    workingDirectory: context.sessionWorkingDirectory,
-    // A host running this outside a conversation names the folder it uses instead.
-    hostFolder: context.sessionWorkingDirectory ?? context.workspaceRootPath,
-  })
-  if (roots.ok) {
-    const resolved = resolveFilePath(raw, roots.roots)
-    if (!resolved.ok) throw new Error(resolved.error)
-    return resolved.path
-  }
-  return resolveLocalPath(raw, context.workspaceRootPath)
+  return resolveMediaPath(raw, context)
 }
 
 /**
@@ -310,113 +285,17 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     }
   }
 
-  if (cmd === 'audio') {
-    const path = parts[1]
-    if (!path || path.startsWith('--')) {
-      throw new Error('Which recording? "audio <path> --out <file>" — the clip whose sound to take out.')
-    }
-
-    const outAt = parts.indexOf('--out')
-    const namedOut = outAt >= 0 ? parts[outAt + 1] : undefined
-    if (!namedOut || namedOut.startsWith('--')) {
-      throw new Error('audio needs --out <file> — where the sound should land.')
-    }
-
-    const out = resolveInput(namedOut)
-    if (parts.includes('--copy')) {
-      if (parts.includes('--format') || parts.includes('--bitrate')) {
-        throw new Error(
-          '--copy keeps the original audio stream — leave out --format and --bitrate; the output extension picks the container.',
-        )
-      }
-      const result = await remuxRecording({ path: resolveInput(path), out, keep: 'audio' })
-      const shape = [
-        result.channels
-          ? result.channels === 1
-            ? 'mono'
-            : result.channels === 2
-              ? 'stereo'
-              : `${result.channels} ch`
-          : '',
-        result.sampleRate ? `${Number((result.sampleRate / 1000).toFixed(1))} kHz` : '',
-        result.tracks > 1 ? `${result.tracks} audio tracks` : '',
-      ].filter(Boolean)
-      return {
-        output:
-          `${out} — ${durationText(result.durationMs)} of ${codecLabel(result.codec)} audio` +
-          `${shape.length ? ` (${shape.join(', ')})` : ''}, copied untouched (${formatBytes(result.bytes)}).`,
-        appendReleaseHint: false,
-      }
-    }
-
-    // The name is the default, `--format` overrides it — the same rule `asr_tool --out` uses.
-    const format = stringOption(parts, '--format') ?? (out.toLowerCase().endsWith('.mp3') ? 'mp3' : 'wav')
-    if (format !== 'wav' && format !== 'mp3') {
-      throw new Error('--format takes wav or mp3.')
-    }
-
-    if (format === 'wav') {
-      const result = await fns.extractAudio({ path: resolveInput(path), out })
-      const kb = Math.round(result.byteLength / 1024)
-      return {
-        output: `${out} — ${durationText(result.durationMs)} of sound, ${Math.round(
-          result.sampleRate / 1000,
-        )} kHz mono (${kb} KB).`,
-        appendReleaseHint: false,
-      }
-    }
-
-    const bitrate = Number(stringOption(parts, '--bitrate') ?? 32)
-    if (!MP3_BITRATES.has(bitrate)) {
-      throw new Error('--bitrate takes 8 / 16 / 24 / 32 / 40 / 48 / 64 / 80 / 96 / 112 / 128 / 160 / 192 / 224 / 256 / 320.')
-    }
-
-    // Chromium still decodes; MP3 is only a smaller container for what it produced.
-    const wav = join(tmpdir(), `craft-audio-${process.pid}-${Date.now()}.wav`)
-    try {
-      const result = await fns.extractAudio({ path: resolveInput(path), out: wav })
-      const { bytes } = await encodeWavFileToMp3(wav, bitrate as Mp3Bitrate)
-      writeFileSync(out, bytes)
-      return {
-        output: `${out} — ${durationText(result.durationMs)} of sound, ${bitrate} kbps mono MP3 (${Math.round(
-          bytes.length / 1024,
-        )} KB).`,
-        appendReleaseHint: false,
-      }
-    } finally {
-      try {
-        unlinkSync(wav)
-      } catch {
-        // A leftover temp file is not a failed extraction.
-      }
-    }
-  }
-
-  if (cmd === 'strip-audio') {
-    const path = parts[1]
-    if (!path || path.startsWith('--')) {
-      throw new Error('Which recording? "strip-audio <path> --out <file>" — the clip whose sound to remove.')
-    }
-
-    const outAt = parts.indexOf('--out')
-    const namedOut = outAt >= 0 ? parts[outAt + 1] : undefined
-    if (!namedOut || namedOut.startsWith('--')) {
-      throw new Error('strip-audio needs --out <file> — where the silent copy should land.')
-    }
-
-    const out = resolveInput(namedOut)
-    const result = await remuxRecording({ path: resolveInput(path), out, keep: 'video' })
-    const size = result.width && result.height ? ` (${result.width}x${result.height})` : ''
-    const removed =
-      result.droppedTracks === 1
-        ? 'audio track removed'
-        : `${result.droppedTracks} audio tracks removed`
-    return {
-      output:
-        `${out} — ${durationText(result.durationMs)} of ${codecLabel(result.codec)} video${size}, ` +
-        `copied untouched (${formatBytes(result.bytes)}); ${removed}.`,
-      appendReleaseHint: false,
-    }
+  // Audio extraction and mute moved to `video_tool` (recording = look, video = change).
+  // These two verbs stay as compatibility aliases that forward the same command line.
+  if (cmd === 'audio' || cmd === 'strip-audio') {
+    return executeVideoToolCommand({
+      command: [cmd === 'audio' ? 'extract-audio' : 'mute', ...parts.slice(1)],
+      fns: ctx.fns,
+      sessionId: ctx.sessionId,
+      ...(ctx.workspaceRootPath ? { workspaceRootPath: ctx.workspaceRootPath } : {}),
+      ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+      ...(ctx.sessionWorkingDirectory ? { sessionWorkingDirectory: ctx.sessionWorkingDirectory } : {}),
+    })
   }
 
   if (cmd === 'frames') {

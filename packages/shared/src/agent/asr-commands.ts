@@ -7,7 +7,7 @@
  * When the chosen side cannot run, the answer names the side and the reason.
  *
  * Speaking text into a file is not here: synthesis costs an account, so it lives behind
- * `media_tool generate --kind tts` with the rest of the account work.
+ * `tts_tool synthesize` (the account speech door).
  */
 
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
@@ -74,8 +74,8 @@ and \`--format\` overrides it). Without \`--out\` the reply is text by default, 
 wav and mp3 are read everywhere; other containers only where the receiving side can decode them
 (the local engine uses ffmpeg on PATH; an OpenAI-compatible server depends on that server). A
 video is read too: its soundtrack is separated here first, by the same Chromium decoder
-\`recording_tool audio\` uses, and the temp WAV is what gets recognized. On a host without that
-decoder, take the sound out first with \`recording_tool audio <file> --out words.wav\`.
+\`video_tool extract-audio\` uses, and the temp WAV is what gets recognized. On a host without that
+decoder, take the sound out first with \`video_tool extract-audio <file> --out words.wav\`.
 
 \`--language\` is a hint for the local engine and for cloud recognition: \`auto\` or a code. The
 local model knows zh, en, ja, ko, yue; Qwen cloud takes its own codes (zh, en, ja, ko, vi, th, id,
@@ -173,7 +173,7 @@ export interface AsrCommandArgs {
   cloudKey?: string | null
   /**
    * The decoder this host has, for separating a video's soundtrack. The same capability
-   * `recording_tool audio` uses; absent means an audio file is read as it is and a video is
+   * `video_tool extract-audio` uses; absent means an audio file is read as it is and a video is
    * refused with a sentence naming that door.
    */
   fns?: Pick<BrowserPaneFns, 'extractAudio'>
@@ -245,13 +245,13 @@ export async function executeAsrToolCommand(args: AsrCommandArgs): Promise<Brows
     }
 
     // A video is not something a recogniser reads. Separate its soundtrack here, with the same
-    // Chromium decoder `recording_tool audio` uses, and recognize the temp WAV instead.
+    // Chromium decoder `video_tool extract-audio` uses, and recognize the temp WAV instead.
     let audioPath = input.path
     let temporary: string | null = null
     if (isVideoPath(input.path)) {
       if (!args.fns) {
         return say(
-          '这个文件是视频，但这台机器没有视频解码器：先用 `recording_tool audio <file> --out words.wav` ' +
+          '这个文件是视频，但这台机器没有视频解码器：先用 `video_tool extract-audio <file> --out words.wav` ' +
             '取出音轨，再转写 words.wav。',
           true,
         )
@@ -268,7 +268,7 @@ export async function executeAsrToolCommand(args: AsrCommandArgs): Promise<Brows
         }
         return say(
           `取不出这段视频的音轨：${error instanceof Error ? error.message : String(error)}。` +
-            '先用 `recording_tool audio <file> --out words.wav` 取出音轨再试。',
+            '先用 `video_tool extract-audio <file> --out words.wav` 取出音轨再试。',
           true,
         )
       }

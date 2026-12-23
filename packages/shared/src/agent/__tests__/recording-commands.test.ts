@@ -60,7 +60,7 @@ async function run(command: string | string[], fns: BrowserPaneFns) {
 describe('recording_tool commands', () => {
   it('answers --help with every command and their flags', async () => {
     const help = getRecordingToolHelp()
-    expect(help).toContain('recording_tool — a recording on this machine')
+    expect(help).toContain('recording_tool — read a recording on this machine')
     expect(help).toContain('probe <path>')
     expect(help).toContain('frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]')
     expect(help).toContain('audio <path> --out <file> [--copy] [--format wav|mp3] [--bitrate <kbps>]')
@@ -399,7 +399,7 @@ describe('recording_tool commands', () => {
   it('refuses to take the sound out without a file to put it in', async () => {
     const fns = stubFns(async () => ({ durationMs: 0, truncated: false, frames: [] }))
 
-    await expect(run('audio demo.mp4', fns)).rejects.toThrow('audio needs --out <file>')
+    await expect(run('audio demo.mp4', fns)).rejects.toThrow('extract-audio needs --out <file>')
   })
 
   it('copies the original audio stream untouched with --copy', async () => {
@@ -449,7 +449,7 @@ describe('recording_tool commands', () => {
       const fns = stubFns(async () => ({ durationMs: 0, truncated: false, frames: [] }))
 
       await expect(run('strip-audio', fns)).rejects.toThrow('Which recording?')
-      await expect(run(`strip-audio ${src}`, fns)).rejects.toThrow('strip-audio needs --out <file>')
+      await expect(run(`strip-audio ${src}`, fns)).rejects.toThrow('mute needs --out <file>')
       await expect(run(`strip-audio ${src} --out ${out}`, fns)).rejects.toThrow('No video track')
     } finally {
       rmSync(dir, { recursive: true, force: true })

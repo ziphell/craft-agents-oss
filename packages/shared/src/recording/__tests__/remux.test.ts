@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { codecLabel, remuxRecording } from '../remux'
@@ -48,6 +48,27 @@ describe('remuxRecording', () => {
       expect(result.sampleRate).toBe(16_000)
       expect(result.durationMs).toBeGreaterThan(200)
       expect(result.bytes).toBeGreaterThan(44)
+      expect(readFileSync(out).subarray(0, 4).toString('ascii')).toBe('RIFF')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('trims a recording losslessly keeping all tracks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-remux-'))
+    try {
+      const src = join(dir, 'source.wav')
+      const out = join(dir, 'trimmed.wav')
+      writeTinyWav(src, 1)
+
+      const result = await remuxRecording({ path: src, out, keep: 'all', trimStartMs: 0, trimEndMs: 400 })
+
+      expect(result.path).toBe(out)
+      expect(result.tracks).toBe(1)
+      expect(result.droppedTracks).toBe(0)
+      expect(result.durationMs).toBeGreaterThan(300)
+      expect(result.durationMs).toBeLessThan(500)
+      expect(statSync(out).size).toBeLessThan(statSync(src).size)
       expect(readFileSync(out).subarray(0, 4).toString('ascii')).toBe('RIFF')
     } finally {
       rmSync(dir, { recursive: true, force: true })

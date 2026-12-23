@@ -756,6 +756,7 @@ async function resolveToolDisplayMeta(
     'TaskOutput': 'Task Output',
     // Recordings into words, on this machine or through the account the person chose.
     'asr_tool': 'Transcription',
+    'video_tool': 'Video edits',
     // Drawn by the app's own drawio — no window of the person's involved.
     'drawio_tool': 'Draw.io',
     'markdown_tool': 'Markdown',
@@ -6349,7 +6350,7 @@ export class SessionManager implements ISessionManager {
                       `[recording-finished] The recording you started of tab ${finished.tabId} has finished`,
                       `(${finished.seconds}s) and is saved at: ${finished.file}`,
                       `Sidecar beside it: ${sidecar} — what happened, with ms; read it first.`,
-                      `To understand it: understand_tool { path: "${finished.file}", prompt: "<question>" }; a transcript: recording_tool audio ${finished.file} --out words.wav, then asr_tool transcribe words.wav`,
+                      `To understand it: understand_tool { path: "${finished.file}", prompt: "<question>" }; a transcript: video_tool extract-audio ${finished.file} --out words.wav, then asr_tool transcribe words.wav`,
                     ].join('\n'),
                     [],
                     [],

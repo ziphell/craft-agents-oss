@@ -6,7 +6,7 @@
  * wants another machine's desktop is asking a question this release does not answer, rather than a
  * question whose answer is silently this machine.
  *
- * Like `media_tool` and `drawio_tool`, the tool is registered unconditionally and refuses by name
+ * Like `tts_tool` and `drawio_tool`, the tool is registered unconditionally and refuses by name
  * when the host has no desktop: the schema is worth advertising, the refusal is a sentence.
  */
 
