@@ -90,7 +90,7 @@ agent that asked for "tap then type" should not type into whatever happened to b
 conversation's `records/`, named by when it started, and a `<file>.events.jsonl` sits beside it
 with what was tapped, dragged, pressed and how much text was typed — on the file's own clock.
 
-- **No sound.** The stream is video only, so `recording_tool audio` (a transcript) does not apply;
+- **No sound.** The stream is video only, so `video_tool extract-audio` (a transcript) does not apply;
   `understand_tool { path, prompt }` does.
 - **A rotation starts a new file.** An mp4 track cannot change size, and scrcpy restarts its
   encoder when the phone rotates; the recording closes one file and opens the next rather than

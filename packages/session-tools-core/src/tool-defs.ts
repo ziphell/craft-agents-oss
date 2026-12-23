@@ -292,13 +292,6 @@ export const TtsToolSchema = z.object({
   ]).describe('Speech synthesis command as a string (e.g., "synthesize --text \\"你好\\" --out assets/voice.mp3") or array. One command per call — batches are not supported here.'),
 });
 
-export const AudioToolSchema = z.object({
-  command: z.union([
-    z.string(),
-    z.array(z.string()),
-  ]).describe('Audio generation command as a string (e.g., "generate --prompt \\"旁白说道：你好。\\" --out assets/clip.mp3") or array. One command per call — batches are not supported here.'),
-});
-
 export const RecordingToolSchema = z.object({
   command: z.union([
     z.string(),
@@ -911,9 +904,9 @@ no tree, and for showing a person.
 rotation closes the file and starts the next one. Without \`--wait\` it answers at the start and
 the end is reported to you later; with it, the answer already lists the files.`,
 
-  timeline_tool: `The workspace's timelines — documents the person and you both edit, stored at <workspace>/timelines/<slug>/index.tlml.html. All conversations share them.
+  timeline_tool: `Workspace timelines — documents the person and you both edit, stored at <workspace>/timelines/<slug>/index.tlml.html. All conversations share them.
 
-Commands: list · check · vocabulary · fonts [--json] · templates [--json] · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] · storyboard · poster · preview · export [--preset <id[,id]>] [--status] · subtitles [--track <id>] [--out <path>] · fcpxml [--out <path>] · apply --ops <json|@file>.
+Commands: list · check · vocabulary · fonts [--json] · templates [--json] · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] · storyboard · poster · preview · export [--preset <id[,id]>] [--status] · bake · subtitles [--track <id>] [--out <path>] · fcpxml [--out <path>] · apply --ops <json|@file>.
 
 Voice/captions: \`tts_tool synthesize\` → \`add_clip\`; \`asr_tool transcribe\` → \`add_subtitles\` (\`sourceClipId\` maps through a clip).
 
@@ -924,7 +917,7 @@ Beat-synced cuts: \`beats --src <path> --clip <id> --json\` gives BPM and beat/d
 Read first: state prints settings, duration, and every clip/item id. apply writes against the revision you read; a stale one is refused. One call is one batch of 1–50 ops, all or nothing. An open panel takes a new revision as one undo step.
 
 \`timeline_tool help\` is the compact reference — commands, units, op groups, transition rules; \`timeline_tool help all\` lists every op shape and field.`,
-  asr_tool: `Read an audio or video file into words. One command per call.
+  asr_tool: `Read an audio or video file into words. One command per call. This returns reusable text (or SRT/JSON); to ask a question or follow up about a recording, use \`understand_tool\`.
 
 \`transcribe <audio> [--out <path>] [--format text|srt|json] [--language <code>] [--speakers on|off]\` — the words. Without \`--out\` the reply is text by default, or SRT/JSON when \`--format\` asks for it; \`--out\` writes them, and the name decides (.txt, .md, .srt, .json) unless \`--format\` overrides. \`--language\` takes \`auto\` or a code: the local model knows zh/en/ja/ko/yue; Qwen cloud has its own codes (full list in Settings); MiniMax cloud also knows th/vi/id/ms/fil/fr/de/es/it/pt/pl/ru/uk/ar/tr.
 
@@ -938,23 +931,15 @@ wav and mp3 are read everywhere; other containers only where this machine's side
 
 Only mp3 is produced. \`voices [--search <text>] [--language <code>] [--limit <n>]\` lists a page of the voices (30 by default); \`help\` prints every flag. The person's saved voice and speed are the defaults. When session masking is on, the script is masked before it leaves.`,
 
-  audio_tool: `Generate one audio clip with Doubao Seed-Audio 1.5 on Volcano Engine Ark — speech, multi-speaker dialogue, music, sound effects and ambience written together as a prompt. One command per call. Offered only after audio generation is configured in Settings.
-
-\`generate --prompt-file <path> | --prompt "…" [--out <path>] [--format mp3|wav] [--ref-audio <file>]... [--ref-image <file>] [--speed 0.5-2] [--loudness 0.5-2] [--pitch -12..12] [--srt [<path>]] [--json]\` — writes one audio file (default under this conversation's assets/) and answers its path, length and format. The prompt writes every spoken line, the speaker, mood and any music/sound effects — the model never invents dialogue. \`separate --audio <file> --prompt "…"\` splits one recording into up to 6 tracks.
-
-Single clip ≤ 6 min; prompt ≤ 10000 chars; mp3 or wav. \`help\` prints flags; \`help prompt\` writes the prompt rules. Guide: \`~/.craft-agent/docs/audio-tool.md\`.`,
-
   recording_tool: `Read a recording — what it is and the frames inside it. One command per call. To ask a model one question about it, use \`understand_tool\`. To change the file (trim / compress / crop / mute / extract audio), use \`video_tool\`.
 
 \`probe <path>\` — duration and picture size, header only (no frames).
 
 \`frames <path> [--out <dir>] [flags]\` — decode frames. Without \`--out\` they are the reply, as images; with it they are written as \`frame-0001.jpg\`, … and named in the reply. \`--every <dur>\` sets the spacing (default 1s), \`--changes\` keeps only frames that moved (with \`--threshold <0-1>\`), \`--from\` / \`--to\` bound the window (\`--to\` omitted means the end), \`--first\` / \`--last\` pick the two ends instead of a scan, \`--max <n>\` is the ceiling (default 1000; a longer recording is read more coarsely, not cut short), \`--max-edge <n>\` caps the longest edge (default: the recording's own size).
 
-Legacy aliases kept for compatibility: \`audio\` / \`strip-audio\` — prefer \`video_tool extract-audio\` / \`mute\`.
-
 The decoder is Chromium's — no ffmpeg. mp4 (H.264), webm and most mov read; HEVC needs a hardware decoder, ProRes not at all.
 
-For pictures you already hold, compose: \`frames\` then \`call_llm\` with the images and the moment each came from. Speech-to-text is \`asr_tool transcribe\`.`,
+For a one-call answer about frames or stills you hold, use \`understand_tool\` (one subject) or compose \`frames\` + \`call_llm\` (multi-image reasoning). Speech-to-text is \`asr_tool transcribe\`.`,
 
   video_tool: `Change one media file — trim, split, compress, crop, mute, extract audio. One command per call; always writes a new file (never overwrites the source). recording_tool looks at a file; this door changes it.
 
@@ -966,11 +951,11 @@ For pictures you already hold, compose: \`frames\` then \`call_llm\` with the im
 
 \`crop <path> --w n --h n --out <file> [--x n] [--y n] [--width n] [--height n] [--quality tier] [--bitrate kbps] [--container mp4|webm]\` — crop a pixel rectangle from the source frame; output defaults to the cropped size.
 
-\`mute <path> --out <file>\` — remove sound losslessly (picture copied untouched). \`extract-audio <path> --out <file> [--copy] [--format wav|mp3] [--bitrate kbps]\` — write the soundtrack (16 kHz mono WAV or MP3; \`--copy\` keeps the original stream). \`probe\` is a convenience alias of \`recording_tool probe\`.
+\`mute <path> --out <file>\` — remove sound losslessly (picture copied untouched). \`extract-audio <path> --out <file> [--copy] [--format wav|mp3] [--bitrate kbps]\` — write the soundtrack (16 kHz mono WAV or MP3; \`--copy\` keeps the original stream).
 
 Times: 2s, 500ms, 1m (bare number = seconds). Compress/crop/re-encode need the host renderer; lossless trim/split/mute/--copy run in Node. \`video_tool help\` lists every flag.`,
 
-  understand_tool: `Ask a model about a recording or images — video, screen capture, audio, or up to 20 pictures. One call, one subject.
+  understand_tool: `Ask a model about a recording or images — video, screen capture, audio, or up to 20 pictures. One call, one subject; for multi-image comparison or arbitrary multimodal subtasks use \`call_llm\`.
 
 \`path\` is the recording (relative paths count from the conversation folder), \`prompt\` the question. The call samples frames and compresses the soundtrack itself, picking a route for this conversation's model by default (frames when it can see, or speech recognition for words) or for the configured multimodal provider, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit for auto. \`sampling\`: auto (default), \`changes\` (movement only) or \`timeline\` (uniform, with \`fps\` 0.1–10). First and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 — or \`"off"\`; \`audio: false\` ignores sound. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
 
@@ -1391,9 +1376,6 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   // Speech synthesis (backend — text into an mp3, through the workspace's configured provider).
   // Only offered once `tts.json` exists, so the default workspace carries no TTS tool at all.
   { name: 'tts_tool', description: TOOL_DESCRIPTIONS.tts_tool, inputSchema: TtsToolSchema, executionMode: 'backend', safeMode: 'allow', egress: 'web', handler: null },
-  // Audio generation (backend — Seed-Audio 1.5 on 火山方舟; prompt in, one audio clip out).
-  // Offered only once `audio.json` exists, like speech synthesis.
-  { name: 'audio_tool', description: TOOL_DESCRIPTIONS.audio_tool, inputSchema: AudioToolSchema, executionMode: 'backend', safeMode: 'allow', egress: 'web', handler: null },
   // Video tool (backend — local decoding: probe / frames / audio; needs the app's Chromium)
   { name: 'recording_tool', description: TOOL_DESCRIPTIONS.recording_tool, inputSchema: RecordingToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   { name: 'video_tool', description: TOOL_DESCRIPTIONS.video_tool, inputSchema: VideoToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },

@@ -2,7 +2,7 @@
  * The CLI every pane tool shares.
  *
  * One command line over one capability surface (`BrowserPaneFns`), reached through several doors:
- * `browser_tool` for the window's own pages, `tts_tool`/`audio_tool` for accounts, `recording_tool` for frames out
+ * `browser_tool` for the window's own pages, `tts_tool` for accounts, `recording_tool` for frames out
  * of a recording, `drawio_tool` for diagrams. What is *the same* on all of them lives here —
  * tokenizing the command string or array, `--tab` targeting, option and path resolution, the result
  * shape, and the skeleton of running one command.

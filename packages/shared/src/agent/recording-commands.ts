@@ -2,8 +2,7 @@
  * `recording_tool` — read a recording: what it is and the frames inside it.
  *
  * `probe` / `frames` are local read-only primitives, decoded by the browser the app already ships.
- * Changing a file (trim / split / compress / crop / mute / extract-audio) belongs to `video_tool`;
- * the legacy `audio` and `strip-audio` verbs here forward to it for compatibility.
+ * Changing a file (trim / split / compress / crop / mute / extract-audio) belongs to `video_tool`.
  */
 
 import {
@@ -18,7 +17,6 @@ import {
 import { frameFileName } from '../recording/sampler-script.ts'
 import { resolveMediaPath } from './media-paths.ts'
 import { durationText } from './media-util.ts'
-import { executeVideoToolCommand } from './video-commands.ts'
 import { understandCapabilities } from '../media/workspace-model.ts'
 import { getSessionScopedToolCallbacks } from './session-scoped-tool-callback-registry.ts'
 import { understandRouteMenu } from './understand-media.ts'
@@ -111,16 +109,8 @@ export function getRecordingToolHelp(): string {
     '        header only, no frames',
     '  frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]',
     '        decode frames: the reply without --out, numbered JPEGs with it',
-    '  (legacy aliases kept for compatibility; prefer video_tool extract-audio / mute):',
-    '  audio <path> --out <file> [--copy] [--format wav|mp3] [--bitrate <kbps>]',
-    '        separate the soundtrack of a video or an audio file. Without --copy: 16 kHz mono WAV',
-    '        (default) or MP3 (32 kbps unless --bitrate), the WAV being what asr_tool reads. With',
-    '        --copy: the original audio stream is copied untouched into the container named by --out',
-    '        (.m4a/.mp4 for AAC, .webm/.ogg for Opus, .mkv, .mp3, .wav, .flac ...) — no decode,',
-    '        no re-encode, stereo and sample rate kept. The name decides unless --format is given.',
-    '  strip-audio <path> --out <file>',
-    '        remove the sound from a video: copy the picture untouched into a new file (the',
-    '        extension picks the container). No decode, no re-encode.',
+    '',
+    'Extracting or removing sound belongs to video_tool (extract-audio / mute).',
     '',
     'One answer about the whole recording is a different door: understand_tool { path, prompt }.',
     'By default it asks the connected model (frames when it can see, or a transcript); a provider',
@@ -158,8 +148,6 @@ export function getRecordingToolHelp(): string {
     '  probe demo.mp4',
     '  frames demo.mp4 --first --last --out research/demo',
     '  frames demo.mp4 --out research/demo --every 500ms',
-    '  audio demo.mp4 --out assets/sound.m4a --copy',
-    '  strip-audio demo.mp4 --out assets/silent.mp4',
   ].join('\n')
 }
 
@@ -182,7 +170,7 @@ function unknownCommandText(cmd: string): string {
 }
 
 /** What this door answers. Anything else is refused with the sentence above, not thrown. */
-const RECORDING_VERBS = new Set(['probe', 'frames', 'audio', 'strip-audio'])
+const RECORDING_VERBS = new Set(['probe', 'frames'])
 
 /**
  * Run one recording command.
@@ -283,19 +271,6 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
       ].join('\n'),
       appendReleaseHint: false,
     }
-  }
-
-  // Audio extraction and mute moved to `video_tool` (recording = look, video = change).
-  // These two verbs stay as compatibility aliases that forward the same command line.
-  if (cmd === 'audio' || cmd === 'strip-audio') {
-    return executeVideoToolCommand({
-      command: [cmd === 'audio' ? 'extract-audio' : 'mute', ...parts.slice(1)],
-      fns: ctx.fns,
-      sessionId: ctx.sessionId,
-      ...(ctx.workspaceRootPath ? { workspaceRootPath: ctx.workspaceRootPath } : {}),
-      ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
-      ...(ctx.sessionWorkingDirectory ? { sessionWorkingDirectory: ctx.sessionWorkingDirectory } : {}),
-    })
   }
 
   if (cmd === 'frames') {

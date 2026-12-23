@@ -33,16 +33,12 @@ import { encodeWavFileToMp3, type Mp3Bitrate } from '../media/mp3.ts'
 const MP3_BITRATES = new Set<number>([8, 16, 24, 32, 40, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320])
 const RENDER_TIMEOUT_MS = 30 * 60 * 1000
 const VIDEO_TRANSFORM_VERBS = new Set([
-  'probe',
   'trim',
   'split',
   'compress',
   'crop',
   'mute',
   'extract-audio',
-  'extract_audio',
-  'strip-audio',
-  'strip_audio',
 ])
 
 export function getVideoToolHelp(): string {
@@ -51,8 +47,6 @@ export function getVideoToolHelp(): string {
     'recording_tool looks at a file (probe/frames); this door changes it. No ffmpeg; outputs are always a new file.',
     '',
     'Usage:',
-    '  probe <path>',
-    '        duration, picture size, fps/codec and whether it has sound (alias of recording_tool probe)',
     '  trim <path> --from <dur> [--to <dur>] --out <file> [--reencode] [--width n] [--height n] [--fps n] [--bitrate kbps] [--quality low|medium|high|very-high] [--container mp4|webm]',
     '        cut a time range. Lossless packet copy by default (fast, keeps audio); --reencode (or any',
     '        size/bitrate/quality option) re-encodes with WebCodecs',
@@ -379,23 +373,8 @@ export async function runVideoCommand(ctx: ToolCommandContext): Promise<BrowserC
   const { parts, cmd } = ctx
   const resolveInput = (raw: string): string => resolveMediaPath(raw, resolveContext(ctx))
 
-  const action = cmd === 'extract_audio' ? 'extract-audio' : cmd === 'strip-audio' || cmd === 'strip_audio' ? 'mute' : cmd
+  const action = cmd
   if (!VIDEO_TRANSFORM_VERBS.has(cmd)) return null
-
-  if (action === 'probe') {
-    const raw = parts[1]
-    if (!raw || raw.startsWith('--')) throw new Error('Which recording? "probe <path>" — the file to ask about.')
-    const path = resolveInput(raw)
-    const info = await probeSource(path)
-    const size = info.width && info.height ? `${info.width}x${info.height}` : 'picture size not reported'
-    const extra = [info.fps ? `${info.fps}fps` : '', info.codec ? codecLabel(info.codec) : '', info.hasAudio ? 'audio' : 'no audio']
-      .filter(Boolean)
-      .join(', ')
-    return {
-      output: `${raw} — ${durationText((info.duration ?? 0) * 1000)}, ${size}${extra ? ` (${extra})` : ''}.`,
-      appendReleaseHint: false,
-    }
-  }
 
   if (action === 'trim') {
     const rawPath = parts[1]

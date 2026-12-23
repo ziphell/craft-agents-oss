@@ -37,7 +37,6 @@ import { getSessionScopedToolCallbacks } from './session-scoped-tool-callback-re
 import { asrReady } from '../media/asr.ts'
 import { omniReady, omniUsesConnection } from '../media/omni.ts'
 import { readTtsConfig, ttsReady } from '../media/tts.ts'
-import { audioReady } from '../media/audio.ts'
 import { TOOL_BRIEF_CAPABILITY } from '@craft-agent/session-tools-core'
 
 export interface ToolSurfaceState {
@@ -55,8 +54,6 @@ export interface ToolSurfaceState {
   asr: boolean
   /** `tts_tool`: speech synthesis has been configured at some point during this session. */
   tts: boolean
-  /** `audio_tool`: audio generation (Seed-Audio 1.5) has been configured during this session. */
-  audio: boolean
   /**
    * `understand_tool`: a multimodal model has been configured at some point during this session.
    * Without one the door is not registered at all — the tool has exactly one model to ask.
@@ -106,7 +103,6 @@ export function getAndroidHostState(sessionId: string): boolean | undefined {
 const deviceToolLatches = new Set<string>()
 const asrToolLatches = new Set<string>()
 const ttsToolLatches = new Set<string>()
-const audioToolLatches = new Set<string>()
 const understandToolLatches = new Set<string>()
 const sourceResourceToolLatches = new Set<string>()
 const sourcePromptToolLatches = new Set<string>()
@@ -161,7 +157,6 @@ export function releaseToolSurfaceForCompaction(sessionId: string): void {
   deviceToolLatches.delete(sessionId)
   asrToolLatches.delete(sessionId)
   ttsToolLatches.delete(sessionId)
-  audioToolLatches.delete(sessionId)
   understandToolLatches.delete(sessionId)
   sourceResourceToolLatches.delete(sessionId)
   sourcePromptToolLatches.delete(sessionId)
@@ -199,8 +194,6 @@ export function getToolSurfaceState(sessionId: string): ToolSurfaceState {
     // No `tts.json` is the default and keeps the door out entirely; saving the settings brings it
     // in, and compaction is the only thing that takes it away again.
     tts: latch(sessionId, ttsToolLatches, ttsReady()),
-    // Same opt-in as speech synthesis: saving `audio.json` is what brings the door in.
-    audio: latch(sessionId, audioToolLatches, audioReady()),
     // The default is the conversation's own model, which every session already has; a configured
     // provider takes over from it, and a half-written one is not a door.
     understand: latch(sessionId, understandToolLatches, omniUsesConnection() || omniReady()),
@@ -245,7 +238,6 @@ export function toolSurfaceSignature(state: ToolSurfaceState): string {
     state.devices ? 'devices' : '-',
     state.asr ? 'asr' : '-',
     state.tts ? 'tts' : '-',
-    state.audio ? 'audio' : '-',
     state.understand ? 'understand' : '-',
     state.sourceResources ? 'source-resources' : '-',
     state.sourcePrompts ? 'source-prompts' : '-',
@@ -260,7 +252,7 @@ export function getToolSurfaceSignature(sessionId: string): string {
 /** Which of the five switch/host-gated doors a tool list was built with. */
 export type SurfaceDoors = Pick<
   ToolSurfaceState,
-  'browser' | 'computer' | 'android' | 'recording' | 'asr' | 'tts' | 'audio' | 'understand'
+  'browser' | 'computer' | 'android' | 'recording' | 'asr' | 'tts' | 'understand'
 >;
 
 /**
@@ -291,8 +283,6 @@ export function filterSessionToolDefsForSurface<T extends { name: string }>(defs
         return surface.asr
       case 'mcp__session__tts_tool':
         return surface.tts
-      case 'mcp__session__audio_tool':
-        return surface.audio
       default:
         return true
     }

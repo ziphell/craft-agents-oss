@@ -187,7 +187,6 @@ import { executeMarkdownToolCommand } from './markdown-commands.ts';
 import { executeHtmlToolCommand } from './html-commands.ts'
 import { executeAsrToolCommand } from './asr-commands.ts';
 import { executeTtsToolCommand } from './tts-commands.ts';
-import { executeAudioToolCommand } from './audio-commands.ts';
 import { executeDeviceToolCommand, type DeviceToolName } from './device-tools.ts';
 import { saveBinaryResponse } from '../utils/binary-detection.ts';
 import { maskPrompt, getSessionRuntime, maskingSettingsFingerprint } from './masking-hook.ts';
@@ -222,7 +221,6 @@ export const PI_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'html_tool',
   'asr_tool',
   'tts_tool',
-  'audio_tool',
   'recording_tool',
   'video_tool',
   'understand_tool',
@@ -2877,35 +2875,6 @@ export class PiAgent extends BaseAgent {
           if (spanId) {
             callbacks?.traceDrillDownEnd?.({ requestId: spanId, error: msg, ms: Date.now() - startedAt });
           }
-          return { content: msg, isError: true };
-        }
-      }
-
-      // Audio generation (Seed-Audio 1.5): a file-writing door like `tts_tool`, but it needs the
-      // session's masking and trace callbacks, so it runs here rather than through the pane table.
-      if (toolName === 'audio_tool') {
-        const callbacks = getSessionScopedToolCallbacks(this._sessionId);
-        try {
-          const result = await executeAudioToolCommand({
-            command: (args.command as string | string[]) ?? '',
-            sessionId: this._sessionId,
-            workspaceRootPath: this.config.workspace.rootPath,
-            ...(this.config.session?.projectId ? { projectId: this.config.session.projectId } : {}),
-            sessionWorkingDirectory: this.resolvedCwd(),
-            getSessionInfo: () => callbacks?.getSessionInfoFn?.() ?? null,
-            maskingEnabled: callbacks?.maskingEnabledFn?.() === true,
-            ...(callbacks?.maskTextFn ? { maskText: callbacks.maskTextFn } : {}),
-            onEgress: (event) => callbacks?.traceEgress?.(event),
-            onDrillDown: (event) =>
-              callbacks?.traceDrillDown?.({
-                ...event,
-                ...(toolCallId && !event.parentRequestId ? { parentToolUseId: toolCallId } : {}),
-              }),
-            ...(toolCallId ? { traceParentToolUseId: toolCallId } : {}),
-          });
-          return { content: result.output, isError: result.appendReleaseHint === true };
-        } catch (error) {
-          const msg = error instanceof Error ? error.message : String(error);
           return { content: msg, isError: true };
         }
       }

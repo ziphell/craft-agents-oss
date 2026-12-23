@@ -6,7 +6,7 @@
  * why their file lands in their **downloads folder** — not in a session's, not in the
  * workspace's. Whose it is is a later question: a tab's owner says who opened it, not who a
  * recording of it is for, so the file is simply the person's own, and a conversation gets it
- * the way it gets any file (`media_tool` is what turns one into frames).
+ * the way it gets any file (`recording_tool` is what turns one into frames).
  *
  * The picture comes from the window's own session: the toolbar asks for display media, and
  * the display-media handler hands back the tab this was armed with (see `BrowserPaneManager`).

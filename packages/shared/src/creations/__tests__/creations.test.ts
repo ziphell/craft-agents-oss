@@ -124,25 +124,23 @@ describe('extractArtifacts', () => {
     expect(extractArtifacts('transform_data', { outputFile: 'rows.json' })[0]?.raw).toBe('data/rows.json')
   })
 
-  it('reads the file a media generate writes, and ignores a task it only watches', () => {
+  it('reads the file each media door writes, and ignores read-only verbs', () => {
     expect(
-      extractArtifacts('media_tool', {
-        command: ['generate', '--prompt', 'x', '--out', 'assets/a.png'],
-      }),
-    ).toEqual([{ raw: 'assets/a.png', role: 'created', explicit: true, tool: 'media_tool' }])
-
+      extractArtifacts('tts_tool', { command: ['synthesize', '--text', 'hi', '--out', 'assets/voice.mp3'] }),
+    ).toEqual([{ raw: 'assets/voice.mp3', role: 'created', explicit: true, tool: 'tts_tool' }])
+    expect(extractArtifacts('tts_tool', { command: 'voices --search warm' })).toEqual([])
     expect(
-      extractArtifacts('media_tool', { command: 'transcribe --in a.mp3 --out a.md' }),
-    ).toEqual([])
+      extractArtifacts('asr_tool', { command: ['transcribe', 'words.wav', '--out', 'words.srt'] }),
+    ).toEqual([{ raw: 'words.srt', role: 'created', explicit: true, tool: 'asr_tool' }])
 
-    // `task`/`cancel` name the artifact they wait for; naming it is not producing it.
-    expect(extractArtifacts('media_tool', { command: 'task --out assets/a.png' })).toEqual([])
-
-    // video_tool transforms name their output with --out; probe/help read only.
+    // video_tool transforms name their output with --out; help reads only.
     expect(extractArtifacts('video_tool', { command: ['trim', 'in.mp4', '--from', '1s', '--to', '2s', '--out', 'cut.mp4'] })).toEqual([
       { raw: 'cut.mp4', role: 'created', explicit: true, tool: 'video_tool' },
     ])
-    expect(extractArtifacts('video_tool', { command: 'probe demo.mp4' })).toEqual([])
+    expect(extractArtifacts('video_tool', { command: 'help' })).toEqual([])
+    // The retired media_tool and audio_tool are no longer part of the surface.
+    expect(extractArtifacts('media_tool', { command: ['generate', '--out', 'assets/a.png'] })).toEqual([])
+    expect(extractArtifacts('audio_tool', { command: ['generate', '--out', 'assets/a.mp3'] })).toEqual([])
   })
 
   it('says nothing about a tool it does not know', () => {
@@ -381,8 +379,8 @@ describe('refreshCreations', () => {
             id: 'm2',
             type: 'tool',
             timestamp: 11,
-            toolName: 'media_tool',
-            toolInput: { command: ['generate', '--kind', 'video', '--out', 'clip.mp4'] },
+            toolName: 'video_tool',
+            toolInput: { command: ['trim', 'in.mp4', '--from', '1s', '--out', 'clip.mp4'] },
           }),
         ].join('\n') + '\n',
       )
@@ -397,7 +395,7 @@ describe('refreshCreations', () => {
 
       const clip = snapshot.creations.find((creation) => creation.title === 'clip.mp4')!
       expect(clip.format).toBe('video')
-      expect(clip.last).toMatchObject({ tool: 'media_tool', messageId: 'm2', role: 'created' })
+      expect(clip.last).toMatchObject({ tool: 'video_tool', messageId: 'm2', role: 'created' })
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

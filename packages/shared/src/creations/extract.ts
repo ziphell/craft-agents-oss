@@ -212,15 +212,14 @@ export function extractArtifacts(toolName: string, input: unknown): ArtifactHit[
     return hits
   }
 
-  // The account door names its output the same way the document tools do. `generate` writes a file;
-  // `task`/`cancel`/`channels` name a path they watch, not one they produced, so they are not hits.
-  if (toolName === 'media_tool' || toolName === 'video_tool') {
+  // Media doors name their output the same way the document tools do. `--out` is the output for
+  // transforms, generation, speech synthesis and transcription; help, voices and other read verbs
+  // name no output, so they are not hits.
+  const mediaVerbs = MEDIA_OUT_VERBS[toolName]
+  if (mediaVerbs) {
     const tokens = splitCommand(args.command ?? args.args)
     const verb = tokens[0]?.toLowerCase()
-    // `media_tool generate` and every `video_tool` transform write their output to `--out`
-    // (`probe` / `help` / other read verbs do not).
-    if (toolName === 'media_tool' && verb !== 'generate') return hits
-    if (toolName === 'video_tool' && (!verb || verb === 'probe' || verb === 'help' || verb === '--help')) return hits
+    if (!verb || !mediaVerbs.has(verb)) return hits
     for (const raw of outFlags(tokens)) {
       hits.push({ raw, role: 'created', explicit: true, tool: toolName })
     }
@@ -295,13 +294,19 @@ export function extractArtifacts(toolName: string, input: unknown): ArtifactHit[
 /** The document doors — one per format, plus conversions (`office-domains.ts`). */
 const OFFICE_DOC_TOOLS = new Set(['docx_tool', 'xlsx_tool', 'pptx_tool', 'pdf_tool', 'convert_tool'])
 
+/** Media command doors: only these verbs write the `--out` file they name. */
+const MEDIA_OUT_VERBS: Record<string, Set<string>> = {
+  video_tool: new Set(['trim', 'split', 'compress', 'crop', 'mute', 'extract-audio']),
+  tts_tool: new Set(['synthesize']),
+  asr_tool: new Set(['transcribe']),
+}
+
 export const ARTIFACT_TOOLS: readonly string[] = [
   ...Object.keys(FILE_PATH_TOOLS),
   ...OFFICE_DOC_TOOLS,
   'drawio_tool',
   'xmind_tool',
-  'media_tool',
-  'video_tool',
+  ...Object.keys(MEDIA_OUT_VERBS),
   'browser_tool',
   'transform_data',
 ]

@@ -45,7 +45,6 @@ import { createMarkdownTools } from './markdown-tools.ts';
 import { createHtmlTools } from './html-tools.ts';
 import { createAsrTools } from './asr-tools.ts';
 import { createTtsTools } from './tts-tools.ts';
-import { createAudioTools } from './audio-tools.ts';
 import { createRecordingTools } from './recording-tools.ts';
 import { createVideoTools } from './video-tools.ts';
 import { createUnderstandTools } from './understand-tools.ts';
@@ -109,7 +108,6 @@ export const CLAUDE_BACKEND_SESSION_TOOL_NAMES = new Set<string>([
   'html_tool',
   'asr_tool',
   'tts_tool',
-  'audio_tool',
   'recording_tool',
   'video_tool',
   'understand_tool',
@@ -514,27 +512,6 @@ export function getSessionScopedTools(
             },
             // A cloud voice call is an egress: mask the script when the session asks, and report
             // the hand-off where the runtime can see it.
-            getMaskingEnabled: () =>
-              getSessionScopedToolCallbacks(sessionId)?.maskingEnabledFn?.() === true,
-            maskText: (text) => {
-              const fn = getSessionScopedToolCallbacks(sessionId)?.maskTextFn;
-              return fn ? fn(text) : Promise.resolve(text);
-            },
-            onEgress: (event) => getSessionScopedToolCallbacks(sessionId)?.traceEgress?.(event),
-            onDrillDown: (event) =>
-              getSessionScopedToolCallbacks(sessionId)?.traceDrillDown?.(event),
-          })
-        : []),
-      // Audio generation (Seed-Audio 1.5): its own door beside speech synthesis, with the same
-      // opt-in latch (`audio.json`) and the same masking/trace callbacks before anything leaves.
-      ...(surface.audio
-        ? createAudioTools({
-            workspaceRootPath,
-            sessionId,
-            getSessionInfo: () => {
-              const callbacks = getSessionScopedToolCallbacks(sessionId);
-              return callbacks?.getSessionInfoFn?.() ?? null;
-            },
             getMaskingEnabled: () =>
               getSessionScopedToolCallbacks(sessionId)?.maskingEnabledFn?.() === true,
             maskText: (text) => {

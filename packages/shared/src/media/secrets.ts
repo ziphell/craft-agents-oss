@@ -88,29 +88,4 @@ export async function clearTtsSecret(provider: string): Promise<boolean> {
   }
 }
 
-function audioSecretId(provider: string): CredentialId {
-  return { type: 'audio_api_key', name: provider }
-}
 
-export async function readAudioSecret(provider: string): Promise<string | null> {
-  try {
-    const stored = await getCredentialManager().get(audioSecretId(provider))
-    const value = stored?.value?.trim()
-    return value ? value : null
-  } catch {
-    // An unreadable store is the same as no key: the request says what is missing.
-    return null
-  }
-}
-
-export async function writeAudioSecret(provider: string, apiKey: string): Promise<void> {
-  await getCredentialManager().set(audioSecretId(provider), { value: apiKey.trim() })
-}
-
-export async function clearAudioSecret(provider: string): Promise<boolean> {
-  try {
-    return await getCredentialManager().delete(audioSecretId(provider))
-  } catch {
-    return false
-  }
-}

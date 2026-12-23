@@ -143,7 +143,7 @@ recording feels shallow, prefer more frames or a time-bounded question over a bi
 - The pictures themselves, in your own context — `recording_tool frames` (`--changes`,
   `--from`/`--to`, `--max-edge`, `--out`); a model that cannot see can still get them through
   `call_llm`.
-- Words only — `asr_tool transcribe <file>` (a video is separated first), or `recording_tool audio`
+- Words only — `asr_tool transcribe <file>` (a video is separated first), or `video_tool extract-audio`
   then transcribe.
 - The same answer without this door — frames + transcript, at the cost of your context.
 - One stretch of a long recording — `understand_tool` with `from`/`to` (seconds); no cutting needed.

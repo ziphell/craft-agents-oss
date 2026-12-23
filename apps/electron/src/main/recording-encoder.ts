@@ -36,7 +36,7 @@ import { encoderPageHtml } from './recording-encoder-page.ts'
  * `spike/capture-hidden-frames.cjs`), and the canvas publishes the newest of them at *this* rate —
  * so it is a sampling rate, not a limit on the page. 30 is half the screencast's own rate: enough
  * that a scroll or an animation reads as motion rather than as steps, and still cheap, because a
- * recording is a log of what happened and the reader (`media_tool`) takes a frame a second by
+ * recording is a log of what happened and the reader (`recording_tool`) takes a frame a second by
  * default.
  *
  * It is also the rate at which a **still** picture is redrawn to keep the stream — and so the

@@ -1032,25 +1032,6 @@ export interface ElectronAPI {
     hasKey?: boolean;
     message?: string;
   }>;
-  /** Audio generation (Seed-Audio 1.5 on 火山方舟): settings, and whether the Ark key is stored. */
-  audioConfig(): Promise<{
-    config: import("@craft-agent/shared/media").AudioConfig;
-    path: string;
-    problem?: string;
-    hasKey: boolean;
-  }>;
-  audioConfigSave(request: {
-    config: import("@craft-agent/shared/media").AudioConfig;
-    /** A key typed in the form; omitted or empty keeps the stored one. */
-    apiKey?: string;
-    /** Forget the stored key. */
-    clearKey?: boolean;
-  }): Promise<{
-    ok: boolean;
-    config?: import("@craft-agent/shared/media").AudioConfig;
-    hasKey?: boolean;
-    message?: string;
-  }>;
   /** The panel's "配音": one script into an mp3 at a path inside the workspace. */
   ttsSynthesize(request: {
     text: string;

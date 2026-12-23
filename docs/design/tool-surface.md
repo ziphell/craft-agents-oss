@@ -1,7 +1,7 @@
 # 工具注入时机（Tool Surface）
 
 > 状态：**已实现**。本文是这套判定的设计记录与实施依据。
-> 范围：一次会话向 agent 广告哪些门（`browser_tool` / `computer_tool` / `android_tool` / `recording_tool` / `understand_tool` / `device_tool` / `media_tool` / `asr_tool`），以及这些定义在什么时候允许变化。不含具体命令语义（见各工具的资源文档）。
+> 范围：一次会话向 agent 广告哪些门（`browser_tool` / `computer_tool` / `android_tool` / `recording_tool` / `video_tool` / `understand_tool` / `device_tool` / `asr_tool` / `tts_tool`），以及这些定义在什么时候允许变化。不含具体命令语义（见各工具的资源文档）。
 > 关键前提：**工具定义属于模型请求的固定前缀**。Claude 的 prompt cache 与 Pi 的每轮工具列表都以它为输入，定义改一次，整段前缀的缓存就作废。所以这里的核心问题不是"怎么判断"，而是"什么时候允许改"。
 
 ---
@@ -19,9 +19,9 @@
 
 `packages/shared/src/agent/tool-surface.ts`
 
-- `getToolSurfaceState(sessionId): ToolSurfaceState` —— 每轮读一次，回答七个门"此刻是否在"。
-- `toolSurfaceSignature(state): string` —— 把七项压成一个可比较的字符串，供缓存 key / 重注册判断。
-- `releaseToolSurfaceForCompaction(sessionId)` —— 压缩时释放所有粘性，让七道门按当下事实重算。
+- `getToolSurfaceState(sessionId): ToolSurfaceState` —— 每轮读一次，回答这些门"此刻是否在"。
+- `toolSurfaceSignature(state): string` —— 把各项压成一个可比较的字符串，供缓存 key / 重注册判断。
+- `releaseToolSurfaceForCompaction(sessionId)` —— 压缩时释放所有粘性，让各道门按当下事实重算。
 - `clearToolSurfaceState(sessionId)` —— 会话销毁时清掉宿主答案与所有 latch。
 
 两个后端只消费，不自行判断：
@@ -42,7 +42,7 @@
 | `browser_tool` | `getBrowserHostState(sessionId) !== false` | `getBrowserToolEnabled()` | 两者都真 |
 | `computer_tool` | `getComputerHostState(sessionId) !== false` | `getComputerUseEnabled()` | 两者都真 |
 | `android_tool` | `getAndroidHostState(sessionId) !== false` | `getAndroidUseEnabled()` | 两者都真 |
-| `recording_tool` / `understand_tool` | `getRecordingHostState(sessionId) ?? 浏览器宿主` | 无开关 | 只看宿主（解码器同一份） |
+| `recording_tool` / `video_tool` | `getRecordingHostState(sessionId) ?? 浏览器宿主` | 无开关 | 只看宿主（解码器同一份） |
 
 开关门同样带粘性，但方向是单向的（`switchDoorOffered`）：
 
@@ -67,14 +67,15 @@
 | 工具 | "有"的判定 | 首次为真后 |
 |---|---|---|
 | `device_tool` | `hasDevicesFn?.() ?? false` —— 配对记录非空（在线/离线都算） | 记住；之后遗忘设备、上下线都不再收回 |
-| `media_tool` | `media-channels.json` 里存在至少一个真实媒体账号 | 记住；之后增删账号、启停、换模型都不再收回 |
 | `asr_tool` | `asrReady()` —— 本地模型可用，或云端已选服务商 | 记住；之后换/删模型都不再收回 |
+| `tts_tool` | `ttsReady()` —— `tts.json` 存在，语音合成已配置 | 记住；之后换/删 provider 都不再收回 |
+| `understand_tool` | 宿主的 `recording` 门开，且 `omniUsesConnection() || omniReady()` | 记住；之后换/删模型都不再收回（宿主门仍绝对） |
 
-latch 的实现是 `tool-surface.ts` 里的三个 `Set<string>`（按 sessionId）。它带来的语义：
+latch 的实现是 `tool-surface.ts` 里按 sessionId 记录的若干 `Set<string>`。它带来的语义：
 
 - **0 → 1 是允许的定义变化**：第一次配对设备、第一次出现媒体账号、第一次把 ASR 配好，会在下一次读取时把门加进来。这是"按需开启"的代价，每个会话最多各发生一次。
 - **1 之后不再变**：这正是保护 prompt cache 的部分。
-- **1 → 0 只发生在压缩**：`releaseToolSurfaceForCompaction()` 会清掉三个 latch（以及三个开关门的记忆）。资源仍在就立即重新 latch 上，资源真的没了才移除。
+- **1 → 0 只发生在压缩**：`releaseToolSurfaceForCompaction()` 会清掉各门 latch（以及开关门的记忆）。资源仍在就立即重新 latch 上，资源真的没了才移除。
 - **没有设备注册表的宿主视为"没配过"**（默认 `false`），不会白付 `device_tool` 的 brief。
 - 新会话、进程重启会重新按当下状态评估一次。
 
@@ -111,10 +112,8 @@ latch 的实现是 `tool-surface.ts` 里的三个 `Set<string>`（按 sessionId�
 | 宿主 provider / 浏览器 / render host（通常只在进程启动时确定） | 是 | 下一次读取 |
 | 首次配对设备（0 → 1） | 是 | 下一次读取（Claude 重建 / Pi 重注册） |
 | 设备增删、上下线（已配对过） | 否 | — |
-| 首次出现媒体账号（0 → 1） | 是 | 下一次读取 |
-| 媒体账号增删、启停、换模型 | 否 | — |
-| ASR 首次就绪（0 → 1） | 是 | 下一次读取 |
-| ASR 模型替换、删除 | 否 | — |
+| ASR / TTS / 多模态首次就绪（0 → 1） | 是 | 下一次读取 |
+| ASR / TTS / 多模态换配置、换模型、删除 | 否 | — |
 | 上下文压缩 | 可能（释放所有粘性） | 压缩后的下一次读取 / 下一轮 prompt |
 | 新会话 / 进程重启 | 重新评估 | — |
 
@@ -129,9 +128,9 @@ latch 的实现是 `tool-surface.ts` 里的三个 `Set<string>`（按 sessionId�
 | `browser_tool` | 有（BPM） | 无（第一道关） |
 | `computer_tool` | 有 provider，看开关 | 无 provider，第一道关 |
 | `android_tool` | 有 provider，看开关 | 无 provider，第一道关 |
-| `recording_tool` / `understand_tool` | BPM 或 render host | 仅 `CRAFT_RENDER_CLI` 存在时 |
+| `recording_tool` / `video_tool` | BPM 或 render host | 仅 `CRAFT_RENDER_CLI` 存在时 |
 | `device_tool` | 配对过才有 | 配对过才有；可远程驱动已配对桌面的 shell/files/browser/computer |
-| `media_tool` / `asr_tool` | 本地配置决定 | 本地配置决定 |
+| `asr_tool` / `tts_tool` / `understand_tool` | 本地配置决定（`understand_tool` 另需 recording 宿主门） | 本地配置决定（`understand_tool` 另需 recording 宿主门） |
 
 server 上不能通过 `device_tool` 控制手机：设备能力只有 shell/files/browser/computer。
 

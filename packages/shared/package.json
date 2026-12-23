@@ -299,9 +299,7 @@
     "./agent/masking-hook": "./src/agent/masking-hook.ts",
     "./media/omni-config": "./src/media/omni-config.ts",
     "./media/tts-config": "./src/media/tts-config.ts",
-    "./media/tts": "./src/media/tts.ts",
-    "./media/audio-config": "./src/media/audio-config.ts",
-    "./media/audio": "./src/media/audio.ts"
+    "./media/tts": "./src/media/tts.ts"
   },
   "dependencies": {
     "@anush008/tokenizers": "^0.6.0",

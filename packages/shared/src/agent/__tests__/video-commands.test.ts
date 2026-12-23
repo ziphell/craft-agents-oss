@@ -54,9 +54,11 @@ describe('video_tool commands', () => {
   it('answers --help with every transform', async () => {
     const help = getVideoToolHelp()
     expect(help).toContain('video_tool — change one media file')
-    for (const verb of ['probe', 'trim', 'split', 'compress', 'crop', 'mute', 'extract-audio']) {
+    for (const verb of ['trim', 'split', 'compress', 'crop', 'mute', 'extract-audio']) {
       expect(help).toContain(verb)
     }
+    expect(help).not.toContain('probe <path>')
+    expect(help).not.toContain('strip-audio')
     const result = await run(['help'])
     expect(result.output).toContain('video_tool — change one media file')
   })
@@ -106,6 +108,50 @@ describe('video_tool commands', () => {
       expect(existsSync(audio)).toBe(true)
       await expect(run(`extract-audio ${FIXTURE} --out ${join(dir, 'a.m4a')} --copy --format mp3`)).rejects.toThrow(
         '--copy keeps the original audio stream',
+      )
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('writes MP3 when the name or --format asks for it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-video-mp3-'))
+    try {
+      const out = join(dir, 'demo.mp3')
+      const fns = emptyFns({
+        extractAudio: async ({ out: wav }) => {
+          writeTinyWav(wav, 0.5)
+          return { path: wav, durationMs: 500, sampleRate: 16_000, byteLength: 16_044 }
+        },
+      })
+      const result = await run(`extract-audio ${FIXTURE} --out ${out}`, fns)
+      expect(result.output).toContain('32 kbps mono MP3')
+      const bytes = readFileSync(out)
+      expect(bytes.length).toBeGreaterThan(1_000)
+      const head = Buffer.from(bytes.subarray(0, 4)).toString('latin1')
+      expect(head === 'LAME' || bytes[0] === 0xff).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('copies PCM with --copy and refuses --copy options a stream cannot keep', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'craft-video-copy-'))
+    try {
+      const src = join(dir, 'demo.wav')
+      const out = join(dir, 'copy.wav')
+      writeTinyWav(src, 0.5)
+      const fns = emptyFns()
+      await expect(run(`extract-audio ${FIXTURE}`, fns)).rejects.toThrow('extract-audio needs --out <file>')
+      const result = await run(`extract-audio ${src} --out ${out} --copy`, fns)
+      expect(result.output).toContain('copied untouched')
+      expect(result.output).toContain('PCM audio')
+      expect(readFileSync(out).subarray(0, 4).toString('ascii')).toBe('RIFF')
+      await expect(run(`extract-audio ${src} --out ${join(dir, 'a.m4a')} --copy --format mp3`, fns)).rejects.toThrow(
+        '--copy keeps the original audio stream',
+      )
+      await expect(run(`extract-audio ${src} --out ${join(dir, 'a.mp3')} --copy`, fns)).rejects.toThrow(
+        'cannot hold PCM audio',
       )
     } finally {
       rmSync(dir, { recursive: true, force: true })

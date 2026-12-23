@@ -8,7 +8,7 @@
  * **One container: mp4.** The second row is not a second container — it is the same container with
  * the codec left to the build. What can differ between builds is which codec gets encoded, not what
  * the file is, because the file's shape is what everything downstream depends on: a `<video>` knows
- * an mp4's duration the moment it loads, which is what `media_tool` computes its sampling step
+ * an mp4's duration the moment it loads, which is what `recording_tool` computes its sampling step
  * from, while a webm recorded live reports `duration: Infinity` until something reads it out
  * (measured, `apps/electron/spike/recorder-formats.cjs`). A build that can record no mp4 says so —
  * `pickRecordingFormat` answers `null` — rather than quietly writing a different container that
