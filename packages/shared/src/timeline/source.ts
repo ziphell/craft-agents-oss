@@ -22,7 +22,7 @@
  *         <automation><gain at value/></automation>
  *         <ducking source-track threshold reduction attack release hold-time/>
  *         <effect preset? brightness? contrast? saturation? hue? blur?><region x y w h mode strength/></effect>
- *         <audio-effect highpass? bass? mid? treble? compress? normalize? denoise?/>
+ *         <audio-effect highpass? lowpass? bass? mid? treble? compress? threshold? ratio? attack? release? normalize? denoise?/>
  *       </clip>
  *       <cue id? at for ...overlay attrs>text</cue>       (caption tracks)
  *       <title id? at for ...overlay attrs>text</title>   (text tracks)
@@ -32,7 +32,7 @@
  *       </motion>
  *     </track>
  *     <marker id? at name?/>
- *     <mask id? clip shape x? y? w? h? feather? expansion? inverted? opacity?>
+ *     <mask id? clip shape x? y? w? h? feather? expansion? combine? inverted? opacity?>
  *       <point x y/>
  *       <mask-keyframe at x y w h opacity? easing?/>
  *     </mask>
@@ -50,6 +50,7 @@ import {
   isClipMarkerColor,
   isItemTrackKind,
   isKeyframeEasing,
+  isMaskCombine,
   MAX_FPS,
   MIN_FPS,
   normalizeDocument,
@@ -432,9 +433,22 @@ const GAIN_ATTRS = new Set(['at', 'value'])
 const DUCKING_ATTRS = new Set(['source-track', 'threshold', 'reduction', 'attack', 'release', 'hold-time'])
 const EFFECT_ATTRS = new Set(['preset', 'brightness', 'contrast', 'saturation', 'hue', 'blur'])
 const REGION_ATTRS = new Set(['x', 'y', 'w', 'h', 'mode', 'strength'])
-const AUDIO_EFFECT_ATTRS = new Set(['highpass', 'bass', 'mid', 'treble', 'compress', 'normalize', 'denoise'])
+const AUDIO_EFFECT_ATTRS = new Set([
+  'highpass',
+  'lowpass',
+  'bass',
+  'mid',
+  'treble',
+  'compress',
+  'threshold',
+  'ratio',
+  'attack',
+  'release',
+  'normalize',
+  'denoise',
+])
 const MARKER_ATTRS = new Set(['id', 'at', 'name'])
-const MASK_ATTRS = new Set(['id', 'clip', 'shape', 'x', 'y', 'w', 'h', 'feather', 'expansion', 'inverted', 'opacity'])
+const MASK_ATTRS = new Set(['id', 'clip', 'shape', 'x', 'y', 'w', 'h', 'feather', 'expansion', 'combine', 'inverted', 'opacity'])
 const POINT_ATTRS = new Set(['x', 'y'])
 const MASK_KEYFRAME_ATTRS = new Set(['at', 'x', 'y', 'w', 'h', 'opacity', 'easing'])
 const TRACK_KINDS = new Set<TrackKind>(['video', 'audio', 'caption', 'text', 'graphics'])
@@ -2200,6 +2214,8 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
           const tone: AudioEffect = {}
           const highpass = numAttr(aa, 'highpass', aline, 20, 500)
           if (highpass !== undefined) tone.highpass = highpass
+          const lowpass = numAttr(aa, 'lowpass', aline, 500, 20000)
+          if (lowpass !== undefined) tone.lowpass = lowpass
           const bass = numAttr(aa, 'bass', aline, -12, 12)
           if (bass !== undefined) tone.bass = bass
           const mid = numAttr(aa, 'mid', aline, -12, 12)
@@ -2208,6 +2224,14 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
           if (treble !== undefined) tone.treble = treble
           const compress = boolAttr(aa, 'compress', aline)
           if (compress !== undefined) tone.compress = compress
+          const threshold = numAttr(aa, 'threshold', aline, -60, 0)
+          if (threshold !== undefined) tone.threshold = threshold
+          const ratio = numAttr(aa, 'ratio', aline, 1, 20)
+          if (ratio !== undefined) tone.ratio = ratio
+          const attack = numAttr(aa, 'attack', aline, 0, 1)
+          if (attack !== undefined) tone.attack = attack
+          const release = numAttr(aa, 'release', aline, 0, 2)
+          if (release !== undefined) tone.release = release
           const normalize = boolAttr(aa, 'normalize', aline)
           if (normalize !== undefined) tone.normalize = normalize
           const denoise = boolAttr(aa, 'denoise', aline)
@@ -2492,7 +2516,23 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
     const mh = ratioAttr(attrs, 'h', mline, 0.02, 1)
     const feather = numAttr(attrs, 'feather', mline, 0, 200)
     const expansion = numAttr(attrs, 'expansion', mline, -200, 200)
+    let combine: 'add' | 'subtract' | 'intersect' | undefined
+    if (attrs.combine !== undefined) {
+      if (isMaskCombine(attrs.combine)) combine = attrs.combine
+      else {
+        add({
+          severity: 'error',
+          code: 'unknown-mask-combine',
+          line: mline,
+          message: `Unknown mask combine "${attrs.combine}".`,
+          hint: 'Use add, subtract or intersect.',
+          example: 'combine="intersect"',
+        })
+        continue
+      }
+    }
     const inverted = boolAttr(attrs, 'inverted', mline)
+    if (!combine && inverted === true) combine = 'subtract'
     const opacity = numAttr(attrs, 'opacity', mline, 0, 1)
 
     const points: MaskPoint[] = []
@@ -2549,7 +2589,7 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
       ...(shape === 'polygon' && points.length >= 3 ? { points } : {}),
       ...(feather !== undefined ? { feather } : {}),
       ...(expansion !== undefined ? { expansion } : {}),
-      ...(inverted === true ? { inverted: true } : {}),
+      ...(combine ? { combine } : {}),
       ...(opacity !== undefined ? { opacity } : {}),
       ...(keyframes.length > 0 ? { keyframes } : {}),
     })
@@ -2751,10 +2791,15 @@ function printClip(clip: EditDocument['tracks'][number]['clips'][number], indent
     const ae = clip.audioEffect
     const parts: string[] = []
     if (ae.highpass !== undefined) parts.push(`highpass="${formatNumber(ae.highpass)}"`)
+    if (ae.lowpass !== undefined) parts.push(`lowpass="${formatNumber(ae.lowpass)}"`)
     if (ae.bass !== undefined) parts.push(`bass="${formatNumber(ae.bass)}"`)
     if (ae.mid !== undefined) parts.push(`mid="${formatNumber(ae.mid)}"`)
     if (ae.treble !== undefined) parts.push(`treble="${formatNumber(ae.treble)}"`)
     if (ae.compress !== undefined) parts.push(`compress="${String(ae.compress)}"`)
+    if (ae.threshold !== undefined) parts.push(`threshold="${formatNumber(ae.threshold)}"`)
+    if (ae.ratio !== undefined) parts.push(`ratio="${formatNumber(ae.ratio)}"`)
+    if (ae.attack !== undefined) parts.push(`attack="${formatNumber(ae.attack)}"`)
+    if (ae.release !== undefined) parts.push(`release="${formatNumber(ae.release)}"`)
     if (ae.normalize !== undefined) parts.push(`normalize="${String(ae.normalize)}"`)
     if (ae.denoise !== undefined) parts.push(`denoise="${String(ae.denoise)}"`)
     childLines.push(`${indent}  <audio-effect${parts.length > 0 ? ` ${parts.join(' ')}` : ''}/>`)
@@ -2918,7 +2963,8 @@ export function printTimelineSource(doc: EditDocument): string {
       `feather="${formatNumber(mask.feather)}"`,
       `expansion="${formatNumber(mask.expansion)}"`,
     ]
-    if (mask.inverted) maskAttrs.push('inverted="true"')
+    const combine = mask.combine ?? (mask.inverted ? 'subtract' : 'add')
+    if (combine !== 'add') maskAttrs.push(`combine="${combine}"`)
     maskAttrs.push(`opacity="${formatNumber(mask.opacity)}"`)
     const childLines: string[] = []
     if (mask.shape === 'polygon') {

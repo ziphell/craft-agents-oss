@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  clearCompositionCaches,
   drawComposition,
   drawShapeOverlay,
   drawTextOverlay,
@@ -544,5 +545,300 @@ describe('text autofit', () => {
     expect(late.painted[0]!.length + late.painted[1]!.length).toBeGreaterThan(
       early.painted[0]!.length + early.painted[1]!.length,
     )
+  })
+})
+
+/** Enough of a 2D context for rasterisation: records fillText/fill/drawImage calls. */
+function richContext(stats: {
+  fills: number
+  blits: number
+  stamps?: string[]
+  ops?: string[]
+}) {
+  const ctx: Record<string, unknown> = {
+    font: '',
+    letterSpacing: '',
+    textAlign: 'center',
+    textBaseline: 'top',
+    fillStyle: '',
+    strokeStyle: '',
+    globalAlpha: 1,
+    globalCompositeOperation: 'source-over',
+    filter: 'none',
+    lineWidth: 1,
+    shadowColor: '',
+    shadowBlur: 0,
+    shadowOffsetX: 0,
+    shadowOffsetY: 0,
+    save() {},
+    restore() {},
+    scale() {},
+    translate() {},
+    rotate() {},
+    fillRect() {},
+    clearRect() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    quadraticCurveTo() {},
+    closePath() {},
+    rect() {},
+    ellipse() {},
+    clip() {},
+    fill() {
+      stats.fills += 1
+      stats.ops?.push(`${String(ctx.globalCompositeOperation)}:${String(ctx.globalAlpha)}`)
+    },
+    stroke() {},
+    measureText(text: string) {
+      return { width: text.length * 10 }
+    },
+    fillText(text: string) {
+      stats.stamps?.push(text)
+    },
+    strokeText() {},
+    createLinearGradient() {
+      return { addColorStop() {} }
+    },
+    drawImage() {
+      stats.blits += 1
+    },
+  }
+  return ctx as unknown as CanvasRenderingContext2D & { fillStyle: unknown }
+}
+
+describe('render caches', () => {
+  test('layoutText reuses its measurement for the same text/style/box', () => {
+    let measures = 0
+    const ctx = {
+      font: '',
+      measureText(text: string) {
+        measures += 1
+        return { width: text.length * 10 }
+      },
+    } as unknown as CanvasRenderingContext2D
+    const style: TextStyle = { fontSize: 40, lineHeight: 1.2, color: '#fff' }
+    const box = { width: 200, height: 120 }
+    const first = layoutText(ctx, '缓存布局测试', style, box)
+    const afterFirst = measures
+    expect(afterFirst).toBeGreaterThan(0)
+    const second = layoutText(ctx, '缓存布局测试', style, box)
+    expect(measures).toBe(afterFirst)
+    expect(second).toEqual(first)
+    layoutText(ctx, '缓存布局测试', { ...style, fontSize: 41 }, box)
+    expect(measures).toBeGreaterThan(afterFirst)
+  })
+
+  test('static text and shape overlays rasterise once and blit on later frames', () => {
+    const stats = { fills: 0, blits: 0, stamps: [] as string[] }
+    let created = 0
+    const Original = (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas
+    class FakeOffscreenCanvas {
+      width: number
+      height: number
+      private readonly ctx: CanvasRenderingContext2D
+      constructor(width: number, height: number) {
+        this.width = width
+        this.height = height
+        created += 1
+        this.ctx = richContext(stats)
+      }
+      getContext() {
+        return this.ctx
+      }
+    }
+    ;(globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = FakeOffscreenCanvas
+    try {
+      const mainStats = { fills: 0, blits: 0, stamps: [] as string[] }
+      const ctx = richContext(mainStats)
+      const overlay: EditOverlay = {
+        id: 'cache-text',
+        kind: 'text',
+        text: '缓存文字',
+        start: 0,
+        duration: 2,
+        box: { x: 0.1, y: 0.1, w: 0.6, h: 0.2 },
+        style: { fontSize: 48, lineHeight: 1.2, color: '#fff' },
+      }
+      drawTextOverlay(ctx, overlay, { width: 640, height: 360 }, 0.2, testFontFamily)
+      expect(created).toBe(1)
+      expect(stats.stamps?.join('')).toBe('缓存文字')
+      const stampsAfterFirst = stats.stamps?.length ?? 0
+      drawTextOverlay(ctx, overlay, { width: 640, height: 360 }, 0.4, testFontFamily)
+      expect(created).toBe(1)
+      expect(mainStats.blits).toBe(2)
+      expect(stats.stamps?.length ?? 0).toBe(stampsAfterFirst)
+      // A different look is a different raster.
+      drawTextOverlay(ctx, { ...overlay, text: '另一句' }, { width: 640, height: 360 }, 0.2, testFontFamily)
+      expect(created).toBe(2)
+
+      const shape: EditOverlay = {
+        id: 'cache-shape',
+        kind: 'shape',
+        shape: 'rect',
+        start: 0,
+        duration: 2,
+        box: { x: 0.1, y: 0.2, w: 0.4, h: 0.3 },
+        fill: '#ff0000',
+        stroke: { width: 4, color: '#ffffff' },
+      }
+      drawShapeOverlay(ctx, shape, { width: 640, height: 360 })
+      expect(created).toBe(3)
+      const fillsAfterFirst = stats.fills
+      drawShapeOverlay(ctx, shape, { width: 640, height: 360 })
+      expect(created).toBe(3)
+      expect(mainStats.blits).toBe(5)
+      expect(stats.fills).toBe(fillsAfterFirst)
+    } finally {
+      if (Original === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas
+      } else {
+        ;(globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = Original
+      }
+      clearCompositionCaches()
+    }
+  })
+
+  test('a static mask paints its matte once and reuses it across frames', async () => {
+    const stats = { fills: 0, blits: 0 }
+    let created = 0
+    const Original = (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas
+    class FakeOffscreenCanvas {
+      width: number
+      height: number
+      private readonly ctx: CanvasRenderingContext2D
+      constructor(width: number, height: number) {
+        this.width = width
+        this.height = height
+        created += 1
+        this.ctx = richContext(stats)
+      }
+      getContext() {
+        return this.ctx
+      }
+    }
+    ;(globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = FakeOffscreenCanvas
+    try {
+      const ctx = richContext(stats)
+      const clip = {
+        path: 'clip.mp4',
+        in: 0,
+        duration: 4,
+        start: 0,
+        kind: 'video' as const,
+        track: 0,
+        masks: [
+          {
+            id: 'mask-1',
+            clipId: 'clip.mp4',
+            shape: 'rectangle' as const,
+            x: 0.1,
+            y: 0.1,
+            width: 0.5,
+            height: 0.5,
+            feather: 0,
+            expansion: 0,
+            inverted: false,
+            opacity: 1,
+          },
+        ],
+      }
+      const pictureOf = () => ({ width: 64, height: 64, draw() {} })
+      const compose = (time: number) =>
+        drawComposition({
+          ctx,
+          canvas: { width: 160, height: 90 },
+          clips: [clip],
+          overlays: [],
+          time,
+          pictureOf,
+          overlayPictureOf: () => null,
+        })
+      await compose(0.5)
+      // scratch layer + scratch mask + cached matte
+      expect(created).toBe(3)
+      const fillsAfterFirst = stats.fills
+      expect(fillsAfterFirst).toBeGreaterThan(0)
+      await compose(0.8)
+      expect(created).toBe(3)
+      expect(stats.fills).toBe(fillsAfterFirst)
+    } finally {
+      if (Original === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas
+      } else {
+        ;(globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = Original
+      }
+      clearCompositionCaches()
+    }
+  })
+
+  test('mask combine modes composite add, subtract and intersect in order', async () => {
+    const stats = { fills: 0, blits: 0, ops: [] as string[] }
+    const Original = (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas
+    class FakeOffscreenCanvas {
+      width: number
+      height: number
+      private readonly ctx: CanvasRenderingContext2D
+      constructor(width: number, height: number) {
+        this.width = width
+        this.height = height
+        this.ctx = richContext(stats)
+      }
+      getContext() {
+        return this.ctx
+      }
+    }
+    ;(globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = FakeOffscreenCanvas
+    try {
+      const base = {
+        clipId: 'clip.mp4',
+        shape: 'rectangle' as const,
+        x: 0.1,
+        y: 0.1,
+        width: 0.5,
+        height: 0.5,
+        feather: 0,
+        expansion: 0,
+        opacity: 1,
+      }
+      const compose = async (masks: Array<Record<string, unknown>>) => {
+        stats.ops.length = 0
+        const clip = {
+          path: 'clip.mp4',
+          in: 0,
+          duration: 4,
+          start: 0,
+          kind: 'video' as const,
+          track: 0,
+          masks: masks.map((mask, index) => ({ id: `mask-${index}`, ...base, ...mask })),
+        }
+        await drawComposition({
+          ctx: richContext({ fills: 0, blits: 0 }),
+          canvas: { width: 160, height: 90 },
+          clips: [clip],
+          overlays: [],
+          time: 0.5,
+          pictureOf: () => ({ width: 64, height: 64, draw() {} }),
+          overlayPictureOf: () => null,
+        })
+        return [...stats.ops]
+      }
+
+      expect(await compose([{ combine: 'add' }])).toEqual(['source-over:1'])
+      expect(await compose([{ combine: 'subtract' }])).toEqual(['destination-out:1'])
+      expect(await compose([{ combine: 'intersect' }])).toEqual(['destination-in:1'])
+      expect(
+        await compose([{ combine: 'add' }, { combine: 'intersect', opacity: 0.5 }, { combine: 'subtract' }]),
+      ).toEqual(['source-over:1', 'destination-in:0.5', 'destination-out:1'])
+      // A mask hand-built with only the legacy flag still subtracts.
+      expect(await compose([{ combine: undefined, inverted: true }])).toEqual(['destination-out:1'])
+    } finally {
+      if (Original === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas
+      } else {
+        ;(globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = Original
+      }
+      clearCompositionCaches()
+    }
   })
 })

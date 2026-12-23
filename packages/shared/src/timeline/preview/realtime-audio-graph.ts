@@ -42,10 +42,12 @@ import {
 import { resolveOverlayVolume } from '../overlay.ts'
 import type { AudioEffect } from '../audio-effects.ts'
 import {
-  audioRms,
+  cachedMastered,
   gateWindowCurve,
-  noiseGateCurve,
-  normalizationGain,
+  masteredChannels,
+  masteringFingerprint,
+  responseFingerprint,
+  type MasteredInfo,
 } from '../audio-mastering.ts'
 import { createAudioEffectChain, type AudioEffectChain } from '../audio-effects-web.ts'
 import type { MasterTimelineClock } from './master-clock.ts'
@@ -178,8 +180,11 @@ export class RealtimeAudioGraph {
   /** Decoded sound, keyed by project-relative source path. `null` means "no decodable sound". */
   private readonly buffers = new Map<string, AudioBuffer | null>()
   private readonly decoding = new Map<string, Promise<AudioBuffer | null>>()
-  /** Per-source loudness and gate curve, computed once when the sound is decoded. */
-  private readonly mastered = new Map<string, { gain: number; gate: Float32Array }>()
+  /** Per-source loudness and gate curve; `null` records a failed measurement. */
+  private readonly mastered = new Map<string, MasteredInfo | null>()
+  private readonly sourceKeys = new Map<string, string>()
+  private readonly mastering = new Map<string, Promise<MasteredInfo | null>>()
+  private readonly wantedMastering = new Set<string>()
   private doc: EditDocument | null = null
   private urlOf: (src: string) => string | null = () => null
   private playing = false
@@ -197,6 +202,12 @@ export class RealtimeAudioGraph {
     this.doc = doc
     this.urlOf = urlOf
     const items = this.itemsOf(doc)
+    this.wantedMastering.clear()
+    for (const item of items.values()) {
+      if (item.effect && (item.effect.normalize === true || item.effect.denoise === true)) {
+        this.wantedMastering.add(item.src)
+      }
+    }
 
     // One gain per track: mute and solo are live switches, not re-schedules. `overlay` is the
     // lane media overlays share; it is not a document track, so it is never collected.
@@ -216,6 +227,9 @@ export class RealtimeAudioGraph {
 
     for (const item of items.values()) {
       if (!IMAGE.test(item.src)) this.ensureBuffer(item.src)
+    }
+    for (const src of this.wantedMastering) {
+      if (this.buffers.has(src) && !this.mastered.has(src)) void this.ensureMastering(src)
     }
 
     let restart = false
@@ -247,15 +261,25 @@ export class RealtimeAudioGraph {
     if (!this.doc) return
     const now = this.clock.time
     const until = now + LOOK_AHEAD
+    const items = [...this.itemsOf(this.doc).values()].filter(
+      (item) => item.start <= until && item.start + item.duration > now,
+    )
     const pending: Promise<AudioBuffer | null>[] = []
-    for (const item of this.itemsOf(this.doc).values()) {
-      if (item.start > until || item.start + item.duration <= now) continue
+    for (const item of items) {
       if (this.buffers.has(item.src)) continue
       this.ensureBuffer(item.src)
       const decoding = this.decoding.get(item.src)
       if (decoding) pending.push(decoding)
     }
     if (pending.length > 0) await Promise.all(pending)
+    const mastering: Promise<MasteredInfo | null>[] = []
+    for (const item of items) {
+      if (!item.effect || (item.effect.normalize !== true && item.effect.denoise !== true)) continue
+      if (this.mastered.has(item.src)) continue
+      const task = this.ensureMastering(item.src)
+      if (task) mastering.push(task)
+    }
+    if (mastering.length > 0) await Promise.all(mastering)
   }
 
   /** Start scheduling from the clock's current moment. The clock must already be running. */
@@ -297,6 +321,9 @@ export class RealtimeAudioGraph {
     this.buffers.clear()
     this.decoding.clear()
     this.mastered.clear()
+    this.sourceKeys.clear()
+    this.mastering.clear()
+    this.wantedMastering.clear()
     this.master.disconnect()
   }
 
@@ -308,14 +335,24 @@ export class RealtimeAudioGraph {
     const until = now + LOOK_AHEAD
     if (until <= this.lastScheduled) return
 
+    let blocked = false
     for (const item of this.itemsOf(this.doc).values()) {
       if (this.active.has(item.key)) continue
       if (item.start > until || item.start + item.duration <= this.lastScheduled) continue
       const buffer = this.bufferFor(item.src)
       if (!buffer) continue
+      if (
+        item.effect &&
+        (item.effect.normalize === true || item.effect.denoise === true) &&
+        !this.mastered.has(item.src)
+      ) {
+        void this.ensureMastering(item.src)
+        blocked = true
+        continue
+      }
       this.schedule(item, buffer)
     }
-    this.lastScheduled = until
+    if (!blocked) this.lastScheduled = until
   }
 
   private schedule(item: SoundItem, buffer: AudioBuffer): void {
@@ -508,18 +545,31 @@ export class RealtimeAudioGraph {
       return
     }
     const promise = fetch(url)
-      .then((response) => response.arrayBuffer())
-      .then((bytes) => this.context.decodeAudioData(bytes))
-      .then((buffer) => {
-        const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) =>
-          buffer.getChannelData(index),
-        )
-        this.mastered.set(src, {
-          gain: normalizationGain(audioRms(channels)),
-          gate: noiseGateCurve(channels, buffer.sampleRate),
+      .then((response) =>
+        response
+          .arrayBuffer()
+          .then((bytes) => ({ bytes, headers: responseFingerprint(response) })),
+      )
+      .then(({ bytes, headers }) =>
+        this.context.decodeAudioData(bytes).then((buffer) => ({ buffer, headers })),
+      )
+      .then(({ buffer, headers }) => {
+        const key = masteringFingerprint({
+          src,
+          ...headers,
+          sampleRate: buffer.sampleRate,
+          duration: buffer.duration,
+          channels: buffer.numberOfChannels,
         })
+        this.sourceKeys.set(src, key)
+        const cached = cachedMastered(key)
+        if (cached) this.mastered.set(src, cached)
         this.buffers.set(src, buffer)
         this.decoding.delete(src)
+        // Measure only when a clip asks for normalize / denoise; the first frame does not wait.
+        if (this.wantedMastering.has(src) && !this.mastered.has(src)) {
+          void this.ensureMastering(src)
+        }
         return buffer
       })
       .catch(() => {
@@ -528,6 +578,32 @@ export class RealtimeAudioGraph {
         return null
       })
     this.decoding.set(src, promise)
+  }
+
+  /** Measure (or reuse) a source's loudness and gate curve off the main thread. */
+  private ensureMastering(src: string): Promise<MasteredInfo | null> {
+    if (this.mastered.has(src)) return Promise.resolve(this.mastered.get(src) ?? null)
+    const existing = this.mastering.get(src)
+    if (existing) return existing
+    const key = this.sourceKeys.get(src)
+    const buffer = this.buffers.get(src)
+    if (!key || !buffer) return Promise.resolve(null)
+    const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) =>
+      buffer.getChannelData(index),
+    )
+    const task = masteredChannels(key, channels, buffer.sampleRate)
+      .then((info) => {
+        this.mastered.set(src, info)
+        this.mastering.delete(src)
+        return info
+      })
+      .catch(() => {
+        this.mastered.set(src, null)
+        this.mastering.delete(src)
+        return null
+      })
+    this.mastering.set(src, task)
+    return task
   }
 
   // ── Teardown ────────────────────────────────────────────────────────────────────────────────

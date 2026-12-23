@@ -14,6 +14,7 @@ import {
   masksOf,
   type EditDocument,
 } from './document.ts'
+import { bakeTargets, type BakeTarget } from './bake.ts'
 
 export type FidelityHow = 'native' | 'approximable' | 'opaque'
 
@@ -30,6 +31,8 @@ export interface FidelityReport {
   approximable: number
   opaque: number
   features: FidelityFeature[]
+  /** Clips that need a bake before a plain NLE can show their look. */
+  bake: BakeTarget[]
 }
 
 /** Classify what the document carries into an NLE interchange. */
@@ -58,7 +61,14 @@ export function timelineFidelity(doc: EditDocument): FidelityReport {
   push('caption / text / media overlays', items.length, 'opaque', 'carried as metadata on an item track; not part of the NLE core')
   push('standalone typed audio markers', doc.tracks.filter((track) => track.kind === 'audio' && track.muted).length, 'approximable', 'track mute flag travels in metadata')
   const sum = (how: FidelityHow) => features.filter((feature) => feature.how === how).reduce((total, feature) => total + feature.count, 0)
-  return { total: features.reduce((total, feature) => total + feature.count, 0), native: sum('native'), approximable: sum('approximable'), opaque: sum('opaque'), features }
+  return {
+    total: features.reduce((total, feature) => total + feature.count, 0),
+    native: sum('native'),
+    approximable: sum('approximable'),
+    opaque: sum('opaque'),
+    features,
+    bake: bakeTargets(doc),
+  }
 }
 
 /** A compact human summary of the fidelity report. */
@@ -66,6 +76,13 @@ export function formatFidelity(fidelity: FidelityReport): string {
   const lines = [`Fidelity — ${fidelity.native} native, ${fidelity.approximable} approximable, ${fidelity.opaque} opaque`]
   for (const feature of fidelity.features) {
     lines.push(`  [${feature.how}] ${feature.feature} ×${feature.count}${feature.note ? ` — ${feature.note}` : ''}`)
+  }
+  if (fidelity.bake.length > 0) {
+    lines.push(
+      `  bake-to-clip: ${fidelity.bake
+        .map((target) => `${target.clipId} ${target.start.toFixed(2)}s–${(target.start + target.duration).toFixed(2)}s (${target.features.join(', ')})`)
+        .join('; ')} — run \`bake\` to render the cut as one clip`,
+    )
   }
   return lines.join('\n')
 }

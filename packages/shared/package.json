@@ -150,6 +150,14 @@
       "types": "./src/timeline/clip-animation.ts",
       "import": "./src/timeline/clip-animation.ts"
     },
+    "./timeline/commands": {
+      "types": "./src/timeline/commands.ts",
+      "import": "./src/timeline/commands.ts"
+    },
+    "./timeline/bake": {
+      "types": "./src/timeline/bake.ts",
+      "import": "./src/timeline/bake.ts"
+    },
     "./timeline/document": {
       "types": "./src/timeline/document.ts",
       "import": "./src/timeline/document.ts"

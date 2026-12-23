@@ -32,13 +32,15 @@ import { ensureTimelineFonts, loadedFontFamilyCss } from '../font-loader.ts'
 import { timelineFontCss } from '../fonts.ts'
 import { createAudioEffectChain, type AudioEffectChain } from '../audio-effects-web.ts'
 import {
-  audioRms,
+  cachedMastered,
   GATE_BLOCK_SECONDS,
   GATE_FLOOR_DB,
   GATE_THRESHOLD_DB,
   gateGainAt,
-  noiseGateCurve,
+  masteredChannels,
+  masteringFingerprint,
   normalizationGain,
+  responseFingerprint,
 } from '../audio-mastering.ts'
 import { MasterTimelineClock, PLAY_START_LEAD } from '../preview/master-clock.ts'
 import { RealtimeAudioGraph } from '../preview/realtime-audio-graph.ts'
@@ -312,20 +314,30 @@ class MediaElementAudioBank {
     void fetch(url)
       .then((response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        return response.arrayBuffer()
+        return response
+          .arrayBuffer()
+          .then((bytes) => ({ bytes, headers: responseFingerprint(response) }))
       })
-      .then((bytes) => ctx.decodeAudioData(bytes))
-      .then((buffer) => {
+      .then(({ bytes, headers }) =>
+        ctx.decodeAudioData(bytes).then((buffer) => ({ buffer, headers })),
+      )
+      .then(async ({ buffer, headers }) => {
         const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) =>
           buffer.getChannelData(index),
         )
-        this.mastered.set(url, {
-          gain: normalizationGain(audioRms(channels)),
-          gate: noiseGateCurve(channels, buffer.sampleRate),
+        const key = masteringFingerprint({
+          src: url,
+          ...headers,
+          sampleRate: buffer.sampleRate,
+          duration: buffer.duration,
+          channels: buffer.numberOfChannels,
         })
+        const info =
+          cachedMastered(key) ?? (await masteredChannels(key, channels, buffer.sampleRate))
+        if (this.mastered.get(url) === 'pending') this.mastered.set(url, info)
       })
       .catch(() => {
-        this.mastered.set(url, 'failed')
+        if (this.mastered.get(url) === 'pending') this.mastered.set(url, 'failed')
       })
   }
 

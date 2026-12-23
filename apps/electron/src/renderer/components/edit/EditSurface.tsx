@@ -166,6 +166,7 @@ import {
   type EditMask,
   type EditTrack,
   type KeyframeEasing,
+  type MaskCombine,
   type MaskKeyframe,
   type MaskPoint,
   type MaskShape,
@@ -6001,6 +6002,7 @@ export function EditSurface({
     feather?: number
     expansion?: number
     opacity?: number
+    combine?: MaskCombine
     inverted?: boolean
     points?: MaskPoint[]
     shape?: MaskShape
@@ -8567,16 +8569,19 @@ export function EditSurface({
                             </button>
                           ))}
                           <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
-                            <input
-                              type="checkbox"
-                              checked={selectedMask.inverted}
-                              onChange={() => commit(setMask(docRef.current ?? doc, {
+                            {t('edit.maskCombine')}
+                            <select
+                              value={selectedMask.combine ?? (selectedMask.inverted ? 'subtract' : 'add')}
+                              onChange={(event) => commit(setMask(docRef.current ?? doc, {
                                 clipId: audioClip.id,
-                                inverted: !selectedMask.inverted,
+                                combine: event.target.value as MaskCombine,
                               }))}
-                              className="h-3 w-3 accent-foreground"
-                            />
-                            {t('edit.maskInvert')}
+                              className="h-6 rounded border border-border/60 bg-transparent px-1 text-[11px]"
+                            >
+                              <option value="add">{t('edit.maskCombineAdd')}</option>
+                              <option value="subtract">{t('edit.maskCombineSubtract')}</option>
+                              <option value="intersect">{t('edit.maskCombineIntersect')}</option>
+                            </select>
                           </label>
                         </div>
                         {selectedMask.shape === 'polygon' ? (

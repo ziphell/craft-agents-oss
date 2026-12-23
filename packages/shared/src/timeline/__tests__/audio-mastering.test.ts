@@ -2,8 +2,12 @@ import { describe, expect, test } from 'bun:test'
 import {
   MasteringMeter,
   audioRms,
+  cachedMastered,
+  clearMasteringCache,
   gateGainAt,
   gateWindowCurve,
+  masteredChannels,
+  masteringFingerprint,
   noiseGateCurve,
   normalizationGain,
 } from '../audio-mastering.ts'
@@ -67,5 +71,52 @@ describe('mastering — even loudness and a noise gate', () => {
         expect(gate[index]).toBeCloseTo(expectedCurve[index]!, 6)
       }
     }
+  })
+
+  test('masteredChannels measures off-thread in chunks, matches the reference and caches by fingerprint', async () => {
+    clearMasteringCache()
+    const sampleRate = 44100
+    const frames = Math.round(0.8 * sampleRate)
+    const left = new Float32Array(frames)
+    const right = new Float32Array(frames)
+    for (let index = 0; index < frames; index += 1) {
+      const seconds = index / sampleRate
+      const level = seconds < 0.3 ? 0.001 : 0.22
+      left[index] = Math.sin(2 * Math.PI * 330 * seconds) * level
+      right[index] = Math.cos(2 * Math.PI * 550 * seconds) * level * 0.8
+    }
+    const key = masteringFingerprint({
+      src: 'assets/voice.wav',
+      size: '12345',
+      modified: 'Tue, 01 Dec 2026 00:00:00 GMT',
+      sampleRate,
+      duration: 0.8,
+      channels: 2,
+    })
+    const info = await masteredChannels(key, [left, right], sampleRate, {
+      useWorker: false,
+      chunkSeconds: 0.07,
+    })
+    expect(info.gain).toBeCloseTo(normalizationGain(audioRms([left, right])), 8)
+    const expectedCurve = noiseGateCurve([left, right], sampleRate)
+    expect(info.gate.length).toBe(expectedCurve.length)
+    for (let index = 0; index < info.gate.length; index += 1) {
+      expect(info.gate[index]).toBeCloseTo(expectedCurve[index]!, 6)
+    }
+    expect(cachedMastered(key)?.gain).toBe(info.gain)
+    const second = await masteredChannels(key, [left, right], sampleRate, { useWorker: false })
+    expect(second).toBe(info)
+    // A different file version is a different key.
+    const otherKey = masteringFingerprint({
+      src: 'assets/voice.wav',
+      size: '999',
+      modified: 'Tue, 01 Dec 2026 00:00:00 GMT',
+      sampleRate,
+      duration: 0.8,
+      channels: 2,
+    })
+    expect(otherKey).not.toBe(key)
+    expect(cachedMastered(otherKey)).toBeUndefined()
+    clearMasteringCache()
   })
 })

@@ -11,6 +11,7 @@
  */
 
 import {
+  clipVisualAt,
   findClip,
   NEUTRAL_TRANSFORM,
   setClipKeyframes,
@@ -58,6 +59,8 @@ export interface ClipAnimationOptions {
   distance?: number
   /** Overrides the preset's own curve. */
   easing?: KeyframeEasing
+  /** Replace existing placement keyframes instead of layering this preset on top of them. */
+  replaceExisting?: boolean
 }
 
 /** How far a slide starts from its resting place, as a fraction of the frame. */
@@ -184,8 +187,71 @@ export function clipAnimationKeyframes(
 }
 
 /**
+ * Layer a preset on top of an existing keyframed performance instead of replacing it: the
+ * preset's own channels (opacity for fades, position/scale for slides and zooms) compose with
+ * what the clip already does, and every existing moment survives. The static-clip path stays
+ * exact — this is only used when the clip already has keyframes.
+ */
+function layerAnimationFrames(
+  clip: Pick<EditClip, 'duration' | 'transform' | 'opacity' | 'keyframes'>,
+  preset: ClipAnimationPreset,
+  options: ClipAnimationOptions,
+): TransformKeyframe[] {
+  const existing = clip.keyframes ?? []
+  const duration = Math.max(0, clip.duration)
+  const baseline = {
+    duration,
+    transform: { ...NEUTRAL_TRANSFORM },
+    opacity: 1,
+  }
+  const presetFrames = clipAnimationKeyframes(baseline, preset, options)
+  if (presetFrames.length === 0) return existing
+
+  const keyOf = (time: number) => Number(time.toFixed(6))
+  const existingByTime = new Map<string, TransformKeyframe>()
+  for (const entry of existing) existingByTime.set(String(keyOf(entry.time)), entry)
+  const presetByTime = new Map<string, TransformKeyframe>()
+  for (const entry of presetFrames) presetByTime.set(String(keyOf(entry.time)), entry)
+
+  const times = new Map<string, number>()
+  for (const entry of [...existing, ...presetFrames]) times.set(String(keyOf(entry.time)), keyOf(entry.time))
+  const existingClip = { duration, transform: clip.transform, opacity: clip.opacity, keyframes: existing }
+  const presetClip = { ...baseline, keyframes: presetFrames }
+  const animatesOpacity = presetFrames.some((entry) => entry.opacity !== undefined)
+
+  const merged: TransformKeyframe[] = []
+  for (const [key, time] of [...times.entries()].sort((left, right) => left[1] - right[1])) {
+    const base = clipVisualAt(existingClip, time)
+    const envelope = clipVisualAt(presetClip, time)
+    const transform: ClipTransform = {
+      x: base.transform.x + envelope.transform.x,
+      y: base.transform.y + envelope.transform.y,
+      scale: base.transform.scale * envelope.transform.scale,
+      rotation: base.transform.rotation + envelope.transform.rotation,
+      radius: base.transform.radius + envelope.transform.radius,
+      ...(base.transform.flipX === true ? { flipX: true } : {}),
+    }
+    const baseOpacity = base.opacity
+    const factor = envelope.opacity ?? 1
+    const opacity =
+      animatesOpacity || baseOpacity !== undefined || factor !== 1
+        ? (baseOpacity ?? 1) * factor
+        : undefined
+    const existingFrame = existingByTime.get(key)
+    const presetFrame = presetByTime.get(key)
+    const easing = existingFrame?.easing ?? presetFrame?.easing
+    merged.push(
+      frame(time, transform, opacity, easing),
+    )
+  }
+  return tidy(merged)
+}
+
+/**
  * Apply a preset to one clip. `null` removes the animation and restores the static look; an
- * unknown preset is refused rather than guessed at.
+ * unknown preset is refused rather than guessed at. On a clip that already has keyframes the
+ * preset layers onto them (existing motion, transform channels and opacity are kept), so a fade
+ * never wipes a hand-made move. `replaceExisting` opts into the old replace-all behaviour.
  */
 export function applyClipAnimation(
   doc: EditDocument,
@@ -197,6 +263,10 @@ export function applyClipAnimation(
   if (!clip) return doc
   if (preset === null) return setClipKeyframes(doc, clipId, null)
   if (!isClipAnimationPreset(preset)) return doc
-  const frames = clipAnimationKeyframes(clip, preset, options)
+  const hasExisting = (clip.keyframes?.length ?? 0) > 0
+  const frames =
+    hasExisting && options.replaceExisting !== true
+      ? layerAnimationFrames(clip, preset, options)
+      : clipAnimationKeyframes(clip, preset, options)
   return frames.length > 0 ? setClipKeyframes(doc, clipId, frames) : doc
 }

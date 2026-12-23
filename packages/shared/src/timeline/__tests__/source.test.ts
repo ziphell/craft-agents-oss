@@ -540,6 +540,54 @@ describe('timeline-source expresses every EditDocument field', () => {
     expect(printed).toContain('typesetting="vertical"')
   })
 
+  test('mask combine modes and configurable tone print and compile back', () => {
+    const source = `<timeline width="640" height="360" fps="30">
+      <track kind="video" id="video-1">
+        <clip id="c1" src="assets/a.mp4" at="0s" for="3s">
+          <audio-effect highpass="120" lowpass="8000" bass="2" compress="true" threshold="-18" ratio="6" attack="0.01" release="0.4"/>
+        </clip>
+      </track>
+      <mask id="m1" clip="c1" shape="ellipse" x="0.1" y="0.1" w="0.5" h="0.5" combine="intersect"/>
+      <mask id="m2" clip="c1" shape="rectangle" x="0.2" y="0.2" w="0.3" h="0.3" inverted="true"/>
+    </timeline>`
+    const compiled = compileTimelineSource(source, { name: 'tones' })
+    expect(codes(compiled.issues)).toEqual([])
+    expect(compiled.ok).toBe(true)
+    const doc = compiled.doc!
+    expect(doc.tracks[0]!.clips[0]!.audioEffect).toEqual({
+      highpass: 120,
+      lowpass: 8000,
+      bass: 2,
+      compress: true,
+      threshold: -18,
+      ratio: 6,
+      attack: 0.01,
+      release: 0.4,
+    })
+    expect(doc.masks!.map((mask) => mask.combine)).toEqual(['intersect', 'subtract'])
+    expect(doc.masks![0]!.inverted).toBe(false)
+    expect(doc.masks![1]!.inverted).toBe(true)
+
+    const printed = printTimelineSource(doc)
+    expect(printed).toContain('combine="intersect"')
+    expect(printed).toContain('combine="subtract"')
+    expect(printed).toContain('lowpass="8000"')
+    expect(printed).toContain('threshold="-18"')
+    const again = compileTimelineSource(printed, { name: 'tones' })
+    expect(codes(again.issues)).toEqual([])
+    expect(again.doc).toEqual(doc)
+  })
+
+  test('an unknown mask combine is refused with a hint', () => {
+    const source = `<timeline>
+      <track kind="video"><clip id="c1" src="a.mp4" at="0s" for="2s"/></track>
+      <mask clip="c1" shape="rectangle" combine="xor"/>
+    </timeline>`
+    const result = compileTimelineSource(source, { name: 'bad-combine' })
+    expect(result.ok).toBe(false)
+    expect(codes(result.issues)).toContain('unknown-mask-combine')
+  })
+
   test('validation still rejects misspelled fields on the new elements', () => {
     const source = `<timeline>
       <track kind="video">

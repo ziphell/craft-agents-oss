@@ -1690,6 +1690,45 @@ describe('masks — a shape over one clip', () => {
     expect(mask.expansion).toBe(-200)
     expect(mask.opacity).toBe(1)
     expect(mask.inverted).toBe(true)
+    expect(mask.combine).toBe('subtract')
+  })
+
+  test('a mask carries add, subtract or intersect, and legacy inverted reads as subtract', () => {
+    const placed = withClip(emptyDocument('cut'), 'video-1', 0, 4)
+    const id = placed.clip.id
+    let doc = setMask(placed.doc, { clipId: id, shape: 'ellipse' })
+    expect(doc.masks![0]!.combine).toBe('add')
+    expect(doc.masks![0]!.inverted).toBe(false)
+
+    doc = setMask(doc, { clipId: id, combine: 'subtract' })
+    expect(doc.masks![0]!.combine).toBe('subtract')
+    expect(doc.masks![0]!.inverted).toBe(true)
+
+    // Legacy `inverted` still writes the same choice, and `combine` overrides an old flag.
+    doc = setMask(doc, { clipId: id, inverted: false })
+    expect(doc.masks![0]!.combine).toBe('add')
+    doc = setMask(doc, { clipId: id, combine: 'intersect' })
+    expect(doc.masks![0]!.combine).toBe('intersect')
+    expect(doc.masks![0]!.inverted).toBe(false)
+
+    const raw = normalizeDocument(
+      {
+        tracks: [
+          {
+            id: 'video-1',
+            kind: 'video',
+            clips: [{ id: 'c1', src: 'assets/a.mp4', start: 0, in: 0, duration: 4 }],
+          },
+        ],
+        masks: [
+          { id: 'legacy', clipId: 'c1', shape: 'rectangle', width: 0.4, height: 0.4, inverted: true },
+          { id: 'modern', clipId: 'c1', shape: 'ellipse', width: 0.4, height: 0.4, combine: 'intersect' },
+        ],
+      },
+      'cut',
+    )
+    expect(raw.masks!.map((mask) => mask.combine)).toEqual(['subtract', 'intersect'])
+    expect(raw.masks![0]!.inverted).toBe(true)
   })
 
   test('a mask follows the picture through a split and a duplicate, and leaves with the clip', () => {

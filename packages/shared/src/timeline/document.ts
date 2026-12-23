@@ -359,6 +359,14 @@ export interface EditMarker {
 /** The three shapes a mask can take in this version. */
 export type MaskShape = 'rectangle' | 'ellipse' | 'polygon'
 
+/** How a mask joins the ones before it: add, cut away, or clip to the overlap. */
+export type MaskCombine = 'add' | 'subtract' | 'intersect'
+
+export const MASK_COMBINES: readonly MaskCombine[] = ['add', 'subtract', 'intersect']
+
+export const isMaskCombine = (value: unknown): value is MaskCombine =>
+  value === 'add' || value === 'subtract' || value === 'intersect'
+
 /** A polygon vertex, normalized inside the mask's own bounds. */
 export interface MaskPoint {
   x: number
@@ -387,8 +395,9 @@ export interface MaskKeyframe {
  *
  * Coordinates are **fractions of the composition**, not of the clip: the mask stays where it was
  * drawn while the clip moves, scales or is keyframed underneath it. Several masks on one clip are
- * combined in order — a normal mask adds, an inverted one subtracts — which is enough for a
- * spotlight, a circular portrait or a split-screen cut-out.
+ * combined in order — `add` paints the shape, `subtract` cuts it away, `intersect` clips to the
+ * overlap — which covers a spotlight, a circular portrait, a split-screen cut-out and a shape
+ * narrowed by a second silhouette.
  */
 export interface EditMask {
   id: string
@@ -406,6 +415,9 @@ export interface EditMask {
   feather: number
   /** Grow (+) or shrink (-) the shape, in composition pixels. */
   expansion: number
+  /** How this mask combines with the ones before it; omitted in raw files means add. */
+  combine?: MaskCombine
+  /** Legacy flag kept in sync with `combine`: true exactly when `combine` is subtract. */
   inverted: boolean
   /** 0..1 alpha multiplier; lower values make the reveal partial. */
   opacity: number
@@ -886,6 +898,11 @@ function normalizeMask(
   const rawX = Number(raw.x)
   const rawY = Number(raw.y)
   const keyframes = readMaskKeyframes(raw.keyframes, duration)
+  const combine: MaskCombine = isMaskCombine(raw.combine)
+    ? raw.combine
+    : raw.inverted === true
+      ? 'subtract'
+      : 'add'
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : `mask-${index + 1}`,
     clipId,
@@ -897,7 +914,8 @@ function normalizeMask(
     ...(points ? { points } : {}),
     feather: clampUnit(Number(raw.feather) || 0, 0, 200),
     expansion: Math.min(200, Math.max(-200, Number(raw.expansion) || 0)),
-    inverted: raw.inverted === true,
+    combine,
+    inverted: combine === 'subtract',
     opacity: clampUnit(Number(raw.opacity ?? 1)),
     ...(keyframes ? { keyframes } : {}),
   }
@@ -975,11 +993,21 @@ export const setMask = (
   const clip = findClip(doc, input.clipId)
   if (!clip) return doc
   const existing = masksForClip(doc, input.clipId)[0]
-  const mask = normalizeMask(
-    { ...(existing ?? {}), ...input, id: existing?.id ?? id('mask') } as Record<string, unknown>,
-    masksOf(doc).length,
-    clip.duration,
-  )
+  const merged: Record<string, unknown> = {
+    ...(existing ?? {}),
+    ...input,
+    id: existing?.id ?? id('mask'),
+  }
+  // `combine` and the legacy `inverted` flag are two spellings of one choice; whichever the caller
+  // wrote in this call wins, even when the other came from the existing mask.
+  if (isMaskCombine(input.combine)) {
+    merged.combine = input.combine
+    merged.inverted = input.combine === 'subtract'
+  } else if (typeof input.inverted === 'boolean') {
+    merged.combine = input.inverted ? 'subtract' : 'add'
+    merged.inverted = input.inverted
+  }
+  const mask = normalizeMask(merged, masksOf(doc).length, clip.duration)
   if (!mask) return doc
   return {
     ...doc,

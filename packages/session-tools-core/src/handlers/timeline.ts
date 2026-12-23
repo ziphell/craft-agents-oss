@@ -243,6 +243,8 @@ import {
 import { encodePreviewFolder, HTML_PREVIEW_ROUTE_BASE } from '@craft-agent/shared/html-preview'
 import { previewHttpBaseFromUrl, timelineCraftOriginFor, timelinePreviewOrigin } from '@craft-agent/shared/timeline/preview-host'
 import { formatFidelity, timelineFidelity } from '@craft-agent/shared/timeline/fidelity'
+import { bakeToClip } from '@craft-agent/shared/timeline/bake'
+import { TIMELINE_COMMAND_CATALOG } from '@craft-agent/shared/timeline/commands'
 import { getBundledAssetsDir } from '@craft-agent/shared/utils/paths'
 import type { SessionToolContext } from '../context.ts'
 import type { ToolResult } from '../types.ts'
@@ -275,7 +277,7 @@ const HELP = [
   '  check [--file <path>] [--json] [--render]  validate a timeline; --render draws samples twice and checks determinism',
   '  component list [--file <path>] [--json]',
   '                                        motion components here: contentParams/params schemas, assets',
-  '  vocabulary [--json]                   the names this format uses (tracks, ops, presets…)',
+  '  vocabulary [--json]                   the names and command catalog this format uses',
   '  fonts [--json]                        commercial-safe font catalog with installed status on this host',
   '  templates [--category <c>] [--json]   text/caption looks with category, usage hint and required fonts',
   '  preview [--file <bundle|source>] [--json]',
@@ -306,6 +308,9 @@ const HELP = [
   '                                        only that slice and starts the file at 0; several',
   '                                        presets render several files (竖屏 + 方形…)',
   '  export --status [<id>] / export --cancel <id>',
+  '  bake [--out <path>] [--name <timeline>] [--from <s> --to <s>]',
+  '                                        render the cut once and write it as one clip in a new',
+  '                                        timeline — a fully baked edit for another NLE',
   '  subtitles [--track <id>] [--out <path>]',
   '                                        SRT from every caption track, or one named track',
   '  fcpxml [--out <path>]                 FCPXML 1.9 for FCP / Resolve / Premiere',
@@ -394,8 +399,8 @@ const HELP = [
   '',
   'Mask',
   '  `set_mask` puts one shape mask on a clip: rectangle, ellipse or polygon, with bounds in',
-  '  composition fractions, feather and expansion in pixels, and inverted/opacity. Coordinates are',
-  '  fractions of the frame, so the mask stays put while the clip moves underneath it. `clear_mask`',
+  '  composition fractions, feather and expansion in pixels, combine (add, subtract or intersect)',
+  '  and opacity. Coordinates are fractions of the frame, so the mask stays put while the clip moves underneath it. `clear_mask`',
   '  removes it; `state` lists the mask and its clip.',
   '  `keyframes` animate the box: [{ time, x, y, width, height, opacity?, easing? }] with times',
   '  clip-local, so the animation travels with the clip. A tracked face is this with two or three',
@@ -423,7 +428,8 @@ const HELP_DETAIL = [
   '  check [--file <path>] [--json] [--render]  validate a timeline and list every problem with a hint; --render checks determinism',
   '  component list [--file <path>] [--json]',
   '                                        motion components in this bundle: contentParams/params schemas and asset checks',
-  '  vocabulary [--json]                   the names this format uses (tracks, transitions, presets, ops…)',
+  '  vocabulary [--json]                   the names this format uses, plus commandCatalog: every',
+  '                                        apply op with field types, enums, defaults, ranges, examples',
   '  fonts [--json]                        commercial-safe font catalog; installed says whether this host has it',
   '  templates [--category subtitle|title|label|promo|utility] [--json]',
   '                                        text/caption looks with label, tags, when-to-use, sample, box and',
@@ -595,7 +601,9 @@ const HELP_DETAIL = [
   '`set_clip_animation` writes a ready-made entrance/exit look as ordinary keyframes:',
   `"${Object.keys(CLIP_ANIMATION_PRESETS).join('", "')}". Optional inDuration / outDuration (seconds),`,
   'distance (fraction of the frame for slides) and easing; with "none" the animation is removed and',
-  'the static look returns. Every keyframe stays editable afterwards.',
+  'the static look returns. Every keyframe stays editable afterwards. On a clip that already has',
+  'keyframes the preset layers onto them (existing motion and opacity are kept, and the reply says',
+  'so); pass "replaceExisting": true to replace those keyframes instead.',
   '',
   'The picture has its own placement — `transform` (x/y as fractions of the composition, scale,',
   'rotation in degrees, corner radius 0..0.5) and `opacity` — and the usual clip housekeeping:',
@@ -630,8 +638,10 @@ const HELP_DETAIL = [
   'vivid, mono, fade). Preview and export apply the same filter string, so a graded frame matches.',
   '`set_effect` with `clear: true` removes the grade.',
   '',
-  '`audioEffect` is the tone of the clip\'s own sound: `highpass` in Hz (0 off), `bass` / `mid` /',
-  '`treble` in dB -12..12, and `compress` for a gentle compressor. Two mastering switches sit beside',
+  '`audioEffect` is the tone of the clip\'s own sound: `highpass` in Hz (0 off), `lowpass` in Hz (0',
+  'off), `bass` / `mid` / `treble` in dB -12..12, and `compress` for a compressor — tune it with',
+  '`threshold` (dB -60..0), `ratio` (1..20), `attack` (s 0..1) and `release` (s 0..2); setting any',
+  'of those switches it on. Two mastering switches sit beside',
   'them: `normalize` brings the clip to a common RMS (about -18 dBFS), and `denoise` gates steady',
   'hiss between sentences — a downward expander, not spectral repair. Both are measured from the',
   'source and applied as gain curves, so the preview and the exported file match.',
@@ -689,8 +699,9 @@ const HELP_DETAIL = [
   '',
   '`set_mask` masks a clip\'s picture with a rectangle, ellipse or polygon. Bounds are fractions of',
   'the **composition**, so the mask does not travel with the clip\'s transform or keyframes;',
-  '`feather` softens the edge (px), `expansion` grows or shrinks it (px), `inverted` keeps the',
-  'outside, and `opacity` makes the reveal partial. A polygon\'s `points` are 0..1 inside its own',
+  '`feather` softens the edge (px), `expansion` grows or shrinks it (px), `combine` chooses how it',
+  'joins the previous mask (`add`, `subtract` or `intersect`; legacy `inverted: true` means',
+  'subtract), and `opacity` makes the reveal partial. A polygon\'s `points` are 0..1 inside its own',
   'bounds. One mask per clip in this version — setting it again replaces it; `clear_mask` removes it.',
   'Add `keyframes: [{ time, x, y, width, height, opacity?, easing? }]` to animate the box — a face',
   'track, a growing spotlight, a reveal that follows a pan. Times are clip-local and interpolation',
@@ -771,7 +782,7 @@ const HELP_DETAIL = [
   '  { "op": "set_crop",  "id": "clip-1", "x": 0.1, "y": 0, "w": 0.8, "h": 1 }',
   '  { "op": "set_crop",  "id": "clip-1", "clear": true }',
   '  { "op": "set_mask",  "id": "clip-1", "shape": "ellipse", "x": 0.3, "y": 0.2, "width": 0.4, "height": 0.6, "feather": 24 }',
-  '  { "op": "set_mask",  "id": "clip-1", "shape": "polygon", "points": [{ "x": 0.5, "y": 0 }, { "x": 1, "y": 1 }, { "x": 0, "y": 1 }], "inverted": true }',
+  '  { "op": "set_mask",  "id": "clip-1", "shape": "polygon", "points": [{ "x": 0.5, "y": 0 }, { "x": 1, "y": 1 }, { "x": 0, "y": 1 }], "combine": "subtract" }',
   '  { "op": "set_mask",  "id": "clip-1", "shape": "ellipse", "keyframes": [',
   '      { "time": 0, "x": 0.3, "y": 0.2, "width": 0.3, "height": 0.35 },',
   '      { "time": 2, "x": 0.45, "y": 0.3, "width": 0.3, "height": 0.35, "easing": "ease-in-out" } ] }',
@@ -786,6 +797,7 @@ const HELP_DETAIL = [
   '  { "op": "set_speed",   "id": "clip-1", "speed": 2 }',
   '  { "op": "set_effect",  "id": "clip-1", "clear": true }',
   '  { "op": "set_audio_effect", "id": "clip-1", "highpass": 120, "bass": 2, "compress": true }',
+  '  { "op": "set_audio_effect", "id": "clip-1", "lowpass": 8000, "threshold": -18, "ratio": 6 }',
   '  { "op": "set_audio_effect", "id": "clip-1", "normalize": true, "denoise": true }',
   '  { "op": "set_audio_effect", "id": "clip-1", "clear": true }',
   '  { "op": "duplicate_clip", "id": "clip-1" }',
@@ -804,6 +816,61 @@ const HELP_DETAIL = [
   'revision as one undo step; one that still owes a write of its own asks before reloading.',
 ].join('\n')
 
+interface CreatedIds {
+  tracks: string[]
+  clips: string[]
+  overlays: string[]
+  markers: string[]
+  masks: string[]
+  clipMarkers: string[]
+}
+
+function emptyCreatedIds(): CreatedIds {
+  return { tracks: [], clips: [], overlays: [], markers: [], masks: [], clipMarkers: [] }
+}
+
+/** Every addressable id in a document, grouped the way batches create them. */
+function documentIdSets(doc: EditDocument): Record<keyof CreatedIds, Set<string>> {
+  const sets: Record<keyof CreatedIds, Set<string>> = {
+    tracks: new Set(),
+    clips: new Set(),
+    overlays: new Set(),
+    markers: new Set((doc.markers ?? []).map((marker) => marker.id)),
+    masks: new Set((doc.masks ?? []).map((mask) => mask.id)),
+    clipMarkers: new Set(),
+  }
+  for (const track of doc.tracks) {
+    sets.tracks.add(track.id)
+    for (const clip of track.clips) {
+      sets.clips.add(clip.id)
+      for (const marker of clip.markers ?? []) sets.clipMarkers.add(marker.id)
+    }
+    for (const item of track.items) sets.overlays.add(item.id)
+  }
+  return sets
+}
+
+function createdIdsBetween(before: EditDocument, after: EditDocument): CreatedIds {
+  const previous = documentIdSets(before)
+  const current = documentIdSets(after)
+  const created = emptyCreatedIds()
+  for (const key of Object.keys(created) as Array<keyof CreatedIds>) {
+    created[key] = [...current[key]].filter((id) => !previous[key].has(id))
+  }
+  return created
+}
+
+function hasCreatedIds(created: CreatedIds): boolean {
+  return Object.values(created).some((ids) => ids.length > 0)
+}
+
+function formatCreatedIds(created: CreatedIds): string {
+  return Object.entries(created)
+    .filter(([, ids]) => ids.length > 0)
+    .map(([group, ids]) => `${group}: ${ids.join(', ')}`)
+    .join('; ')
+}
+
 /**
  * Every verb this tool answers. Checked before a timeline is resolved, so a typo is named rather than
  * read as a timeline handle (and a conversation with no cuts still gets a useful answer).
@@ -818,6 +885,7 @@ const VERBS = new Set([
   'beats',
   'snapshot',
   'export',
+  'bake',
   'subtitles',
   'fcpxml',
   'jianying',
@@ -1449,7 +1517,7 @@ function summarize(path: string, doc: EditDocument): string {
       ? ` · ${mask.keyframes.length} keyframes (f${Math.round(mask.keyframes[0]!.time * fps)}–f${Math.round(mask.keyframes[mask.keyframes.length - 1]!.time * fps)})`
       : ''
     lines.push(
-      `  ${mask.id} (mask/${mask.shape})  clip ${mask.clipId} · x ${mask.x.toFixed(2)} y ${mask.y.toFixed(2)} w ${mask.width.toFixed(2)} h ${mask.height.toFixed(2)} · feather ${mask.feather}px · expand ${mask.expansion}px${mask.inverted ? ' · inverted' : ''}${mask.opacity < 1 ? ` · opacity ${Math.round(mask.opacity * 100)}%` : ''}${animated}`,
+      `  ${mask.id} (mask/${mask.shape})  clip ${mask.clipId} · x ${mask.x.toFixed(2)} y ${mask.y.toFixed(2)} w ${mask.width.toFixed(2)} h ${mask.height.toFixed(2)} · feather ${mask.feather}px · expand ${mask.expansion}px${(mask.combine ?? (mask.inverted ? 'subtract' : 'add')) !== 'add' ? ` · ${mask.combine ?? 'subtract'}` : ''}${mask.opacity < 1 ? ` · opacity ${Math.round(mask.opacity * 100)}%` : ''}${animated}`,
     )
   }
   return lines.join('\n')
@@ -1602,6 +1670,7 @@ function timelineVocabulary() {
     exportPresets: EXPORT_PRESETS.map((preset) => ({ id: preset.id, label: preset.label, hint: preset.hint })),
     ops: [...TIMELINE_OPS],
     commands: [...VERBS],
+    commandCatalog: TIMELINE_COMMAND_CATALOG,
   }
 }
 
@@ -1612,6 +1681,7 @@ function formatTimelineVocabulary(v: ReturnType<typeof timelineVocabulary>): str
     `format: schemaVersion ${v.format.schemaVersion}, source ${v.format.source}, times in ${v.format.timeUnits}`,
     `settings: ${v.settings.defaults.width}×${v.settings.defaults.height} @${v.settings.defaults.frameRate}fps default; fps ${v.settings.minFps}–${v.settings.maxFps}`,
     `tracks: ${v.tracks.kinds.join(', ')} (item tracks: ${v.tracks.itemTrackKinds.join(', ')})`,
+    `commandCatalog: ${v.commandCatalog.length} apply ops with field types, enums, defaults, ranges and examples (vocabulary --json)`,
     `transitions: ${v.transitions.map((item) => item.kind).join(', ')}`,
     `audio transitions: ${v.audioTransitions.map((item) => item.kind).join(', ')}`,
     `blend modes: ${v.blendModes.join(', ')}`,
@@ -3084,6 +3154,131 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       : ''
     return text(
       `Frame at ${at.toFixed(3)}s${origin} → ${result.path} (${result.width}×${result.height}). Read the file to look at it.${gaps}`,
+    )
+  }
+
+  // Bake-to-clip: render the cut once and wrap the rendered file as a single clip in a new
+  // timeline. Plain NLEs cannot replay grades, masks or keyframes; this hands them a clip whose
+  // pixels and sound already contain the whole edit.
+  if (verb === 'bake') {
+    const host = timelineExportHost()
+    if (!host) {
+      return fail('这个宿主没有渲染器：烘焙要由桌面端窗口来编码，这里只有文件。')
+    }
+    if (clipsOf(doc).length === 0 && itemsOf(doc).length === 0) {
+      return fail('This timeline is empty — add a clip before baking.')
+    }
+    const total = durationOf(doc)
+    const fromFlag = flags.get('from')
+    const toFlag = flags.get('to')
+    let bakeDoc = doc
+    let range: { from: number; to: number } | null = null
+    if (fromFlag !== undefined || toFlag !== undefined) {
+      const from = fromFlag === undefined ? 0 : Number(fromFlag)
+      const to = toFlag === undefined ? total : Number(toFlag)
+      if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from) {
+        return fail('A bake range needs 0 <= --from < --to (seconds).')
+      }
+      if (from >= total) {
+        return fail(`--from ${from}s is past the end of this timeline (${total.toFixed(2)}s).`)
+      }
+      const clippedTo = Math.min(to, total)
+      bakeDoc = sliceDocument(doc, from, clippedTo)
+      if (clipsOf(bakeDoc).length === 0 && itemsOf(bakeDoc).length === 0) {
+        return fail(`That range (${from}s–${clippedTo.toFixed(2)}s) covers no clips or items.`)
+      }
+      range = { from, to: clippedTo }
+    }
+
+    const timelineName = (flags.get('name') ?? '').trim() || `${doc.name} (baked)`
+    const timelineDir = join(cutsDir, slugify(timelineName) || safeName(timelineName))
+    if (existsSync(timelineDir)) {
+      return fail(`${timelineDir} already exists. Pick another --name, or edit that timeline.`)
+    }
+    const namedOut = (flags.get('out') ?? '').trim()
+    let outPath: string
+    if (namedOut) {
+      const resolved = resolveFilePath(namedOut, roots)
+      if (!resolved.ok) return fail(resolved.error)
+      outPath = resolved.path
+    } else {
+      outPath = join(cutsDir, 'exports', `${safeName(doc.name)}-baked-${Date.now().toString(36)}.mp4`)
+    }
+    const extension = extname(outPath).toLowerCase()
+    if (extension === '.mp3' || extension === '.m4a') {
+      return fail('bake writes a picture file (mp4 or webm) — drop the audio-only extension.')
+    }
+    const container: ExportContainer = extension === '.webm' ? 'webm' : 'mp4'
+
+    const job = host.start({
+      sessionId: ctx.sessionId,
+      document: bakeDoc,
+      name: `${doc.name} (bake)`,
+      outPath,
+      container,
+      motionComponents: readMotionSources(dirname(path)),
+      fontDirectory: join(cutsDir, 'fonts'),
+      pathOf: (src) => {
+        const resolved = resolveFilePath(src, roots)
+        return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
+      },
+      onFinished: (finished) => {
+        const notify = ctx.notifyBackgroundResult
+        const sourceFile = join(timelineDir, SOURCE_FILENAME)
+        if (finished.status === 'completed') {
+          try {
+            const baked = bakeToClip(doc, {
+              src: finished.outPath,
+              ...(range ? { start: range.from, end: range.to } : {}),
+              name: timelineName,
+            })
+            mkdirSync(timelineDir, { recursive: true })
+            writeTimelineFile(sourceFile, baked)
+            const runtimeFile = sharedTimelineRuntimePath(RUNTIME_FILENAME)
+            if (runtimeFile) writeFileSync(join(timelineDir, RUNTIME_FILENAME), readFileSync(runtimeFile))
+          } catch (error) {
+            notify?.(
+              `[clip-export-failed] The bake of "${doc.name}" rendered ${finished.outPath}, but the new timeline could not be written: ${(error as Error).message}`,
+            )
+            return
+          }
+          notify?.(
+            [
+              `[clip-export-completed] The timeline you baked ("${finished.name}") has finished rendering.`,
+              `Baked media: ${finished.outPath} (${finished.duration?.toFixed(1) ?? '?'}s).`,
+              `New timeline: ${timelineName} → ${sourceFile} — one clip pointing at the baked file.`,
+              'Tell the user both paths; the baked timeline can be handed to another NLE as-is.',
+            ].join('\n'),
+          )
+          return
+        }
+        notify?.(
+          finished.status === 'cancelled'
+            ? `[clip-export-cancelled] The bake of "${doc.name}" was stopped, and no file or timeline was kept. Tell the user briefly.`
+            : [
+                `[clip-export-failed] The bake of "${doc.name}" did not finish: ${finished.message ?? 'no reason given'}.`,
+                'Tell the user briefly; the timeline itself is untouched.',
+              ].join('\n'),
+        )
+      },
+    })
+    if (flags.has('json')) {
+      return text(
+        JSON.stringify(
+          {
+            id: job.id,
+            outPath: job.outPath,
+            timeline: timelineDir,
+            name: timelineName,
+            ...(range ? { from: range.from, to: range.to } : {}),
+          },
+          null,
+          2,
+        ),
+      )
+    }
+    return text(
+      `Bake started: ${job.id} → ${outPath}. When it finishes, a new timeline "${timelineName}" will hold one clip pointing at the baked file (${join(timelineDir, SOURCE_FILENAME)}). It runs in the background — do not wait. Ask \`export --status ${job.id}\` for the result.`,
     )
   }
 
@@ -4670,7 +4865,14 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             }
             options.easing = op.easing
           }
+          const existingFrames = findClip(next, id)?.keyframes?.length ?? 0
+          if (op.replaceExisting === true) options.replaceExisting = true
           next = applyClipAnimation(next, id, rawPreset, options)
+          if (existingFrames > 0 && op.replaceExisting !== true) {
+            notes.push(
+              `set_clip_animation layered "${rawPreset}" onto ${existingFrames} existing keyframe(s); set replaceExisting: true to replace them instead.`,
+            )
+          }
           break
         }
         case 'add_clip_marker': {
@@ -4799,6 +5001,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             height?: number
             feather?: number
             expansion?: number
+            combine?: 'add' | 'subtract' | 'intersect'
             inverted?: boolean
             opacity?: number
             points?: Array<{ x: number; y: number }>
@@ -4821,7 +5024,15 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             if (!Number.isFinite(value)) throw new Error('set_mask.opacity must be 0..1')
             patch.opacity = value
           }
-          if (op.inverted !== undefined) patch.inverted = op.inverted === true
+          if (op.combine !== undefined) {
+            const combine = String(op.combine)
+            if (combine !== 'add' && combine !== 'subtract' && combine !== 'intersect') {
+              throw new Error('set_mask.combine must be add, subtract or intersect')
+            }
+            patch.combine = combine
+          } else if (op.inverted !== undefined) {
+            patch.inverted = op.inverted === true
+          }
           if (op.points !== undefined) {
             if (!Array.isArray(op.points)) throw new Error('set_mask.points must be an array')
             const points = op.points.flatMap((entry) => {
@@ -5021,6 +5232,11 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             if (!Number.isFinite(value)) throw new Error('set_audio_effect.highpass must be a number (Hz)')
             change.highpass = value
           }
+          if (op.lowpass !== undefined) {
+            const value = Number(op.lowpass)
+            if (!Number.isFinite(value)) throw new Error('set_audio_effect.lowpass must be a number (Hz)')
+            change.lowpass = value
+          }
           for (const key of ['bass', 'mid', 'treble'] as const) {
             if (op[key] === undefined) continue
             const value = Number(op[key])
@@ -5028,11 +5244,17 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             change[key] = value
           }
           if (typeof op.compress === 'boolean') change.compress = op.compress
+          for (const key of ['threshold', 'ratio', 'attack', 'release'] as const) {
+            if (op[key] === undefined) continue
+            const value = Number(op[key])
+            if (!Number.isFinite(value)) throw new Error(`set_audio_effect.${key} must be a number`)
+            change[key] = value
+          }
           if (typeof op.normalize === 'boolean') change.normalize = op.normalize
           if (typeof op.denoise === 'boolean') change.denoise = op.denoise
           if (Object.keys(change).length === 0) {
             throw new Error(
-              'set_audio_effect needs highpass, bass, mid, treble, compress, normalize, denoise or clear',
+              'set_audio_effect needs highpass, lowpass, bass, mid, treble, compress, threshold, ratio, attack, release, normalize, denoise or clear',
             )
           }
           next = setClipAudioEffect(next, id, change)
@@ -5251,6 +5473,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   const dir = dirname(path)
   const dryRun = flags.has('dry-run')
   const written: EditDocument = { ...next, revision: doc.revision + 1 }
+  const createdIds = createdIdsBetween(doc, written)
   // What this batch did to the printed source. `revision` is masked out — every write bumps it,
   // and the receipt names it on its own line; the diff is about everything else.
   const sourceDiff = timelineSourceDiff(
@@ -5266,7 +5489,17 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     if (flags.has('json')) {
       return text(
         JSON.stringify(
-          { ok: true, path, dryRun, changed: false, revision: doc.revision, applied: ops.length, notes, diff: '' },
+          {
+            ok: true,
+            path,
+            dryRun,
+            changed: false,
+            revision: doc.revision,
+            applied: ops.length,
+            createdIds: emptyCreatedIds(),
+            notes,
+            diff: '',
+          },
           null,
           2,
         ),
@@ -5331,6 +5564,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           revision: dryRun ? doc.revision : written.revision,
           ...(dryRun ? { wouldBeRevision: written.revision } : {}),
           applied: ops.length,
+          createdIds,
           notes,
           diff: sourceDiff,
         },
@@ -5346,6 +5580,9 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   return text(
     `${head}\n` +
       (notes.length ? `${notes.map((note) => `Note: ${note}`).join('\n')}\n` : '') +
+      (hasCreatedIds(createdIds)
+        ? `${dryRun ? 'Would create' : 'Created'}: ${formatCreatedIds(createdIds)}\n`
+        : '') +
       `Source diff (index.tlml.html):\n${sourceDiff}\n` +
       'Timeline times are seconds on that frame grid; `state --json` has the exact values.\n' +
       (dryRun

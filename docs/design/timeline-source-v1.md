@@ -86,12 +86,12 @@ attributes.
 | `<ducking>` (in `<clip>`) | `source-track` (required), `threshold` (dBFS), `reduction`, `attack`, `release`, `hold-time` |
 | `<effect>` (in `<clip>`) | `preset` (`none\|cinema\|warm\|cool\|vivid\|mono\|fade`), `brightness`, `contrast`, `saturation` (0–2), `hue` (-180–180), `blur` (0–20); holds `<region>` elements |
 | `<region>` | `x`, `y`, `w`, `h` (composition fractions), `mode` (`blur\|mosaic`), `strength` (1–60) |
-| `<audio-effect>` (in `<clip>`) | `highpass`, `bass`, `mid`, `treble`, `compress`, `normalize`, `denoise` |
+| `<audio-effect>` (in `<clip>`) | `highpass`, `lowpass`, `bass`, `mid`, `treble`, `compress`, `threshold`, `ratio`, `attack`, `release`, `normalize`, `denoise` |
 | `<cue>` (caption track) | overlay attributes; text content is the caption |
 | `<title>` (text track) | overlay attributes; text content is the title |
 | `<media>` (graphics track) | overlay attributes + `src` (required); picture-in-picture box |
 | `<marker>` (under `<timeline>`) | `id`, `at` (required; timeline seconds), `name` |
-| `<mask>` (under `<timeline>`) | `id`, `clip` (required; clip id), `shape` (`rectangle\|ellipse\|polygon`), `x`, `y`, `w`, `h`, `feather`, `expansion`, `inverted`, `opacity` |
+| `<mask>` (under `<timeline>`) | `id`, `clip` (required; clip id), `shape` (`rectangle\|ellipse\|polygon`), `x`, `y`, `w`, `h`, `feather`, `expansion`, `combine` (`add\|subtract\|intersect`; legacy `inverted="true"` reads as subtract), `opacity` |
 | `<point>` (in `<mask>`) | `x`, `y` (normalized inside the mask bounds) |
 | `<mask-keyframe>` (in `<mask>`) | `at` (required; clip-local), `x`, `y`, `w`, `h`, `opacity`, `easing` |
 
@@ -195,14 +195,16 @@ its display name.
 ## Tool commands (Craft `timeline_tool`)
 
 `list · check · vocabulary · create · state · probe · snapshot · poster · storyboard ·
-preview · export · subtitles · voice · fcpxml · jianying · apply · help`
+preview · export · bake · subtitles · voice · fcpxml · jianying · apply · help`
 
 - `check` — validation issues `{severity, code, path?, message, hint?, example?}`
 - `vocabulary` — machine-readable names (tracks, transitions, easings, presets, ops, commands)
 - `storyboard` — contact sheet HTML; `poster` — cover frame (snapshot at 0s by default)
 - `preview` — copy runtime beside the source and answer the path/URL
 - `fcpxml` / `jianying` — NLE exports, each appending a **fidelity report**
-  (`native / approximable / opaque`)
+  (`native / approximable / opaque`, plus the clips a bake would flatten)
+- `bake` — render the cut once and wrap the file as one clip in a new timeline, for NLEs that
+  cannot replay craft's keyframes, grades or masks
 
 ## Fidelity contract
 

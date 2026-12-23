@@ -168,6 +168,270 @@ export class MasteringMeter {
   }
 }
 
+/** Loudness and gate curve measured from one source. */
+export interface MasteredInfo {
+  gain: number
+  gate: Float32Array
+}
+
+/** How a source is identified for cached mastering measurements. */
+export interface MasteringSourceFingerprint {
+  src: string
+  /** File byte size, Last-Modified or ETag when the host provided them. */
+  size?: string | null
+  modified?: string | null
+  etag?: string | null
+  sampleRate: number
+  duration?: number
+  channels?: number
+}
+
+/** Stable key for `gain` / `gate` caches: path + file version + decode format. */
+export function masteringFingerprint(source: MasteringSourceFingerprint): string {
+  return [
+    source.src,
+    source.size ?? '',
+    source.modified ?? '',
+    source.etag ?? '',
+    source.sampleRate,
+    source.duration === undefined ? '' : Math.round(source.duration * 1000),
+    source.channels ?? '',
+  ].join('|')
+}
+
+/** Read the version headers of a fetched source, when its scheme exposes them. */
+export function responseFingerprint(response: Response): {
+  size: string | null
+  modified: string | null
+  etag: string | null
+} {
+  return {
+    size: response.headers.get('content-length'),
+    modified: response.headers.get('last-modified'),
+    etag: response.headers.get('etag'),
+  }
+}
+
+const MASTERED_CACHE_LIMIT = 32
+const masteredCache = new Map<string, MasteredInfo>()
+
+/** A previously measured source, oldest entries evicted beyond the limit. */
+export function cachedMastered(key: string): MasteredInfo | undefined {
+  const info = masteredCache.get(key)
+  if (!info) return undefined
+  masteredCache.delete(key)
+  masteredCache.set(key, info)
+  return info
+}
+
+export function storeMastered(key: string, info: MasteredInfo): void {
+  masteredCache.delete(key)
+  masteredCache.set(key, info)
+  while (masteredCache.size > MASTERED_CACHE_LIMIT) {
+    const oldest = masteredCache.keys().next().value
+    if (oldest === undefined) break
+    masteredCache.delete(oldest)
+  }
+}
+
+export function clearMasteringCache(): void {
+  masteredCache.clear()
+  inFlightMastering.clear()
+}
+
+const inFlightMastering = new Map<string, Promise<MasteredInfo>>()
+
+/** How many frames one slice copies before yielding / posting to the worker. */
+const ANALYSIS_CHUNK_SECONDS = 0.5
+
+const WORKER_SOURCE = [
+  'const GATE_BLOCK_SECONDS = 0.02;',
+  'const THRESHOLD = 10 ** (-45 / 20);',
+  'const FLOOR = 10 ** (-18 / 20);',
+  'const ATTACK = 0.55;',
+  'const RELEASE = 0.08;',
+  'let meter = null;',
+  'function start(sampleRate) {',
+  '  const rate = Math.max(1, sampleRate || 48000);',
+  '  meter = { block: Math.max(1, Math.round(GATE_BLOCK_SECONDS * rate)), gate: 1, curve: [], blockIndex: -1, blockSum: 0, blockCount: 0, sumSq: 0, rmsCount: 0 };',
+  '}',
+  'function flush() {',
+  '  const m = meter;',
+  '  const rms = m.blockCount > 0 ? Math.sqrt(m.blockSum / m.blockCount) : 0;',
+  '  const target = rms >= THRESHOLD ? 1 : FLOOR;',
+  '  m.gate += (target - m.gate) * (target > m.gate ? ATTACK : RELEASE);',
+  '  m.curve.push(m.gate);',
+  '  m.blockSum = 0;',
+  '  m.blockCount = 0;',
+  '}',
+  'function add(channels, startFrame) {',
+  '  const m = meter;',
+  '  let frames = 0;',
+  '  for (const channel of channels) frames = Math.max(frames, channel.length);',
+  '  for (let index = 0; index < frames; index += 1) {',
+  '    const frame = startFrame + index;',
+  '    if (frame < 0) continue;',
+  '    if (frame % 4 === 0) {',
+  '      for (const channel of channels) {',
+  '        const value = channel[index] || 0;',
+  '        m.sumSq += value * value;',
+  '        m.rmsCount += 1;',
+  '      }',
+  '    }',
+  '    const blockIndex = Math.floor(frame / m.block);',
+  '    if (blockIndex !== m.blockIndex) {',
+  '      if (m.blockIndex >= 0) flush();',
+  '      while (m.blockIndex < blockIndex - 1) { m.blockIndex += 1; flush(); }',
+  '      m.blockIndex = blockIndex;',
+  '    }',
+  '    let peak = 0;',
+  '    for (const channel of channels) {',
+  '      const value = Math.abs(channel[index] || 0);',
+  '      if (value > peak) peak = value;',
+  '    }',
+  '    m.blockSum += peak * peak;',
+  '    m.blockCount += 1;',
+  '  }',
+  '}',
+  'self.onmessage = (event) => {',
+  '  const message = event.data;',
+  '  if (message.type === "start") { start(message.sampleRate); return; }',
+  '  if (message.type === "chunk") { add(message.channels, message.startFrame); return; }',
+  '  if (message.type === "finish") {',
+  '    const m = meter;',
+  '    if (m.blockCount > 0) flush();',
+  '    if (m.curve.length === 0) flush();',
+  '    const rms = m.rmsCount > 0 ? Math.sqrt(m.sumSq / m.rmsCount) : 0;',
+  '    const gate = Float32Array.from(m.curve);',
+  '    self.postMessage({ type: "result", rms, gate }, [gate.buffer]);',
+  '  }',
+  '};',
+].join('\n')
+
+function sliceChannels(
+  channels: readonly ArrayLike<number>[],
+  start: number,
+  end: number,
+): Float32Array[] {
+  const slices: Float32Array[] = []
+  for (const channel of channels) {
+    const slice = new Float32Array(end - start)
+    for (let index = start; index < end; index += 1) slice[index - start] = channel[index] ?? 0
+    slices.push(slice)
+  }
+  return slices
+}
+
+async function yieldToHost(): Promise<void> {
+  await new Promise<void>((resolve) => setTimeout(resolve, 0))
+}
+
+async function analyzeInWorker(
+  channels: readonly ArrayLike<number>[],
+  sampleRate: number,
+  chunkFrames: number,
+): Promise<{ rms: number; gate: Float32Array } | null> {
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+    return null
+  }
+  const create = (URL as unknown as { createObjectURL?: (blob: Blob) => string }).createObjectURL
+  if (typeof create !== 'function') return null
+  let url = ''
+  let worker: Worker | null = null
+  try {
+    url = create.call(URL, new Blob([WORKER_SOURCE], { type: 'text/javascript' }))
+    worker = new Worker(url)
+  } catch {
+    if (url) URL.revokeObjectURL(url)
+    return null
+  }
+  try {
+    return await new Promise<{ rms: number; gate: Float32Array }>((resolve, reject) => {
+      worker!.onmessage = (event: MessageEvent) => {
+        const data = event.data as { type?: string; rms?: number; gate?: Float32Array }
+        if (data?.type === 'result' && typeof data.rms === 'number' && data.gate) {
+          resolve({ rms: data.rms, gate: data.gate })
+        }
+      }
+      worker!.onerror = () => reject(new Error('mastering worker failed'))
+      worker!.postMessage({ type: 'start', sampleRate })
+      const frames = channels.reduce((longest, channel) => Math.max(longest, channel.length), 0)
+      const pump = async () => {
+        for (let start = 0; start < frames; start += chunkFrames) {
+          const end = Math.min(frames, start + chunkFrames)
+          const slices = sliceChannels(channels, start, end)
+          worker!.postMessage(
+            { type: 'chunk', channels: slices, startFrame: start },
+            slices.map((slice) => slice.buffer),
+          )
+          await yieldToHost()
+        }
+        worker!.postMessage({ type: 'finish' })
+      }
+      void pump().catch(reject)
+    })
+  } catch {
+    return null
+  } finally {
+    worker?.terminate()
+    URL.revokeObjectURL(url)
+  }
+}
+
+async function analyzeChunked(
+  channels: readonly ArrayLike<number>[],
+  sampleRate: number,
+  chunkFrames: number,
+): Promise<{ rms: number; gate: Float32Array }> {
+  const meter = new MasteringMeter(sampleRate)
+  const frames = channels.reduce((longest, channel) => Math.max(longest, channel.length), 0)
+  for (let start = 0; start < frames; start += chunkFrames) {
+    const end = Math.min(frames, start + chunkFrames)
+    meter.add(sliceChannels(channels, start, end), start)
+    await yieldToHost()
+  }
+  return meter.finish()
+}
+
+/**
+ * Measure normalized gain and gate curve from decoded channels without blocking a frame.
+ *
+ * Chunks are copied and sent to a Web Worker when one is available; otherwise the same
+ * `MasteringMeter` runs in slices with yields between them. The results match `audioRms` /
+ * `noiseGateCurve` and are cached by `key` (see {@link masteringFingerprint}).
+ */
+export async function masteredChannels(
+  key: string,
+  channels: readonly ArrayLike<number>[],
+  sampleRate: number,
+  options: { useWorker?: boolean; chunkSeconds?: number } = {},
+): Promise<MasteredInfo> {
+  const cached = cachedMastered(key)
+  if (cached) return cached
+  const existing = inFlightMastering.get(key)
+  if (existing) return existing
+  const chunkFrames = Math.max(
+    1,
+    Math.round(Math.max(1, sampleRate) * (options.chunkSeconds ?? ANALYSIS_CHUNK_SECONDS)),
+  )
+  const task = (async (): Promise<MasteredInfo> => {
+    const measured =
+      options.useWorker === false
+        ? null
+        : await analyzeInWorker(channels, sampleRate, chunkFrames)
+    const result = measured ?? (await analyzeChunked(channels, sampleRate, chunkFrames))
+    const info: MasteredInfo = { gain: normalizationGain(result.rms), gate: result.gate }
+    storeMastered(key, info)
+    return info
+  })()
+  inFlightMastering.set(key, task)
+  try {
+    return await task
+  } finally {
+    inFlightMastering.delete(key)
+  }
+}
+
 /** The gate gain at a source second; linear between the curve's 20 ms points. */
 export function gateGainAt(curve: Float32Array, seconds: number): number {
   if (curve.length === 0) return 1

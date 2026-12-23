@@ -451,7 +451,10 @@ describe('clip animation presets', () => {
     expect(clipVisualAt(clip, 0).opacity).toBeCloseTo(0)
     expect(clipVisualAt(clip, 0.5).opacity).toBeCloseTo(0.8)
 
-    const fadedOut = applyClipAnimation(next, clipId, 'fade-out', { outDuration: 1 })
+    const fadedOut = applyClipAnimation(next, clipId, 'fade-out', {
+      outDuration: 1,
+      replaceExisting: true,
+    })
     const outClip = fadedOut.tracks[0]!.clips[0]!
     expect(outClip.keyframes?.map((frame) => [frame.time, frame.opacity])).toEqual([
       [0, 0.8],
@@ -516,6 +519,33 @@ describe('clip animation presets', () => {
     ])
     const afterManual = applyClipAnimation(manual, clipId, 'fade-out')
     expect(afterManual.tracks[0]!.clips[0]!.keyframes!.length).toBeGreaterThanOrEqual(2)
+  })
+
+  test('layers a preset onto manual keyframes without dropping them', () => {
+    const { doc, clipId } = base()
+    const manual = setClipKeyframes(doc, clipId, [
+      { time: 2, transform: { x: 0.3, y: 0, scale: 1.2, rotation: 0, radius: 0 } },
+    ])
+    const faded = applyClipAnimation(manual, clipId, 'fade-in', { inDuration: 0.5 })
+    const fadedClip = faded.tracks[0]!.clips[0]!
+    const kept = fadedClip.keyframes!.find((entry) => Math.abs(entry.time - 2) < 1e-6)
+    expect(kept?.transform.x).toBeCloseTo(0.3)
+    expect(kept?.transform.scale).toBeCloseTo(1.2)
+    expect(clipVisualAt(fadedClip, 0).opacity).toBeCloseTo(0)
+    expect(clipVisualAt(fadedClip, 0.5).opacity).toBeCloseTo(1)
+    expect(clipVisualAt(fadedClip, 2).opacity).toBeCloseTo(1)
+
+    // A second preset composes with the first: position slides while the fade stays.
+    const slid = applyClipAnimation(faded, clipId, 'slide-up', { inDuration: 0.4, distance: 0.2 })
+    const slidClip = slid.tracks[0]!.clips[0]!
+    expect(clipVisualAt(slidClip, 0).transform.y).toBeCloseTo(0.2)
+    expect(clipVisualAt(slidClip, 0).opacity).toBeCloseTo(0)
+    expect(clipVisualAt(slidClip, 0.4).transform.y).toBeCloseTo(0)
+    expect(clipVisualAt(slidClip, 2).transform.x).toBeCloseTo(0.3)
+
+    const replaced = applyClipAnimation(slid, clipId, 'slow-zoom', { replaceExisting: true })
+    expect(replaced.tracks[0]!.clips[0]!.keyframes).toHaveLength(2)
+    expect(replaced.tracks[0]!.clips[0]!.keyframes!.map((entry) => entry.time)).toEqual([0, 4])
   })
 })
 

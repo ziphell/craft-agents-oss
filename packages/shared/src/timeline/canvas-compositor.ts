@@ -277,12 +277,78 @@ export interface TextLayout {
   maxWidth: number
 }
 
+/** Measurement depends on the context's configured font; one id per context keeps caches honest. */
+const contextIds = new WeakMap<object, number>()
+let nextContextId = 1
+function contextIdOf(ctx: CanvasRenderingContext2D): number {
+  const key = ctx as unknown as object
+  let id = contextIds.get(key)
+  if (id === undefined) {
+    id = nextContextId++
+    contextIds.set(key, id)
+  }
+  return id
+}
+
+const layoutCache = new Map<string, TextLayout>()
+const LAYOUT_CACHE_LIMIT = 256
+
+function layoutCacheKey(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  style: TextStyle,
+  box: { width: number; height: number },
+  preferredLines?: number,
+): string {
+  return JSON.stringify([
+    contextIdOf(ctx),
+    text,
+    style.fontSize,
+    style.lineHeight,
+    style.fontWeight,
+    style.bold,
+    style.italic,
+    style.fontFamily,
+    style.letterSpacing,
+    Boolean(style.backgroundColor || style.backgroundGradient),
+    style.backgroundPadding,
+    box.width,
+    box.height,
+    preferredLines ?? null,
+  ])
+}
+
 /**
  * Fit words into a text box: keep the requested size when the balanced wrap fits, shrink only as
  * far as needed (never below 60%), and as a last resort use the box's height and ellipsize. The
  * result is pure measurement, so preview, snapshot, export and the browser runtime all agree.
+ * Results are cached per text/style/box/context, so repeated frames do not re-measure every line.
  */
 export function layoutText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  style: TextStyle,
+  box: { width: number; height: number },
+  preferredLines?: number,
+): TextLayout {
+  const key = layoutCacheKey(ctx, text, style, box, preferredLines)
+  const cached = layoutCache.get(key)
+  if (cached) {
+    layoutCache.delete(key)
+    layoutCache.set(key, cached)
+    return cached
+  }
+  const layout = computeTextLayout(ctx, text, style, box, preferredLines)
+  layoutCache.set(key, layout)
+  while (layoutCache.size > LAYOUT_CACHE_LIMIT) {
+    const oldest = layoutCache.keys().next().value
+    if (oldest === undefined) break
+    layoutCache.delete(oldest)
+  }
+  return layout
+}
+
+function computeTextLayout(
   ctx: CanvasRenderingContext2D,
   text: string,
   style: TextStyle,
@@ -550,51 +616,145 @@ const requireLoadedFont: FontFamilyResolver = (family) => {
   )
 }
 
-/** Paint one text overlay: background band, stroke, glow, then the words. */
-export function drawTextOverlay(
-  ctx: CanvasRenderingContext2D,
-  overlay: EditOverlay,
-  canvas: { width: number; height: number },
-  local: number,
-  fontFamilyOf: FontFamilyResolver = requireLoadedFont,
-): void {
-  const box = resolveOverlayBox(overlay)
-  const resolved = resolveTextStyle(overlay)
-  const style = { ...resolved, fontFamily: fontFamilyOf(resolved.fontFamily) }
-  const animation = textAnimationAt(overlay, local)
-  const x = box.x * canvas.width
-  const y = box.y * canvas.height
-  const width = box.w * canvas.width
-  const height = box.h * canvas.height
-  const vertical = style.typesetting === 'vertical'
-  // Captions and subtitles prefer two lines; titles may use as many as the box holds.
-  const preferredLines = overlay.kind === 'caption' || overlay.preset === 'subtitle' ? 2 : undefined
-  const layout = vertical
-    ? null
-    : layoutText(ctx, overlay.text ?? '', style, { width, height }, preferredLines)
-  const padding = layout ? layout.padding : Math.max(8, Math.min(width, height) * 0.06)
+interface RasterEntry {
+  canvas: LayerCanvas
+  width: number
+  height: number
+}
 
-  ctx.save()
-  ctx.globalAlpha = (overlay.opacity ?? 1) * animation.opacity
-  ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
-  // Preset motion, loop and keyframes are applied about the box centre.
-  const animationRotate = (style.rotate ?? 0) + animation.rotate
-  if (
-    animation.offsetX !== 0 ||
-    animation.offsetY !== 0 ||
-    animation.scale !== 1 ||
-    animationRotate !== 0
-  ) {
+/** Bounded LRU of rendered canvases, so long edits cannot grow memory without limit. */
+class RasterCache {
+  private readonly entries = new Map<string, RasterEntry>()
+  private pixels = 0
+  constructor(
+    private readonly maxEntries: number,
+    private readonly maxPixels: number,
+  ) {}
+  get(key: string): RasterEntry | undefined {
+    const entry = this.entries.get(key)
+    if (!entry) return undefined
+    this.entries.delete(key)
+    this.entries.set(key, entry)
+    return entry
+  }
+  set(key: string, entry: RasterEntry): void {
+    const existing = this.entries.get(key)
+    if (existing) {
+      this.pixels -= existing.width * existing.height
+      this.entries.delete(key)
+    }
+    this.entries.set(key, entry)
+    this.pixels += entry.width * entry.height
+    while (this.entries.size > this.maxEntries || this.pixels > this.maxPixels) {
+      const oldest = this.entries.keys().next().value
+      if (oldest === undefined) break
+      const dropped = this.entries.get(oldest)!
+      this.entries.delete(oldest)
+      this.pixels -= dropped.width * dropped.height
+    }
+  }
+  clear(): void {
+    this.entries.clear()
+    this.pixels = 0
+  }
+}
+
+const textRasterCache = new RasterCache(64, 24_000_000)
+const shapeRasterCache = new RasterCache(64, 8_000_000)
+const maskRasterCache = new RasterCache(32, 16_000_000)
+
+/** One reusable pair of canvases: masking allocates nothing per frame. */
+let maskScratch: MaskScratch | null = null
+
+/** Drop every cached raster and text layout; call after fonts or renderers change. */
+export function clearCompositionCaches(): void {
+  layoutCache.clear()
+  textRasterCache.clear()
+  shapeRasterCache.clear()
+  maskRasterCache.clear()
+  maskScratch = null
+}
+
+function rasterScaleOf(ctx: CanvasRenderingContext2D): number {
+  const getTransform = (ctx as { getTransform?: () => { a: number; d: number } }).getTransform
+  if (typeof getTransform !== 'function') return 1
+  try {
+    const matrix = getTransform.call(ctx)
+    if (Number.isFinite(matrix.a) && matrix.a === matrix.d && matrix.a > 0) {
+      return Math.min(3, Math.max(1, matrix.a))
+    }
+  } catch {
+    // A context without a readable transform is drawn at 1×.
+  }
+  return 1
+}
+
+function createRaster(
+  width: number,
+  height: number,
+): { canvas: LayerCanvas; ctx: CanvasRenderingContext2D } | null {
+  const canvas = layerCanvas(width, height)
+  if (!canvas) return null
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null
+  return ctx ? { canvas, ctx } : null
+}
+
+function applyOverlayAnimationTransform(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  animation: TextAnimationFrame,
+  rotate: number,
+): void {
+  if (animation.offsetX !== 0 || animation.offsetY !== 0 || animation.scale !== 1 || rotate !== 0) {
     const centreX = x + width / 2
     const centreY = y + height / 2
     ctx.translate(centreX + animation.offsetX * width, centreY + animation.offsetY * height)
-    if (animationRotate !== 0) ctx.rotate((animationRotate * Math.PI) / 180)
+    if (rotate !== 0) ctx.rotate((rotate * Math.PI) / 180)
     if (animation.scale !== 1) ctx.scale(animation.scale, animation.scale)
     ctx.translate(-centreX, -centreY)
   }
+}
+
+function textRasterMargin(style: TextStyle): number {
+  const shadow = style.shadowColor
+    ? (style.shadowBlur ?? 12) * 2 +
+      Math.max(Math.abs(style.shadowOffsetX ?? 0), Math.abs(style.shadowOffsetY ?? 0))
+    : 0
+  const underline = style.underline
+    ? (style.underline.width ?? 8) + Math.abs(style.underline.offset ?? 0)
+    : 0
+  return Math.ceil(
+    4 +
+      (style.strokeWidth ?? 0) / 2 +
+      (style.backgroundStroke?.width ?? 0) / 2 +
+      shadow +
+      underline,
+  )
+}
+
+type PaintedTextStyle = ReturnType<typeof resolveTextStyle>
+
+interface TextContent {
+  overlay: EditOverlay
+  style: PaintedTextStyle
+  animation: TextAnimationFrame
+  x: number
+  y: number
+  width: number
+  height: number
+  padding: number
+  vertical: boolean
+  layout: TextLayout | null
+}
+
+/** Paint the text box in composition coordinates; alpha, blend and motion are the caller's job. */
+function paintTextContent(ctx: CanvasRenderingContext2D, content: TextContent): void {
+  const { overlay, style, animation, x, y, width, height, padding, vertical, layout } = content
   if (vertical) {
     drawVerticalText(ctx, overlay, style, animation, { x, y, width, height, padding })
-    ctx.restore()
     return
   }
   const horizontalLayout = layout!
@@ -692,48 +852,124 @@ export function drawTextOverlay(
       ctx.restore()
     }
   })
-  ctx.restore()
 }
 
-/** Paint one basic shape: a filled/stroked box, ellipse, line or arrow. */
-export function drawShapeOverlay(
+/** Paint one text overlay: background band, stroke, glow, then the words. */
+export function drawTextOverlay(
   ctx: CanvasRenderingContext2D,
   overlay: EditOverlay,
   canvas: { width: number; height: number },
-  local = 0,
+  local: number,
+  fontFamilyOf: FontFamilyResolver = requireLoadedFont,
+  cacheSalt = '',
 ): void {
-  const box = overlay.box ?? { x: 0.1, y: 0.3, w: 0.8, h: 0.4 }
+  const box = resolveOverlayBox(overlay)
+  const resolved = resolveTextStyle(overlay)
+  const style = { ...resolved, fontFamily: fontFamilyOf(resolved.fontFamily) }
+  const animation = textAnimationAt(overlay, local)
   const x = box.x * canvas.width
   const y = box.y * canvas.height
   const width = box.w * canvas.width
   const height = box.h * canvas.height
-  const animation = textAnimationAt(overlay, local)
+  const vertical = style.typesetting === 'vertical'
+  // Captions and subtitles prefer two lines; titles may use as many as the box holds.
+  const preferredLines = overlay.kind === 'caption' || overlay.preset === 'subtitle' ? 2 : undefined
+  const text = overlay.text ?? ''
   const opacity = (overlay.opacity ?? 1) * animation.opacity
-  if (!(opacity > 0) || !(width > 0) || !(height > 0)) return
+  const animationRotate = (style.rotate ?? 0) + animation.rotate
+
+  // Full text is static between animation changes: rasterise the box once and blit it, applying
+  // opacity, blend and motion on the way in. Mid-typewriter frames still paint directly.
+  if (animation.visible >= text.length) {
+    const scale = rasterScaleOf(ctx)
+    const margin = textRasterMargin(style)
+    const key = JSON.stringify([
+      text,
+      style,
+      box.x,
+      box.y,
+      box.w,
+      box.h,
+      canvas.width,
+      canvas.height,
+      preferredLines ?? null,
+      scale,
+      cacheSalt,
+    ])
+    let cached = textRasterCache.get(key)
+    if (!cached) {
+      const rasterWidth = Math.ceil((width + margin * 2) * scale)
+      const rasterHeight = Math.ceil((height + margin * 2) * scale)
+      if (rasterWidth > 0 && rasterHeight > 0 && rasterWidth <= 8192 && rasterHeight <= 8192) {
+        const raster = createRaster(rasterWidth, rasterHeight)
+        if (raster) {
+          const layout = vertical
+            ? null
+            : layoutText(ctx, text, style, { width, height }, preferredLines)
+          const padding = layout ? layout.padding : Math.max(8, Math.min(width, height) * 0.06)
+          raster.ctx.save()
+          raster.ctx.scale(scale, scale)
+          paintTextContent(raster.ctx, {
+            overlay,
+            style,
+            animation,
+            x: margin,
+            y: margin,
+            width,
+            height,
+            padding,
+            vertical,
+            layout,
+          })
+          raster.ctx.restore()
+          cached = { canvas: raster.canvas, width: rasterWidth, height: rasterHeight }
+          textRasterCache.set(key, cached)
+        }
+      }
+    }
+    if (cached) {
+      ctx.save()
+      ctx.globalAlpha = opacity
+      ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
+      applyOverlayAnimationTransform(ctx, x, y, width, height, animation, animationRotate)
+      ctx.drawImage(
+        cached.canvas as CanvasImageSource,
+        x - margin,
+        y - margin,
+        width + margin * 2,
+        height + margin * 2,
+      )
+      ctx.restore()
+      return
+    }
+  }
+
+  const layout = vertical
+    ? null
+    : layoutText(ctx, text, style, { width, height }, preferredLines)
+  const padding = layout ? layout.padding : Math.max(8, Math.min(width, height) * 0.06)
+  ctx.save()
+  ctx.globalAlpha = opacity
+  ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
+  applyOverlayAnimationTransform(ctx, x, y, width, height, animation, animationRotate)
+  paintTextContent(ctx, { overlay, style, animation, x, y, width, height, padding, vertical, layout })
+  ctx.restore()
+}
+
+function paintShapeContent(
+  ctx: CanvasRenderingContext2D,
+  overlay: EditOverlay,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): void {
   const shape = overlay.shape ?? 'rect'
   const stroke = overlay.stroke
   const hasFill = Boolean(overlay.gradient || overlay.fill)
   const fill = overlay.gradient
     ? gradientFill(ctx, overlay.gradient, x, y, width, height)
     : (overlay.fill ?? '#ffffff')
-
-  ctx.save()
-  ctx.globalAlpha = Math.min(1, Math.max(0, opacity))
-  ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
-  const rotate = (overlay.rotate ?? 0) + animation.rotate
-  if (
-    animation.offsetX !== 0 ||
-    animation.offsetY !== 0 ||
-    animation.scale !== 1 ||
-    rotate !== 0
-  ) {
-    const cx = x + width / 2
-    const cy = y + height / 2
-    ctx.translate(cx + animation.offsetX * width, cy + animation.offsetY * height)
-    if (rotate !== 0) ctx.rotate((rotate * Math.PI) / 180)
-    if (animation.scale !== 1) ctx.scale(animation.scale, animation.scale)
-    ctx.translate(-cx, -cy)
-  }
   if (shape === 'rect' || shape === 'ellipse') {
     if (shape === 'ellipse') {
       ctx.beginPath()
@@ -771,6 +1007,85 @@ export function drawShapeOverlay(
     ctx.strokeStyle = color
     ctx.stroke()
   }
+}
+
+/** Paint one basic shape: a filled/stroked box, ellipse, line or arrow. */
+export function drawShapeOverlay(
+  ctx: CanvasRenderingContext2D,
+  overlay: EditOverlay,
+  canvas: { width: number; height: number },
+  local = 0,
+): void {
+  const box = overlay.box ?? { x: 0.1, y: 0.3, w: 0.8, h: 0.4 }
+  const x = box.x * canvas.width
+  const y = box.y * canvas.height
+  const width = box.w * canvas.width
+  const height = box.h * canvas.height
+  const animation = textAnimationAt(overlay, local)
+  const opacity = (overlay.opacity ?? 1) * animation.opacity
+  if (!(opacity > 0) || !(width > 0) || !(height > 0)) return
+  const shape = overlay.shape ?? 'rect'
+  const rotate = (overlay.rotate ?? 0) + animation.rotate
+
+  // A shape's geometry, fill and stroke are static; only opacity and its motion vary by moment.
+  // Rasterise the box once (with room for the stroke) and transform the cached bitmap.
+  const scale = rasterScaleOf(ctx)
+  const strokeWidth =
+    shape === 'rect' || shape === 'ellipse'
+      ? (overlay.stroke?.width ?? 0)
+      : (overlay.stroke?.width ?? Math.max(2, Math.min(width, height) * 0.06))
+  const margin = Math.ceil(2 + strokeWidth / 2)
+  const key = JSON.stringify([
+    shape,
+    box.x,
+    box.y,
+    box.w,
+    box.h,
+    canvas.width,
+    canvas.height,
+    overlay.fill ?? null,
+    overlay.gradient ?? null,
+    overlay.stroke ?? null,
+    overlay.radius ?? null,
+    scale,
+  ])
+  let cached = shapeRasterCache.get(key)
+  if (!cached) {
+    const rasterWidth = Math.ceil((width + margin * 2) * scale)
+    const rasterHeight = Math.ceil((height + margin * 2) * scale)
+    if (rasterWidth > 0 && rasterHeight > 0 && rasterWidth <= 8192 && rasterHeight <= 8192) {
+      const raster = createRaster(rasterWidth, rasterHeight)
+      if (raster) {
+        raster.ctx.save()
+        raster.ctx.scale(scale, scale)
+        paintShapeContent(raster.ctx, overlay, margin, margin, width, height)
+        raster.ctx.restore()
+        cached = { canvas: raster.canvas, width: rasterWidth, height: rasterHeight }
+        shapeRasterCache.set(key, cached)
+      }
+    }
+  }
+  if (cached) {
+    ctx.save()
+    ctx.globalAlpha = Math.min(1, Math.max(0, opacity))
+    ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
+    applyOverlayAnimationTransform(ctx, x, y, width, height, animation, rotate)
+    ctx.drawImage(
+      cached.canvas as CanvasImageSource,
+      x - margin,
+      y - margin,
+      width + margin * 2,
+      height + margin * 2,
+    )
+    ctx.restore()
+    return
+  }
+
+  ctx.save()
+  ctx.globalAlpha = Math.min(1, Math.max(0, opacity))
+  ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
+  applyOverlayAnimationTransform(ctx, x, y, width, height, animation, rotate)
+  paintShapeContent(ctx, overlay, x, y, width, height)
   ctx.restore()
 }
 
@@ -978,9 +1293,6 @@ interface MaskScratch {
   maskCtx: CanvasRenderingContext2D
 }
 
-/** One reusable pair of canvases: masking allocates nothing per frame. */
-let maskScratch: MaskScratch | null = null
-
 function layerCanvas(width: number, height: number): LayerCanvas | null {
   if (typeof OffscreenCanvas !== 'undefined') {
     try {
@@ -1013,8 +1325,9 @@ function scratchFor(width: number, height: number): MaskScratch | null {
 }
 
 /**
- * Paint the combined mask: normal shapes add, inverted shapes cut away, and the first inverted
- * one starts from a full frame. `feather` blurs each shape as it is painted, so an edge stays soft
+ * Paint the combined mask: `add` paints the shape, `subtract` cuts it away, `intersect` clips to
+ * the overlap. A leading subtract or intersect starts from a full frame so its first shape has
+ * something to cut or clip. `feather` blurs each shape as it is painted, so an edge stays soft
  * rather than becoming a hard staircase.
  */
 function paintMask(
@@ -1031,14 +1344,20 @@ function paintMask(
   for (const mask of masks) {
     const opacity = Math.min(1, Math.max(0, Number.isFinite(mask.opacity) ? mask.opacity : 1))
     if (opacity <= 0) continue
-    if (first && mask.inverted) {
+    const combine = mask.combine ?? (mask.inverted ? 'subtract' : 'add')
+    if (first && combine !== 'add') {
       ctx.globalAlpha = 1
       ctx.globalCompositeOperation = 'source-over'
       ctx.fillRect(0, 0, width, height)
     }
     first = false
     ctx.globalAlpha = opacity
-    ctx.globalCompositeOperation = mask.inverted ? 'destination-out' : 'source-over'
+    ctx.globalCompositeOperation =
+      combine === 'subtract'
+        ? 'destination-out'
+        : combine === 'intersect'
+          ? 'destination-in'
+          : 'source-over'
     ctx.filter = mask.feather > 0 ? `blur(${mask.feather}px)` : 'none'
     traceMaskShape(ctx, mask, width, height)
     ctx.fill()
@@ -1051,9 +1370,28 @@ function applyMasks(
   masks: readonly EditMask[],
   width: number,
   height: number,
+  cacheable = true,
 ): boolean {
   const scratch = scratchFor(width, height)
   if (!scratch) return false
+  if (cacheable) {
+    // A static mask's alpha is the same every frame; keep the painted matte, not just its path.
+    const key = JSON.stringify([width, height, masks])
+    let cached = maskRasterCache.get(key)
+    if (!cached) {
+      const raster = createRaster(width, height)
+      if (!raster) return false
+      paintMask(raster.ctx, masks, width, height)
+      cached = { canvas: raster.canvas, width, height }
+      maskRasterCache.set(key, cached)
+    }
+    layerCtx.save()
+    layerCtx.globalCompositeOperation = 'destination-in'
+    layerCtx.filter = 'none'
+    layerCtx.drawImage(cached.canvas as CanvasImageSource, 0, 0)
+    layerCtx.restore()
+    return true
+  }
   paintMask(scratch.maskCtx, masks, width, height)
   layerCtx.save()
   layerCtx.globalCompositeOperation = 'destination-in'
@@ -1135,6 +1473,11 @@ export interface CompositionFrame {
    * FontFace they loaded (after checking coverage); omitted keeps the catalog family mapping.
    */
   fontFamilyOf?: FontFamilyResolver
+  /**
+   * Invalidate cached text rasters when the loaded font changes under the same family alias
+   * (for example after a project font file is replaced). Omitted means the alias is enough.
+   */
+  fontVersion?: string | number
 }
 
 /**
@@ -1143,7 +1486,18 @@ export interface CompositionFrame {
  * everything else is the document's own answer.
  */
 export async function drawComposition(frame: CompositionFrame): Promise<void> {
-  const { ctx, canvas, clips, overlays, time, pictureOf, overlayPictureOf, motionOf, fontFamilyOf } = frame
+  const {
+    ctx,
+    canvas,
+    clips,
+    overlays,
+    time,
+    pictureOf,
+    overlayPictureOf,
+    motionOf,
+    fontFamilyOf,
+    fontVersion,
+  } = frame
   ctx.save()
   ctx.globalAlpha = 1
   ctx.filter = 'none'
@@ -1175,6 +1529,7 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
     // A keyframed mask is resolved at the same clip-local moment as placement, so a moving box
     // reads from one place on every path that paints this clip.
     const masks = (clip.masks ?? []).map((mask) => maskAt(mask, local))
+    const masksKeyframed = (clip.masks ?? []).some((mask) => (mask.keyframes?.length ?? 0) > 0)
     const regions = clip.effect?.regions ?? []
     if (masks.length === 0 && regions.length === 0) {
       paint(ctx)
@@ -1188,7 +1543,10 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
         scratch.layerCtx.clearRect(0, 0, canvas.width, canvas.height)
         paint(scratch.layerCtx)
         applyRegions(scratch.layerCtx, regions, canvas.width, canvas.height)
-        if (masks.length === 0 || applyMasks(scratch.layerCtx, masks, canvas.width, canvas.height)) {
+        if (
+          masks.length === 0 ||
+          applyMasks(scratch.layerCtx, masks, canvas.width, canvas.height, !masksKeyframed)
+        ) {
           ctx.save()
           ctx.globalAlpha = 1
           ctx.filter = 'none'
@@ -1253,7 +1611,14 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
   for (const overlay of overlaysAt(overlays, time)) {
     const local = time - overlay.start
     if (isTextOverlay(overlay)) {
-      drawTextOverlay(ctx, overlay, canvas, local, fontFamilyOf)
+      drawTextOverlay(
+        ctx,
+        overlay,
+        canvas,
+        local,
+        fontFamilyOf,
+        fontVersion === undefined ? '' : String(fontVersion),
+      )
       continue
     }
     if (overlay.kind === 'shape') {

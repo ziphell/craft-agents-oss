@@ -831,6 +831,27 @@ describe('timeline_tool create', () => {
       bass: -3.5,
     })
 
+    // Low-pass and compressor shaping merge in the same way.
+    const shaped = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        `[{"op":"set_audio_effect","id":"${clipId}","lowpass":8000,"threshold":-18,"ratio":6,"attack":0.01,"release":0.4}]`,
+      ],
+    })
+    expect(shaped.isError).toBeFalsy()
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(doc.tracks[0].clips[0].audioEffect).toEqual({
+      highpass: 120,
+      compress: true,
+      bass: -3.5,
+      lowpass: 8000,
+      threshold: -18,
+      ratio: 6,
+      attack: 0.01,
+      release: 0.4,
+    })
+
     const cleared = await handleTimelineTool(ctx(project), {
       command: ['apply', '--ops', `[{"op":"set_audio_effect","id":"${clipId}","clear":true}]`],
     })
@@ -1676,6 +1697,78 @@ describe('timeline_tool export', () => {
     expect(notified[1]).toContain('clip-export-failed')
     expect(notified[1]).toContain('encoder died')
   })
+
+  test('bake renders the cut and writes a one-clip timeline when the job lands', async () => {
+    await cut()
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_marker","time":1.5,"name":"高潮"}]'],
+    })
+    let finish: ((settled: TimelineExportJob) => void) | undefined
+    let asked: { document?: unknown; container?: string; outPath?: string } = {}
+    setTimelineExportHost({
+      start: (input) => {
+        finish = input.onFinished
+        asked = { document: input.document, container: input.container, outPath: input.outPath }
+        return job({ outPath: input.outPath, container: input.container, name: input.name })
+      },
+      status: () => null,
+      list: () => [],
+      cancel: () => false,
+    })
+
+    const notified: string[] = []
+    const waking = {
+      ...(ctx(project) as unknown as Record<string, unknown>),
+      notifyBackgroundResult: (message: string) => notified.push(message),
+    } as unknown as SessionToolContext
+
+    const started = await handleTimelineTool(waking, { command: 'bake --name baked-cut' })
+    expect(started.isError).toBeFalsy()
+    expect(textOf(started)).toContain('Bake started')
+    expect(textOf(started)).toContain('export-1')
+    expect(asked.container).toBe('mp4')
+    expect(asked.outPath?.endsWith('.mp4')).toBe(true)
+    expect(asked.outPath).toContain('baked')
+    expect(finish).toBeDefined()
+
+    const bakedFile = join(timelinesOf(), 'exports', '预告-baked.mp4')
+    finish!(job({ status: 'completed', duration: 4, outPath: bakedFile }))
+
+    const dir = join(timelinesOf(), 'baked-cut')
+    expect(existsSync(join(dir, 'index.tlml.html'))).toBe(true)
+    expect(existsSync(join(dir, 'timeline-runtime.js'))).toBe(true)
+    const state = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: `state --file ${dir} --json` })),
+    )
+    expect(state.tracks).toHaveLength(1)
+    expect(state.tracks[0].clips).toHaveLength(1)
+    expect(state.tracks[0].clips[0]).toMatchObject({
+      id: 'clip-baked',
+      start: 0,
+      in: 0,
+      duration: 4,
+      markers: [{ time: 1.5, name: '高潮' }],
+    })
+    expect(state.tracks[0].clips[0].src).toBe(bakedFile)
+    expect(state.masks).toBeUndefined()
+    expect(notified).toHaveLength(1)
+    expect(notified[0]).toContain('clip-export-completed')
+    expect(notified[0]).toContain(bakedFile)
+    expect(notified[0]).toContain('baked-cut')
+
+    // A second bake with the same name is refused before any render starts.
+    const again = await handleTimelineTool(waking, {
+      command: [
+        'bake',
+        '--file',
+        join(timelinesOf(), '预告', 'index.tlml.html'),
+        '--name',
+        'baked-cut',
+      ],
+    })
+    expect(again.isError).toBe(true)
+    expect(textOf(again)).toContain('already exists')
+  })
 })
 
 describe('timeline_tool add_clip without a stated duration', () => {
@@ -2362,9 +2455,24 @@ describe('timeline_tool masks', () => {
       width: 0.4,
       height: 0.6,
       feather: 20,
+      combine: 'subtract',
       inverted: true,
     })
     expect(textOf(await handleTimelineTool(ctx(project), { command: 'state' }))).toContain('(mask/ellipse)')
+    expect(textOf(await handleTimelineTool(ctx(project), { command: 'state' }))).toContain('· subtract')
+
+    // The combine spelling is accepted alongside the legacy flag, and intersect sticks.
+    const combined = await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_mask","id":"${clipId}","shape":"ellipse","combine":"intersect"}]`],
+    })
+    expect(combined.isError).toBeFalsy()
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(doc.masks[0]).toMatchObject({ combine: 'intersect', inverted: false })
+    const badCombine = await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_mask","id":"${clipId}","shape":"ellipse","combine":"xor"}]`],
+    })
+    expect(badCombine.isError).toBe(true)
+    expect(textOf(badCombine)).toContain('set_mask.combine')
 
     const maskId = doc.masks[0].id
     await handleTimelineTool(ctx(project), {
@@ -2925,6 +3033,14 @@ describe('timeline_tool check and vocabulary', () => {
     expect(json.exportPresets.map((item: { id: string }) => item.id)).toContain('vertical')
     expect(json.ops).toContain('add_clip')
     expect(json.commands).toContain('check')
+    expect(json.commandCatalog.map((entry: { op: string }) => entry.op).sort()).toEqual(
+      [...json.ops].sort(),
+    )
+    const addClipSpec = json.commandCatalog.find((entry: { op: string }) => entry.op === 'add_clip')
+    expect(addClipSpec.fields.src).toMatchObject({ type: 'string', required: true })
+    expect(addClipSpec.fields.volume).toMatchObject({ type: 'number', min: 0, max: 1, default: 1 })
+    expect(addClipSpec.example).toMatchObject({ op: 'add_clip', src: 'assets/a.mp4' })
+    expect(short).toContain('commandCatalog')
   })
 
   test('check passes a clean timeline and reports a missing source with a hint', async () => {
@@ -3911,7 +4027,14 @@ describe('timeline bundles (timelines/<slug>/index.tlml.html)', () => {
     })
 
     expect(state.masks).toHaveLength(1)
-    expect(state.masks[0]).toMatchObject({ id: 'k1', clipId: 'c1', shape: 'polygon', inverted: true, opacity: 0.8 })
+    expect(state.masks[0]).toMatchObject({
+      id: 'k1',
+      clipId: 'c1',
+      shape: 'polygon',
+      combine: 'subtract',
+      inverted: true,
+      opacity: 0.8,
+    })
     expect(state.masks[0].points).toHaveLength(3)
     expect(state.masks[0].keyframes).toHaveLength(1)
     expect(state.markers.map((marker: { id: string }) => marker.id)).toEqual(['m1', expect.any(String)])
@@ -4084,6 +4207,7 @@ describe('timeline_tool apply diff, --dry-run and --json', () => {
     expect(dry).toMatchObject({ ok: true, dryRun: true, changed: true, revision: 0, wouldBeRevision: 1, applied: 1 })
     expect(dry.diff).toContain('@@ ')
     expect(dry.diff).toContain('+    <clip id=')
+    expect(dry.createdIds.clips).toHaveLength(1)
     expect((await stateOf()).revision).toBe(0)
 
     const real = JSON.parse(
@@ -4091,6 +4215,8 @@ describe('timeline_tool apply diff, --dry-run and --json', () => {
     )
     expect(real).toMatchObject({ ok: true, dryRun: false, changed: true, revision: 1, applied: 1 })
     expect(real.diff).toContain('+    <clip id=')
+    expect(real.createdIds.clips).toHaveLength(1)
+    expect(real.createdIds.clips[0]).toMatch(/^clip-/)
     expect(Array.isArray(real.notes)).toBe(true)
     expect((await stateOf()).revision).toBe(1)
   })

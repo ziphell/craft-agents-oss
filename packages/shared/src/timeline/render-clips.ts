@@ -58,7 +58,7 @@ export interface RenderClip {
    * legacy hidden sound track is already silent via `trackAudible`.
    */
   hidden?: boolean
-  /** Shape masks over this clip, combined in order (normal adds, inverted subtracts). */
+  /** Shape masks over this clip, combined in order (add paints, subtract cuts, intersect clips). */
   masks?: EditMask[]
 }
 
