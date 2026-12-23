@@ -111,7 +111,7 @@ export type LlmQueryFn = (request: LLMQueryRequest) => Promise<LLMQueryResult>;
  * Unified timeout for secondary LLM calls (call_llm and mini-completion flows).
  * Keep this consistent across backends to avoid model-specific timeout behavior.
  */
-export const LLM_QUERY_TIMEOUT_MS = 120000;
+export const LLM_QUERY_TIMEOUT_MS = 300000;
 
 // ============================================================================
 // UTILITY: TIMEOUT HELPER

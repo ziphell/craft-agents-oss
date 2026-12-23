@@ -53,7 +53,7 @@ describe('createCraftSettingsManager', () => {
       maxRetryDelayMs: CRAFT_PI_EPHEMERAL_RETRY_SETTINGS.provider.maxRetryDelayMs,
     });
     expect(CRAFT_PI_EPHEMERAL_MAX_BACKOFF_MS).toBe(66_000);
-    expect(CRAFT_PI_EPHEMERAL_QUERY_DEADLINE_MS).toBe(115_000);
+    expect(CRAFT_PI_EPHEMERAL_QUERY_DEADLINE_MS).toBe(295_000);
     expect(CRAFT_PI_EPHEMERAL_MAX_BACKOFF_MS).toBeLessThan(
       CRAFT_PI_EPHEMERAL_QUERY_DEADLINE_MS,
     );
