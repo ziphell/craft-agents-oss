@@ -20,6 +20,7 @@ import {
   mimeOfFile,
   QWEN_ASR_LIMITS,
   QWEN_AUDIO_MIME,
+  qwenAsrCapabilities,
   readAsrCloudSecret,
   readAsrConfig,
   transcribeInChunks,
@@ -196,6 +197,17 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
     return fail(`云端识别还没有密钥：在设置 › 语音 › 语音识别里为「${provider.name}」填一次。`)
   }
 
+  // Qwen 3.0 has no speaker separation; asking for it is refused before the audio leaves.
+  if (
+    ready.id === 'qwen' &&
+    request.speakers === true &&
+    !qwenAsrCapabilities(ready.model).speakerLabels
+  ) {
+    return fail(
+      `当前模型「${ready.model}」不支持说话人分离（需要 qwen-audio-3.1 及以上）：去掉 --speakers on，或换回默认模型。`,
+    )
+  }
+
   // The audio is about to leave for the cloud provider; report it at the hand-off.
   request.onEgress?.({
     toolName,
@@ -219,7 +231,9 @@ export async function transcribeRecording(request: TranscribeRequest): Promise<T
         bytes.byteLength > QWEN_ASR_LIMITS.maxBytes ||
         (seconds !== null && seconds > QWEN_ASR_LIMITS.maxSeconds - 20) ||
         !format
-      const speakerDiarization = request.speakers ?? (config.cloud.speakerLabels === true)
+      const capabilities = qwenAsrCapabilities(ready.model)
+      const speakerDiarization =
+        (request.speakers ?? (config.cloud.speakerLabels === true)) && capabilities.speakerLabels
       const call = (input: {
         bytes: Uint8Array
         fileName: string

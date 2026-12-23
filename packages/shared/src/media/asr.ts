@@ -49,12 +49,12 @@ export function asrCloudChannel(config: AsrConfig, apiKey?: string): AsrCloudWir
   if (!provider) return null
   const key = apiKey?.trim()
   // Any wire may point at a gateway through `baseUrl`; a workspace-scoped wire builds its origin
-  // from the workspace id instead. Only the OpenAI-compatible wire takes a model name — a hosted
-  // wire keeps its own model id.
+  // from the workspace id instead. Qwen and the OpenAI-compatible wire take a model name (a gateway
+  // may alias it); MiniMax's hosted recogniser keeps its own fixed model id.
   const baseUrl = asrCloudBaseUrl(provider, config.cloud)
   if (!baseUrl) return null
-  const model =
-    provider.id === 'openai' && config.cloud.model?.trim() ? config.cloud.model.trim() : provider.model
+  const takesModel = provider.id === 'qwen' || provider.id === 'openai'
+  const model = takesModel && config.cloud.model?.trim() ? config.cloud.model.trim() : provider.model
   return { ...provider, baseUrl, model, ...(key ? { apiKey: key } : {}) }
 }
 

@@ -9,6 +9,7 @@ import {
   asrCloudEndpoint,
   asrLanguagesFor,
   normalizeAsrConfig,
+  qwenAsrCapabilities,
   type AsrConfig,
 } from '../asr-config.ts'
 import { asrCloudChannel, asrConfigProblem, asrReady, srtOf } from '../asr.ts'
@@ -97,6 +98,27 @@ describe('speech settings on disk', () => {
   })
 })
 
+describe('Qwen model capabilities', () => {
+  it('treats 3.0 as lacking speaker separation and dialect keeping, and everything else as having them', () => {
+    expect(qwenAsrCapabilities('qwen-audio-3.1-asr-flash')).toEqual({
+      speakerLabels: true,
+      keepDialect: true,
+    })
+    expect(qwenAsrCapabilities('dashscope/qwen-audio-3.1-asr-flash')).toEqual({
+      speakerLabels: true,
+      keepDialect: true,
+    })
+    expect(qwenAsrCapabilities('qwen-audio-3.0-asr-flash')).toEqual({
+      speakerLabels: false,
+      keepDialect: false,
+    })
+    expect(qwenAsrCapabilities('my-gateway-alias')).toEqual({
+      speakerLabels: true,
+      keepDialect: true,
+    })
+  })
+})
+
 describe('what is wrong with the local engine', () => {
   it('names a directory that is not there', () => {
     expect(asrConfigProblem(config({ local: { modelDir: '/nope/nowhere' } }))).toContain(
@@ -174,11 +196,16 @@ describe('the cloud side', () => {
     expect(asrCloudChannel(config({ mode: 'cloud' }))).toBeNull()
   })
 
-  it('builds the Qwen host from the workspace id, keeps its model fixed, and takes an override', () => {
+  it('builds the Qwen host from the workspace id, takes a custom model, and takes an override', () => {
     const channel = asrCloudChannel(
       config({
         mode: 'cloud',
-        cloud: { provider: 'qwen', workspaceId: 'llm-1', model: 'large-v3', speakerLabels: true },
+        cloud: {
+          provider: 'qwen',
+          workspaceId: 'llm-1',
+          model: 'dashscope/qwen-audio-3.1-asr-flash',
+          speakerLabels: true,
+        },
       }),
       'k-1',
     )
@@ -187,9 +214,14 @@ describe('the cloud side', () => {
       name: '通义千问语音识别',
       baseUrl: 'https://llm-1.cn-beijing.maas.aliyuncs.com',
       submitPath: '/api/v1/services/aigc/multimodal-generation/generation',
-      model: 'qwen-audio-3.1-asr-flash',
+      model: 'dashscope/qwen-audio-3.1-asr-flash',
       apiKey: 'k-1',
     })
+    expect(
+      asrCloudChannel(
+        config({ mode: 'cloud', cloud: { provider: 'qwen', workspaceId: 'llm-1' } }),
+      )?.model,
+    ).toBe('qwen-audio-3.1-asr-flash')
     expect(
       asrCloudChannel(config({ mode: 'cloud', cloud: { provider: 'qwen', workspaceId: 'llm-1' } }))
         ?.baseUrl,
@@ -261,6 +293,12 @@ describe('cloud endpoint preview', () => {
     ).toBe(
       'https://llm-1.cn-beijing.maas.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation',
     )
+    expect(
+      asrCloudEndpoint(
+        'qwen',
+        'https://maas-api.st1.2345.cn/api/v1/services/aigc/multimodal-generation/generation',
+      ),
+    ).toBe('https://maas-api.st1.2345.cn/api/v1/services/aigc/multimodal-generation/generation')
     expect(asrCloudEndpoint('qwen')).toBeUndefined()
     expect(asrCloudEndpoint('minimax')).toBe('https://api.minimax.cn/v1/speech_to_text')
     expect(asrCloudEndpoint('minimax', 'https://gateway.example/v1')).toBe(

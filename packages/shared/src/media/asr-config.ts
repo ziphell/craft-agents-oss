@@ -261,6 +261,23 @@ export function asrCloudProvider(value: string | undefined) {
 }
 
 /**
+ * What a Qwen-Audio-ASR model id promises.
+ *
+ * A gateway may prefix or alias the id (`dashscope/qwen-audio-3.1-asr-flash`), and 3.1 is the
+ * model that added speaker separation and dialect keeping — 3.0 ignores both parameters. The wire
+ * decides by name: anything that names `qwen-audio-3.0` lacks them, everything else (3.1 or an
+ * alias that hides the version) is assumed to have them.
+ */
+export function qwenAsrCapabilities(model: string | undefined): {
+  speakerLabels: boolean
+  keepDialect: boolean
+} {
+  const id = model?.trim().toLowerCase() ?? ''
+  const legacy = /qwen-audio-3\.0/.test(id)
+  return { speakerLabels: !legacy, keepDialect: !legacy }
+}
+
+/**
  * The origin a provider's wire lives at, or empty when its address still needs a workspace id.
  *
  * A saved `baseUrl` override wins — that is how a gateway, a proxy, or a Singapore workspace is

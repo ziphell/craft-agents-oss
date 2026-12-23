@@ -282,6 +282,95 @@ describe('asr_tool', () => {
     ])
   })
 
+  it('Qwen uses a custom gateway endpoint and model name as written', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const recording = join(dir, 'assets', 'meeting.wav')
+    writeFileSync(recording, 'not-really-wav')
+
+    let seenUrl = ''
+    let seenModel = ''
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      seenUrl = String(url)
+      seenModel = (JSON.parse(String(init?.body)) as { model?: string }).model ?? ''
+      return new Response(
+        JSON.stringify({
+          output: {
+            text: '你好。',
+            sentence: { sentence_id: 1, begin_time: 0, end_time: 900, text: '你好。', sentence_end: true },
+          },
+          usage: { duration: 0.9 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as unknown as typeof fetch
+
+    const result = await executeAsrToolCommand({
+      command: ['transcribe', recording, '--format', 'json'],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', {
+        provider: 'qwen',
+        baseUrl: 'https://maas-api.st1.2345.cn/api/v1/services/aigc/multimodal-generation/generation',
+        model: 'dashscope/qwen-audio-3.1-asr-flash',
+      }),
+      cloudKey: 'k',
+      fetchImpl,
+    })
+
+    expect(seenUrl).toBe(
+      'https://maas-api.st1.2345.cn/api/v1/services/aigc/multimodal-generation/generation',
+    )
+    expect(seenModel).toBe('dashscope/qwen-audio-3.1-asr-flash')
+    const payload = JSON.parse(result.output) as { model?: string; text: string }
+    expect(payload.model).toBe('dashscope/qwen-audio-3.1-asr-flash')
+    expect(payload.text).toBe('你好。')
+  })
+
+  it('Qwen 3.0 refuses --speakers on and ignores the diarization setting', async () => {
+    mkdirSync(join(dir, 'assets'), { recursive: true })
+    const recording = join(dir, 'assets', 'meeting.wav')
+    writeFileSync(recording, 'not-really-wav')
+    let calls = 0
+    let parameters: Record<string, unknown> | undefined
+    const fetchImpl = (async (_url: string, init?: RequestInit) => {
+      calls += 1
+      parameters = (JSON.parse(String(init?.body)) as { parameters?: Record<string, unknown> })
+        .parameters
+      return new Response(
+        JSON.stringify({ output: { text: '你好。', sentence: { sentence_id: 1, begin_time: 0, end_time: 900, text: '你好。', sentence_end: true } } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as unknown as typeof fetch
+
+    const refused = await executeAsrToolCommand({
+      command: ['transcribe', recording, '--format', 'json', '--speakers', 'on'],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', {
+        provider: 'qwen',
+        workspaceId: 'llm-1',
+        model: 'qwen-audio-3.0-asr-flash',
+      }),
+      cloudKey: 'k',
+      fetchImpl,
+    })
+    const saved = await executeAsrToolCommand({
+      command: ['transcribe', recording, '--format', 'json'],
+      workspaceRootPath: dir,
+      config: asrConfig('cloud', {
+        provider: 'qwen',
+        workspaceId: 'llm-1',
+        model: 'qwen-audio-3.0-asr-flash',
+        speakerLabels: true,
+      }),
+      cloudKey: 'k',
+      fetchImpl,
+    })
+
+    expect(refused.output).toContain('不支持说话人分离')
+    expect(calls).toBe(1)
+    expect(parameters).toEqual({ format: 'wav' })
+    expect(saved.output).toContain('你好。')
+  })
+
   it('--speakers on enables Qwen diarization over the saved setting and drops the language hint', async () => {
     mkdirSync(join(dir, 'assets'), { recursive: true })
     const recording = join(dir, 'assets', 'meeting.wav')

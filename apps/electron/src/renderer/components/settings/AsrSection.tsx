@@ -29,6 +29,7 @@ import {
   asrCloudEndpoint,
   asrLanguagesFor,
   normalizeAsrConfig,
+  qwenAsrCapabilities,
   type AsrCloudProvider,
   type AsrConfig,
 } from '@craft-agent/shared/media/asr-config'
@@ -139,7 +140,11 @@ export function AsrSection() {
   const localMode = config.mode === 'local'
   const speakerLabelsSupported =
     !localMode && (provider?.id === 'qwen' || provider?.id === 'minimax')
-  const speakerLabelsOn = speakerLabelsSupported && config.cloud.speakerLabels === true
+  const speakerLabelsAvailable =
+    speakerLabelsSupported &&
+    (provider?.id !== 'qwen' ||
+      qwenAsrCapabilities(config.cloud.model || provider?.model || '').speakerLabels)
+  const speakerLabelsOn = speakerLabelsAvailable && config.cloud.speakerLabels === true
   const languageValue = localMode
     ? config.local.language || 'auto'
     : config.cloud.language || 'auto'
@@ -389,7 +394,24 @@ export function AsrSection() {
           />
         ) : null}
 
-        {!localMode && (provider?.id === 'qwen' || provider?.id === 'minimax') ? (
+        {!localMode && provider?.id === 'qwen' ? (
+          <SettingsInput
+            inCard
+            label={t('settings.speech.model')}
+            description={t('settings.asr.qwenModelHint')}
+            value={config.cloud.model ?? ''}
+            onChange={(model) =>
+              setConfig((current) => ({
+                ...current,
+                cloud: { ...current.cloud, model },
+              }))
+            }
+            placeholder={provider.model}
+            disabled={disabled}
+          />
+        ) : null}
+
+        {!localMode && provider?.id === 'minimax' ? (
           <SettingsRow label={t('settings.speech.model')}>
             <span className="text-[13px] text-muted-foreground">{provider.model}</span>
           </SettingsRow>
@@ -416,12 +438,18 @@ export function AsrSection() {
           <SettingsRow
             label={t('settings.asr.speakerLabels')}
             description={t(
-              provider?.id === 'qwen'
-                ? 'settings.asr.speakerLabelsHint'
-                : 'settings.asr.speakerLabelsHintPlain',
+              !speakerLabelsAvailable
+                ? 'settings.asr.speakerLabelsUnsupported'
+                : provider?.id === 'qwen'
+                  ? 'settings.asr.speakerLabelsHint'
+                  : 'settings.asr.speakerLabelsHintPlain',
             )}
           >
-            <div className={disabled ? 'pointer-events-none opacity-50' : undefined}>
+            <div
+              className={
+                disabled || !speakerLabelsAvailable ? 'pointer-events-none opacity-50' : undefined
+              }
+            >
               <SettingsSegmentedControl
                 size="sm"
                 value={speakerLabelsOn ? 'on' : 'off'}
