@@ -5,11 +5,15 @@ import {
   addTrack,
   arrivalStyle,
   audioClipsAt,
+  audioTransitionHalves,
+  clipAudioTransitionAt,
   clipGainAt,
+  clipSoundGainAt,
   clipSourceTime,
   clipSpeed,
   clipVolume,
   clipsOf,
+  clearAudioTransition,
   clearClipDucking,
   closeGap,
   cutAt,
@@ -53,12 +57,17 @@ import {
   setClipFade,
   setClipSpeed,
   setClipTransform,
+  setAudioTransition,
+  setMasterFade,
   setSettings,
   setTrack,
   setTrackAudio,
   setTransition,
   splitClip,
+  masterFadeGainAt,
   trackAudible,
+  trackGainAt,
+  trackSoundSpan,
   transitionAt,
   trimEdges,
   updateOverlay,
@@ -958,6 +967,82 @@ describe('fades, mute and solo — the audio controls OpenReel has', () => {
     // Solo is about sound: the picture track is silenced but still shows its picture.
     expect(trackAudible(doc, doc.tracks.find((track) => track.id === 'video-1')!)).toBe(false)
     expect(videoClipAt(doc, 1)?.track.id).toBe('video-1')
+  })
+
+  test('an audio crossfade ramps the outgoing tail and the incoming head around the cut', () => {
+    let doc = addTrack(emptyDocument('cut'), 'audio')
+    const first = withClip(doc, 'audio-1', 0, 4)
+    doc = first.doc
+    const second = withClip(doc, 'audio-1', 4, 4)
+    doc = second.doc
+    const withXfade = setAudioTransition(doc, second.clip.id, { duration: 1 })
+    const track = withXfade.tracks.find((candidate) => candidate.id === 'audio-1')!
+    const [a, b] = track.clips
+    expect(audioTransitionHalves(track, a!)).toEqual({ fadeIn: 0, fadeOut: 0.5 })
+    expect(audioTransitionHalves(track, b!)).toEqual({ fadeIn: 0.5, fadeOut: 0 })
+    expect(clipAudioTransitionAt(track, a!, 3.75)).toBeCloseTo(0.5)
+    expect(clipAudioTransitionAt(track, a!, 3.5)).toBe(1)
+    expect(clipAudioTransitionAt(track, a!, 4)).toBe(0)
+    expect(clipAudioTransitionAt(track, b!, 0)).toBe(0)
+    expect(clipAudioTransitionAt(track, b!, 0.25)).toBeCloseTo(0.5)
+    expect(clipAudioTransitionAt(track, b!, 0.5)).toBe(1)
+    expect(clipAudioTransitionAt(track, b!, 1)).toBe(1)
+    const cleared = clearAudioTransition(withXfade, b!.id)
+    expect(cleared.tracks.find((candidate) => candidate.id === 'audio-1')!.clips[1]!.audioTransition).toBeUndefined()
+  })
+
+  test('a crossfade longer than a neighbour is clamped to what both clips can hold', () => {
+    let doc = addTrack(emptyDocument('cut'), 'audio')
+    doc = withClip(doc, 'audio-1', 0, 4).doc
+    const second = withClip(doc, 'audio-1', 4, 1)
+    const withXfade = setAudioTransition(second.doc, second.clip.id, { duration: 5 })
+    const track = withXfade.tracks.find((candidate) => candidate.id === 'audio-1')!
+    expect(audioTransitionHalves(track, track.clips[1]!)).toEqual({ fadeIn: 1, fadeOut: 0 })
+    expect(clipAudioTransitionAt(track, track.clips[1]!, 0.5)).toBeCloseTo(0.5)
+  })
+
+  test('track volume, track fades and the whole-cut fade multiply the clip gain', () => {
+    let doc = addTrack(emptyDocument('cut'), 'audio')
+    doc = withClip(doc, 'audio-1', 0, 4).doc
+    doc = setTrackAudio(doc, 'audio-1', { volume: 0.5, fade: { fadeIn: 1, fadeOut: 1 } })
+    doc = setMasterFade(doc, { fadeIn: 2, fadeOut: 2 })
+    const track = doc.tracks.find((candidate) => candidate.id === 'audio-1')!
+    const clip = track.clips[0]!
+    expect(trackSoundSpan(track)).toEqual({ start: 0, end: 4 })
+    expect(trackGainAt(track, trackSoundSpan(track), 0)).toBe(0)
+    expect(trackGainAt(track, trackSoundSpan(track), 1)).toBe(0.5)
+    expect(masterFadeGainAt(doc.settings, 1, 4)).toBeCloseTo(0.5)
+    expect(masterFadeGainAt(doc.settings, 2, 4)).toBe(1)
+    expect(masterFadeGainAt(doc.settings, 3, 4)).toBeCloseTo(0.5)
+    // At t=1: clip 1 × track (volume 0.5, fade-in complete) × master (half way in) = 0.25.
+    expect(clipSoundGainAt(doc, track, clip, 1)).toBeCloseTo(0.25)
+  })
+
+  test('audio crossfades, track mix and master fade survive a reload, a split, a slice and the frame grid', () => {
+    let doc = addTrack(emptyDocument('cut'), 'audio')
+    doc = withClip(doc, 'audio-1', 0, 4).doc
+    const second = withClip(doc, 'audio-1', 4, 4)
+    doc = second.doc
+    doc = setAudioTransition(doc, second.clip.id, { duration: 1 })
+    doc = setTrackAudio(doc, 'audio-1', { volume: 0.7, fade: { fadeIn: 0.5, fadeOut: 1 } })
+    doc = setMasterFade(doc, { fadeIn: 0.8, fadeOut: 1.5 })
+    const round = normalizeDocument(JSON.parse(JSON.stringify(doc)), 'cut')
+    expect(round.settings.masterFade).toEqual({ fadeIn: 0.8, fadeOut: 1.5 })
+    expect(round.tracks.find((track) => track.id === 'audio-1')!.volume).toBe(0.7)
+    expect(round.tracks.find((track) => track.id === 'audio-1')!.fade).toEqual({ fadeIn: 0.5, fadeOut: 1 })
+    expect(round.tracks.find((track) => track.id === 'audio-1')!.clips[1]!.audioTransition).toEqual({
+      kind: 'crossfade',
+      duration: 1,
+    })
+    const cut = splitClip(doc, second.clip.id, 6)
+    const [head, tail] = cut.tracks.find((track) => track.id === 'audio-1')!.clips.slice(1)
+    expect(head!.audioTransition).toEqual({ kind: 'crossfade', duration: 1 })
+    expect(tail!.audioTransition).toBeUndefined()
+    const sliced = sliceDocument(doc, 5, 8)
+    expect(sliced.tracks.find((track) => track.id === 'audio-1')!.clips[0]!.audioTransition).toBeUndefined()
+    const quantized = quantizeDocument(setAudioTransition(doc, second.clip.id, { duration: 0.51 }))
+    expect(quantized.tracks.find((track) => track.id === 'audio-1')!.clips[1]!.audioTransition!.duration).toBeCloseTo(0.5)
+    expect(setMasterFade(doc, { fadeIn: 0, fadeOut: 0 }).settings.masterFade).toBeUndefined()
   })
 
   test('a detached audio clip keeps the picture’s fade', () => {

@@ -115,6 +115,8 @@ import {
   setClipTake,
   setClipSpeed,
   setClipTransform,
+  setAudioTransition,
+  clearAudioTransition,
   renameDocument,
   setTrack,
   setTrackAudio,
@@ -2049,6 +2051,8 @@ export function EditSurface({
     height: '1080',
     frameRate: '30',
     rescale: true,
+    fadeIn: '0',
+    fadeOut: '0',
   })
   /** The desktop popover and the compact dialog share one draft and one open seed. */
   const [canvasOpen, setCanvasOpen] = React.useState(false)
@@ -2080,6 +2084,8 @@ export function EditSurface({
       height: String(current.settings.height),
       frameRate: String(current.settings.frameRate),
       rescale: true,
+      fadeIn: String(current.settings.masterFade?.fadeIn ?? 0),
+      fadeOut: String(current.settings.masterFade?.fadeOut ?? 0),
     })
   }, [canvasSettingsOpen, path])
 
@@ -5536,17 +5542,40 @@ export function EditSurface({
     const width = even(draftWidth)
     const height = even(draftHeight)
     const frameRate = draftFrameRate
-    const next = { width: String(width), height: String(height), frameRate: String(frameRate) }
+    const fadeIn = Math.max(0, Number(canvasDraft.fadeIn) || 0)
+    const fadeOut = Math.max(0, Number(canvasDraft.fadeOut) || 0)
+    const next = {
+      width: String(width),
+      height: String(height),
+      frameRate: String(frameRate),
+      fadeIn: String(fadeIn),
+      fadeOut: String(fadeOut),
+    }
+    const currentFadeIn = current.settings.masterFade?.fadeIn ?? 0
+    const currentFadeOut = current.settings.masterFade?.fadeOut ?? 0
     // An unchanged draft is not an edit: no undo step, no revision bump, no file write.
     if (
       width === current.settings.width &&
       height === current.settings.height &&
-      frameRate === current.settings.frameRate
+      frameRate === current.settings.frameRate &&
+      fadeIn === currentFadeIn &&
+      fadeOut === currentFadeOut
     ) {
       setCanvasDraft((previous) => ({ ...previous, ...next }))
       return true
     }
-    commit(resizeComposition(current, { width, height, frameRate }, { rescale: canvasDraft.rescale }))
+    commit(
+      resizeComposition(
+        current,
+        {
+          width,
+          height,
+          frameRate,
+          masterFade: { fadeIn, fadeOut },
+        },
+        { rescale: canvasDraft.rescale },
+      ),
+    )
     setCanvasDraft((previous) => ({ ...previous, ...next }))
     return true
   }
@@ -6378,6 +6407,35 @@ export function EditSurface({
     commit(setClipFade(currentDoc, audioClip.id, key === 'fadeIn' ? { fadeIn: value } : { fadeOut: value }))
   }
 
+  /** Sound crossfade at the clip's incoming cut, in seconds (centred on the cut). 0 clears it. */
+  const setAudioCrossfade = (raw: string) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    const value = Number(raw)
+    if (!Number.isFinite(value) || value < 0) return
+    commit(
+      value > 0
+        ? setAudioTransition(currentDoc, audioClip.id, { kind: 'crossfade', duration: value })
+        : clearAudioTransition(currentDoc, audioClip.id),
+    )
+  }
+
+  /** Track level, dragged on the fly like a clip's volume; commit closes the undo step. */
+  const setTrackLevel = (trackId: string, percent: number) => {
+    const currentDoc = docRef.current
+    if (!currentDoc) return
+    if (!gestureStart.current) gestureStart.current = currentDoc
+    setDoc(setTrackAudio(currentDoc, trackId, { volume: Math.min(1, Math.max(0, percent / 100)) }))
+  }
+
+  const setTrackFade = (trackId: string, key: 'fadeIn' | 'fadeOut', raw: string) => {
+    const currentDoc = docRef.current
+    if (!currentDoc) return
+    const value = Number(raw)
+    if (!Number.isFinite(value) || value < 0) return
+    commit(setTrackAudio(currentDoc, trackId, { fade: key === 'fadeIn' ? { fadeIn: value } : { fadeOut: value } }))
+  }
+
   /** Mute/solo belong to the track, so one click silences a whole lane. */
   const toggleTrackAudio = (trackId: string, key: 'muted' | 'solo') => {
     const currentDoc = docRef.current
@@ -6509,6 +6567,37 @@ export function EditSurface({
         />
         {t('edit.canvasRescale')}
       </label>
+      <div className="border-t border-border/50 pt-2 text-[11px] text-muted-foreground">
+        {t('edit.masterFade')}
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="w-14 shrink-0 text-muted-foreground">{t('edit.masterFadeIn')}</span>
+        <input
+          type="number"
+          min={0}
+          step={0.1}
+          value={canvasDraft.fadeIn}
+          onChange={(event) => setCanvasDraft((previous) => ({ ...previous, fadeIn: event.target.value }))}
+          onKeyDown={enterAppliesCanvas}
+          title={t('edit.masterFadeIn')}
+          className={`${inputClass} flex-1`}
+        />
+        <span className="shrink-0 text-[11px] text-muted-foreground">s</span>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="w-14 shrink-0 text-muted-foreground">{t('edit.masterFadeOut')}</span>
+        <input
+          type="number"
+          min={0}
+          step={0.1}
+          value={canvasDraft.fadeOut}
+          onChange={(event) => setCanvasDraft((previous) => ({ ...previous, fadeOut: event.target.value }))}
+          onKeyDown={enterAppliesCanvas}
+          title={t('edit.masterFadeOut')}
+          className={`${inputClass} flex-1`}
+        />
+        <span className="shrink-0 text-[11px] text-muted-foreground">s</span>
+      </div>
     </>
   )
 
@@ -6996,6 +7085,32 @@ export function EditSurface({
                       className={`${inputClass} w-12`}
                     />
                     <span className="shrink-0 text-[11px] text-muted-foreground">s</span>
+                  </div>
+                  {/* Sound crossfade at the cut with the clip before it on the same track. */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-12 shrink-0 text-muted-foreground">{t('edit.audioTransition')}</span>
+                    <input
+                      key={`audio-xfade-${audioClip.id}-${audioClip.audioTransition?.duration ?? 0}`}
+                      type="number"
+                      min={0}
+                      step={0.1}
+                      disabled={!previousClip}
+                      defaultValue={audioClip.audioTransition?.duration ?? 0}
+                      onBlur={(event) => setAudioCrossfade(event.target.value)}
+                      title={previousClip ? t('edit.audioTransition') : t('edit.audioTransitionNeedsClip')}
+                      className={`${inputClass} w-12 disabled:opacity-40`}
+                    />
+                    <span className="shrink-0 text-[11px] text-muted-foreground">s</span>
+                    {audioClip.audioTransition ? (
+                      <button
+                        type="button"
+                        onClick={() => setAudioCrossfade('0')}
+                        title={t('edit.audioTransitionClear')}
+                        className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                      >
+                        ×
+                      </button>
+                    ) : null}
                   </div>
                   {/* Ducking: analyse the chosen track, bake the result as keyframes. */}
                   {duckingCandidates.length > 0 ? (
@@ -9413,6 +9528,71 @@ export function EditSurface({
                     >
                       S
                     </button>
+                    {/* Track level and edge fades: the lane's own mixer strip. */}
+                    <Popover>
+                      <PopoverTrigger asChild>
+                        <button
+                          type="button"
+                          title={t('edit.trackMix')}
+                          className="grid h-4 w-4 place-items-center rounded hover:bg-foreground/[0.08]"
+                        >
+                          <SlidersHorizontal className="h-2.5 w-2.5" />
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent align="start" className="w-60 space-y-2 p-3 text-[12px]">
+                        <div className="truncate text-[11px] text-muted-foreground">
+                          {track.id} · {t('edit.trackMix')}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="w-12 shrink-0 text-muted-foreground">{t('edit.volume')}</span>
+                          <input
+                            type="range"
+                            min={0}
+                            max={100}
+                            value={Math.round((track.volume ?? 1) * 100)}
+                            onChange={(event) => setTrackLevel(track.id, Number(event.target.value))}
+                            onPointerUp={() => {
+                              const currentDoc = docRef.current
+                              if (currentDoc) commit(currentDoc)
+                            }}
+                            onKeyUp={() => {
+                              const currentDoc = docRef.current
+                              if (currentDoc) commit(currentDoc)
+                            }}
+                            title={t('edit.trackVolume')}
+                            className="h-1 min-w-0 flex-1 accent-foreground"
+                          />
+                          <span className="w-8 shrink-0 text-right tabular-nums text-muted-foreground">
+                            {Math.round((track.volume ?? 1) * 100)}%
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-12 shrink-0 text-muted-foreground">{t('edit.fade')}</span>
+                          <input
+                            key={`track-fade-in-${track.id}-${track.fade?.fadeIn ?? 0}`}
+                            type="number"
+                            min={0}
+                            step={0.1}
+                            defaultValue={track.fade?.fadeIn ?? 0}
+                            onBlur={(event) => setTrackFade(track.id, 'fadeIn', event.target.value)}
+                            title={t('edit.fadeIn')}
+                            className={`${inputClass} w-12`}
+                          />
+                          <span className="shrink-0 text-muted-foreground">/</span>
+                          <input
+                            key={`track-fade-out-${track.id}-${track.fade?.fadeOut ?? 0}`}
+                            type="number"
+                            min={0}
+                            step={0.1}
+                            defaultValue={track.fade?.fadeOut ?? 0}
+                            onBlur={(event) => setTrackFade(track.id, 'fadeOut', event.target.value)}
+                            title={t('edit.fadeOut')}
+                            className={`${inputClass} w-12`}
+                          />
+                          <span className="shrink-0 text-[11px] text-muted-foreground">s</span>
+                        </div>
+                      </PopoverContent>
+                    </Popover>
                     <button
                       type="button"
                       onClick={() => toggleTrackFlag(track.id, 'locked')}

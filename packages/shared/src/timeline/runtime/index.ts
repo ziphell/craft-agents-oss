@@ -10,7 +10,15 @@
  * exposes `applyFrame(frame)`, `seek(seconds)`, `play()`, `pause()`, `duration`, `fps`.
  */
 
-import { clipGainAt, clipSourceTime, clipSpeed, durationOf, trackAudible, type EditDocument } from '../document.ts'
+import {
+  clipSoundGainAt,
+  clipSourceTime,
+  clipSpeed,
+  durationOf,
+  masterFadeGainAt,
+  trackAudible,
+  type EditDocument,
+} from '../document.ts'
 import { drawComposition, type Picture } from '../canvas-compositor.ts'
 import { isStill, renderClipsOf, renderItemsOf, type RenderClip } from '../render-clips.ts'
 import { compileTimelineSource, SOURCE_SCRIPT_TYPE, type SourceIssue } from '../source.ts'
@@ -746,7 +754,7 @@ function boot(): void {
       if (!trackAudible(doc, track)) continue
       for (const clip of track.clips) {
         if (time < clip.start || time >= clip.start + clip.duration) continue
-        const gain = clipGainAt(clip, time - clip.start)
+        const gain = clipSoundGainAt(doc, track, clip, time)
         if (gain <= 0) continue
         active.push({
           key: `clip:${track.id}:${clip.id}`,
@@ -760,7 +768,7 @@ function boot(): void {
       for (const item of track.items) {
         if (item.kind !== 'media' || !item.src) continue
         if (time < item.start || time >= item.start + item.duration) continue
-        const volume = resolveOverlayVolume(item)
+        const volume = resolveOverlayVolume(item) * masterFadeGainAt(doc.settings, time, duration)
         if (volume <= 0) continue
         active.push({
           key: `overlay:${item.id}`,

@@ -112,9 +112,44 @@ describe('timeline-source compile', () => {
     const clips = result.doc!.tracks[0]!.clips
     expect(clips[1]!.start).toBe(2)
   })
+
+  test('compiles track mix, whole-cut fade and audio crossfades, and prints them back', () => {
+    const source = `<timeline width="640" height="360" fps="30" fade-in="0.8s" fade-out="1.5s">
+      <track kind="audio" id="bgm" volume="0.8" fade-in="0.5s" fade-out="2s">
+        <clip id="a" src="assets/a.mp3" at="0s" for="3s"/>
+        <clip id="b" src="assets/b.mp3" at="3s" for="3s" audio-transition="crossfade 0.6s"/>
+      </track>
+    </timeline>`
+    const result = compileTimelineSource(source, { name: 'mix' })
+    expect(result.ok).toBe(true)
+    const doc = result.doc!
+    expect(doc.settings.masterFade).toEqual({ fadeIn: 0.8, fadeOut: 1.5 })
+    const track = doc.tracks.find((candidate) => candidate.id === 'bgm')!
+    expect(track.volume).toBe(0.8)
+    expect(track.fade).toEqual({ fadeIn: 0.5, fadeOut: 2 })
+    expect(track.clips[1]!.audioTransition).toEqual({ kind: 'crossfade', duration: 0.6 })
+    const printed = printTimelineSource(doc)
+    expect(printed).toContain('fade-in="0.8s"')
+    expect(printed).toContain('fade-out="1.5s"')
+    expect(printed).toContain('volume="0.8"')
+    expect(printed).toContain('audio-transition="crossfade 0.6s"')
+    const again = compileTimelineSource(printed, { name: 'mix' })
+    expect(again.ok).toBe(true)
+    expect(printTimelineSource(again.doc!)).toBe(printed)
+  })
 })
 
 describe('timeline-source validation', () => {
+  test('reports unknown audio transitions and sound attributes on item tracks', () => {
+    const bad = compileTimelineSource(
+      `<timeline><track kind="audio"><clip src="a.mp3" at="0s" for="2s" audio-transition="wobble 1s"/></track></timeline>`,
+      { name: 'x' },
+    )
+    expect(codes(bad.issues)).toContain('unknown-audio-transition')
+    const badTrack = compileTimelineSource(`<timeline><track kind="caption" volume="0.5"/></timeline>`, { name: 'x' })
+    expect(codes(badTrack.issues)).toContain('track-not-sound')
+  })
+
   test('reports unknown attributes and elements with hints instead of ignoring them', () => {
     const source = `<timeline wobble="1">
       <track kind="video">

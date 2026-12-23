@@ -19,7 +19,14 @@ import type {
   TransformKeyframe,
   TransitionKind,
 } from './document.ts'
-import { durationOf, masksForClip, trackAudible } from './document.ts'
+import {
+  audioTransitionHalves,
+  durationOf,
+  masksForClip,
+  trackAudible,
+  trackSoundSpan,
+  trackVolume,
+} from './document.ts'
 import type { EditOverlay } from './overlay.ts'
 import type { VolumePoint } from './ducking.ts'
 import type { ClipEffect } from './effects.ts'
@@ -49,6 +56,14 @@ export interface EditExportClip {
   /** Seconds of fade at each end of the clip's sound. */
   fadeIn?: number
   fadeOut?: number
+  /** Extra edge ramps from a sound crossfade (incoming head, outgoing tail). */
+  audioFadeIn?: number
+  audioFadeOut?: number
+  /** The track's own volume/fade over its audible span, folded into this clip's mix. */
+  trackFadeIn?: number
+  trackFadeOut?: number
+  trackStart?: number
+  trackEnd?: number
   /** Volume keyframes inside the clip (ducking and hand-written automation). */
   automation?: VolumePoint[]
   /** Placement of the picture inside the composition. */
@@ -106,6 +121,8 @@ export interface TimelineExportPlan {
   motionComponents?: Record<string, MotionComponentSource>
   /** Absolute directory holding the project's font files (`<id>.ttf` / `<id>.otf`). */
   fontDirectory?: string
+  /** Whole-cut sound fade from `settings.masterFade`. */
+  masterFade?: { fadeIn: number; fadeOut: number }
 }
 
 /**
@@ -123,8 +140,11 @@ export function exportPlanOf(
 ): TimelineExportPlan {
   const clips: EditExportClip[] = doc.tracks.flatMap((track, trackIndex) => {
     const audible = trackAudible(doc, track)
+    const trackGain = trackVolume(track)
+    const span = trackSoundSpan(track)
     return track.clips.map((clip) => {
       const masks = masksForClip(doc, clip.id)
+      const crossfade = audioTransitionHalves(track, clip)
       return {
         path: pathOf(clip.src),
         in: clip.in,
@@ -137,10 +157,17 @@ export function exportPlanOf(
               ? ('image' as const)
               : ('video' as const),
         track: trackIndex,
-        ...(clip.volume !== undefined ? { volume: clip.volume } : {}),
+        ...((clip.volume ?? 1) * trackGain !== 1 ? { volume: (clip.volume ?? 1) * trackGain } : {}),
         ...(clip.muted || !audible ? { muted: true } : {}),
         ...(clip.fade?.fadeIn ? { fadeIn: clip.fade.fadeIn } : {}),
         ...(clip.fade?.fadeOut ? { fadeOut: clip.fade.fadeOut } : {}),
+        ...(crossfade.fadeIn > 0 ? { audioFadeIn: crossfade.fadeIn } : {}),
+        ...(crossfade.fadeOut > 0 ? { audioFadeOut: crossfade.fadeOut } : {}),
+        ...(track.fade?.fadeIn ? { trackFadeIn: track.fade.fadeIn } : {}),
+        ...(track.fade?.fadeOut ? { trackFadeOut: track.fade.fadeOut } : {}),
+        ...(span && (track.fade?.fadeIn || track.fade?.fadeOut)
+          ? { trackStart: span.start, trackEnd: span.end }
+          : {}),
         ...(clip.automation?.length ? { automation: clip.automation } : {}),
         ...(clip.transform ? { transform: clip.transform } : {}),
         ...(clip.opacity !== undefined ? { opacity: clip.opacity } : {}),
@@ -174,5 +201,6 @@ export function exportPlanOf(
     fps: output.fps,
     ...(output.bitrate !== undefined ? { videoBitrate: output.bitrate } : {}),
     ...(output.quality ? { quality: output.quality } : {}),
+    ...(doc.settings.masterFade ? { masterFade: doc.settings.masterFade } : {}),
   }
 }

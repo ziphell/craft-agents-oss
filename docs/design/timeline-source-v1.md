@@ -40,7 +40,7 @@ the timeline.
       <keyframe at="100%" scale="1" easing="ease-out"/>
     </clip>
   </track>
-  <track kind="audio">
+  <track kind="audio" volume="0.8" fade-out="1.5s">
     <clip src="assets/music.mp3" at="0s" for="12s" volume="0.4" fade-out="1s"/>
   </track>
   <track kind="caption" lang="zh-CN">
@@ -74,9 +74,9 @@ attributes.
 
 | Element | Attributes |
 |---|---|
-| `<timeline>` | `width` (px), `height` (px), `fps` (1–240), `revision` (optional, integer), `cover` (optional; relative path to a cover image in the bundle, e.g. `cover.jpg`; omitted means the first frame is the cover) |
-| `<track>` | `kind` = `video \| audio \| caption \| text \| graphics` (required); `id`, `lang`, `name`, `muted`, `solo`, `locked`, `hidden`, style attributes |
-| `<clip>` | `src` (required), `for` (required duration), `at` (start; omitted appends after the previous clip), `in` (source in-point), `id`, `transition`, `x`, `y`, `scale`, `rotate`, `border-radius`, `opacity`, `flip-x`, `blend` (`normal|multiply|screen|overlay|darken|lighten|soft-light|difference`), `volume`, `muted`, `fade-in`, `fade-out`, `speed`, `freeze`, `crop-x`, `crop-y`, `crop-w`, `crop-h` |
+| `<timeline>` | `width` (px), `height` (px), `fps` (1–240), `fade-in`, `fade-out` (whole-cut sound fade in seconds), `revision` (optional, integer), `cover` (optional; relative path to a cover image in the bundle, e.g. `cover.jpg`; omitted means the first frame is the cover) |
+| `<track>` | `kind` = `video \| audio \| caption \| text \| graphics` (required); `id`, `lang`, `name`, `muted`, `solo`, `volume` (0–1; track level), `fade-in`, `fade-out` (over the track's own audible span; clip tracks only), `locked`, `hidden`, style attributes |
+| `<clip>` | `src` (required), `for` (required duration), `at` (start; omitted appends after the previous clip), `in` (source in-point), `id`, `transition`, `audio-transition`, `x`, `y`, `scale`, `rotate`, `border-radius`, `opacity`, `flip-x`, `blend` (`normal|multiply|screen|overlay|darken|lighten|soft-light|difference`), `volume`, `muted`, `fade-in`, `fade-out`, `speed`, `freeze`, `crop-x`, `crop-y`, `crop-w`, `crop-h` |
 | `<take>` (in `<clip>`) | `src` (required) — another take of the same shot; the clip's `src` is the active one |
 | `<clip-marker>` (in `<clip>`) | `id`, `at` (required; **source** seconds), `for` (range length in source seconds; omitted means a point), `name`, `comment`, `color` (`red\|orange\|yellow\|green\|cyan\|blue\|purple\|pink\|magenta\|black\|white`) — notes pinned to media time, so trims and moves leave them on their frame |
 | `<generation>` (in `<clip>`) | `model`, `prompt`, `params` (JSON object), `references` (JSON string array) — provenance of a generated source |
@@ -111,6 +111,12 @@ tracks; `<media>` only on graphics tracks; `<marker>` and `<mask>` directly unde
 - Keyframe `at` accepts `100%` = percent of the clip's `for` duration.
 - `transition="<kind> <time>"` (duration optional, default `0.5s`); kinds: `crossfade`, `dip-black`,
   `dip-white`, `wipe-left`, `slide-left`, `zoom`.
+- `audio-transition="<kind> <time>"` (duration optional, default `0.5s`); kinds: `crossfade`. It
+  belongs to the incoming clip and is centred on the same-track cut: the outgoing tail and the
+  incoming head each take half. A clip may carry a picture transition, a sound crossfade, or both.
+- Track `volume` multiplies every clip on the track; track `fade-in`/`fade-out` run over the track's
+  own span (first clip start to last clip end). `<timeline>` `fade-in`/`fade-out` fade the final mix
+  over the cut's duration. All of them are pure gain multipliers in preview and export.
 - `revision` is bumped on every write by the panel and by `timeline_tool apply`; it lives in the
   source as the single truth. Because a direct `Write`/`Edit` of the
   source cannot bump it, both writers also compare the compiled content: the panel adopts any text

@@ -542,6 +542,92 @@ describe('timeline_tool create', () => {
     expect(textOf(refused)).toContain('adjacent')
   })
 
+  test('sound crossfades, track mix and whole-cut fade are agent-writable and visible in state', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        '[{"op":"add_track","kind":"audio"},' +
+          '{"op":"add_clip","src":"assets/bgm-1.mp3","duration":4,"trackId":"audio-1"},' +
+          '{"op":"add_clip","src":"assets/bgm-2.mp3","duration":4,"trackId":"audio-1"}]',
+      ],
+    })
+    let doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    const track = doc.tracks.find((candidate: { id: string }) => candidate.id === 'audio-1')
+    const secondId = track.clips[1].id
+    const applied = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'set_audio_transition', id: secondId, kind: 'crossfade', duration: 1 },
+          { op: 'set_track_audio', trackId: 'audio-1', volume: 0.8, fadeIn: 0.5, fadeOut: 2 },
+          { op: 'set_master_fade', fadeIn: 0.8, fadeOut: 1.5 },
+        ]),
+      ],
+    })
+    expect(applied.isError).toBeFalsy()
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(doc.settings.masterFade).toEqual({ fadeIn: 0.8, fadeOut: 1.5 })
+    const audio = doc.tracks.find((candidate: { id: string }) => candidate.id === 'audio-1')
+    expect(audio.volume).toBe(0.8)
+    expect(audio.fade).toEqual({ fadeIn: 0.5, fadeOut: 2 })
+    expect(audio.clips[1].audioTransition).toEqual({ kind: 'crossfade', duration: 1 })
+    const state = textOf(await handleTimelineTool(ctx(project), { command: 'state' }))
+    expect(state).toContain('master fade 0.80/1.50s')
+    expect(state).toContain('vol 80%')
+    expect(state).toContain('audio-transition crossfade 30f')
+
+    // Centred on the cut: it may not exceed twice the shorter neighbour (4s → 8s), and says so.
+    const clamped = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'set_audio_transition', id: secondId, duration: 10 }]),
+      ],
+    })
+    expect(clamped.isError).toBeFalsy()
+    expect(textOf(clamped)).toContain('Note:')
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(
+      doc.tracks.find((candidate: { id: string }) => candidate.id === 'audio-1').clips[1].audioTransition,
+    ).toEqual({ kind: 'crossfade', duration: 8 })
+
+    const cleared = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'clear_audio_transition', id: secondId },
+          { op: 'set_master_fade', fadeIn: 0, fadeOut: 0 },
+        ]),
+      ],
+    })
+    expect(cleared.isError).toBeFalsy()
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(
+      doc.tracks.find((candidate: { id: string }) => candidate.id === 'audio-1').clips[1].audioTransition,
+    ).toBeUndefined()
+    expect(doc.settings.masterFade).toBeUndefined()
+
+    // A lone clip cannot have a crossfade until something precedes it on its track.
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/lone.mp3","duration":2,"start":20,"trackId":"audio-1"}]'],
+    })
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    const loneId = doc.tracks.find((candidate: { id: string }) => candidate.id === 'audio-1').clips[2].id
+    const refused = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([{ op: 'set_audio_transition', id: loneId, duration: 0.5 }]),
+      ],
+    })
+    expect(refused.isError).toBe(true)
+    expect(textOf(refused)).toContain('adjacent')
+  })
+
   test('tracks can be hidden, locked and reordered — and a lock refuses clip edits', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
     await handleTimelineTool(ctx(project), {

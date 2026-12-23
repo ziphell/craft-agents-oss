@@ -9,10 +9,11 @@
  * browser runtime reads exactly what the file says.
  *
  * The vocabulary is closed and covers every field of EditDocument:
- *   <timeline width height fps revision?>
+ *   <timeline width height fps fade-in? fade-out? revision?>
  *     <track kind="video|audio|caption|text|graphics" id? lang?
- *            muted? solo? locked? hidden? ...style attrs>
- *       <clip id? src at? in? for transition? x? y? scale? rotate? border-radius? opacity?
+ *            muted? solo? volume? fade-in? fade-out? locked? hidden? ...style attrs>
+ *       <clip id? src at? in? for transition? audio-transition?
+ *             x? y? scale? rotate? border-radius? opacity?
  *             flip-x? blend? volume? muted? fade-in? fade-out? speed? freeze? crop-x? crop-y? crop-w? crop-h?>
  *         <take src/>                              (other takes of the same shot)
  *         <clip-marker id? at? for? name? comment? color?/>  (notes pinned to source time)
@@ -43,20 +44,25 @@
  */
 
 import {
+  AUDIO_TRANSITIONS,
   CLIP_MARKER_COLORS,
   DEFAULT_SETTINGS,
   isClipMarkerColor,
+  isItemTrackKind,
   isKeyframeEasing,
   MAX_FPS,
   MIN_FPS,
   normalizeDocument,
   TRANSITIONS,
+  type AudioTransitionKind,
+  type ClipAudioTransition,
   type ClipGeneration,
   type ClipMarker,
   type ClipTransition,
   type ClipTransform,
   type CropRect,
   type EditDocument,
+  type EditSettings,
   type EditMarker,
   type EditMask,
   type KeyframeEasing,
@@ -354,7 +360,7 @@ export interface SourceParseResult {
   ast?: SourceTimelineAst
 }
 
-const TIMELINE_ATTRS = new Set(['width', 'height', 'fps', 'revision', 'cover'])
+const TIMELINE_ATTRS = new Set(['width', 'height', 'fps', 'fade-in', 'fade-out', 'revision', 'cover'])
 const STYLE_ATTRS = [
   'font-family',
   'font-size',
@@ -385,9 +391,11 @@ const STYLE_ATTRS = [
   'typesetting',
 ]
 // "name" remains accepted on legacy files but is ignored: tracks have no custom names.
-const TRACK_ATTRS = new Set(['kind', 'id', 'name', 'lang', 'muted', 'solo', 'locked', 'hidden', ...STYLE_ATTRS])
+const TRACK_ATTRS = new Set([
+  'kind', 'id', 'name', 'lang', 'muted', 'solo', 'volume', 'fade-in', 'fade-out', 'locked', 'hidden', ...STYLE_ATTRS,
+])
 const CLIP_ATTRS = new Set([
-  'id', 'src', 'at', 'in', 'for', 'transition', 'blend',
+  'id', 'src', 'at', 'in', 'for', 'transition', 'audio-transition', 'blend',
   'x', 'y', 'scale', 'rotate', 'border-radius', 'opacity', 'flip-x',
   'volume', 'muted', 'fade-in', 'fade-out',
   'speed', 'freeze', 'crop-x', 'crop-y', 'crop-w', 'crop-h',
@@ -1118,6 +1126,7 @@ export interface TimelineCompileResult {
 }
 
 const TRANSITION_KINDS = new Set<string>(Object.keys(TRANSITIONS))
+const AUDIO_TRANSITION_KINDS = new Set<string>(Object.keys(AUDIO_TRANSITIONS))
 const EFFECT_PRESET_NAMES = new Set<string>(Object.keys(EFFECT_PRESETS))
 const ANIMATION_NAMES = new Set<string>(Object.keys(TEXT_ANIMATIONS))
 
@@ -1135,7 +1144,7 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
 
   // ── settings ────────────────────────────────────────────────────────────────
   const rootAttrs = ast.attrs
-  const settings = { ...DEFAULT_SETTINGS }
+  const settings: EditSettings = { ...DEFAULT_SETTINGS }
   let revision = 0
   if (rootAttrs.revision !== undefined) {
     const n = parseNumberOf(rootAttrs.revision)
@@ -1161,6 +1170,21 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
       add({ severity: 'error', code: 'bad-fps', line: ast.line, message: `fps must be ${MIN_FPS}–${MAX_FPS} (got "${rootAttrs.fps}").`, example: 'fps="30"' })
     } else settings.frameRate = n
   }
+  // Whole-cut sound fades: seconds from the cut's own start and end.
+  const settingsFade: { fadeIn: number; fadeOut: number } = { fadeIn: 0, fadeOut: 0 }
+  for (const [attr, key] of [['fade-in', 'fadeIn'], ['fade-out', 'fadeOut']] as const) {
+    const raw = rootAttrs[attr]
+    if (raw === undefined) continue
+    const parsed = parseTimeValue(raw, settings.frameRate)
+    if (parsed === null || parsed < 0) {
+      add({
+        severity: 'error', code: 'bad-master-fade', line: ast.line,
+        message: `${attr}="${raw}" is not a non-negative time.`,
+        example: `${attr}="0.8s"`,
+      })
+    } else settingsFade[key] = parsed
+  }
+  if (settingsFade.fadeIn > 0 || settingsFade.fadeOut > 0) settings.masterFade = settingsFade
 
   const resolveSrc = options.resolveSrc ?? ((src: string) => src)
   const coverAttr = (rootAttrs.cover ?? '').trim()
@@ -1465,6 +1489,25 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
     const trackSolo = boolAttr(trackAttrs, 'solo', line)
     const trackLocked = boolAttr(trackAttrs, 'locked', line)
     const trackHidden = boolAttr(trackAttrs, 'hidden', line)
+    const trackVolume = numAttr(trackAttrs, 'volume', line, 0, 1)
+    const trackFadeIn = timeAttr(trackAttrs, 'fade-in', line)
+    const trackFadeOut = timeAttr(trackAttrs, 'fade-out', line)
+    if (trackFadeIn !== undefined && trackFadeIn < 0) {
+      add({ severity: 'error', code: 'out-of-range', line, message: 'track fade-in cannot be negative.' })
+    }
+    if (trackFadeOut !== undefined && trackFadeOut < 0) {
+      add({ severity: 'error', code: 'out-of-range', line, message: 'track fade-out cannot be negative.' })
+    }
+    if (
+      isItemTrackKind(kind) &&
+      (trackAttrs.volume !== undefined || trackAttrs['fade-in'] !== undefined || trackAttrs['fade-out'] !== undefined)
+    ) {
+      add({
+        severity: 'error', code: 'track-not-sound', line,
+        message: `<track kind="${kind}"> cannot carry volume, fade-in or fade-out; those belong to sound tracks.`,
+        hint: 'Set them on a video or audio track (or on the clip itself).',
+      })
+    }
     const trackStyle = readStyle(trackAttrs, line)
 
     const clips: Array<Record<string, unknown>> = []
@@ -1717,6 +1760,29 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
               } else durationValue = parsedDuration
             }
             transition = { kind, duration: durationValue }
+          }
+        }
+        // sound crossfade, same shape as the picture transition but its own attribute
+        let audioTransition: ClipAudioTransition | undefined
+        if (attrs['audio-transition'] !== undefined) {
+          const parts = attrs['audio-transition'].trim().split(/\s+/)
+          const kind = parts[0] as AudioTransitionKind
+          if (!AUDIO_TRANSITION_KINDS.has(kind)) {
+            add({
+              severity: 'error', code: 'unknown-audio-transition', line: clipLine,
+              message: `Unknown audio transition "${parts[0]}".`,
+              hint: `Use one of: ${[...AUDIO_TRANSITION_KINDS].join(', ')}.`,
+              example: 'audio-transition="crossfade 0.5s"',
+            })
+          } else {
+            let durationValue = 0.5
+            if (parts[1] !== undefined) {
+              const parsedDuration = parseTimeValue(parts[1], settings.frameRate)
+              if (parsedDuration === null || parsedDuration <= 0) {
+                add({ severity: 'error', code: 'bad-audio-transition-duration', line: clipLine, message: `audio-transition duration "${parts[1]}" is not a positive time.`, example: 'audio-transition="crossfade 0.5s"' })
+              } else durationValue = parsedDuration
+            }
+            audioTransition = { kind, duration: durationValue }
           }
         }
 
@@ -2033,6 +2099,7 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
           ...(effect ? { effect } : {}),
           ...(audioEffect ? { audioEffect } : {}),
           ...(transition ? { transition } : {}),
+          ...(audioTransition ? { audioTransition } : {}),
           ...(keyframes.length > 0 ? { keyframes } : {}),
         })
         cursor = Math.max(cursor, start + duration)
@@ -2232,6 +2299,10 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
       ...(trackStyle ? { style: trackStyle } : {}),
       ...(trackMuted === true ? { muted: true } : {}),
       ...(trackSolo === true ? { solo: true } : {}),
+      ...(trackVolume !== undefined && !isItemTrackKind(kind) ? { volume: trackVolume } : {}),
+      ...(!isItemTrackKind(kind) && (trackFadeIn || 0) + (trackFadeOut || 0) > 0
+        ? { fade: { fadeIn: trackFadeIn ?? 0, fadeOut: trackFadeOut ?? 0 } }
+        : {}),
       ...(trackLocked === true ? { locked: true } : {}),
       ...(trackHidden === true ? { hidden: true } : {}),
     })
@@ -2447,6 +2518,9 @@ function printClip(clip: EditDocument['tracks'][number]['clips'][number], indent
   if (clip.freeze === true) push('freeze', 'true')
   if (clip.blendMode) push('blend', clip.blendMode)
   if (clip.transition) push('transition', `${clip.transition.kind} ${formatTime(clip.transition.duration)}`)
+  if (clip.audioTransition) {
+    push('audio-transition', `${clip.audioTransition.kind} ${formatTime(clip.audioTransition.duration)}`)
+  }
   const t = clip.transform
   if (t) {
     if (t.x !== 0) push('x', formatNumber(t.x))
@@ -2654,13 +2728,18 @@ export function printTimelineSource(doc: EditDocument): string {
   lines.push(`<script type="${SOURCE_SCRIPT_TYPE}" id="${SOURCE_SCRIPT_ID}">`)
   const revisionAttr = doc.revision > 0 ? ` revision="${doc.revision}"` : ''
   const coverAttr = doc.cover ? ` cover="${escapeAttr(doc.cover)}"` : ''
-  lines.push(`<timeline width="${formatNumber(doc.settings.width)}" height="${formatNumber(doc.settings.height)}" fps="${formatNumber(doc.settings.frameRate)}"${coverAttr}${revisionAttr}>`)
+  const masterFadeIn = doc.settings.masterFade?.fadeIn ? ` fade-in="${formatTime(doc.settings.masterFade.fadeIn)}"` : ''
+  const masterFadeOut = doc.settings.masterFade?.fadeOut ? ` fade-out="${formatTime(doc.settings.masterFade.fadeOut)}"` : ''
+  lines.push(`<timeline width="${formatNumber(doc.settings.width)}" height="${formatNumber(doc.settings.height)}" fps="${formatNumber(doc.settings.frameRate)}"${masterFadeIn}${masterFadeOut}${coverAttr}${revisionAttr}>`)
   for (const track of doc.tracks) {
     const trackAttrs: string[] = [`kind="${track.kind}"`]
     if (track.id) trackAttrs.push(`id="${escapeAttr(track.id)}"`)
     if (track.language) trackAttrs.push(`lang="${escapeAttr(track.language)}"`)
     if (track.muted === true) trackAttrs.push('muted="true"')
     if (track.solo === true) trackAttrs.push('solo="true"')
+    if (track.volume !== undefined) trackAttrs.push(`volume="${formatNumber(track.volume)}"`)
+    if (track.fade?.fadeIn) trackAttrs.push(`fade-in="${formatTime(track.fade.fadeIn)}"`)
+    if (track.fade?.fadeOut) trackAttrs.push(`fade-out="${formatTime(track.fade.fadeOut)}"`)
     if (track.locked === true) trackAttrs.push('locked="true"')
     if (track.hidden === true) trackAttrs.push('hidden="true"')
     trackAttrs.push(...styleAttrPairs(track.style))

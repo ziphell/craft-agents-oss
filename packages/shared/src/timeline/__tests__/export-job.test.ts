@@ -87,6 +87,50 @@ describe('exportPlanOf', () => {
     expect(plan.overlays[0]?.src).toBe('/project/assets/pip.mp4')
   })
 
+  test('track mix, crossfades and master fade travel on the plan', () => {
+    const plan = exportPlanOf(
+      {
+        schemaVersion: 3,
+        revision: 1,
+        name: 'mix',
+        settings: { width: 640, height: 360, frameRate: 30, masterFade: { fadeIn: 0.8, fadeOut: 1.5 } },
+        tracks: [
+          {
+            id: 'audio-1',
+            kind: 'audio',
+            volume: 0.5,
+            fade: { fadeIn: 1, fadeOut: 2 },
+            clips: [
+              { id: 'a', src: 'assets/a.mp3', start: 0, in: 0, duration: 3 },
+              {
+                id: 'b',
+                src: 'assets/b.mp3',
+                start: 3,
+                in: 0,
+                duration: 3,
+                audioTransition: { kind: 'crossfade', duration: 0.8 },
+              },
+            ],
+            items: [],
+          },
+        ],
+      },
+      pathOf,
+    )
+    expect(plan.masterFade).toEqual({ fadeIn: 0.8, fadeOut: 1.5 })
+    expect(plan.clips[0]).toMatchObject({
+      volume: 0.5,
+      trackFadeIn: 1,
+      trackFadeOut: 2,
+      trackStart: 0,
+      trackEnd: 6,
+      audioFadeOut: 0.4,
+    })
+    expect(plan.clips[0]!.audioFadeIn).toBeUndefined()
+    expect(plan.clips[1]).toMatchObject({ volume: 0.5, audioFadeIn: 0.4 })
+    expect(plan.clips[1]!.audioFadeOut).toBeUndefined()
+  })
+
   test('a delivery preset overrides the output spec without touching the composition', () => {
     const plan = exportPlanOf(
       doc([

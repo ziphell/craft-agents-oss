@@ -134,6 +134,12 @@ export interface EditClip {
   /** The transition that brings this clip in from the clip immediately before it. */
   transition?: ClipTransition
   /**
+   * A sound crossfade that brings this clip's audio in from the clip immediately before it on the
+   * same track. Like the picture transition it belongs to the incoming clip and is centred on the
+   * cut; independent of `transition`, so a clip may have one, the other, or both.
+   */
+  audioTransition?: ClipAudioTransition
+  /**
    * Placement over time: the picture moves between these, instead of sitting at `transform`.
    * When present, they are the whole story — `transform`/`opacity` are ignored (and kept only so
    * turning keyframes off restores the look the clip had).
@@ -203,6 +209,10 @@ export interface EditTrack {
   muted?: boolean
   /** While anything is soloed, only soloed tracks are heard. */
   solo?: boolean
+  /** Track-level sound level, 0..1; omitted means 1. Multiplies every clip on the track. */
+  volume?: number
+  /** Seconds of fade at each end of the track's own audible span (first clip start to last end). */
+  fade?: { fadeIn: number; fadeOut: number }
   /** The panel will not move, trim or drop onto it. The agent's explicit writes still land. */
   locked?: boolean
   /**
@@ -314,10 +324,27 @@ export interface ClipTransition {
 
 const TRANSITION_KINDS = new Set<string>(Object.keys(TRANSITIONS))
 
+/** Sound transitions at a cut — the audio counterpart of `TransitionKind`. */
+export type AudioTransitionKind = 'crossfade'
+
+export const AUDIO_TRANSITIONS: Record<AudioTransitionKind, { label: string }> = {
+  crossfade: { label: '交叉淡化' },
+}
+
+export interface ClipAudioTransition {
+  kind: AudioTransitionKind
+  /** Seconds, centred on the cut: the outgoing tail and the incoming head each take half. */
+  duration: number
+}
+
+const AUDIO_TRANSITION_KINDS = new Set<string>(Object.keys(AUDIO_TRANSITIONS))
+
 export interface EditSettings {
   width: number
   height: number
   frameRate: number
+  /** Sound fade over the whole cut's duration (`fade-in` / `fade-out` on `<timeline>`). */
+  masterFade?: { fadeIn: number; fadeOut: number }
 }
 
 /** A named point on the timeline — a chapter, a cue for the person, a place to come back to. */
@@ -1199,6 +1226,19 @@ const readTransition = (raw: unknown): ClipTransition | undefined => {
   }
 }
 
+/** A sound crossfade written by hand, kept on the same terms as the picture transition. */
+const readAudioTransition = (raw: unknown): ClipAudioTransition | undefined => {
+  if (!raw || typeof raw !== 'object') return undefined
+  const value = raw as Record<string, unknown>
+  if (typeof value.kind !== 'string' || !AUDIO_TRANSITION_KINDS.has(value.kind)) return undefined
+  const duration = Number(value.duration)
+  if (!Number.isFinite(duration) || duration <= 0) return undefined
+  return {
+    kind: value.kind as AudioTransitionKind,
+    duration: Math.max(0.05, duration),
+  }
+}
+
 /** Ducking settings as the panel wrote them; a missing trigger track makes them meaningless. */
 const readDucking = (raw: unknown): DuckingSettings | undefined => {
   if (!raw || typeof raw !== 'object') return undefined
@@ -1314,10 +1354,12 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
 
   const name = typeof value.name === 'string' && value.name.trim() ? value.name : fallbackName
   const settingsValue = (value.settings ?? {}) as Record<string, unknown>
+  const masterFade = readFade(settingsValue.masterFade)
   const settings: EditSettings = {
     width: Number(settingsValue.width) > 0 ? Number(settingsValue.width) : DEFAULT_SETTINGS.width,
     height: Number(settingsValue.height) > 0 ? Number(settingsValue.height) : DEFAULT_SETTINGS.height,
     frameRate: normalizeFrameRate(settingsValue.frameRate),
+    ...(masterFade ? { masterFade } : {}),
   }
 
   const tracks: EditTrack[] = []
@@ -1376,6 +1418,9 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
                   ? { audioEffect: normalizeAudioEffect(clip.audioEffect) }
                   : {}),
                 ...(readTransition(clip.transition) ? { transition: readTransition(clip.transition) } : {}),
+                ...(readAudioTransition(clip.audioTransition)
+                  ? { audioTransition: readAudioTransition(clip.audioTransition) }
+                  : {}),
                 ...(keyframes ? { keyframes } : {}),
               }
             })
@@ -1389,6 +1434,11 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
             .filter((item): item is EditOverlay => !!item)
             .sort((left, right) => left.start - right.start)
         : []
+      // Track volume and fades belong to sound: item tracks only carry overlays.
+      const trackVolume = !isItemTrackKind(kind) && Number.isFinite(Number(candidate.volume))
+        ? Math.min(1, Math.max(0, Number(candidate.volume)))
+        : undefined
+      const trackFade = !isItemTrackKind(kind) ? readFade(candidate.fade) : undefined
       tracks.push({
         id: typeof candidate.id === 'string' ? candidate.id : `${kind}-${index + 1}`,
         kind,
@@ -1402,6 +1452,8 @@ export const normalizeDocument = (raw: unknown, fallbackName: string): EditDocum
           : {}),
         ...(candidate.muted === true ? { muted: true } : {}),
         ...(candidate.solo === true ? { solo: true } : {}),
+        ...(trackVolume !== undefined ? { volume: trackVolume } : {}),
+        ...(trackFade ? { fade: trackFade } : {}),
         ...(candidate.locked === true ? { locked: true } : {}),
         ...(candidate.hidden === true ? { hidden: true } : {}),
       })
@@ -1617,8 +1669,14 @@ export function sliceDocument(doc: EditDocument, from: number, to: number): Edit
         .map((point) => ({ ...point, time: Math.min(duration, Math.max(0, point.time)) }))
       const fadeIn = Math.max(0, (clip.fade?.fadeIn ?? 0) - head)
       const fadeOut = Math.max(0, (clip.fade?.fadeOut ?? 0) - tail)
-      const { keyframes: _keyframes, automation: _automation, transition: _transition, fade: _fade, ...rest } =
-        clip
+      const {
+        keyframes: _keyframes,
+        automation: _automation,
+        transition: _transition,
+        audioTransition: _audioTransition,
+        fade: _fade,
+        ...rest
+      } = clip
 
       return [
         {
@@ -1631,6 +1689,7 @@ export function sliceDocument(doc: EditDocument, from: number, to: number): Edit
           ...(fadeIn > 0 || fadeOut > 0 ? { fade: { fadeIn, fadeOut } } : {}),
           // A cut is only a cut while the incoming clip's own head is inside the range.
           ...(head <= 1e-9 && clip.transition ? { transition: clip.transition } : {}),
+          ...(head <= 1e-9 && clip.audioTransition ? { audioTransition: clip.audioTransition } : {}),
         },
       ]
     }),
@@ -1680,6 +1739,131 @@ export const clipGainAt = (clip: EditClip, offset: number): number => {
   const inValue = fadeIn > 0 ? Math.min(1, Math.max(0, offset / fadeIn)) : 1
   const outValue = fadeOut > 0 ? Math.min(1, Math.max(0, (clip.duration - offset) / fadeOut)) : 1
   return base * Math.min(inValue, outValue) * automationGainAt(clip.automation, offset)
+}
+
+/** Two clips are adjacent when one ends where the other starts (within frame-rounding slack). */
+const CLIP_ADJACENCY = 1e-4
+
+/** A track's own sound level, 0..1; omitted means 1. */
+export const trackVolume = (track: EditTrack): number =>
+  Math.min(1, Math.max(0, track.volume ?? 1))
+
+/** The track's own audible span on the timeline: first clip start to last clip end. */
+export function trackSoundSpan(track: EditTrack): { start: number; end: number } | null {
+  if (track.clips.length === 0) return null
+  let start = Number.POSITIVE_INFINITY
+  let end = Number.NEGATIVE_INFINITY
+  for (const clip of track.clips) {
+    start = Math.min(start, clip.start)
+    end = Math.max(end, clip.start + clip.duration)
+  }
+  return end > start ? { start, end } : null
+}
+
+/**
+ * Track-level gain at a timeline moment: the track volume times its fade envelope over the track's
+ * own span (first clip start to last clip end). Preview and export both call this.
+ */
+export function trackGainAt(
+  track: EditTrack,
+  span: { start: number; end: number } | null,
+  time: number,
+): number {
+  const base = trackVolume(track)
+  if (base === 0) return 0
+  const fadeIn = Math.max(0, track.fade?.fadeIn ?? 0)
+  const fadeOut = Math.max(0, track.fade?.fadeOut ?? 0)
+  if (fadeIn === 0 && fadeOut === 0) return base
+  const start = span?.start ?? 0
+  const end = span?.end ?? start
+  const length = Math.max(0, end - start)
+  const local = Math.min(length, Math.max(0, time - start))
+  const inValue = fadeIn > 0 ? Math.min(1, local / fadeIn) : 1
+  const outValue = fadeOut > 0 ? Math.min(1, (length - local) / fadeOut) : 1
+  return base * Math.min(inValue, outValue)
+}
+
+/**
+ * The sound-crossfade factor at a moment **inside** a clip, 0..1.
+ *
+ * A crossfade belongs to the incoming clip and is centred on the cut: the outgoing clip's tail
+ * ramps down over the last half and the incoming clip's head ramps up over the first half. The
+ * stored length is clamped to what both neighbours can hold, so a long fade never leaves a clip at
+ * partial gain when it ends.
+ */
+export function audioTransitionHalves(
+  track: EditTrack,
+  clip: EditClip,
+): { fadeIn: number; fadeOut: number } {
+  const halfFor = (incoming: EditClip, outgoing: EditClip): number => {
+    const wanted = incoming.audioTransition?.duration ?? 0
+    if (!(wanted > 0)) return 0
+    return Math.min(wanted / 2, incoming.duration, outgoing.duration)
+  }
+  let fadeIn = 0
+  if (clip.audioTransition?.kind === 'crossfade') {
+    const previous = track.clips
+      .filter(
+        (candidate) =>
+          candidate.id !== clip.id &&
+          Math.abs(candidate.start + candidate.duration - clip.start) <= CLIP_ADJACENCY,
+      )
+      .sort((left, right) => left.start - right.start)
+      .at(-1)
+    if (previous) fadeIn = halfFor(clip, previous)
+  }
+  let fadeOut = 0
+  const next = track.clips
+    .filter(
+      (candidate) =>
+        candidate.id !== clip.id &&
+        candidate.audioTransition?.kind === 'crossfade' &&
+        Math.abs(candidate.start - (clip.start + clip.duration)) <= CLIP_ADJACENCY,
+    )
+    .sort((left, right) => left.start - right.start)[0]
+  if (next) fadeOut = halfFor(next, clip)
+  return { fadeIn, fadeOut }
+}
+
+export function clipAudioTransitionAt(track: EditTrack, clip: EditClip, offset: number): number {
+  const { fadeIn, fadeOut } = audioTransitionHalves(track, clip)
+  let factor = 1
+  if (fadeIn > 0 && offset < fadeIn) factor *= Math.max(0, offset) / fadeIn
+  if (fadeOut > 0 && offset > clip.duration - fadeOut) {
+    factor *= Math.max(0, (clip.duration - offset) / fadeOut)
+  }
+  return Math.min(1, Math.max(0, factor))
+}
+
+/** Whole-cut sound fade (`settings.masterFade`) at a timeline moment. */
+export function masterFadeGainAt(settings: EditSettings, time: number, duration: number): number {
+  const fadeIn = Math.max(0, settings.masterFade?.fadeIn ?? 0)
+  const fadeOut = Math.max(0, settings.masterFade?.fadeOut ?? 0)
+  if (fadeIn === 0 && fadeOut === 0) return 1
+  const inValue = fadeIn > 0 ? Math.min(1, Math.max(0, time / fadeIn)) : 1
+  const outValue =
+    fadeOut > 0 ? Math.min(1, Math.max(0, (duration - time) / fadeOut)) : 1
+  return Math.min(inValue, outValue)
+}
+
+/**
+ * Everything that scales one clip's sound at a timeline moment: clip volume, fades and automation,
+ * its audio crossfades, the track's volume and fades, then the whole-cut fade. The one formula the
+ * panel preview, the browser preview and the exporter share.
+ */
+export function clipSoundGainAt(
+  doc: EditDocument,
+  track: EditTrack,
+  clip: EditClip,
+  time: number,
+): number {
+  const offset = time - clip.start
+  return (
+    clipGainAt(clip, offset) *
+    clipAudioTransitionAt(track, clip, offset) *
+    trackGainAt(track, trackSoundSpan(track), time) *
+    masterFadeGainAt(doc.settings, time, durationOf(doc))
+  )
 }
 
 /**
@@ -2260,6 +2444,28 @@ export const setTransition = (
 export const clearTransition = (doc: EditDocument, clipId: string): EditDocument =>
   setTransition(doc, clipId, null)
 
+/** Set (or clear, with `null`) the sound crossfade that brings a clip in from the one before it. */
+export const setAudioTransition = (
+  doc: EditDocument,
+  clipId: string,
+  transition: { kind?: AudioTransitionKind; duration: number } | null,
+): EditDocument =>
+  withClip(doc, clipId, (clip) => {
+    const { audioTransition: _previous, ...rest } = clip
+    const kind = transition?.kind ?? 'crossfade'
+    if (!transition || !AUDIO_TRANSITION_KINDS.has(kind)) return rest
+    return {
+      ...rest,
+      audioTransition: {
+        kind,
+        duration: Math.max(0.05, transition.duration),
+      },
+    }
+  })
+
+export const clearAudioTransition = (doc: EditDocument, clipId: string): EditDocument =>
+  setAudioTransition(doc, clipId, null)
+
 export interface TransitionFrame {
   kind: TransitionKind
   /** 0..1 across the window; 0.5 is the cut itself. */
@@ -2331,23 +2537,62 @@ export function transitionAt(doc: EditDocument, time: number): TransitionFrame |
   return null
 }
 
-/** Mute or solo one track. Both are decisions about sound; the picture is untouched. */
+/**
+ * Sound decisions about one track: mute, solo, its own level and its edge fades. The picture is
+ * untouched. A zero fade is stored as no fade, so the printed source stays minimal.
+ */
 export const setTrackAudio = (
   doc: EditDocument,
   trackId: string,
-  change: { muted?: boolean; solo?: boolean },
+  change: {
+    muted?: boolean
+    solo?: boolean
+    volume?: number
+    fade?: { fadeIn?: number; fadeOut?: number } | null
+  },
 ): EditDocument => ({
   ...doc,
-  tracks: doc.tracks.map((track) =>
-    track.id === trackId
-      ? {
-          ...track,
-          ...(change.muted !== undefined ? { muted: change.muted } : {}),
-          ...(change.solo !== undefined ? { solo: change.solo } : {}),
-        }
-      : track,
-  ),
+  tracks: doc.tracks.map((track) => {
+    if (track.id !== trackId) return track
+    if (isItemTrackKind(track.kind)) return track
+    let fade = track.fade
+    if (change.fade === null) fade = undefined
+    else if (change.fade !== undefined) {
+      const fadeIn = Math.max(0, change.fade.fadeIn ?? track.fade?.fadeIn ?? 0)
+      const fadeOut = Math.max(0, change.fade.fadeOut ?? track.fade?.fadeOut ?? 0)
+      fade = fadeIn > 0 || fadeOut > 0 ? { fadeIn, fadeOut } : undefined
+    }
+    const volume =
+      change.volume === undefined
+        ? track.volume
+        : Number.isFinite(change.volume)
+          ? Math.min(1, Math.max(0, change.volume))
+          : track.volume
+    const { volume: _previousVolume, fade: _previousFade, ...rest } = track
+    return {
+      ...rest,
+      ...(change.muted !== undefined ? { muted: change.muted } : {}),
+      ...(change.solo !== undefined ? { solo: change.solo } : {}),
+      ...(volume !== undefined ? { volume } : {}),
+      ...(fade ? { fade } : {}),
+    }
+  }),
 })
+
+/** Whole-cut sound fade (`settings.masterFade`); zero fades clear the field. */
+export const setMasterFade = (
+  doc: EditDocument,
+  fade: { fadeIn?: number; fadeOut?: number } | null,
+): EditDocument => {
+  const fadeIn = Math.max(0, fade?.fadeIn ?? doc.settings.masterFade?.fadeIn ?? 0)
+  const fadeOut = Math.max(0, fade?.fadeOut ?? doc.settings.masterFade?.fadeOut ?? 0)
+  const masterFade = fadeIn > 0 || fadeOut > 0 ? { fadeIn, fadeOut } : undefined
+  const { masterFade: _previous, ...settings } = doc.settings
+  return {
+    ...doc,
+    settings: { ...settings, ...(masterFade ? { masterFade } : {}) },
+  }
+}
 
 /** The track a clip is on, by clip id. */
 export const trackOfClip = (doc: EditDocument, clipId: string): EditTrack | undefined =>
@@ -2485,7 +2730,15 @@ const splitAt = (clip: EditClip, at: number): [EditClip, EditClip] | null => {
   const speed = clipSpeed(clip)
   const fadeIn = Math.min(clip.fade?.fadeIn ?? 0, offset)
   const fadeOut = Math.min(clip.fade?.fadeOut ?? 0, clip.duration - offset)
-  const { automation, fade: _fade, transition, keyframes: _keyframes, markers, ...rest } = clip
+  const {
+    automation,
+    fade: _fade,
+    transition,
+    audioTransition,
+    keyframes: _keyframes,
+    markers,
+    ...rest
+  } = clip
   // Markers are source-time, so the cut point divides them by their source moment.
   const cutSource = clip.freeze ? clip.in : clip.in + offset * speed
   const headMarkers = markers?.filter((marker) => marker.time < cutSource - 1e-9)
@@ -2529,6 +2782,7 @@ const splitAt = (clip: EditClip, at: number): [EditClip, EditClip] | null => {
       ? { automation: [...headPoints, { time: offset, value: boundary }] }
       : {}),
     ...(transition ? { transition } : {}),
+    ...(audioTransition ? { audioTransition } : {}),
     ...(headFrames ? { keyframes: headFrames } : {}),
     ...(headMarkers?.length ? { markers: headMarkers } : {}),
   }
@@ -2695,14 +2949,18 @@ export function insertFreezeFrame(
 
 export const renameDocument = (doc: EditDocument, name: string): EditDocument => ({ ...doc, name })
 
-export const setSettings = (doc: EditDocument, change: Partial<EditSettings>): EditDocument => ({
-  ...doc,
-  settings: {
-    width: Math.max(1, Math.round(change.width ?? doc.settings.width)),
-    height: Math.max(1, Math.round(change.height ?? doc.settings.height)),
-    frameRate: normalizeFrameRate(change.frameRate ?? doc.settings.frameRate),
-  },
-})
+export const setSettings = (doc: EditDocument, change: Partial<EditSettings>): EditDocument => {
+  const masterFade = change.masterFade === undefined ? doc.settings.masterFade : readFade(change.masterFade)
+  return {
+    ...doc,
+    settings: {
+      width: Math.max(1, Math.round(change.width ?? doc.settings.width)),
+      height: Math.max(1, Math.round(change.height ?? doc.settings.height)),
+      frameRate: normalizeFrameRate(change.frameRate ?? doc.settings.frameRate),
+      ...(masterFade ? { masterFade } : {}),
+    },
+  }
+}
 
 /**
  * The nearest frame boundary at `fps`.
@@ -2733,6 +2991,9 @@ export function quantizeDocument(doc: EditDocument): EditDocument {
 
   const tracks = doc.tracks.map((track) => ({
     ...track,
+    ...(track.fade
+      ? { fade: { fadeIn: Math.max(0, snap(track.fade.fadeIn)), fadeOut: Math.max(0, snap(track.fade.fadeOut)) } }
+      : {}),
     clips: track.clips.map((clip) => {
       let keyframes: TransformKeyframe[] | undefined
       if (clip.keyframes?.length) {
@@ -2755,6 +3016,9 @@ export function quantizeDocument(doc: EditDocument): EditDocument {
         ...(automation ? { automation } : {}),
         ...(clip.transition
           ? { transition: { ...clip.transition, duration: snapDuration(clip.transition.duration) } }
+          : {}),
+        ...(clip.audioTransition
+          ? { audioTransition: { ...clip.audioTransition, duration: snapDuration(clip.audioTransition.duration) } }
           : {}),
       }
     }),
@@ -2781,6 +3045,17 @@ export function quantizeDocument(doc: EditDocument): EditDocument {
 
   return {
     ...doc,
+    ...(doc.settings.masterFade
+      ? {
+          settings: {
+            ...doc.settings,
+            masterFade: {
+              fadeIn: Math.max(0, snap(doc.settings.masterFade.fadeIn)),
+              fadeOut: Math.max(0, snap(doc.settings.masterFade.fadeOut)),
+            },
+          },
+        }
+      : {}),
     tracks,
     ...(markers ? { markers } : {}),
     ...(masks ? { masks } : {}),

@@ -102,6 +102,14 @@ export interface ExportClip {
   /** Seconds of fade at each end of the clip's sound. */
   fadeIn?: number
   fadeOut?: number
+  /** Extra edge ramps from a sound crossfade (incoming head, outgoing tail). */
+  audioFadeIn?: number
+  audioFadeOut?: number
+  /** The track's own fade over its audible span, folded into this clip's mix. */
+  trackFadeIn?: number
+  trackFadeOut?: number
+  trackStart?: number
+  trackEnd?: number
   /** Volume keyframes inside the clip (ducking and hand-written automation). */
   automation?: VolumePoint[]
   /** Placement of the picture inside the composition. */
@@ -169,6 +177,8 @@ export interface ExportJob {
   motionComponents?: Record<string, MotionComponentSource>
   /** Absolute directory holding the project's font files (`<id>.ttf` / `<id>.otf`). */
   fontDirectory?: string
+  /** Whole-cut sound fade from `settings.masterFade`. */
+  masterFade?: { fadeIn: number; fadeOut: number }
 }
 
 /** Where source bytes come from and where the finished chunks go. */
@@ -494,6 +504,12 @@ export async function renderExportJob(
       volume: number
       fadeIn: number
       fadeOut: number
+      audioFadeIn: number
+      audioFadeOut: number
+      trackFadeIn: number
+      trackFadeOut: number
+      trackStart?: number
+      trackEnd?: number
       automation?: VolumePoint[]
       audioEffect?: AudioEffect
       speed: number
@@ -509,6 +525,12 @@ export async function renderExportJob(
           volume: Math.min(1, Math.max(0, clip.volume ?? 1)),
           fadeIn: Math.max(0, clip.fadeIn ?? 0),
           fadeOut: Math.max(0, clip.fadeOut ?? 0),
+          audioFadeIn: Math.max(0, clip.audioFadeIn ?? 0),
+          audioFadeOut: Math.max(0, clip.audioFadeOut ?? 0),
+          trackFadeIn: Math.max(0, clip.trackFadeIn ?? 0),
+          trackFadeOut: Math.max(0, clip.trackFadeOut ?? 0),
+          ...(clip.trackStart !== undefined ? { trackStart: clip.trackStart } : {}),
+          ...(clip.trackEnd !== undefined ? { trackEnd: clip.trackEnd } : {}),
           speed: Math.min(100, Math.max(0.1, clip.speed ?? 1)),
           ...(clip.automation?.length ? { automation: clip.automation } : {}),
           ...(clip.audioEffect ? { audioEffect: clip.audioEffect } : {}),
@@ -533,6 +555,10 @@ export async function renderExportJob(
           volume: Math.min(1, Math.max(0, overlay.volume ?? 1)),
           fadeIn: 0,
           fadeOut: 0,
+          audioFadeIn: 0,
+          audioFadeOut: 0,
+          trackFadeIn: 0,
+          trackFadeOut: 0,
           speed: 1,
         })),
     ]
@@ -593,23 +619,62 @@ export async function renderExportJob(
         if (actualPlayable <= 0.01) continue
 
         const gain = offline.createGain()
-        const levelAt = (time: number) =>
-          fadeGainAt(sound.volume, sound.duration, sound.fadeIn, sound.fadeOut, time - sound.start) *
-          automationGainAt(sound.automation, time - sound.start)
+        const masterAt = (time: number) => {
+          const fadeIn = Math.max(0, job.masterFade?.fadeIn ?? 0)
+          const fadeOut = Math.max(0, job.masterFade?.fadeOut ?? 0)
+          const inValue = fadeIn > 0 ? Math.min(1, Math.max(0, time / fadeIn)) : 1
+          const outValue = fadeOut > 0 ? Math.min(1, Math.max(0, (duration - time) / fadeOut)) : 1
+          return Math.min(inValue, outValue)
+        }
+        const levelAt = (time: number) => {
+          const local = time - sound.start
+          const clip = fadeGainAt(sound.volume, sound.duration, sound.fadeIn, sound.fadeOut, local)
+          const crossIn =
+            sound.audioFadeIn > 0 ? Math.min(1, Math.max(0, local / sound.audioFadeIn)) : 1
+          const crossOut =
+            sound.audioFadeOut > 0
+              ? Math.min(1, Math.max(0, (sound.duration - local) / sound.audioFadeOut))
+              : 1
+          const track =
+            sound.trackStart !== undefined && sound.trackEnd !== undefined
+              ? fadeGainAt(
+                  1,
+                  sound.trackEnd - sound.trackStart,
+                  sound.trackFadeIn,
+                  sound.trackFadeOut,
+                  time - sound.trackStart,
+                )
+              : 1
+          return (
+            clip *
+            Math.min(crossIn, crossOut) *
+            track *
+            masterAt(time) *
+            automationGainAt(sound.automation, local)
+          )
+        }
         gain.gain.setValueAtTime(levelAt(from), from - start)
-        // Fade edges and keyframes inside this chunk become ramp targets; a chunk boundary
-        // re-schedules the level, so the envelope is continuous across pieces.
-        if (sound.fadeIn > 0 || sound.fadeOut > 0 || sound.automation?.length) {
-          const edges = [
-            sound.start + sound.fadeIn,
-            sound.start + sound.duration - sound.fadeOut,
-            ...(sound.automation ?? []).map((point) => sound.start + point.time),
-          ]
-            .filter((time) => time > from && time < to)
-            .sort((left, right) => left - right)
-          for (const time of edges) {
-            gain.gain.linearRampToValueAtTime(levelAt(time), time - start)
-          }
+        // Fade edges, crossfades, track/master fades and keyframes inside this chunk become ramp
+        // targets; a chunk boundary re-schedules the level, so the envelope stays continuous.
+        const edges = [
+          ...(sound.fadeIn > 0 ? [sound.start + sound.fadeIn] : []),
+          ...(sound.fadeOut > 0 ? [sound.start + sound.duration - sound.fadeOut] : []),
+          ...(sound.audioFadeIn > 0 ? [sound.start + sound.audioFadeIn] : []),
+          ...(sound.audioFadeOut > 0 ? [sound.start + sound.duration - sound.audioFadeOut] : []),
+          ...(sound.trackFadeIn > 0 && sound.trackStart !== undefined
+            ? [sound.trackStart + sound.trackFadeIn]
+            : []),
+          ...(sound.trackFadeOut > 0 && sound.trackEnd !== undefined
+            ? [sound.trackEnd - sound.trackFadeOut]
+            : []),
+          ...(job.masterFade?.fadeIn ? [job.masterFade.fadeIn] : []),
+          ...(job.masterFade?.fadeOut ? [duration - job.masterFade.fadeOut] : []),
+          ...(sound.automation ?? []).map((point) => sound.start + point.time),
+        ]
+          .filter((time) => time > from && time < to)
+          .sort((left, right) => left - right)
+        for (const time of edges) {
+          gain.gain.linearRampToValueAtTime(levelAt(time), time - start)
         }
         gain.connect(offline.destination)
         const node = offline.createBufferSource()

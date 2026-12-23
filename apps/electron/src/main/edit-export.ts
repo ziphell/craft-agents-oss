@@ -362,6 +362,12 @@ async function run(job: EditExportJob): Promise<{
         muted: clip.muted,
         fadeIn: clip.fadeIn,
         fadeOut: clip.fadeOut,
+        audioFadeIn: clip.audioFadeIn,
+        audioFadeOut: clip.audioFadeOut,
+        trackFadeIn: clip.trackFadeIn,
+        trackFadeOut: clip.trackFadeOut,
+        trackStart: clip.trackStart,
+        trackEnd: clip.trackEnd,
         automation: clip.automation,
         transform: clip.transform,
         opacity: clip.opacity,
@@ -387,6 +393,7 @@ async function run(job: EditExportJob): Promise<{
       ...(job.audioOverlays ? { audioOverlays: job.audioOverlays } : {}),
       ...(job.motionComponents ? { motionComponents: job.motionComponents } : {}),
       ...(job.fontDirectory ? { fontDirectory: job.fontDirectory } : {}),
+      ...(job.masterFade ? { masterFade: job.masterFade } : {}),
     }
     jobPayload = payload
     await window.webContents.executeJavaScript('window.__render()', true)

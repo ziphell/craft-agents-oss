@@ -27,10 +27,14 @@
  */
 
 import {
-  clipGainAt,
+  audioTransitionHalves,
+  clipSoundGainAt,
   clipSpeed,
+  durationOf,
   itemsOf,
+  masterFadeGainAt,
   trackAudible,
+  trackSoundSpan,
   type EditClip,
   type EditDocument,
   type EditTrack,
@@ -101,9 +105,17 @@ const clampOffset = (offset: number, duration: number) =>
  * midpoint between two of them. Sampling the midpoint keeps the product of two ramps (a fade over
  * an automation curve) close to the real thing without evaluating the function per frame.
  */
-function clipPoints(clip: EditClip): GainPoint[] {
+function clipPoints(
+  doc: EditDocument,
+  track: EditTrack,
+  clip: EditClip,
+  docDuration: number,
+): GainPoint[] {
   const duration = clip.duration
   const times = new Set<number>([0, duration])
+  const addEdge = (local: number) => {
+    if (local > 0 && local < duration) times.add(local)
+  }
   const fadeIn = Math.max(0, clip.fade?.fadeIn ?? 0)
   const fadeOut = Math.max(0, clip.fade?.fadeOut ?? 0)
   if (fadeIn > 0 && fadeIn < duration) times.add(fadeIn)
@@ -111,22 +123,43 @@ function clipPoints(clip: EditClip): GainPoint[] {
   for (const point of clip.automation ?? []) {
     if (point.time > 0 && point.time < duration) times.add(point.time)
   }
+  // Sound crossfades, the track's own fades and the whole-cut fade all bend the same curve.
+  const crossfade = audioTransitionHalves(track, clip)
+  if (crossfade.fadeIn > 0) addEdge(crossfade.fadeIn)
+  if (crossfade.fadeOut > 0) addEdge(duration - crossfade.fadeOut)
+  const span = trackSoundSpan(track)
+  if (span && track.fade) {
+    if (track.fade.fadeIn > 0) addEdge(span.start + track.fade.fadeIn - clip.start)
+    if (track.fade.fadeOut > 0) addEdge(span.end - track.fade.fadeOut - clip.start)
+  }
+  if (doc.settings.masterFade) {
+    if (doc.settings.masterFade.fadeIn > 0) addEdge(doc.settings.masterFade.fadeIn - clip.start)
+    if (doc.settings.masterFade.fadeOut > 0) {
+      addEdge(docDuration - doc.settings.masterFade.fadeOut - clip.start)
+    }
+  }
   const sorted = [...times].sort((left, right) => left - right)
   const points: GainPoint[] = []
+  const valueAt = (time: number) => clipSoundGainAt(doc, track, clip, clip.start + time)
   for (const [index, time] of sorted.entries()) {
-    points.push({ time, value: clipGainAt(clip, time) })
+    points.push({ time, value: valueAt(time) })
     const next = sorted[index + 1]
     if (next !== undefined) {
       const mid = (time + next) / 2
-      points.push({ time: mid, value: clipGainAt(clip, mid) })
+      points.push({ time: mid, value: valueAt(mid) })
     }
   }
   return points
 }
 
 /** The envelope key: any of these changing means the written curve is stale. */
-const envelopeKey = (clip: EditClip) =>
-  `${clip.muted ? 'm' : (clip.volume ?? 1)}|${clip.fade?.fadeIn ?? 0}|${clip.fade?.fadeOut ?? 0}|${JSON.stringify(clip.automation ?? null)}`
+const envelopeKey = (
+  doc: EditDocument,
+  track: EditTrack,
+  clip: EditClip,
+  docDuration: number,
+) =>
+  `${clip.muted ? 'm' : (clip.volume ?? 1)}|${clip.fade?.fadeIn ?? 0}|${clip.fade?.fadeOut ?? 0}|${JSON.stringify(clip.automation ?? null)}|${JSON.stringify(clip.audioTransition ?? null)}|${track.volume ?? 1}|${JSON.stringify(track.fade ?? null)}|${JSON.stringify(doc.settings.masterFade ?? null)}|${docDuration}`
 
 /** A clip's timing: the source, the window, the source offset and the rate. */
 const timingKey = (clip: EditClip) =>
@@ -378,6 +411,7 @@ export class RealtimeAudioGraph {
 
   private itemsOf(doc: EditDocument): Map<string, SoundItem> {
     const items = new Map<string, SoundItem>()
+    const docDuration = durationOf(doc)
     for (const track of doc.tracks) {
       for (const clip of track.clips) {
         if (!hasSound(track, clip)) continue
@@ -391,9 +425,9 @@ export class RealtimeAudioGraph {
           speed: clipSpeed(clip),
           effect: clip.audioEffect,
           signature: timingKey(clip),
-          envelope: envelopeKey(clip),
-          points: clipPoints(clip),
-          gainAt: (offset) => clipGainAt(clip, offset),
+          envelope: envelopeKey(doc, track, clip, docDuration),
+          points: clipPoints(doc, track, clip, docDuration),
+          gainAt: (offset) => clipSoundGainAt(doc, track, clip, clip.start + offset),
         })
       }
     }
@@ -405,6 +439,21 @@ export class RealtimeAudioGraph {
       const volume = resolveOverlayVolume(overlay)
       const start = overlay.start
       const duration = overlay.duration
+      const master = (time: number) => masterFadeGainAt(doc.settings, time, docDuration)
+      const times = new Set<number>([0, duration])
+      if (doc.settings.masterFade?.fadeIn) {
+        const edge = doc.settings.masterFade.fadeIn - start
+        if (edge > 0 && edge < duration) times.add(edge)
+      }
+      if (doc.settings.masterFade?.fadeOut) {
+        const edge = docDuration - doc.settings.masterFade.fadeOut - start
+        if (edge > 0 && edge < duration) times.add(edge)
+      }
+      const sorted = [...times].sort((left, right) => left - right)
+      const points: GainPoint[] = sorted.map((time) => ({
+        time,
+        value: volume * master(start + time),
+      }))
       items.set(`overlay:${overlay.id}`, {
         key: `overlay:${overlay.id}`,
         trackId: 'overlay',
@@ -414,12 +463,9 @@ export class RealtimeAudioGraph {
         in: overlay.in ?? 0,
         speed: 1,
         signature: `${overlay.src}|${start}|${overlay.in ?? 0}|${duration}|1`,
-        envelope: `${volume}`,
-        points: [
-          { time: 0, value: volume },
-          { time: duration, value: volume },
-        ],
-        gainAt: () => volume,
+        envelope: `${volume}|${JSON.stringify(doc.settings.masterFade ?? null)}|${docDuration}`,
+        points,
+        gainAt: (offset) => volume * master(start + offset),
       })
     }
     return items

@@ -34,10 +34,12 @@ import {
   addMarker,
   addOverlay,
   addTrack,
+  AUDIO_TRANSITIONS,
   BLEND_MODES,
   isBlendMode,
   clearClipDucking,
   clearMask,
+  clearAudioTransition,
   clearTransition,
   clipSourceTime,
   clipSpeed,
@@ -94,7 +96,9 @@ import {
   setClipCrop,
   setClipKeyframes,
   setClipSpeed,
+  setAudioTransition,
   setClipTransform,
+  setMasterFade,
   addClipMarker,
   updateClipMarker,
   removeClipMarker,
@@ -114,6 +118,7 @@ import {
   TRANSITIONS,
   updateOverlay,
   setOverlayFrame,
+  type AudioTransitionKind,
   type BlendMode,
   type ClipGeneration,
   type ClipMarkerChange,
@@ -362,7 +367,8 @@ const HELP = [
   '              add_clip_take, set_clip_take, remove_clip_take, set_generation,',
   '              add_clip_marker, update_clip_marker, remove_clip_marker,',
   '              set_overlay_frame, set_mask, clear_mask',
-  '  sound       set_audio, detach_audio, set_fade, set_track_audio, set_automation,',
+  '  sound       set_audio, detach_audio, set_fade, set_track_audio, set_audio_transition,',
+  '              clear_audio_transition, set_master_fade, set_automation,',
   '              apply_ducking, clear_ducking, set_audio_effect',
   '  text        add_overlay, add_subtitles, update_overlay, move_overlay, remove_overlay,',
   '              clear_subtitles, shift_subtitles, replace_subtitle_text, dedupe_subtitles,',
@@ -375,6 +381,10 @@ const HELP = [
   '  crossfade, dip-black, dip-white, wipe-left, slide-left, zoom. A transition belongs to the',
   '  incoming clip and needs a clip on the same track ending where it starts. Its length is',
   '  clamped to the shorter of the two clips, and the reply says so when that happens.',
+  '  Sound has its own cut-level transition: `set_audio_transition { id, duration }` sets',
+  '  audio-transition="crossfade 0.5s" on the incoming clip (same-track adjacency, centred on the',
+  '  cut; the outgoing tail and incoming head each take half). `clear_audio_transition` removes it.',
+  '  A clip can carry a picture transition, a sound crossfade, or both independently.',
   '',
   '卡点 (cut on the music)',
   '  `beats --src assets/music.mp3 --clip <id> --json` reads the sound: BPM, a beat grid with',
@@ -551,8 +561,12 @@ const HELP_DETAIL = [
   'Every clip carries its own sound: `volume` (0..1) and `muted` apply to that clip alone. A video',
   'clip can hand its sound to an audio clip with `detach_audio`; the picture is then muted so the',
   'same sound is not heard twice. `fade` ({ fadeIn, fadeOut } in seconds) ramps a clip in and out.',
-  'Mute and solo belong to a track (`set_track_audio`) and affect sound only — the picture keeps',
-  'playing. A picture-in-picture overlay is silent unless it sets "muted": false.',
+  '`set_audio_transition` crossfades the cut between adjacent clips in both directions.',
+  'Mute, solo, `volume` and `fadeIn`/`fadeOut` belong to a track (`set_track_audio`): track volume',
+  'multiplies every clip on it and track fades run over the track’s own audible span (first clip',
+  'start to last clip end). `set_master_fade { fadeIn?, fadeOut? }` fades the whole mix over the',
+  'cut’s duration; 0 clears a side. All of these affect sound only — the picture keeps playing.',
+  'A picture-in-picture overlay is silent unless it sets "muted": false.',
   '',
   'Volume keyframes (`automation`) are how ducking is stored. `apply_ducking` ({ id, sourceTrackId,',
   'preset? }) analyses the trigger track and bakes the envelope onto the ducked clip (the panel’s',
@@ -725,7 +739,11 @@ const HELP_DETAIL = [
   '  { "op": "set_audio",   "id": "clip-1", "volume": 0.6, "muted": false }',
   '  { "op": "detach_audio", "id": "clip-1" }',
   '  { "op": "set_fade",    "id": "clip-1", "fadeIn": 0.5, "fadeOut": 0.8 }',
+  '  { "op": "set_audio_transition", "id": "clip-2", "kind": "crossfade", "duration": 0.6 }',
+  '  { "op": "clear_audio_transition", "id": "clip-2" }',
   '  { "op": "set_track_audio", "trackId": "audio-1", "muted": false, "solo": true }',
+  '  { "op": "set_track_audio", "trackId": "audio-1", "volume": 0.8, "fadeIn": 0.5, "fadeOut": 2 }',
+  '  { "op": "set_master_fade", "fadeIn": 0.8, "fadeOut": 1.5 }',
   '  { "op": "set_track",   "trackId": "video-1", "locked": false, "hidden": false }',
   '  { "op": "set_track",   "trackId": "caption-2", "language": "en", "style": { "fontSize": 38, "color": "#ffe066" } }',
   '  { "op": "move_track",  "trackId": "video-1", "index": 1 }',
@@ -1339,12 +1357,18 @@ function timelineSourceDiff(beforeText: string, afterText: string, context = 2):
 
 function summarize(path: string, doc: EditDocument): string {
   const fps = doc.settings.frameRate
+  const masterFade = doc.settings.masterFade
+    ? ` · master fade ${doc.settings.masterFade.fadeIn.toFixed(2)}/${doc.settings.masterFade.fadeOut.toFixed(2)}s`
+    : ''
   const lines = [
     `${cutNameOf(path)} — ${doc.name} (rev ${doc.revision})`,
-    `${doc.settings.width}×${doc.settings.height} @ ${doc.settings.frameRate}fps · ${durationOf(doc).toFixed(2)}s (${Math.round(durationOf(doc) * doc.settings.frameRate)}f) · ${clipsOf(doc).length} clip(s)`,
+    `${doc.settings.width}×${doc.settings.height} @ ${doc.settings.frameRate}fps · ${durationOf(doc).toFixed(2)}s (${Math.round(durationOf(doc) * doc.settings.frameRate)}f) · ${clipsOf(doc).length} clip(s)${masterFade}`,
   ]
   for (const track of doc.tracks) {
-    const flags = `${track.muted ? ' · muted' : ''}${track.solo ? ' · solo' : ''}${track.locked ? ' · locked' : ''}${track.hidden ? ' · hidden' : ''}`
+    const trackSound = `${track.volume !== undefined ? ` · vol ${Math.round(track.volume * 100)}%` : ''}${
+      track.fade ? ` · fade ${track.fade.fadeIn.toFixed(2)}/${track.fade.fadeOut.toFixed(2)}s` : ''
+    }`
+    const flags = `${track.muted ? ' · muted' : ''}${track.solo ? ' · solo' : ''}${trackSound}${track.locked ? ' · locked' : ''}${track.hidden ? ' · hidden' : ''}`
     lines.push(`  ${track.id} (${track.kind})${flags}`)
     for (const clip of track.clips) {
       const audio = clip.muted
@@ -1377,6 +1401,9 @@ function summarize(path: string, doc: EditDocument): string {
       const transition = clip.transition
         ? ` · transition ${Math.round(clip.transition.duration * fps)}f`
         : ''
+      const audioTransition = clip.audioTransition
+        ? ` · audio-transition ${clip.audioTransition.kind} ${Math.round(clip.audioTransition.duration * fps)}f`
+        : ''
       const blend = clip.blendMode ? ` · blend ${clip.blendMode}` : ''
       const takes = clip.takes?.length ? ` · ${clip.takes.length + 1} takes` : ''
       const generation = clip.generation
@@ -1384,7 +1411,7 @@ function summarize(path: string, doc: EditDocument): string {
         : ''
       const clipMarks = clip.markers?.length ? ` · ${clip.markers.length} marker(s)` : ''
       lines.push(
-        `    ${clip.id}  ${clip.src}  start ${clip.start.toFixed(2)}s (f${Math.round(clip.start * fps)}) · in ${clip.in.toFixed(2)}s · ${clip.duration.toFixed(2)}s (${Math.round(clip.duration * fps)}f)${audio}${fade}${automation}${ducking}${placement}${crop}${freeze}${grade}${tone}${rate}${transition}${blend}${takes}${generation}${clipMarks}`,
+        `    ${clip.id}  ${clip.src}  start ${clip.start.toFixed(2)}s (f${Math.round(clip.start * fps)}) · in ${clip.in.toFixed(2)}s · ${clip.duration.toFixed(2)}s (${Math.round(clip.duration * fps)}f)${audio}${fade}${automation}${ducking}${placement}${crop}${freeze}${grade}${tone}${rate}${transition}${audioTransition}${blend}${takes}${generation}${clipMarks}`,
       )
       for (const marker of clipMarkersOf(clip)) {
         lines.push(
@@ -1545,6 +1572,7 @@ const TIMELINE_OPS = [
   'add_overlay', 'add_subtitles', 'clear_subtitles', 'shift_subtitles', 'replace_subtitle_text', 'dedupe_subtitles', 'style_subtitles',
   'update_overlay', 'move_overlay', 'remove_overlay',
   'set_audio', 'detach_audio', 'set_fade', 'set_track_audio', 'set_track', 'remove_track', 'move_track',
+  'set_audio_transition', 'clear_audio_transition', 'set_master_fade',
   'set_automation', 'apply_ducking', 'cut_on_beats', 'clear_ducking',
   'set_transform', 'set_keyframes', 'clear_keyframes', 'set_clip_animation', 'set_crop', 'set_blend_mode', 'set_overlay_frame', 'set_mask', 'clear_mask',
   'add_clip_take', 'set_clip_take', 'remove_clip_take', 'set_generation',
@@ -1559,6 +1587,7 @@ function timelineVocabulary() {
     settings: { defaults: DEFAULT_SETTINGS, minFps: MIN_FPS, maxFps: MAX_FPS },
     tracks: { kinds: [...TRACK_KINDS], itemTrackKinds: [...ITEM_TRACK_KINDS] },
     transitions: Object.entries(TRANSITIONS).map(([kind, value]) => ({ kind, label: value.label })),
+    audioTransitions: Object.entries(AUDIO_TRANSITIONS).map(([kind, value]) => ({ kind, label: value.label })),
     blendModes: Object.keys(BLEND_MODES),
     keyframeEasings: Object.keys(KEYFRAME_EASINGS),
     clipAnimations: Object.keys(CLIP_ANIMATION_PRESETS),
@@ -1584,6 +1613,7 @@ function formatTimelineVocabulary(v: ReturnType<typeof timelineVocabulary>): str
     `settings: ${v.settings.defaults.width}×${v.settings.defaults.height} @${v.settings.defaults.frameRate}fps default; fps ${v.settings.minFps}–${v.settings.maxFps}`,
     `tracks: ${v.tracks.kinds.join(', ')} (item tracks: ${v.tracks.itemTrackKinds.join(', ')})`,
     `transitions: ${v.transitions.map((item) => item.kind).join(', ')}`,
+    `audio transitions: ${v.audioTransitions.map((item) => item.kind).join(', ')}`,
     `blend modes: ${v.blendModes.join(', ')}`,
     `keyframe easings: ${v.keyframeEasings.join(', ')}`,
     `clip animations: ${v.clipAnimations.join(', ')}`,
@@ -1933,6 +1963,23 @@ async function checkTimelineFile(file: string): Promise<TimelineCheckReport> {
           .at(-1)
         if (previous === undefined || Math.abs((previous.start + previous.duration) - clip.start) > eps) {
           add({ severity: 'warning', code: 'transition-no-predecessor', path: clipWhere, message: 'This clip has a transition but no clip on the same track ending where it starts.', hint: 'A transition belongs to the incoming clip and needs a clip immediately before it on the same track.' })
+        }
+      }
+      if (clip.audioTransition !== undefined) {
+        if (!(clip.audioTransition.kind in AUDIO_TRANSITIONS)) {
+          add({ severity: 'error', code: 'audio-transition-kind', path: clipWhere, message: `Unknown audio transition kind "${String(clip.audioTransition.kind)}".`, example: `Use one of: ${Object.keys(AUDIO_TRANSITIONS).join(', ')}` })
+        }
+        if (!(clip.audioTransition.duration > 0)) {
+          add({ severity: 'error', code: 'audio-transition-duration', path: clipWhere, message: `Audio transition duration must be greater than 0 (got ${String(clip.audioTransition.duration)}).` })
+        }
+        const previous = ordered
+          .filter((candidate) => candidate.id !== clip.id && candidate.start < clip.start + eps)
+          .sort((a, b) => (a.start + a.duration) - (b.start + b.duration))
+          .at(-1)
+        if (previous === undefined || Math.abs((previous.start + previous.duration) - clip.start) > eps) {
+          add({ severity: 'warning', code: 'audio-transition-no-predecessor', path: clipWhere, message: 'This clip has an audio transition but no clip on the same track ending where it starts.', hint: 'An audio crossfade belongs to the incoming clip and needs a clip immediately before it on the same track.' })
+        } else if (clip.audioTransition.duration > 2 * Math.min(previous.duration, clip.duration) + eps) {
+          add({ severity: 'warning', code: 'audio-transition-long', path: clipWhere, message: `Audio transition ${clip.audioTransition.duration}s is longer than twice the shorter neighbour (${(2 * Math.min(previous.duration, clip.duration)).toFixed(2)}s); the effective ramp is clamped to what both clips can hold.`, hint: 'Shorten the crossfade to at most twice the shorter clip.' })
         }
       }
     })
@@ -4207,12 +4254,36 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           const track = next.tracks.find((candidate) => candidate.id === trackId)
           if (!track) throw new Error(`no track ${trackId} in this timeline`)
           if (isItemTrackKind(track.kind)) {
-            throw new Error(`${trackId} is a ${track.kind} track; mute and solo belong to sound tracks`)
+            throw new Error(`${trackId} is a ${track.kind} track; mute, solo, volume and fades belong to sound tracks`)
           }
-          const change: { muted?: boolean; solo?: boolean } = {}
+          const change: {
+            muted?: boolean
+            solo?: boolean
+            volume?: number
+            fade?: { fadeIn?: number; fadeOut?: number }
+          } = {}
           if (typeof op.muted === 'boolean') change.muted = op.muted
           if (typeof op.solo === 'boolean') change.solo = op.solo
-          if (Object.keys(change).length === 0) throw new Error('set_track_audio needs muted or solo')
+          if (op.volume !== undefined) {
+            const value = Number(op.volume)
+            if (!Number.isFinite(value) || value < 0 || value > 1) {
+              throw new Error('set_track_audio.volume must be between 0 and 1')
+            }
+            change.volume = value
+          }
+          const fade: { fadeIn?: number; fadeOut?: number } = {}
+          for (const key of ['fadeIn', 'fadeOut'] as const) {
+            if (op[key] === undefined) continue
+            const value = Number(op[key])
+            if (!Number.isFinite(value) || value < 0) {
+              throw new Error(`set_track_audio.${key} must be >= 0`)
+            }
+            fade[key] = value
+          }
+          if (Object.keys(fade).length > 0) change.fade = fade
+          if (Object.keys(change).length === 0) {
+            throw new Error('set_track_audio needs muted, solo, volume, fadeIn or fadeOut')
+          }
           next = setTrackAudio(next, trackId, change)
           break
         }
@@ -5045,6 +5116,77 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           const id = String(op.id ?? '')
           if (!findClip(next, id)) throw new Error(`no clip ${id} in this timeline`)
           next = clearTransition(next, id)
+          break
+        }
+        case 'set_audio_transition': {
+          const id = String(op.id ?? '')
+          const clip = findClip(next, id)
+          if (!clip) throw new Error(`no clip ${id} in this timeline`)
+          const kind = String(op.kind ?? 'crossfade')
+          if (!(kind in AUDIO_TRANSITIONS)) {
+            throw new Error(
+              `unknown audio transition ${JSON.stringify(kind)} — pick one of ${Object.keys(AUDIO_TRANSITIONS).join(', ')}`,
+            )
+          }
+          const wanted = Number(op.duration ?? 0.5)
+          if (!Number.isFinite(wanted) || wanted <= 0) {
+            throw new Error('set_audio_transition.duration must be > 0 (seconds)')
+          }
+          const track = trackOfClip(next, id)
+          if (!track || isItemTrackKind(track.kind)) {
+            throw new Error(`clip ${id} is not on a clip track`)
+          }
+          const before = track.clips
+            .filter((item) => item.id !== id && Math.abs(item.start + item.duration - clip.start) <= 0.001)
+            .sort((left, right) => left.start - right.start)
+            .at(-1)
+          if (!before) {
+            const ends = track.clips
+              .filter((item) => item.id !== id)
+              .map((item) => (item.start + item.duration).toFixed(2))
+              .join(', ')
+            throw new Error(
+              `clip ${id} starts at ${clip.start.toFixed(2)}s, but no adjacent clip on ${track.id} ends there` +
+                (ends
+                  ? ` (existing ends: ${ends}s). An audio crossfade is centred on a cut, so move this clip onto one first.`
+                  : `. Put a clip before it on the same track.`),
+            )
+          }
+          // Centred on the cut: half the length sits on each side of it.
+          const limit = Math.min(clip.duration, before.duration) * 2
+          next = setAudioTransition(next, id, {
+            kind: kind as AudioTransitionKind,
+            duration: Math.min(wanted, limit),
+          })
+          const applied = findClip(next, id)?.audioTransition?.duration
+          if (applied !== undefined && Math.abs(applied - wanted) > 1e-6) {
+            notes.push(
+              `${id}: audio transition ${kind} is ${applied.toFixed(3)}s, not the requested ${wanted.toFixed(3)}s — ` +
+                `it is centred on the cut and may not be longer than twice either neighbour (${before.duration.toFixed(2)}s before, ${clip.duration.toFixed(2)}s here).`,
+            )
+          }
+          break
+        }
+        case 'clear_audio_transition': {
+          const id = String(op.id ?? '')
+          if (!findClip(next, id)) throw new Error(`no clip ${id} in this timeline`)
+          next = clearAudioTransition(next, id)
+          break
+        }
+        case 'set_master_fade': {
+          const fade: { fadeIn?: number; fadeOut?: number } = {}
+          for (const key of ['fadeIn', 'fadeOut'] as const) {
+            if (op[key] === undefined) continue
+            const value = Number(op[key])
+            if (!Number.isFinite(value) || value < 0) {
+              throw new Error(`set_master_fade.${key} must be >= 0`)
+            }
+            fade[key] = value
+          }
+          if (Object.keys(fade).length === 0) {
+            throw new Error('set_master_fade needs fadeIn or fadeOut (0 clears that side)')
+          }
+          next = setMasterFade(next, fade)
           break
         }
         case 'add_marker': {

@@ -184,6 +184,8 @@ export interface TimelineExportPageJob {
   motionComponents?: Record<string, unknown>
   /** Absolute directory holding the project's font files (`<id>.ttf` / `<id>.otf`). */
   fontDirectory?: string
+  /** Whole-cut sound fade from `settings.masterFade`. */
+  masterFade?: { fadeIn: number; fadeOut: number }
   container: 'mp4' | 'webm' | 'mp3'
   audioOnly?: boolean
 }

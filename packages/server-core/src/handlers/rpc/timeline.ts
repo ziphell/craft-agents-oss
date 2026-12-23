@@ -132,6 +132,7 @@ export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): 
         ...(typeof request.fontDirectory === 'string' && request.fontDirectory
           ? { fontDirectory: request.fontDirectory }
           : {}),
+        ...(request.masterFade ? { masterFade: request.masterFade } : {}),
       }
 
       let jobId = ''
