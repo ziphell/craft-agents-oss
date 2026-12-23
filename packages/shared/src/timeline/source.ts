@@ -74,6 +74,8 @@ import {
   type TransitionKind,
 } from './document.ts'
 import {
+  ANIMATION_EASINGS,
+  ANIMATION_LOOPS,
   TEXT_ANIMATIONS,
   TEXT_PRESETS,
   formatBackgroundStroke,
@@ -83,7 +85,10 @@ import {
   parseTextGradient,
   type OverlayBox,
   type OverlayFrame,
+  type OverlayKeyframe,
   type TextAnimation,
+  type TextAnimationEasing,
+  type TextAnimationLoop,
   type TextAnimationPreset,
   type TextStyle,
   type TextPreset,
@@ -401,9 +406,13 @@ const CLIP_ATTRS = new Set([
   'speed', 'freeze', 'crop-x', 'crop-y', 'crop-w', 'crop-h',
 ])
 const KEYFRAME_ATTRS = new Set(['at', 'easing', 'x', 'y', 'scale', 'rotate', 'border-radius', 'opacity', 'flip-x'])
+const ANIMATION_ATTRS = [
+  'animation', 'animation-in', 'animation-out', 'animation-delay', 'animation-distance',
+  'animation-easing', 'animation-loop', 'animation-loop-period', 'keyframes',
+]
 const OVERLAY_ATTRS_LIST = [
   'id', 'at', 'for', 'x', 'y', 'w', 'h', 'preset', 'opacity', 'blend', 'volume', 'muted', 'in',
-  'animation', 'animation-in', 'animation-out', 'frame-width', 'frame-color', 'frame-radius',
+  ...ANIMATION_ATTRS, 'frame-width', 'frame-color', 'frame-radius',
   ...STYLE_ATTRS,
 ]
 const CUE_ATTRS = new Set(OVERLAY_ATTRS_LIST)
@@ -411,8 +420,9 @@ const TITLE_ATTRS = new Set(OVERLAY_ATTRS_LIST)
 const MEDIA_ATTRS = new Set([...OVERLAY_ATTRS_LIST, 'src'])
 const SHAPE_ATTRS = new Set([
   'id', 'at', 'for', 'x', 'y', 'w', 'h', 'shape', 'fill', 'gradient', 'stroke', 'radius', 'rotate', 'opacity', 'blend',
+  ...ANIMATION_ATTRS,
 ])
-const MOTION_ATTRS = new Set(['id', 'component', 'version', 'at', 'for', 'in', 'x', 'y', 'w', 'h', 'opacity', 'blend', 'seed'])
+const MOTION_ATTRS = new Set(['id', 'component', 'version', 'at', 'for', 'in', 'x', 'y', 'w', 'h', 'opacity', 'blend', 'seed', ...ANIMATION_ATTRS])
 const TAKE_ATTRS = new Set(['src'])
 const CLIP_MARKER_ATTRS = new Set(['id', 'at', 'for', 'name', 'comment', 'color'])
 const GENERATION_ATTRS = new Set(['prompt', 'model', 'params', 'references'])
@@ -1142,6 +1152,156 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
     issues.push(issue)
   }
 
+  const ANIMATION_EASING_NAMES = new Set<string>(Object.keys(ANIMATION_EASINGS))
+  const ANIMATION_LOOP_NAMES = new Set<string>(Object.keys(ANIMATION_LOOPS))
+
+  /** Read animation preset/tuning attributes into a TextAnimation; issues are added, never thrown. */
+  const parseOverlayAnimation = (attrs: Record<string, string>, line: number): TextAnimation | undefined => {
+    const tuningAttrNames = ANIMATION_ATTRS.filter((name) => name !== 'keyframes')
+    if (!tuningAttrNames.some((name) => attrs[name] !== undefined)) return undefined
+    let preset: TextAnimationPreset = 'fade'
+    if (attrs.animation !== undefined && attrs.animation !== '') {
+      if (!ANIMATION_NAMES.has(attrs.animation)) {
+        add({
+          severity: 'error', code: 'unknown-animation', line,
+          message: `Unknown animation "${attrs.animation}".`,
+          hint: `Use one of: ${[...ANIMATION_NAMES].join(', ')}.`,
+          example: 'animation="fade"',
+        })
+        return undefined
+      }
+      preset = attrs.animation as TextAnimationPreset
+    }
+    const animation: TextAnimation = { preset }
+    const durationAttr = (name: 'animation-in' | 'animation-out' | 'animation-delay' | 'animation-loop-period') => {
+      const value = timeAttr(attrs, name, line)
+      if (value === undefined) return undefined
+      if (value < 0) {
+        add({ severity: 'error', code: 'out-of-range', line, message: `${name} cannot be negative.` })
+        return undefined
+      }
+      if (name === 'animation-loop-period' && (value <= 0 || value > 60)) {
+        add({ severity: 'error', code: 'out-of-range', line, message: 'animation-loop-period must be between 0 and 60 seconds.' })
+        return undefined
+      }
+      return value
+    }
+    const inDuration = durationAttr('animation-in')
+    const outDuration = durationAttr('animation-out')
+    const delay = durationAttr('animation-delay')
+    const loopPeriod = durationAttr('animation-loop-period')
+    if (inDuration !== undefined) animation.inDuration = inDuration
+    if (outDuration !== undefined) animation.outDuration = outDuration
+    if (delay !== undefined && delay > 0) animation.delay = delay
+    if (loopPeriod !== undefined) animation.loopPeriod = loopPeriod
+    if (attrs['animation-distance'] !== undefined) {
+      const distance = parseNumberOf(attrs['animation-distance'])
+      if (distance === null || distance < 0 || distance > 1) {
+        add({ severity: 'error', code: 'out-of-range', line, message: 'animation-distance must be a number between 0 and 1.', example: 'animation-distance="0.25"' })
+      } else animation.distance = distance
+    }
+    if (attrs['animation-easing'] !== undefined) {
+      if (!ANIMATION_EASING_NAMES.has(attrs['animation-easing'])) {
+        add({
+          severity: 'error', code: 'bad-animation-easing', line,
+          message: `Unknown animation easing "${attrs['animation-easing']}".`,
+          hint: `Use one of: ${[...ANIMATION_EASING_NAMES].join(', ')}.`,
+        })
+      } else animation.easing = attrs['animation-easing'] as TextAnimationEasing
+    }
+    if (attrs['animation-loop'] !== undefined) {
+      if (!ANIMATION_LOOP_NAMES.has(attrs['animation-loop'])) {
+        add({
+          severity: 'error', code: 'bad-animation-loop', line,
+          message: `Unknown animation loop "${attrs['animation-loop']}".`,
+          hint: `Use one of: ${[...ANIMATION_LOOP_NAMES].join(', ')}.`,
+        })
+      } else animation.loop = attrs['animation-loop'] as TextAnimationLoop
+    }
+    return animation
+  }
+
+  /** Read the keyframes JSON attribute ([{at, x?, y?, scale?, rotate?, opacity?, easing?}]). */
+  const parseOverlayKeyframes = (attrs: Record<string, string>, line: number): OverlayKeyframe[] | undefined => {
+    const raw = attrs.keyframes
+    if (raw === undefined || raw.trim() === '') return undefined
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(raw)
+    } catch (error) {
+      add({
+        severity: 'error', code: 'bad-overlay-keyframes', line,
+        message: `keyframes is not valid JSON: ${error instanceof Error ? error.message : String(error)}.`,
+        example: 'keyframes="[{\"at\":0,\"scale\":0.8},{\"at\":0.4,\"scale\":1,\"easing\":\"back\"}]"',
+      })
+      return undefined
+    }
+    if (!Array.isArray(parsed)) {
+      add({ severity: 'error', code: 'bad-overlay-keyframes', line, message: 'keyframes must be a JSON array of objects.' })
+      return undefined
+    }
+    if (parsed.length > 200) {
+      add({ severity: 'error', code: 'bad-overlay-keyframes', line, message: `Too many keyframes (${parsed.length} > 200).` })
+      return undefined
+    }
+    const out: OverlayKeyframe[] = []
+    const allowed = new Set(['at', 'x', 'y', 'scale', 'rotate', 'opacity', 'easing'])
+    for (let i = 0; i < parsed.length; i++) {
+      const entry = parsed[i]
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+        add({ severity: 'error', code: 'bad-overlay-keyframes', line, message: `keyframes[${i}] must be an object.` })
+        continue
+      }
+      const record = entry as Record<string, unknown>
+      for (const name of Object.keys(record)) {
+        if (!allowed.has(name)) {
+          add({ severity: 'error', code: 'bad-overlay-keyframes', line, message: `keyframes[${i}] has unknown field "${name}".` })
+        }
+      }
+      const at = record.at
+      if (typeof at !== 'number' || !Number.isFinite(at) || at < 0) {
+        add({ severity: 'error', code: 'bad-overlay-keyframes', line, message: `keyframes[${i}].at must be a number >= 0 (local seconds).` })
+        continue
+      }
+      const kf: OverlayKeyframe = { at }
+      const numeric = (name: 'x' | 'y' | 'rotate'): number | undefined => {
+        const value = record[name]
+        if (value === undefined) return undefined
+        if (typeof value !== 'number' || !Number.isFinite(value)) {
+          add({ severity: 'error', code: 'bad-overlay-keyframes', line, message: `keyframes[${i}].${name} must be a finite number.` })
+          return undefined
+        }
+        return value
+      }
+      const x = numeric('x')
+      const y = numeric('y')
+      const rotate = numeric('rotate')
+      if (x !== undefined) kf.x = x
+      if (y !== undefined) kf.y = y
+      if (rotate !== undefined) kf.rotate = Math.min(3600, Math.max(-3600, rotate))
+      if (record.scale !== undefined) {
+        const scale = record.scale
+        if (typeof scale !== 'number' || !Number.isFinite(scale) || scale < 0 || scale > 20) {
+          add({ severity: 'error', code: 'bad-overlay-keyframes', line, message: `keyframes[${i}].scale must be between 0 and 20.` })
+        } else kf.scale = scale
+      }
+      if (record.opacity !== undefined) {
+        const opacity = record.opacity
+        if (typeof opacity !== 'number' || !Number.isFinite(opacity) || opacity < 0 || opacity > 1) {
+          add({ severity: 'error', code: 'bad-overlay-keyframes', line, message: `keyframes[${i}].opacity must be between 0 and 1.` })
+        } else kf.opacity = opacity
+      }
+      if (record.easing !== undefined) {
+        if (typeof record.easing !== 'string' || !ANIMATION_EASING_NAMES.has(record.easing)) {
+          add({ severity: 'error', code: 'bad-overlay-keyframes', line, message: `keyframes[${i}].easing must be one of: ${[...ANIMATION_EASING_NAMES].join(', ')}.` })
+        } else kf.easing = record.easing as TextAnimationEasing
+      }
+      out.push(kf)
+    }
+    out.sort((left, right) => left.at - right.at)
+    return out.length > 0 ? out : undefined
+  }
+
   // ── settings ────────────────────────────────────────────────────────────────
   const rootAttrs = ast.attrs
   const settings: EditSettings = { ...DEFAULT_SETTINGS }
@@ -1612,6 +1772,8 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
         if (inPoint !== undefined && inPoint < 0) {
           add({ severity: 'error', code: 'out-of-range', line: mline, message: 'in cannot be negative.' })
         }
+        const animation = parseOverlayAnimation(attrs, mline)
+        const keyframes = parseOverlayKeyframes(attrs, mline)
 
         const declared = manifest
           ? new Map(declaredMotionParams(manifest).map((def) => [def.key, def]))
@@ -1677,6 +1839,8 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
           ...(box ? { box } : {}),
           ...(opacity !== undefined ? { opacity } : {}),
           ...(blendMode ? { blendMode } : {}),
+          ...(animation ? { animation } : {}),
+          ...(keyframes ? { keyframes } : {}),
         })
         continue
       }
@@ -2176,37 +2340,8 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
         add({ severity: 'error', code: 'out-of-range', line: oline, message: 'in cannot be negative.' })
       }
 
-      let animation: TextAnimation | undefined
-      if (attrs.animation !== undefined) {
-        if (!ANIMATION_NAMES.has(attrs.animation)) {
-          add({
-            severity: 'error', code: 'unknown-animation', line: oline,
-            message: `Unknown animation "${attrs.animation}".`,
-            hint: `Use one of: ${[...ANIMATION_NAMES].join(', ')}.`,
-            example: 'animation="fade"',
-          })
-        } else {
-          const inDuration = timeAttr(attrs, 'animation-in', oline)
-          const outDuration = timeAttr(attrs, 'animation-out', oline)
-          if (inDuration !== undefined && (inDuration < 0 || inDuration > 3)) {
-            add({ severity: 'error', code: 'out-of-range', line: oline, message: 'animation-in must be between 0 and 3 seconds.' })
-          }
-          if (outDuration !== undefined && (outDuration < 0 || outDuration > 3)) {
-            add({ severity: 'error', code: 'out-of-range', line: oline, message: 'animation-out must be between 0 and 3 seconds.' })
-          }
-          animation = {
-            preset: attrs.animation as TextAnimationPreset,
-            ...(inDuration !== undefined ? { inDuration } : {}),
-            ...(outDuration !== undefined ? { outDuration } : {}),
-          }
-        }
-      } else if (attrs['animation-in'] !== undefined || attrs['animation-out'] !== undefined) {
-        add({
-          severity: 'error', code: 'animation-preset-required', line: oline,
-          message: 'animation-in / animation-out need animation="<preset>".',
-          example: 'animation="fade" animation-in="0.4s" animation-out="0.3s"',
-        })
-      }
+      const animation = parseOverlayAnimation(attrs, oline)
+      const keyframes = parseOverlayKeyframes(attrs, oline)
 
       let frame: OverlayFrame | undefined
       if (kind === 'media' && attrs['frame-width'] !== undefined) {
@@ -2268,6 +2403,8 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
           ...(shapeRotate !== undefined ? { rotate: shapeRotate } : {}),
           ...(opacity !== undefined ? { opacity } : {}),
           ...(blendMode ? { blendMode } : {}),
+          ...(animation ? { animation } : {}),
+          ...(keyframes ? { keyframes } : {}),
         })
       } else {
         items.push({
@@ -2286,6 +2423,7 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
           ...(volume !== undefined ? { volume } : {}),
           ...(muted !== undefined ? { muted } : {}),
           ...(animation ? { animation } : {}),
+          ...(keyframes ? { keyframes } : {}),
         })
       }
     }
@@ -2628,6 +2766,23 @@ function printClip(clip: EditDocument['tracks'][number]['clips'][number], indent
 }
 
 function printOverlay(item: EditDocument['tracks'][number]['items'][number], indent: string): string[] {
+  const pushAnimationAttrs = (
+    push: (name: string, value: string | number | boolean) => void,
+    overlay: EditDocument['tracks'][number]['items'][number],
+  ) => {
+    const animation = overlay.animation
+    if (animation) {
+      push('animation', animation.preset)
+      if (animation.inDuration !== undefined) push('animation-in', formatTime(animation.inDuration))
+      if (animation.outDuration !== undefined) push('animation-out', formatTime(animation.outDuration))
+      if (animation.delay !== undefined) push('animation-delay', formatTime(animation.delay))
+      if (animation.distance !== undefined) push('animation-distance', formatNumber(animation.distance))
+      if (animation.easing !== undefined) push('animation-easing', animation.easing)
+      if (animation.loop !== undefined) push('animation-loop', animation.loop)
+      if (animation.loopPeriod !== undefined) push('animation-loop-period', formatTime(animation.loopPeriod))
+    }
+    if (overlay.keyframes && overlay.keyframes.length > 0) push('keyframes', JSON.stringify(overlay.keyframes))
+  }
   if (item.kind === 'motion') {
     const attrs: string[] = []
     const push = (name: string, value: string | number | boolean) => {
@@ -2648,6 +2803,7 @@ function printOverlay(item: EditDocument['tracks'][number]['items'][number], ind
     if (item.opacity !== undefined) push('opacity', formatNumber(item.opacity))
     if (item.blendMode) push('blend', item.blendMode)
     if (item.seed !== undefined) push('seed', formatNumber(item.seed))
+    pushAnimationAttrs(push, item)
     const open = `${indent}<motion ${attrs.join(' ')}`
     const entries = Object.entries(item.params ?? {}).sort(([left], [right]) => left.localeCompare(right))
     if (entries.length === 0) return [`${open}/>`]
@@ -2678,6 +2834,7 @@ function printOverlay(item: EditDocument['tracks'][number]['items'][number], ind
     if (item.rotate !== undefined) push('rotate', `${formatNumber(item.rotate)}deg`)
     if (item.opacity !== undefined) push('opacity', formatNumber(item.opacity))
     if (item.blendMode) push('blend', item.blendMode)
+    pushAnimationAttrs(push, item)
     return [`${indent}<shape ${attrs.join(' ')}/>`]
   }
   const tag = item.kind === 'caption' ? 'cue' : item.kind === 'text' ? 'title' : 'media'
@@ -2701,11 +2858,7 @@ function printOverlay(item: EditDocument['tracks'][number]['items'][number], ind
   if (item.blendMode) push('blend', item.blendMode)
   if (item.volume !== undefined) push('volume', formatNumber(item.volume))
   if (item.muted !== undefined) push('muted', String(item.muted))
-  if (item.animation) {
-    push('animation', item.animation.preset)
-    if (item.animation.inDuration !== undefined) push('animation-in', formatTime(item.animation.inDuration))
-    if (item.animation.outDuration !== undefined) push('animation-out', formatTime(item.animation.outDuration))
-  }
+  pushAnimationAttrs(push, item)
   if (item.frame) {
     push('frame-width', formatNumber(item.frame.width))
     push('frame-color', item.frame.color)

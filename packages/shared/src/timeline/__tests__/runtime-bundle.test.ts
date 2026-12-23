@@ -7,11 +7,12 @@ const readRuntime = (file: string) =>
   readFileSync(fileURLToPath(new URL(`../runtime/${file}`, import.meta.url)), 'utf8')
 
 /** Size budgets kept in CI so runtime bloat or an accidental Three import fails a test. */
-// Raised for the shared sound envelope (crossfade, track mix, whole-cut fade) in the preview graph.
-const RUNTIME_MAX_BYTES = 158_000
+// Raised for the shared sound envelope (crossfade, track mix, whole-cut fade) in the preview graph
+// and for overlay easing/loop/keyframe evaluation plus the builtin motion component library.
+const RUNTIME_MAX_BYTES = 200_000
 // 51 KB: the shared WebAudio preview graph + clock (decoded buffers, schedules ahead) and the
 // element fallback kept for `file://` pages, where fetch cannot decode neighbouring media.
-const RUNTIME_MAX_GZIP_BYTES = 51_000
+const RUNTIME_MAX_GZIP_BYTES = 62_000
 const THREE_MAX_BYTES = 900_000
 const THREE_MAX_GZIP_BYTES = 220_000
 

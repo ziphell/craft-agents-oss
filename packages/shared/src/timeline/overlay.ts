@@ -50,12 +50,41 @@ export const TEXT_ANIMATIONS: Record<TextAnimationPreset, { label: string }> = {
   typewriter: { label: '打字机' },
 }
 
+export type TextAnimationEasing = 'linear' | 'ease-in' | 'ease-out' | 'ease-in-out' | 'back'
+export type TextAnimationLoop = 'none' | 'pulse' | 'float' | 'sway' | 'spin'
+
 export interface TextAnimation {
   preset: TextAnimationPreset
   /** Seconds it takes to arrive; omitted means 0.4, 0 means it is there at once. */
   inDuration?: number
   /** Seconds it takes to leave; omitted means 0.3, 0 means it leaves with the cut. */
   outDuration?: number
+  /** Seconds to wait before the arrival starts; the overlay stays hidden until then. */
+  delay?: number
+  /** Curve used for arrival and leave; omitted means ease-out. */
+  easing?: TextAnimationEasing
+  /** Slide distance as a fraction of the box (0..1); omitted means 0.2. */
+  distance?: number
+  /** Continuous emphasis while the overlay is on screen. */
+  loop?: TextAnimationLoop
+  /** Seconds per loop cycle; omitted means 2. */
+  loopPeriod?: number
+}
+
+/** One overlay keyframe: local seconds from the overlay start and the state at that moment. */
+export interface OverlayKeyframe {
+  at: number
+  /** Offset as a fraction of the overlay box's width / height. */
+  x?: number
+  y?: number
+  /** Multiplier about the box centre. */
+  scale?: number
+  /** Degrees about the box centre. */
+  rotate?: number
+  /** 0..1 multiplied into the overlay opacity. */
+  opacity?: number
+  /** Curve used from this keyframe to the next; omitted means linear. */
+  easing?: TextAnimationEasing
 }
 
 /** A linear gradient: colours (and optional 0..1 stops) across a CSS-style angle. */
@@ -173,8 +202,10 @@ export interface EditOverlay {
    * worse than silence; the inspector turns it on deliberately.
    */
   muted?: boolean
-  /** Words arriving and leaving; a media overlay ignores it. */
+  /** Presence and motion preset for any overlay (shape / media / motion too); typewriter only reveals words. */
   animation?: TextAnimation
+  /** Explicit overlay timeline: offsets, scale, rotation and opacity keyed in local seconds. */
+  keyframes?: OverlayKeyframe[]
   /** Shape overlays: geometry drawn inside `box`. */
   shape?: ShapeKind
   /** Shape fill colour (overridden by `gradient` when set). */
@@ -332,67 +363,173 @@ export interface TextAnimationFrame {
   offsetY: number
   /** Scale about the box's centre. */
   scale: number
+  /** Rotation in degrees about the box's centre. */
+  rotate: number
   /** How many characters are shown — `typewriter`; the full text for every other preset. */
   visible: number
 }
 
 const easeOut = (progress: number) => 1 - Math.pow(1 - progress, 3)
 
+export const ANIMATION_EASINGS: Record<TextAnimationEasing, (progress: number) => number> = {
+  linear: (progress) => progress,
+  'ease-in': (progress) => progress * progress,
+  'ease-out': easeOut,
+  'ease-in-out': (progress) =>
+    progress < 0.5 ? 4 * progress * progress * progress : 1 - Math.pow(-2 * progress + 2, 3) / 2,
+  back: (progress) => {
+    if (progress <= 0) return 0
+    if (progress >= 1) return 1
+    const c1 = 1.70158
+    const c3 = c1 + 1
+    return 1 + c3 * Math.pow(progress - 1, 3) + c1 * Math.pow(progress - 1, 2)
+  },
+}
+
+export const ANIMATION_LOOPS: Record<TextAnimationLoop, { label: string }> = {
+  none: { label: '无' },
+  pulse: { label: '脉冲' },
+  float: { label: '漂浮' },
+  sway: { label: '摇摆' },
+  spin: { label: '旋转' },
+}
+
 /** Offsets for slide presets, as a fraction of the box — the same number preview and canvas use. */
 const SLIDE_DISTANCE = 0.2
 
+interface OverlayKeyframeState {
+  x: number
+  y: number
+  scale: number
+  rotate: number
+  opacity: number
+}
+
+/** Evaluate overlay keyframes (local seconds) with carry-forward values and per-segment easing. */
+function overlayKeyframeStateAt(overlay: EditOverlay, local: number): OverlayKeyframeState {
+  const identity: OverlayKeyframeState = { x: 0, y: 0, scale: 1, rotate: 0, opacity: 1 }
+  const list = overlay.keyframes
+  if (!list || list.length === 0) return identity
+  const frames: Array<OverlayKeyframeState & { at: number; easing: TextAnimationEasing }> = []
+  let current = identity
+  for (const key of list) {
+    current = {
+      x: key.x ?? current.x,
+      y: key.y ?? current.y,
+      scale: key.scale ?? current.scale,
+      rotate: key.rotate ?? current.rotate,
+      opacity: key.opacity ?? current.opacity,
+    }
+    frames.push({ ...current, at: key.at, easing: key.easing ?? 'linear' })
+  }
+  if (local <= frames[0].at) return frames[0]
+  const last = frames[frames.length - 1]
+  if (local >= last.at) return last
+  let index = 0
+  for (let i = 0; i < frames.length - 1; i++) {
+    if (local >= frames[i].at && local < frames[i + 1].at) {
+      index = i
+      break
+    }
+  }
+  const from = frames[index]
+  const to = frames[index + 1] ?? from
+  const span = to.at - from.at
+  const progress = span > 0 ? clamp((local - from.at) / span, 0, 1) : 1
+  const ease = ANIMATION_EASINGS[from.easing] ?? ANIMATION_EASINGS.linear
+  const t = ease(progress)
+  return {
+    x: from.x + (to.x - from.x) * t,
+    y: from.y + (to.y - from.y) * t,
+    scale: from.scale + (to.scale - from.scale) * t,
+    rotate: from.rotate + (to.rotate - from.rotate) * t,
+    opacity: from.opacity + (to.opacity - from.opacity) * t,
+  }
+}
+
 /**
- * Evaluate a text animation at a moment. Pure, so the preview (Canvas) and the exporter (Canvas)
- * cannot drift: both read this one answer.
+ * Evaluate one overlay's motion at a moment: the preset arrival/leave/loop plus any keyframes.
+ * Pure, so the preview (Canvas) and the exporter (Canvas) cannot drift: both read this one answer.
  */
 export function textAnimationAt(overlay: EditOverlay, local: number): TextAnimationFrame {
   const length = (overlay.text ?? '').length
-  const idle: TextAnimationFrame = { opacity: 1, offsetX: 0, offsetY: 0, scale: 1, visible: length }
+  const key = overlayKeyframeStateAt(overlay, local)
+  const idle: TextAnimationFrame = {
+    opacity: key.opacity,
+    offsetX: key.x,
+    offsetY: key.y,
+    scale: key.scale,
+    rotate: key.rotate,
+    visible: length,
+  }
   const animation = overlay.animation
   if (!animation) return idle
 
+  const ease = ANIMATION_EASINGS[animation.easing ?? 'ease-out'] ?? easeOut
   const inDuration = Math.max(0, animation.inDuration ?? 0.4)
   const outDuration = Math.max(0, animation.outDuration ?? 0.3)
-  const arrive = inDuration > 0 ? clamp(local / inDuration, 0, 1) : 1
+  const delay = Math.max(0, animation.delay ?? 0)
+  const arrive = local < delay ? 0 : inDuration > 0 ? clamp((local - delay) / inDuration, 0, 1) : 1
   const leave =
     outDuration > 0 ? clamp((local - (overlay.duration - outDuration)) / outDuration, 0, 1) : 0
-  const entered = easeOut(arrive)
-  const left = easeOut(leave)
-  const opacity = entered * (1 - left)
+  const entered = ease(arrive)
+  const enteredClamped = clamp(entered, 0, 1)
+  const left = clamp(ease(leave), 0, 1)
+  const opacity = enteredClamped * (1 - left)
+  const distance = clamp(animation.distance ?? SLIDE_DISTANCE, 0, 1)
+
+  let offsetX = 0
+  let offsetY = 0
+  let scale = 1
+  let rotate = 0
+  let visible = length
+  const texty = overlay.kind === 'text' || overlay.kind === 'caption'
 
   switch (animation.preset) {
     case 'fade':
-      return { ...idle, opacity }
+      break
     case 'slide-left':
-      return {
-        ...idle,
-        opacity,
-        offsetX: -SLIDE_DISTANCE * (1 - entered) - SLIDE_DISTANCE * left,
-      }
+      offsetX = -distance * (1 - entered) - distance * left
+      break
     case 'slide-right':
-      return {
-        ...idle,
-        opacity,
-        offsetX: SLIDE_DISTANCE * (1 - entered) + SLIDE_DISTANCE * left,
-      }
+      offsetX = distance * (1 - entered) + distance * left
+      break
     case 'slide-up':
-      return {
-        ...idle,
-        opacity,
-        offsetY: -SLIDE_DISTANCE * (1 - entered) - SLIDE_DISTANCE * left,
-      }
+      offsetY = -distance * (1 - entered) - distance * left
+      break
     case 'slide-down':
-      return {
-        ...idle,
-        opacity,
-        offsetY: SLIDE_DISTANCE * (1 - entered) + SLIDE_DISTANCE * left,
-      }
+      offsetY = distance * (1 - entered) + distance * left
+      break
     case 'scale':
-      return { ...idle, opacity, scale: (0.6 + 0.4 * entered) * (1 - 0.2 * left) }
+      scale = (0.6 + 0.4 * entered) * (1 - 0.2 * left)
+      break
     case 'typewriter':
-      return { ...idle, opacity: 1 - left, visible: Math.round(entered * length) }
+      // Non-text overlays have no characters to reveal; they fall back to a plain fade.
+      if (texty) visible = Math.round(enteredClamped * length)
+      break
     default:
-      return idle
+      break
+  }
+
+  const loop = animation.loop ?? 'none'
+  if (loop !== 'none' && local >= delay) {
+    const period = Math.max(0.2, animation.loopPeriod ?? 2)
+    const env = enteredClamped * (1 - left)
+    const phase = (Math.PI * 2 * Math.max(0, local - delay)) / period
+    if (loop === 'pulse') scale *= 1 + 0.06 * env * Math.sin(phase)
+    else if (loop === 'float') offsetY += 0.025 * env * Math.sin(phase)
+    else if (loop === 'sway') rotate += 3 * env * Math.sin(phase)
+    else if (loop === 'spin') rotate += 360 * ((local - delay) / period) * enteredClamped
+  }
+
+  const typeOpacity = animation.preset === 'typewriter' && texty ? 1 - left : opacity
+  return {
+    opacity: clamp(typeOpacity * key.opacity, 0, 1),
+    offsetX: offsetX + key.x,
+    offsetY: offsetY + key.y,
+    scale: scale * key.scale,
+    rotate: rotate + key.rotate,
+    visible,
   }
 }
 
@@ -607,6 +744,9 @@ function normalizeStroke(raw: unknown): TextBackgroundStroke | undefined {
   return { width: Math.min(100, width), color }
 }
 
+const ANIMATION_EASING_NAMES = new Set<string>(Object.keys(ANIMATION_EASINGS))
+const ANIMATION_LOOP_NAMES = new Set<string>(Object.keys(ANIMATION_LOOPS))
+
 /** A hand-written animation becomes a usable one, or nothing at all. */
 function normalizeAnimation(raw: unknown): TextAnimation | undefined {
   if (!raw || typeof raw !== 'object') return undefined
@@ -614,11 +754,57 @@ function normalizeAnimation(raw: unknown): TextAnimation | undefined {
   if (typeof value.preset !== 'string' || !ANIMATIONS.has(value.preset)) return undefined
   const inDuration = finite(value.inDuration)
   const outDuration = finite(value.outDuration)
+  const delay = finite(value.delay)
+  const distance = finite(value.distance)
+  const loopPeriod = finite(value.loopPeriod)
+  const easing =
+    typeof value.easing === 'string' && ANIMATION_EASING_NAMES.has(value.easing)
+      ? (value.easing as TextAnimationEasing)
+      : undefined
+  const loop =
+    typeof value.loop === 'string' && ANIMATION_LOOP_NAMES.has(value.loop)
+      ? (value.loop as TextAnimationLoop)
+      : undefined
   return {
     preset: value.preset as TextAnimationPreset,
-    ...(inDuration !== undefined && inDuration >= 0 ? { inDuration: Math.min(3, inDuration) } : {}),
-    ...(outDuration !== undefined && outDuration >= 0 ? { outDuration: Math.min(3, outDuration) } : {}),
+    ...(inDuration !== undefined && inDuration >= 0 ? { inDuration: Math.min(10, inDuration) } : {}),
+    ...(outDuration !== undefined && outDuration >= 0 ? { outDuration: Math.min(10, outDuration) } : {}),
+    ...(delay !== undefined && delay > 0 ? { delay: Math.min(30, delay) } : {}),
+    ...(easing ? { easing } : {}),
+    ...(distance !== undefined ? { distance: clamp(distance, 0, 1) } : {}),
+    ...(loop ? { loop } : {}),
+    ...(loopPeriod !== undefined ? { loopPeriod: clamp(loopPeriod, 0.2, 60) } : {}),
   }
+}
+
+/** Normalize overlay keyframes: local seconds >= 0, known fields, sorted by time. */
+function normalizeKeyframes(raw: unknown): OverlayKeyframe[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const list: OverlayKeyframe[] = []
+  for (const entry of raw.slice(0, 200)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const value = entry as Record<string, unknown>
+    const at = finite(value.at)
+    if (at === undefined || at < 0) continue
+    const kf: OverlayKeyframe = { at }
+    const x = finite(value.x)
+    const y = finite(value.y)
+    const scale = finite(value.scale)
+    const rotate = finite(value.rotate)
+    const opacity = finite(value.opacity)
+    if (x !== undefined) kf.x = x
+    if (y !== undefined) kf.y = y
+    if (scale !== undefined) kf.scale = clamp(scale, 0, 20)
+    if (rotate !== undefined) kf.rotate = clamp(rotate, -3600, 3600)
+    if (opacity !== undefined) kf.opacity = clamp(opacity, 0, 1)
+    if (typeof value.easing === 'string' && ANIMATION_EASING_NAMES.has(value.easing)) {
+      kf.easing = value.easing as TextAnimationEasing
+    }
+    list.push(kf)
+  }
+  if (list.length === 0) return undefined
+  list.sort((left, right) => left.at - right.at)
+  return list
 }
 
 function normalizeBox(raw: unknown): OverlayBox | undefined {
@@ -683,6 +869,7 @@ export function normalizeOverlay(
   const frame = normalizeFrame(value.frame)
   const style = normalizeStyle(value.style)
   const animation = normalizeAnimation(value.animation)
+  const keyframes = normalizeKeyframes(value.keyframes)
   const offset = finite(value.in)
   const opacity = finite(value.opacity)
   const blendMode = isBlendMode(value.blendMode) && value.blendMode !== 'normal' ? value.blendMode : undefined
@@ -706,6 +893,8 @@ export function normalizeOverlay(
       ...(box ? { box } : {}),
       ...(opacity !== undefined ? { opacity: clamp(opacity, 0, 1) } : {}),
       ...(blendMode ? { blendMode } : {}),
+      ...(animation ? { animation } : {}),
+      ...(keyframes ? { keyframes } : {}),
     }
   }
   if (kind === 'shape') {
@@ -732,6 +921,8 @@ export function normalizeOverlay(
       ...(rotate !== undefined ? { rotate: Math.min(360, Math.max(-360, rotate)) } : {}),
       ...(opacity !== undefined ? { opacity: clamp(opacity, 0, 1) } : {}),
       ...(blendMode ? { blendMode } : {}),
+      ...(animation ? { animation } : {}),
+      ...(keyframes ? { keyframes } : {}),
     }
   }
   return {
@@ -751,6 +942,7 @@ export function normalizeOverlay(
     ...(blendMode ? { blendMode } : {}),
     ...(volume !== undefined ? { volume: clamp(volume, 0, 1) } : {}),
     ...(typeof value.muted === 'boolean' ? { muted: value.muted } : {}),
-    ...(kind !== 'media' && animation ? { animation } : {}),
+    ...(animation ? { animation } : {}),
+    ...(keyframes ? { keyframes } : {}),
   }
 }

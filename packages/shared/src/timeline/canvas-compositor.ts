@@ -577,19 +577,19 @@ export function drawTextOverlay(
   ctx.save()
   ctx.globalAlpha = (overlay.opacity ?? 1) * animation.opacity
   ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
-  // The arrival motion is applied about the box centre, exactly as the preview does.
-  if (animation.offsetX !== 0 || animation.offsetY !== 0 || animation.scale !== 1) {
+  // Preset motion, loop and keyframes are applied about the box centre.
+  const animationRotate = (style.rotate ?? 0) + animation.rotate
+  if (
+    animation.offsetX !== 0 ||
+    animation.offsetY !== 0 ||
+    animation.scale !== 1 ||
+    animationRotate !== 0
+  ) {
     const centreX = x + width / 2
     const centreY = y + height / 2
     ctx.translate(centreX + animation.offsetX * width, centreY + animation.offsetY * height)
-    ctx.scale(animation.scale, animation.scale)
-    ctx.translate(-centreX, -centreY)
-  }
-  if (style.rotate) {
-    const centreX = x + width / 2
-    const centreY = y + height / 2
-    ctx.translate(centreX, centreY)
-    ctx.rotate((style.rotate * Math.PI) / 180)
+    if (animationRotate !== 0) ctx.rotate((animationRotate * Math.PI) / 180)
+    if (animation.scale !== 1) ctx.scale(animation.scale, animation.scale)
     ctx.translate(-centreX, -centreY)
   }
   if (vertical) {
@@ -700,13 +700,15 @@ export function drawShapeOverlay(
   ctx: CanvasRenderingContext2D,
   overlay: EditOverlay,
   canvas: { width: number; height: number },
+  local = 0,
 ): void {
   const box = overlay.box ?? { x: 0.1, y: 0.3, w: 0.8, h: 0.4 }
   const x = box.x * canvas.width
   const y = box.y * canvas.height
   const width = box.w * canvas.width
   const height = box.h * canvas.height
-  const opacity = overlay.opacity ?? 1
+  const animation = textAnimationAt(overlay, local)
+  const opacity = (overlay.opacity ?? 1) * animation.opacity
   if (!(opacity > 0) || !(width > 0) || !(height > 0)) return
   const shape = overlay.shape ?? 'rect'
   const stroke = overlay.stroke
@@ -716,13 +718,20 @@ export function drawShapeOverlay(
     : (overlay.fill ?? '#ffffff')
 
   ctx.save()
-  ctx.globalAlpha = opacity
+  ctx.globalAlpha = Math.min(1, Math.max(0, opacity))
   ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
-  if (overlay.rotate) {
+  const rotate = (overlay.rotate ?? 0) + animation.rotate
+  if (
+    animation.offsetX !== 0 ||
+    animation.offsetY !== 0 ||
+    animation.scale !== 1 ||
+    rotate !== 0
+  ) {
     const cx = x + width / 2
     const cy = y + height / 2
-    ctx.translate(cx, cy)
-    ctx.rotate((overlay.rotate * Math.PI) / 180)
+    ctx.translate(cx + animation.offsetX * width, cy + animation.offsetY * height)
+    if (rotate !== 0) ctx.rotate((rotate * Math.PI) / 180)
+    if (animation.scale !== 1) ctx.scale(animation.scale, animation.scale)
     ctx.translate(-cx, -cy)
   }
   if (shape === 'rect' || shape === 'ellipse') {
@@ -771,22 +780,41 @@ export function drawOverlayPicture(
   overlay: EditOverlay,
   canvas: { width: number; height: number },
   picture: Picture,
+  local = 0,
 ): void {
   const box = resolveOverlayBox(overlay)
   const x = box.x * canvas.width
   const y = box.y * canvas.height
   const width = box.w * canvas.width
   const height = box.h * canvas.height
+  const animation = textAnimationAt(overlay, local)
   const scale = Math.min(width / picture.width, height / picture.height)
   const drawnWidth = picture.width * scale
   const drawnHeight = picture.height * scale
   const frame = overlay.frame
   const radius = frame?.radius ? Math.min(width, height) * frame.radius : 0
-  const alpha = Math.min(1, Math.max(0, overlay.opacity ?? 1))
+  const alpha = Math.min(1, Math.max(0, (overlay.opacity ?? 1) * animation.opacity))
+  if (!(alpha > 0)) return
+  const centreX = x + width / 2
+  const centreY = y + height / 2
+  const applyAnimation = () => {
+    if (
+      animation.offsetX !== 0 ||
+      animation.offsetY !== 0 ||
+      animation.scale !== 1 ||
+      animation.rotate !== 0
+    ) {
+      ctx.translate(centreX + animation.offsetX * width, centreY + animation.offsetY * height)
+      if (animation.rotate !== 0) ctx.rotate((animation.rotate * Math.PI) / 180)
+      if (animation.scale !== 1) ctx.scale(animation.scale, animation.scale)
+      ctx.translate(-centreX, -centreY)
+    }
+  }
 
   ctx.save()
   ctx.globalAlpha = alpha
   ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
+  applyAnimation()
   if (frame) {
     // A frame implies a matte: the box is filled black behind the picture, so a 16:9 clip in a
     // square box reads as a framed window rather than a picture floating over the film.
@@ -805,6 +833,7 @@ export function drawOverlayPicture(
     ctx.save()
     ctx.globalAlpha = alpha
     ctx.globalCompositeOperation = blendModeOperation(overlay.blendMode)
+    applyAnimation()
     ctx.strokeStyle = frame.color
     ctx.lineWidth = frame.width
     roundedRect(
@@ -1228,7 +1257,7 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
       continue
     }
     if (overlay.kind === 'shape') {
-      drawShapeOverlay(ctx, overlay, canvas)
+      drawShapeOverlay(ctx, overlay, canvas, local)
       continue
     }
     if (overlay.kind === 'motion') {
@@ -1236,14 +1265,14 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
       const motionSource = motionOf(overlay, (overlay.in ?? 0) + local)
       const motionPicture = isThenable(motionSource) ? await motionSource : motionSource
       if (!motionPicture) continue
-      drawOverlayPicture(ctx, overlay, canvas, motionPicture)
+      drawOverlayPicture(ctx, overlay, canvas, motionPicture, local)
       motionPicture.release?.()
       continue
     }
     const source = overlayPictureOf(overlay, local)
     const picture = isThenable(source) ? await source : source
     if (!picture) continue
-    drawOverlayPicture(ctx, overlay, canvas, picture)
+    drawOverlayPicture(ctx, overlay, canvas, picture, local)
     picture.release?.()
   }
 }

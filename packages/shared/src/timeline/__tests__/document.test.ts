@@ -684,8 +684,62 @@ describe('overlays: subtitles, 花字 and picture-in-picture', () => {
       offsetX: 0,
       offsetY: 0,
       scale: 1,
+      rotate: 0,
       visible: 1,
     })
+  })
+
+  test('overlay animation supports delay, easing, distance, loop and keyframes on every kind', () => {
+    const shape = normalizeOverlay(
+      {
+        kind: 'shape',
+        shape: 'ellipse',
+        start: 0,
+        duration: 3,
+        animation: {
+          preset: 'slide-up',
+          inDuration: 0.5,
+          outDuration: 0.5,
+          delay: 0.5,
+          easing: 'back',
+          distance: 0.4,
+          loop: 'sway',
+          loopPeriod: 2,
+        },
+      },
+      0,
+    )!
+    expect(shape.animation?.delay).toBe(0.5)
+    expect(shape.animation?.easing).toBe('back')
+    expect(shape.animation?.distance).toBe(0.4)
+    expect(shape.animation?.loop).toBe('sway')
+    // before the delay the overlay stays hidden
+    expect(textAnimationAt(shape, 0.25).opacity).toBe(0)
+    // mid-arrival the slide offset follows the distance
+    const mid = textAnimationAt(shape, 0.75)
+    expect(Math.abs(mid.offsetY)).toBeGreaterThan(0)
+    // after entering, the loop sways the overlay
+    expect(textAnimationAt(shape, 1.5).rotate).not.toBe(0)
+
+    const keyed = normalizeOverlay(
+      {
+        kind: 'motion',
+        componentId: 'builtin/title-rise',
+        start: 0,
+        duration: 4,
+        keyframes: [
+          { at: 2, scale: 1.2, opacity: 0.5 },
+          { at: 0, scale: 0.8, opacity: 0, easing: 'ease-in-out' },
+        ],
+      },
+      0,
+    )!
+    expect(keyed.keyframes?.map((k) => k.at)).toEqual([0, 2])
+    expect(textAnimationAt(keyed, 0).scale).toBeCloseTo(0.8)
+    expect(textAnimationAt(keyed, 1).scale).toBeCloseTo(1)
+    expect(textAnimationAt(keyed, 1).opacity).toBeCloseTo(0.25)
+    expect(textAnimationAt(keyed, 2).scale).toBeCloseTo(1.2)
+    expect(textAnimationAt(keyed, 3).scale).toBeCloseTo(1.2)
   })
 
   test('a media overlay is a picture-in-picture box and needs a source', () => {
