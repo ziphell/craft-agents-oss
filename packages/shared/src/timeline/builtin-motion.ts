@@ -2110,21 +2110,1182 @@ window.CraftMotion.define({
 })
 `
 
+const CHECKLIST_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'title', label: '标题', type: 'string', default: '今日要点' },
+    { key: 'items', label: '要点（每行一条）', type: 'multiline', default: '明确目标，先完成最小闭环\n把复杂问题拆成可验证的小步骤\n每天复盘一次，记录偏差与改进' },
+    { key: 'accent', label: '主色', type: 'color', default: '#22c55e' },
+  ],
+  params: [
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 8, step: 0.1, default: 1.4 },
+    { key: 'marker', label: '标记样式', type: 'enum', options: ['check', 'number', 'dot'], default: 'check' },
+  ],
+}
+
+const CHECKLIST_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#22c55e')
+    const duration = Math.max(0.2, Number(p.duration ?? 1.4))
+    const marker = String(p.marker ?? 'check')
+    const items = []
+    const lines = String(p.items ?? '').split('\\n')
+    for (const line of lines) {
+      const t = line.trim()
+      if (!t) continue
+      items.push(t)
+      if (items.length >= 7) break
+    }
+    if (items.length === 0) return
+    const title = String(p.title ?? '')
+    const alphaIn = easeOut(clamp(time / 0.3))
+    ctx.save()
+    ctx.globalAlpha = alphaIn
+    if (title) {
+      const titleSize = Math.max(18, Math.round(H * 0.06))
+      ctx.fillStyle = accent
+      ctx.fillRect(W * 0.1, H * 0.135, Math.max(4, titleSize * 0.16), titleSize * 0.86)
+      ctx.font = '800 ' + titleSize + 'px ' + family
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(title, W * 0.1 + titleSize * 0.45, H * 0.18)
+    }
+    const listTop = H * 0.26
+    const listBottom = H * 0.88
+    const n = items.length
+    const slot = Math.min(H * 0.14, (listBottom - listTop) / n)
+    const rowH = slot * 0.82
+    const left = W * 0.1
+    const listW = W * 0.8
+    const circleR = rowH * 0.24
+    const textSize0 = Math.max(13, Math.round(Math.min(H * 0.05, rowH * 0.42)))
+    for (let i = 0; i < n; i++) {
+      const delay = i * 0.12
+      const prog = easeOut(clamp((time - delay) / 0.55))
+      if (prog <= 0) continue
+      const y = listTop + i * slot + (slot - rowH) / 2
+      const cx = left + rowH * 0.32
+      const cy = y + rowH / 2
+      ctx.save()
+      ctx.globalAlpha = alphaIn * prog
+      ctx.translate(-(1 - prog) * W * 0.04, 0)
+      ctx.fillStyle = 'rgba(255,255,255,0.06)'
+      ctx.beginPath()
+      ctx.roundRect(left, y, listW, rowH, rowH * 0.24)
+      ctx.fill()
+      ctx.lineWidth = Math.max(1, rowH * 0.015)
+      ctx.strokeStyle = 'rgba(255,255,255,0.1)'
+      ctx.stroke()
+      ctx.fillStyle = indicatorColor(marker, accent, i)
+      ctx.beginPath()
+      ctx.arc(cx, cy, circleR, 0, Math.PI * 2)
+      ctx.fill()
+      if (marker === 'check') {
+        const checkProg = clamp((time - delay - 0.15) / 0.35)
+        ctx.save()
+        ctx.strokeStyle = '#0b1220'
+        ctx.lineWidth = Math.max(2, circleR * 0.22)
+        ctx.lineCap = 'round'
+        ctx.lineJoin = 'round'
+        const x1 = cx - circleR * 0.42
+        const y1 = cy + circleR * 0.02
+        const x2 = cx - circleR * 0.08
+        const y2 = cy + circleR * 0.34
+        const x3 = cx + circleR * 0.46
+        const y3 = cy - circleR * 0.34
+        ctx.beginPath()
+        ctx.moveTo(x1, y1)
+        ctx.lineTo(x2, y2)
+        if (checkProg > 0.35) {
+          const t2 = (checkProg - 0.35) / 0.65
+          ctx.lineTo(x2 + (x3 - x2) * t2, y2 + (y3 - y2) * t2)
+        }
+        ctx.stroke()
+        ctx.restore()
+      } else if (marker === 'number') {
+        ctx.font = '800 ' + Math.round(circleR * 1.15) + 'px ' + family
+        ctx.fillStyle = '#0b1220'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(String(i + 1), cx, cy)
+      }
+      const textX = left + rowH * 0.72
+      const maxTextW = left + listW - rowH * 0.25 - textX
+      let ts = textSize0
+      ctx.font = '600 ' + ts + 'px ' + family
+      while (ts > 11 && ctx.measureText(items[i]).width > maxTextW) {
+        ts = Math.round(ts * 0.93)
+        ctx.font = '600 ' + ts + 'px ' + family
+      }
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(items[i], textX, cy)
+      ctx.restore()
+    }
+    ctx.restore()
+    function indicatorColor(m, color, index) {
+      if (m === 'dot') return index % 2 === 0 ? color : 'rgba(255,255,255,0.85)'
+      return color
+    }
+  },
+  dispose() {},
+})
+`
+
+const QUOTE_CARD_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'quote', label: '金句内容', type: 'multiline', default: '真正限制你的，\n从来不是工具，\n而是想象力。' },
+    { key: 'author', label: '署名', type: 'string', default: '— 每日一句' },
+    { key: 'accent', label: '主色', type: 'color', default: '#a78bfa' },
+  ],
+  params: [
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 8, step: 0.1, default: 1.5 },
+    { key: 'align', label: '对齐', type: 'enum', options: ['left', 'center'], default: 'left' },
+  ],
+}
+
+const QUOTE_CARD_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#a78bfa')
+    const duration = Math.max(0.2, Number(p.duration ?? 1.5))
+    const align = String(p.align ?? 'left')
+    const quote = String(p.quote ?? '').trim()
+    if (!quote) return
+    const author = String(p.author ?? '').trim()
+    const isWordChar = function (code) {
+      return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95 || code === 39 || code === 45
+    }
+    const tokens = []
+    let pos = 0
+    while (pos < quote.length) {
+      const code = quote.charCodeAt(pos)
+      if (code === 10 || code === 13) { tokens.push({ text: '', newline: true }); pos += 1; continue }
+      if (code === 32 || code === 9) { tokens.push({ text: ' ', space: true }); pos += 1; continue }
+      if (isWordChar(code)) {
+        let j = pos + 1
+        while (j < quote.length && isWordChar(quote.charCodeAt(j))) j += 1
+        tokens.push({ text: quote.slice(pos, j), space: false })
+        pos = j
+        continue
+      }
+      tokens.push({ text: quote[pos], space: false })
+      pos += 1
+    }
+    const panelW = W * 0.78
+    const maxTextW = panelW - W * 0.16
+    let size = Math.max(20, Math.round(Math.min(H * 0.085, W * 0.055)))
+    let lines = []
+    for (let attempt = 0; attempt < 22; attempt++) {
+      ctx.font = '700 ' + size + 'px ' + family
+      lines = [[]]
+      let lineW = 0
+      for (const tok of tokens) {
+        if (tok.newline) {
+          if (lines[lines.length - 1].length > 0) lines.push([])
+          lineW = 0
+          continue
+        }
+        tok.width = ctx.measureText(tok.text).width
+        if (tok.space && lines[lines.length - 1].length === 0) continue
+        const isPunct = !tok.space && tok.text.length === 1 && '，。！？、；：,.!?;:”’.'.indexOf(tok.text) >= 0
+        if (!tok.space && lineW > 0 && lineW + tok.width > maxTextW && !isPunct) {
+          lines.push([])
+          lineW = 0
+        }
+        if (tok.space && lineW === 0) continue
+        lines[lines.length - 1].push(tok)
+        lineW += tok.width
+      }
+      lines = lines.filter(function (line) { return line.length > 0 })
+      for (const line of lines) {
+        while (line.length > 0 && line[line.length - 1].space) line.pop()
+      }
+      if (lines.length <= 4 && size <= H * 0.09) break
+      if (size <= Math.max(16, H * 0.04)) break
+      size = Math.round(size * 0.93)
+    }
+    if (lines.length === 0) return
+    const lineH = size * 1.35
+    const quoteGlyphSize = Math.max(36, Math.round(H * 0.16))
+    const authorSize = Math.max(13, Math.round(H * 0.038))
+    const padX = W * 0.06
+    const padTop = H * 0.1
+    const padBottom = H * 0.06
+    const blockH = lines.length * lineH
+    const authorH = author ? authorSize * 2.2 : 0
+    const panelH = padTop + blockH + authorH + padBottom
+    const panelX = (W - panelW) / 2
+    const panelY = (H - panelH) / 2
+    const alphaIn = easeOut(clamp(time / 0.35))
+    ctx.save()
+    ctx.globalAlpha = alphaIn
+    ctx.translate(0, (1 - alphaIn) * H * 0.02)
+    ctx.shadowColor = 'rgba(0,0,0,0.35)'
+    ctx.shadowBlur = H * 0.04
+    ctx.fillStyle = 'rgba(17,24,39,0.72)'
+    ctx.beginPath()
+    ctx.roundRect(panelX, panelY, panelW, panelH, H * 0.035)
+    ctx.fill()
+    ctx.shadowColor = 'transparent'
+    ctx.shadowBlur = 0
+    ctx.lineWidth = Math.max(1.5, H * 0.002)
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)'
+    ctx.stroke()
+    const glow = ctx.createLinearGradient(panelX, panelY, panelX + panelW, panelY + panelH)
+    glow.addColorStop(0, accent)
+    glow.addColorStop(1, 'rgba(0,0,0,0)')
+    ctx.save()
+    ctx.beginPath()
+    ctx.roundRect(panelX, panelY, panelW, panelH, H * 0.035)
+    ctx.clip()
+    ctx.globalAlpha = alphaIn * 0.22
+    ctx.fillStyle = glow
+    ctx.fillRect(panelX, panelY, panelW * 0.5, panelH * 0.5)
+    ctx.restore()
+    ctx.save()
+    ctx.globalAlpha = alphaIn * 0.9
+    ctx.font = '800 ' + quoteGlyphSize + 'px ' + family
+    ctx.fillStyle = accent
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'top'
+    ctx.fillText('“', panelX + padX - quoteGlyphSize * 0.08, panelY + padTop - quoteGlyphSize * 0.38)
+    ctx.restore()
+    ctx.textBaseline = 'middle'
+    const textStartY = panelY + padTop + quoteGlyphSize * 0.25
+    for (let li = 0; li < lines.length; li++) {
+      const line = lines[li]
+      const lp = easeOut(clamp((time - 0.18 - li * 0.11) / Math.max(0.25, duration * 0.45)))
+      if (lp <= 0) continue
+      let lineW = 0
+      for (const tok of line) lineW += tok.width
+      let x = align === 'center' ? panelX + (panelW - lineW) / 2 : panelX + padX
+      const cy = textStartY + li * lineH + lineH / 2 + (1 - lp) * size * 0.45
+      ctx.save()
+      ctx.globalAlpha = alphaIn * lp
+      ctx.font = '700 ' + size + 'px ' + family
+      ctx.textAlign = 'left'
+      ctx.fillStyle = '#ffffff'
+      for (const tok of line) {
+        ctx.fillText(tok.text, x, cy)
+        x += tok.width
+      }
+      ctx.restore()
+    }
+    if (author) {
+      const ap = easeOut(clamp((time - duration * 0.65) / Math.max(0.25, duration * 0.35)))
+      if (ap > 0) {
+        const ay = panelY + padTop + quoteGlyphSize * 0.25 + blockH + authorSize * 1.15
+        ctx.save()
+        ctx.globalAlpha = alphaIn * ap
+        const lineW2 = Math.min(panelW * 0.14, W * 0.06) * ap
+        ctx.fillStyle = accent
+        ctx.beginPath()
+        ctx.roundRect(panelX + padX, ay - authorSize * 0.58, lineW2, Math.max(2, H * 0.004), 2)
+        ctx.fill()
+        ctx.font = '500 ' + authorSize + 'px ' + family
+        ctx.fillStyle = 'rgba(255,255,255,0.78)'
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(author, panelX + padX + lineW2 + authorSize * 0.6, ay - authorSize * 0.5)
+        ctx.restore()
+      }
+    }
+    ctx.restore()
+  },
+  dispose() {},
+})
+`
+
+const ANNOTATION_CALLOUT_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'label', label: '标注文字', type: 'string', default: '看这里' },
+    { key: 'accent', label: '主色', type: 'color', default: '#f59e0b' },
+  ],
+  params: [
+    { key: 'targetX', label: '目标 X（0-1）', type: 'number', min: 0, max: 1, step: 0.01, default: 0.5 },
+    { key: 'targetY', label: '目标 Y（0-1）', type: 'number', min: 0, max: 1, step: 0.01, default: 0.4 },
+    { key: 'size', label: '圈的大小', type: 'number', min: 0.5, max: 2, step: 0.1, default: 1 },
+  ],
+}
+
+const ANNOTATION_CALLOUT_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    const back = function (t) {
+      if (t <= 0) return 0
+      if (t >= 1) return 1
+      const c1 = 1.70158
+      const c3 = c1 + 1
+      return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2)
+    }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#f59e0b')
+    const label = String(p.label ?? '').trim()
+    const tx = W * clamp(Number(p.targetX ?? 0.5))
+    const ty = H * clamp(Number(p.targetY ?? 0.4))
+    const unit = Math.min(W, H)
+    const R = unit * 0.085 * Math.max(0.5, Number(p.size ?? 1))
+    const enter = clamp(time / 0.5)
+    const ringScale = 0.55 + 0.45 * back(enter)
+    ctx.save()
+    ctx.globalAlpha = easeOut(clamp(time / 0.25))
+    ctx.strokeStyle = accent
+    ctx.lineWidth = Math.max(3, unit * 0.009)
+    ctx.shadowColor = accent
+    ctx.shadowBlur = unit * 0.02
+    ctx.beginPath()
+    ctx.arc(tx, ty, R * ringScale, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.shadowBlur = 0
+    if (time > 0.5) {
+      const pulse = ((time - 0.5) % 1.3) / 1.3
+      ctx.globalAlpha = easeOut(clamp(time / 0.3)) * (1 - pulse) * 0.55
+      ctx.lineWidth = Math.max(2, unit * 0.006)
+      ctx.beginPath()
+      ctx.arc(tx, ty, R * (1 + 0.35 * pulse), 0, Math.PI * 2)
+      ctx.stroke()
+    }
+    ctx.restore()
+    if (label) {
+      const labelSize = Math.max(15, Math.round(unit * 0.046))
+      ctx.font = '700 ' + labelSize + 'px ' + family
+      const padX = labelSize * 0.75
+      const padY = labelSize * 0.42
+      const pillW = ctx.measureText(label).width + padX * 2
+      const pillH = labelSize + padY * 2
+      const goRight = tx < W * 0.56
+      const goDown = ty < H * 0.55
+      let px = goRight ? tx + R * 1.35 : tx - R * 1.35 - pillW
+      let py = goDown ? ty + R * 0.9 : ty - R * 0.9 - pillH
+      px = Math.max(W * 0.04, Math.min(W * 0.96 - pillW, px))
+      py = Math.max(H * 0.06, Math.min(H * 0.94 - pillH, py))
+      const pillCx = px + pillW / 2
+      const pillCy = py + pillH / 2
+      const edgeX = px + (goRight ? 0 : pillW)
+      const edgeY = py + (goDown ? 0 : pillH)
+      const ang = Math.atan2(ty - edgeY, tx - edgeX)
+      const startX = edgeX + Math.cos(ang) * Math.min(10, pillH * 0.18)
+      const startY = edgeY + Math.sin(ang) * Math.min(10, pillH * 0.18)
+      const endX = tx - Math.cos(ang) * (R + labelSize * 0.25)
+      const endY = ty - Math.sin(ang) * (R + labelSize * 0.25)
+      const lineProg = easeOut(clamp((time - 0.3) / 0.5))
+      if (lineProg > 0) {
+        ctx.save()
+        ctx.strokeStyle = accent
+        ctx.fillStyle = accent
+        ctx.lineWidth = Math.max(2.5, labelSize * 0.14)
+        ctx.lineCap = 'round'
+        ctx.beginPath()
+        ctx.moveTo(startX, startY)
+        ctx.lineTo(startX + (endX - startX) * lineProg, startY + (endY - startY) * lineProg)
+        ctx.stroke()
+        if (lineProg > 0.75) {
+          const ah = labelSize * 0.62
+          const drawAng = Math.atan2(endY - startY, endX - startX)
+          ctx.beginPath()
+          ctx.moveTo(endX, endY)
+          ctx.lineTo(endX - Math.cos(drawAng - 0.45) * ah, endY - Math.sin(drawAng - 0.45) * ah)
+          ctx.lineTo(endX - Math.cos(drawAng + 0.45) * ah, endY - Math.sin(drawAng + 0.45) * ah)
+          ctx.closePath()
+          ctx.fill()
+        }
+        ctx.restore()
+      }
+      const pillProg = easeOut(clamp((time - 0.45) / 0.4))
+      if (pillProg > 0) {
+        ctx.save()
+        ctx.globalAlpha = pillProg
+        ctx.translate(0, (1 - pillProg) * labelSize * 0.5)
+        ctx.fillStyle = accent
+        ctx.beginPath()
+        ctx.roundRect(px, py, pillW, pillH, pillH * 0.3)
+        ctx.fill()
+        ctx.font = '700 ' + labelSize + 'px ' + family
+        ctx.fillStyle = '#111827'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(label, pillCx, pillCy + labelSize * 0.04)
+        ctx.restore()
+      }
+    }
+  },
+  dispose() {},
+})
+`
+
+const WAVEFORM_VISUALIZER_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 5,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'title', label: '标题（可空）', type: 'string', default: '正在播放' },
+    { key: 'accent', label: '主色', type: 'color', default: '#a78bfa' },
+  ],
+  params: [
+    { key: 'bars', label: '柱数量', type: 'number', min: 16, max: 64, step: 4, default: 36 },
+    { key: 'style', label: '样式', type: 'enum', options: ['bars', 'mirror', 'circle'], default: 'bars' },
+  ],
+}
+
+const WAVEFORM_VISUALIZER_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#a78bfa')
+    const style = String(p.style ?? 'bars')
+    const count = Math.max(8, Math.min(64, Math.round(Number(p.bars ?? 36))))
+    const title = String(p.title ?? '').trim()
+    const alphaIn = easeOut(clamp(time / 0.4))
+    const hash = function (n) {
+      let x = Math.imul((n + 1) >>> 0, 2654435761) >>> 0
+      x ^= x >>> 16
+      x = Math.imul(x, 2246822519) >>> 0
+      x ^= x >>> 13
+      x = Math.imul(x, 3266489917) >>> 0
+      x ^= x >>> 16
+      return (x >>> 0) / 4294967296
+    }
+    const levelAt = function (i, t) {
+      const ph = hash(i) * 6.283
+      const a = 0.5 + 0.5 * Math.sin(t * 2.3 + i * 0.42 + ph * 0.3)
+      const b = 0.5 + 0.5 * Math.sin(t * 3.7 + i * 0.77 + ph)
+      const c = 0.5 + 0.5 * Math.sin(t * 1.1 + ph * 2.1)
+      return clamp(0.16 + 0.55 * a * (0.45 + 0.55 * b) + 0.2 * c)
+    }
+    ctx.save()
+    ctx.globalAlpha = alphaIn
+    if (style === 'circle') {
+      const cx = W / 2
+      const cy = H * 0.46
+      const R = Math.min(W, H) * 0.22
+      for (let i = 0; i < count; i++) {
+        const ang = (i / count) * Math.PI * 2 - Math.PI / 2
+        const lv = levelAt(i, time)
+        const len = R * (0.18 + lv * 0.55)
+        const r0 = R
+        const r1 = R + len
+        const x0 = cx + Math.cos(ang) * r0
+        const y0 = cy + Math.sin(ang) * r0
+        const x1 = cx + Math.cos(ang) * r1
+        const y1 = cy + Math.sin(ang) * r1
+        ctx.strokeStyle = accent
+        ctx.globalAlpha = alphaIn * (0.35 + 0.65 * lv)
+        ctx.lineWidth = Math.max(3, R * 0.035)
+        ctx.lineCap = 'round'
+        ctx.beginPath()
+        ctx.moveTo(x0, y0)
+        ctx.lineTo(x1, y1)
+        ctx.stroke()
+      }
+      ctx.globalAlpha = alphaIn
+      ctx.lineWidth = Math.max(2, R * 0.022)
+      ctx.strokeStyle = accent
+      ctx.beginPath()
+      ctx.arc(cx, cy, R * 0.84, 0, Math.PI * 2)
+      ctx.stroke()
+      const pulse = 0.85 + 0.15 * Math.sin(time * 3.1)
+      ctx.fillStyle = accent
+      ctx.beginPath()
+      ctx.arc(cx, cy, R * 0.16 * pulse, 0, Math.PI * 2)
+      ctx.fill()
+      if (title) {
+        const ts = Math.max(14, Math.round(H * 0.042))
+        ctx.font = '600 ' + ts + 'px ' + family
+        ctx.fillStyle = 'rgba(255,255,255,0.82)'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(title, cx, cy + R * 1.92)
+      }
+    } else {
+      const left = W * 0.1
+      const right = W * 0.9
+      const areaW = right - left
+      const cy = style === 'mirror' ? H * 0.55 : H * 0.52
+      const maxH = H * 0.34
+      const step = areaW / count
+      const barW = Math.max(2, step * 0.58)
+      const hs = String(accent).replace('#', '')
+      const fullHex = hs.length === 3 ? hs.split('').map(function (c) { return c + c }).join('') : hs
+      const cn = parseInt(fullHex, 16)
+      const rgb = isFinite(cn) && fullHex.length === 6 ? [(cn >> 16) & 255, (cn >> 8) & 255, cn & 255] : [167, 139, 250]
+      const accentSoft = 'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',0.32)'
+      for (let i = 0; i < count; i++) {
+        const lv = levelAt(i, time)
+        const h = Math.max(4, maxH * lv)
+        const x = left + i * step + (step - barW) / 2
+        const grad = ctx.createLinearGradient(0, cy - h, 0, cy + (style === 'mirror' ? h : 0))
+        grad.addColorStop(0, accent)
+        grad.addColorStop(1, accentSoft)
+        ctx.fillStyle = grad
+        ctx.globalAlpha = alphaIn * (0.55 + 0.45 * lv)
+        ctx.beginPath()
+        if (style === 'mirror') {
+          ctx.roundRect(x, cy - h, barW, h * 2, barW / 2)
+        } else {
+          ctx.roundRect(x, cy - h, barW, h, barW / 2)
+        }
+        ctx.fill()
+      }
+      if (title) {
+        const ts = Math.max(14, Math.round(H * 0.042))
+        ctx.globalAlpha = alphaIn
+        ctx.font = '600 ' + ts + 'px ' + family
+        ctx.fillStyle = 'rgba(255,255,255,0.78)'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(title, W / 2, H * 0.86)
+      }
+    }
+    ctx.restore()
+  },
+  dispose() {},
+})
+`
+
+const DONUT_CHART_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'title', label: '标题', type: 'string', default: '渠道占比' },
+    { key: 'data', label: '数据（每行 标签|数值）', type: 'multiline', default: '自然流量|45\n搜索|30\n社交媒体|25' },
+    { key: 'unit', label: '单位', type: 'string', default: '%' },
+    { key: 'centerLabel', label: '中心说明', type: 'string', default: '总计' },
+    { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
+  ],
+  params: [
+    { key: 'duration', label: '绘制时长（秒）', type: 'number', min: 0.3, max: 8, step: 0.1, default: 1.4 },
+    { key: 'thickness', label: '环厚度', type: 'number', min: 0.15, max: 0.45, step: 0.05, default: 0.28 },
+  ],
+}
+
+const DONUT_CHART_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#38bdf8')
+    const unit = String(p.unit ?? '')
+    const centerLabel = String(p.centerLabel ?? '')
+    const duration = Math.max(0.2, Number(p.duration ?? 1.4))
+    const thickness = clamp(Number(p.thickness ?? 0.28))
+    const toNum = function (raw) {
+      let s = ''
+      const str = String(raw ?? '')
+      for (let i = 0; i < str.length; i++) {
+        const c = str[i]
+        if ((c >= '0' && c <= '9') || c === '.' || c === '-') s += c
+      }
+      const n = Number(s)
+      return isFinite(n) ? Math.max(0, n) : 0
+    }
+    const rows = []
+    const lines = String(p.data ?? '').split('\\n')
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      const sep = trimmed.indexOf('|')
+      const label = sep >= 0 ? trimmed.slice(0, sep).trim() : trimmed
+      const value = sep >= 0 ? toNum(trimmed.slice(sep + 1)) : toNum(trimmed)
+      rows.push({ label: label, value: value })
+      if (rows.length >= 8) break
+    }
+    if (rows.length === 0) return
+    let total = 0
+    for (const r of rows) total += r.value
+    if (total <= 0) total = 1
+    const palette = [accent, '#f59e0b', '#a78bfa', '#34d399', '#fb7185', '#fde047', '#60a5fa', '#f472b6']
+    const alphaIn = easeOut(clamp(time / 0.35))
+    const prog = easeOut(clamp(time / duration))
+    const title = String(p.title ?? '')
+    const portrait = H > W * 1.15
+    ctx.save()
+    ctx.globalAlpha = alphaIn
+    const titleSize = Math.max(18, Math.round(H * 0.055))
+    ctx.font = '800 ' + titleSize + 'px ' + family
+    ctx.fillStyle = '#ffffff'
+    ctx.textBaseline = 'middle'
+    ctx.textAlign = portrait ? 'center' : 'left'
+    if (title) ctx.fillText(title, portrait ? W / 2 : W * 0.1, H * 0.15)
+    const cx = portrait ? W / 2 : W * 0.33
+    const cy = portrait ? H * 0.39 : H * 0.52
+    const R = Math.min(W * (portrait ? 0.2 : 0.16), H * 0.25)
+    const ringW = R * thickness
+    const ringR = R - ringW / 2
+    const holeR = ringR - ringW / 2
+    ctx.lineWidth = ringW
+    ctx.lineCap = 'butt'
+    ctx.strokeStyle = 'rgba(255,255,255,0.1)'
+    ctx.beginPath()
+    ctx.arc(cx, cy, ringR, 0, Math.PI * 2)
+    ctx.stroke()
+    const gap = rows.length > 1 ? 0.018 : 0
+    let start = -Math.PI / 2
+    const totalSweep = Math.PI * 2 * prog
+    let remaining = totalSweep
+    for (let i = 0; i < rows.length; i++) {
+      const frac = rows[i].value / total
+      const full = frac * Math.PI * 2
+      const draw = Math.max(0, Math.min(remaining, full))
+      if (draw <= 0.0001) break
+      const a0 = start + gap / 2
+      const a1 = start + Math.max(0.001, draw - gap / 2)
+      ctx.strokeStyle = palette[i % palette.length]
+      ctx.beginPath()
+      ctx.arc(cx, cy, ringR, a0, a1)
+      ctx.stroke()
+      remaining -= full
+      start += full
+    }
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    const centerBig = Math.round(total * prog) + unit
+    const maxCenterW = holeR * 1.55
+    let bigSize = Math.max(14, Math.round(holeR * 0.62))
+    ctx.font = '800 ' + bigSize + 'px ' + family
+    while (bigSize > 10 && ctx.measureText(centerBig).width > maxCenterW) {
+      bigSize = Math.round(bigSize * 0.92)
+      ctx.font = '800 ' + bigSize + 'px ' + family
+    }
+    const labSize = centerLabel ? Math.max(10, Math.round(holeR * 0.24)) : 0
+    const blockH = bigSize + (centerLabel ? labSize * 1.3 : 0)
+    const bigY = cy - blockH / 2 + bigSize * 0.5
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(centerBig, cx, bigY)
+    if (centerLabel) {
+      ctx.font = '500 ' + labSize + 'px ' + family
+      ctx.fillStyle = 'rgba(255,255,255,0.65)'
+      ctx.fillText(centerLabel, cx, bigY + bigSize * 0.5 + labSize * 0.6)
+    }
+    const legendTop = portrait ? H * 0.58 : cy - (rows.length * Math.min(H * 0.085, 56)) / 2
+    const legendX = portrait ? W * 0.16 : W * 0.58
+    const legendW = portrait ? W * 0.68 : W * 0.34
+    const legendRow = Math.min(H * 0.085, 56)
+    const legendText = Math.max(12, Math.round(Math.min(H * 0.042, legendRow * 0.52)))
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]
+      const rp = easeOut(clamp((time - 0.15 - i * 0.06) / 0.5))
+      if (rp <= 0) continue
+      const ly = legendTop + i * legendRow + legendRow / 2
+      const share = Math.round((row.value / total) * 100 * rp)
+      ctx.save()
+      ctx.globalAlpha = alphaIn * rp
+      ctx.fillStyle = palette[i % palette.length]
+      ctx.beginPath()
+      ctx.roundRect(legendX, ly - legendRow * 0.16, legendText * 0.55, legendRow * 0.32, legendText * 0.12)
+      ctx.fill()
+      ctx.font = '500 ' + legendText + 'px ' + family
+      ctx.fillStyle = 'rgba(255,255,255,0.9)'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(row.label, legendX + legendText * 0.95, ly)
+      ctx.textAlign = 'right'
+      ctx.font = '700 ' + legendText + 'px ' + family
+      ctx.fillStyle = '#ffffff'
+      ctx.fillText(share + unit, legendX + legendW, ly)
+      ctx.restore()
+    }
+    ctx.restore()
+  },
+  dispose() {},
+})
+`
+
+const VLOG_STAMP_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'date', label: '日期', type: 'string', default: '2026.12.23' },
+    { key: 'time', label: '时间', type: 'string', default: '18:30' },
+    { key: 'location', label: '地点', type: 'string', default: '上海 · 外滩' },
+    { key: 'accent', label: '主色', type: 'color', default: '#f43f5e' },
+  ],
+  params: [
+    { key: 'rec', label: '录制红点', type: 'boolean', default: true },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.2, max: 3, step: 0.1, default: 0.8 },
+  ],
+}
+
+const VLOG_STAMP_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#f43f5e')
+    const date = String(p.date ?? '').trim()
+    const timeText = String(p.time ?? '').trim()
+    const location = String(p.location ?? '').trim()
+    const duration = Math.max(0.15, Number(p.duration ?? 0.8))
+    if (!date && !timeText && !location) return
+    const x0 = W * 0.06
+    const y0 = H * 0.1
+    const timeSize = Math.max(20, Math.round(H * 0.062))
+    const dateSize = Math.max(11, Math.round(H * 0.032))
+    const locSize = Math.max(13, Math.round(H * 0.038))
+    const dotR = Math.max(4, H * 0.009)
+    const measureW = function (text, size, weight) {
+      ctx.font = weight + ' ' + size + 'px ' + family
+      return ctx.measureText(text).width
+    }
+    const timeW = timeText ? measureW(timeText, timeSize, '700') : 0
+    const dateW = date ? measureW(date, dateSize, '500') : 0
+    const locW = location ? measureW(location, locSize, '500') : 0
+    const dotBlock = p.rec !== false ? dotR * 3.2 : 0
+    const row1W = dotBlock + timeW + (date ? dateSize * 0.9 + dateW : 0)
+    const padX = timeSize * 0.55
+    const padY = timeSize * 0.35
+    const panelW = Math.min(W * 0.88, Math.max(row1W, locW + locSize) + padX * 2)
+    const row1H = timeSize * 1.05
+    const row2H = location ? locSize * 1.6 : 0
+    const panelH = padY * 2 + row1H + row2H
+    const enter = easeOut(clamp(time / duration))
+    ctx.save()
+    ctx.globalAlpha = enter
+    ctx.translate(-(1 - enter) * W * 0.06, 0)
+    ctx.fillStyle = 'rgba(0,0,0,0.42)'
+    ctx.beginPath()
+    ctx.roundRect(x0, y0, panelW, panelH, H * 0.02)
+    ctx.fill()
+    ctx.lineWidth = Math.max(1, H * 0.0018)
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)'
+    ctx.stroke()
+    ctx.fillStyle = accent
+    ctx.beginPath()
+    ctx.roundRect(x0, y0 + H * 0.012, Math.max(3, W * 0.004), panelH - H * 0.024, W * 0.002)
+    ctx.fill()
+    let cx = x0 + padX
+    const row1Y = y0 + padY + row1H / 2
+    if (p.rec !== false) {
+      const pulse = 0.75 + 0.25 * Math.abs(Math.sin(time * 4.5))
+      ctx.fillStyle = accent
+      ctx.shadowColor = accent
+      ctx.shadowBlur = dotR * 2.2
+      ctx.beginPath()
+      ctx.arc(cx + dotR, row1Y, dotR * pulse, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.shadowBlur = 0
+      ctx.shadowColor = 'transparent'
+      cx += dotBlock
+    }
+    if (timeText) {
+      ctx.font = '700 ' + timeSize + 'px ' + family
+      ctx.fillStyle = '#ffffff'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(timeText, cx, row1Y)
+      cx += timeW + dateSize * 0.9
+    }
+    if (date) {
+      ctx.font = '500 ' + dateSize + 'px ' + family
+      ctx.fillStyle = 'rgba(255,255,255,0.75)'
+      ctx.textAlign = 'left'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(date, cx, row1Y + timeSize * 0.12)
+    }
+    if (location) {
+      const lp = easeOut(clamp((time - duration * 0.35) / Math.max(0.2, duration * 0.65)))
+      if (lp > 0) {
+        ctx.save()
+        ctx.globalAlpha = enter * lp
+        ctx.font = '500 ' + locSize + 'px ' + family
+        ctx.fillStyle = 'rgba(255,255,255,0.85)'
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(location, x0 + padX, y0 + padY + row1H + row2H * 0.42)
+        ctx.restore()
+      }
+    }
+    ctx.restore()
+  },
+  dispose() {},
+})
+`
+
+const NEON_FLICKER_TITLE_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'headline', label: '主标题', type: 'string', default: 'OPEN MIC' },
+    { key: 'subline', label: '副标题', type: 'string', default: '今晚 20:00' },
+    { key: 'accent', label: '霓虹色', type: 'color', default: '#22d3ee' },
+  ],
+  params: [
+    { key: 'flicker', label: '闪烁', type: 'boolean', default: true },
+    { key: 'glitch', label: '故障错位', type: 'boolean', default: true },
+  ],
+}
+
+const NEON_FLICKER_TITLE_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#22d3ee')
+    const headline = String(p.headline ?? '').trim()
+    if (!headline) return
+    const subline = String(p.subline ?? '').trim()
+    const useFlicker = p.flicker !== false
+    const useGlitch = p.glitch !== false
+    const enter = easeOut(clamp(time / 0.5))
+    let alpha = enter
+    if (useFlicker && time > 0.5) {
+      const dip = Math.sin(time * 27.3) * Math.sin(time * 11.7)
+      if (dip > 0.86) alpha *= 0.55
+      else alpha *= 0.9 + 0.1 * Math.sin(time * 39.1)
+    }
+    let size = Math.max(26, Math.round(H * 0.14))
+    ctx.font = '900 ' + size + 'px ' + family
+    while (size > 20 && ctx.measureText(headline).width > W * 0.86) {
+      size = Math.round(size * 0.94)
+      ctx.font = '900 ' + size + 'px ' + family
+    }
+    const cy = subline ? H * 0.44 : H * 0.5
+    ctx.save()
+    ctx.globalAlpha = alpha
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    const scale = 0.92 + 0.08 * enter
+    ctx.translate(W / 2, cy)
+    ctx.scale(scale, scale)
+    const glitchOn = useGlitch && Math.sin(time * 19.7) * Math.sin(time * 7.3) > 0.72
+    const jitter = glitchOn ? size * 0.035 : size * 0.008
+    ctx.save()
+    ctx.globalAlpha = alpha * 0.55
+    ctx.fillStyle = '#f0abfc'
+    ctx.fillText(headline, -jitter, size * 0.02)
+    ctx.fillStyle = '#67e8f9'
+    ctx.fillText(headline, jitter, -size * 0.02)
+    ctx.restore()
+    ctx.shadowColor = accent
+    ctx.shadowBlur = size * 0.38
+    ctx.fillStyle = accent
+    ctx.fillText(headline, 0, 0)
+    ctx.shadowBlur = size * 0.16
+    ctx.fillStyle = '#ffffff'
+    ctx.fillText(headline, 0, 0)
+    ctx.shadowColor = 'transparent'
+    ctx.shadowBlur = 0
+    const barProg = easeOut(clamp((time - 0.45) / 0.6))
+    const barW = Math.min(W * 0.32, size * 4.5) * barProg
+    const barH = Math.max(3, size * 0.055)
+    if (barW > 1) {
+      ctx.shadowColor = accent
+      ctx.shadowBlur = barH * 3
+      ctx.fillStyle = accent
+      ctx.beginPath()
+      ctx.roundRect(-barW / 2, size * 0.78, barW, barH, barH / 2)
+      ctx.fill()
+      ctx.shadowColor = 'transparent'
+      ctx.shadowBlur = 0
+    }
+    ctx.restore()
+    if (subline) {
+      const sp = easeOut(clamp((time - 0.7) / 0.6))
+      if (sp > 0) {
+        ctx.save()
+        ctx.globalAlpha = alpha * sp
+        const ss = Math.max(14, Math.round(H * 0.045))
+        ctx.font = '600 ' + ss + 'px ' + family
+        ctx.fillStyle = 'rgba(255,255,255,0.85)'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(subline, W / 2, cy + size * 1.15)
+        ctx.restore()
+      }
+    }
+  },
+  dispose() {},
+})
+`
+
+const SCORE_STARS_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: false,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'title', label: '标题', type: 'string', default: '综合评分' },
+    { key: 'score', label: '分数', type: 'number', default: 4.6 },
+    { key: 'accent', label: '主色', type: 'color', default: '#fbbf24' },
+  ],
+  params: [
+    { key: 'max', label: '满分', type: 'number', min: 1, max: 10, step: 1, default: 5 },
+    { key: 'duration', label: '动画时长（秒）', type: 'number', min: 0.3, max: 6, step: 0.1, default: 1.2 },
+  ],
+}
+
+const SCORE_STARS_CODE = `
+window.CraftMotion.define({
+  async mount(host, params) {
+    this.ctx = host.canvas.getContext('2d')
+    this.width = host.width
+    this.height = host.height
+    this.params = params
+    this.family = host.fontFamily
+    if (!this.family) throw new Error('project font is not loaded for this motion component')
+  },
+  renderFrame(time) {
+    const ctx = this.ctx
+    if (!ctx) return
+    const W = this.width
+    const H = this.height
+    const p = this.params
+    const family = this.family
+    const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+    const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
+    ctx.clearRect(0, 0, W, H)
+    const accent = String(p.accent ?? '#fbbf24')
+    const title = String(p.title ?? '').trim()
+    const max = Math.max(1, Math.min(10, Math.round(Number(p.max ?? 5))))
+    const target = clamp(Number(p.score ?? 0) / max) * max
+    const duration = Math.max(0.2, Number(p.duration ?? 1.2))
+    const prog = easeOut(clamp(time / duration))
+    const current = target * prog
+    const alphaIn = easeOut(clamp(time / 0.3))
+    const cx = W / 2
+    const cy = H * 0.48
+    ctx.save()
+    ctx.globalAlpha = alphaIn
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    if (title) {
+      const titleSize = Math.max(14, Math.round(H * 0.042))
+      ctx.font = '600 ' + titleSize + 'px ' + family
+      ctx.fillStyle = 'rgba(255,255,255,0.75)'
+      ctx.fillText(title, cx, cy - H * 0.15)
+    }
+    const scoreSize = Math.max(34, Math.round(H * 0.15))
+    const scoreText = (Math.round(current * 10) / 10).toFixed(1)
+    ctx.font = '800 ' + scoreSize + 'px ' + family
+    ctx.fillStyle = '#ffffff'
+    ctx.shadowColor = accent
+    ctx.shadowBlur = scoreSize * 0.2
+    const scoreW = ctx.measureText(scoreText).width
+    const maxSize = Math.max(14, Math.round(scoreSize * 0.34))
+    ctx.font = '600 ' + maxSize + 'px ' + family
+    const maxText = '/' + max
+    const maxW = ctx.measureText(maxText).width
+    const totalW = scoreW + maxSize * 0.35 + maxW
+    ctx.shadowColor = 'transparent'
+    ctx.shadowBlur = 0
+    ctx.font = '800 ' + scoreSize + 'px ' + family
+    ctx.fillStyle = '#ffffff'
+    ctx.textAlign = 'left'
+    ctx.fillText(scoreText, cx - totalW / 2, cy - H * 0.04)
+    ctx.font = '600 ' + maxSize + 'px ' + family
+    ctx.fillStyle = 'rgba(255,255,255,0.6)'
+    ctx.fillText(maxText, cx - totalW / 2 + scoreW + maxSize * 0.35, cy - H * 0.04 + scoreSize * 0.22)
+    const starCount = max
+    const spacing = Math.min(W * 0.11, H * 0.1, (W * 0.82) / Math.max(1, starCount))
+    const starR = spacing * 0.42
+    const rowW = (starCount - 1) * spacing
+    const rowY = cy + H * 0.09
+    const drawStar = function (x, y, r) {
+      ctx.beginPath()
+      for (let i = 0; i < 10; i++) {
+        const ang = -Math.PI / 2 + i * Math.PI / 5
+        const rad = i % 2 === 0 ? r : r * 0.45
+        const px = x + Math.cos(ang) * rad
+        const py = y + Math.sin(ang) * rad
+        if (i === 0) ctx.moveTo(px, py)
+        else ctx.lineTo(px, py)
+      }
+      ctx.closePath()
+    }
+    for (let i = 0; i < starCount; i++) {
+      const sx = cx - rowW / 2 + i * spacing
+      const pop = easeOut(clamp((time - i * 0.08) / 0.35))
+      ctx.save()
+      ctx.translate(sx, rowY)
+      ctx.scale(0.7 + 0.3 * pop, 0.7 + 0.3 * pop)
+      ctx.globalAlpha = alphaIn * clamp(pop * 1.4)
+      drawStar(0, 0, starR)
+      ctx.fillStyle = 'rgba(255,255,255,0.16)'
+      ctx.fill()
+      const fillFrac = clamp(current - i)
+      if (fillFrac > 0) {
+        ctx.save()
+        drawStar(0, 0, starR)
+        ctx.clip()
+        ctx.fillStyle = accent
+        ctx.fillRect(-starR, -starR, starR * 2 * fillFrac, starR * 2)
+        ctx.restore()
+        drawStar(0, 0, starR)
+        ctx.strokeStyle = accent
+        ctx.lineWidth = Math.max(1.5, starR * 0.08)
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
+    ctx.restore()
+  },
+  dispose() {},
+})
+`
+
 const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
+  'builtin/annotation-callout': { manifest: ANNOTATION_CALLOUT_MANIFEST, code: ANNOTATION_CALLOUT_CODE },
   'builtin/bar-chart': { manifest: BAR_CHART_MANIFEST, code: BAR_CHART_CODE },
   'builtin/chat-bubble': { manifest: CHAT_BUBBLE_MANIFEST, code: CHAT_BUBBLE_CODE },
+  'builtin/checklist': { manifest: CHECKLIST_MANIFEST, code: CHECKLIST_CODE },
   'builtin/confetti-burst': { manifest: CONFETTI_BURST_MANIFEST, code: CONFETTI_BURST_CODE },
   'builtin/count-up': { manifest: COUNT_UP_MANIFEST, code: COUNT_UP_CODE },
   'builtin/countdown-ring': { manifest: COUNTDOWN_RING_MANIFEST, code: COUNTDOWN_RING_CODE },
+  'builtin/donut-chart': { manifest: DONUT_CHART_MANIFEST, code: DONUT_CHART_CODE },
   'builtin/glass-card-three': { manifest: GLASS_CARD_MANIFEST, code: GLASS_CARD_CODE },
   'builtin/karaoke-caption': { manifest: KARAOKE_CAPTION_MANIFEST, code: KARAOKE_CAPTION_CODE },
   'builtin/kinetic-title': { manifest: KINETIC_TITLE_MANIFEST, code: KINETIC_TITLE_CODE },
   'builtin/line-chart': { manifest: LINE_CHART_MANIFEST, code: LINE_CHART_CODE },
   'builtin/lower-third': { manifest: LOWER_THIRD_MANIFEST, code: LOWER_THIRD_CODE },
+  'builtin/neon-flicker-title': { manifest: NEON_FLICKER_TITLE_MANIFEST, code: NEON_FLICKER_TITLE_CODE },
   'builtin/progress-bar': { manifest: PROGRESS_BAR_MANIFEST, code: PROGRESS_BAR_CODE },
   'builtin/promo-badge': { manifest: PROMO_BADGE_MANIFEST, code: PROMO_BADGE_CODE },
+  'builtin/quote-card': { manifest: QUOTE_CARD_MANIFEST, code: QUOTE_CARD_CODE },
   'builtin/ranking-list': { manifest: RANKING_LIST_MANIFEST, code: RANKING_LIST_CODE },
+  'builtin/score-stars': { manifest: SCORE_STARS_MANIFEST, code: SCORE_STARS_CODE },
   'builtin/title-rise': { manifest: TITLE_RISE_MANIFEST, code: TITLE_RISE_CODE },
+  'builtin/vlog-stamp': { manifest: VLOG_STAMP_MANIFEST, code: VLOG_STAMP_CODE },
+  'builtin/waveform-visualizer': { manifest: WAVEFORM_VISUALIZER_MANIFEST, code: WAVEFORM_VISUALIZER_CODE },
 }
 
 /** All built-in component ids, sorted for stable listings. */

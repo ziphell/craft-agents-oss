@@ -10,20 +10,28 @@ import { compileTimelineSource } from '../source.ts'
 describe('built-in motion components', () => {
   test('ship valid manifests with contentParams and deterministic source', () => {
     expect(BUILTIN_MOTION_IDS).toEqual([
+      'builtin/annotation-callout',
       'builtin/bar-chart',
       'builtin/chat-bubble',
+      'builtin/checklist',
       'builtin/confetti-burst',
       'builtin/count-up',
       'builtin/countdown-ring',
+      'builtin/donut-chart',
       'builtin/glass-card-three',
       'builtin/karaoke-caption',
       'builtin/kinetic-title',
       'builtin/line-chart',
       'builtin/lower-third',
+      'builtin/neon-flicker-title',
       'builtin/progress-bar',
       'builtin/promo-badge',
+      'builtin/quote-card',
       'builtin/ranking-list',
+      'builtin/score-stars',
       'builtin/title-rise',
+      'builtin/vlog-stamp',
+      'builtin/waveform-visualizer',
     ])
     for (const id of BUILTIN_MOTION_IDS) {
       const source = builtinMotionSource(id)
