@@ -30,6 +30,7 @@ describe('built-in motion components', () => {
       'builtin/neon-flicker-title',
       'builtin/photo-card-3d',
       'builtin/photo-wall',
+      'builtin/previz-shot',
       'builtin/product-stand',
       'builtin/progress-bar',
       'builtin/promo-badge',

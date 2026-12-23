@@ -3324,6 +3324,7 @@ const IMAGE_PARALLAX_MANIFEST: MotionComponentManifest = {
   defaultBox: { x: 0, y: 0, w: 1, h: 1 },
   contentParams: [
     { key: 'image', label: '主图', type: 'asset', default: '' },
+    { key: 'video', label: '主视频（优先于主图）', type: 'asset', default: '' },
     { key: 'background', label: '背景层（可选）', type: 'asset', default: '' },
     { key: 'foreground', label: '前景层（可选，透明 PNG）', type: 'asset', default: '' },
     { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
@@ -3354,8 +3355,10 @@ window.CraftMotion.define({
       main: await load(params.image),
       fg: await load(params.foreground),
     }
+    this.host = host
+    this.videoRef = String(params.video ?? '').trim()
   },
-  renderFrame(time) {
+  async renderFrame(time) {
     const ctx = this.ctx
     if (!ctx) return
     const W = this.width
@@ -3404,7 +3407,14 @@ window.CraftMotion.define({
       ctx.fillStyle = g
       ctx.fillRect(0, 0, W, H)
     }
-    if (layers.main) {
+    let videoFrame = null
+    if (this.videoRef && this.host && typeof this.host.videoFrame === 'function') {
+      try { videoFrame = await this.host.videoFrame(this.videoRef, time) } catch (_) { videoFrame = null }
+    }
+    if (videoFrame) {
+      drawLayer(videoFrame, 1, false)
+      if (typeof videoFrame.close === 'function') videoFrame.close()
+    } else if (layers.main) {
       drawLayer(layers.main, 1, false)
     } else {
       ctx.save()
@@ -3777,6 +3787,8 @@ const PHOTO_CARD_3D_CODE = `
       const family = host.fontFamily
       if (!family) throw new Error('project font is not loaded for this motion component')
       const accent = String(params.accent ?? '#f59e0b')
+      this.host = host
+      this.videoRef = String(params.video ?? '').trim()
       let bitmap = null
       if (params.image && typeof host.loadImage === 'function') {
         try { bitmap = await host.loadImage(String(params.image)) } catch (_) { bitmap = null }
@@ -4287,6 +4299,7 @@ const SCREEN_MOCKUP_MANIFEST: MotionComponentManifest = {
   defaultBox: { x: 0, y: 0, w: 1, h: 1 },
   contentParams: [
     { key: 'image', label: '屏幕截图 / 画面', type: 'asset', default: '' },
+    { key: 'video', label: '视频画面（优先于截图）', type: 'asset', default: '' },
     { key: 'title', label: '地址栏文字（浏览器）', type: 'string', default: 'vivat.ai' },
     { key: 'caption', label: '底部说明', type: 'string', default: '' },
     { key: 'accent', label: '主色', type: 'color', default: '#38bdf8' },
@@ -4329,65 +4342,69 @@ const SCREEN_MOCKUP_CODE = `
     ctx.quadraticCurveTo(x, y, x + rr, y)
     ctx.closePath()
   }
-  function screenCanvas(T, device, bitmap, title, accent, family) {
+  function createScreen(T, device, title, accent, family) {
     let cw = 1280, ch = 800
     if (device === 'phone') { cw = 720; ch = 1440 }
     else if (device === 'tablet') { cw = 930; ch = 1170 }
     const canvas = new OffscreenCanvas(cw, ch)
     const ctx = canvas.getContext('2d')
-    ctx.fillStyle = '#0b1220'
-    ctx.fillRect(0, 0, cw, ch)
-    let top = 0
-    if (device === 'browser') top = 68
-    ctx.save()
-    ctx.beginPath()
-    ctx.rect(0, top, cw, ch - top)
-    ctx.clip()
-    if (bitmap) {
-      const fit = Math.max(cw / bitmap.width, (ch - top) / bitmap.height)
-      const dw = bitmap.width * fit
-      const dh = bitmap.height * fit
-      ctx.drawImage(bitmap, (cw - dw) / 2, top + (ch - top - dh) / 2, dw, dh)
-    } else {
-      const g = ctx.createLinearGradient(0, top, cw, ch)
-      g.addColorStop(0, '#111827')
-      g.addColorStop(1, accent)
-      ctx.fillStyle = g
-      ctx.fillRect(0, top, cw, ch - top)
-      ctx.fillStyle = 'rgba(255,255,255,0.9)'
-      ctx.font = '700 ' + Math.round(cw * 0.075) + 'px ' + family
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      ctx.fillText('SCREENSHOT', cw / 2, top + (ch - top) / 2)
-    }
-    ctx.restore()
-    if (device === 'browser') {
-      ctx.fillStyle = '#1e293b'
-      ctx.fillRect(0, 0, cw, top)
-      const colors = ['#f87171', '#fbbf24', '#34d399']
-      for (let i = 0; i < 3; i++) {
-        ctx.fillStyle = colors[i]
-        ctx.beginPath()
-        ctx.arc(42 + i * 34, top / 2, 10, 0, Math.PI * 2)
-        ctx.fill()
-      }
-      roundRectPath(ctx, 170, top * 0.2, cw - 230, top * 0.6, top * 0.3)
-      ctx.fillStyle = '#0f172a'
-      ctx.fill()
-      ctx.fillStyle = 'rgba(255,255,255,0.8)'
-      ctx.font = '500 ' + Math.round(top * 0.36) + 'px ' + family
-      ctx.textAlign = 'left'
-      ctx.textBaseline = 'middle'
-      ctx.fillText(title || 'vivat.ai', 198, top * 0.52)
-    } else if (device === 'phone') {
-      roundRectPath(ctx, cw / 2 - 110, 26, 220, 34, 17)
-      ctx.fillStyle = '#020617'
-      ctx.fill()
-    }
     const texture = new T.CanvasTexture(canvas)
     if ('SRGBColorSpace' in T) texture.colorSpace = T.SRGBColorSpace
-    texture.needsUpdate = true
-    return texture
+    const draw = function (bitmap) {
+      ctx.clearRect(0, 0, cw, ch)
+      ctx.fillStyle = '#0b1220'
+      ctx.fillRect(0, 0, cw, ch)
+      let top = 0
+      if (device === 'browser') top = 68
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(0, top, cw, ch - top)
+      ctx.clip()
+      if (bitmap && bitmap.width && bitmap.height) {
+        const fit = Math.max(cw / bitmap.width, (ch - top) / bitmap.height)
+        const dw = bitmap.width * fit
+        const dh = bitmap.height * fit
+        ctx.drawImage(bitmap, (cw - dw) / 2, top + (ch - top - dh) / 2, dw, dh)
+      } else {
+        const g = ctx.createLinearGradient(0, top, cw, ch)
+        g.addColorStop(0, '#111827')
+        g.addColorStop(1, accent)
+        ctx.fillStyle = g
+        ctx.fillRect(0, top, cw, ch - top)
+        ctx.fillStyle = 'rgba(255,255,255,0.9)'
+        ctx.font = '700 ' + Math.round(cw * 0.075) + 'px ' + family
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText('SCREENSHOT', cw / 2, top + (ch - top) / 2)
+      }
+      ctx.restore()
+      if (device === 'browser') {
+        ctx.fillStyle = '#1e293b'
+        ctx.fillRect(0, 0, cw, top)
+        const colors = ['#f87171', '#fbbf24', '#34d399']
+        for (let i = 0; i < 3; i++) {
+          ctx.fillStyle = colors[i]
+          ctx.beginPath()
+          ctx.arc(42 + i * 34, top / 2, 10, 0, Math.PI * 2)
+          ctx.fill()
+        }
+        roundRectPath(ctx, 170, top * 0.2, cw - 230, top * 0.6, top * 0.3)
+        ctx.fillStyle = '#0f172a'
+        ctx.fill()
+        ctx.fillStyle = 'rgba(255,255,255,0.8)'
+        ctx.font = '500 ' + Math.round(top * 0.36) + 'px ' + family
+        ctx.textAlign = 'left'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(title || 'vivat.ai', 198, top * 0.52)
+      } else if (device === 'phone') {
+        roundRectPath(ctx, cw / 2 - 110, 26, 220, 34, 17)
+        ctx.fillStyle = '#020617'
+        ctx.fill()
+      }
+      texture.needsUpdate = true
+    }
+    draw(null)
+    return { texture: texture, draw: draw }
   }
   function captionTexture(T, text, accent, family) {
     const cw = 1024
@@ -4466,8 +4483,12 @@ const SCREEN_MOCKUP_CODE = `
       const body = new T.Mesh(bodyGeo, bodyMat)
       group.add(body)
       this.disposables.push(bodyGeo, bodyMat)
-      const texture = screenCanvas(T, device, bitmap, String(params.title ?? ''), accent, family)
+      const screenApi = createScreen(T, device, String(params.title ?? ''), accent, family)
+      screenApi.draw(bitmap)
       if (bitmap && typeof bitmap.close === 'function') bitmap.close()
+      const texture = screenApi.texture
+      this.screenDraw = screenApi.draw
+      this.screenTexture = texture
       const screenGeo = new T.PlaneGeometry(W * 0.96, H * 0.96)
       const screenMat = new T.MeshBasicMaterial({ map: texture, transparent: true, toneMapped: false })
       const screen = new T.Mesh(screenGeo, screenMat)
@@ -4503,7 +4524,7 @@ const SCREEN_MOCKUP_CODE = `
       scene.add(rim)
       scene.add(new T.AmbientLight(0xffffff, 0.75))
     },
-    renderFrame(time) {
+    async renderFrame(time) {
       const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
       const easeOut = function (t) { return 1 - Math.pow(1 - t, 3) }
       const back = function (t) {
@@ -4537,6 +4558,14 @@ const SCREEN_MOCKUP_CODE = `
       this.screenMat.opacity = a
       this.glowMat.opacity = 0.16 * a
       if (this.captionMat) this.captionMat.opacity = a
+      if (this.videoRef && this.host && typeof this.host.videoFrame === 'function') {
+        let frame = null
+        try { frame = await this.host.videoFrame(this.videoRef, time) } catch (_) { frame = null }
+        if (frame) {
+          this.screenDraw(frame)
+          if (typeof frame.close === 'function') frame.close()
+        }
+      }
       this.renderer.render(this.scene, this.camera)
     },
     dispose() {
@@ -4980,6 +5009,402 @@ const PHOTO_WALL_CODE = `
 })()
 `
 
+const PREVIZ_DEFAULT_SCENE = {
+  background: '#05070d',
+  ground: { color: '#0f172a', grid: true },
+  objects: [
+    {
+      name: 'Hero',
+      shape: 'actor',
+      color: '#38bdf8',
+      at: [-0.9, 0, 0],
+      size: [0.6, 1.7, 0.6],
+      anim: [
+        [0, -0.9, 0, 0],
+        [4, 0.7, 0, 0.5],
+      ],
+    },
+    { name: 'Box', shape: 'box', color: '#f59e0b', at: [1.7, 0.5, -0.9], size: [1, 1, 1] },
+  ],
+  lights: [{ color: '#ffffff', intensity: 2, at: [3, 5, 4] }],
+}
+
+const PREVIZ_DEFAULT_CAMERA = [
+  { t: 0, pos: [0, 2.3, 6.8], look: [0, 0.9, 0], fov: 40 },
+  { t: 4, pos: [1.6, 1.9, 5.2], look: [0, 0.9, 0.2], fov: 36 },
+]
+
+const PREVIZ_SHOT_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: true,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'scene', label: '场景 JSON（objects/lights/ground/background）', type: 'multiline', default: JSON.stringify(PREVIZ_DEFAULT_SCENE, null, 2) },
+    { key: 'camera', label: '相机关键帧 JSON（t/pos/look/fov）', type: 'multiline', default: JSON.stringify(PREVIZ_DEFAULT_CAMERA, null, 2) },
+    { key: 'shot', label: '镜号 / 镜头名（HUD）', type: 'string', default: 'SHOT 01 · TRACKING' },
+    { key: 'notes', label: '镜头说明（HUD）', type: 'string', default: '35mm · dolly in · previz' },
+  ],
+  params: [
+    { key: 'grid', label: '地面网格', type: 'boolean', default: true },
+    { key: 'hud', label: '镜头 HUD', type: 'boolean', default: true },
+    { key: 'duration', label: '镜头时长（秒，HUD 进度）', type: 'number', min: 0.5, max: 120, step: 0.5, default: 4 },
+  ],
+}
+
+const PREVIZ_SHOT_CODE = `
+(function () {
+  function hexNumber(hex) {
+    const s = String(hex || '#94a3b8').replace('#', '')
+    const full = s.length === 3 ? s.split('').map(function (c) { return c + c }).join('') : s
+    const n = parseInt(full, 16)
+    return isFinite(n) && full.length === 6 ? n : 0x94a3b8
+  }
+  function parseJSON(value, fallback) {
+    try {
+      if (typeof value === 'string') {
+        const trimmed = value.trim()
+        if (!trimmed) return fallback
+        return JSON.parse(trimmed)
+      }
+      if (value && typeof value === 'object') return value
+    } catch (_) {}
+    return fallback
+  }
+  function sampleAnim(anim, time, fallback) {
+    if (!Array.isArray(anim) || anim.length === 0) return fallback
+    const pts = anim.filter(function (p) { return Array.isArray(p) && p.length >= 4 })
+    if (pts.length === 0) return fallback
+    if (time <= Number(pts[0][0])) return [Number(pts[0][1]), Number(pts[0][2]), Number(pts[0][3])]
+    const last = pts[pts.length - 1]
+    if (time >= Number(last[0])) return [Number(last[1]), Number(last[2]), Number(last[3])]
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i]
+      const b = pts[i + 1]
+      if (time >= Number(a[0]) && time <= Number(b[0])) {
+        const span = Number(b[0]) - Number(a[0])
+        const k = span > 0 ? (time - Number(a[0])) / span : 1
+        return [Number(a[1]) + (Number(b[1]) - Number(a[1])) * k, Number(a[2]) + (Number(b[2]) - Number(a[2])) * k, Number(a[3]) + (Number(b[3]) - Number(a[3])) * k]
+      }
+    }
+    return [Number(last[1]), Number(last[2]), Number(last[3])]
+  }
+  function sampleCamera(keys, time) {
+    const list = (Array.isArray(keys) ? keys : []).filter(function (k) { return k && Array.isArray(k.pos) && k.pos.length >= 3 }).slice().sort(function (a, b) { return Number(a.t || 0) - Number(b.t || 0) })
+    if (list.length === 0) return { pos: [0, 2.3, 6.8], look: [0, 0.9, 0], fov: 40 }
+    function read(k) {
+      const pos = k.pos.map(Number)
+      const look = Array.isArray(k.look) && k.look.length >= 3 ? k.look.map(Number) : [0, 0.9, 0]
+      const fov = Math.max(12, Math.min(100, Number(k.fov ?? 40)))
+      return { pos: pos, look: look, fov: fov }
+    }
+    const first = read(list[0])
+    if (time <= Number(list[0].t || 0)) return first
+    const last = read(list[list.length - 1])
+    if (time >= Number(list[list.length - 1].t || 0)) return last
+    for (let i = 0; i < list.length - 1; i++) {
+      const t0 = Number(list[i].t || 0)
+      const t1 = Number(list[i + 1].t || 0)
+      if (time >= t0 && time <= t1) {
+        const a = read(list[i])
+        const b = read(list[i + 1])
+        const k = t1 > t0 ? (time - t0) / (t1 - t0) : 1
+        return {
+          pos: [a.pos[0] + (b.pos[0] - a.pos[0]) * k, a.pos[1] + (b.pos[1] - a.pos[1]) * k, a.pos[2] + (b.pos[2] - a.pos[2]) * k],
+          look: [a.look[0] + (b.look[0] - a.look[0]) * k, a.look[1] + (b.look[1] - a.look[1]) * k, a.look[2] + (b.look[2] - a.look[2]) * k],
+          fov: a.fov + (b.fov - a.fov) * k,
+        }
+      }
+    }
+    return last
+  }
+  function makeObject(T, spec) {
+    const color = new T.Color(spec.color || '#94a3b8')
+    const mat = new T.MeshStandardMaterial({ color: color, roughness: 0.55, metalness: 0.05 })
+    const size = Array.isArray(spec.size) && spec.size.length >= 3 ? spec.size.map(Number) : [0.6, 1.4, 0.6]
+    const w = Math.max(0.05, size[0]), h = Math.max(0.05, size[1]), d = Math.max(0.05, size[2])
+    const shape = String(spec.shape || 'box')
+    const group = new T.Group()
+    const parts = []
+    if (shape === 'actor') {
+      const radius = Math.max(0.08, w * 0.28)
+      const torsoLen = Math.max(0.15, h * 0.42)
+      const torsoGeo = new T.CapsuleGeometry(radius, torsoLen, 4, 10)
+      const torso = new T.Mesh(torsoGeo, mat)
+      const torsoTotal = torsoLen + radius * 2
+      torso.position.y = torsoTotal / 2
+      group.add(torso)
+      parts.push(torsoGeo)
+      const headGeo = new T.SphereGeometry(radius * 0.86, 16, 12)
+      const head = new T.Mesh(headGeo, mat)
+      head.position.y = torsoTotal + radius * 0.75
+      group.add(head)
+      parts.push(headGeo)
+      const noseGeo = new T.ConeGeometry(radius * 0.24, radius * 0.7, 10)
+      const nose = new T.Mesh(noseGeo, mat)
+      nose.rotation.x = Math.PI / 2
+      nose.position.set(0, head.position.y, radius * 0.92)
+      group.add(nose)
+      parts.push(noseGeo)
+    } else if (shape === 'sphere') {
+      const geo = new T.SphereGeometry(Math.max(w, h, d) / 2, 20, 14)
+      const mesh = new T.Mesh(geo, mat)
+      mesh.position.y = Math.max(w, h, d) / 2
+      group.add(mesh)
+      parts.push(geo)
+    } else if (shape === 'cylinder') {
+      const geo = new T.CylinderGeometry(w / 2, w / 2, h, 20)
+      const mesh = new T.Mesh(geo, mat)
+      mesh.position.y = h / 2
+      group.add(mesh)
+      parts.push(geo)
+    } else if (shape === 'cone') {
+      const geo = new T.ConeGeometry(w / 2, h, 20)
+      const mesh = new T.Mesh(geo, mat)
+      mesh.position.y = h / 2
+      group.add(mesh)
+      parts.push(geo)
+    } else if (shape === 'capsule') {
+      const radius = Math.max(0.05, w / 2)
+      const len = Math.max(0.05, h - radius * 2)
+      const geo = new T.CapsuleGeometry(radius, len, 4, 10)
+      const mesh = new T.Mesh(geo, mat)
+      mesh.position.y = h / 2
+      group.add(mesh)
+      parts.push(geo)
+    } else {
+      const geo = new T.BoxGeometry(w, h, d)
+      const mesh = new T.Mesh(geo, mat)
+      mesh.position.y = h / 2
+      group.add(mesh)
+      parts.push(geo)
+    }
+    return { group: group, mat: mat, parts: parts, spec: spec }
+  }
+  window.CraftMotion.define({
+    async mount(host, params) {
+      const T = host.THREE ?? (typeof THREE !== 'undefined' ? THREE : null)
+      if (!T) throw new Error('timeline-three.js is missing')
+      this.T = T
+      this.width = host.width
+      this.height = host.height
+      this.params = params
+      const family = host.fontFamily
+      if (!family) throw new Error('project font is not loaded for this motion component')
+      this.family = family
+      const fallbackScene = { background: '#05070d', ground: { color: '#0f172a', grid: true }, objects: [], lights: [] }
+      const sceneSpec = parseJSON(params.scene, fallbackScene) || fallbackScene
+      const cameraSpec = parseJSON(params.camera, []) || []
+      this.sceneSpec = sceneSpec
+      this.cameraSpec = cameraSpec
+      const renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: false, antialias: true, preserveDrawingBuffer: true })
+      renderer.setPixelRatio(1)
+      renderer.setSize(host.width, host.height, false)
+      renderer.setClearColor(new T.Color(sceneSpec.background || '#05070d'), 1)
+      this.renderer = renderer
+      const scene = new T.Scene()
+      this.scene = scene
+      const aspect = host.width / Math.max(1, host.height)
+      const camera = new T.PerspectiveCamera(40, aspect, 0.05, 200)
+      this.camera = camera
+      scene.add(camera)
+      this.disposables = []
+      const groundSpec = sceneSpec.ground || {}
+      const groundGeo = new T.PlaneGeometry(60, 60)
+      const groundMat = new T.MeshStandardMaterial({ color: new T.Color(groundSpec.color || '#0f172a'), roughness: 0.9, metalness: 0.05 })
+      const ground = new T.Mesh(groundGeo, groundMat)
+      ground.rotation.x = -Math.PI / 2
+      scene.add(ground)
+      this.disposables.push(groundGeo, groundMat)
+      if (params.grid !== false && groundSpec.grid !== false && T.GridHelper) {
+        const grid = new T.GridHelper(30, 30, new T.Color('#475569'), new T.Color('#1e293b'))
+        grid.position.y = 0.003
+        scene.add(grid)
+        this.disposables.push(grid)
+      }
+      const lights = Array.isArray(sceneSpec.lights) && sceneSpec.lights.length > 0 ? sceneSpec.lights : [{ color: '#ffffff', intensity: 2, at: [3, 5, 4] }]
+      for (const lightSpec of lights) {
+        const light = new T.DirectionalLight(new T.Color(lightSpec.color || '#ffffff'), Number(lightSpec.intensity ?? 2))
+        const at = Array.isArray(lightSpec.at) && lightSpec.at.length >= 3 ? lightSpec.at : [3, 5, 4]
+        light.position.set(Number(at[0]), Number(at[1]), Number(at[2]))
+        scene.add(light)
+      }
+      scene.add(new T.HemisphereLight(new T.Color('#93c5fd'), new T.Color('#0f172a'), 0.55))
+      this.objects = []
+      const objects = Array.isArray(sceneSpec.objects) ? sceneSpec.objects : []
+      for (const spec of objects) {
+        const made = makeObject(T, spec || {})
+        scene.add(made.group)
+        this.objects.push(made)
+        for (const geo of made.parts) this.disposables.push(geo)
+        this.disposables.push(made.mat)
+      }
+      this.hudCanvas = null
+      this.hudTexture = null
+      this.hudMesh = null
+      if (params.hud !== false) {
+        const cw = 1280
+        const ch = Math.max(360, Math.round(cw * host.height / Math.max(1, host.width)))
+        this.hudW = cw
+        this.hudH = ch
+        this.hudCanvas = new OffscreenCanvas(cw, ch)
+        this.hudCtx = this.hudCanvas.getContext('2d')
+        this.hudTexture = new T.CanvasTexture(this.hudCanvas)
+        if ('SRGBColorSpace' in T) this.hudTexture.colorSpace = T.SRGBColorSpace
+        const hudGeo = new T.PlaneGeometry(1, 1)
+        const hudMat = new T.MeshBasicMaterial({ map: this.hudTexture, transparent: true, depthTest: false, depthWrite: false, toneMapped: false })
+        this.hudMesh = new T.Mesh(hudGeo, hudMat)
+        this.hudMesh.renderOrder = 999
+        camera.add(this.hudMesh)
+        this.disposables.push(hudGeo, hudMat, this.hudTexture)
+      }
+    },
+    renderFrame(time) {
+      const T = this.T
+      const clamp = function (v) { return Math.min(1, Math.max(0, v)) }
+      const cam = sampleCamera(this.cameraSpec, time)
+      this.camera.position.set(cam.pos[0], cam.pos[1], cam.pos[2])
+      this.camera.lookAt(cam.look[0], cam.look[1], cam.look[2])
+      if (Math.abs(this.camera.fov - cam.fov) > 0.01) {
+        this.camera.fov = cam.fov
+        this.camera.updateProjectionMatrix()
+      }
+      for (const item of this.objects || []) {
+        const spec = item.spec || {}
+        const base = Array.isArray(spec.at) && spec.at.length >= 3 ? [Number(spec.at[0]), Number(spec.at[1]), Number(spec.at[2])] : [0, 0, 0]
+        const pos = sampleAnim(spec.anim, time, base)
+        item.group.position.set(pos[0], pos[1], pos[2])
+        if (spec.rot && Array.isArray(spec.rot) && spec.rot.length >= 3) {
+          item.group.rotation.set(Number(spec.rot[0]) || 0, Number(spec.rot[1]) || 0, Number(spec.rot[2]) || 0)
+        }
+      }
+      if (this.hudMesh && this.hudCtx) {
+        const h = 2 * Math.tan((this.camera.fov * Math.PI / 180) / 2)
+        this.hudMesh.position.set(0, 0, -1)
+        this.hudMesh.scale.set(h * this.camera.aspect, h, 1)
+        this.drawHud(time, cam.fov)
+      }
+      this.renderer.render(this.scene, this.camera)
+    },
+    drawHud(time, fov) {
+      const ctx = this.hudCtx
+      const W = this.hudW
+      const H = this.hudH
+      const p = this.params
+      const family = this.family
+      const u = Math.min(W, H)
+      const dur = Math.max(0.2, Number(p.duration ?? 4))
+      const prog = Math.min(1, Math.max(0, time / dur))
+      ctx.clearRect(0, 0, W, H)
+      // safe-frame corner brackets
+      const inset = Math.round(u * 0.035)
+      const len = Math.round(u * 0.06)
+      ctx.strokeStyle = 'rgba(255,255,255,0.28)'
+      ctx.lineWidth = Math.max(2, u * 0.0025)
+      ctx.beginPath()
+      ctx.moveTo(inset, inset + len); ctx.lineTo(inset, inset); ctx.lineTo(inset + len, inset)
+      ctx.moveTo(W - inset, inset + len); ctx.lineTo(W - inset, inset); ctx.lineTo(W - inset - len, inset)
+      ctx.moveTo(inset, H - inset - len); ctx.lineTo(inset, H - inset); ctx.lineTo(inset + len, H - inset)
+      ctx.moveTo(W - inset, H - inset - len); ctx.lineTo(W - inset, H - inset); ctx.lineTo(W - inset - len, H - inset)
+      ctx.stroke()
+      // shot label
+      const shot = String(p.shot ?? '').trim()
+      const notes = String(p.notes ?? '').trim()
+      const shotSize = Math.max(18, Math.round(u * 0.046))
+      const noteSize = Math.max(12, Math.round(u * 0.03))
+      ctx.textBaseline = 'middle'
+      ctx.textAlign = 'left'
+      let tx = inset + Math.round(shotSize * 0.9)
+      let ty = inset + Math.round(shotSize * 0.9)
+      if (shot) {
+        ctx.font = '800 ' + shotSize + 'px ' + family
+        const tw = ctx.measureText(shot).width
+        const padX = shotSize * 0.7
+        const bh = shotSize * 1.7
+        ctx.fillStyle = 'rgba(2,6,23,0.72)'
+        ctx.beginPath()
+        ctx.roundRect(tx - padX, ty - bh / 2, tw + padX * 2 + shotSize * 0.5, bh, bh * 0.28)
+        ctx.fill()
+        ctx.fillStyle = '#38bdf8'
+        ctx.beginPath()
+        ctx.roundRect(tx - padX + shotSize * 0.24, ty - bh * 0.3, Math.max(4, shotSize * 0.14), bh * 0.6, shotSize * 0.07)
+        ctx.fill()
+        ctx.fillStyle = '#ffffff'
+        ctx.fillText(shot, tx + shotSize * 0.15, ty + shotSize * 0.05)
+        ty += bh * 0.9
+      }
+      if (notes) {
+        ctx.font = '600 ' + noteSize + 'px ' + family
+        ctx.fillStyle = 'rgba(2,6,23,0.6)'
+        const nw = ctx.measureText(notes).width
+        const nh = noteSize * 1.6
+        ctx.beginPath()
+        ctx.roundRect(tx - noteSize * 0.6, ty - nh / 2, nw + noteSize * 1.2, nh, nh * 0.3)
+        ctx.fill()
+        ctx.fillStyle = 'rgba(255,255,255,0.82)'
+        ctx.fillText(notes, tx, ty + noteSize * 0.04)
+      }
+      // PREVIZ tag top right
+      const tag = 'PREVIZ'
+      const tagSize = Math.max(12, Math.round(u * 0.028))
+      ctx.font = '800 ' + tagSize + 'px ' + family
+      const tagW = ctx.measureText(tag).width + tagSize * 2
+      const tagH = tagSize * 1.7
+      const tagX = W - inset - tagW
+      const tagY = inset
+      ctx.fillStyle = 'rgba(2,6,23,0.65)'
+      ctx.beginPath()
+      ctx.roundRect(tagX, tagY, tagW, tagH, tagH * 0.3)
+      ctx.fill()
+      ctx.strokeStyle = 'rgba(56,189,248,0.75)'
+      ctx.lineWidth = Math.max(1.5, u * 0.002)
+      ctx.stroke()
+      ctx.fillStyle = '#38bdf8'
+      ctx.beginPath()
+      ctx.arc(tagX + tagSize * 0.7, tagY + tagH / 2, Math.max(3, tagSize * 0.22), 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = '#ffffff'
+      ctx.fillText(tag, tagX + tagSize * 1.15, tagY + tagH / 2 + tagSize * 0.04)
+      // bottom HUD
+      const barW = Math.round(Math.min(W * 0.34, u * 1.1))
+      const barH = Math.max(4, Math.round(u * 0.008))
+      const bx = inset
+      const by = H - inset - barH
+      ctx.fillStyle = 'rgba(255,255,255,0.2)'
+      ctx.beginPath()
+      ctx.roundRect(bx, by, barW, barH, barH / 2)
+      ctx.fill()
+      ctx.fillStyle = '#38bdf8'
+      ctx.beginPath()
+      ctx.roundRect(bx, by, Math.max(1, barW * prog), barH, barH / 2)
+      ctx.fill()
+      const tc = 'T+' + time.toFixed(2) + 's / ' + dur.toFixed(2) + 's'
+      const tcSize = Math.max(12, Math.round(u * 0.032))
+      ctx.font = '700 ' + tcSize + 'px ' + family
+      ctx.fillStyle = 'rgba(255,255,255,0.88)'
+      ctx.textBaseline = 'bottom'
+      ctx.fillText(tc, bx, by - barH * 1.6)
+      ctx.textAlign = 'right'
+      ctx.fillStyle = 'rgba(255,255,255,0.68)'
+      ctx.fillText('FOV ' + Math.round(fov) + '°', W - inset, by + barH)
+      this.hudTexture.needsUpdate = true
+    },
+    dispose() {
+      for (const item of this.disposables ?? []) {
+        if (item && typeof item.dispose === 'function') item.dispose()
+      }
+      this.disposables = []
+      this.objects = []
+      if (this.hudMesh && this.camera) this.camera.remove(this.hudMesh)
+      this.hudMesh = null
+      this.renderer?.dispose?.()
+      this.renderer = null
+    },
+  })
+})()
+`
+
 const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/album-card': { manifest: ALBUM_CARD_MANIFEST, code: ALBUM_CARD_CODE },
   'builtin/annotation-callout': { manifest: ANNOTATION_CALLOUT_MANIFEST, code: ANNOTATION_CALLOUT_CODE },
@@ -5001,6 +5426,7 @@ const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/neon-flicker-title': { manifest: NEON_FLICKER_TITLE_MANIFEST, code: NEON_FLICKER_TITLE_CODE },
   'builtin/photo-card-3d': { manifest: PHOTO_CARD_3D_MANIFEST, code: PHOTO_CARD_3D_CODE },
   'builtin/photo-wall': { manifest: PHOTO_WALL_MANIFEST, code: PHOTO_WALL_CODE },
+  'builtin/previz-shot': { manifest: PREVIZ_SHOT_MANIFEST, code: PREVIZ_SHOT_CODE },
   'builtin/product-stand': { manifest: PRODUCT_STAND_MANIFEST, code: PRODUCT_STAND_CODE },
   'builtin/progress-bar': { manifest: PROGRESS_BAR_MANIFEST, code: PROGRESS_BAR_CODE },
   'builtin/promo-badge': { manifest: PROMO_BADGE_MANIFEST, code: PROMO_BADGE_CODE },

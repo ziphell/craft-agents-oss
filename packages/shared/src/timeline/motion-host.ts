@@ -205,6 +205,21 @@ async function __motionLoadImage(src) {
     return await createImageBitmap(blob);
   } catch (_) { return null; }
 }
+let __motionVideoSeq = 0;
+const __motionVideoPending = new Map();
+function __motionVideoFrame(src, time) {
+  return new Promise(function (resolve) {
+    const url = __motionResolveAsset(src);
+    if (!url) { resolve(null); return; }
+    const id = ++__motionVideoSeq;
+    const timer = setTimeout(function () {
+      const pending = __motionVideoPending.get(id);
+      if (pending) { __motionVideoPending.delete(id); pending.resolve(null); }
+    }, 8000);
+    __motionVideoPending.set(id, { resolve: resolve, timer: timer });
+    self.postMessage({ type: 'video-frame-request', id: id, url: url, time: Number(time) || 0 });
+  });
+}
 self.CraftMotion = {
   define: function (definition) {
     __motionDefinition = definition;
@@ -227,6 +242,15 @@ try {
 } catch (_) {}
 self.onmessage = async function (event) {
   const message = event && event.data ? event.data : {};
+  if (message.type === 'video-frame') {
+    const pending = __motionVideoPending.get(message.id);
+    if (pending) {
+      __motionVideoPending.delete(message.id);
+      clearTimeout(pending.timer);
+      pending.resolve(message.bitmap || null);
+    }
+    return;
+  }
   try {
     if (message.type === 'init') {
       __motionAssetBase = message.assetBase || null;
@@ -261,6 +285,7 @@ self.onmessage = async function (event) {
         seed: message.seed,
         resolveAsset: __motionResolveAsset,
         loadImage: __motionLoadImage,
+        videoFrame: __motionVideoFrame,
         fontFamily: __motionFontFamily,
         THREE: typeof THREE !== 'undefined' ? THREE : undefined,
       };
@@ -370,9 +395,137 @@ function drawFailurePlaceholder(
   ctx.restore()
 }
 
+class MotionVideoFrames {
+  private readonly entries = new Map<
+    string,
+    { video: HTMLVideoElement; ready: Promise<HTMLVideoElement | null>; queue: Promise<void>; canvas: OffscreenCanvas | null }
+  >()
+
+  async frame(url: string, time: number): Promise<ImageBitmap | null> {
+    if (!url || typeof document === 'undefined') return null
+    let entry = this.entries.get(url)
+    if (!entry) {
+      entry = this.open(url)
+      this.entries.set(url, entry)
+      if (this.entries.size > 8) {
+        const oldest = this.entries.keys().next().value as string | undefined
+        if (oldest && oldest !== url) this.release(oldest)
+      }
+    }
+    const current = entry
+    const video = await current.ready
+    if (!video) return null
+    const run = async (): Promise<ImageBitmap | null> => this.grab(current, video, time)
+    const task = current.queue.then(run, run)
+    current.queue = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  }
+
+  private open(url: string) {
+    const video = document.createElement('video')
+    video.muted = true
+    video.playsInline = true
+    video.preload = 'auto'
+    video.setAttribute('playsinline', '')
+    const ready = new Promise<HTMLVideoElement | null>((resolve) => {
+      let settled = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const finish = (ok: boolean) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        video.removeEventListener('loadeddata', onLoaded)
+        video.removeEventListener('error', onError)
+        resolve(ok ? video : null)
+      }
+      const onLoaded = () => finish(true)
+      const onError = () => finish(false)
+      timer = setTimeout(() => finish(false), 8000)
+      video.addEventListener('loadeddata', onLoaded)
+      video.addEventListener('error', onError)
+      video.src = url
+      try {
+        video.load()
+      } catch {
+        /* ignore */
+      }
+    })
+    return { video, ready, queue: Promise.resolve() as Promise<void>, canvas: null as OffscreenCanvas | null }
+  }
+
+  private async grab(
+    entry: { video: HTMLVideoElement; canvas: OffscreenCanvas | null },
+    video: HTMLVideoElement,
+    time: number,
+  ): Promise<ImageBitmap | null> {
+    if (!video.videoWidth || !video.videoHeight) return null
+    const duration = Number.isFinite(video.duration) ? video.duration : 0
+    let target = Math.max(0, time)
+    if (duration > 0) target = Math.min(target, Math.max(0, duration - 0.001))
+    if (Math.abs(video.currentTime - target) > 0.0005) {
+      await new Promise<void>((resolve) => {
+        let done = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const finish = () => {
+          if (done) return
+          done = true
+          if (timer) clearTimeout(timer)
+          video.removeEventListener('seeked', finish)
+          video.removeEventListener('error', finish)
+          resolve()
+        }
+        timer = setTimeout(finish, 3000)
+        video.addEventListener('seeked', finish)
+        video.addEventListener('error', finish)
+        try {
+          video.currentTime = target
+        } catch {
+          finish()
+        }
+      })
+    }
+    const w = video.videoWidth
+    const h = video.videoHeight
+    if (!w || !h) return null
+    if (!entry.canvas || entry.canvas.width !== w || entry.canvas.height !== h) {
+      entry.canvas = new OffscreenCanvas(w, h)
+    }
+    const ctx = entry.canvas.getContext('2d')
+    if (!ctx) return null
+    ctx.clearRect(0, 0, w, h)
+    ctx.drawImage(video, 0, 0, w, h)
+    try {
+      return await createImageBitmap(entry.canvas)
+    } catch {
+      return null
+    }
+  }
+
+  private release(url: string): void {
+    const entry = this.entries.get(url)
+    if (!entry) return
+    this.entries.delete(url)
+    try {
+      entry.video.pause()
+      entry.video.removeAttribute('src')
+      entry.video.load()
+    } catch {
+      /* ignore */
+    }
+  }
+
+  dispose(): void {
+    for (const url of [...this.entries.keys()]) this.release(url)
+  }
+}
+
 export class MotionHost {
   private readonly entries = new Map<string, WorkerEntry>()
   private readonly missingReported = new Set<string>()
+  private readonly videoFrames = new MotionVideoFrames()
 
   constructor(private readonly options: MotionHostOptions) {}
 
@@ -487,6 +640,7 @@ export class MotionHost {
 
   dispose(): void {
     for (const id of [...this.entries.keys()]) this.drop(id)
+    this.videoFrames.dispose()
   }
 
   private createEntry(
@@ -539,10 +693,39 @@ export class MotionHost {
       const message = data as {
         type?: string
         id?: number
-        bitmap?: ImageBitmap
+        bitmap?: ImageBitmap | null
+        url?: string
+        time?: number
         message?: string
         stack?: string
         stage?: MotionFailureStage
+      }
+      if (message.type === 'video-frame-request' && typeof message.id === 'number') {
+        const requestId = message.id
+        const url = String(message.url ?? '')
+        const time = Number(message.time) || 0
+        void this.videoFrames
+          .frame(url, time)
+          .then((bitmap) => {
+            try {
+              if (bitmap) worker.postMessage({ type: 'video-frame', id: requestId, bitmap }, [bitmap])
+              else worker.postMessage({ type: 'video-frame', id: requestId, bitmap: null })
+            } catch {
+              try {
+                bitmap?.close()
+              } catch {
+                /* ignore */
+              }
+            }
+          })
+          .catch(() => {
+            try {
+              worker.postMessage({ type: 'video-frame', id: requestId, bitmap: null })
+            } catch {
+              /* ignore */
+            }
+          })
+        return
       }
       if (message.type === 'ready') {
         clearTimeout(initTimer)
