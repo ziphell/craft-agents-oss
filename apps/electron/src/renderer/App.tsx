@@ -3028,6 +3028,10 @@ export default function App() {
     // A document the office hosts wrote. Absolute path, unlike the watcher's, so a preview can
     // decide for itself whether this is its own file.
     onOfficeFileWritten: (callback: (path: string) => void) => window.electronAPI.onOfficeFileWritten(callback),
+    // Put the file itself on the OS clipboard (preview header's title menu)
+    onCopyFile: (path: string) => {
+      void copyFile(path)
+    },
     // Reveal a file in the system file manager (Finder on macOS, Explorer on Windows, etc.)
     onRevealInFinder: (path: string) => {
       // Same as the link menu's reveal: opening the container folder needs no confirmation.
@@ -3042,7 +3046,7 @@ export default function App() {
       setCaptionButtonsVisible(visible)
       window.electronAPI.setTrafficLightsVisible(visible)
     },
-  }), [handleOpenFile, handleOpenUrl, openFileInBrowser, openFileInAppBrowser, openFileInSystemBrowser, linkInterceptor.openFileExternal, sendHtmlSelectionToChat, isRemoteWindow, isFileWindow])
+  }), [handleOpenFile, handleOpenUrl, openFileInBrowser, openFileInAppBrowser, openFileInSystemBrowser, linkInterceptor.openFileExternal, sendHtmlSelectionToChat, isRemoteWindow, isFileWindow, copyFile])
 
   // A file's own window previews one file and nothing else: it skips the startup screens and the
   // splash, which would otherwise cover the preview with a boot animation and hold it back until

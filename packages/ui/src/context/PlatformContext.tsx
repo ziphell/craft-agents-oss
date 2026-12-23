@@ -356,6 +356,12 @@ export interface PlatformActions {
   isDesktopApp?: boolean
 
   /**
+   * Put the file itself on the OS clipboard, so it can be pasted into a file manager or a mail
+   * window. Absent on hosts without an OS clipboard (menu item hidden when undefined).
+   */
+  onCopyFile?: (path: string) => void
+
+  /**
    * Reveal a file in the system file manager (Electron: shell.showItemInFolder)
    * Web: Not available (menu items hidden when undefined)
    */

@@ -117,6 +117,7 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
     onOpenFileInWindow,
     onOpenFileInAppBrowser,
     onOpenFileInSystemBrowser,
+    onCopyFile: onCopyFileAction,
     onRevealInFinder,
   } = usePlatform()
   const revealLabel = t('chat.showInFileManager')
@@ -138,6 +139,10 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
   const handleOpenInWindow = useCallback(() => {
     onOpenFileInWindow?.(filePath)
   }, [onOpenFileInWindow, filePath])
+
+  const handleCopyFile = useCallback(() => {
+    onCopyFileAction?.(filePath)
+  }, [onCopyFileAction, filePath])
 
   const handleReveal = useCallback(() => {
     onRevealInFinder?.(filePath)
@@ -194,6 +199,11 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
           {systemBrowserLabel}
         </StyledDropdownMenuItem>
       )}
+      {onCopyFileAction && (
+        <StyledDropdownMenuItem onSelect={handleCopyFile}>
+          {t('linkMenu.copyFile')}
+        </StyledDropdownMenuItem>
+      )}
       <StyledDropdownMenuItem onSelect={handleCopyPath}>
         {t('common.copyPath')}
       </StyledDropdownMenuItem>
@@ -239,6 +249,12 @@ function FilePathBadge({ filePath, onOpenInBrowser }: FilePathBadgeProps) {
         <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleSystemBrowser}>
           {iconSpacer}
           {systemBrowserLabel}
+        </ContextMenu.Item>
+      )}
+      {onCopyFileAction && (
+        <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleCopyFile}>
+          {iconSpacer}
+          {t('linkMenu.copyFile')}
         </ContextMenu.Item>
       )}
       <ContextMenu.Item className={contextMenuItemClasses} onSelect={handleCopyPath}>
