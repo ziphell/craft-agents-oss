@@ -50,6 +50,13 @@ export interface WebPageCaptureOptions {
   quietMs?: number
   /** How long after the first picture to look again, when the scripts may still be drawing. */
   confirmAfterMs?: number
+  /**
+   * Colour scheme the page is drawn under. Defaults to `light`: a poster is a fixed picture, and
+   * the app's other posters are light too — a page must not turn dark just because the person who
+   * asked for the thumbnail uses a dark theme. `dark` and `system` exist for `html_tool shot`, where
+   * the agent may be testing both themes; `system` follows whatever the host currently uses.
+   */
+  colorScheme?: 'light' | 'dark' | 'system'
 }
 
 /**
@@ -81,11 +88,13 @@ export async function captureWebPage(
   options: WebPageCaptureOptions = {},
 ): Promise<Buffer | null> {
   const scripts = options.scripts === true
+  const colorScheme = options.colorScheme ?? 'light'
   const capture = await captureSurface({
     url,
     size,
     timeoutMs,
     javascript: scripts,
+    ...(colorScheme === 'system' ? {} : { colorScheme }),
     ...(scripts ? { confirmAfterMs: options.confirmAfterMs ?? 600 } : {}),
     prepare: async (surface) => {
       if (scripts) {
@@ -110,8 +119,9 @@ export async function writeWebPageShot(
   outDir: string,
   size: WebPageSize,
   stem: string,
+  scheme: 'light' | 'dark' | 'system' = 'system',
 ): Promise<string[]> {
-  const png = await captureWebPage(url, size, 20_000, { scripts: true })
+  const png = await captureWebPage(url, size, 20_000, { scripts: true, colorScheme: scheme })
   if (!png) return []
   await mkdir(outDir, { recursive: true })
   const file = join(outDir, `${stem}.png`)

@@ -196,6 +196,8 @@ export type PosterSource =
   | { kind: 'xmind-engine' }
   /** The file is already a picture. */
   | { kind: 'image' }
+  /** A video frame decoded by Chromium — the first frame, just past zero. */
+  | { kind: 'video' }
   | null
 
 export function posterSourceFor(format: string): PosterSource {
@@ -218,9 +220,11 @@ export function posterSourceFor(format: string): PosterSource {
       return { kind: 'xmind-engine' }
     case 'image':
       return { kind: 'image' }
+    case 'video':
+      return { kind: 'video' }
     default:
-      // `csv`, `json`, `text`: data files, not works. Video and audio have no still to draw yet;
-      // a card for those keeps its format badge.
+      // `csv`, `json`, `text`: data files, not works. Audio has no still to draw; a card for one
+      // keeps its format badge.
       return null
   }
 }

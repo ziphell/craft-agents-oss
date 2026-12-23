@@ -136,6 +136,7 @@ export function createCliWebShot(options: CliCaptureOptions): WebShot {
           String(input.width),
           '--height',
           String(input.height),
+          ...(input.scheme ? ['--scheme', input.scheme] : []),
           '--json',
         ],
         { stdio: ['ignore', 'pipe', 'pipe'] },

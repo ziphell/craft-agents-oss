@@ -272,7 +272,10 @@ type Page = {
   /** Only used when `CRAFT_RENDER_DEBUG` is set: the editor's own words are the best diagram. */
   on(event: string, handler: (...args: unknown[]) => void): void
   evaluate<T>(fn: (arg?: unknown) => T, arg?: unknown): Promise<T>
-  emulateMedia(options: { media?: 'print' | 'screen' }): Promise<void>
+  emulateMedia(options: {
+    media?: 'print' | 'screen'
+    colorScheme?: 'light' | 'dark' | 'no-preference' | null
+  }): Promise<void>
   setContent(html: string, options?: Record<string, unknown>): Promise<void>
   goto(url: string, options?: Record<string, unknown>): Promise<unknown>
   evaluate<T>(fn: () => T): Promise<T>
@@ -850,7 +853,13 @@ export class ChromiumRenderer implements Renderer {
    * timers and promises it started, then the network settling — and the picture is taken after all
    * three. Without this a script-built chart is photographed as the skeleton it replaced.
    */
-  async captureUrl(request: { url: string; width: number; height: number }): Promise<Uint8Array> {
+  async captureUrl(request: {
+    url: string
+    width: number
+    height: number
+    /** `prefers-color-scheme` for the page; omitted means `system` (the browser default). */
+    scheme?: 'light' | 'dark' | 'system'
+  }): Promise<Uint8Array> {
     return this.#gate.run(async () => {
       const browser = await this.#ensureBrowser()
       const context = await this.#newContext(
@@ -861,6 +870,8 @@ export class ChromiumRenderer implements Renderer {
       )
       const page = await context.newPage()
       try {
+        const scheme = request.scheme ?? 'system'
+        if (scheme !== 'system') await page.emulateMedia({ colorScheme: scheme })
         await page.goto(request.url, { waitUntil: 'load' })
         await page
           .evaluate(async () => {

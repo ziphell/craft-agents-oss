@@ -10,6 +10,7 @@
  * | image | the file itself, resized |
  * | docx / xlsx / pptx | page one as the document's **own editor** lays it out, photographed |
  * | pdf | its own page one, drawn by pdfium — no window at all |
+ * | video | its first frame, decoded by Chromium just past zero (a black frame zero is common) |
  * | html | the page at its own `file://` address with its scripts run, photographed after they paint |
  * | drawio | the bundled viewer draws it on the app's own origin, then the window is captured |
  * | xmind | the bundled mind-map editor renders it, then the canvas is captured |
@@ -64,6 +65,7 @@ import { captureSurface } from './capture-surface'
 import { captureWebPage } from './capture-web-page'
 import { captureMarkdownPoster } from './markdown-poster'
 import { captureOfficePage } from './office-page-capture'
+import { sampleFrames } from './recording-decoder'
 import { renderPagePng } from '@craft-agent/office-host'
 import { renderDrawio } from './drawio-render'
 import { renderXmindPoster } from './xmind-render'
@@ -145,7 +147,9 @@ async function captureDrawio(xml: string): Promise<Buffer | null> {
  * what has gone wrong before, and a wrong choice here is an empty picture rather than an error.
  */
 async function captureSource(input: CreationThumbInput): Promise<Buffer | null> {
-  if (input.bytes > MAX_SOURCE_BYTES) return null
+  // A large video is not too large to sample: Chromium seeks near the start and decodes one frame
+  // rather than reading the file whole.
+  if (input.bytes > MAX_SOURCE_BYTES && input.format !== 'video') return null
   const source = posterSourceFor(input.format)
   if (!source) return null
 
@@ -153,6 +157,21 @@ async function captureSource(input: CreationThumbInput): Promise<Buffer | null> 
     // A picture is already a picture.
     case 'image':
       return readFile(input.path)
+
+    case 'video': {
+      // A hair past zero: frame zero is black in a great many recordings. `first` replaces the
+      // interval scan with one seek to the requested offset (1 ms), so this is a single frame.
+      const sampled = await sampleFrames(input.path, {
+        mode: 'timeline',
+        everyMs: 1,
+        maxFrames: 1,
+        fromMs: 1,
+        first: true,
+        maxEdge: POSTER_MAX_EDGE,
+      })
+      const frame = sampled.frames[0]
+      return frame ? Buffer.from(frame.bytes) : null
+    }
 
     case 'pdfium': {
       // Its own page, drawn by pdfium in 60 ms — asking an editor to open the file first would be a

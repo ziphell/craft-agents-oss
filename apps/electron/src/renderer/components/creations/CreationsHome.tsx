@@ -142,6 +142,7 @@ const POSTER_FORMATS: ReadonlySet<CreationFormat> = new Set([
   'pptx',
   'pdf',
   'image',
+  'video',
 ])
 
 function formatBytes(bytes: number): string {

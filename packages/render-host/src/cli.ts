@@ -286,12 +286,16 @@ async function runCaptureUrl(argv: string[]): Promise<number> {
 
   const width = Number(flagValue(argv, '--width') ?? '1000')
   const height = Number(flagValue(argv, '--height') ?? '625')
+  const schemeFlag = flagValue(argv, '--scheme')
+  const scheme =
+    schemeFlag === 'light' || schemeFlag === 'dark' || schemeFlag === 'system' ? schemeFlag : undefined
   const renderer = new ChromiumRenderer()
   try {
     const png = await renderer.captureUrl({
       url: pathToFileURL(resolve(input)).href,
       width: Number.isFinite(width) && width > 0 ? width : 1000,
       height: Number.isFinite(height) && height > 0 ? height : 625,
+      ...(scheme ? { scheme } : {}),
     })
     mkdirSync(resolve(out), { recursive: true })
     const target = join(resolve(out), `${basename(input).replace(/\.[^.]+$/, '')}.png`)
@@ -679,7 +683,7 @@ const HELP = `craft-headless-export — print something, on a host with no edito
   --xmind <file.xmind> --out <path> [--sheet]                    photograph a mind map
   --capture-page <file> --out <dir> [--page <n>] [--sheet] [--range] [--json]
                                                                one page as a PNG, photographed
-  --capture-url <file> --out <dir> [--width n] [--height n] [--json]
+  --capture-url <file> --out <dir> [--width n] [--height n] [--scheme light|dark|system] [--json]
                                                                an html page as a PNG, scripting off
   --probe-video <file> [--json]                                a recording's length and picture size
   --video-frames <file> --out <dir> [--mode timeline|changes] [--every ms] [--max n]

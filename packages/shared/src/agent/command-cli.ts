@@ -531,10 +531,19 @@ export interface ToolCommandArgs {
   /**
    * Draw an html file in a window nobody sees, and answer the PNG written.
    *
-   * The app's own reading policy: a page that is only being *shown* does not run its scripts, so
-   * what comes back is what a person would see in an `html-preview` block. Unset on a host with no
+   * The page's scripts run, so the picture is the page a person opens. `scheme` picks the
+   * `prefers-color-scheme` the page is drawn under (`system` when omitted — the host's current
+   * theme — with `light` and `dark` available for testing both themes). Unset on a host with no
    * browser, and `shot` then says so.
    */
+  captureWebShot?: (request: {
+    path: string
+    width: number
+    height: number
+    outDir: string
+    scheme?: 'light' | 'dark' | 'system'
+  }) => Promise<string[]>
+
   /**
    * Draw a markdown file with the app's own renderer, and answer the PNG written.
    *
@@ -542,8 +551,6 @@ export interface ToolCommandArgs {
    * lives in the renderer process. Unset on a host with no renderer, and `shot` says so.
    */
   captureMarkdownShot?: (request: { path: string; width: number; height: number; outDir: string }) => Promise<string[]>
-
-  captureWebShot?: (request: { path: string; width: number; height: number; outDir: string }) => Promise<string[]>
 
   capturePages?: (request: {
     path: string

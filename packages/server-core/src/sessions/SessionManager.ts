@@ -6666,10 +6666,10 @@ export class SessionManager implements ISessionManager {
             if (!shot) return []
             return shot({ path, width, height, outDir })
           },
-          officeWebShotFn: async ({ path, width, height, outDir }) => {
+          officeWebShotFn: async ({ path, width, height, outDir, scheme }) => {
             const shot = officeWebShot()
             if (!shot) return []
-            return shot({ path, width, height, outDir })
+            return shot({ path, width, height, outDir, ...(scheme ? { scheme } : {}) })
           },
           officeCapturePagesFn: async ({ path, page, outDir, target }) => {
             const capture = officePageCapture()

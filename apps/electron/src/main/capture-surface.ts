@@ -101,6 +101,14 @@ export interface SurfaceRequest {
    */
   onWindow?: (win: BrowserWindow) => void
   /**
+   * Emulate `prefers-color-scheme` for the page, instead of letting it follow the system/app theme.
+   *
+   * A poster is a fixed picture, not a mirror of whoever is looking at it: a page with dark-mode
+   * media queries would otherwise come out dark for a dark-mode user and light for everyone else.
+   * Emulated through CDP before the first load, so the page's own CSS picks it up from the start.
+   */
+  colorScheme?: 'light' | 'dark'
+  /**
    * How much page this window has to hold, in CSS pixels — zoomed out to fit when it does not.
    *
    * A window cannot be larger than the screen: asked for 1000×1400 on a 1440×960 desktop, Windows
@@ -200,6 +208,20 @@ export async function captureSurface(request: SurfaceRequest): Promise<SurfaceCa
   try {
     request.onWindow?.(win)
 
+    // Emulate the colour scheme before the first navigation, so media queries resolve to it from
+    // the very first style pass. Best effort: a failed attach leaves the page on the system theme
+    // rather than losing the capture altogether.
+    if (request.colorScheme) {
+      try {
+        win.webContents.debugger.attach('1.3')
+        await win.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', {
+          features: [{ name: 'prefers-color-scheme', value: request.colorScheme }],
+        })
+      } catch {
+        // A page cannot be emulated only means it uses the theme Chromium would have given it.
+      }
+    }
+
     const loaded = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('the page did not finish loading')), timeoutMs)
       win.webContents.once('did-finish-load', () => {
@@ -275,6 +297,13 @@ export async function captureSurface(request: SurfaceRequest): Promise<SurfaceCa
     if (!isPicture(image, minInk)) return null
     return { png: image.toPNG(), clip }
   } finally {
-    if (!win.isDestroyed()) win.destroy()
+    if (!win.isDestroyed()) {
+      try {
+        if (win.webContents.debugger.isAttached()) win.webContents.debugger.detach()
+      } catch {
+        // The window may already be going away; destroying it still cleans up.
+      }
+      win.destroy()
+    }
   }
 }

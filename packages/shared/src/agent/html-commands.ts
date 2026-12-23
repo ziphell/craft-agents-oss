@@ -44,10 +44,11 @@ byte of the file, indentation included. The markup is inserted as written.
 \`edit <file> --expect "<text>" --text "<text>"\` changes one occurrence, and only when it is unambiguous. An open page
 takes the change in its own editor; otherwise the file is edited directly.
 
-\`shot <file> [--width n] [--height n] [--out <dir>]\` draws the page into the reply — the file itself, loaded by its
-own address, so its relative stylesheets and images resolve and its scripts run: the picture is the page a person opens
-rather than its skeleton. It waits for the page to finish loading its own resources and for the timers and fetches it
-started.
+\`shot <file> [--width n] [--height n] [--scheme light|dark|system] [--out <dir>]\` draws the page into the reply — the
+file itself, loaded by its own address, so its relative stylesheets and images resolve and its scripts run: the picture
+is the page a person opens rather than its skeleton. It waits for the page to finish loading its own resources and for
+the timers and fetches it started. \`--scheme\` picks the color scheme the page is drawn under: \`system\` (default,
+the host's current theme), \`light\`, or \`dark\`.
 
 Paths count from the conversation's own folder.`
 }
@@ -97,12 +98,15 @@ async function shotPage(args: {
   captureWebShot?: ToolCommandArgs['captureWebShot']
 }): Promise<BrowserCommandResult> {
   const flags = new Map<string, string>()
+  const accepted = new Set(['width', 'height', 'out', 'scheme'])
   for (let i = 2; i < args.tokens.length; i += 1) {
     const token = args.tokens[i]!
-    if (!token.startsWith('--')) return say(`Unexpected "${token}" — shot takes --width, --height and --out.`, true)
+    if (!token.startsWith('--')) {
+      return say(`Unexpected "${token}" — shot takes --width, --height, --scheme and --out.`, true)
+    }
     const name = token.slice(2)
-    if (name !== 'width' && name !== 'height' && name !== 'out') {
-      return say(`shot does not take --${name}: it takes --width, --height and --out.`, true)
+    if (!accepted.has(name)) {
+      return say(`shot does not take --${name}: it takes --width, --height, --scheme and --out.`, true)
     }
     const value = args.tokens[i + 1]
     if (!value || value.startsWith('--')) return say(`--${name} needs a value.`, true)
@@ -132,13 +136,19 @@ async function shotPage(args: {
     )
   }
 
+  const schemeFlag = flags.get('scheme')
+  if (schemeFlag && schemeFlag !== 'light' && schemeFlag !== 'dark' && schemeFlag !== 'system') {
+    return say('--scheme must be light, dark or system.', true)
+  }
+  const scheme = (schemeFlag ?? 'system') as 'light' | 'dark' | 'system'
+
   const out = flags.get('out')
   const outDir = out ? resolveLocalPath(out, args.cwd) : join(tmpdir(), `craft-shot-${process.pid}-${Date.now()}`)
   const scratch = !out
   // The host writes into the directory it is given; a scratch one is ours to create.
   mkdirSync(outDir, { recursive: true })
   try {
-    const files = await args.captureWebShot({ path: args.path, width, height, outDir })
+    const files = await args.captureWebShot({ path: args.path, width, height, outDir, scheme })
     if (!files.length) return say(`Could not draw ${basename(args.path)}.`, true)
     const label = `${basename(args.path)} — ${width}×${height}, scripts run`
     const images = await imagesOf(files, !scratch)
@@ -181,7 +191,7 @@ export async function executeHtmlToolCommand(args: {
   if (command !== 'elements' && command !== 'set' && command !== 'edit' && command !== 'shot') {
     return say(
       `Unknown command "${tokens[0]}". Commands: elements <file>, set <file> --path <p> --html "…", ` +
-        'edit <file> --expect "…" --text "…", shot <file> [--width n] [--height n] [--out <dir>].',
+        'edit <file> --expect "…" --text "…", shot <file> [--width n] [--height n] [--scheme light|dark|system] [--out <dir>].',
       true,
     )
   }

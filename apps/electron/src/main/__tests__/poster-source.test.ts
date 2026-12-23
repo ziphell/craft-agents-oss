@@ -35,6 +35,7 @@ describe('how a format gets its picture', () => {
     expect(posterSourceFor('html')).toEqual({ kind: 'web-page' })
     expect(posterSourceFor('md')).toEqual({ kind: 'markdown' })
     expect(posterSourceFor('image')).toEqual({ kind: 'image' })
+    expect(posterSourceFor('video')).toEqual({ kind: 'video' })
   })
 
   it('has no picture for a data file', () => {
@@ -43,16 +44,14 @@ describe('how a format gets its picture', () => {
     }
   })
 
-  it('names a route for every document format and for images, and lets video and audio keep their badge', () => {
+  it('names a route for every document format, a video frame and an image, and lets audio keep its badge', () => {
     // `WORK_FORMATS` in the shared package — kept here as a list rather than imported, so adding a
     // work format without a route fails in this file instead of in a card with no picture.
-    for (const format of ['md', 'html', 'drawio', 'xmind', 'docx', 'xlsx', 'pptx', 'pdf', 'image']) {
+    for (const format of ['md', 'html', 'drawio', 'xmind', 'docx', 'xlsx', 'pptx', 'pdf', 'image', 'video']) {
       expect(posterSourceFor(format)).not.toBeNull()
     }
-    // Video and audio are works too, but there is no still to draw yet.
-    for (const format of ['video', 'audio']) {
-      expect(posterSourceFor(format)).toBeNull()
-    }
+    // Audio is a work too, but has no still to draw.
+    expect(posterSourceFor('audio')).toBeNull()
   })
 })
 

@@ -624,10 +624,10 @@ installPosterBridge()
 // A page, not a document: `html_tool shot` draws the file itself, with its scripts running, so what
 // the tool shows is what a person opening it sees. The address is the same `file://` URL the
 // desktop preview loads.
-setOfficeWebShot(async ({ path, width, height, outDir }) => {
+setOfficeWebShot(async ({ path, width, height, outDir, scheme }) => {
   const url = htmlFileUrl(path)
   if (!url) return []
-  return writeWebPageShot(url, outDir, { width, height }, 'page')
+  return writeWebPageShot(url, outDir, { width, height }, 'page', scheme)
 })
 // A markdown file, drawn by the app's own renderer: the same window a poster uses, at the size
 // the caller asked for. A host with no renderer leaves this unset and `shot` says so.

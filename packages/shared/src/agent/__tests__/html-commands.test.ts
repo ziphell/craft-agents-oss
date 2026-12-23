@@ -127,7 +127,13 @@ describe('html_tool edit', () => {
 
 describe('shot — the page as a picture', () => {
   it('asks the host for the page at the size it was given, scripts run by contract', async () => {
-    const asked: Array<{ path: string; width: number; height: number; outDir: string }> = []
+    const asked: Array<{
+      path: string
+      width: number
+      height: number
+      outDir: string
+      scheme?: 'light' | 'dark' | 'system'
+    }> = []
     const answer = await executeHtmlToolCommand({
       command: 'shot page.html --width 1280 --height 800',
       workspaceRootPath: dir,
@@ -143,9 +149,41 @@ describe('shot — the page as a picture', () => {
     expect(asked[0]!.path).toBe(join(dir, 'page.html'))
     expect(asked[0]!.width).toBe(1280)
     expect(asked[0]!.height).toBe(800)
+    // Without `--scheme`, the shot follows the host's current theme.
+    expect(asked[0]!.scheme).toBe('system')
     // The picture rides the reply, and the sentence says what it is — the page, not its skeleton.
     expect(answer.images).toHaveLength(1)
     expect(answer.output).toContain('scripts run')
+  })
+
+  it('passes --scheme to the host, and refuses one it does not know', async () => {
+    const asked: Array<{ scheme?: string }> = []
+    const capture = async (request: { path: string; outDir: string; scheme?: string }) => {
+      asked.push({ scheme: request.scheme })
+      const file = join(request.outDir, 'page.png')
+      writeFileSync(file, Buffer.from('89504e470d0a1a0a', 'hex'))
+      return [file]
+    }
+    const dark = await executeHtmlToolCommand({
+      command: 'shot page.html --scheme dark',
+      workspaceRootPath: dir,
+      captureWebShot: capture,
+    })
+    expect(dark.images).toHaveLength(1)
+    const system = await executeHtmlToolCommand({
+      command: 'shot page.html --scheme system',
+      workspaceRootPath: dir,
+      captureWebShot: capture,
+    })
+    expect(system.images).toHaveLength(1)
+    expect(asked.map((entry) => entry.scheme)).toEqual(['dark', 'system'])
+
+    const bad = await executeHtmlToolCommand({
+      command: 'shot page.html --scheme sepia',
+      workspaceRootPath: dir,
+      captureWebShot: capture,
+    })
+    expect(bad.output).toContain('--scheme must be light, dark or system')
   })
 
   it('refuses a flag it does not take, and a size that is not a size', async () => {

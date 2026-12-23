@@ -492,6 +492,8 @@ export interface WebShotInput {
   width: number
   height: number
   outDir: string
+  /** The `prefers-color-scheme` the page is drawn under; omitted means `system` (the host's theme). */
+  scheme?: 'light' | 'dark' | 'system'
 }
 
 export type WebShot = (input: WebShotInput) => Promise<string[]>

@@ -194,7 +194,13 @@ export interface SessionScopedToolCallbacks {
    */
   officeMarkdownShotFn?: (request: { path: string; width: number; height: number; outDir: string }) => Promise<string[]>
 
-  officeWebShotFn?: (request: { path: string; width: number; height: number; outDir: string }) => Promise<string[]>
+  officeWebShotFn?: (request: {
+    path: string
+    width: number
+    height: number
+    outDir: string
+    scheme?: 'light' | 'dark' | 'system'
+  }) => Promise<string[]>
 
   officeCapturePagesFn?: (request: {
     path: string

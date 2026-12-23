@@ -974,10 +974,12 @@ byte of the file, indentation included. The markup is inserted as written.
 is open in the app, the change lands in that editor rather than the disk. An \`--expect\` that is no longer there, or
 appears twice, is refused.
 
-\`shot <file> [--width n] [--height n] [--out <dir>]\` draws the page and puts the picture in the reply — the file
-itself, at its own address, with **its scripts run**, so the picture is the page a person opens: a chart it builds with a
-CDN library is in the picture, and so is a stylesheet beside it. The draw waits for the page's own resources and for the
-work its scripts started; a page that never settles is photographed after four seconds anyway.
+\`shot <file> [--width n] [--height n] [--scheme light|dark|system] [--out <dir>]\` draws the page and puts the picture in
+the reply — the file itself, at its own address, with **its scripts run**, so the picture is the page a person opens: a
+chart it builds with a CDN library is in the picture, and so is a stylesheet beside it. The draw waits for the page's own
+resources and for the work its scripts started; a page that never settles is photographed after four seconds anyway.
+\`--scheme\` picks the color scheme the page is drawn under: \`system\` (default, follows the host's current theme),
+\`light\`, or \`dark\` — use it when testing how the page responds to light and dark.
 
 Paths count from the conversation’s own folder.
 
