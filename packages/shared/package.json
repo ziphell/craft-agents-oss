@@ -280,6 +280,10 @@
       "types": "./src/timeline/export-host.ts",
       "import": "./src/timeline/export-host.ts"
     },
+    "./timeline/export-journal": {
+      "types": "./src/timeline/export-journal.ts",
+      "import": "./src/timeline/export-journal.ts"
+    },
     "./timeline/export-presets": {
       "types": "./src/timeline/export-presets.ts",
       "import": "./src/timeline/export-presets.ts"

@@ -5,8 +5,10 @@
  * answers with a job while the render runs on its own promise, `status` reads the map, and a
  * settled job stays quotable for an hour so "did it land?" has an answer after the fact.
  *
- * The file is the artifact, not the map: a restart loses the row, and the person still has the
- * `.mp4`. Nothing here retries — a failed encode is a failed encode, and the cut is untouched.
+ * Rows are also mirrored to a small metadata journal (`export-journal.ts`) so the next run can
+ * mark an interrupted export failed, sweep its `.part` file and keep recent finished rows
+ * quotable for the same hour. The film bytes still live only in the output file; nothing here
+ * retries — a failed encode is a failed encode, and the cut is untouched.
  */
 
 import { existsSync, unlinkSync } from 'node:fs'
@@ -18,6 +20,11 @@ import type {
   TimelineExportPlanJobInput,
 } from '@craft-agent/shared/timeline/export-host'
 import type { TimelineExportPlan } from '@craft-agent/shared/timeline/export-job'
+import {
+  pruneExportJournal,
+  reconcileExportJournal,
+  saveExportJournal,
+} from '@craft-agent/shared/timeline/export-journal'
 import { exportCutToFile, exportPlanToFile } from './edit-export'
 
 const jobs = new Map<string, TimelineExportJob>()
@@ -28,8 +35,38 @@ let sequence = 0
 /** Long enough to answer after the fact, short enough not to grow forever. */
 const KEEP_FINISHED_MS = 60 * 60 * 1000
 
+/** Journal scope for this host — the hub uses its own so the two never reconcile each other. */
+const JOURNAL_SCOPE = 'desktop'
+let journalHydrated = false
+
 const isActive = (job: TimelineExportJob): boolean =>
   job.status === 'queued' || job.status === 'running'
+
+/**
+ * Load the journal once on first use: completed rows from the last run stay quotable, and a row
+ * left `queued`/`running` by a dead process becomes `failed` with its `.part` working file gone.
+ */
+function hydrateJournal(): void {
+  if (journalHydrated) return
+  journalHydrated = true
+  try {
+    for (const job of reconcileExportJournal(JOURNAL_SCOPE)) {
+      jobs.set(job.id, job)
+    }
+  } catch {
+    /* an unreadable journal must not stop exports: start with an empty table */
+  }
+}
+
+/** Best-effort metadata write; the in-memory table and the file on disk remain the truth. */
+function persistJob(job: TimelineExportJob): void {
+  try {
+    saveExportJournal(JOURNAL_SCOPE, job)
+    pruneExportJournal(JOURNAL_SCOPE)
+  } catch {
+    /* journal is a recovery aid; never fail an export over it */
+  }
+}
 
 function prune(now: number): void {
   for (const [id, job] of jobs) {
@@ -41,6 +78,7 @@ function prune(now: number): void {
 
 export const timelineExportJobs: TimelineExportHost = {
   start(input: TimelineExportJobInput): TimelineExportJob {
+    hydrateJournal()
     const now = Date.now()
     sequence += 1
     const job: TimelineExportJob = {
@@ -55,6 +93,7 @@ export const timelineExportJobs: TimelineExportHost = {
     }
     jobs.set(job.id, job)
     prune(now)
+    persistJob(job)
     const controller = new AbortController()
     controllers.set(job.id, controller)
 
@@ -74,6 +113,7 @@ export const timelineExportJobs: TimelineExportHost = {
           signal: controller.signal,
           onStart: () => {
             job.status = 'running'
+            persistJob(job)
           },
           // The encoder's own number, kept on the job so `--status` can answer "how much longer?".
           onProgress: (ratio: number) => {
@@ -104,6 +144,7 @@ export const timelineExportJobs: TimelineExportHost = {
             /* the file may be held by a dying encoder; the job already says cancelled */
           }
         }
+        persistJob(job)
         // A wake-up that fails must not fail the file: the render is already on disk.
         try {
           input.onFinished?.({ ...job })
@@ -124,6 +165,7 @@ export const timelineExportJobs: TimelineExportHost = {
    * rows are not quotable by `timeline_tool --status`, which is scoped to a conversation.
    */
   startPlan(input: TimelineExportPlanJobInput): TimelineExportJob {
+    hydrateJournal()
     const now = Date.now()
     sequence += 1
     const job: TimelineExportJob = {
@@ -139,6 +181,7 @@ export const timelineExportJobs: TimelineExportHost = {
     }
     jobs.set(job.id, job)
     prune(now)
+    persistJob(job)
     const controller = new AbortController()
     controllers.set(job.id, controller)
 
@@ -158,6 +201,7 @@ export const timelineExportJobs: TimelineExportHost = {
             signal: controller.signal,
             onStart: () => {
               job.status = 'running'
+              persistJob(job)
             },
             onProgress: (ratio: number) => {
               const clamped = Math.max(0, Math.min(1, ratio))
@@ -186,6 +230,7 @@ export const timelineExportJobs: TimelineExportHost = {
           /* the encoder may still hold it; the job already says cancelled */
         }
       }
+      persistJob(job)
       try {
         input.onFinished?.({
           ok,
@@ -202,11 +247,13 @@ export const timelineExportJobs: TimelineExportHost = {
   },
 
   status(id: string): TimelineExportJob | null {
+    hydrateJournal()
     const job = jobs.get(id.trim())
     return job ? { ...job } : null
   },
 
   list(sessionId: string): TimelineExportJob[] {
+    hydrateJournal()
     return [...jobs.values()]
       .filter((job) => job.sessionId === sessionId)
       .sort((a, b) => b.startedAt - a.startedAt)
@@ -214,6 +261,7 @@ export const timelineExportJobs: TimelineExportHost = {
   },
 
   cancel(id: string): boolean {
+    hydrateJournal()
     const job = jobs.get(id.trim())
     if (!job || !isActive(job)) return false
     const controller = controllers.get(id.trim())

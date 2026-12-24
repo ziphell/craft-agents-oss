@@ -27,6 +27,8 @@ const fakeLauncher = (logPath: string): string => {
 describe('render host timeline export', () => {
   test('writes the project font directory into the render job for a cut with text', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-render-host-test-'))
+    const previousConfigDir = process.env.CRAFT_CONFIG_DIR
+    process.env.CRAFT_CONFIG_DIR = join(dir, 'config')
     const logPath = join(dir, 'job.log.json')
     const launcher = fakeLauncher(logPath)
     const restore = installRenderHostTimelineHosts({
@@ -65,6 +67,8 @@ describe('render host timeline export', () => {
       expect(posted.overlays?.[0]?.text).toBe('hello')
     } finally {
       restore()
+      if (previousConfigDir === undefined) delete process.env.CRAFT_CONFIG_DIR
+      else process.env.CRAFT_CONFIG_DIR = previousConfigDir
       rmSync(dir, { recursive: true, force: true })
       rmSync(launcher, { force: true })
     }
@@ -94,6 +98,8 @@ describe('render host timeline export partial files', () => {
   for (const mode of ['fail', 'hang'] as const) {
     test(`${mode}: a failed or cancelled export leaves the existing film alone and sweeps the .part`, async () => {
       const dir = mkdtempSync(join(tmpdir(), 'craft-render-host-part-test-'))
+      const previousConfigDir = process.env.CRAFT_CONFIG_DIR
+      process.env.CRAFT_CONFIG_DIR = join(dir, 'config')
       const launcher = partLauncher(mode)
       const restore = installRenderHostTimelineHosts({
         command: process.execPath,
@@ -129,6 +135,8 @@ describe('render host timeline export partial files', () => {
         expect(existsSync(partPath)).toBe(false)
       } finally {
         restore()
+        if (previousConfigDir === undefined) delete process.env.CRAFT_CONFIG_DIR
+        else process.env.CRAFT_CONFIG_DIR = previousConfigDir
         rmSync(dir, { recursive: true, force: true })
         rmSync(launcher, { force: true })
       }

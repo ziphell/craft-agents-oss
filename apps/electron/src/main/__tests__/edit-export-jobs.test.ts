@@ -27,6 +27,9 @@ mock.module('../edit-export', () => ({
   exportPlanToFile: async () => planResult,
 }))
 
+const CONFIG_DIR = mkdtempSync(join(tmpdir(), 'craft-edit-export-jobs-config-'))
+process.env.CRAFT_CONFIG_DIR = CONFIG_DIR
+
 const { timelineExportJobs } = await import('../edit-export-jobs')
 
 const waitFor = async (predicate: () => boolean): Promise<void> => {
@@ -60,6 +63,13 @@ describe('timelineExportJobs.start', () => {
 
     seen.release?.()
     await waitFor(() => timelineExportJobs.status(job.id)?.status === 'completed')
+
+    // The metadata journal mirrors the finished row so a restart can still answer for it.
+    const recordPath = join(CONFIG_DIR, 'export-jobs', 'desktop', `${job.id}.json`)
+    expect(existsSync(recordPath)).toBe(true)
+    const record = JSON.parse(readFileSync(recordPath, 'utf8')) as { status?: string; outPath?: string }
+    expect(record.status).toBe('completed')
+    expect(record.outPath).toBe(job.outPath)
   })
 })
 

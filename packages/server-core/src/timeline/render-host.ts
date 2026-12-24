@@ -26,6 +26,11 @@ import {
   type TimelineExportPlanJobInput,
 } from '@craft-agent/shared/timeline/export-host'
 import { exportPlanOf, type TimelineExportPlan } from '@craft-agent/shared/timeline/export-job'
+import {
+  pruneExportJournal,
+  reconcileExportJournal,
+  saveExportJournal,
+} from '@craft-agent/shared/timeline/export-journal'
 import { setTimelineProbe } from '@craft-agent/shared/timeline/probe'
 import { probeTimelineSources } from '@craft-agent/shared/timeline/probe-node'
 import { setTimelineFontProbe } from '@craft-agent/shared/timeline/font-host'
@@ -178,17 +183,41 @@ async function renderTimelinePlan(
 /**
  * `timeline_tool export`, as jobs that outlive the tool call.
  *
- * The map is the truth (an encode is minutes), and a settled job stays quotable for an hour. The
- * file is the artifact: a restart loses the row and leaves the `.mp4`.
+ * The map is the truth while the host runs (an encode is minutes), and a settled job stays
+ * quotable for an hour. Rows are mirrored to the small metadata journal so a restarted host can
+ * mark an interrupted export failed, sweep its `.part` file and keep recent finished rows
+ * quotable; the film bytes never enter the journal.
  */
 function createExportHost(launcher: TimelineLauncher, timeoutMs: number): TimelineExportHost {
   const jobs = new Map<string, TimelineExportJob>()
   const controllers = new Map<string, AbortController>()
   let sequence = 0
   const keepFinishedMs = 60 * 60 * 1000
+  const JOURNAL_SCOPE = 'hub'
+  let journalHydrated = false
 
   const isActive = (job: TimelineExportJob): boolean =>
     job.status === 'queued' || job.status === 'running'
+
+  /** Load the journal once: interrupted rows become failed (their .part swept), recent rows hydrate. */
+  const hydrateJournal = (): void => {
+    if (journalHydrated) return
+    journalHydrated = true
+    try {
+      for (const job of reconcileExportJournal(JOURNAL_SCOPE)) jobs.set(job.id, job)
+    } catch {
+      /* an unreadable journal must not stop exports */
+    }
+  }
+
+  const persistJob = (job: TimelineExportJob): void => {
+    try {
+      saveExportJournal(JOURNAL_SCOPE, job)
+      pruneExportJournal(JOURNAL_SCOPE)
+    } catch {
+      /* journal is a recovery aid; never fail an export over it */
+    }
+  }
 
   const prune = (now: number): void => {
     for (const [id, job] of jobs) {
@@ -205,6 +234,7 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
     container: ExportContainer
     audioOnly?: boolean
   }): { job: TimelineExportJob; controller: AbortController } => {
+    hydrateJournal()
     const now = Date.now()
     sequence += 1
     const job: TimelineExportJob = {
@@ -220,6 +250,7 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
     }
     jobs.set(job.id, job)
     prune(now)
+    persistJob(job)
     const controller = new AbortController()
     controllers.set(job.id, controller)
     return { job, controller }
@@ -247,6 +278,7 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
         /* the encoder may still hold it; the job already says cancelled */
       }
     }
+    persistJob(job)
   }
 
   /**
@@ -348,11 +380,13 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
     },
 
     status(id: string): TimelineExportJob | null {
+      hydrateJournal()
       const job = jobs.get(id.trim())
       return job ? { ...job } : null
     },
 
     list(sessionId: string): TimelineExportJob[] {
+      hydrateJournal()
       return [...jobs.values()]
         .filter((job) => job.sessionId === sessionId)
         .sort((a, b) => b.startedAt - a.startedAt)
@@ -360,6 +394,7 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
     },
 
     cancel(id: string): boolean {
+      hydrateJournal()
       const job = jobs.get(id.trim())
       if (!job || !isActive(job)) return false
       const controller = controllers.get(id.trim())
