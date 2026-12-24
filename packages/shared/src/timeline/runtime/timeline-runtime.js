@@ -3908,6 +3908,8 @@ window.CraftMotion.define({
       this.width = host.width
       this.height = host.height
       this.params = params
+      this.host = host
+      this.videoRef = String(params.video ?? '').trim()
       const family = host.fontFamily
       if (!family) throw new Error('project font is not loaded for this motion component')
       const accent = String(params.accent ?? '#38bdf8')
