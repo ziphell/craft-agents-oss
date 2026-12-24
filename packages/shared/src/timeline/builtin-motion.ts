@@ -5051,6 +5051,7 @@ const PREVIZ_SHOT_MANIFEST: MotionComponentManifest = {
   params: [
     { key: 'grid', label: '地面网格', type: 'boolean', default: true },
     { key: 'hud', label: '镜头 HUD', type: 'boolean', default: true },
+    { key: 'transparent', label: '透明背景（叠加实拍/底图）', type: 'boolean', default: false },
     { key: 'duration', label: '镜头时长（秒，HUD 进度）', type: 'number', min: 0.5, max: 120, step: 0.5, default: 4 },
   ],
 }
@@ -5200,10 +5201,16 @@ const PREVIZ_SHOT_CODE = `
       const cameraSpec = parseJSON(params.camera, []) || []
       this.sceneSpec = sceneSpec
       this.cameraSpec = cameraSpec
-      const renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: false, antialias: true, preserveDrawingBuffer: true })
+      const transparent = params.transparent === true || String(sceneSpec.background ?? '').toLowerCase() === 'transparent'
+      this.transparent = transparent
+      const renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true })
       renderer.setPixelRatio(1)
       renderer.setSize(host.width, host.height, false)
-      renderer.setClearColor(new T.Color(sceneSpec.background || '#05070d'), 1)
+      if (transparent) {
+        renderer.setClearColor(0x000000, 0)
+      } else {
+        renderer.setClearColor(new T.Color(sceneSpec.background || '#05070d'), 1)
+      }
       this.renderer = renderer
       const scene = new T.Scene()
       this.scene = scene
@@ -5213,15 +5220,22 @@ const PREVIZ_SHOT_CODE = `
       scene.add(camera)
       this.disposables = []
       const groundSpec = sceneSpec.ground || {}
-      const groundGeo = new T.PlaneGeometry(60, 60)
-      const groundMat = new T.MeshStandardMaterial({ color: new T.Color(groundSpec.color || '#0f172a'), roughness: 0.9, metalness: 0.05 })
-      const ground = new T.Mesh(groundGeo, groundMat)
-      ground.rotation.x = -Math.PI / 2
-      scene.add(ground)
-      this.disposables.push(groundGeo, groundMat)
+      if (!transparent) {
+        const groundGeo = new T.PlaneGeometry(60, 60)
+        const groundMat = new T.MeshStandardMaterial({ color: new T.Color(groundSpec.color || '#0f172a'), roughness: 0.9, metalness: 0.05 })
+        const ground = new T.Mesh(groundGeo, groundMat)
+        ground.rotation.x = -Math.PI / 2
+        scene.add(ground)
+        this.disposables.push(groundGeo, groundMat)
+      }
       if (params.grid !== false && groundSpec.grid !== false && T.GridHelper) {
-        const grid = new T.GridHelper(30, 30, new T.Color('#475569'), new T.Color('#1e293b'))
+        const grid = new T.GridHelper(30, 30, new T.Color(transparent ? '#93c5fd' : '#475569'), new T.Color(transparent ? '#38bdf8' : '#1e293b'))
         grid.position.y = 0.003
+        if (transparent && grid.material) {
+          grid.material.transparent = true
+          grid.material.opacity = 0.55
+          grid.material.depthWrite = false
+        }
         scene.add(grid)
         this.disposables.push(grid)
       }

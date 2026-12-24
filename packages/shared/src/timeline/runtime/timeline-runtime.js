@@ -4432,7 +4432,7 @@ window.CraftMotion.define({
     },
   })
 })()
-`,cc={background:"#05070d",ground:{color:"#0f172a",grid:!0},objects:[{name:"Hero",shape:"actor",color:"#38bdf8",at:[-.9,0,0],size:[.6,1.7,.6],anim:[[0,-.9,0,0],[4,.7,0,.5]]},{name:"Box",shape:"box",color:"#f59e0b",at:[1.7,.5,-.9],size:[1,1,1]}],lights:[{color:"#ffffff",intensity:2,at:[3,5,4]}]},lc=[{t:0,pos:[0,2.3,6.8],look:[0,.9,0],fov:40},{t:4,pos:[1.6,1.9,5.2],look:[0,.9,.2],fov:36}],dc={version:1,three:!0,fontFamily:"noto-sans-sc",defaultDuration:4,defaultBox:{x:0,y:0,w:1,h:1},contentParams:[{key:"scene",label:"\u573A\u666F JSON\uFF08objects/lights/ground/background\uFF09",type:"multiline",default:JSON.stringify(cc,null,2)},{key:"camera",label:"\u76F8\u673A\u5173\u952E\u5E27 JSON\uFF08t/pos/look/fov\uFF09",type:"multiline",default:JSON.stringify(lc,null,2)},{key:"shot",label:"\u955C\u53F7 / \u955C\u5934\u540D\uFF08HUD\uFF09",type:"string",default:"SHOT 01 \xB7 TRACKING"},{key:"notes",label:"\u955C\u5934\u8BF4\u660E\uFF08HUD\uFF09",type:"string",default:"35mm \xB7 dolly in \xB7 previz"}],params:[{key:"grid",label:"\u5730\u9762\u7F51\u683C",type:"boolean",default:!0},{key:"hud",label:"\u955C\u5934 HUD",type:"boolean",default:!0},{key:"duration",label:"\u955C\u5934\u65F6\u957F\uFF08\u79D2\uFF0CHUD \u8FDB\u5EA6\uFF09",type:"number",min:.5,max:120,step:.5,default:4}]},uc=`
+`,cc={background:"#05070d",ground:{color:"#0f172a",grid:!0},objects:[{name:"Hero",shape:"actor",color:"#38bdf8",at:[-.9,0,0],size:[.6,1.7,.6],anim:[[0,-.9,0,0],[4,.7,0,.5]]},{name:"Box",shape:"box",color:"#f59e0b",at:[1.7,.5,-.9],size:[1,1,1]}],lights:[{color:"#ffffff",intensity:2,at:[3,5,4]}]},lc=[{t:0,pos:[0,2.3,6.8],look:[0,.9,0],fov:40},{t:4,pos:[1.6,1.9,5.2],look:[0,.9,.2],fov:36}],dc={version:1,three:!0,fontFamily:"noto-sans-sc",defaultDuration:4,defaultBox:{x:0,y:0,w:1,h:1},contentParams:[{key:"scene",label:"\u573A\u666F JSON\uFF08objects/lights/ground/background\uFF09",type:"multiline",default:JSON.stringify(cc,null,2)},{key:"camera",label:"\u76F8\u673A\u5173\u952E\u5E27 JSON\uFF08t/pos/look/fov\uFF09",type:"multiline",default:JSON.stringify(lc,null,2)},{key:"shot",label:"\u955C\u53F7 / \u955C\u5934\u540D\uFF08HUD\uFF09",type:"string",default:"SHOT 01 \xB7 TRACKING"},{key:"notes",label:"\u955C\u5934\u8BF4\u660E\uFF08HUD\uFF09",type:"string",default:"35mm \xB7 dolly in \xB7 previz"}],params:[{key:"grid",label:"\u5730\u9762\u7F51\u683C",type:"boolean",default:!0},{key:"hud",label:"\u955C\u5934 HUD",type:"boolean",default:!0},{key:"transparent",label:"\u900F\u660E\u80CC\u666F\uFF08\u53E0\u52A0\u5B9E\u62CD/\u5E95\u56FE\uFF09",type:"boolean",default:!1},{key:"duration",label:"\u955C\u5934\u65F6\u957F\uFF08\u79D2\uFF0CHUD \u8FDB\u5EA6\uFF09",type:"number",min:.5,max:120,step:.5,default:4}]},uc=`
 (function () {
   function hexNumber(hex) {
     const s = String(hex || '#94a3b8').replace('#', '')
@@ -4577,10 +4577,16 @@ window.CraftMotion.define({
       const cameraSpec = parseJSON(params.camera, []) || []
       this.sceneSpec = sceneSpec
       this.cameraSpec = cameraSpec
-      const renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: false, antialias: true, preserveDrawingBuffer: true })
+      const transparent = params.transparent === true || String(sceneSpec.background ?? '').toLowerCase() === 'transparent'
+      this.transparent = transparent
+      const renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true })
       renderer.setPixelRatio(1)
       renderer.setSize(host.width, host.height, false)
-      renderer.setClearColor(new T.Color(sceneSpec.background || '#05070d'), 1)
+      if (transparent) {
+        renderer.setClearColor(0x000000, 0)
+      } else {
+        renderer.setClearColor(new T.Color(sceneSpec.background || '#05070d'), 1)
+      }
       this.renderer = renderer
       const scene = new T.Scene()
       this.scene = scene
@@ -4590,15 +4596,22 @@ window.CraftMotion.define({
       scene.add(camera)
       this.disposables = []
       const groundSpec = sceneSpec.ground || {}
-      const groundGeo = new T.PlaneGeometry(60, 60)
-      const groundMat = new T.MeshStandardMaterial({ color: new T.Color(groundSpec.color || '#0f172a'), roughness: 0.9, metalness: 0.05 })
-      const ground = new T.Mesh(groundGeo, groundMat)
-      ground.rotation.x = -Math.PI / 2
-      scene.add(ground)
-      this.disposables.push(groundGeo, groundMat)
+      if (!transparent) {
+        const groundGeo = new T.PlaneGeometry(60, 60)
+        const groundMat = new T.MeshStandardMaterial({ color: new T.Color(groundSpec.color || '#0f172a'), roughness: 0.9, metalness: 0.05 })
+        const ground = new T.Mesh(groundGeo, groundMat)
+        ground.rotation.x = -Math.PI / 2
+        scene.add(ground)
+        this.disposables.push(groundGeo, groundMat)
+      }
       if (params.grid !== false && groundSpec.grid !== false && T.GridHelper) {
-        const grid = new T.GridHelper(30, 30, new T.Color('#475569'), new T.Color('#1e293b'))
+        const grid = new T.GridHelper(30, 30, new T.Color(transparent ? '#93c5fd' : '#475569'), new T.Color(transparent ? '#38bdf8' : '#1e293b'))
         grid.position.y = 0.003
+        if (transparent && grid.material) {
+          grid.material.transparent = true
+          grid.material.opacity = 0.55
+          grid.material.depthWrite = false
+        }
         scene.add(grid)
         this.disposables.push(grid)
       }
