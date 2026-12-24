@@ -38,6 +38,15 @@ describe('the sampler script', () => {
     expect(script).toContain('if (frames.length >= ceiling) { truncated = t + stride <= rangeEnd; break }')
   })
 
+  it('walks the whole span for --changes before thinning moved frames to the ceiling', () => {
+    const script = buildSamplerScript('blob:x', options('changes', 4))
+
+    expect(script).toContain('const changed = []')
+    expect(script).toContain('changed.push(Math.round(video.currentTime * 1000))')
+    expect(script).toContain('if (changed.length > ceiling)')
+    expect(script).toContain('for (const at of selected)')
+  })
+
   it('returns the header alone for a probe, before any seek', () => {
     const probe = buildSamplerScript('blob:x', { ...options('timeline', 1), probeOnly: true })
     const read = buildSamplerScript('blob:x', options('timeline', 1))

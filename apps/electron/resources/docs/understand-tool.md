@@ -101,23 +101,30 @@ them again. Only the text is kept — masking still runs on every question.
   to optimise); above a minute it samples where the picture changed. A recording that barely moves
   falls back to an even spread so a still clip is not answered from one frame.
 - `changes` — movement only. Right for screen recordings, slide changes, dashboards and sparse
-  events. It is **frame selection, not cut detection** — for measured cuts and motion peaks call
-  `recording_tool analyze` separately. A drift slower than the threshold is skipped, so it is wrong
-  for "did anything move slowly over these ten minutes".
+  events. It is **frame selection, not cut detection** — a drift slower than the threshold is
+  skipped, so it is wrong for "did anything move slowly over these ten minutes".
 - `timeline` — uniform. Right when pacing matters (sport, dance, animation, a gesture at a known
   moment) or when the scene changes too slowly for `changes`. Static scenes produce near-duplicate
   frames, so it spends the ceiling on repetition.
 
-`fps` (0.1–10) sets the uniform rate: one frame every `1/fps` seconds. It is a density request, not
-a promise — the frame ceiling still applies, so `fps: 1` on a minute-long clip still yields only
-`frames` pictures, and the footer reports the actual frame times. When the requested rate would
+`fps` (0.1–10) sets the uniform rate: one frame every `1/fps` seconds. When `frames` is not named,
+the default ceiling grows enough to fit the requested rate (still capped at 12), so a 2s window at
+4fps gives a frame every 0.25s rather than the default four frames. It is a density request, not a
+promise — an explicit `frames` ceiling still applies, and the footer reports the actual frame
+times. When the requested rate would
 exceed the ceiling the footer says so (for example "requested 2fps over 30s is 60 frames, above this
 call's ceiling of 12"), so narrow with `from`/`to` or raise `frames`. The first and last frames of
 the recording are always kept.
 
-For programmatic picture-change analysis (cuts vs transitions vs fast camera moves), call
-`recording_tool analyze` on the same file/window and pass its findings into your question — the two
-doors are independent on purpose.
+Before sampling, `understand_tool` runs its own local picture-change measurement (the recording-layer
+measurement used by `recording_tool analyze`, without calling that tool). It places extra frames on
+the strongest change windows (peak and window edges) and fills the rest uniformly, then passes the
+numbers — `mad`, `hist`, `ssim`, `aligned`, `score` — to the model in the media context. The
+measurement values are context, not code-decided cut verdicts; the model decides what they mean
+together with the frames. When the measurement is unavailable it falls back silently to the selected
+sampling mode. The footer shows the strongest measured windows (`local picture-change measurement at
+… fps: strongest windows …`). `recording_tool analyze` remains available when the agent itself wants
+the classified JSON events.
 
 How many pictures:
 

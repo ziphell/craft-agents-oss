@@ -193,6 +193,7 @@ interface RunFacts {
   meanMad: number
   meanHist: number
   meanAligned: number
+  minAligned: number
   sumHist: number
   maxStepShare: number
 }
@@ -221,6 +222,7 @@ function factsOfRun(steps: MotionStep[], from: number, to: number): RunFacts {
     meanMad: average(runSteps.map((step) => step.mad)),
     meanHist: average(runSteps.map((step) => step.hist)),
     meanAligned: average(runSteps.map((step) => step.aligned)),
+    minAligned: Math.min(...runSteps.map((step) => step.aligned)),
     sumHist: runSteps.reduce((sum, step) => sum + step.hist, 0),
     maxStepShare: peakScore / Math.max(totalScore, 1e-6),
   }
@@ -242,14 +244,16 @@ function isFlash(raw: RawMotionAnalysis, run: RunFacts): boolean {
 }
 
 function looksLikeMotion(run: RunFacts): boolean {
-  // Fast camera movement keeps the scene: colours stay put (low histogram drift), the structure
-  // survives, and the change is spread across consecutive frames rather than one discontinuity.
+  // Fast camera movement keeps the scene geometrically: the frames align under a global
+  // pan/zoom (low alignment residual) even when the view crosses a doorway or lighting change and
+  // the histogram moves a lot. A crossfade/morph or a hard cut has no such global alignment.
+  if (run.peakMad < 0.06) return false
+  const alignedLow = run.meanAligned <= 0.55 && run.minAligned <= 0.45
+  if (alignedLow && run.minSsim >= 0.15) return true
   if (run.peakMad < 0.11) return false
-  if (run.peakHist >= 0.34) return false
-  const colorsSteady = run.meanHist <= 0.2
-  const structureKept =
-    run.minSsim >= 0.45 || (run.meanAligned <= 0.55 && run.minSsim >= 0.3)
-  return (colorsSteady || run.meanAligned <= 0.55) && structureKept
+  const colorsSteady = run.meanHist <= 0.22
+  const structureKept = run.minSsim >= 0.45 || (run.meanAligned <= 0.6 && run.minSsim >= 0.25)
+  return colorsSteady && structureKept
 }
 
 function confidenceOf(type: MotionEventType, run: RunFacts, raw: RawMotionAnalysis): number {
@@ -337,17 +341,87 @@ function classifyRun(raw: RawMotionAnalysis, run: RunFacts): MotionEvent | null 
 export function classifyMotion(raw: RawMotionAnalysis): MotionAnalysis {
   const threshold = Math.min(1, Math.max(0.01, raw.threshold || MOTION_ANALYSIS_DEFAULT_THRESHOLD))
   const steps = raw.steps
-  const runs: Array<{ from: number; to: number }> = []
+  const scores = steps.map(stepScore)
+  const dtMs = median(steps.map((step) => step.dtMs)) || 200
+  const midOf = (step: MotionStep): number => (step.fromMs + step.toMs) / 2
+
+  // Continuous motion (a ride along a train, a moving camera) keeps `isActive` true for seconds.
+  // Taking the whole connected active stretch as one run turned a 15s moving shot into one giant
+  // "transition" whose midpoint was the middle of the shot instead of the cut. Find local change
+  // peaks, then build each event only around its peak and stop at a fraction of the peak score.
+  const prominenceWindow = Math.max(3, Math.ceil(1_500 / dtMs))
+  const candidates: number[] = []
   for (let index = 0; index < steps.length; index += 1) {
-    if (!isActive(steps[index]!)) continue
-    let end = index
-    while (end + 1 < steps.length && isActive(steps[end + 1]!)) end += 1
-    runs.push({ from: index, to: end })
-    index = end
+    const score = scores[index]!
+    if (!isActive(steps[index]!) || score < 0.2) continue
+    if (index > 0 && score < scores[index - 1]!) continue
+    if (index + 1 < steps.length && score < scores[index + 1]!) continue
+    if (index > 0 && score === scores[index - 1]!) continue
+    let plateauEnd = index
+    while (plateauEnd + 1 < steps.length && scores[plateauEnd + 1] === score) plateauEnd += 1
+    const center = Math.floor((index + plateauEnd) / 2)
+    let valley = score
+    for (
+      let between = Math.max(0, index - prominenceWindow);
+      between <= Math.min(steps.length - 1, plateauEnd + prominenceWindow);
+      between += 1
+    ) {
+      if (scores[between]! < valley) valley = scores[between]!
+    }
+    if (score - valley >= 0.08) candidates.push(center)
+    index = plateauEnd
+  }
+
+  // One event per change: peaks closer than 0.5s are the same moment (or one transition plateau).
+  const minSeparation = Math.max(500, dtMs * 2.5)
+  const ordered = [...candidates].sort((a, b) => scores[b]! - scores[a]! || a - b)
+  const peakIndices: number[] = []
+  for (const index of ordered) {
+    if (peakIndices.some((kept) => Math.abs(midOf(steps[kept]!) - midOf(steps[index]!)) < minSeparation)) {
+      continue
+    }
+    peakIndices.push(index)
+  }
+
+  const maxHalfSteps = Math.max(1, Math.ceil(700 / dtMs))
+  const runs: Array<{ from: number; to: number; peakScore: number }> = []
+  for (const peakIndex of peakIndices) {
+    const peakScore = scores[peakIndex]!
+    const runFloor = Math.max(0.1, peakScore * 0.35)
+    let from = peakIndex
+    let to = peakIndex
+    while (
+      from > 0 &&
+      peakIndex - from < maxHalfSteps &&
+      isActive(steps[from - 1]!) &&
+      scores[from - 1]! >= runFloor
+    ) {
+      from -= 1
+    }
+    while (
+      to + 1 < steps.length &&
+      to - peakIndex < maxHalfSteps &&
+      isActive(steps[to + 1]!) &&
+      scores[to + 1]! >= runFloor
+    ) {
+      to += 1
+    }
+    runs.push({ from, to, peakScore })
+  }
+  runs.sort((a, b) => a.from - b.from)
+  const merged: typeof runs = []
+  for (const run of runs) {
+    const last = merged[merged.length - 1]
+    if (last && run.from <= last.to) {
+      // Overlapping expansions are the same moment; keep the stronger peak's run.
+      if (run.peakScore > last.peakScore) merged[merged.length - 1] = run
+      continue
+    }
+    merged.push(run)
   }
 
   const peaks: MotionEvent[] = []
-  for (const run of runs) {
+  for (const run of merged) {
     const facts = factsOfRun(steps, run.from, run.to)
     const event = classifyRun(raw, facts)
     if (!event) continue
@@ -379,9 +453,10 @@ export function classifyMotion(raw: RawMotionAnalysis): MotionAnalysis {
 /**
  * Frame times for `understand_tool`, evidence first.
  *
- * The two ends of the window are kept, then moments around every measured cut and motion peak
- * (before / after / on it), then the remaining slots are filled uniformly — or on the asked `fps`
- * grid when the caller named one. Each pick is clamped into the window and kept at least `minGap`
+ * The two ends of the window are kept, then frames on each strongest change window (start / peak /
+ * end) regardless of how the classifier labelled it — candidates are measurements, not cut
+ * verdicts. A slice of the budget is reserved for uniform (or asked-`fps`) filler so the rest of
+ * the recording still has context. Each pick is clamped into the window and kept at least `minGap`
  * apart so one moment does not spend the whole budget twice.
  */
 export function planFrameTimes(
@@ -408,18 +483,23 @@ export function planFrameTimes(
     add(toMs)
   }
 
-  const ordered = [
-    ...analysis.cuts.slice().sort((a, b) => b.score - a.score),
-    ...analysis.peaks
-      .filter((event) => !event.isCut)
-      .slice()
-      .sort((a, b) => b.score - a.score),
-  ]
-  for (const event of ordered) {
-    if (times.length >= frameCount) break
-    for (const offset of [-300, 300, 0]) {
-      if (times.length >= frameCount) break
-      add(event.tMs + offset)
+  const reserve = frameCount >= 8 ? Math.max(1, Math.floor(frameCount / 4)) : 0
+  const evidenceCap = Math.max(0, frameCount - times.length - reserve)
+  const evidenceStart = times.length
+  const ordered = analysis.peaks
+    .slice()
+    .sort((a, b) => b.score - a.score || a.tMs - b.tMs)
+    .slice(0, 6)
+  // Round-robin: every strong window first gets one frame (its peak), then its edges — so two
+  // close candidates do not let one spend the entire budget before the other is looked at.
+  for (const pick of [
+    (event: MotionEvent) => event.tMs,
+    (event: MotionEvent) => event.windowMs[0],
+    (event: MotionEvent) => event.windowMs[1],
+  ]) {
+    for (const event of ordered) {
+      if (times.length >= frameCount || times.length - evidenceStart >= evidenceCap) break
+      add(pick(event))
     }
   }
 
@@ -433,11 +513,24 @@ export function planFrameTimes(
         add(at)
       }
     }
-    const stillRemaining = frameCount - times.length
-    if (stillRemaining > 0) {
-      for (let index = 0; index < stillRemaining && times.length < frameCount; index += 1) {
-        add(fromMs + (span * (index + 0.5)) / stillRemaining)
+    // Fill whatever is left by splitting the widest remaining gap: uniform candidates can land too
+    // close to evidence frames (and be dropped by `minGap`), so a fixed even grid may fall short.
+    while (times.length < frameCount) {
+      const sorted = [...times].sort((a, b) => a - b)
+      let bestGap = -1
+      let bestStart = fromMs
+      let bestEnd = toMs
+      for (let index = 0; index <= sorted.length; index += 1) {
+        const start = index === 0 ? fromMs : sorted[index - 1]!
+        const end = index === sorted.length ? toMs : sorted[index]!
+        if (end - start > bestGap) {
+          bestGap = end - start
+          bestStart = start
+          bestEnd = end
+        }
       }
+      const mid = Math.round((bestStart + bestEnd) / 2)
+      if (mid <= bestStart || mid >= bestEnd || !add(mid)) break
     }
   }
   fill()
@@ -493,4 +586,58 @@ export function summarizeMotionFacts(analysis: MotionAnalysis): string {
   if (motion.length > 4) parts.push(`+${motion.length - 4} more motion peaks`)
   const detail = parts.length ? parts.join('; ') : 'no cuts or strong motion peaks'
   return `picture change measured locally at ${fps} fps: ${detail}${analysis.note ? `; ${analysis.note}` : ''}`
+}
+
+/**
+ * Measurements for the understanding model — numbers only, never a cut verdict.
+ *
+ * The agent or model judges what the numbers mean; `aligned` in particular is what separates
+ * coherent camera motion from content replacement. Candidate type/isCut/confidence are left out
+ * on purpose so a heuristic guess is not passed off as a measured fact.
+ */
+export function describeMotionMeasurementsForPrompt(analysis: MotionAnalysis): string {
+  const fps = round(analysis.sampleFps, 1)
+  const lines = [
+    `Local picture-change measurements (sampled at ${fps} fps; values only, not a model judgement or a cut label):`,
+  ]
+  if (!analysis.peaks.length) {
+    lines.push('- No strong change window detected.')
+  } else {
+    for (const event of analysis.peaks.slice(0, 6)) {
+      const s = event.subScores
+      lines.push(
+        `- window ${seconds(event.windowMs[0])}–${seconds(event.windowMs[1])} (peak ${seconds(event.tMs)}): ` +
+          `score ${event.score.toFixed(2)}, mad ${s.mad.toFixed(2)}, hist ${s.hist.toFixed(2)}, ` +
+          `ssim ${s.ssim.toFixed(2)}, aligned ${s.aligned.toFixed(2)}`,
+      )
+    }
+    if (analysis.peaks.length > 6) {
+      lines.push(`- ${analysis.peaks.length - 6} weaker change windows omitted.`)
+    }
+  }
+  lines.push(
+    'Metric guide: mad = luma change (higher = more pixels changed); hist = colour-distribution shift; ' +
+      'ssim = structural similarity (lower = more structural change); aligned = residual after the best ' +
+      'global pan/zoom alignment divided by the raw difference (low = coherent camera motion, high = ' +
+      'content mismatch). score combines mad/hist/ssim and is not a cut probability. Use these values ' +
+      'together with the frames to decide whether each window is a cut/transition or fast camera movement.',
+  )
+  if (analysis.note) lines.push(`Note: ${analysis.note}.`)
+  return lines.join('\n')
+}
+
+/** One-line measurement summary for `understand_tool`'s footer. */
+export function summarizeMotionMeasurements(analysis: MotionAnalysis): string {
+  const fps = round(analysis.sampleFps, 1)
+  const strongest = analysis.peaks
+    .slice()
+    .sort((a, b) => b.score - a.score || a.tMs - b.tMs)
+    .slice(0, 3)
+  if (!strongest.length) {
+    return `local picture-change measurement at ${fps} fps: no strong change window`
+  }
+  const windows = strongest
+    .map((event) => `${seconds(event.windowMs[0])}–${seconds(event.windowMs[1])} (score ${event.score.toFixed(2)})`)
+    .join(', ')
+  return `local picture-change measurement at ${fps} fps: strongest windows ${windows}${analysis.note ? `; ${analysis.note}` : ''}`
 }

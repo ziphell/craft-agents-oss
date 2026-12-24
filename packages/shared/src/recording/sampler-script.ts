@@ -241,9 +241,6 @@ export function buildSamplerScript(url: string, options: VideoSampleOptions): st
   if (probeOnly) return { durationMs, width, height, truncated: false, frames: [] }
 
   const frames = []
-  // What \`changes\` mode compares against: the pixels of the last frame it **kept**. Null until
-  // there is one, which makes the first sample the opening state of the recording.
-  let baseline = null
   let truncated = false
 
   // What was asked to be looked at, clamped to the recording. **\`to\` omitted means the end** —
@@ -405,32 +402,60 @@ export function buildSamplerScript(url: string, options: VideoSampleOptions): st
       return windows ? clamp01(total / windows) : 1
     }
     const alignedOf = (a, b) => {
+      // Compare contrast-normalised luma so an exposure/lighting change while crossing a doorway
+      // does not hide the fact that the same geometry moved coherently.
+      const normalize = (g) => {
+        let mean = 0
+        for (let i = 0; i < g.length; i += 1) mean += g[i]
+        mean /= Math.max(1, g.length)
+        let variance = 0
+        for (let i = 0; i < g.length; i += 1) {
+          const d = g[i] - mean
+          variance += d * d
+        }
+        const sd = Math.sqrt(variance / Math.max(1, g.length)) || 1
+        const out = new Float32Array(g.length)
+        for (let i = 0; i < g.length; i += 1) out[i] = (g[i] - mean) / sd
+        return out
+      }
+      const na = normalize(a)
+      const nb = normalize(b)
       let rawSum = 0
-      for (let i = 0; i < a.length; i += 1) rawSum += Math.abs(a[i] - b[i])
-      const rawMad = rawSum / Math.max(1, a.length)
-      if (rawMad < 1e-6) return 1
-      const maxShift = Math.max(1, Math.min(3, Math.floor(Math.min(gw, gh) / 6)))
+      for (let i = 0; i < na.length; i += 1) rawSum += Math.abs(na[i] - nb[i])
+      const rawMad = rawSum / Math.max(1, na.length)
+      if (rawMad < 0.02) return 1
+      // Global pan + zoom search: a fast dolly through a doorway changes scale and framing, which a
+      // small translation-only search cannot align. A cut or crossfade has no single pan/zoom that
+      // maps one frame onto the other, so its residual stays close to rawMad.
+      const cx = (gw - 1) / 2
+      const cy = (gh - 1) / 2
+      const maxShift = Math.max(2, Math.floor(Math.min(gw, gh) / 3))
+      const scales = [0.55, 0.65, 0.75, 0.85, 0.95, 1, 1.08, 1.18, 1.3, 1.45, 1.65, 1.9]
       let best = rawMad
-      for (let dy = -maxShift; dy <= maxShift; dy += 1) {
-        for (let dx = -maxShift; dx <= maxShift; dx += 1) {
-          if (dx === 0 && dy === 0) continue
-          let sum = 0
-          let n = 0
-          for (let y = 0; y < gh; y += 1) {
-            const yy = y + dy
-            if (yy < 0 || yy >= gh) continue
-            for (let x = 0; x < gw; x += 1) {
-              const xx = x + dx
-              if (xx < 0 || xx >= gw) continue
-              sum += Math.abs(a[y * gw + x] - b[yy * gw + xx])
-              n += 1
+      for (const scale of scales) {
+        const inv = 1 / scale
+        for (let dy = -maxShift; dy <= maxShift; dy += 1) {
+          for (let dx = -maxShift; dx <= maxShift; dx += 1) {
+            if (scale === 1 && dx === 0 && dy === 0) continue
+            let sum = 0
+            let n = 0
+            for (let y = 0; y < gh; y += 2) {
+              const yy = Math.round(cy + (y - cy) * inv + dy)
+              if (yy < 0 || yy >= gh) continue
+              for (let x = 0; x < gw; x += 2) {
+                const xx = Math.round(cx + (x - cx) * inv + dx)
+                if (xx < 0 || xx >= gw) continue
+                sum += Math.abs(na[yy * gw + xx] - nb[y * gw + x])
+                n += 1
+              }
+            }
+            if (n > 0) {
+              const mad = sum / n
+              if (mad < best) best = mad
             }
           }
-          if (n > 0) {
-            const mad = sum / n
-            if (mad < best) best = mad
-          }
         }
+        if (best <= rawMad * 0.25) return clamp01(best / rawMad)
       }
       return clamp01(best / rawMad)
     }
@@ -497,6 +522,43 @@ export function buildSamplerScript(url: string, options: VideoSampleOptions): st
     }
   }
 
+  // Movement-only selection walks the **whole range** before deciding what to keep: a recording
+  // that moves in its first ten seconds must not fill the ceiling and leave the rest unexamined.
+  // Candidates are measured first (no JPEG encoding), thinned evenly when there are more changed
+  // moments than frames, then only the selected moments are drawn and encoded.
+  if (${JSON.stringify(options.mode)} === 'changes') {
+    const ceiling = ${ceilingFrames}
+    const budget = ${budget}
+    const span = Math.max(0, rangeEnd - rangeStart)
+    const stride = Math.max(${step}, Math.ceil(span / budget) || ${step})
+    let baseline = null
+    const changed = []
+    for (let t = rangeStart; t <= rangeEnd; t += stride) {
+      await seek(t / 1000)
+      context.drawImage(video, 0, 0, canvasWidth, canvasHeight)
+      const pixels = context.getImageData(0, 0, canvasWidth, canvasHeight).data
+      if (baseline && diff(baseline, pixels) < ${changeThreshold}) continue
+      baseline = pixels
+      changed.push(Math.round(video.currentTime * 1000))
+    }
+    let selected = changed
+    if (changed.length > ceiling) {
+      truncated = true
+      selected = []
+      for (let i = 0; i < ceiling; i += 1) {
+        const idx = ceiling === 1 ? 0 : Math.round((i * (changed.length - 1)) / (ceiling - 1))
+        const at = changed[idx]
+        if (!selected.includes(at)) selected.push(at)
+      }
+    }
+    for (const at of selected) {
+      await seek(at / 1000)
+      context.drawImage(video, 0, 0, canvasWidth, canvasHeight)
+      keep()
+    }
+    return { durationMs, width, height, truncated, frames }
+  }
+
   // The two ends, and nothing else. These **replace** the interval scan rather than adding to
   // it: "the last frame" is one picture, not fifteen of them plus one.
   if (${options.first ? 'true' : 'false'} || ${options.last ? 'true' : 'false'}) {
@@ -523,23 +585,9 @@ export function buildSamplerScript(url: string, options: VideoSampleOptions): st
   const budget = ${budget}
   const span = Math.max(0, rangeEnd - rangeStart)
   const stride = Math.max(${step}, Math.ceil(span / budget) || ${step})
-
   for (let t = rangeStart; t <= rangeEnd; t += stride) {
     await seek(t / 1000)
     context.drawImage(video, 0, 0, canvasWidth, canvasHeight)
-
-    if (${JSON.stringify(options.mode)} === 'changes') {
-      const pixels = context.getImageData(0, 0, canvasWidth, canvasHeight).data
-      // Against the last frame **kept**, not against the previous sample. That is the difference
-      // between noticing a change and noticing a rate: a page drifting by less than the threshold
-      // per sample never differs from its neighbour, so a neighbour comparison reports a recording
-      // that changed a great deal as one that never changed — and the slow, self-driven page is
-      // exactly what this mode is for. Against the kept frame the drift adds up until it crosses.
-      // The kept frames are then the successive states, so each neighbouring pair is a before and
-      // an after: what changed, and between which two times.
-      if (baseline && diff(baseline, pixels) < ${changeThreshold}) continue
-      baseline = pixels
-    }
 
     // Reached only when there was still range left to look at: a timeline spreads its frames to fit
     // the ceiling, so it arrives at the end of the range rather than at the ceiling.

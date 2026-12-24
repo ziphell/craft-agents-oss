@@ -9,8 +9,10 @@
  * the one place that composes them and spends money.
  *
  * Frames are sampled locally (`timeline` uniform, `changes` movement-based, `auto` picking between
- * them). There is no coupling to `recording_tool`: a caller that wants measured cuts or motion
- * peaks calls `recording_tool analyze` itself and asks this door about the moments it found.
+ * them). A local picture-change measurement (the same recording-layer measurement code behind
+ * `recording_tool analyze`, not the tool command itself) finds change windows, puts extra frames
+ * around them, and passes the numbers to the model as measurements — never as code-decided cut
+ * verdicts. Measurement is best-effort: without it, sampling falls back to the plain modes.
  */
 
 import { join } from 'node:path'
@@ -24,6 +26,13 @@ import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
 import { transcribeRecording } from './asr-engine.ts'
 import { resolveContentFolders } from './content-paths.ts'
 import { llmThreadFooter } from './llm-thread.ts'
+import {
+  analyzeMotion,
+  describeMotionMeasurementsForPrompt,
+  planFrameTimes,
+  summarizeMotionMeasurements,
+  type MotionAnalysis,
+} from '../recording/motion-analysis.ts'
 import { encodeMp3, encodeWavFileToMp3, readWavPcm, sliceWavPcm, type Mp3Bitrate, type WavPcm } from '../media/mp3.ts'
 import { pcm16Wav } from '../media/local-sherpa.ts'
 import { asrCloudChannel, asrModelChoice, asrRunsLocally, readAsrConfig } from '../media/asr.ts'
@@ -274,6 +283,10 @@ interface CachedRecordingInput {
   audio?: { format: 'mp3'; data: string }
   /** Why fewer frames than the asked cadence were sampled, when that happened. */
   samplingNote?: string
+  /** Local picture-change measurements handed to the model (numbers, not cut verdicts). */
+  motionContext?: string
+  /** One-line version of the measurements for the tool's footer. */
+  motionFact?: string
 }
 
 interface CachedImagesInput {
@@ -296,6 +309,8 @@ interface PreparedRecording {
   audioDurationMs?: number
   audioBytes?: Uint8Array
   samplingNote?: string
+  motionContext?: string
+  motionFact?: string
 }
 
 /** The masking/locality decisions shared by route selection and the cache key. */
@@ -373,6 +388,8 @@ function isCachedRecordingInput(value: unknown): value is CachedRecordingInput {
   if (!entry.frames.every(isCachedFrame)) return false
   if (entry.audioDurationMs !== undefined && typeof entry.audioDurationMs !== 'number') return false
   if (entry.samplingNote !== undefined && typeof entry.samplingNote !== 'string') return false
+  if (entry.motionContext !== undefined && typeof entry.motionContext !== 'string') return false
+  if (entry.motionFact !== undefined && typeof entry.motionFact !== 'string') return false
   if (entry.audio !== undefined) {
     if (!entry.audio || typeof entry.audio !== 'object') return false
     if (entry.audio.format !== 'mp3' || typeof entry.audio.data !== 'string') return false
@@ -438,7 +455,7 @@ function recordingCacheKey(
   const stamp = fileStamp(options.path)
   if (stamp === undefined) return undefined
   return cacheDigest([
-    'understand/recording/v3',
+    'understand/recording/v4',
     options.sessionId,
     options.path,
     stamp,
@@ -497,6 +514,8 @@ function cacheEntryForRecording(prepared: PreparedRecording): CachedRecordingInp
       ? { audio: { format: 'mp3' as const, data: Buffer.from(prepared.audioBytes).toString('base64') } }
       : {}),
     ...(prepared.samplingNote ? { samplingNote: prepared.samplingNote } : {}),
+    ...(prepared.motionContext ? { motionContext: prepared.motionContext } : {}),
+    ...(prepared.motionFact ? { motionFact: prepared.motionFact } : {}),
   }
 }
 
@@ -514,6 +533,8 @@ function restorePreparedRecording(entry: CachedRecordingInput): PreparedRecordin
     ...(entry.audioDurationMs !== undefined ? { audioDurationMs: entry.audioDurationMs } : {}),
     ...(entry.audio ? { audioBytes: Buffer.from(entry.audio.data, 'base64') } : {}),
     ...(entry.samplingNote ? { samplingNote: entry.samplingNote } : {}),
+    ...(entry.motionContext ? { motionContext: entry.motionContext } : {}),
+    ...(entry.motionFact ? { motionFact: entry.motionFact } : {}),
   }
 }
 
@@ -1004,8 +1025,19 @@ async function prepareRecording(
   }
 
   const hasPicture = Boolean(probe.viewport)
+  const explicitFps =
+    options.fps === undefined ? undefined : Math.min(10, Math.max(0.1, options.fps))
+  // Asking for `fps` over a short window should actually give that density — not the 4-frame
+  // default spread out coarser. Still capped at MAX_FRAMES, which the note below reports.
+  const framesAtFps =
+    explicitFps === undefined
+      ? 0
+      : Math.min(MAX_FRAMES, Math.max(1, Math.floor((windowMs / 1000) * explicitFps) + 1))
   const frameCount = hasPicture
-    ? Math.min(MAX_FRAMES, Math.max(0, options.frames ?? defaultFramesFor(windowMs)))
+    ? Math.min(
+        MAX_FRAMES,
+        Math.max(0, options.frames ?? Math.max(defaultFramesFor(windowMs), framesAtFps)),
+      )
     : 0
 
   // The soundtrack is compressed before the route is chosen: whether it exists decides the route.
@@ -1109,15 +1141,18 @@ async function prepareRecording(
   let frames: Frame[] = []
   let framesDropped = 0
   let samplingNote: string | undefined
+  let motionContext: string | undefined
+  let motionFact: string | undefined
+  const routeSendsFrames =
+    strategy === 'frames' || strategy === 'frames-audio' || strategy === 'transcript-frames'
 
   /** An even spread over the whole span; at `fps` and capped at the frame ceiling when asked. */
   const sampleTimeline = () => {
-    const fps = options.fps === undefined ? undefined : Math.min(10, Math.max(0.1, options.fps))
     return options.fns.sampleVideo({
       path: options.path,
       mode: 'timeline',
-      everyMs: fps
-        ? Math.max(100, Math.round(1000 / fps))
+      everyMs: explicitFps
+        ? Math.max(100, Math.round(1000 / explicitFps))
         : Math.max(1_000, Math.round(windowMs / frameCount)),
       maxFrames: frameCount,
       fromMs,
@@ -1126,14 +1161,37 @@ async function prepareRecording(
   }
   const loadFrames = async (): Promise<Frame[]> => {
     if (!frames.length && frameCount > 0) {
+      // Measure picture change locally first (best-effort): frames are then placed on the change
+      // windows as well as spread over the recording, and the numbers are handed to the model as
+      // measurements — not as a code-decided cut verdict.
+      let motion: MotionAnalysis | undefined
+      if (routeSendsFrames) {
+        try {
+          motion = await analyzeMotion(
+            { sampleVideo: (args) => options.fns.sampleVideo(args) },
+            {
+              path: options.path,
+              fromMs,
+              toMs,
+              ...(explicitFps !== undefined ? { fps: explicitFps } : {}),
+            },
+          )
+          if (motion && motion.peaks.length) {
+            motionContext = describeMotionMeasurementsForPrompt(motion)
+            motionFact = summarizeMotionMeasurements(motion)
+          }
+        } catch {
+          // A measurement failure must not stop the answer: plain sampling still works.
+          motion = undefined
+        }
+      }
+
       // `timeline` is uniform, `changes` is movement-only frame selection (not cut detection).
       // `auto` is uniform on a clip under a minute and movement-based above it.
-      const shortClip = windowMs < 60_000
-      const chosen = options.sampling ?? (shortClip ? 'timeline' : 'auto')
-      let sampled
-      if (chosen === 'timeline') {
-        sampled = await sampleTimeline()
-      } else {
+      const sampleByMode = async () => {
+        const shortClip = windowMs < 60_000
+        const chosen = options.sampling ?? (shortClip ? 'timeline' : 'auto')
+        if (chosen === 'timeline') return sampleTimeline()
         const moved = await options.fns.sampleVideo({
           path: options.path,
           mode: 'changes',
@@ -1142,10 +1200,38 @@ async function prepareRecording(
           fromMs,
           toMs,
         })
-        sampled =
-          chosen === 'changes' || moved.frames.length >= Math.min(3, frameCount)
-            ? moved
-            : await sampleTimeline()
+        return chosen === 'changes' || moved.frames.length >= Math.min(3, frameCount)
+          ? moved
+          : await sampleTimeline()
+      }
+
+      const plannedTimes =
+        motion && motion.peaks.length
+          ? planFrameTimes(motion, {
+              fromMs,
+              toMs,
+              frameCount,
+              ...(explicitFps !== undefined ? { fps: explicitFps } : {}),
+            })
+          : []
+      let sampled
+      if (plannedTimes.length) {
+        try {
+          sampled = await options.fns.sampleVideo({
+            path: options.path,
+            mode: 'timeline',
+            everyMs: 1_000,
+            maxFrames: frameCount,
+            fromMs,
+            toMs,
+            timesMs: plannedTimes,
+          })
+          if (!sampled.frames.length) sampled = await sampleByMode()
+        } catch {
+          sampled = await sampleByMode()
+        }
+      } else {
+        sampled = await sampleByMode()
       }
 
       // The opening and closing shots are the ones most often asked about, and a stride rarely
@@ -1165,7 +1251,11 @@ async function prepareRecording(
             first: true,
             last: true,
           })
-          const close = (a: number, b: number): boolean => Math.abs(a - b) < 500
+          // Only drop genuine duplicates: with a 250ms grid a 500ms tolerance swallowed frames
+          // next to both ends, which is why asking for more fps could show fewer frames.
+          const sampleGap = explicitFps ? 1_000 / explicitFps : 1_000
+          const tolerance = Math.max(30, Math.min(80, sampleGap * 0.25))
+          const close = (a: number, b: number): boolean => Math.abs(a - b) <= tolerance
           const next = [...ends.frames]
           for (const frame of raw) {
             if (next.length >= frameCount) break
@@ -1247,6 +1337,7 @@ async function prepareRecording(
       ...(opts.timeline !== false && frames.length
         ? [`Frames, in time order: ${frames.map((frame) => `${(frame.offsetMs / 1000).toFixed(1)}s`).join(', ')}.`]
         : []),
+      ...(motionContext ? [motionContext] : []),
       // The audio file itself starts at 0, so say where that 0 sits on the recording: otherwise a
       // frame labelled "36s" and a fifteen-second soundtrack read as two different clocks.
       ...(sendsAudio()
@@ -1283,6 +1374,8 @@ async function prepareRecording(
         hasAudio: audio !== null,
         ...(audio ? { audioDurationMs: audio.durationMs } : {}),
         ...(samplingNote ? { samplingNote } : {}),
+        ...(motionContext ? { motionContext } : {}),
+        ...(motionFact ? { motionFact } : {}),
       },
     }
   }
@@ -1301,6 +1394,8 @@ async function prepareRecording(
         hasAudio: audio !== null,
         ...(audio ? { audioDurationMs: audio.durationMs, audioBytes: audio.bytes } : {}),
         ...(samplingNote ? { samplingNote } : {}),
+        ...(motionContext ? { motionContext } : {}),
+        ...(motionFact ? { motionFact } : {}),
       },
     }
   }
@@ -1353,6 +1448,8 @@ async function prepareRecording(
       hasAudio: audio !== null,
       ...(audio ? { audioDurationMs: audio.durationMs } : {}),
       ...(samplingNote ? { samplingNote } : {}),
+      ...(motionContext ? { motionContext } : {}),
+      ...(motionFact ? { motionFact } : {}),
     },
   }
 }
@@ -1387,6 +1484,7 @@ async function answerPreparedRecording(
           ]
         : []),
       ...(prepared.samplingNote ? [prepared.samplingNote] : []),
+      ...(prepared.motionFact ? [prepared.motionFact] : []),
       // A route that leaves a modality behind says so, so a partial answer is not taken for one
       // about the whole recording.
       ...(prepared.hasAudio && via === 'frames' ? ['sound not used'] : []),

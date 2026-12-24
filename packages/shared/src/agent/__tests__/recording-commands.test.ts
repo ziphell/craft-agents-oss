@@ -1197,7 +1197,7 @@ describe('understand_tool', () => {
         sampleVideo: (async (args: { probeOnly?: boolean; mode?: string }) =>
           args.probeOnly
             ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
-            : (modes.push(args.mode ?? ''),
+            : (args.mode !== 'analyze' && modes.push(args.mode ?? ''),
               {
                 durationMs: 60_000,
                 viewport: { width: 1280, height: 720 },
@@ -1229,7 +1229,7 @@ describe('understand_tool', () => {
         sampleVideo: (async (args: { probeOnly?: boolean; mode?: string; everyMs?: number }) =>
           args.probeOnly
             ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
-            : (calls.push({ mode: args.mode, everyMs: args.everyMs }),
+            : (args.mode !== 'analyze' && calls.push({ mode: args.mode, everyMs: args.everyMs }),
               {
                 durationMs: 60_000,
                 viewport: { width: 1280, height: 720 },
@@ -1267,7 +1267,7 @@ describe('understand_tool', () => {
         }) =>
           args.probeOnly
             ? { durationMs: 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
-            : (calls.push({ mode: args.mode, maxFrames: args.maxFrames, first: args.first, last: args.last }),
+            : (args.mode !== 'analyze' && calls.push({ mode: args.mode, maxFrames: args.maxFrames, first: args.first, last: args.last }),
               {
                 durationMs: 60_000,
                 viewport: { width: 1280, height: 720 },
@@ -1310,7 +1310,7 @@ describe('understand_tool', () => {
         sampleVideo: (async (args: { probeOnly?: boolean; mode?: string; maxFrames?: number }) =>
           args.probeOnly
             ? { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
-            : (calls.push({ mode: args.mode, maxFrames: args.maxFrames }),
+            : (args.mode !== 'analyze' && calls.push({ mode: args.mode, maxFrames: args.maxFrames }),
               {
                 durationMs: 30_000,
                 viewport: { width: 1280, height: 720 },
@@ -1679,7 +1679,12 @@ describe('understand_tool', () => {
       },
     })
 
-    expect(calls.find((call) => !call.probeOnly)).toMatchObject({ mode: 'timeline', fromMs: 4_000, toMs: 6_000, everyMs: 125 })
+    expect(calls.find((call) => call.mode === 'timeline' && !call.probeOnly && !call.first)).toMatchObject({
+      mode: 'timeline',
+      fromMs: 4_000,
+      toMs: 6_000,
+      everyMs: 125,
+    })
     expect(seen[0]!.instruction).toContain('This question covers 4s–6s of it.')
     expect(result.output).toContain('requested 8fps over 2s is 16 frames')
     expect(result.output).toContain('ceiling of 6')
@@ -1736,6 +1741,140 @@ describe('understand_tool', () => {
 
     const offsets = seen[0]!.images!.map((image) => (typeof image === 'string' ? null : image.atMs))
     expect(offsets).toEqual([0, 1_000, 2_000, 4_000])
+  })
+
+  it('honours the requested fps on a short window instead of spreading the 4-frame default', async () => {
+    const seen: OmniModelRequest[] = []
+    const calls: Array<Record<string, unknown>> = []
+    await understandMedia({
+      path: '/tmp/window-fps.mp4',
+      prompt: 'What happens between 4 and 6 seconds?',
+      mode: 'frames',
+      from: 4,
+      to: 6,
+      fps: 4,
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: Record<string, unknown>) => {
+          calls.push(args)
+          if (args.probeOnly) {
+            return { durationMs: 30_667, viewport: { width: 768, height: 1344 }, truncated: false, frames: [] }
+          }
+          if (args.first === true) {
+            return {
+              durationMs: 30_667,
+              viewport: { width: 768, height: 1344 },
+              truncated: false,
+              frames: [
+                { offsetMs: 4_000, bytes: new Uint8Array([1]), path: null },
+                { offsetMs: 6_000, bytes: new Uint8Array([2]), path: null },
+              ],
+            }
+          }
+          return {
+            durationMs: 30_667,
+            viewport: { width: 768, height: 1344 },
+            truncated: false,
+            frames: Array.from({ length: 9 }, (_unused, i) => ({
+              offsetMs: 4_000 + i * 250,
+              bytes: new Uint8Array([i + 1]),
+              path: null,
+            })),
+          }
+        }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
+        },
+      },
+      ask: async (request) => {
+        seen.push(request)
+        return { ok: true, text: 'ok', model: 'omni-1' }
+      },
+    })
+
+    expect(calls.find((call) => call.mode === 'timeline' && !call.probeOnly && !call.first)).toMatchObject({
+      mode: 'timeline',
+      fromMs: 4_000,
+      toMs: 6_000,
+      everyMs: 250,
+      maxFrames: 9,
+    })
+    expect(seen[0]!.images).toHaveLength(9)
+    expect(seen[0]!.images!.map((image) => (typeof image === 'string' ? null : image.atMs))).toEqual([
+      4_000, 4_250, 4_500, 4_750, 5_000, 5_250, 5_500, 5_750, 6_000,
+    ])
+  })
+
+  it('measures picture change locally, puts frames on the change windows, and passes numbers (not cut labels)', async () => {
+    const seen: OmniModelRequest[] = []
+    const calls: Array<Record<string, unknown>> = []
+    const result = await understandMedia({
+      path: '/tmp/long-take.mp4',
+      prompt: 'Is this one continuous shot?',
+      mode: 'frames',
+      frames: 12,
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: Record<string, unknown>) => {
+          calls.push(args)
+          if (args.probeOnly) {
+            return { durationMs: 30_667, viewport: { width: 768, height: 1344 }, truncated: false, frames: [] }
+          }
+          if (args.mode === 'analyze') {
+            return {
+              durationMs: 30_667,
+              viewport: { width: 768, height: 1344 },
+              truncated: false,
+              frames: [],
+              analysis: sampleAnalysis(),
+            }
+          }
+          if (args.first === true && args.last === true) {
+            return {
+              durationMs: 30_667,
+              viewport: { width: 768, height: 1344 },
+              truncated: false,
+              frames: [
+                { offsetMs: 0, bytes: new Uint8Array([1]), path: null },
+                { offsetMs: 30_667, bytes: new Uint8Array([2]), path: null },
+              ],
+            }
+          }
+          const times = Array.isArray(args.timesMs) ? (args.timesMs as number[]) : [0, 30_667]
+          return {
+            durationMs: 30_667,
+            viewport: { width: 768, height: 1344 },
+            truncated: false,
+            frames: times.map((ms, i) => ({ offsetMs: ms, bytes: new Uint8Array([i + 3]), path: null })),
+          }
+        }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
+        },
+      },
+      ask: async (request) => {
+        seen.push(request)
+        return { ok: true, text: 'ok', model: 'omni-1' }
+      },
+    })
+
+    const measurement = calls.find((call) => call.mode === 'analyze')
+    expect(measurement).toMatchObject({ mode: 'analyze', fromMs: 0, toMs: 30_667, maxEdge: 256 })
+    const frameCall = calls.find((call) => call.mode === 'timeline' && Array.isArray(call.timesMs))
+    const times = frameCall!.timesMs as number[]
+    expect(times).toHaveLength(12)
+    // Extra frames land on both the 5.0–5.5s transition window and the 11.7–12.3s move window.
+    expect(times.some((ms) => ms >= 4_900 && ms <= 5_600)).toBe(true)
+    expect(times.some((ms) => ms >= 11_600 && ms <= 12_400)).toBe(true)
+    const instruction = seen[0]!.instruction
+    expect(instruction).toContain('Local picture-change measurements')
+    expect(instruction).toContain('window 5.00s–5.50s')
+    expect(instruction).toContain('aligned 0.85')
+    expect(instruction).toContain('not a cut probability')
+    expect(instruction).not.toContain('transition, a cut')
+    expect(instruction).not.toContain('fast_camera_move')
+    expect(result.output).toContain('local picture-change measurement')
+    expect(result.output).toContain('strongest windows')
   })
 })
 

@@ -12,8 +12,10 @@ import { describe, expect, it } from 'bun:test'
 import {
   classifyMotion,
   describeMotionForPrompt,
+  describeMotionMeasurementsForPrompt,
   planFrameTimes,
   summarizeMotionFacts,
+  summarizeMotionMeasurements,
   type MotionStep,
   type RawMotionAnalysis,
 } from '../motion-analysis.ts'
@@ -37,7 +39,10 @@ function series(
   for (let t = 0; t <= durationMs; t += DT) {
     samples.push({ tMs: t, brightness: options.brightness ? options.brightness(t) : 0.5 })
     if (t >= DT) {
-      const event = events.find((candidate) => t > candidate.fromMs && t <= candidate.toMs)
+      let values: Partial<MotionStep> = {}
+      for (const event of events) {
+        if (t > event.fromMs && t <= event.toMs) values = { ...values, ...event.values }
+      }
       steps.push({
         fromMs: t - DT,
         toMs: t,
@@ -46,7 +51,7 @@ function series(
         hist: 0.012,
         ssim: 0.985,
         aligned: 0.92,
-        ...(event?.values ?? {}),
+        ...values,
       })
     }
   }
@@ -133,20 +138,64 @@ describe('classifyMotion', () => {
     expect(describeMotionForPrompt(analysis)).toContain('No cuts or strong motion peaks detected.')
     expect(summarizeMotionFacts(analysis)).toContain('no cuts or strong motion peaks')
   })
+
+  it('does not let seconds of continuous camera motion turn into one giant transition', () => {
+    const raw = series([
+      { fromMs: 200, toMs: 15_000, values: { mad: 0.05, hist: 0.06, ssim: 0.88, aligned: 0.82 } },
+      { fromMs: 5_000, toMs: 5_500, values: { mad: 0.12, hist: 0.35, ssim: 0.55, aligned: 0.85 } },
+      // A fast dolly through a doorway: colours/lighting shift a lot (high hist) and SSIM drops,
+      // but the frames still align under one pan/zoom (low aligned).
+      { fromMs: 11_700, toMs: 12_367, values: { mad: 0.32, hist: 0.4, ssim: 0.2, aligned: 0.28 } },
+    ])
+
+    const analysis = classifyMotion(raw)
+
+    expect(analysis.cuts).toHaveLength(1)
+    const cut = analysis.cuts[0]!
+    expect(cut.type).toBe('transition')
+    expect(cut.tMs).toBeGreaterThanOrEqual(4_900)
+    expect(cut.tMs).toBeLessThanOrEqual(5_600)
+    expect(cut.windowMs[1] - cut.windowMs[0]).toBeLessThanOrEqual(1_500)
+    const motion = analysis.peaks.filter((peak) => peak.type === 'fast_camera_move')
+    expect(motion).toHaveLength(1)
+    expect(motion[0]!.isCut).toBe(false)
+    expect(motion[0]!.tMs).toBeGreaterThanOrEqual(11_700)
+    expect(motion[0]!.tMs).toBeLessThanOrEqual(12_300)
+  })
 })
 
 describe('planFrameTimes', () => {
   const analysis = classifyMotion(clipAnalysis())
 
-  it('keeps the window ends and puts the first evidence frames around the cut', () => {
+  it('keeps the window ends and puts evidence frames on the strongest change windows', () => {
     const times = planFrameTimes(analysis, { fromMs: 0, toMs: 30_667, frameCount: 4 })
     expect(times).toHaveLength(4)
     expect(times[0]).toBe(0)
     expect(times[times.length - 1]).toBe(30_667)
-    // Before and after the measured 5.0–5.5s transition.
     const cutMs = analysis.cuts[0]!.tMs
-    expect(times.some((t) => Math.abs(t - (cutMs - 300)) < 120)).toBe(true)
-    expect(times.some((t) => Math.abs(t - (cutMs + 300)) < 120)).toBe(true)
+    const motionMs = analysis.peaks.find((event) => !event.isCut)!.tMs
+    expect(times.some((t) => Math.abs(t - cutMs) < 200)).toBe(true)
+    expect(times.some((t) => Math.abs(t - motionMs) < 200)).toBe(true)
+  })
+
+  it('gives a 12-frame budget edges and peak for both change windows plus uniform filler', () => {
+    const times = planFrameTimes(analysis, { fromMs: 0, toMs: 30_667, frameCount: 12 })
+    expect(times).toHaveLength(12)
+    for (const event of analysis.peaks) {
+      expect(times.some((t) => Math.abs(t - event.tMs) < 160)).toBe(true)
+      expect(times.some((t) => Math.abs(t - event.windowMs[0]) < 160)).toBe(true)
+      expect(times.some((t) => Math.abs(t - event.windowMs[1]) < 160)).toBe(true)
+    }
+  })
+
+  it('describes measurements as numbers without claiming a cut verdict', () => {
+    const text = describeMotionMeasurementsForPrompt(analysis)
+    expect(text).toContain('window ')
+    expect(text).toContain('aligned 0.85')
+    expect(text).toContain('not a cut probability')
+    expect(text).not.toContain('transition, a cut')
+    expect(text).not.toContain('fast_camera_move')
+    expect(summarizeMotionMeasurements(analysis)).toContain('strongest windows')
   })
 
   it('fills uniformly and keeps the ends when nothing moved', () => {
