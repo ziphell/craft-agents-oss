@@ -45,6 +45,7 @@ import {
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { digestOf } from '../../lib/digest'
+import { focusFrame } from '../../lib/focus-frame'
 import { previewFileNameOf } from '@craft-agent/shared/html-preview'
 import { usePlatform } from '../../context/PlatformContext'
 import { useFileWriter } from '../editors/useFileWriter'
@@ -123,9 +124,11 @@ export interface HtmlDesignEditorProps {
    * the editor is the only thing holding it.
    */
   onSaved?: (html: string) => void
+  /** Hand keyboard focus to the page as soon as its frame loads (an overlay's reading face). */
+  autoFocus?: boolean
 }
 
-export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, onSaved }: HtmlDesignEditorProps) {
+export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, onSaved, autoFocus = false }: HtmlDesignEditorProps) {
   const { t } = useTranslation()
   const { onSendToChat, onGetHtmlOrigin } = usePlatform()
   /** The chain: the file, when it is written, and what a competing write means. */
@@ -777,6 +780,7 @@ export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, o
           }
           src={address}
           title={src}
+          onLoad={autoFocus ? (event) => focusFrame(event.currentTarget) : undefined}
           className="absolute inset-0 h-full w-full border-0"
         />
       ) : (
@@ -786,7 +790,10 @@ export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, o
             ref={iframeRef}
             sandbox="allow-scripts allow-forms"
             srcDoc={frame.html}
-            onLoad={handleFrameLoad}
+            onLoad={(event) => {
+              handleFrameLoad()
+              if (autoFocus) focusFrame(event.currentTarget)
+            }}
             title={src}
             className="absolute inset-0 h-full w-full border-0"
           />

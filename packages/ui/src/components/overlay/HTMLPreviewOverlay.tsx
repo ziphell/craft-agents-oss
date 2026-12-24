@@ -39,6 +39,7 @@ import { ItemNavigator } from './ItemNavigator'
 import { HtmlDesignEditor } from '../html-design/HtmlDesignEditor'
 import { SourceFilePane } from '../editors/SourceFilePane'
 import { usePlatform } from '../../context/PlatformContext'
+import { focusFrame } from '../../lib/focus-frame'
 import { DRAWN_PAGE_SANDBOX } from '@craft-agent/shared/html-preview'
 
 /**
@@ -325,6 +326,7 @@ export function HTMLPreviewOverlay({
             key={src}
             src={src}
             mode={editing ? 'inspect' : 'browse'}
+            autoFocus
             onSaved={(next) => onSaved?.(src, next)}
           />
         ) : processedHtml ? (
@@ -335,6 +337,7 @@ export function HTMLPreviewOverlay({
               sandbox={DRAWN_PAGE_SANDBOX}
               srcDoc={processedHtml}
               title={activeItem?.label || title || 'HTML Preview'}
+              onLoad={(event) => focusFrame(event.currentTarget)}
               className="absolute inset-0 h-full w-full border-0"
             />
           </div>

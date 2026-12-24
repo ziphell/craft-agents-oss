@@ -28,6 +28,7 @@ import { parseMotionComponentManifest } from '../motion-component.ts'
 import { builtinMotionSource } from '../builtin-motion.ts'
 import { MotionHost, type MotionComponentSource } from '../motion-host.ts'
 import { timelineMediaUrl } from './media-url.ts'
+import { timelineFrameSizeMessage } from '../frame-size.ts'
 import { ensureTimelineFonts, loadedFontFamilyCss } from '../font-loader.ts'
 import { timelineFontCss } from '../fonts.ts'
 import { createAudioEffectChain, type AudioEffectChain } from '../audio-effects-web.ts'
@@ -635,6 +636,12 @@ function boot(): void {
   }
   const doc = compiled.doc
 
+  // Tell a host frame the cut's own shape so the card/overlay holds it at that ratio rather than
+  // guessing one; a page opened on its own has no parent to tell.
+  if (window.parent !== window) {
+    window.parent.postMessage(timelineFrameSizeMessage(doc.settings.width, doc.settings.height), '*')
+  }
+
   const clips = renderClipsOf(doc)
   const overlays = renderItemsOf(doc)
   const duration = durationOf(doc)
@@ -667,12 +674,12 @@ function boot(): void {
   // play/pause never changes the player's size (no glyph metrics, scrollbar or layout jump).
   document.documentElement.style.height = '100%'
   document.documentElement.style.overflow = 'hidden'
-  document.body.style.cssText = 'margin:0;height:100%;overflow:hidden;background:#0b0b0f'
+  document.body.style.cssText = 'margin:0;height:100%;overflow:hidden;background:#171717'
 
   const player = document.createElement('div')
   player.id = 'timeline-player'
   player.style.cssText =
-    'position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:#0b0b0f'
+    'position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:#171717'
   const style = document.createElement('style')
   style.textContent =
     '#timeline-player button:hover{background:#2a2a36!important}' +
@@ -690,7 +697,7 @@ function boot(): void {
   // The stage is a flex-centering box; the canvas keeps its intrinsic aspect ratio and fits
   // inside it (letterboxed, never stretched, never changing size when the bar updates).
   canvas.style.cssText =
-    'display:block;max-width:100%;max-height:100%;width:auto;height:auto;background:#000'
+    'display:block;max-width:100%;max-height:100%;width:auto;height:auto;background:#000;border-radius:2px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.15)'
   const ctx = canvas.getContext('2d')
   if (!ctx) {
     showIssues([{ severity: 'error', code: 'no-canvas', message: 'This browser gave no 2d canvas context.' }])
@@ -751,7 +758,7 @@ function boot(): void {
 
   const stage = document.createElement('div')
   stage.style.cssText =
-    'flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden;padding:0;background:#000'
+    'flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden;padding:8px;box-sizing:border-box;background:#171717'
   stage.appendChild(canvas)
   player.append(stage, bar)
   document.body.innerHTML = ''
@@ -1205,11 +1212,19 @@ function boot(): void {
     if (playing) stopPlay()
     else startPlay()
   })
+  /** Text entry keeps Space for typing — the transport takes it everywhere else. */
+  const takesTypedSpace = (el: HTMLElement | null): boolean => {
+    if (!el) return false
+    if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true
+    if (el.tagName !== 'INPUT') return false
+    const type = (el as HTMLInputElement).type
+    return type !== 'range' && type !== 'checkbox' && type !== 'radio' && type !== 'button'
+  }
   document.addEventListener('keydown', (event) => {
     if (event.code !== 'Space' || event.repeat || event.defaultPrevented) return
-    const target = event.target as HTMLElement | null
-    const tag = target?.tagName ?? ''
-    if (tag === 'INPUT' || tag === 'BUTTON' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return
+    if (takesTypedSpace(event.target as HTMLElement | null)) return
+    // A focused scrubber or button keeps Space for the transport: without this, Space on the
+    // range input is swallowed by the input itself and the cut stops responding after a seek.
     event.preventDefault()
     if (playing) stopPlay()
     else startPlay()

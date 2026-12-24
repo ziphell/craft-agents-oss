@@ -273,6 +273,10 @@
       "types": "./src/timeline/preview-host.ts",
       "import": "./src/timeline/preview-host.ts"
     },
+    "./timeline/frame-size": {
+      "types": "./src/timeline/frame-size.ts",
+      "import": "./src/timeline/frame-size.ts"
+    },
     "./timeline/snapshot": {
       "types": "./src/timeline/snapshot.ts",
       "import": "./src/timeline/snapshot.ts"

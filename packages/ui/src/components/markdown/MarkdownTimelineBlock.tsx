@@ -35,6 +35,7 @@ import { ItemNavigator } from '../overlay/ItemNavigator'
 import { parseMarkdownPreviewSpec, normalizePreviewItems } from './markdown-preview-helpers'
 import { usePlatform } from '../../context/PlatformContext'
 import { useInView } from '../../hooks/useInView'
+import { useTimelineFrameSize } from '../../hooks/useTimelineFrameSize'
 
 // ── Error boundary ───────────────────────────────────────────────────────────
 
@@ -69,6 +70,9 @@ function nameFromPath(path: string): string {
   if (/^index\.tlml\.html$/i.test(base)) return parts.at(-2) ?? base
   return base.replace(/\.[^./\\]*$/, '')
 }
+
+/** The tallest the card's picture may grow — the same ceiling the media block uses. */
+const FRAME_MAX_HEIGHT = 420
 
 // ── Main component ───────────────────────────────────────────────────────────
 
@@ -126,6 +130,10 @@ export function MarkdownTimelineBlock({ code, className, onFileClick }: Markdown
 
   const fallback = <CodeBlock code={code} language="json" mode="full" className={className} />
 
+  // The page reports its own frame size; until then the card holds the common 16:9.
+  const iframeRef = React.useRef<HTMLIFrameElement>(null)
+  const frameSize = useTimelineFrameSize(iframeRef, activeSrc ?? null)
+
   if (!spec || items.length === 0 || !activeItem || !activeSrc) {
     return fallback
   }
@@ -133,6 +141,14 @@ export function MarkdownTimelineBlock({ code, className, onFileClick }: Markdown
   const title = activeItem.label || spec.title || nameFromPath(activeSrc)
   const urlKnown = activeSrc in urls
   const playerUrl = urls[activeSrc] ?? null
+  const frameWidth = frameSize?.width ?? 16
+  const frameHeight = frameSize?.height ?? 9
+  const frameRatio = frameWidth / frameHeight
+  // Same ceiling as the media block: a portrait cut stays a tall box instead of filling the column.
+  const frameStyle: React.CSSProperties = {
+    aspectRatio: `${frameWidth} / ${frameHeight}`,
+    width: `min(100%, ${Math.round(FRAME_MAX_HEIGHT * frameRatio)}px)`,
+  }
 
   const open = (event: React.MouseEvent) => {
     if (!onFileClick) return
@@ -178,41 +194,52 @@ export function MarkdownTimelineBlock({ code, className, onFileClick }: Markdown
           </div>
         </div>
 
-        {/* The cut's own page — runtime draws and plays; the edit button opens the NLE. */}
-        <div className="relative aspect-video w-full overflow-hidden bg-muted/40">
-          {inView && playerUrl ? (
-            <iframe
-              src={playerUrl}
-              title={title}
-              allow="autoplay"
-              /* Opaque origin, scripts only: the frame is a workspace document (its HTML and
-                 `templates/<id>/component.js` execute code), so it must not reach the app. Every
-                 request it makes to the hub carries the scoped `?preview=` token in its URL. */
-              sandbox="allow-scripts"
-              className="absolute inset-0 h-full w-full border-0 bg-black"
-            />
-          ) : inView && !urlKnown ? (
-            <span className="absolute inset-0 grid place-items-center text-muted-foreground/50">
-              <Clapperboard className="w-6 h-6" aria-hidden />
-            </span>
-          ) : onFileClick ? (
-            <button
-              type="button"
-              onClick={open}
-              title={t('preview.timelineOpenHint')}
-              aria-label={t('preview.timelineOpenHint')}
-              className="absolute inset-0 grid place-items-center text-muted-foreground hover:text-foreground"
-            >
-              <span className="flex flex-col items-center gap-1.5">
+        {/* The cut's own page — runtime draws and plays; the edit button opens the NLE. The box
+            takes the cut's own aspect ratio once its player reports it, so a portrait cut is not
+            letterboxed inside a forced 16:9 card. */}
+        <div className="relative flex w-full justify-center overflow-hidden bg-muted/40">
+          <div
+            className={cn(
+              'relative overflow-hidden',
+              inView && playerUrl ? 'bg-neutral-900' : 'bg-muted/40',
+            )}
+            style={frameStyle}
+          >
+            {inView && playerUrl ? (
+              <iframe
+                ref={iframeRef}
+                src={playerUrl}
+                title={title}
+                allow="autoplay"
+                /* Opaque origin, scripts only: the frame is a workspace document (its HTML and
+                   `templates/<id>/component.js` execute code), so it must not reach the app. Every
+                   request it makes to the hub carries the scoped `?preview=` token in its URL. */
+                sandbox="allow-scripts"
+                className="absolute inset-0 h-full w-full border-0"
+              />
+            ) : inView && !urlKnown ? (
+              <span className="absolute inset-0 grid place-items-center text-muted-foreground/50">
                 <Clapperboard className="w-6 h-6" aria-hidden />
-                <span className="max-w-[80%] truncate text-[12px]">{title}</span>
               </span>
-            </button>
-          ) : (
-            <span className="absolute inset-0 grid place-items-center text-muted-foreground/50">
-              <Clapperboard className="w-6 h-6" aria-hidden />
-            </span>
-          )}
+            ) : onFileClick ? (
+              <button
+                type="button"
+                onClick={open}
+                title={t('preview.timelineOpenHint')}
+                aria-label={t('preview.timelineOpenHint')}
+                className="absolute inset-0 grid place-items-center text-muted-foreground hover:text-foreground"
+              >
+                <span className="flex flex-col items-center gap-1.5">
+                  <Clapperboard className="w-6 h-6" aria-hidden />
+                  <span className="max-w-[80%] truncate text-[12px]">{title}</span>
+                </span>
+              </button>
+            ) : (
+              <span className="absolute inset-0 grid place-items-center text-muted-foreground/50">
+                <Clapperboard className="w-6 h-6" aria-hidden />
+              </span>
+            )}
+          </div>
         </div>
       </div>
     </TimelineBlockErrorBoundary>

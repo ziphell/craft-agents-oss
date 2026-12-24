@@ -200,6 +200,8 @@ export {
 } from './components/tooltip'
 
 export { useReleaseStaleInteraction } from './hooks/useReleaseStaleInteraction'
+export { useTimelineFrameSize } from './hooks/useTimelineFrameSize'
+export { focusFrame } from './lib/focus-frame'
 
 // Code viewer components
 export {

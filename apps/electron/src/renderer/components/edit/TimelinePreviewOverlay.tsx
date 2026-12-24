@@ -18,7 +18,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Clapperboard, Eye, Pencil } from 'lucide-react'
-import { PreviewOverlay, usePlatform } from '@craft-agent/ui'
+import { PreviewOverlay, usePlatform, focusFrame } from '@craft-agent/ui'
 import { EditSurface } from './EditSurface'
 
 const cutTitleOf = (filePath: string): string => {
@@ -113,7 +113,10 @@ export function TimelinePreviewOverlay({
     >
       {mode === 'preview' ? (
         <div className="flex-1 flex flex-col px-4 pb-1">
-          <div className="relative flex-1 min-h-[320px] overflow-hidden rounded-[12px] bg-black shadow-minimal">
+          {/* The player fills the window whatever its shape; the picture inside keeps the cut's
+              own aspect ratio and the rest of the page is grey letterbox — the NLE preview's own
+              neutral-900 and 8px gap. */}
+          <div className="relative flex-1 min-h-[320px] overflow-hidden rounded-[12px] bg-neutral-900 shadow-minimal">
             {playerUrl ? (
               <iframe
                 src={playerUrl}
@@ -121,7 +124,8 @@ export function TimelinePreviewOverlay({
                 allow="autoplay"
                 /* Same opaque-origin sandbox as the conversation card; the URL carries the token. */
                 sandbox="allow-scripts"
-                className="absolute inset-0 h-full w-full border-0 bg-black"
+                onLoad={(event) => focusFrame(event.currentTarget)}
+                className="absolute inset-0 h-full w-full border-0 bg-neutral-900"
               />
             ) : resolving ? (
               <span className="absolute inset-0 grid place-items-center text-[13px] text-muted-foreground">

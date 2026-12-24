@@ -69,7 +69,7 @@ Either `src` or `items` is required. When both are present, `items` wins.
 
 ## Rendering Behavior
 
-- The card is 16:9. While it is near the viewport, it mounts the bundle's page in a sandboxed frame (`allow-scripts`, opaque origin); scrolling away unmounts it, so a long conversation keeps only what is on screen alive.
+- The card holds the cut's own aspect ratio (`settings.width / height`, reported by its player page; 16:9 until the page says otherwise), capped at the same height as a media block. The fullscreen overlay's player fills the window whatever its shape; the picture keeps the cut's ratio inside it, with the rest shown as grey letterbox. While near the viewport the card mounts the bundle's page in a sandboxed frame (`allow-scripts`, opaque origin); scrolling away unmounts it, so a long conversation keeps only what is on screen alive.
 - Playback uses the timeline runtime's own controls; the block draws no cover or facts of its own — a clapperboard placeholder shows while the page loads.
 - The header always shows the pencil button (touch screens have no hover). A card's button opens straight on the timeline editor; opening the file by a link lands on the cut's own page with the pencil switching to the editor and the eye back to preview.
 - Right-clicking the card asks for the file's menu, like any other preview of a file on disk.
