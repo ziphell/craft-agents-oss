@@ -2254,18 +2254,34 @@ export function EditSurface({
     const scroller = timelineScrollRef.current
     const ruler = rulerRef.current
     if (!scroller || !ruler) return
+    // Measuring every tick forces a synchronous layout on every playback frame; the geometry only
+    // changes on resize, so it is read once and then kept up to date by the observer.
+    let view: DOMRect | null = null
+    /** Where time 0 sits inside the scroller's content, in px from the scroller's left edge. */
+    let origin = 0
+    const measure = () => {
+      view = scroller.getBoundingClientRect()
+      origin = ruler.getBoundingClientRect().left - view.left + scroller.scrollLeft
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(scroller)
     const follow = () => {
-      const box = scroller.getBoundingClientRect()
-      const head = ruler.getBoundingClientRect().left + playheadStore.get() * pxPerSecond
+      if (!view) return
+      const head = view.left + origin - scroller.scrollLeft + playheadStore.get() * pxPerSecond
       // The track-header column is sticky, so the usable view starts after it.
-      const left = box.left + 104
-      const margin = Math.min(220, Math.max(60, (box.right - left) * 0.12))
-      if (head > box.right - margin || head < left) {
+      const left = view.left + 104
+      const margin = Math.min(220, Math.max(60, (view.right - left) * 0.12))
+      if (head > view.right - margin || head < left) {
         scroller.scrollLeft = Math.max(0, scroller.scrollLeft + head - (left + margin))
       }
     }
     follow()
-    return playheadStore.subscribe(follow)
+    const unsubscribe = playheadStore.subscribe(follow)
+    return () => {
+      unsubscribe()
+      observer.disconnect()
+    }
   }, [playing, pxPerSecond, playheadStore])
 
   /**
@@ -5149,15 +5165,19 @@ export function EditSurface({
   /**
    * The surface owns the keys, so it takes focus when this tab becomes active. Nothing is bound on
    * `window`: a key is answered only while focus is inside this editor, and controls keep theirs.
+   * The timeline is read asynchronously, and the surface is not in the DOM while `doc` is null, so
+   * focus waits for the first load — otherwise Space only starts working after a click gives the
+   * surface focus.
    */
+  const docReady = doc !== null
   React.useEffect(() => {
-    if (!active) return
+    if (!active || !docReady) return
     const surface = surfaceRef.current
     if (!surface) return
     const focused = document.activeElement
     if (focused && surface.contains(focused)) return
     surface.focus({ preventScroll: true })
-  }, [active, path])
+  }, [active, path, docReady])
 
   /**
    * Keyboard shortcuts belong to this surface, so a pointer press on a non-text control moves

@@ -665,6 +665,29 @@ const maskRasterCache = new RasterCache(32, 16_000_000)
 
 /** One reusable pair of canvases: masking allocates nothing per frame. */
 let maskScratch: MaskScratch | null = null
+/**
+ * One reusable back buffer for frames with a motion overlay: the frame is composed here and
+ * handed to the visible canvas in a single drawImage (see drawComposition).
+ */
+interface FrameBuffer {
+  width: number
+  height: number
+  canvas: LayerCanvas
+  ctx: CanvasRenderingContext2D
+}
+
+let frameBuffer: FrameBuffer | null = null
+
+function frameBufferFor(width: number, height: number): FrameBuffer | null {
+  if (frameBuffer && frameBuffer.width === width && frameBuffer.height === height) return frameBuffer
+  const canvas = layerCanvas(width, height)
+  if (!canvas) return null
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | null
+  if (!ctx) return null
+  frameBuffer = { width, height, canvas, ctx }
+  return frameBuffer
+}
+
 
 /** Drop every cached raster and text layout; call after fonts or renderers change. */
 export function clearCompositionCaches(): void {
@@ -673,6 +696,7 @@ export function clearCompositionCaches(): void {
   shapeRasterCache.clear()
   maskRasterCache.clear()
   maskScratch = null
+  frameBuffer = null
 }
 
 function rasterScaleOf(ctx: CanvasRenderingContext2D): number {
@@ -1486,8 +1510,37 @@ export interface CompositionFrame {
  * everything else is the document's own answer.
  */
 export async function drawComposition(frame: CompositionFrame): Promise<void> {
+  const { ctx, canvas, overlays, time, motionOf } = frame
+  // A motion overlay's picture comes back asynchronously (a worker round-trip). Painting the clear
+  // and the picture straight onto the visible canvas in two steps left a playing preview black:
+  // every clock tick cleared again and handed the frame to the screen before the bitmap returned.
+  // Such a frame is composed on the back buffer and reaches the canvas in one drawImage, so the
+  // screen always shows either the previous complete frame or the new one, never the bare ground.
+  const buffered =
+    !!motionOf &&
+    typeof (ctx as { drawImage?: unknown }).drawImage === 'function' &&
+    overlaysAt(overlays, time).some((overlay) => overlay.kind === 'motion')
+  const buffer = buffered ? frameBufferFor(canvas.width, canvas.height) : null
+  if (!buffer) {
+    await paintComposition(ctx, frame)
+    return
+  }
+  buffer.ctx.clearRect(0, 0, canvas.width, canvas.height)
+  await paintComposition(buffer.ctx, frame)
+  ctx.save()
+  ctx.globalAlpha = 1
+  ctx.filter = 'none'
+  ctx.globalCompositeOperation = 'source-over'
+  ctx.drawImage(buffer.canvas as CanvasImageSource, 0, 0)
+  ctx.restore()
+}
+
+/** Everything drawComposition paints, onto whichever context it is given. */
+async function paintComposition(
+  ctx: CanvasRenderingContext2D,
+  frame: CompositionFrame,
+): Promise<void> {
   const {
-    ctx,
     canvas,
     clips,
     overlays,

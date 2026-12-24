@@ -2440,7 +2440,7 @@ window.CraftMotion.define({
     ctx.clip()
     ctx.globalAlpha = alphaIn * 0.22
     ctx.fillStyle = glow
-    ctx.fillRect(panelX, panelY, panelW * 0.5, panelH * 0.5)
+    ctx.fillRect(panelX, panelY, panelW, panelH)
     ctx.restore()
     ctx.save()
     ctx.globalAlpha = alphaIn * 0.9

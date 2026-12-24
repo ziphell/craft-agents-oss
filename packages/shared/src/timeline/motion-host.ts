@@ -146,6 +146,17 @@ let __motionHostTime = 0;
 let __motionAssetBase = null;
 let __motionFontFamily = null;
 try { if (typeof self.window === 'undefined') self.window = self; } catch (_) {}
+// Force software 2D canvases inside the worker: GPU-rasterized OffscreenCanvas 2D can differ by a
+// rounding step between otherwise identical renders (visible as a nondeterministic check --render).
+;(function () {
+  const proto = typeof OffscreenCanvas !== 'undefined' && OffscreenCanvas.prototype;
+  if (!proto || typeof proto.getContext !== 'function') return;
+  const original = proto.getContext;
+  proto.getContext = function (type, options) {
+    if (type === '2d') return original.call(this, type, Object.assign({ willReadFrequently: true }, options || {}));
+    return original.call(this, type, options);
+  };
+})();
 function __motionSeedRandom(seed) {
   let state = (Number(seed) >>> 0) || 0x9e3779b9;
   self.Math.random = function () {

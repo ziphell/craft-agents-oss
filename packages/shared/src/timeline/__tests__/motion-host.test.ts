@@ -166,6 +166,30 @@ describe('MotionHost worker lifecycle', () => {
     host.dispose()
   })
 
+  test('honours a fontFamily param over the manifest default', async () => {
+    const host = new MotionHost({
+      width: 640,
+      height: 360,
+      components: {
+        card: {
+          ...source,
+          manifest: { ...source.manifest, fontFamily: 'noto-sans-sc' },
+        },
+      },
+      fontReader: {
+        fontDirectory: '',
+        readFile: async () => {
+          throw new Error('no project font file')
+        },
+      },
+      allowFontFallback: true,
+    })
+    await host.frame({ id: 'a', componentId: 'card', params: { fontFamily: 'smiley-sans' } }, 0)
+    const init = FakeWorker.instances[0]!.messages.find((message) => message.type === 'init')
+    expect(init?.fontFamily).toBe('"Smiley Sans"')
+    host.dispose()
+  })
+
   test('renders frames, reuses one worker per overlay and releases each ImageBitmap', async () => {
     const host = new MotionHost({ width: 640, height: 360, components: { film: source } })
     const first = await host.frame({ id: 'a', componentId: 'film' }, 1)

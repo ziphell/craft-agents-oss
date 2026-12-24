@@ -87,8 +87,8 @@ export function PlayheadMarker({
   const time = React.useSyncExternalStore(playhead.subscribe, playhead.get)
   return (
     <div
-      className="group pointer-events-none absolute bottom-0 top-0 z-20 -translate-x-1/2"
-      style={{ left: `calc(0.375rem + ${time * pxPerSecond}px)` }}
+      className="group pointer-events-none absolute bottom-0 left-0 top-0 z-20 will-change-transform"
+      style={{ transform: `translate3d(calc(0.375rem + ${time * pxPerSecond}px), 0, 0)` }}
     >
       {/* The whole line is the grab surface, not just the 10px head: pressing it anywhere
           starts a scrub, so moving the playhead never needs a second press. */}
