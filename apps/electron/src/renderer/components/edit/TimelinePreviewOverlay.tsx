@@ -6,15 +6,19 @@
  * sandboxed, runtime plays it with its own controls) — the pencil switches to the full NLE
  * (`EditSurface`) and the eye switches back. A card's edit button opens straight on the editor.
  *
+ * The window itself is the same standard fullscreen overlay every other preview wears
+ * (`PreviewOverlay`): the shared header with the file's own badge, the drag handle, the close
+ * button, the escape stack, and the window's own caption buttons put away while it is up. Nothing
+ * about the chrome is timeline's own; only what plays inside it is.
+ *
  * Timelines are workspace folders (`timelines/<slug>/index.tlml.html`), and every clip's media is an
  * absolute path, so the only thing the editor needs is the workspace root its exports land under.
  */
 
 import * as React from 'react'
-import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import { Eye, Pencil, X } from 'lucide-react'
-import { releaseWindowControlsHidden, requestWindowControlsHidden, usePlatform } from '@craft-agent/ui'
+import { Clapperboard, Eye, Pencil } from 'lucide-react'
+import { PreviewOverlay, usePlatform } from '@craft-agent/ui'
 import { EditSurface } from './EditSurface'
 
 const cutTitleOf = (filePath: string): string => {
@@ -22,6 +26,11 @@ const cutTitleOf = (filePath: string): string => {
   const base = parts.at(-1) ?? filePath
   return /^index\.tlml\.html$/i.test(base) ? (parts.at(-2) ?? filePath) : base
 }
+
+/** The mode switch's box, the same one every preview header gives its own controls. */
+const HEADER_BUTTON_CLASS =
+  'p-1.5 rounded-[8px] transition-all select-none bg-background shadow-minimal ' +
+  'text-muted-foreground hover:text-foreground'
 
 export function TimelinePreviewOverlay({
   isOpen,
@@ -39,7 +48,7 @@ export function TimelinePreviewOverlay({
   initialMode?: 'preview' | 'edit'
 }) {
   const { t } = useTranslation()
-  const { onGetTimelinePlayerUrl, onSetTrafficLightsVisible } = usePlatform()
+  const { onGetTimelinePlayerUrl, onOpenFileInAppBrowser } = usePlatform()
   const [mode, setMode] = React.useState<'preview' | 'edit'>(initialMode)
   const [playerUrl, setPlayerUrl] = React.useState<string | null>(null)
   const [resolving, setResolving] = React.useState(false)
@@ -49,30 +58,6 @@ export function TimelinePreviewOverlay({
     setMode(initialMode)
     setPlayerUrl(null)
   }, [filePath, initialMode])
-
-  // The window's own controls step aside while the overlay is up — the counted request the other
-  // fullscreen overlays use, in a layout effect so they are gone in the same commit as the paint.
-  const setWindowControls = React.useRef(onSetTrafficLightsVisible)
-  React.useEffect(() => {
-    setWindowControls.current = onSetTrafficLightsVisible
-  }, [onSetTrafficLightsVisible])
-  React.useLayoutEffect(() => {
-    if (!isOpen) return
-    if (requestWindowControlsHidden()) setWindowControls.current?.(false)
-    return () => {
-      if (releaseWindowControlsHidden()) setWindowControls.current?.(true)
-    }
-  }, [isOpen])
-
-  // Escape closes the preview (the editor keeps its own Escape shortcuts).
-  React.useEffect(() => {
-    if (!isOpen || mode !== 'preview') return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [isOpen, mode, onClose])
 
   // Resolve the playable page while in preview; a host with no page falls back to the editor.
   React.useEffect(() => {
@@ -100,71 +85,60 @@ export function TimelinePreviewOverlay({
     }
   }, [isOpen, mode, filePath, playerUrl, onGetTimelinePlayerUrl])
 
-  if (!isOpen) return null
-
-  return createPortal(
-    <div
-      className="fixed inset-0 flex flex-col bg-background"
-      style={{ zIndex: 'var(--z-fullscreen, 350)' }}
+  const headerActions = (
+    <button
+      type="button"
+      onClick={() => setMode(mode === 'preview' ? 'edit' : 'preview')}
+      title={mode === 'preview' ? t('common.edit') : t('preview.backToPreview')}
+      aria-label={mode === 'preview' ? t('common.edit') : t('preview.backToPreview')}
+      aria-pressed={mode === 'edit'}
+      className={HEADER_BUTTON_CLASS}
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-border/60 px-3 py-2">
-        <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-foreground">
-          {cutTitleOf(filePath)}
-          <span className="ml-1.5 text-[12px] font-normal text-muted-foreground">index.tlml.html</span>
-        </span>
-        {mode === 'preview' ? (
-          <button
-            type="button"
-            onClick={() => setMode('edit')}
-            title={t('common.edit')}
-            aria-label={t('common.edit')}
-            className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
-          >
-            <Pencil className="h-4 w-4" />
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setMode('preview')}
-            title={t('preview.backToPreview')}
-            aria-label={t('preview.backToPreview')}
-            className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
-          >
-            <Eye className="h-4 w-4" />
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t('common.close')}
-          className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
+      {mode === 'preview' ? <Pencil className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+    </button>
+  )
+
+  return (
+    <PreviewOverlay
+      isOpen={isOpen}
+      onClose={onClose}
+      typeBadge={{ icon: Clapperboard, label: t('preview.timeline'), variant: 'purple' }}
+      filePath={filePath}
+      subtitle={cutTitleOf(filePath)}
+      headerActions={headerActions}
+      /* A cut plays on its own origin (`craft-local://timeline-…` or the hub's tokenised page),
+         which only the app's browser window can reach — so "Open" opens there, never the system
+         browser's `file:` page that would lose the runtime. */
+      onOpenInBrowser={onOpenFileInAppBrowser}
+    >
       {mode === 'preview' ? (
-        <div className="relative min-h-0 flex-1 bg-black">
-          {playerUrl ? (
-            <iframe
-              src={playerUrl}
-              title={cutTitleOf(filePath)}
-              allow="autoplay"
-              /* Same opaque-origin sandbox as the conversation card; the URL carries the token. */
-              sandbox="allow-scripts"
-              className="absolute inset-0 h-full w-full border-0 bg-black"
-            />
-          ) : resolving ? (
-            <span className="absolute inset-0 grid place-items-center text-[13px] text-muted-foreground">
-              {t('common.loading')}
-            </span>
-          ) : null}
+        <div className="flex-1 flex flex-col px-4 pb-1">
+          <div className="relative flex-1 min-h-[320px] overflow-hidden rounded-[12px] bg-black shadow-minimal">
+            {playerUrl ? (
+              <iframe
+                src={playerUrl}
+                title={cutTitleOf(filePath)}
+                allow="autoplay"
+                /* Same opaque-origin sandbox as the conversation card; the URL carries the token. */
+                sandbox="allow-scripts"
+                className="absolute inset-0 h-full w-full border-0 bg-black"
+              />
+            ) : resolving ? (
+              <span className="absolute inset-0 grid place-items-center text-[13px] text-muted-foreground">
+                {t('common.loading')}
+              </span>
+            ) : null}
+          </div>
         </div>
       ) : (
-        <div className="relative min-h-0 flex-1">
-          <EditSurface workspaceRoot={workspaceRoot ?? ''} path={filePath} active />
+        <div className="flex-1 flex flex-col px-4 pb-1">
+          <div className="relative flex-1 min-h-[420px] overflow-hidden rounded-[12px] border border-border/60 bg-background shadow-minimal">
+            <div className="absolute inset-0">
+              <EditSurface workspaceRoot={workspaceRoot ?? ''} path={filePath} active />
+            </div>
+          </div>
         </div>
       )}
-    </div>,
-    document.body,
+    </PreviewOverlay>
   )
 }
