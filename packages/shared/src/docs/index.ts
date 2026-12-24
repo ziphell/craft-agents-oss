@@ -122,6 +122,7 @@ export const DOC_REFS = {
   videoPreview: `${APP_ROOT}/docs/video-preview.md`,
   audioPreview: `${APP_ROOT}/docs/audio-preview.md`,
   markdownPreview: `${APP_ROOT}/docs/markdown-preview.md`,
+  timelinePreview: `${APP_ROOT}/docs/timeline-preview.md`,
   llmTool: `${APP_ROOT}/docs/llm-tool.md`,
   understandTool: `${APP_ROOT}/docs/understand-tool.md`,
   ttsTool: `${APP_ROOT}/docs/tts-tool.md`,

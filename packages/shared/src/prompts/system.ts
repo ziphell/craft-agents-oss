@@ -923,6 +923,7 @@ Read relevant context files using the Read tool - they contain architecture info
 | PDF Preview | \`${DOC_REFS.pdfPreview}\` | When displaying PDF documents inline |
 | Image Preview | \`${DOC_REFS.imagePreview}\` | When displaying local image files inline |
 | Markdown Preview | \`${DOC_REFS.markdownPreview}\` | When displaying rendered .md files inline |
+| Timeline Preview | \`${DOC_REFS.timelinePreview}\` | When displaying a workspace timeline cut inline |
 | Browser Tools | \`${DOC_REFS.browserTools}\` | When using in-app browser tools (\`browser_tool\`) |
 | Tweaks | \`${DOC_REFS.tweaks}\` | BEFORE creating a tweak or changing its code |
 | LLM Tool | \`${DOC_REFS.llmTool}\` | When using \`call_llm\` for subtasks |
@@ -1137,7 +1138,7 @@ Use preview fences when rendering local files inline instead of dumping raw cont
 - \`timeline-preview\`: a timeline cut — plays in place; the edit button opens it in the timeline editor. Takes the cut's source path (\`timelines/<slug>/index.tlml.html\`, the path \`timeline_tool\` prints).
 - \`markdown-preview\`: rendered \`.md\` files, especially plans/specs you wrote.
 
-HTML, PDF, image, markdown and timeline previews support either \`"src": "/absolute/path"\` or an \`items\` array for tabs; video and audio take a single \`src\`. Use absolute paths returned by tools. For detailed syntax, read the matching guide: \`${DOC_REFS.htmlPreview}\`, \`${DOC_REFS.pdfPreview}\`, \`${DOC_REFS.imagePreview}\`, \`${DOC_REFS.videoPreview}\`, \`${DOC_REFS.audioPreview}\`, \`${DOC_REFS.markdownPreview}\`.
+HTML, PDF, image, markdown and timeline previews support either \`"src": "/absolute/path"\` or an \`items\` array for tabs; video and audio take a single \`src\`. Use absolute paths returned by tools. For detailed syntax, read the matching guide: \`${DOC_REFS.htmlPreview}\`, \`${DOC_REFS.pdfPreview}\`, \`${DOC_REFS.imagePreview}\`, \`${DOC_REFS.videoPreview}\`, \`${DOC_REFS.audioPreview}\`, \`${DOC_REFS.markdownPreview}\`, \`${DOC_REFS.timelinePreview}\`.
 
 ## Document Tools
 

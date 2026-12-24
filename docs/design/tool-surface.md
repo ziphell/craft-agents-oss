@@ -1,7 +1,7 @@
 # 工具注入时机（Tool Surface）
 
 > 状态：**已实现**。本文是这套判定的设计记录与实施依据。
-> 范围：一次会话向 agent 广告哪些门（`browser_tool` / `computer_tool` / `android_tool` / `recording_tool` / `video_tool` / `understand_tool` / `device_tool` / `asr_tool` / `tts_tool`），以及这些定义在什么时候允许变化。不含具体命令语义（见各工具的资源文档）。
+> 范围：一次会话向 agent 广告哪些门（`browser_tool` / `computer_tool` / `android_tool` / `recording_tool` / `video_tool` / `understand_tool` / `device_tool` / `asr_tool` / `tts_tool` / `source_list_resources` / `source_read_resource` / `source_list_prompts` / `source_get_prompt`），以及这些定义在什么时候允许变化。不含具体命令语义（见各工具的资源文档）。
 > 关键前提：**工具定义属于模型请求的固定前缀**。Claude 的 prompt cache 与 Pi 的每轮工具列表都以它为输入，定义改一次，整段前缀的缓存就作废。所以这里的核心问题不是"怎么判断"，而是"什么时候允许改"。
 
 ---
@@ -70,6 +70,8 @@
 | `asr_tool` | `asrReady()` —— 本地模型可用，或云端已选服务商 | 记住；之后换/删模型都不再收回 |
 | `tts_tool` | `ttsReady()` —— `tts.json` 存在，语音合成已配置 | 记住；之后换/删 provider 都不再收回 |
 | `understand_tool` | 宿主的 `recording` 门开，且 `omniUsesConnection() || omniReady()` | 记住；之后换/删模型都不再收回（宿主门仍绝对） |
+| `source_list_resources` / `source_read_resource` | 至少一个已连接来源发布了资源或资源模板（`McpClientPool.hasResources()`） | 记住；之后来源移除、断开都不再收回 |
+| `source_list_prompts` / `source_get_prompt` | 至少一个已连接来源发布了提示词（`McpClientPool.hasPrompts()`） | 记住；之后来源移除、断开都不再收回 |
 
 latch 的实现是 `tool-surface.ts` 里按 sessionId 记录的若干 `Set<string>`。它带来的语义：
 
@@ -77,6 +79,7 @@ latch 的实现是 `tool-surface.ts` 里按 sessionId 记录的若干 `Set<strin
 - **1 之后不再变**：这正是保护 prompt cache 的部分。
 - **1 → 0 只发生在压缩**：`releaseToolSurfaceForCompaction()` 会清掉各门 latch（以及开关门的记忆）。资源仍在就立即重新 latch 上，资源真的没了才移除。
 - **没有设备注册表的宿主视为"没配过"**（默认 `false`），不会白付 `device_tool` 的 brief。
+- **没有 MCP 池的宿主（测试或未注册回调）视为"有"**（`hasSourceResourcesFn` / `hasSourcePromptsFn` 缺失时按 `true` 处理），保留这两组工具；只有真的探测过且没发现内容的池子才会把门关着，等来源首次发布时再打开。两道门按"资源 / 提示词"分开判定，不是"有任何 MCP 来源"：多数服务器两者都不发布。
 - 新会话、进程重启会重新按当下状态评估一次。
 
 ---
@@ -114,6 +117,8 @@ latch 的实现是 `tool-surface.ts` 里按 sessionId 记录的若干 `Set<strin
 | 设备增删、上下线（已配对过） | 否 | — |
 | ASR / TTS / 多模态首次就绪（0 → 1） | 是 | 下一次读取 |
 | ASR / TTS / 多模态换配置、换模型、删除 | 否 | — |
+| 来源首次发布资源 / 提示词（0 → 1） | 是 | 下一次读取（Claude 重建 / Pi 重注册） |
+| 来源移除、断开、不再发布资源 / 提示词 | 否 | 门留到下一次压缩 |
 | 上下文压缩 | 可能（释放所有粘性） | 压缩后的下一次读取 / 下一轮 prompt |
 | 新会话 / 进程重启 | 重新评估 | — |
 
@@ -131,6 +136,7 @@ latch 的实现是 `tool-surface.ts` 里按 sessionId 记录的若干 `Set<strin
 | `recording_tool` / `video_tool` | BPM 或 render host | 仅 `CRAFT_RENDER_CLI` 存在时 |
 | `device_tool` | 配对过才有 | 配对过才有；可远程驱动已配对桌面的 shell/files/browser/computer |
 | `asr_tool` / `tts_tool` / `understand_tool` | 本地配置决定（`understand_tool` 另需 recording 宿主门） | 本地配置决定（`understand_tool` 另需 recording 宿主门） |
+| `source_*_resources` / `source_*_prompts` | 来源发布内容才有 | 来源发布内容才有 |
 
 server 上不能通过 `device_tool` 控制手机：设备能力只有 shell/files/browser/computer。
 
@@ -152,6 +158,7 @@ server 上不能通过 `device_tool` 控制手机：设备能力只有 shell/fil
 - 判定：`packages/shared/src/agent/tool-surface.ts`
 - Claude 消费与缓存 key：`packages/shared/src/agent/session-scoped-tools.ts`
 - Pi 消费与重注册：`packages/shared/src/agent/pi-agent.ts`
-- 宿主状态写入/清理：`packages/server-core/src/sessions/SessionManager.ts`
+- 宿主状态写入/清理：`packages/server-core/src/sessions/SessionManager.ts`（含来源门回调 `hasSourceResourcesFn` / `hasSourcePromptsFn`）
+- 来源发布探测：`packages/shared/src/mcp/mcp-pool.ts`（`hasResources()` / `hasPrompts()`）
 - 设置变更触发重建：`packages/shared/src/config/storage.ts`、`packages/server-core/src/handlers/rpc/media.ts`、`packages/server-core/src/handlers/rpc/asr.ts`
-- 测试：`packages/shared/src/agent/__tests__/tool-surface.test.ts`、`packages/shared/src/agent/__tests__/pi-agent-tool-registration.test.ts`
+- 测试：`packages/shared/src/agent/__tests__/tool-surface.test.ts`、`packages/shared/src/agent/__tests__/pi-agent-tool-registration.test.ts`、`packages/shared/src/mcp/__tests__/mcp-pool-resources.test.ts`
