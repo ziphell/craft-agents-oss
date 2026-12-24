@@ -5043,7 +5043,7 @@ const PREVIZ_SHOT_MANIFEST: MotionComponentManifest = {
   defaultDuration: 4,
   defaultBox: { x: 0, y: 0, w: 1, h: 1 },
   contentParams: [
-    { key: 'scene', label: '场景 JSON（objects/lights/ground/background）', type: 'multiline', default: JSON.stringify(PREVIZ_DEFAULT_SCENE, null, 2) },
+    { key: 'scene', label: '场景 JSON（objects/lights/ground/background；actor 可加 action: stand|walk|run|wave|point|talk|sit）', type: 'multiline', default: JSON.stringify(PREVIZ_DEFAULT_SCENE, null, 2) },
     { key: 'camera', label: '相机关键帧 JSON（t/pos/look/fov）', type: 'multiline', default: JSON.stringify(PREVIZ_DEFAULT_CAMERA, null, 2) },
     { key: 'backdrop', label: '场景图背景（生图直出的宽幅图即可，可选）', type: 'asset', default: '' },
     { key: 'shot', label: '镜号 / 镜头名（HUD）', type: 'string', default: 'SHOT 01 · TRACKING' },
@@ -5126,6 +5126,93 @@ const PREVIZ_SHOT_CODE = `
     }
     return last
   }
+  function animateActorRig(rig, spec, time) {
+    const action = String(spec.action || (Array.isArray(spec.anim) && spec.anim.length >= 2 ? 'walk' : 'stand')).toLowerCase()
+    const t = time + (Number(spec.phase ?? 0) || 0)
+    const ua = rig.upperArmL, ub = rig.upperArmR, fa = rig.forearmL, fb = rig.forearmR
+    const hl = rig.hipL, hr = rig.hipR, sl = rig.shinL, sr = rig.shinR
+    const pelvis = rig.pelvis, chest = rig.chest, headG = rig.head
+    pelvis.position.y = rig.pelvisY
+    pelvis.rotation.set(0, 0, 0)
+    chest.rotation.set(0, 0, 0)
+    headG.rotation.set(0, 0, 0)
+    const limbs = [ua, ub, fa, fb, hl, hr, sl, sr]
+    for (let i = 0; i < limbs.length; i++) limbs[i].rotation.set(0, 0, 0)
+    ua.rotation.z = -0.08
+    ub.rotation.z = 0.08
+    if (action === 'walk' || action === 'run') {
+      const run = action === 'run'
+      const ph = t * (run ? 9.8 : 6.2)
+      const s = Math.sin(ph)
+      const sw = run ? 0.95 : 0.55
+      hl.rotation.x = -sw * s
+      hr.rotation.x = sw * s
+      sl.rotation.x = Math.max(0, Math.sin(ph + 0.75)) * (run ? 1.35 : 0.85)
+      sr.rotation.x = Math.max(0, Math.sin(ph + 0.75 + Math.PI)) * (run ? 1.35 : 0.85)
+      const armSw = run ? 0.85 : 0.5
+      ua.rotation.x = armSw * s
+      ub.rotation.x = -armSw * s
+      ua.rotation.z = -0.1
+      ub.rotation.z = 0.1
+      fa.rotation.x = -(run ? 1.05 : 0.38) - (run ? 0.25 : 0.12) * Math.max(0, s)
+      fb.rotation.x = -(run ? 1.05 : 0.38) - (run ? 0.25 : 0.12) * Math.max(0, -s)
+      chest.rotation.x = run ? 0.24 : 0.07
+      chest.rotation.y = s * (run ? 0.1 : 0.06)
+      pelvis.rotation.y = -s * (run ? 0.12 : 0.07)
+      pelvis.position.y = rig.pelvisY + Math.abs(Math.sin(ph)) * rig.h * (run ? 0.035 : 0.018) - (run ? rig.h * 0.015 : 0)
+    } else if (action === 'wave') {
+      const wv = Math.sin(t * 7.5)
+      ub.rotation.z = 2.15 + 0.24 * wv
+      ub.rotation.x = -0.12
+      fb.rotation.z = 0.35 + 0.22 * wv
+      fb.rotation.x = -0.18
+      headG.rotation.z = 0.06 * Math.sin(t * 2.0)
+      chest.rotation.y = -0.08
+      pelvis.position.y = rig.pelvisY + Math.sin(t * 2.2) * rig.h * 0.004
+    } else if (action === 'point') {
+      ub.rotation.x = -1.45
+      ub.rotation.z = 0.12
+      fb.rotation.x = -0.05
+      headG.rotation.x = 0.05
+      chest.rotation.y = -0.1
+    } else if (action === 'talk') {
+      const g = Math.sin(t * 3.4)
+      const g2 = Math.sin(t * 4.3 + 1.1)
+      ua.rotation.x = -0.35 + g * 0.16
+      ub.rotation.x = -0.35 - g2 * 0.16
+      ua.rotation.z = -0.22
+      ub.rotation.z = 0.22
+      fa.rotation.x = -0.95 + g * 0.24
+      fb.rotation.x = -0.95 - g2 * 0.24
+      headG.rotation.x = 0.04 * Math.sin(t * 2.2)
+      chest.rotation.y = 0.05 * Math.sin(t * 1.8)
+      pelvis.position.y = rig.pelvisY + 0.004 * rig.h * Math.sin(t * 2.6)
+    } else if (action === 'sit') {
+      pelvis.position.y = rig.h * 0.26 + Math.sin(t * 1.6) * rig.h * 0.003
+      hl.rotation.x = -1.45
+      hr.rotation.x = -1.45
+      sl.rotation.x = 1.45
+      sr.rotation.x = 1.45
+      hl.rotation.z = -0.06
+      hr.rotation.z = 0.06
+      ua.rotation.x = -0.25
+      ub.rotation.x = -0.25
+      ua.rotation.z = -0.12
+      ub.rotation.z = 0.12
+      fa.rotation.x = -0.7
+      fb.rotation.x = -0.7
+      chest.rotation.x = 0.04
+    } else if (action === 'idle') {
+      pelvis.position.y = rig.pelvisY + Math.sin(t * 1.8) * rig.h * 0.005
+      chest.rotation.z = Math.sin(t * 0.9) * 0.025
+      headG.rotation.y = Math.sin(t * 0.7) * 0.12
+      ua.rotation.x = 0.04 * Math.sin(t * 1.5)
+      ub.rotation.x = -0.04 * Math.sin(t * 1.5)
+    } else {
+      pelvis.position.y = rig.pelvisY + Math.sin(t * 1.6) * rig.h * 0.003
+      headG.rotation.y = Math.sin(t * 0.6) * 0.05
+    }
+  }
   function makeObject(T, spec) {
     const color = new T.Color(spec.color || '#94a3b8')
     const mat = new T.MeshStandardMaterial({ color: color, roughness: 0.55, metalness: 0.05 })
@@ -5135,25 +5222,93 @@ const PREVIZ_SHOT_CODE = `
     const group = new T.Group()
     const parts = []
     if (shape === 'actor') {
-      const radius = Math.max(0.08, w * 0.28)
-      const torsoLen = Math.max(0.15, h * 0.42)
-      const torsoGeo = new T.CapsuleGeometry(radius, torsoLen, 4, 10)
-      const torso = new T.Mesh(torsoGeo, mat)
-      const torsoTotal = torsoLen + radius * 2
-      torso.position.y = torsoTotal / 2
-      group.add(torso)
+      const widthScale = Math.max(0.6, Math.min(1.6, w / 0.6))
+      const thighLen = h * 0.235
+      const shinLen = h * 0.225
+      const footH = h * 0.035
+      const footLen = h * 0.09
+      const hipY = thighLen + shinLen + footH
+      const torsoLen = h * 0.3
+      const torsoR = Math.max(0.06, w * 0.27)
+      const limbR = Math.max(0.035, w * 0.085)
+      const headR = Math.max(0.09, h * 0.082)
+      const neckLen = h * 0.03
+      const shoulderHalf = Math.max(limbR * 1.4, h * 0.115 * widthScale)
+      const hipHalf = Math.max(limbR, h * 0.062 * widthScale)
+      const upperArmLen = h * 0.175
+      const forearmLen = h * 0.16
+      function addCapsule(parent, radius, length, y) {
+        const geo = new T.CapsuleGeometry(radius, Math.max(0.01, length - radius * 2), 4, 10)
+        parts.push(geo)
+        const mesh = new T.Mesh(geo, mat)
+        mesh.position.y = y
+        parent.add(mesh)
+        return mesh
+      }
+      const pelvis = new T.Group()
+      pelvis.position.y = hipY
+      group.add(pelvis)
+      const torsoGeo = new T.CapsuleGeometry(Math.min(torsoR, torsoLen * 0.45), Math.max(0.01, torsoLen - Math.min(torsoR, torsoLen * 0.45) * 2), 4, 12)
       parts.push(torsoGeo)
-      const headGeo = new T.SphereGeometry(radius * 0.86, 16, 12)
-      const head = new T.Mesh(headGeo, mat)
-      head.position.y = torsoTotal + radius * 0.75
-      group.add(head)
+      const torsoMesh = new T.Mesh(torsoGeo, mat)
+      torsoMesh.position.y = torsoLen * 0.5
+      pelvis.add(torsoMesh)
+      const chest = new T.Group()
+      chest.position.y = torsoLen
+      pelvis.add(chest)
+      const headG = new T.Group()
+      headG.position.y = neckLen
+      chest.add(headG)
+      const neckGeo = new T.CylinderGeometry(limbR * 0.72, limbR * 0.82, neckLen + torsoR * 0.25, 12)
+      parts.push(neckGeo)
+      const neckMesh = new T.Mesh(neckGeo, mat)
+      neckMesh.position.y = (neckLen + torsoR * 0.25) / 2 - torsoR * 0.1
+      chest.add(neckMesh)
+      const headGeo = new T.SphereGeometry(headR, 20, 14)
       parts.push(headGeo)
-      const noseGeo = new T.ConeGeometry(radius * 0.24, radius * 0.7, 10)
-      const nose = new T.Mesh(noseGeo, mat)
-      nose.rotation.x = Math.PI / 2
-      nose.position.set(0, head.position.y, radius * 0.92)
-      group.add(nose)
+      const headMesh = new T.Mesh(headGeo, mat)
+      headMesh.position.y = neckLen + headR * 0.82
+      headG.add(headMesh)
+      const noseGeo = new T.ConeGeometry(headR * 0.22, headR * 0.68, 10)
       parts.push(noseGeo)
+      const noseMesh = new T.Mesh(noseGeo, mat)
+      noseMesh.rotation.x = Math.PI / 2
+      noseMesh.position.set(0, neckLen + headR * 0.82, headR * 0.92)
+      headG.add(noseMesh)
+      const rig = { pelvis: pelvis, pelvisY: hipY, chest: chest, head: headG, h: h, upperArmL: null, upperArmR: null, forearmL: null, forearmR: null, hipL: null, hipR: null, shinL: null, shinR: null }
+      for (const side of [-1, 1]) {
+        const shoulder = new T.Group()
+        shoulder.position.set(side * shoulderHalf, -torsoLen * 0.06, 0)
+        chest.add(shoulder)
+        addCapsule(shoulder, limbR * 0.92, upperArmLen, -upperArmLen / 2)
+        const elbow = new T.Group()
+        elbow.position.y = -upperArmLen
+        shoulder.add(elbow)
+        addCapsule(elbow, limbR * 0.82, forearmLen, -forearmLen / 2)
+        const handGeo = new T.SphereGeometry(limbR * 1.05, 12, 10)
+        parts.push(handGeo)
+        const hand = new T.Mesh(handGeo, mat)
+        hand.position.y = -forearmLen - limbR * 0.55
+        elbow.add(hand)
+        if (side < 0) { rig.upperArmL = shoulder; rig.forearmL = elbow } else { rig.upperArmR = shoulder; rig.forearmR = elbow }
+      }
+      for (const side of [-1, 1]) {
+        const hip = new T.Group()
+        hip.position.set(side * hipHalf, 0, 0)
+        pelvis.add(hip)
+        addCapsule(hip, limbR, thighLen, -thighLen / 2)
+        const knee = new T.Group()
+        knee.position.y = -thighLen
+        hip.add(knee)
+        addCapsule(knee, limbR * 0.9, shinLen, -shinLen / 2)
+        const footGeo = new T.BoxGeometry(limbR * 2.4, footH, footLen)
+        parts.push(footGeo)
+        const foot = new T.Mesh(footGeo, mat)
+        foot.position.set(0, -shinLen - footH / 2, footLen * 0.18)
+        knee.add(foot)
+        if (side < 0) { rig.hipL = hip; rig.shinL = knee } else { rig.hipR = hip; rig.shinR = knee }
+      }
+      return { group: group, mat: mat, parts: parts, spec: spec, rig: rig }
     } else if (shape === 'sphere') {
       const geo = new T.SphereGeometry(Math.max(w, h, d) / 2, 20, 14)
       const mesh = new T.Mesh(geo, mat)
@@ -5352,7 +5507,17 @@ const PREVIZ_SHOT_CODE = `
         item.group.position.set(pos[0], pos[1], pos[2])
         if (spec.rot && Array.isArray(spec.rot) && spec.rot.length >= 3) {
           item.group.rotation.set(Number(spec.rot[0]) || 0, Number(spec.rot[1]) || 0, Number(spec.rot[2]) || 0)
+        } else if (item.rig && Array.isArray(spec.anim) && spec.anim.length >= 2) {
+          const action = String(spec.action || 'walk').toLowerCase()
+          if (action === 'walk' || action === 'run') {
+            const p0 = sampleAnim(spec.anim, time - 0.08, base)
+            const p1 = sampleAnim(spec.anim, time + 0.08, base)
+            const dx = p1[0] - p0[0]
+            const dz = p1[2] - p0[2]
+            if (dx * dx + dz * dz > 0.0001) item.group.rotation.y = Math.atan2(dx, dz)
+          }
         }
+        if (item.rig) animateActorRig(item.rig, spec, time)
       }
       if (this.hudMesh && this.hudCtx) {
         const h = 2 * Math.tan((this.camera.fov * Math.PI / 180) / 2)
