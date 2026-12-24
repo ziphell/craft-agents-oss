@@ -10,6 +10,11 @@ import { getSessionAttachmentsPath, validateSessionId } from '@craft-agent/share
 import { getWorkspaceByNameOrId } from '@craft-agent/shared/config'
 import { allowTimelineMedia } from '@craft-agent/shared/timeline/media-allowlist'
 import { SOURCE_FILENAME } from '@craft-agent/shared/timeline/source'
+import {
+  sharedTimelineRuntimePath,
+  TIMELINE_RUNTIME_FILE,
+  TIMELINE_THREE_RUNTIME_FILE,
+} from '@craft-agent/shared/timeline/runtime-files'
 import { timelineCraftOriginFor, timelinePreviewOrigin, timelinePreviewTokenFor, previewHttpBaseFromUrl } from '@craft-agent/shared/timeline/preview-host'
 import { HTML_PREVIEW_ROUTE_BASE, encodePreviewFolder } from '@craft-agent/shared/html-preview'
 import {
@@ -255,6 +260,17 @@ export function registerFilesHandlers(server: RpcServer, deps: HandlerDeps): voi
       if (typeof path !== 'string') return null
       const safePath = await timelineSourceOf(ctx, path)
       const bundleDir = dirname(safePath)
+      // The bundle carries the app-managed browser runtimes: keep them beside the source so the
+      // WebUI/panel HTML player and the 3D motion components it loads never go stale or missing.
+      for (const filename of [TIMELINE_RUNTIME_FILE, TIMELINE_THREE_RUNTIME_FILE]) {
+        const source = sharedTimelineRuntimePath(filename)
+        if (!source) continue
+        try {
+          await writeFile(join(bundleDir, filename), await readFile(source))
+        } catch {
+          /* read-only bundle: the page still loads whatever sits beside it */
+        }
+      }
       const craftOrigin = timelineCraftOriginFor(bundleDir)
       if (craftOrigin) return { url: `${craftOrigin}/${SOURCE_FILENAME}`, mode: 'craft-local' as const }
       const hubBase =

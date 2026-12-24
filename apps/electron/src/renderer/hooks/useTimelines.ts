@@ -14,6 +14,7 @@ import { useAtom } from 'jotai'
 import { clipsOf, durationOf, emptyDocument, isItemTrackKind, itemsOf } from '@craft-agent/shared/timeline/document'
 import { printTimelineSource, RUNTIME_FILENAME } from '@craft-agent/shared/timeline/source'
 import timelineRuntimeSource from '@craft-agent/shared/timeline/runtime/timeline-runtime.js?raw'
+import timelineThreeSource from '@craft-agent/shared/timeline/runtime/timeline-three.js?raw'
 import { readTimelineFileText } from '@/components/edit/timeline-file'
 import { timelinesAtom, selectedTimelinePathAtom, type TimelineSummary } from '@/atoms/timelines'
 
@@ -139,6 +140,7 @@ export function useTimelines(workspaceRootPath: string | null | undefined): UseT
     const doc = emptyDocument(name)
     await window.electronAPI.writeFile(sourcePath, printTimelineSource(doc))
     await window.electronAPI.writeFile(joinPath(dir, RUNTIME_FILENAME), timelineRuntimeSource)
+    await window.electronAPI.writeFile(joinPath(dir, 'timeline-three.js'), timelineThreeSource)
     await refresh()
     setSelectedPath(sourcePath)
     return sourcePath

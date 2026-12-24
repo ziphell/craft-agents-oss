@@ -97,6 +97,7 @@ describe('timeline_tool create', () => {
     expect(existsSync(join(dir, 'index.tlml.html'))).toBe(true)
     expect(existsSync(join(dir, 'tl.json'))).toBe(false)
     expect(existsSync(join(dir, 'timeline-runtime.js'))).toBe(true)
+    expect(existsSync(join(dir, 'timeline-three.js'))).toBe(true)
     const source = readFileSync(join(dir, 'index.tlml.html'), 'utf8')
     expect(source).toContain('<script type="text/tlml" id="timeline-source">')
     expect(source).toContain('<timeline width="1920" height="1080" fps="24">')

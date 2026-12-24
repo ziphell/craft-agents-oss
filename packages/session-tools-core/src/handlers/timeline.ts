@@ -2798,6 +2798,8 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       const doc = emptyDocument(name, settings)
       writeFileSync(sourcePath, printTimelineSource(doc))
       writeFileSync(join(dir, RUNTIME_FILENAME), readFileSync(runtimeFile))
+      const threeRuntimeFile = sharedTimelineRuntimePath('timeline-three.js')
+      if (threeRuntimeFile) writeFileSync(join(dir, 'timeline-three.js'), readFileSync(threeRuntimeFile))
     } catch (error) {
       return fail(`Could not create ${dir}: ${(error as Error).message}`)
     }
@@ -3390,6 +3392,8 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             writeTimelineFile(sourceFile, baked)
             const runtimeFile = sharedTimelineRuntimePath(RUNTIME_FILENAME)
             if (runtimeFile) writeFileSync(join(timelineDir, RUNTIME_FILENAME), readFileSync(runtimeFile))
+            const threeRuntimeFile = sharedTimelineRuntimePath('timeline-three.js')
+            if (threeRuntimeFile) writeFileSync(join(timelineDir, 'timeline-three.js'), readFileSync(threeRuntimeFile))
           } catch (error) {
             notify?.(
               `[clip-export-failed] The bake of "${doc.name}" rendered ${finished.outPath}, but the new timeline could not be written: ${(error as Error).message}`,

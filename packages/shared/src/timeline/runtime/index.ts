@@ -52,10 +52,12 @@ export interface TimelineHandle {
   readonly frameCount: number
   readonly time: number
   readonly playing: boolean
+  readonly volume: number
   applyFrame(frame: number): Promise<void>
   seek(seconds: number): Promise<void>
   play(): void
   pause(): void
+  setVolume(volume: number): void
 }
 
 declare global {
@@ -276,6 +278,8 @@ interface AudioEntry {
   rmsEstimate: number
   makeupEstimate: number
   rmsBuffer?: Float32Array<ArrayBuffer>
+  /** The clip/overlay gain before the player's own volume control is applied. */
+  baseVolume: number
 }
 
 /**
@@ -288,7 +292,17 @@ interface AudioEntry {
 class MediaElementAudioBank {
   private readonly entries = new Map<string, AudioEntry>()
   private readonly mastered = new Map<string, MasteredInfo | 'pending' | 'failed'>()
+  private masterVolume = 1
   constructor(private readonly ctx: AudioContext) {}
+
+  setVolume(volume: number): void {
+    this.masterVolume = Math.min(1, Math.max(0, Number.isFinite(volume) ? volume : 1))
+    for (const entry of this.entries.values()) this.applyEntryVolume(entry)
+  }
+
+  private applyEntryVolume(entry: AudioEntry): void {
+    entry.el.volume = Math.min(1, Math.max(0, entry.baseVolume * this.masterVolume))
+  }
 
   private context(): AudioContext {
     return this.ctx
@@ -484,6 +498,7 @@ class MediaElementAudioBank {
         gateFallback: { gain: 1, sum: 0, count: 0 },
         rmsEstimate: 0,
         makeupEstimate: 1,
+        baseVolume: 1,
       }
       this.entries.set(key, entry)
     }
@@ -510,7 +525,8 @@ class MediaElementAudioBank {
     for (const source of active) {
       const entry = this.entry(source.key, source.url)
       const { el } = entry
-      el.volume = Math.min(1, Math.max(0, source.volume))
+      entry.baseVolume = Math.min(1, Math.max(0, source.volume))
+      this.applyEntryVolume(entry)
       const rate = Math.min(16, Math.max(0.1, source.rate))
       if (Math.abs(el.playbackRate - rate) > 1e-3) el.playbackRate = rate
       const tone = source.tone
@@ -568,6 +584,10 @@ class ElementAudioEngine {
     if (this.masteredUrls.size > 0) this.bank.prefetch([...this.masteredUrls])
   }
 
+  setVolume(volume: number): void {
+    this.bank.setVolume(volume)
+  }
+
   play(): void {
     if (this.stop) return
     this.bank.sync(this.sourcesAt(this.clock.time), true)
@@ -620,18 +640,57 @@ function boot(): void {
   const duration = durationOf(doc)
   const fps = doc.settings.frameRate
   const frameCount = Math.max(1, Math.round(duration * fps))
+  // Show the volume control only when the timeline can actually sound (audio/video clips or an
+  // unmuted picture-in-picture; a still-only cut needs none).
+  const hasSound = doc.tracks.some((track) => {
+    if (!trackAudible(doc, track)) return false
+    for (const clip of track.clips) {
+      if (clip.muted || (clip.volume ?? 1) <= 0 || isStill(clip.src)) continue
+      if (track.kind === 'audio' || track.kind === 'video') return true
+    }
+    for (const item of track.items) {
+      if (
+        item.kind === 'media' &&
+        item.src &&
+        item.muted === false &&
+        (item.volume ?? 1) > 0 &&
+        !isStill(item.src)
+      ) {
+        return true
+      }
+    }
+    return false
+  })
 
   window.__timeline = undefined as unknown as TimelineHandle
-  document.body.style.margin = document.body.style.margin || '0'
-  document.body.style.background = '#0b0b0f'
+  // Full-viewport column: the stage takes whatever height is left after a fixed-height bar, so
+  // play/pause never changes the player's size (no glyph metrics, scrollbar or layout jump).
+  document.documentElement.style.height = '100%'
+  document.documentElement.style.overflow = 'hidden'
+  document.body.style.cssText = 'margin:0;height:100%;overflow:hidden;background:#0b0b0f'
+
+  const player = document.createElement('div')
+  player.id = 'timeline-player'
+  player.style.cssText =
+    'position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:0;background:#0b0b0f'
+  const style = document.createElement('style')
+  style.textContent =
+    '#timeline-player button:hover{background:#2a2a36!important}' +
+    '#timeline-player button:active{background:#343442!important}' +
+    '#timeline-player button:focus-visible,#timeline-player input:focus-visible{outline:2px solid #e5484d;outline-offset:2px}' +
+    '#timeline-player input[type=range]{cursor:pointer;height:20px;margin:0;padding:0}' +
+    '#timeline-player input[type=range]::-webkit-slider-thumb{cursor:grab}' +
+    '@media(max-width:540px){#timeline-player .tl-time{display:none!important}}' +
+    '@media(max-width:420px){#timeline-player .tl-volume{width:56px!important}}'
+  document.head.appendChild(style)
 
   const canvas = document.createElement('canvas')
   canvas.width = doc.settings.width
   canvas.height = doc.settings.height
-  // Cap by the viewport as well as the width: embedded in a card the frame is short, and a
-  // 9:16 composition at full width would push the bar below the fold. Both caps keep the ratio.
+  // The stage is a flex-centering box; the canvas keeps its intrinsic aspect ratio and fits
+  // inside it (letterboxed, never stretched, never changing size when the bar updates).
   canvas.style.cssText =
-    'display:block;max-width:100%;max-height:calc(100vh - 48px);width:auto;height:auto;margin:0 auto;background:#000'
+    'display:block;max-width:100%;max-height:100%;width:auto;height:auto;background:#000'
   const ctx = canvas.getContext('2d')
   if (!ctx) {
     showIssues([{ severity: 'error', code: 'no-canvas', message: 'This browser gave no 2d canvas context.' }])
@@ -640,28 +699,63 @@ function boot(): void {
 
   const bar = document.createElement('div')
   bar.style.cssText =
-    'display:flex;align-items:center;gap:10px;padding:8px 12px;background:#15151b;color:#d8d8e0;font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none'
+    'flex:0 0 44px;height:44px;box-sizing:border-box;display:flex;align-items:center;gap:10px;padding:0 12px;background:#15151b;border-top:1px solid #262631;color:#d8d8e0;font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;user-select:none'
   const playButton = document.createElement('button')
   playButton.type = 'button'
   playButton.textContent = '▶'
+  playButton.setAttribute('aria-label', 'Play')
+  playButton.title = 'Play / pause (Space)'
   playButton.style.cssText =
-    'min-width:34px;padding:5px 8px;border:1px solid #2e2e3a;border-radius:6px;background:#20202a;color:#e8e8f0;cursor:pointer;font-size:12px'
+    'flex:0 0 auto;width:34px;height:26px;box-sizing:border-box;padding:0;display:inline-flex;align-items:center;justify-content:center;line-height:1;border:1px solid #2e2e3a;border-radius:6px;background:#20202a;color:#e8e8f0;cursor:pointer;font:12px/1 system-ui,-apple-system,"Segoe UI",sans-serif;transition:background .12s'
   const scrubber = document.createElement('input')
   scrubber.type = 'range'
   scrubber.min = '0'
   scrubber.max = String(Math.max(0.001, duration))
   scrubber.step = String(1 / fps)
   scrubber.value = '0'
-  scrubber.style.cssText = 'flex:1;accent-color:#e5484d;min-width:80px'
+  scrubber.setAttribute('aria-label', 'Timeline position')
+  scrubber.style.cssText = 'flex:1 1 auto;min-width:60px;accent-color:#e5484d'
   const timeLabel = document.createElement('span')
-  timeLabel.style.cssText = 'font-variant-numeric:tabular-nums;color:#a8a8b4;white-space:nowrap'
+  timeLabel.className = 'tl-time'
+  // Fixed width + tabular digits: the readout grows and shrinks with the clock without moving
+  // the scrubber or changing the bar height.
+  timeLabel.style.cssText =
+    'flex:0 0 auto;width:18ch;text-align:right;font-variant-numeric:tabular-nums;color:#a8a8b4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'
   bar.append(playButton, scrubber, timeLabel)
 
+  let volumeButton: HTMLButtonElement | null = null
+  let volumeSlider: HTMLInputElement | null = null
+  if (hasSound) {
+    const volumeGroup = document.createElement('div')
+    volumeGroup.style.cssText = 'flex:0 0 auto;display:flex;align-items:center;gap:6px'
+    volumeButton = document.createElement('button')
+    volumeButton.type = 'button'
+    volumeButton.textContent = '🔊'
+    volumeButton.setAttribute('aria-label', 'Mute')
+    volumeButton.title = 'Mute / unmute'
+    volumeButton.style.cssText =
+      'flex:0 0 auto;width:30px;height:26px;box-sizing:border-box;padding:0;display:inline-flex;align-items:center;justify-content:center;line-height:1;border:1px solid #2e2e3a;border-radius:6px;background:#20202a;color:#e8e8f0;cursor:pointer;font:13px/1 system-ui,-apple-system,"Segoe UI",sans-serif;transition:background .12s'
+    volumeSlider = document.createElement('input')
+    volumeSlider.type = 'range'
+    volumeSlider.className = 'tl-volume'
+    volumeSlider.min = '0'
+    volumeSlider.max = '1'
+    volumeSlider.step = '0.01'
+    volumeSlider.value = '1'
+    volumeSlider.setAttribute('aria-label', 'Volume')
+    volumeSlider.style.cssText =
+      'flex:0 1 82px;width:82px;min-width:48px;max-width:96px;accent-color:#e5484d'
+    volumeGroup.append(volumeButton, volumeSlider)
+    bar.append(volumeGroup)
+  }
+
   const stage = document.createElement('div')
-  stage.style.cssText = 'padding:0;background:#000'
+  stage.style.cssText =
+    'flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden;padding:0;background:#000'
   stage.appendChild(canvas)
+  player.append(stage, bar)
   document.body.innerHTML = ''
-  document.body.append(stage, bar)
+  document.body.append(player)
 
   const baseUrl = document.baseURI
   const hrefOrigin = (() => {
@@ -713,9 +807,10 @@ function boot(): void {
   const showFontWarning = (message: string): void => {
     if (!fontWarningBanner) {
       fontWarningBanner = document.createElement('div')
+      // Overlay, not a flow item: a warning appearing mid-playback must not resize the player.
       fontWarningBanner.style.cssText =
-        'padding:8px 12px;background:#f59e0b;color:#111;font:12px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:pre-wrap'
-      document.body.insertBefore(fontWarningBanner, document.body.firstChild)
+        'position:absolute;left:0;right:0;top:0;z-index:5;padding:8px 12px;background:#f59e0b;color:#111;font:12px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;white-space:pre-wrap;pointer-events:none'
+      player.appendChild(fontWarningBanner)
     }
     fontWarningBanner.textContent = `Preview is using a fallback font (export is refused): ${message}`
   }
@@ -813,6 +908,33 @@ function boot(): void {
       ? new ElementAudioEngine(clock.context, clock, audioSourcesAt, masteredUrls)
       : new RealtimeAudioGraph(clock)
   if (audio instanceof RealtimeAudioGraph) audio.apply(doc, urlOf)
+
+  let volume = 1
+  let lastNonZeroVolume = 1
+  const setVolume = (next: number): void => {
+    const value = Math.min(1, Math.max(0, Number.isFinite(next) ? next : 1))
+    volume = value
+    if (value > 0) lastNonZeroVolume = value
+    audio.setVolume(value)
+    if (volumeSlider && Math.abs(Number(volumeSlider.value) - value) > 1e-4) {
+      volumeSlider.value = String(value)
+    }
+    if (volumeButton) {
+      volumeButton.textContent = value === 0 ? '🔇' : value < 0.5 ? '🔉' : '🔊'
+      volumeButton.setAttribute('aria-label', value === 0 ? 'Unmute' : 'Mute')
+      volumeButton.title = value === 0 ? 'Unmute' : 'Mute'
+    }
+  }
+  if (volumeSlider) {
+    volumeSlider.addEventListener('input', () => setVolume(Number(volumeSlider.value)))
+    volumeSlider.addEventListener('change', () => setVolume(Number(volumeSlider.value)))
+  }
+  if (volumeButton) {
+    volumeButton.addEventListener('click', () => {
+      setVolume(volume === 0 ? lastNonZeroVolume || 1 : 0)
+    })
+  }
+  setVolume(1)
 
   const videos = new VideoBank()
   const pictureOf = async (clip: RenderClip, local: number): Promise<Picture | null> => {
@@ -1035,6 +1157,7 @@ function boot(): void {
     videos.pauseAll()
     clock.pause()
     playButton.textContent = '▶'
+    playButton.setAttribute('aria-label', 'Play')
     updateUi()
     writeHash(current, true)
   }
@@ -1047,6 +1170,7 @@ function boot(): void {
     playing = true
     const token = ++startToken
     playButton.textContent = '⏸'
+    playButton.setAttribute('aria-label', 'Pause')
     void (async () => {
       try {
         // Warm the sound before the transport moves: a cold decode must not eat the cut's head.
@@ -1078,6 +1202,15 @@ function boot(): void {
   })
 
   playButton.addEventListener('click', () => {
+    if (playing) stopPlay()
+    else startPlay()
+  })
+  document.addEventListener('keydown', (event) => {
+    if (event.code !== 'Space' || event.repeat || event.defaultPrevented) return
+    const target = event.target as HTMLElement | null
+    const tag = target?.tagName ?? ''
+    if (tag === 'INPUT' || tag === 'BUTTON' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return
+    event.preventDefault()
     if (playing) stopPlay()
     else startPlay()
   })
@@ -1140,6 +1273,10 @@ function boot(): void {
     get playing() {
       return playing
     },
+    get volume() {
+      return volume
+    },
+    setVolume,
     applyFrame: (frame: number) => enqueue(() => drawAt(frame / fps)),
     seek: (seconds: number) => {
       const target = clampTime(seconds)

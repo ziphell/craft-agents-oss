@@ -242,6 +242,7 @@ import {
 } from '@craft-agent/shared/timeline/motion-component'
 import { BUILTIN_MOTION_IDS, builtinMotionSource } from '@craft-agent/shared/timeline/builtin-motion'
 import { MotionHost, type MotionComponentSource } from '@craft-agent/shared/timeline/motion-host'
+import timelineThreeSource from '@craft-agent/shared/timeline/runtime/timeline-three.js?raw'
 import { MotionSandbox } from './motion-sandbox'
 import type { MotionFrameSource } from '@craft-agent/shared/timeline/canvas-compositor'
 import { MasterTimelineClock, PLAY_START_LEAD } from '@craft-agent/shared/timeline/preview/master-clock'
@@ -2520,7 +2521,9 @@ export function EditSurface({
       try {
         motionThreeRef.current = await window.electronAPI.readFile(`${bundleDir}${sep}timeline-three.js`)
       } catch {
-        motionThreeRef.current = null
+        // Older bundles predate the bundled timeline-three.js copy; the shared runtime is the
+        // same Three.js build the export/snapshot hosts load, so the NLE preview can use it too.
+        motionThreeRef.current = timelineThreeSource
       }
     }
     return motionThreeRef.current ?? undefined

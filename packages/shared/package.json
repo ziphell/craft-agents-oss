@@ -256,6 +256,10 @@
     },
     "./timeline/runtime/timeline-runtime.js": "./src/timeline/runtime/timeline-runtime.js",
     "./timeline/runtime/timeline-three.js": "./src/timeline/runtime/timeline-three.js",
+    "./timeline/runtime-files": {
+      "types": "./src/timeline/runtime-files.ts",
+      "import": "./src/timeline/runtime-files.ts"
+    },
     "./timeline/preview/master-clock": {
       "types": "./src/timeline/preview/master-clock.ts",
       "import": "./src/timeline/preview/master-clock.ts"
