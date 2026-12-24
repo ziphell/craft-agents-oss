@@ -2558,11 +2558,13 @@ export function EditSurface({
   }, [path])
 
   const motionAssetBaseFor = React.useCallback(
-    async (localBase: string, id: string): Promise<string> => {
+    async (localBase: string, id: string | null): Promise<string> => {
       if (!isWebUI) return localBase
       const route = await sandboxRoute()
       // No player route/token: the component still runs, only its relative assets cannot load.
       if (!route) return localBase
+      // Built-ins have no component folder: their assets are the timeline bundle's own files.
+      if (!id) return `${route.base}?preview=${encodeURIComponent(route.token)}`
       const encodedId = id.split('/').map(encodeURIComponent).join('/')
       return `${route.base}templates/${encodedId}/?preview=${encodeURIComponent(route.token)}`
     },
@@ -2579,9 +2581,13 @@ export function EditSurface({
       if (builtin) {
         if (!motionComponentsRef.current[id]) {
           const threeCode = builtin.manifest.three ? await readThreeRuntime(bundleDir, sep) : undefined
+          const assetBase = await motionAssetBaseFor(
+            `craft-local://media/?path=${encodeURIComponent(`${bundleDir}${sep}`)}`,
+            null,
+          )
           motionComponentsRef.current = {
             ...motionComponentsRef.current,
-            [id]: { ...builtin, ...(threeCode ? { threeCode } : {}) },
+            [id]: { ...builtin, assetBase, ...(threeCode ? { threeCode } : {}) },
           }
           setMotionManifests((previous) => (previous[id] ? previous : { ...previous, [id]: builtin.manifest }))
           motionVersionRef.current += 1

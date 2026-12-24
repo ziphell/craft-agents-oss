@@ -217,11 +217,21 @@ export const TIMELINE_COMMAND_CATALOG: readonly TimelineCommandSpec[] = [
     'text',
     'Add a caption, title, media, motion or shape overlay.',
     {
-      overlay: obj('overlay fields: kind, text/src/component/shape, start, duration, box, style, trackId, preset, template'),
+      overlay: obj(
+        'overlay object. Common: kind (caption|text|media|motion|shape), start, duration (time on the timeline), box {x,y,w,h}, style, trackId, preset, template, opacity, blendMode, animation {preset, inDuration?, outDuration?}, keyframes. Text: text. Media: src. Shape: shape, fill, gradient, stroke, radius, rotate. Motion: componentId ("builtin/<id>" or a project templates/<id>), params (record from `component list`), seed?, componentVersion?. Note: a motion component’s own params.duration is its internal animation timing, distinct from the overlay duration.',
+      ),
     },
     {
       op: 'add_overlay',
-      overlay: { kind: 'caption', text: '你好', start: 0, duration: 2, preset: 'subtitle' },
+      overlay: {
+        kind: 'motion',
+        componentId: 'builtin/kinetic-title',
+        params: { headline: 'CYBER PULSE', subline: '第 1 集', duration: 1.2 },
+        start: 0,
+        duration: 2.4,
+        trackId: 'graphics-1',
+        animation: { preset: 'fade', inDuration: 0.3, outDuration: 0.4 },
+      },
     },
   ),
   cmd(

@@ -153,6 +153,19 @@ afterEach(() => {
 })
 
 describe('MotionHost worker lifecycle', () => {
+  test('passes a component assetBase through to its worker', async () => {
+    const assetBase = `craft-local://media/?path=${encodeURIComponent('C:\\workspace\\timelines\\demo\\')}`
+    const host = new MotionHost({
+      width: 640,
+      height: 360,
+      components: { 'builtin/photo-card-3d': { ...source, assetBase } },
+    })
+    await host.frame({ id: 'a', componentId: 'builtin/photo-card-3d' }, 0)
+    const init = FakeWorker.instances[0]!.messages.find((message) => message.type === 'init')
+    expect(init?.assetBase).toBe(assetBase)
+    host.dispose()
+  })
+
   test('renders frames, reuses one worker per overlay and releases each ImageBitmap', async () => {
     const host = new MotionHost({ width: 640, height: 360, components: { film: source } })
     const first = await host.frame({ id: 'a', componentId: 'film' }, 1)

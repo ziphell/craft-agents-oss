@@ -27,6 +27,7 @@ import {
   resolveContentFolders,
   resolveFilePath,
   type ContentFolders,
+  type ResolvedFilePath,
 } from '@craft-agent/shared/agent/content-paths'
 import {
   addClip,
@@ -198,7 +199,7 @@ import {
   type MotionComponentSource,
   type MotionParamValue,
 } from '@craft-agent/shared/timeline/motion-component'
-import { builtinMotionManifests, builtinMotionSource } from '@craft-agent/shared/timeline/builtin-motion'
+import { BUILTIN_MOTION_IDS, builtinMotionManifests, builtinMotionSource } from '@craft-agent/shared/timeline/builtin-motion'
 import {
   clearSubtitles,
   dedupeSubtitles,
@@ -276,7 +277,7 @@ const HELP = [
   '  list                                  timelines here (name, revision, duration)',
   '  check [--file <path>] [--json] [--render]  validate a timeline; --render draws samples twice and checks determinism',
   '  component list [--file <path>] [--json]',
-  '                                        motion components here: contentParams/params schemas, assets',
+  '                                        motion components: built-in schemas always, plus a bundle’s templates/ when --file is given',
   '  vocabulary [--json]                   the names and command catalog this format uses',
   '  fonts [--json]                        commercial-safe font catalog with installed status on this host',
   '  templates [--category <c>] [--json]   text/caption looks with category, usage hint and required fonts',
@@ -329,8 +330,16 @@ const HELP = [
   '  component.json (contentParams required, optional params/three/defaultBox) + component.js',
   '  (classic script calling CraftMotion.define({ mount(host, params), renderFrame(time), dispose })).',
   '  Place them on a graphics track: <motion component="<id>" at="0s" for="12s"><param name="…" value="…"/></motion>.',
-  '  `component list` shows schemas; `check` validates params, assets and deterministic APIs;',
-  '  `check --render` double-renders sample times; `storyboard --every` renders dense frames.',
+  '  Via apply: add_overlay { "overlay": { "kind": "motion", "componentId": "builtin/<id>", "params": { … },',
+  '    "start": 0, "duration": 4, "trackId": "graphics-1" } }. The field is componentId (not component) and',
+  '  params; overlay duration is its time on the timeline, while a component param named duration is its',
+  '  internal entrance rhythm (defaults vary — e.g. kinetic-title 1.2s, logo-reveal-3d 1.2s, line-chart 1.8s,',
+  '  bar-chart 1.6s, product-stand 1s, vlog-stamp 0.8s; `component list` prints every default and range).',
+  '  Built-in asset params resolve against the timeline bundle (e.g. "assets/photo.jpg") or accept',
+  '  data: URIs; project component assets resolve inside their own templates/<id>/ folder.',
+  '  `component list` shows every built-in component without needing a timeline (add --file for a',
+  '  bundle’s own templates/); `check` validates params, assets and deterministic APIs;',
+  '  `check --render` double-renders samples across the timeline and each motion act; `storyboard --every` renders dense frames.',
   '  Guide: docs/design/motion-components-guide.md; sample bundle: examples/motion/blue-butterfly-ad.',
   '',
   'Captions & voice',
@@ -427,7 +436,7 @@ const HELP_DETAIL = [
   "  list                                  the conversation's timelines (name, revision, duration)",
   '  check [--file <path>] [--json] [--render]  validate a timeline and list every problem with a hint; --render checks determinism',
   '  component list [--file <path>] [--json]',
-  '                                        motion components in this bundle: contentParams/params schemas and asset checks',
+  '                                        motion components: built-in schemas always, plus a bundle’s templates/ when --file is given',
   '  vocabulary [--json]                   the names this format uses, plus commandCatalog: every',
   '                                        apply op with field types, enums, defaults, ranges, examples',
   '  fonts [--json]                        commercial-safe font catalog; installed says whether this host has it',
@@ -474,7 +483,8 @@ const HELP_DETAIL = [
   'A timeline lives at <workspace>/timelines/<slug>/: index.tlml.html is the source both the editor and you edit.',
   'Timelines belong to the workspace, not a project; every conversation in it shares them.',
   'A clip is { id, src, start, in, duration } — src is stored as an absolute path (a relative',
-  '`assets/a.mp4` is resolved against the conversation’s own folder when it is added), `start` is',
+  '`assets/a.mp4` is resolved against the timeline bundle, or the conversation’s own folder when',
+  'the file only exists there), `start` is',
   'where it sits on its track, `in`/`duration` are the window of the source it uses. Times are',
   'seconds (float), never frames: a batch snaps timeline values — clip start, duration, cue and',
   'keyframe times — to the nearest frame of settings.frameRate (0.25s at 30fps lands on 0.2667s),',
@@ -484,8 +494,9 @@ const HELP_DETAIL = [
   'no clips — their items live inside the track as `items`. A later track paints above an earlier',
   'one; item tracks always paint above the picture. `add_track` places a new track right after the',
   'ones of its kind (a second video track above V1; another caption/text lane above its own kind;',
-  'the first graphics lane between video and captions; sound at the end), and `move_track` takes',
-  'a 0-based position in that list. Each track has hidden / locked flags.',
+  'the first graphics lane between video and captions; sound at the end), or at an explicit 0-based',
+  '`index` in the track stack; `move_track` reorders by that same index. Each track has hidden /',
+  'locked flags.',
   '`add_clip` may omit `duration`: the host reads it from the container and the window runs from',
   '`in` to the end of the file, so a batch of sources is one probe rather than one guess per clip.',
   '',
@@ -563,6 +574,17 @@ const HELP_DETAIL = [
   'Shape overlays (`graphics` track): `add_overlay` with `{ kind: "shape", shape: "rect"|"ellipse"|"line"|"arrow",',
   'box, fill?, gradient?, stroke?: { width, color }, radius? (0..0.5), rotate?, opacity? }` —',
   'annotations, highlight bars, arrows and solid panels; they follow the same one-item-per-lane rule.',
+  'Motion overlays (`graphics` track): `add_overlay` with `{ kind: "motion", componentId: "builtin/<id>"',
+  'or "<project-id>", params: { … }, start, duration, box?, seed?, opacity?, animation?, keyframes? }`.',
+  'The field is `componentId`, never `component`. `component list` gives each component’s params',
+  '(contentParams/params), ranges and defaults; the overlay’s `duration` is its time on the timeline,',
+  'not the component’s internal `params.duration` — its entrance rhythm varies by component (e.g.',
+  'kinetic-title 1.2s, logo-reveal-3d 1.2s, photo-card-3d 1s, line-chart 1.8s, bar-chart 1.6s,',
+  'product-stand 1s, vlog-stamp 0.8s; component `defaultDuration` is the whole internal run).',
+  'Asset params (`type: "asset"`) on built-in components resolve against the timeline bundle — e.g.',
+  '`image: "assets/photo.jpg"` — or accept a `data:` URI; project components resolve assets inside',
+  'their own `templates/<id>/` folder. `check` verifies each asset exists in that base.',
+  'Motion overlays accept `animation` (same presets as text) and `keyframes`.',
   '',
   'Every clip carries its own sound: `volume` (0..1) and `muted` apply to that clip alone. A video',
   'clip can hand its sound to an audio clip with `detach_audio`; the picture is then muted so the',
@@ -657,10 +679,10 @@ const HELP_DETAIL = [
   'Tracks carry a name, and three flags beyond sound: `locked` refuses clip edits (the panel too),',
   '`hidden` hides a track\'s picture only — sound is controlled by `muted` / `solo` / `volume`',
   '(a hidden video track or picture-in-picture keeps its sound unless muted; a legacy hidden sound',
-  'track is treated as silent), and `move_track` reorders',
+  'track is treated as silent), `add_track` can take an explicit 0-based `index`, and `move_track` reorders',
   'the stack by index (0-based, as `state` lists them) — a later track paints above an earlier',
-  'one. `remove_track` drops a track with its clips; the only video track is kept so the timeline',
-  'still has a picture.',
+  'one. `remove_track` drops a track with its clips; the last video track is kept only while it',
+  'still holds clips — an empty picture lane can be removed on a motion/audio-only timeline.',
   '',
   '`set_settings` changes the composition: width and height are the output frame. Text sizes,',
   'stroke widths, shadow blur, picture-in-picture frame widths and clip blur scale with the height',
@@ -715,7 +737,7 @@ const HELP_DETAIL = [
   '`flipX: true` to mirror the picture horizontally (a keyframed flip switches halfway through).',
   '',
   'Operations (a batch of 1–50):',
-  '  { "op": "add_track",   "kind": "video" | "audio" | "caption" | "text" | "graphics", "language"?: "zh-CN", "style"?: { "fontSize": 46 } }',
+  '  { "op": "add_track",   "kind": "video" | "audio" | "caption" | "text" | "graphics", "index"?: 1, "language"?: "zh-CN", "style"?: { "fontSize": 46 } }',
   '  { "op": "add_clip",    "src": "assets/a.mp4", "duration": 4.2, "in": 0, "start": 0, "trackId": "video-1", "volume": 0.8 }',
   '  { "op": "move_clip",   "id": "clip-1", "start": 4.5 }',
   '  { "op": "trim_clip",   "id": "clip-1", "head": 1.2, "tail": 0.8 }',
@@ -731,6 +753,7 @@ const HELP_DETAIL = [
   '  { "op": "add_overlay", "overlay": { "kind": "caption", "text": "你好", "start": 0, "duration": 2, "preset": "subtitle", "trackId": "caption-1" } }',
   '  { "op": "add_overlay", "overlay": { "template": "impact", "text": "第 1 集", "start": 0, "duration": 3 } }',
   '  { "op": "add_overlay", "overlay": { "kind": "media", "src": "assets/face.mp4", "start": 1, "duration": 4, "box": { "x": 0.7, "y": 0.06, "w": 0.26, "h": 0.26 } } }',
+  '  { "op": "add_overlay", "overlay": { "kind": "motion", "componentId": "builtin/kinetic-title", "params": { "headline": "CYBER PULSE", "subline": "第 1 集", "duration": 1.2 }, "start": 0, "duration": 2.4, "trackId": "graphics-1", "animation": { "preset": "fade", "inDuration": 0.3, "outDuration": 0.4 } } }',
   '  { "op": "add_overlay", "overlay": { "kind": "shape", "shape": "arrow", "start": 1, "duration": 2, "box": { "x": 0.2, "y": 0.5, "w": 0.3, "h": 0.08 }, "stroke": { "width": 8, "color": "#ff3b30" }, "rotate": -15 } }',
   '  { "op": "add_overlay", "overlay": { "kind": "shape", "shape": "ellipse", "start": 1, "duration": 2, "box": { "x": 0.3, "y": 0.3, "w": 0.4, "h": 0.4 }, "fill": "#ffe066", "stroke": { "width": 4, "color": "#111111" }, "opacity": 0.9 } }',
   '  { "op": "add_subtitles", "path": "assets/voice.srt", "trackId": "subtitle-1" }',
@@ -902,7 +925,28 @@ const VERBS = new Set([
 
 function tokenize(command: string | string[]): string[] {
   if (Array.isArray(command)) return command
-  return command.match(/"[^"]*"|'[^']*'|\S+/g)?.map((token) => token.replace(/^["']|["']$/g, '')) ?? []
+  const trimmed = command.trim()
+  // A provider may serialise an argv array as JSON text; treat it as the array it was.
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed)
+      if (Array.isArray(parsed) && parsed.every((part) => typeof part === 'string')) return parsed
+    } catch {
+      // Not JSON — an ordinary command line that happens to start with a bracket.
+    }
+  }
+  const tokens = command.match(/@?"[^"]*"|@?'[^']*'|\S+/g) ?? []
+  return tokens.map((token) => {
+    const prefix = token.startsWith('@') ? '@' : ''
+    const body = token.slice(prefix.length)
+    if (
+      (body.startsWith('"') && body.endsWith('"')) ||
+      (body.startsWith("'") && body.endsWith("'"))
+    ) {
+      return prefix + body.slice(1, -1)
+    }
+    return token
+  })
 }
 
 function parse(tokens: string[]): { verb: string; flags: Map<string, string> } {
@@ -928,14 +972,40 @@ function parse(tokens: string[]): { verb: string; flags: Map<string, string> } {
 const sourcePath = (src: string, root: string) => (isAbsolute(src) ? src : resolve(root, src))
 
 /**
+ * Resolve a media path named inside a timeline op.
+ *
+ * A relative path counts from the **timeline bundle** (`<workspace>/timelines/<slug>/`), which is
+ * how the source itself reads it. A file that only exists in the conversation's folder (an output
+ * that has not been moved into the bundle yet) is still found, so older callers keep working;
+ * when neither exists the bundle path is kept, matching the documented base.
+ */
+function resolveTimelineMedia(
+  raw: string,
+  roots: ContentFolders,
+  bundleDir: string,
+): ResolvedFilePath {
+  const value = raw.trim()
+  if (!value) return { ok: false, error: 'A path is needed.' }
+  if (isAbsolute(value)) return resolveFilePath(value, roots)
+  const inBundle = resolve(bundleDir, value)
+  if (!isInside(bundleDir, inBundle)) {
+    return resolveFilePath(value, roots)
+  }
+  if (existsSync(inBundle)) return { ok: true, path: inBundle }
+  const legacy = resolveFilePath(value, roots)
+  if (legacy.ok && existsSync(legacy.path)) return legacy
+  return { ok: true, path: inBundle }
+}
+
+/**
  * A media overlay stores its source as an absolute path, like a clip does. A relative one is
  * resolved once, when the overlay is written; the timeline is workspace-level and read by any
  * conversation, so the file must not depend on who opens it.
  */
-function absoluteOverlaySource<T>(overlay: T, roots: ContentFolders): T {
+function absoluteOverlaySource<T>(overlay: T, roots: ContentFolders, bundleDir: string): T {
   const record = overlay as Record<string, unknown>
   if (record.kind !== 'media' || typeof record.src !== 'string') return overlay
-  const resolved = resolveFilePath(record.src, roots)
+  const resolved = resolveTimelineMedia(record.src, roots, bundleDir)
   if (!resolved.ok) throw new Error(resolved.error)
   return { ...record, src: resolved.path } as T
 }
@@ -1140,8 +1210,11 @@ function readMotionSources(bundleDir: string): Record<string, MotionComponentSou
   for (const [id, manifest] of Object.entries(components)) {
     const builtin = builtinMotionSource(id)
     if (builtin) {
+      // Built-ins have no component folder of their own: their asset params name files in the
+      // timeline bundle (`assets/photo.jpg`), so the base is the bundle root.
       sources[id] = {
         ...builtin,
+        assetBase: `craft-local://media/?path=${encodeURIComponent(`${root}${sep}`)}`,
         ...(manifest.three === true && threeCode ? { threeCode } : {}),
       }
       continue
@@ -1571,6 +1644,12 @@ function checkTextStyle(style: unknown, where: string): void {
   }
 }
 
+/** Motion components may name a project font through a `fontFamily` param. */
+function checkMotionParams(params: unknown, where: string): void {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return
+  checkTextStyle({ fontFamily: (params as { fontFamily?: unknown }).fontFamily }, where)
+}
+
 /** Why a new/moved item cannot sit in this lane window, or null when the slot is free. */
 function overlaySlotConflict(
   doc: EditDocument,
@@ -1665,6 +1744,7 @@ function timelineVocabulary() {
     textAnimations: Object.keys(TEXT_ANIMATIONS),
     textTemplates: [...TEXT_TEMPLATE_IDS],
     textTemplateCategories: [...TEXT_TEMPLATE_CATEGORIES],
+    builtinMotion: [...BUILTIN_MOTION_IDS],
     effectPresets: Object.keys(EFFECT_PRESETS),
     duckingPresets: Object.entries(DUCKING_PRESETS).map(([id, value]) => ({ id, label: value.label })),
     exportPresets: EXPORT_PRESETS.map((preset) => ({ id: preset.id, label: preset.label, hint: preset.hint })),
@@ -1692,6 +1772,8 @@ function formatTimelineVocabulary(v: ReturnType<typeof timelineVocabulary>): str
     `text presets: ${v.textPresets.join(', ')}`,
     `text animations: ${v.textAnimations.join(', ')}`,
     `text templates: ${v.textTemplates.join(', ')}`,
+    `built-in motion components (${v.builtinMotion.length}): ${v.builtinMotion.join(', ')}`,
+    '  (`component list` gives every component’s params; pass --file <timeline> to add its templates/)',
     `effect presets: ${v.effectPresets.join(', ')}`,
     `ducking presets: ${v.duckingPresets.map((item) => item.id).join(', ')}`,
     `export presets: ${v.exportPresets.map((item) => item.id).join(', ')}`,
@@ -1762,13 +1844,23 @@ async function renderCheckTimeline(report: TimelineCheckReport, file: string, ro
   const total = durationOf(doc)
   const motion = itemsOf(doc).filter((item) => item.kind === 'motion')
   const times: number[] = []
-  for (const item of motion.slice(0, 2)) {
-    for (const fraction of [1 / 3, 2 / 3]) {
-      const time = Math.min(Math.max(0, total - 1e-3), item.start + item.duration * fraction)
-      if (!times.some((seen) => Math.abs(seen - time) < 1e-3)) times.push(Number(time.toFixed(3)))
-    }
+  const addTime = (raw: number) => {
+    const time = Math.min(Math.max(0, total > 0 ? total - 1e-3 : 0), raw)
+    if (!times.some((seen) => Math.abs(seen - time) < 1e-3)) times.push(Number(time.toFixed(3)))
+  }
+  if (total > 0) {
+    // Spread samples over the whole timeline so a late act is rendered, not just the opening.
+    const count = Math.min(8, Math.max(4, Math.ceil(total / 2)))
+    for (let step = 0; step < count; step += 1) addTime(((step + 0.5) / count) * total)
+  }
+  // Every motion component gets a frame inside its own window, however far down the timeline it is.
+  for (const item of motion) {
+    addTime(item.start + item.duration * 0.5)
+    addTime(item.start + item.duration * (1 / 3))
+    addTime(item.start + item.duration * (2 / 3))
   }
   if (times.length === 0) times.push(0)
+  times.sort((left, right) => left - right)
   const dir = mkdtempSync(join(tmpdir(), 'craft-check-render-'))
   const frames: Array<{ time: number; bytes: number; identical: boolean }> = []
   try {
@@ -2129,28 +2221,63 @@ async function checkTimelineFile(file: string): Promise<TimelineCheckReport> {
           hint: 'Use a project font id from `fonts` and put its .ttf/.otf in timelines/fonts/.',
         })
       }
-      if (item.kind === 'motion' && item.componentId && !builtinMotionSource(item.componentId)) {
+      if (item.kind === 'motion' && item.componentId) {
+        const builtin = builtinMotionSource(item.componentId)
         const component = motion.components[item.componentId]
-        const componentDir = join(dir, 'templates', ...item.componentId.split('/'))
+        const rawParamFont = item.params && typeof item.params.fontFamily === 'string' ? item.params.fontFamily : ''
+        if (rawParamFont.trim() && isRestrictedFontFamily(rawParamFont)) {
+          add({
+            severity: 'error',
+            code: 'restricted-font',
+            path: `${itemWhere}.params.fontFamily`,
+            message: restrictedFontError(rawParamFont),
+            hint: 'Choose a project font id (default noto-sans-sc); put its .ttf/.otf in timelines/fonts/.',
+          })
+        } else if (rawParamFont.trim() && !projectFontIdOf(rawParamFont)) {
+          add({
+            severity: 'error',
+            code: 'bad-font',
+            path: `${itemWhere}.params.fontFamily`,
+            message: projectFontError(rawParamFont),
+            hint: 'Use a project font id from `fonts` and put its .ttf/.otf in timelines/fonts/.',
+          })
+        } else if (rawParamFont.trim() && item.componentId === 'builtin/particle-text') {
+          const fontId = projectFontIdOf(rawParamFont)!
+          const fontText = [item.params?.text, item.params?.subline]
+            .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+            .join('\n')
+          if (fontText) fontChecks.push({ fontId, text: fontText, where: `${itemWhere}.params.fontFamily` })
+        }
+        // Project components resolve assets beside their templates/<id>/ folder; built-ins resolve
+        // them against the timeline bundle (the folder the cut's own media lives in).
+        const assetDir = builtin ? dir : join(dir, 'templates', ...item.componentId.split('/'))
         for (const [key, value] of Object.entries(item.params ?? {})) {
           const def = declaredMotionParams(component ?? { contentParams: [] }).find((entry) => entry.key === key)
           if (!def || def.type !== 'asset' || typeof value !== 'string' || !value.trim()) continue
-          const target = motionAssetTarget(componentDir, value)
+          const target = motionAssetTarget(assetDir, value)
           if (target.outside) {
             add({
               severity: 'error',
               code: 'motion-asset-outside',
               path: `${itemWhere}.${key}`,
-              message: `Asset "${value}" leaves the component folder.`,
-              hint: 'Keep assets inside templates/<id>/assets/ and reference them relatively.',
+              message: builtin
+                ? `Asset "${value}" leaves the timeline bundle.`
+                : `Asset "${value}" leaves the component folder.`,
+              hint: builtin
+                ? 'Keep assets inside the timeline bundle and reference them relatively (assets/photo.jpg).'
+                : 'Keep assets inside templates/<id>/assets/ and reference them relatively.',
             })
           } else if (target.path && !existsSync(target.path)) {
             add({
               severity: 'error',
               code: 'motion-asset-missing',
               path: `${itemWhere}.${key}`,
-              message: `Motion asset not found: templates/${item.componentId}/${value}`,
-              hint: 'Put the file under the component folder and use a relative path such as assets/glow.png.',
+              message: builtin
+                ? `Motion asset not found in the timeline bundle: ${value}`
+                : `Motion asset not found: templates/${item.componentId}/${value}`,
+              hint: builtin
+                ? 'Put the file in the timeline bundle (e.g. assets/photo.jpg) and pass a relative path; a data: URI also works.'
+                : 'Put the file under the component folder and use a relative path such as assets/glow.png.',
             })
           }
         }
@@ -2295,6 +2422,14 @@ function formatTimelineCheck(report: TimelineCheckReport): string {
   if (report.summary) {
     const s = report.summary
     lines.push(`  ${s.tracks} track(s), ${s.clips} clip(s), ${s.items} item(s), ${s.duration.toFixed(2)}s · ${s.width}×${s.height} @ ${s.frameRate}fps`)
+  }
+  if (report.render) {
+    const times = report.render.times.map((time) => `${time}s`).join(', ')
+    lines.push(
+      `  render: ${report.render.times.length} frame(s) at ${times} — ${
+        report.render.deterministic ? 'deterministic' : 'NOT deterministic'
+      }`,
+    )
   }
   for (const issue of report.issues) {
     lines.push(`  ${issue.severity} [${issue.code}]${issue.path ? ` ${issue.path}` : ''}: ${issue.message}`)
@@ -2541,6 +2676,88 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   }
   const cutsDir = getWorkspaceTimelinesPath(workspaceRoot)
   const cuts = cutsOf(workspaceRoot)
+
+  // Motion components are listed without a timeline: the built-ins belong to the format, not to a
+  // bundle. Passing --file adds that bundle's own templates/ on top.
+  if (verb === 'component') {
+    const sub = (tokens[1] ?? 'list').toLowerCase()
+    if (sub !== 'list') {
+      return fail(`Unknown component command "${sub}". Try \`component list [--file <path>] [--json]\`.`)
+    }
+    const named = flags.get('file')
+    let bundle: string | null = null
+    if (named) {
+      const resolved = resolveFilePath(named, roots)
+      if (!resolved.ok) return fail(resolved.error)
+      const target = canonicalTimelineTarget(resolved.path)
+      if (!isBundleSourcePath(target)) {
+        return fail(`${target} is not a timeline source — a timeline is a folder with ${SOURCE_FILENAME} inside.`)
+      }
+      bundle = dirname(target)
+    }
+    const found = bundle
+      ? readMotionComponents(bundle)
+      : { components: builtinMotionManifests(), issues: [] as TimelineCheckIssue[] }
+    const ids = Object.keys(found.components).sort()
+    const projectIds = ids.filter((id) => !builtinMotionSource(id))
+    if (flags.has('json')) {
+      return text(
+        JSON.stringify(
+          {
+            bundle,
+            components: ids.map((id) => ({
+              id,
+              builtin: builtinMotionSource(id) !== null,
+              ...found.components[id],
+            })),
+            issues: found.issues,
+          },
+          null,
+          2,
+        ),
+      )
+    }
+    const lines: string[] = []
+    if (projectIds.length === 0) {
+      lines.push(
+        bundle
+          ? `No project motion components in ${bundle}. Built-in components can be used directly;`
+          : 'Built-in motion components (pass --file <timeline> to include that bundle’s templates/).',
+        'Add project ones at templates/<id>/ with component.json (contentParams required) + component.js.',
+        '',
+      )
+    }
+    for (const id of ids) {
+      const component = found.components[id]!
+      const kind = component.three === true ? 'Three.js' : 'Canvas2D'
+      const builtin = builtinMotionSource(id) !== null
+      const duration = component.defaultDuration
+        ? ` · component defaultDuration ${component.defaultDuration}s (internal timing; the overlay's own duration is its length on the timeline)`
+        : ''
+      lines.push(`${id}  [${kind}]${builtin ? ' · builtin' : ''}${duration}`)
+      for (const def of component.contentParams) {
+        const fallback = def.default === undefined ? '' : ` = ${JSON.stringify(def.default)}`
+        lines.push(`  content  ${def.key}: ${def.type}${fallback}${def.label ? ` — ${def.label}` : ''}`)
+      }
+      for (const def of component.params ?? []) {
+        const fallback = def.default === undefined ? '' : ` = ${JSON.stringify(def.default)}`
+        const range =
+          def.min !== undefined || def.max !== undefined
+            ? ` (${def.min ?? '-∞'}..${def.max ?? '∞'})`
+            : ''
+        lines.push(`  control  ${def.key}: ${def.type}${range}${fallback}${def.label ? ` — ${def.label}` : ''}`)
+      }
+    }
+    if (found.issues.length > 0) {
+      lines.push('', `Issues (${found.issues.length}):`)
+      for (const issue of found.issues) {
+        lines.push(`  [${issue.code}] ${issue.path ?? ''} ${issue.message}`.trimEnd())
+      }
+    }
+    lines.push('', 'Use on a graphics track: <motion component="<id>" at="0s" for="12s"><param name="…" value="…"/></motion>.')
+    lines.push('Asset params on built-in components resolve against the timeline bundle (e.g. assets/photo.jpg) or accept data: URIs; project components resolve assets inside templates/<id>/.')
+    return text(lines.join('\n'))
+  }
 
   if (verb === 'create') {
     const requested = (flags.get('name') ?? '').trim()
@@ -2797,10 +3014,10 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     } else if (cuts.length === 1) {
       checkPath = cuts[0]!
     } else if (cuts.length === 0) {
-      return fail('This conversation has no timelines yet. Create one with `create --name 预告`.')
+      return fail('This workspace has no timelines yet. Create one with `create --name 预告`.')
     } else {
       return fail(
-        `This conversation has ${cuts.length} timelines — name one with --file:\n${cuts
+        `This workspace has ${cuts.length} timelines — name one with --file:\n${cuts
           .map((cut) => `  ${cut}`)
           .join('\n')}`,
       )
@@ -2826,9 +3043,9 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       if (!resolved.ok) return fail(resolved.error)
       target = canonicalTimelineTarget(resolved.path)
     } else {
-      if (cuts.length === 0) return fail('This conversation has no timelines yet. Create one with `create --name 预告`.')
+      if (cuts.length === 0) return fail('This workspace has no timelines yet. Create one with `create --name 预告`.')
       if (cuts.length > 1) {
-        return fail(`This conversation has ${cuts.length} timelines — name one with --file:\n${cuts.map((candidate) => `  ${candidate}`).join('\n')}`)
+        return fail(`This workspace has ${cuts.length} timelines — name one with --file:\n${cuts.map((candidate) => `  ${candidate}`).join('\n')}`)
       }
       target = cuts[0]!
     }
@@ -2897,10 +3114,10 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   } else if (cuts.length === 1) {
     path = cuts[0]!
   } else if (cuts.length === 0) {
-    return fail('This conversation has no timelines yet. Create one with `create --name 预告`.')
+    return fail('This workspace has no timelines yet. Create one with `create --name 预告`.')
   } else {
     return fail(
-      `This conversation has ${cuts.length} timelines — name one with --file:\n${cuts
+      `This workspace has ${cuts.length} timelines — name one with --file:\n${cuts
         .map((cut) => `  ${cut}`)
         .join('\n')}`,
     )
@@ -2917,69 +3134,6 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   if (verb === 'state') {
     if (flags.has('json')) return text(JSON.stringify(doc, null, 2))
     return text(summarize(path, doc))
-  }
-
-  if (verb === 'component') {
-    const sub = (tokens[1] ?? 'list').toLowerCase()
-    if (sub !== 'list') {
-      return fail(`Unknown component command "${sub}". Try \`component list [--file <path>] [--json]\`.`)
-    }
-    const bundle = dirname(path)
-    const found = readMotionComponents(bundle)
-    const ids = Object.keys(found.components).sort()
-    const projectIds = ids.filter((id) => !builtinMotionSource(id))
-    if (flags.has('json')) {
-      return text(
-        JSON.stringify(
-          {
-            bundle,
-            components: ids.map((id) => ({
-              id,
-              builtin: builtinMotionSource(id) !== null,
-              ...found.components[id],
-            })),
-            issues: found.issues,
-          },
-          null,
-          2,
-        ),
-      )
-    }
-    const lines: string[] = []
-    if (projectIds.length === 0) {
-      lines.push(
-        `No project motion components in ${bundle}. Built-in components can be used directly;`,
-        'add project ones at templates/<id>/ with component.json (contentParams required) + component.js.',
-        '',
-      )
-    }
-    for (const id of ids) {
-      const component = found.components[id]!
-      const kind = component.three === true ? 'Three.js' : 'Canvas2D'
-      const builtin = builtinMotionSource(id) !== null
-      const duration = component.defaultDuration ? ` · default ${component.defaultDuration}s` : ''
-      lines.push(`${id}  [${kind}]${builtin ? ' · builtin' : ''}${duration}`)
-      for (const def of component.contentParams) {
-        const fallback = def.default === undefined ? '' : ` = ${JSON.stringify(def.default)}`
-        lines.push(`  content  ${def.key}: ${def.type}${fallback}${def.label ? ` — ${def.label}` : ''}`)
-      }
-      for (const def of component.params ?? []) {
-        const fallback = def.default === undefined ? '' : ` = ${JSON.stringify(def.default)}`
-        const range =
-          def.min !== undefined || def.max !== undefined
-            ? ` (${def.min ?? '-∞'}..${def.max ?? '∞'})`
-            : ''
-        lines.push(`  control  ${def.key}: ${def.type}${range}${fallback}${def.label ? ` — ${def.label}` : ''}`)
-      }
-    }
-    if (found.issues.length > 0) {
-      lines.push('', `Issues (${found.issues.length}):`)
-      for (const issue of found.issues) {
-        lines.push(`  [${issue.code}] ${issue.path ?? ''} ${issue.message}`.trimEnd())
-      }
-    }
-    lines.push('', 'Use on a graphics track: <motion component="<id>" at="0s" for="12s"><param name="…" value="…"/></motion>.')
-    return text(lines.join('\n'))
   }
 
   // The whole timeline as one contact sheet: sample frames through the host renderer, write the
@@ -3651,6 +3805,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   }
 
   // Every other verb returned above; `apply` is the only one left.
+  const bundleDir = dirname(path)
   const opsValue = flags.get('ops')
   if (!opsValue) {
     return text(
@@ -3662,7 +3817,10 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   try {
     const raw = opsValue.startsWith('@')
       ? (() => {
-          const resolved = resolveFilePath(opsValue.slice(1), roots)
+          // A quoted path (`@"C:\…\ops.json"`, or the tokenizer keeping the quotes on an argv
+          // item) must not reach `resolveFilePath`, or an absolute path reads as relative.
+          const named = opsValue.slice(1).trim().replace(/^(["'])([\s\S]*)\1$/, '$2')
+          const resolved = resolveFilePath(named, roots)
           if (!resolved.ok) throw new Error(resolved.error)
           return readFileSync(resolved.path, 'utf8')
         })()
@@ -3696,7 +3854,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   if (probe && unresolved.length) {
     const files: Array<{ path: string }> = []
     for (const src of unresolved) {
-      const file = resolveFilePath(src, roots)
+      const file = resolveTimelineMedia(src, roots, bundleDir)
       if (file.ok) files.push({ path: file.path })
     }
     if (files.length) {
@@ -3716,7 +3874,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   const unknownSources = new Set<string>()
   const sourceLength = async (src: string): Promise<number | null> => {
     if (STILL.test(src)) return null
-    const file = resolveFilePath(src, roots)
+    const file = resolveTimelineMedia(src, roots, bundleDir)
     if (!file.ok) return null
     const known = probed.get(file.path)
     if (known !== undefined) return known
@@ -3775,18 +3933,27 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             throw new Error('add_track.style must be a style object')
           }
           const language = typeof op.language === 'string' ? op.language.trim() : undefined
+          let at: number | undefined
+          if (op.index !== undefined) {
+            const value = Number(op.index)
+            if (!Number.isFinite(value) || value < 0) {
+              throw new Error('add_track.index must be a 0-based position in the track stack')
+            }
+            at = Math.round(value)
+          }
           checkTextStyle(op.style, 'add_track.style')
           const style = op.style && typeof op.style === 'object' ? (op.style as TextStyle) : undefined
           next = addTrack(next, kind, {
             ...(language ? { language } : {}),
             ...(style ? { style } : {}),
+            ...(at === undefined ? {} : { index: at }),
           })
           break
         }
         case 'add_clip': {
           const src = typeof op.src === 'string' ? op.src : ''
-          if (!src) throw new Error('add_clip needs a src (an absolute path, or relative to the conversation’s own folder)')
-          const file = resolveFilePath(src, roots)
+          if (!src) throw new Error('add_clip needs a src (an absolute path, or relative to the timeline bundle)')
+          const file = resolveTimelineMedia(src, roots, bundleDir)
           const inPoint = op.in === undefined ? 0 : Number(op.in)
           if (!Number.isFinite(inPoint) || inPoint < 0) throw new Error('add_clip.in must be >= 0')
           const startPoint = op.start === undefined ? undefined : Number(op.start)
@@ -3919,7 +4086,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             if (typeof entry === 'string') {
               const src = entry.trim()
               if (!src) continue
-              const file = resolveFilePath(src, roots)
+              const file = resolveTimelineMedia(src, roots, bundleDir)
               if (!file.ok) throw new Error(file.error)
               const length = await sourceLength(src)
               if (length === null || !(length > 0)) {
@@ -3935,7 +4102,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
               const src = typeof value.src === 'string' ? value.src.trim() : ''
               const duration = Number(value.duration)
               if (!src || !Number.isFinite(duration) || duration <= 0) continue
-              const file = resolveFilePath(src, roots)
+              const file = resolveTimelineMedia(src, roots, bundleDir)
               if (!file.ok) throw new Error(file.error)
               sources.push({ src: file.path, duration })
             }
@@ -4121,6 +4288,10 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             (overlay as { style?: unknown }).style,
             'add_overlay.overlay.style',
           )
+          checkMotionParams(
+            (overlay as { params?: unknown }).params,
+            'add_overlay.overlay.params',
+          )
           const statedKind = (overlay as { kind?: string }).kind
           if (!template && statedKind === undefined) {
             const source = (overlay as { src?: unknown }).src
@@ -4161,7 +4332,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
               )
             }
           }
-          next = appendOverlay(next, absoluteOverlaySource(overlay, roots))
+          next = appendOverlay(next, absoluteOverlaySource(overlay, roots, bundleDir))
           break
         }
         case 'add_subtitles': {
@@ -4169,7 +4340,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           if (typeof op.srt === 'string') {
             cues = parseSrt(op.srt)
           } else if (typeof op.path === 'string' && op.path.trim()) {
-            const resolved = resolveFilePath(op.path.trim(), roots)
+            const resolved = resolveTimelineMedia(op.path.trim(), roots, bundleDir)
             if (!resolved.ok) throw new Error(resolved.error)
             cues = parseSrt(readFileSync(resolved.path, 'utf8'))
           } else if (Array.isArray(op.cues)) {
@@ -4340,6 +4511,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           )
           if (!merged) throw new Error('update_overlay produced an invalid overlay')
           checkTextStyle(merged.style, 'update_overlay.style')
+          checkMotionParams(merged.params, 'update_overlay.change.params')
           const trackIdChange =
             typeof (change as Record<string, unknown>).trackId === 'string'
               ? String((change as Record<string, unknown>).trackId).trim()
@@ -4366,7 +4538,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             if (conflict) throw new Error(conflict)
           }
           next = updateOverlay(next, id, {
-            ...absoluteOverlaySource(merged, roots),
+            ...absoluteOverlaySource(merged, roots, bundleDir),
             ...(trackIdChange !== undefined ? { trackId: trackIdChange } : {}),
           })
           break
@@ -4519,9 +4691,13 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           const trackId = String(op.trackId ?? op.id ?? '')
           const track = next.tracks.find((item) => item.id === trackId)
           if (!track) throw new Error(`no track ${trackId} in this timeline`)
-          if (track.kind === 'video' && next.tracks.filter((item) => item.kind === 'video').length === 1) {
+          if (
+            track.kind === 'video' &&
+            next.tracks.filter((item) => item.kind === 'video').length === 1 &&
+            track.clips.length > 0
+          ) {
             throw new Error(
-              `track ${trackId} is this timeline's only video track — add another video track before removing it`,
+              `track ${trackId} is this timeline's only video track and still holds clips — move or remove them first`,
             )
           }
           next = removeTrack(next, trackId)
@@ -4628,7 +4804,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           const clip = id ? findClip(next, id) : undefined
           if (!clip) throw new Error('cut_on_beats needs clipId so the beat grid can be mapped onto the timeline')
           const rawSrc = typeof op.src === 'string' && op.src.trim() ? op.src.trim() : clip.src
-          const file = resolveFilePath(rawSrc, roots)
+          const file = resolveTimelineMedia(rawSrc, roots, bundleDir)
           if (!file.ok) throw new Error(file.error)
           const reader = timelineAudio()
           if (!reader) throw new Error('这个宿主没有音频解码器：卡点切割要由桌面端窗口分析声音。')
@@ -4771,7 +4947,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           if (!findClip(next, id)) throw new Error(`no clip ${id} in this timeline`)
           const src = typeof op.src === 'string' ? op.src.trim() : ''
           if (!src) throw new Error('add_clip_take needs src')
-          const resolved = resolveFilePath(src, roots)
+          const resolved = resolveTimelineMedia(src, roots, bundleDir)
           if (!resolved.ok) throw new Error(resolved.error)
           next = addClipTake(next, id, resolved.path)
           break
@@ -4781,7 +4957,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           if (!findClip(next, id)) throw new Error(`no clip ${id} in this timeline`)
           const src = typeof op.src === 'string' ? op.src.trim() : ''
           if (!src) throw new Error('set_clip_take needs src')
-          const resolved = resolveFilePath(src, roots)
+          const resolved = resolveTimelineMedia(src, roots, bundleDir)
           if (!resolved.ok) throw new Error(resolved.error)
           next = setClipTake(next, id, resolved.path)
           break
@@ -4791,7 +4967,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
           if (!findClip(next, id)) throw new Error(`no clip ${id} in this timeline`)
           const src = typeof op.src === 'string' ? op.src.trim() : ''
           if (!src) throw new Error('remove_clip_take needs src')
-          const resolved = resolveFilePath(src, roots)
+          const resolved = resolveTimelineMedia(src, roots, bundleDir)
           if (!resolved.ok) throw new Error(resolved.error)
           next = removeClipTake(next, id, resolved.path)
           break
@@ -4826,7 +5002,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             generation.references = (source.references as string[]).map((entry) => {
               const trimmed = entry.trim()
               if (!trimmed) return ''
-              const resolved = resolveFilePath(trimmed, roots)
+              const resolved = resolveTimelineMedia(trimmed, roots, bundleDir)
               if (!resolved.ok) throw new Error(resolved.error)
               return resolved.path
             }).filter(Boolean)

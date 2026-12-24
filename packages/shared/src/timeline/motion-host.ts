@@ -17,7 +17,7 @@ import {
   type MotionParamValue,
 } from './motion-component.ts'
 import type { Picture } from './canvas-compositor.ts'
-import { DEFAULT_FONT_ID, projectFontAlias, quoteFontFamily, timelineFontCss } from './fonts.ts'
+import { DEFAULT_FONT_ID, projectFontAlias, projectFontIdOf, quoteFontFamily, timelineFontCss } from './fonts.ts'
 import { describeMissingGlyphs, missingTextCodePoints } from './font-coverage.ts'
 import { loadProjectFontResource, type TimelineFontReader } from './font-loader.ts'
 
@@ -780,7 +780,11 @@ export class MotionHost {
 
     const begin = async (): Promise<void> => {
       const params = resolveMotionParams(source.manifest, overlay.params)
-      const fontId = source.manifest.fontFamily ?? DEFAULT_FONT_ID
+      // A component may expose a project-font parameter (e.g. particle-text's fontFamily); it
+      // overrides the manifest default, and only known project font ids are honoured.
+      const requestedFont =
+        typeof params.fontFamily === 'string' ? projectFontIdOf(params.fontFamily) : undefined
+      const fontId = requestedFont ?? source.manifest.fontFamily ?? DEFAULT_FONT_ID
       let font: { family: string; bytes: ArrayBuffer } | null = null
       let fallbackFamily: string | null = null
       const reader = this.options.fontReader

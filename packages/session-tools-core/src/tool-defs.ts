@@ -910,13 +910,13 @@ Commands: list · check · vocabulary · fonts [--json] · templates [--json] ·
 
 Voice/captions: \`tts_tool synthesize\` → \`add_clip\`; \`asr_tool transcribe\` → \`add_subtitles\` (\`sourceClipId\` maps through a clip).
 
-A clip is { id, src, start, in, duration }: src is absolute (relative paths resolve against the conversation folder), start is its timeline position, in/duration the source window; omit duration and the host reads it. Tracks are video/audio/caption/text/graphics; the last three own items (caption cues, titles/花字, PiP), and later tracks paint above earlier ones.
+A clip is { id, src, start, in, duration }: src is absolute (relative = timeline bundle), start is its timeline position, in/duration the source window; omit duration and the host reads it. Tracks: video/audio/caption/text/graphics; last three hold items (cues, titles/花字, PiP/motion); later tracks paint above. Motion overlays: add_overlay { overlay: { kind: "motion", componentId: "builtin/<id>", params } } — componentId (not component); overlay duration = timeline length, params.duration = entrance rhythm (see component list).
 
-Beat-synced cuts: \`beats --src <path> --clip <id> --json\` gives BPM and beat/downbeat times; \`auto_edit\` fills a track from them.
+Beat-synced cuts: \`beats --src <path> --clip <id> --json\` gives BPM and beat/downbeat times; \`auto_edit\` fills from them.
 
-Read first: state prints settings, duration, and every clip/item id. apply writes against the revision you read; a stale one is refused. One call is one batch of 1–50 ops, all or nothing. An open panel takes a new revision as one undo step.
+Read first: state prints settings, duration, every clip/item id. apply writes against the read revision; a stale one is refused. One call = 1–50 ops, all or nothing; a panel takes one revision as one undo step.
 
-\`timeline_tool help\` is the compact reference — commands, units, op groups, transition rules; \`timeline_tool help all\` lists every op shape and field.`,
+\`timeline_tool help\` is compact reference; \`timeline_tool help all\` lists every op.`,
   asr_tool: `Read an audio or video file into words. One command per call. This returns reusable text (or SRT/JSON); to ask a question or follow up about a recording, use \`understand_tool\`.
 
 \`transcribe <audio> [--out <path>] [--format text|srt|json] [--language <code>] [--speakers on|off]\` — the words. Without \`--out\` the reply is text by default, or SRT/JSON when \`--format\` asks for it; \`--out\` writes them, and the name decides (.txt, .md, .srt, .json) unless \`--format\` overrides. \`--language\` takes \`auto\` or a code: the local model knows zh/en/ja/ko/yue; Qwen cloud has its own codes (full list in Settings); MiniMax cloud also knows th/vi/id/ms/fil/fr/de/es/it/pt/pl/ru/uk/ar/tr.

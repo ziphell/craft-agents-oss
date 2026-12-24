@@ -20,6 +20,8 @@ let project = ''
 const timelinesOf = () => join(workspace, 'timelines')
 /** Relative handles in a conversation resolve against its own session folder. */
 const sessionOf = () => join(workspace, 'sessions', 's1')
+/** Media named inside timeline ops resolves against the timeline bundle first. */
+const bundleAssetsOf = () => join(timelinesOf(), '预告', 'assets')
 
 beforeEach(() => {
   workspace = mkdtempSync(join(tmpdir(), 'craft-timeline-tool-'))
@@ -147,7 +149,7 @@ describe('timeline_tool create', () => {
     const doc = JSON.parse(textOf(state))
     expect(doc.revision).toBe(1)
     expect(doc.tracks[0].clips).toHaveLength(1)
-    expect(doc.tracks[0].clips[0].src).toBe(join(sessionOf(), 'assets', 'a.mp4'))
+    expect(doc.tracks[0].clips[0].src).toBe(join(bundleAssetsOf(), 'a.mp4'))
 
     const list = await handleTimelineTool(ctx(project), { command: 'list' })
     expect(textOf(list)).toContain('rev 1')
@@ -168,7 +170,7 @@ describe('timeline_tool create', () => {
     const doc = JSON.parse(textOf(state))
     const audio = doc.tracks.find((track: { id: string }) => track.id === 'audio-1')
     expect(audio.kind).toBe('audio')
-    expect(audio.clips[0].src).toBe(join(sessionOf(), 'assets', 'music.mp3'))
+    expect(audio.clips[0].src).toBe(join(bundleAssetsOf(), 'music.mp3'))
     // The picture track is untouched by a sound clip.
     expect(doc.tracks[0].clips).toEqual([])
   })
@@ -234,7 +236,7 @@ describe('timeline_tool create', () => {
     const doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
     expect(itemsOf(doc)[0]).toMatchObject({
       kind: 'media',
-      src: join(sessionOf(), 'assets', 'face.mp4'),
+      src: join(bundleAssetsOf(), 'face.mp4'),
       start: 1,
       duration: 3,
       box: { x: 0.7, y: 0.1, w: 0.2, h: 0.2 },
@@ -340,7 +342,7 @@ describe('timeline_tool create', () => {
     doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
     const audio = doc.tracks.find((track: { kind: string }) => track.kind === 'audio')
     expect(audio.clips).toHaveLength(1)
-    expect(audio.clips[0]).toMatchObject({ src: join(sessionOf(), 'assets', 'a.mp4'), start: 0, in: 0, duration: 4, volume: 0.8 })
+    expect(audio.clips[0]).toMatchObject({ src: join(bundleAssetsOf(), 'a.mp4'), start: 0, in: 0, duration: 4, volume: 0.8 })
 
     // Detaching again would double the sound, so it is refused.
     const again = await handleTimelineTool(ctx(project), {
@@ -2226,10 +2228,10 @@ describe('timeline_tool auto_edit — 卡点 arrangement in one op', () => {
     const doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
     expect(doc.tracks[0].clips.map((clip: { start: number }) => clip.start)).toEqual([0, 0.5, 1, 1.5])
     expect(doc.tracks[0].clips.map((clip: { src: string }) => clip.src)).toEqual([
-      join(sessionOf(), 'assets', 'a.mp4'),
-      join(sessionOf(), 'assets', 'b.mp4'),
-      join(sessionOf(), 'assets', 'a.mp4'),
-      join(sessionOf(), 'assets', 'b.mp4'),
+      join(bundleAssetsOf(), 'a.mp4'),
+      join(bundleAssetsOf(), 'b.mp4'),
+      join(bundleAssetsOf(), 'a.mp4'),
+      join(bundleAssetsOf(), 'b.mp4'),
     ])
   })
 
@@ -2258,7 +2260,7 @@ describe('timeline_tool auto_edit — 卡点 arrangement in one op', () => {
     const doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
     expect(doc.tracks[0].clips.map((clip: { start: number }) => clip.start)).toEqual([0, 2, 4])
     expect(
-      doc.tracks[0].clips.every((clip: { src: string }) => clip.src === join(sessionOf(), 'assets', 'a.mp4')),
+      doc.tracks[0].clips.every((clip: { src: string }) => clip.src === join(bundleAssetsOf(), 'a.mp4')),
     ).toBe(true)
   })
 
@@ -2680,7 +2682,7 @@ describe('timeline_tool jianying — a 剪映 / CapCut draft', () => {
     expect(request.meta?.draft_name).toBe('成片')
     expect(request.media?.length).toBe(1)
     // Media travel as absolute paths — 剪映 resolves them absolutely.
-    expect(request.media?.[0]?.srcPath).toBe(join(sessionOf(), 'assets', 'a.mp4'))
+    expect(request.media?.[0]?.srcPath).toBe(join(bundleAssetsOf(), 'a.mp4'))
     expect(textOf(result)).toContain('/drafts/预告')
     expect(textOf(result)).toContain('CapCut')
   })
@@ -2826,8 +2828,8 @@ describe('timeline_tool blend, takes and generation', () => {
       ],
     })
     const swapped = (await stateDoc()).tracks[0]!.clips[0]!
-    expect(swapped.src).toBe(join(sessionOf(), 'assets', 'b.mp4'))
-    expect(swapped.takes).toEqual([join(sessionOf(), 'assets', 'a.mp4')])
+    expect(swapped.src).toBe(join(bundleAssetsOf(), 'b.mp4'))
+    expect(swapped.takes).toEqual([join(bundleAssetsOf(), 'a.mp4')])
     expect(swapped.start).toBe(1)
     expect(swapped.duration).toBe(4)
 
@@ -2869,7 +2871,7 @@ describe('timeline_tool blend, takes and generation', () => {
       prompt: '海边日落',
       model: 'seedream-4.0',
       params: { seed: 42 },
-      references: [join(sessionOf(), 'assets', 'ref.png')],
+      references: [join(bundleAssetsOf(), 'ref.png')],
     })
 
     const bad = await handleTimelineTool(ctx(project), {
@@ -4255,5 +4257,222 @@ describe('timeline_tool apply diff, --dry-run and --json', () => {
     })
     expect(failed.isError).toBe(true)
     expect(textOf(failed)).toContain('op index 1 (move_clip)')
+  })
+})
+
+describe('timeline_tool ergonomics fixes', () => {
+  afterEach(() => setTimelineSnapshot(null))
+
+  const stateOf = async (): Promise<EditDocument> =>
+    JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+
+  test('an argv array serialised as JSON text is still parsed as argv', async () => {
+    const result = await handleTimelineTool(ctx(project), { command: '["help","all"]' })
+    expect(result.isError).toBeFalsy()
+    expect(textOf(result)).toContain('"op": "add_overlay"')
+  })
+
+  test('apply --ops accepts an absolute path in @, including a quoted one', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    const opsFile = join(project, 'ops-1.json')
+    writeFileSync(opsFile, JSON.stringify([{ op: 'rename', name: '改过' }]))
+    const result = await handleTimelineTool(ctx(project), { command: `apply --ops @"${opsFile}"` })
+    expect(result.isError).toBeFalsy()
+    expect((await stateOf()).name).toBe('改过')
+  })
+
+  test('add_clip resolves a relative source against the timeline bundle first', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    mkdirSync(bundleAssetsOf(), { recursive: true })
+    writeFileSync(join(bundleAssetsOf(), 'music.wav'), Buffer.from([1]))
+    const applied = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_track', kind: 'audio' },
+          { op: 'add_clip', src: 'assets/music.wav', duration: 2, trackId: 'audio-1' },
+        ]),
+      ],
+    })
+    expect(applied.isError).toBeFalsy()
+    const audio = (await stateOf()).tracks.find((track) => track.id === 'audio-1')
+    expect(audio?.clips[0]?.src).toBe(join(bundleAssetsOf(), 'music.wav'))
+  })
+
+  test('add_track honours an explicit index, and an empty last video track can be removed', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_track","kind":"graphics"}]'],
+    })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_track","kind":"graphics","index":1}]'],
+    })
+    expect((await stateOf()).tracks.map((track) => track.id)).toEqual([
+      'video-1',
+      'graphics-2',
+      'graphics-1',
+    ])
+
+    const removed = await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"remove_track","trackId":"video-1"}]'],
+    })
+    expect(removed.isError).toBeFalsy()
+    expect((await stateOf()).tracks.some((track) => track.id === 'video-1')).toBe(false)
+
+    // A clip still has a lane to land on after the empty picture track was dropped.
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":1}]'],
+    })
+    expect((await stateOf()).tracks.some((track) => track.kind === 'video')).toBe(true)
+  })
+
+  test('component list works without a timeline and includes built-ins', async () => {
+    const result = await handleTimelineTool(ctx(project), { command: 'component list' })
+    expect(result.isError).toBeFalsy()
+    expect(textOf(result)).toContain('builtin/kinetic-title')
+    expect(textOf(result)).toContain('builtin/particle-text')
+    expect(textOf(result)).toContain('Built-in motion components')
+
+    const json = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: 'component list --json' })),
+    )
+    const textSpec = json.components.find((entry: { id: string }) => entry.id === 'builtin/particle-text')
+    expect(textSpec.three).toBe(true)
+    expect(textSpec.params.find((entry: { key: string }) => entry.key === 'fontFamily')).toMatchObject({
+      default: 'noto-sans-sc',
+    })
+    expect(textSpec.contentParams.find((entry: { key: string }) => entry.key === 'text')).toMatchObject({
+      default: 'CRAFT',
+    })
+  })
+
+  test('vocabulary and help all document motion overlay fields and examples', async () => {
+    const json = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: 'vocabulary --json' })),
+    )
+    const override = json.commandCatalog.find((entry: { op: string }) => entry.op === 'add_overlay')
+    expect(override.fields.overlay.description).toContain('componentId')
+    expect(override.fields.overlay.description).toContain('params')
+    expect(override.example.overlay.kind).toBe('motion')
+    expect(json.builtinMotion).toContain('builtin/kinetic-title')
+
+    const full = textOf(await handleTimelineTool(ctx(project), { command: 'help all' }))
+    expect(full).toContain('"componentId": "builtin/kinetic-title"')
+
+    const short = textOf(await handleTimelineTool(ctx(project), { command: 'help' }))
+    expect(short).toContain('componentId')
+    expect(short).toContain('entrance rhythm')
+    expect(short).toContain('kinetic-title 1.2s')
+  })
+
+  test('motion overlays keep their animation and report it in state', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_track', kind: 'graphics' },
+          {
+            op: 'add_overlay',
+            overlay: {
+              kind: 'motion',
+              componentId: 'builtin/kinetic-title',
+              params: { duration: 1.2 },
+              start: 0,
+              duration: 2.4,
+              trackId: 'graphics-1',
+              animation: { preset: 'fade', inDuration: 0.3, outDuration: 0.4 },
+            },
+          },
+        ]),
+      ],
+    })
+    const motion = itemsOf(await stateOf()).find((item) => item.kind === 'motion')
+    expect(motion?.animation).toMatchObject({ preset: 'fade', inDuration: 0.3, outDuration: 0.4 })
+  })
+
+  test('check --render samples the whole timeline and names what it drew in text', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_clip', src: 'assets/a.mp4', duration: 12 },
+          { op: 'add_track', kind: 'graphics' },
+          {
+            op: 'add_overlay',
+            overlay: {
+              kind: 'motion',
+              componentId: 'builtin/kinetic-title',
+              params: { duration: 1.2 },
+              start: 7.2,
+              duration: 2.4,
+              trackId: 'graphics-1',
+            },
+          },
+        ]),
+      ],
+    })
+    const asked: number[] = []
+    setTimelineSnapshot(async (input) => {
+      asked.push(input.at ?? 0)
+      writeFileSync(input.outPath!, Buffer.alloc(600, 7))
+      return { ok: true, path: input.outPath, width: 960, height: 540 }
+    })
+
+    const result = await handleTimelineTool(ctx(project), { command: 'check --render' })
+    expect(result.isError).toBeFalsy()
+    const text = textOf(result)
+    expect(text).toContain('render:')
+    expect(text).toContain('deterministic')
+    expect(asked.some((time) => time >= 7.2 && time <= 9.6)).toBe(true)
+    expect(asked.some((time) => time > 10)).toBe(true)
+  })
+
+  test('builtin motion components resolve asset params against the timeline bundle', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    mkdirSync(bundleAssetsOf(), { recursive: true })
+    writeFileSync(join(bundleAssetsOf(), 'photo.png'), Buffer.from([1]))
+    await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        JSON.stringify([
+          { op: 'add_track', kind: 'graphics' },
+          {
+            op: 'add_overlay',
+            overlay: {
+              kind: 'motion',
+              componentId: 'builtin/photo-card-3d',
+              params: { image: 'assets/photo.png', duration: 1 },
+              start: 0,
+              duration: 2,
+              trackId: 'graphics-1',
+            },
+          },
+        ]),
+      ],
+    })
+
+    // snapshot gets a bundle-relative asset base for the built-in component
+    let assetBase = ''
+    setTimelineSnapshot(async (input) => {
+      assetBase = input.motionComponents?.['builtin/photo-card-3d']?.assetBase ?? ''
+      return { ok: true, path: input.outPath, width: 960, height: 540 }
+    })
+    await handleTimelineTool(ctx(project), { command: 'snapshot --at 1' })
+    expect(assetBase).toContain('craft-local://media/?path=')
+    expect(decodeURIComponent(assetBase)).toContain(join(timelinesOf(), '预告'))
+
+    // check verifies builtin asset params exist in the bundle
+    const present = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'check --json' })))
+    expect(present.issues.some((issue: { code: string }) => issue.code === 'motion-asset-missing')).toBe(false)
+
+    rmSync(join(bundleAssetsOf(), 'photo.png'))
+    const missing = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'check --json' })))
+    expect(missing.issues.some((issue: { code: string }) => issue.code === 'motion-asset-missing')).toBe(true)
   })
 })

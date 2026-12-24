@@ -849,7 +849,9 @@ function boot(): void {
       [...motionIds].map(async (id) => {
         const builtin = builtinMotionSource(id)
         if (builtin) {
-          components[id] = { ...builtin, assetBase: withPreview(new URL('templates/', baseUrl).href) }
+          // Built-in components have no templates/<id>/ folder; their asset params name files in
+          // the timeline bundle, so relative paths resolve against the page's own folder.
+          components[id] = { ...builtin, assetBase: withPreview(new URL('./', baseUrl).href) }
           return
         }
         const base = new URL(`${id.split('/').map(encodeURIComponent).join('/')}/`, new URL('templates/', baseUrl)).href

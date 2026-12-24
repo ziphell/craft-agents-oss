@@ -8092,6 +8092,578 @@ window.CraftMotion.define({
 `
 
 
+const PARTICLE_GALAXY_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: true,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 6,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'title', label: '标题', type: 'string', default: 'GALAXY' },
+    { key: 'accent', label: '主色', type: 'color', default: '#22d3ee' },
+    { key: 'accent2', label: '辅色', type: 'color', default: '#a855f7' },
+  ],
+  params: [
+    { key: 'count', label: '粒子数量', type: 'number', min: 4000, max: 60000, step: 1000, default: 24000 },
+    { key: 'arms', label: '旋臂数量', type: 'number', min: 2, max: 8, step: 1, default: 4 },
+    { key: 'tilt', label: '倾角（度）', type: 'number', min: 0, max: 90, step: 1, default: 58 },
+    { key: 'duration', label: '自转时长（秒）', type: 'number', min: 0.3, max: 20, step: 0.1, default: 6 },
+  ],
+}
+
+const PARTICLE_MORPH_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: true,
+  defaultDuration: 5,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'accent', label: '主色', type: 'color', default: '#22d3ee' },
+    { key: 'accent2', label: '辅色', type: 'color', default: '#a855f7' },
+  ],
+  params: [
+    { key: 'shape', label: '几何体', type: 'enum', options: ['knot', 'sphere', 'heart', 'helix'], default: 'knot' },
+    { key: 'count', label: '粒子数量', type: 'number', min: 4000, max: 60000, step: 1000, default: 20000 },
+    { key: 'spin', label: '旋转速度', type: 'number', min: 0, max: 2, step: 0.1, default: 0.6 },
+    { key: 'duration', label: '入场时长（秒）', type: 'number', min: 0.3, max: 20, step: 0.1, default: 5 },
+  ],
+}
+
+const PARTICLE_BURST_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: true,
+  defaultDuration: 2,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'accent', label: '主色', type: 'color', default: '#22d3ee' },
+    { key: 'accent2', label: '辅色', type: 'color', default: '#a855f7' },
+  ],
+  params: [
+    { key: 'count', label: '粒子数量', type: 'number', min: 4000, max: 60000, step: 1000, default: 20000 },
+    { key: 'rings', label: '扩散光环', type: 'boolean', default: true },
+    { key: 'flare', label: '中心闪光', type: 'boolean', default: true },
+    { key: 'duration', label: '爆炸时长（秒）', type: 'number', min: 0.5, max: 4, step: 0.1, default: 1.6 },
+  ],
+}
+
+const PARTICLE_TEXT_MANIFEST: MotionComponentManifest = {
+  version: 1,
+  three: true,
+  fontFamily: 'noto-sans-sc',
+  defaultDuration: 4,
+  defaultBox: { x: 0, y: 0, w: 1, h: 1 },
+  contentParams: [
+    { key: 'text', label: '主文字', type: 'string', default: 'CRAFT' },
+    { key: 'subline', label: '副文字', type: 'string', default: '' },
+    { key: 'accent', label: '主色', type: 'color', default: '#22d3ee' },
+    { key: 'accent2', label: '辅色', type: 'color', default: '#a855f7' },
+  ],
+  params: [
+    { key: 'count', label: '粒子数量', type: 'number', min: 4000, max: 60000, step: 1000, default: 24000 },
+    { key: 'fontFamily', label: '字体', type: 'string', default: 'noto-sans-sc' },
+    { key: 'duration', label: '汇聚时长（秒）', type: 'number', min: 0.5, max: 10, step: 0.1, default: 4 },
+  ],
+}
+
+/** Shared prefix for the Three.js particle templates (opened IIFE + helpers; each body closes it). */
+const PARTICLE_BASE = `
+(function () {
+  function rngOf(seed) {
+    var s = (seed >>> 0) || 0x9e3779b9
+    return function () {
+      s = (s + 0x6d2b79f5) >>> 0
+      var t = s
+      t = Math.imul(t ^ (t >>> 15), t | 1)
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+  }
+  function clampNum(v, lo, hi, fallback) {
+    var n = Number(v)
+    return isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback
+  }
+  function hexRgb(hex) {
+    var s = String(hex || '#22d3ee').replace('#', '')
+    var full = s.length === 3 ? s[0] + s[0] + s[1] + s[1] + s[2] + s[2] : s
+    var n = parseInt(full, 16)
+    if (!isFinite(n) || full.length !== 6) return [0.13, 0.83, 0.93]
+    return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]
+  }
+  function mixRgb(a, b, t) {
+    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+  }
+  var P_VERT = 'attribute vec3 aColor; attribute float aSize; varying vec3 vColor; uniform float uScale; void main(){ vColor = aColor; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = max(1.0, aSize * uScale / max(0.8, -mv.z)); gl_Position = projectionMatrix * mv; }'
+  var P_FRAG = 'varying vec3 vColor; uniform float uAlpha; void main(){ vec2 d = gl_PointCoord - vec2(0.5); float r = length(d); if (r > 0.5) discard; float a = smoothstep(0.5, 0.0, r) * uAlpha; gl_FragColor = vec4(vColor, a); }'
+  function makeKit(T, host, count) {
+    var geo = new T.BufferGeometry()
+    var pos = new Float32Array(count * 3)
+    var col = new Float32Array(count * 3)
+    var siz = new Float32Array(count)
+    geo.setAttribute('position', new T.BufferAttribute(pos, 3))
+    geo.setAttribute('aColor', new T.BufferAttribute(col, 3))
+    geo.setAttribute('aSize', new T.BufferAttribute(siz, 1))
+    var mat = new T.ShaderMaterial({
+      uniforms: { uScale: { value: Math.max(8, host.height * 0.012) }, uAlpha: { value: 1 } },
+      vertexShader: P_VERT,
+      fragmentShader: P_FRAG,
+      transparent: true,
+      depthWrite: false,
+      depthTest: false,
+      blending: T.AdditiveBlending,
+    })
+    var points = new T.Points(geo, mat)
+    points.frustumCulled = false
+    return { geo: geo, mat: mat, points: points, pos: pos, col: col, siz: siz }
+  }
+  function makeStage(T, host) {
+    var renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true })
+    renderer.setPixelRatio(1)
+    renderer.setSize(host.width, host.height, false)
+    renderer.setClearColor(0x000000, 0)
+    var scene = new T.Scene()
+    var aspect = host.width / Math.max(1, host.height)
+    var camera = new T.PerspectiveCamera(40, aspect, 0.1, 120)
+    scene.add(camera)
+    return { renderer: renderer, scene: scene, camera: camera, aspect: aspect }
+  }
+  function labelPlane(T, text, family, color, widthWorld, heightWorld) {
+    var cw = 1024, ch = 256
+    var cv = new OffscreenCanvas(cw, ch)
+    var ctx = cv.getContext('2d')
+    ctx.clearRect(0, 0, cw, ch)
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = color
+    ctx.font = '800 150px ' + family
+    ctx.fillText(String(text || ''), cw / 2, ch / 2, cw * 0.9)
+    var tex = new T.CanvasTexture(cv)
+    tex.minFilter = T.LinearFilter
+    tex.magFilter = T.LinearFilter
+    if ('SRGBColorSpace' in T) tex.colorSpace = T.SRGBColorSpace
+    tex.needsUpdate = true
+    var geo = new T.PlaneGeometry(widthWorld, heightWorld)
+    var mat = new T.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, depthTest: false, toneMapped: false })
+    var mesh = new T.Mesh(geo, mat)
+    mesh.frustumCulled = false
+    return { mesh: mesh, geo: geo, mat: mat, tex: tex }
+  }
+`
+
+const PARTICLE_GALAXY_CODE = PARTICLE_BASE + `
+  window.CraftMotion.define({
+    async mount(host, params) {
+      const T = host.THREE ?? (typeof THREE !== 'undefined' ? THREE : null)
+      if (!T) throw new Error('timeline-three.js is missing')
+      this.params = params
+      this.count = Math.round(clampNum(params.count, 4000, 60000, 24000))
+      this.arms = Math.round(clampNum(params.arms, 2, 8, 4))
+      this.tilt = clampNum(params.tilt, 0, 90, 58) * Math.PI / 180
+      this.dur = clampNum(params.duration, 0.3, 20, 6)
+      const rng = rngOf((Number(host.seed) || 0) * 2654435761 + 0x51ed)
+      const ca = hexRgb(params.accent), cb = hexRgb(params.accent2)
+      const stage = makeStage(T, host)
+      const kit = makeKit(T, host, this.count)
+      const seeds = []
+      for (let i = 0; i < this.count; i++) {
+        const core = rng() < 0.12
+        const r = core ? 0.03 + Math.pow(rng(), 1.6) * 0.22 : 0.18 + Math.pow(rng(), 0.62) * 0.82
+        const arm = Math.floor(rng() * this.arms)
+        const jitter = (rng() + rng() + rng() - 1.5) * (0.38 - 0.18 * r)
+        const ang0 = arm / this.arms * Math.PI * 2 + r * 2.9 + jitter
+        const y0 = (rng() + rng() + rng() - 1.5) * 0.16 * (1.1 - r) * (core ? 0.5 : 1)
+        const speed = (0.4 + 1.55 / (0.35 + r * 1.2)) * 2.2 / this.dur
+        const phase = rng() * Math.PI * 2
+        const tw = rng()
+        let c = mixRgb(ca, cb, clampNum(rng() * 0.6 + r * 0.4 + (core ? 0.15 : 0), 0, 1, 0.4))
+        if (core) c = mixRgb(c, [1, 1, 1], 0.35)
+        kit.col[i * 3] = c[0]; kit.col[i * 3 + 1] = c[1]; kit.col[i * 3 + 2] = c[2]
+        kit.siz[i] = core ? 1.1 + tw * 1.4 : 0.55 + tw * 1.0
+        seeds.push({ r: r, ang0: ang0, y0: y0, speed: speed, phase: phase })
+      }
+      kit.geo.attributes.aColor.needsUpdate = true
+      kit.geo.attributes.aSize.needsUpdate = true
+      stage.scene.add(kit.points)
+      this.kit = kit; this.stage = stage; this.seeds = seeds
+      const title = String(params.title ?? '').trim()
+      if (title) {
+        const family = host.fontFamily || 'sans-serif'
+        const label = labelPlane(T, title, family, '#ffffff', 2.6, 0.65)
+        label.mesh.position.set(0, -1.05, 0.35)
+        stage.scene.add(label.mesh)
+        this.label = label
+      }
+    },
+    renderFrame(time) {
+      const t = Math.max(0, time)
+      const p = this.kit.pos, seeds = this.seeds
+      const ct = Math.cos(this.tilt), st = Math.sin(this.tilt)
+      for (let i = 0; i < seeds.length; i++) {
+        const s = seeds[i]
+        const a = s.ang0 + t * s.speed
+        const x = Math.cos(a) * s.r
+        const z0 = Math.sin(a) * s.r
+        const y0 = s.y0 + Math.sin(t * 1.1 + s.phase) * 0.012
+        p[i * 3] = x
+        p[i * 3 + 1] = y0 * ct - z0 * st
+        p[i * 3 + 2] = y0 * st + z0 * ct
+      }
+      this.kit.geo.attributes.position.needsUpdate = true
+      const push = 1 - 0.16 * clampNum(t / Math.max(0.1, this.dur), 0, 1, 0)
+      const fit = Math.max(0.45, Math.min(1, this.stage.aspect / 1.1))
+      this.stage.camera.position.set(0, 0.05, 5.6 * push / fit)
+      this.stage.camera.lookAt(0, 0, 0)
+      this.kit.mat.uniforms.uAlpha.value = clampNum(t / 0.35, 0, 1, 1)
+      if (this.label) this.label.mat.opacity = clampNum((t - 0.35) / 0.9, 0, 1, 0)
+      this.stage.renderer.render(this.stage.scene, this.stage.camera)
+    },
+    dispose() {
+      if (this.kit) { this.kit.geo.dispose(); this.kit.mat.dispose() }
+      if (this.label) { this.label.geo.dispose(); this.label.mat.dispose(); this.label.tex.dispose() }
+      this.stage?.renderer?.dispose?.()
+      this.kit = null; this.stage = null; this.label = null
+    },
+  })
+})()
+`
+
+const PARTICLE_MORPH_CODE = PARTICLE_BASE + `
+  window.CraftMotion.define({
+    async mount(host, params) {
+      const T = host.THREE ?? (typeof THREE !== 'undefined' ? THREE : null)
+      if (!T) throw new Error('timeline-three.js is missing')
+      this.params = params
+      const rawShape = String(params.shape ?? 'knot')
+      this.shape = ['knot', 'sphere', 'heart', 'helix'].indexOf(rawShape) >= 0 ? rawShape : 'knot'
+      this.count = Math.round(clampNum(params.count, 4000, 60000, 20000))
+      this.spin = clampNum(params.spin, 0, 2, 0.6)
+      this.dur = clampNum(params.duration, 0.3, 20, 5)
+      const rng = rngOf((Number(host.seed) || 0) * 2246822519 + 0x3c6e)
+      const ca = hexRgb(params.accent), cb = hexRgb(params.accent2)
+      const stage = makeStage(T, host)
+      const kit = makeKit(T, host, this.count)
+      const seeds = []
+      for (let i = 0; i < this.count; i++) {
+        let tx = 0, ty = 0, tz = 0
+        if (this.shape === 'sphere') {
+          const th = rng() * Math.PI * 2, u = rng() * 2 - 1
+          const rad = Math.sqrt(Math.max(0, 1 - u * u))
+          const rr = 0.82 + rng() * 0.12
+          tx = Math.cos(th) * rad * rr; ty = u * rr; tz = Math.sin(th) * rad * rr
+        } else if (this.shape === 'heart') {
+          const th = rng() * Math.PI * 2
+          const s = Math.sin(th)
+          const hx = 16 * s * s * s / 17
+          const hy = (13 * Math.cos(th) - 5 * Math.cos(2 * th) - 2 * Math.cos(3 * th) - Math.cos(4 * th)) / 17
+          tx = hx * 0.95
+          ty = hy * 0.95 + 0.05
+          tz = (rng() * 2 - 1) * 0.34 * Math.max(0.18, 1 - Math.abs(hx) * 0.55)
+        } else if (this.shape === 'helix') {
+          const u = rng() * Math.PI * 4
+          const y = (u / (Math.PI * 4) - 0.5) * 2.05
+          if (rng() < 0.16) {
+            const rr = rng() * 2 - 1
+            tx = Math.cos(u) * 0.55 * rr; ty = y; tz = Math.sin(u) * 0.55 * rr
+          } else {
+            const ph = u + (rng() < 0.5 ? 0 : Math.PI)
+            tx = Math.cos(ph) * 0.55; ty = y; tz = Math.sin(ph) * 0.55
+          }
+        } else {
+          const u = rng() * Math.PI * 2
+          const p = 2, q = 3
+          const rr = 2 + Math.cos(q * u)
+          tx = rr * Math.cos(p * u) * 0.34
+          ty = rr * Math.sin(p * u) * 0.34
+          tz = -Math.sin(q * u) * 0.34
+          const jx = rng() + rng() + rng() - 1.5
+          const jy = rng() + rng() + rng() - 1.5
+          const jz = rng() + rng() + rng() - 1.5
+          tx += jx * 0.09; ty += jy * 0.09; tz += jz * 0.09
+        }
+        const su = rng() * 2 - 1, sth = rng() * Math.PI * 2
+        const srad = Math.sqrt(Math.max(0, 1 - su * su))
+        const sdist = 2.3 + rng() * 2.4
+        const sx = Math.cos(sth) * srad * sdist
+        const sy = su * sdist
+        const sz = Math.sin(sth) * srad * sdist
+        const phase = rng() * Math.PI * 2
+        const delay = rng() * 0.5
+        const tw = rng()
+        const c = mixRgb(ca, cb, clampNum(rng() * 0.7 + 0.15, 0, 1, 0.4))
+        kit.col[i * 3] = c[0]; kit.col[i * 3 + 1] = c[1]; kit.col[i * 3 + 2] = c[2]
+        kit.siz[i] = 0.65 + tw * 1.05
+        seeds.push({ tx: tx, ty: ty, tz: tz, sx: sx, sy: sy, sz: sz, phase: phase, delay: delay })
+      }
+      kit.geo.attributes.aColor.needsUpdate = true
+      kit.geo.attributes.aSize.needsUpdate = true
+      stage.scene.add(kit.points)
+      this.kit = kit; this.stage = stage; this.seeds = seeds
+    },
+    renderFrame(time) {
+      const t = Math.max(0, time)
+      const p = this.kit.pos, seeds = this.seeds
+      const twist = t * this.spin * 0.75 + 0.35
+      const cy = Math.cos(twist), sy = Math.sin(twist)
+      const enterDur = Math.min(1.6, Math.max(0.6, this.dur * 0.35))
+      for (let i = 0; i < seeds.length; i++) {
+        const s = seeds[i]
+        const k = clampNum((t - s.delay * enterDur * 0.6) / (enterDur * 0.75), 0, 1, 0)
+        const e = 1 - Math.pow(1 - k, 3)
+        const wobble = Math.sin(t * 1.2 + s.phase) * 0.016
+        const tx = s.tx * cy + s.tz * sy
+        const ty = s.ty + wobble
+        const tz = -s.tx * sy + s.tz * cy
+        const drift = 0.04 * (1 - e)
+        p[i * 3] = s.sx + (tx - s.sx) * e + Math.sin(t * 1.7 + s.phase) * drift
+        p[i * 3 + 1] = s.sy + (ty - s.sy) * e + Math.cos(t * 1.4 + s.phase) * drift
+        p[i * 3 + 2] = s.sz + (tz - s.sz) * e
+      }
+      this.kit.geo.attributes.position.needsUpdate = true
+      this.kit.mat.uniforms.uAlpha.value = clampNum(t / 0.2, 0, 1, 1)
+      const fit = Math.max(0.45, Math.min(1, this.stage.aspect / 1.1))
+      this.stage.camera.position.set(0, 0.55, 5.7 / fit)
+      this.stage.camera.lookAt(0, 0, 0)
+      this.stage.renderer.render(this.stage.scene, this.stage.camera)
+    },
+    dispose() {
+      if (this.kit) { this.kit.geo.dispose(); this.kit.mat.dispose() }
+      this.stage?.renderer?.dispose?.()
+      this.kit = null; this.stage = null
+    },
+  })
+})()
+`
+
+const PARTICLE_BURST_CODE = PARTICLE_BASE + `
+  window.CraftMotion.define({
+    async mount(host, params) {
+      const T = host.THREE ?? (typeof THREE !== 'undefined' ? THREE : null)
+      if (!T) throw new Error('timeline-three.js is missing')
+      this.params = params
+      this.count = Math.round(clampNum(params.count, 4000, 60000, 20000))
+      this.dur = clampNum(params.duration, 0.5, 4, 1.6)
+      const rng = rngOf((Number(host.seed) || 0) * 3266489917 + 0x7f4a)
+      const ca = hexRgb(params.accent), cb = hexRgb(params.accent2)
+      const stage = makeStage(T, host)
+      const kit = makeKit(T, host, this.count)
+      const seeds = []
+      for (let i = 0; i < this.count; i++) {
+        const u = rng() * 2 - 1, th = rng() * Math.PI * 2
+        const rad = Math.sqrt(Math.max(0, 1 - u * u))
+        const dx = Math.cos(th) * rad, dy = u, dz = Math.sin(th) * rad
+        const dist = 0.55 + Math.pow(rng(), 0.7) * 1.85
+        const phase = rng() * Math.PI * 2
+        const tw = rng()
+        const c = mixRgb(ca, cb, clampNum(rng() * 0.7 + 0.15, 0, 1, 0.4))
+        kit.col[i * 3] = c[0]; kit.col[i * 3 + 1] = c[1]; kit.col[i * 3 + 2] = c[2]
+        kit.siz[i] = 0.7 + tw * 1.35
+        seeds.push({ dx: dx, dy: dy, dz: dz, dist: dist, phase: phase })
+      }
+      kit.geo.attributes.aColor.needsUpdate = true
+      kit.geo.attributes.aSize.needsUpdate = true
+      stage.scene.add(kit.points)
+      this.kit = kit; this.stage = stage; this.seeds = seeds
+      this.rings = []
+      if (params.rings !== false) {
+        for (let j = 0; j < 2; j++) {
+          const geo = new T.RingGeometry(0.93, 1.0, 96)
+          const mat = new T.MeshBasicMaterial({
+            color: new T.Color(j === 0 ? String(params.accent || '#22d3ee') : String(params.accent2 || '#a855f7')),
+            transparent: true, opacity: 0, side: T.DoubleSide, depthWrite: false, depthTest: false,
+            blending: T.AdditiveBlending, toneMapped: false,
+          })
+          const mesh = new T.Mesh(geo, mat)
+          mesh.frustumCulled = false
+          stage.scene.add(mesh)
+          this.rings.push({ mesh: mesh, geo: geo, mat: mat, delay: j * 0.14 })
+        }
+      }
+      if (params.flare !== false) {
+        const cv = new OffscreenCanvas(256, 256)
+        const ctx = cv.getContext('2d')
+        const grad = ctx.createRadialGradient(128, 128, 0, 128, 128, 128)
+        const c0 = hexRgb(params.accent), c1 = hexRgb(params.accent2)
+        const rgba = function (c, a) { return 'rgba(' + Math.round(c[0] * 255) + ',' + Math.round(c[1] * 255) + ',' + Math.round(c[2] * 255) + ',' + a + ')' }
+        grad.addColorStop(0, rgba([1, 1, 1], 1))
+        grad.addColorStop(0.22, rgba(c0, 0.85))
+        grad.addColorStop(0.55, rgba(c1, 0.25))
+        grad.addColorStop(1, rgba(c1, 0))
+        ctx.fillStyle = grad
+        ctx.fillRect(0, 0, 256, 256)
+        const tex = new T.CanvasTexture(cv)
+        if ('SRGBColorSpace' in T) tex.colorSpace = T.SRGBColorSpace
+        tex.needsUpdate = true
+        const geo = new T.PlaneGeometry(2.4, 2.4)
+        const mat = new T.MeshBasicMaterial({
+          map: tex, transparent: true, opacity: 0, depthWrite: false, depthTest: false,
+          blending: T.AdditiveBlending, toneMapped: false,
+        })
+        const mesh = new T.Mesh(geo, mat)
+        mesh.frustumCulled = false
+        stage.scene.add(mesh)
+        this.flare = { mesh: mesh, geo: geo, mat: mat, tex: tex }
+      }
+    },
+    renderFrame(time) {
+      const t = Math.max(0, time)
+      const p = this.kit.pos, seeds = this.seeds
+      const prog = clampNum(t / this.dur, 0, 1, 0)
+      const growth = 1 - Math.exp(-4.6 * prog)
+      for (let i = 0; i < seeds.length; i++) {
+        const s = seeds[i]
+        const r = growth * s.dist * 2.25
+        const spark = 1 + Math.sin(t * 8 + s.phase) * 0.03
+        p[i * 3] = s.dx * r * spark
+        p[i * 3 + 1] = s.dy * r * spark
+        p[i * 3 + 2] = s.dz * r * spark
+      }
+      this.kit.geo.attributes.position.needsUpdate = true
+      this.kit.mat.uniforms.uAlpha.value = clampNum(1 - Math.max(0, prog - 0.72) / 0.28, 0, 1, 1)
+      for (let j = 0; j < this.rings.length; j++) {
+        const ring = this.rings[j]
+        const rp = clampNum((t - ring.delay) / (this.dur * 0.85), 0, 1, 0)
+        const ease = 1 - Math.pow(1 - rp, 2.4)
+        ring.mesh.scale.setScalar(0.18 + 3.5 * ease)
+        ring.mesh.rotation.z = j * 0.65 + t * 0.18
+        ring.mat.opacity = (1 - rp) * (1 - rp) * 0.85
+      }
+      if (this.flare) {
+        const flash = Math.exp(-t * 5.2 / Math.max(0.4, this.dur * 0.45))
+        this.flare.mesh.scale.setScalar(0.75 + (1 - flash) * 0.95)
+        this.flare.mat.opacity = flash * 0.95
+      }
+      const fit = Math.max(0.45, Math.min(1, this.stage.aspect / 1.1))
+      this.stage.camera.position.set(0, 0, 5.8 * (1 + 0.08 * growth) / fit)
+      this.stage.camera.lookAt(0, 0, 0)
+      this.stage.renderer.render(this.stage.scene, this.stage.camera)
+    },
+    dispose() {
+      if (this.kit) { this.kit.geo.dispose(); this.kit.mat.dispose() }
+      for (const ring of this.rings ?? []) { ring.geo.dispose(); ring.mat.dispose() }
+      if (this.flare) { this.flare.geo.dispose(); this.flare.mat.dispose(); this.flare.tex.dispose() }
+      this.stage?.renderer?.dispose?.()
+      this.kit = null; this.stage = null; this.rings = []; this.flare = null
+    },
+  })
+})()
+`
+
+const PARTICLE_TEXT_CODE = PARTICLE_BASE + `
+  window.CraftMotion.define({
+    async mount(host, params) {
+      const T = host.THREE ?? (typeof THREE !== 'undefined' ? THREE : null)
+      if (!T) throw new Error('timeline-three.js is missing')
+      const family = host.fontFamily
+      if (!family) throw new Error('project font is not loaded for this motion component')
+      this.params = params
+      const text = String(params.text ?? 'CRAFT').trim() || 'CRAFT'
+      const subline = String(params.subline ?? '').trim()
+      this.count = Math.round(clampNum(params.count, 4000, 60000, 24000))
+      this.dur = clampNum(params.duration, 0.5, 10, 4)
+      const cw = 1200, ch = 600, maxW = cw * 0.86
+      const cv = new OffscreenCanvas(cw, ch)
+      const ctx = cv.getContext('2d')
+      ctx.clearRect(0, 0, cw, ch)
+      ctx.fillStyle = '#fff'
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      let fs = 260
+      ctx.font = '800 ' + fs + 'px ' + family
+      const mm = ctx.measureText(text)
+      if (mm.width > maxW) { fs = Math.max(80, Math.floor(fs * maxW / mm.width)); ctx.font = '800 ' + fs + 'px ' + family }
+      ctx.fillText(text, cw / 2, subline ? ch * 0.43 : ch * 0.5, maxW)
+      if (subline) {
+        let sfs = 92
+        ctx.font = '600 ' + sfs + 'px ' + family
+        const sm = ctx.measureText(subline)
+        if (sm.width > maxW * 0.9) { sfs = Math.max(36, Math.floor(sfs * maxW * 0.9 / sm.width)); ctx.font = '600 ' + sfs + 'px ' + family }
+        ctx.globalAlpha = 0.85
+        ctx.fillText(subline, cw / 2, ch * 0.72, maxW * 0.9)
+      }
+      const data = ctx.getImageData(0, 0, cw, ch).data
+      const pts = []
+      const step = 2
+      for (let y = 0; y < ch; y += step) {
+        for (let x = 0; x < cw; x += step) {
+          if (data[(y * cw + x) * 4 + 3] > 70) pts.push([(x / cw) * 2 - 1, -((y / ch) * 2 - 1)])
+        }
+      }
+      if (pts.length === 0) {
+        for (let i = 0; i < 400; i++) {
+          const a = i / 400 * Math.PI * 2
+          pts.push([Math.cos(a) * 0.8, Math.sin(a) * 0.4])
+        }
+      }
+      const rng = rngOf((Number(host.seed) || 0) * 668265263 + 0x1d3a)
+      const ca = hexRgb(params.accent), cb = hexRgb(params.accent2)
+      const stage = makeStage(T, host)
+      const kit = makeKit(T, host, this.count)
+      const seeds = []
+      for (let i = 0; i < this.count; i++) {
+        const pick = pts[Math.floor(rng() * pts.length)]
+        const tx = pick[0] * 1.78 + (rng() - 0.5) * 0.028
+        const ty = pick[1] * 0.92 + (rng() - 0.5) * 0.028
+        const tz = (rng() - 0.5) * 0.2
+        const su = rng() * 2 - 1, sth = rng() * Math.PI * 2
+        const srad = Math.sqrt(Math.max(0, 1 - su * su))
+        const sdist = 2.3 + rng() * 2.5
+        const sx = Math.cos(sth) * srad * sdist
+        const sy = su * sdist
+        const sz = Math.sin(sth) * srad * sdist
+        const phase = rng() * Math.PI * 2
+        const delay = rng() * 0.55
+        const tw = rng()
+        const c = mixRgb(ca, cb, clampNum((tx + 1.8) / 3.6 * 0.7 + rng() * 0.3, 0, 1, 0.4))
+        kit.col[i * 3] = c[0]; kit.col[i * 3 + 1] = c[1]; kit.col[i * 3 + 2] = c[2]
+        kit.siz[i] = 0.65 + tw * 1.05
+        seeds.push({ tx: tx, ty: ty, tz: tz, sx: sx, sy: sy, sz: sz, phase: phase, delay: delay })
+      }
+      kit.geo.attributes.aColor.needsUpdate = true
+      kit.geo.attributes.aSize.needsUpdate = true
+      stage.scene.add(kit.points)
+      this.kit = kit; this.stage = stage; this.seeds = seeds
+      const tan = Math.tan(20 * Math.PI / 180)
+      this.baseZ = Math.max(3.8, 3.6 / (0.78 * 2 * tan * Math.max(0.2, stage.aspect)))
+    },
+    renderFrame(time) {
+      const t = Math.max(0, time)
+      const p = this.kit.pos, seeds = this.seeds
+      const enterDur = Math.min(1.4, Math.max(0.5, this.dur * 0.4))
+      const exit = clampNum((t - this.dur * 0.84) / Math.max(0.05, this.dur * 0.16), 0, 1, 0)
+      const rotY = Math.sin(t * 0.45) * 0.14 + t * 0.06
+      const cy = Math.cos(rotY), sy = Math.sin(rotY)
+      for (let i = 0; i < seeds.length; i++) {
+        const s = seeds[i]
+        const k = clampNum((t - s.delay) / (enterDur * 0.82), 0, 1, 0)
+        const e = 1 - Math.pow(1 - k, 3)
+        const wob = Math.sin(t * 1.25 + s.phase) * 0.03
+        const br = 1 + Math.sin(t * 1.8 + s.phase * 0.5) * 0.015
+        const tx = (s.tx * cy + s.tz * sy) * br
+        const ty = s.ty * br + wob
+        const tz = (-s.tx * sy + s.tz * cy) * br
+        let x = s.sx + (tx - s.sx) * e + Math.sin(t * 1.1 + s.phase) * 0.025 * (1 - e)
+        let y = s.sy + (ty - s.sy) * e + Math.cos(t * 1.3 + s.phase) * 0.025 * (1 - e)
+        let z = s.sz + (tz - s.sz) * e
+        if (exit > 0) {
+          const push = 1 + exit * 1.3
+          x *= push; y *= push; z *= push
+        }
+        p[i * 3] = x; p[i * 3 + 1] = y; p[i * 3 + 2] = z
+      }
+      this.kit.geo.attributes.position.needsUpdate = true
+      this.kit.mat.uniforms.uAlpha.value = clampNum((t - 0.05) / 0.25, 0, 1, 1) * (1 - exit)
+      const fit = Math.min(1, 0.95 + 0.05 * clampNum(t / Math.max(0.1, this.dur), 0, 1, 0))
+      this.stage.camera.position.set(0, 0, this.baseZ * fit)
+      this.stage.camera.lookAt(0, 0, 0)
+      this.stage.renderer.render(this.stage.scene, this.stage.camera)
+    },
+    dispose() {
+      if (this.kit) { this.kit.geo.dispose(); this.kit.mat.dispose() }
+      this.stage?.renderer?.dispose?.()
+      this.kit = null; this.stage = null
+    },
+  })
+})()
+`
+
 const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/album-card': { manifest: ALBUM_CARD_MANIFEST, code: ALBUM_CARD_CODE },
   'builtin/annotation-callout': { manifest: ANNOTATION_CALLOUT_MANIFEST, code: ANNOTATION_CALLOUT_CODE },
@@ -8117,6 +8689,10 @@ const BUILTIN_SOURCES: Record<string, MotionComponentSource> = {
   'builtin/logo-reveal-3d': { manifest: LOGO_REVEAL_3D_MANIFEST, code: LOGO_REVEAL_3D_CODE },
   'builtin/lower-third': { manifest: LOWER_THIRD_MANIFEST, code: LOWER_THIRD_CODE },
   'builtin/neon-flicker-title': { manifest: NEON_FLICKER_TITLE_MANIFEST, code: NEON_FLICKER_TITLE_CODE },
+  'builtin/particle-burst': { manifest: PARTICLE_BURST_MANIFEST, code: PARTICLE_BURST_CODE },
+  'builtin/particle-galaxy': { manifest: PARTICLE_GALAXY_MANIFEST, code: PARTICLE_GALAXY_CODE },
+  'builtin/particle-morph': { manifest: PARTICLE_MORPH_MANIFEST, code: PARTICLE_MORPH_CODE },
+  'builtin/particle-text': { manifest: PARTICLE_TEXT_MANIFEST, code: PARTICLE_TEXT_CODE },
   'builtin/photo-card-3d': { manifest: PHOTO_CARD_3D_MANIFEST, code: PHOTO_CARD_3D_CODE },
   'builtin/photo-wall': { manifest: PHOTO_WALL_MANIFEST, code: PHOTO_WALL_CODE },
   'builtin/previz-shot': { manifest: PREVIZ_SHOT_MANIFEST, code: PREVIZ_SHOT_CODE },

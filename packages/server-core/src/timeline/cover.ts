@@ -66,6 +66,10 @@ function readMotionManifests(bundleDir: string): ReturnType<typeof builtinMotion
 function readMotionSources(bundleDir: string): Record<string, MotionComponentSource> {
   const sources: Record<string, MotionComponentSource> = {}
   const manifests = readMotionManifests(bundleDir)
+  const sep = bundleDir.includes('\\') ? '\\' : '/'
+  const root = bundleDir.replace(/[\\/]+$/, '')
+  const assetBaseOf = (folder: string): string =>
+    `craft-local://media/?path=${encodeURIComponent(`${folder.replace(/[\\/]+$/, '')}${sep}`)}`
   let threeCode: string | undefined
   try {
     const threePath = join(bundleDir, 'timeline-three.js')
@@ -76,7 +80,11 @@ function readMotionSources(bundleDir: string): Record<string, MotionComponentSou
   for (const [id, manifest] of Object.entries(manifests)) {
     const builtin = builtinMotionSource(id)
     if (builtin) {
-      sources[id] = { ...builtin, ...(manifest.three === true && threeCode ? { threeCode } : {}) }
+      sources[id] = {
+        ...builtin,
+        assetBase: assetBaseOf(root),
+        ...(manifest.three === true && threeCode ? { threeCode } : {}),
+      }
       continue
     }
     try {
@@ -84,6 +92,7 @@ function readMotionSources(bundleDir: string): Record<string, MotionComponentSou
       sources[id] = {
         manifest,
         code,
+        assetBase: assetBaseOf(join(root, 'templates', id)),
         ...(manifest.three === true && threeCode ? { threeCode } : {}),
       }
     } catch {

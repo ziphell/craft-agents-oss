@@ -741,7 +741,7 @@ function defaultTrackIndex(tracks: readonly EditTrack[], kind: TrackKind): numbe
 export const addTrack = (
   doc: EditDocument,
   kind: TrackKind,
-  options: { language?: string; style?: TextStyle } = {},
+  options: { language?: string; style?: TextStyle; index?: number } = {},
 ): EditDocument => {
   const used = new Set(doc.tracks.map((track) => track.id))
   let index = doc.tracks.filter((track) => track.kind === kind).length + 1
@@ -753,7 +753,11 @@ export const addTrack = (
   const language = options.language?.trim()
   const style = options.style && Object.keys(options.style).length > 0 ? options.style : undefined
   const tracks = [...doc.tracks]
-  tracks.splice(defaultTrackIndex(doc.tracks, kind), 0, {
+  const at =
+    options.index === undefined
+      ? defaultTrackIndex(doc.tracks, kind)
+      : Math.min(tracks.length, Math.max(0, Math.round(options.index)))
+  tracks.splice(at, 0, {
     id,
     kind,
     clips: [],
@@ -1553,7 +1557,13 @@ export const addClip = (
     fadeOut?: number
   },
 ): EditDocument => {
-  const track = doc.tracks.find((candidate) => candidate.id === (input.trackId ?? primaryTrack(doc).id)) ?? primaryTrack(doc)
+  // A timeline may have no video track at all (an empty picture lane can be removed); a clip still
+  // needs a lane, so a video track appears rather than the call landing on a graphics/audio lane.
+  const chosen = input.trackId
+    ? doc.tracks.find((candidate) => candidate.id === input.trackId) ?? primaryTrack(doc)
+    : doc.tracks.find((candidate) => candidate.kind === 'video')
+  const withLane = chosen ? doc : addTrack(doc, 'video')
+  const track = chosen ?? primaryTrack(withLane)
   const fadeIn = Math.max(0, input.fadeIn ?? 0)
   const fadeOut = Math.max(0, input.fadeOut ?? 0)
   const clip: EditClip = {
@@ -1567,8 +1577,8 @@ export const addClip = (
     ...(fadeIn > 0 || fadeOut > 0 ? { fade: { fadeIn, fadeOut } } : {}),
   }
   return {
-    ...doc,
-    tracks: doc.tracks.map((candidate) =>
+    ...withLane,
+    tracks: withLane.tracks.map((candidate) =>
       candidate.id === track.id ? { ...candidate, clips: [...candidate.clips, clip] } : candidate,
     ),
   }
