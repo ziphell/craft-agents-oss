@@ -11,7 +11,7 @@
  */
 
 import { describe, expect, it } from 'bun:test'
-import { buildSamplerScript, frameFileName, type VideoSampleOptions } from '../sampler-script.ts'
+import { buildSamplerScript, decodeSamplerReply, frameFileName, type VideoSampleOptions } from '../sampler-script.ts'
 
 function options(mode: 'timeline' | 'changes', maxFrames: number): VideoSampleOptions {
   return { mode, everyMs: 1_000, maxFrames, changeThreshold: 0.01, fromMs: 0 }
@@ -54,5 +54,63 @@ describe('the sampler script', () => {
   it('names frames so a plain ls is already in order', () => {
     expect(frameFileName(1)).toBe('frame-0001.jpg')
     expect(frameFileName(12)).toBe('frame-0012.jpg')
+  })
+
+  it('has an analyze branch that measures rather than encodes frames', () => {
+    const script = buildSamplerScript('blob:x', {
+      mode: 'analyze',
+      everyMs: 167,
+      maxFrames: 600,
+      maxEdge: 256,
+    })
+
+    expect(script).toContain("=== 'analyze'")
+    expect(script).toContain('const threshold = 0.3')
+    expect(script).toContain('motion: {')
+    expect(script).toContain('frames: [],')
+  })
+
+  it('decodes exact moments when timesMs is given', () => {
+    const script = buildSamplerScript('blob:x', {
+      mode: 'timeline',
+      everyMs: 1_000,
+      maxFrames: 12,
+      timesMs: [0, 4_800, 5_400, 30_667],
+    })
+
+    expect(script).toContain('const explicitTimes = [0,4800,5400,30667]')
+  })
+
+  it('classifies the page measurements into cuts and motion peaks when decoding', () => {
+    const sampled = decodeSamplerReply({
+      durationMs: 4_000,
+      width: 100,
+      height: 100,
+      truncated: false,
+      frames: [],
+      motion: {
+        durationMs: 4_000,
+        requestedFps: 6,
+        sampleFps: 6,
+        threshold: 0.35,
+        truncated: false,
+        samples: [
+          { tMs: 1_833, brightness: 0.4 },
+          { tMs: 2_000, brightness: 0.4 },
+          { tMs: 2_167, brightness: 0.4 },
+          { tMs: 2_334, brightness: 0.4 },
+        ],
+        steps: [
+          { fromMs: 1_833, toMs: 2_000, dtMs: 167, mad: 0.006, hist: 0.01, ssim: 0.99, aligned: 0.9 },
+          { fromMs: 2_000, toMs: 2_167, dtMs: 167, mad: 0.22, hist: 0.45, ssim: 0.4, aligned: 0.9 },
+          { fromMs: 2_167, toMs: 2_334, dtMs: 167, mad: 0.006, hist: 0.01, ssim: 0.99, aligned: 0.9 },
+        ],
+      },
+    })
+
+    expect(sampled.frames).toEqual([])
+    expect(sampled.analysis?.cuts).toHaveLength(1)
+    expect(sampled.analysis?.cuts[0]!.type).toBe('hard_cut')
+    expect(sampled.analysis?.peaks[0]!.type).toBe('hard_cut')
   })
 })

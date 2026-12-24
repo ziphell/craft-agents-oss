@@ -8,9 +8,9 @@
  * feed words either way. The primitives (`probe` / `frames` / `audio`) stay local; this file is
  * the one place that composes them and spends money.
  *
- * Frames are sampled by movement (`changes`), not on a fixed interval: an omni model's value is
- * its native ear, so the picture side is ours to spend well — dense where something happened,
- * sparse where nothing did.
+ * Frames are sampled locally (`timeline` uniform, `changes` movement-based, `auto` picking between
+ * them). There is no coupling to `recording_tool`: a caller that wants measured cuts or motion
+ * peaks calls `recording_tool analyze` itself and asks this door about the moments it found.
  */
 
 import { join } from 'node:path'
@@ -48,11 +48,10 @@ export type UnderstandMode =
 /**
  * How frames are picked out of a recording.
  *
- * `auto` is uniform on a clip under a minute — predictable coverage, and there is nothing to
- * optimise — and movement-based above it. `changes` keeps only movement — right for screen
- * recordings and sparse events, and it may skip a drift too slow to cross the threshold.
- * `timeline` samples uniformly, right when pacing matters (sport, dance, animation) or when a
- * slowly changing scene would be under-sampled. Either way the first and last frames are kept.
+ * `auto` is uniform on a clip under a minute and movement-based above it. `changes` keeps only what
+ * moved — frame selection, not cut detection; use `recording_tool analyze` for measured cuts — and
+ * may skip a drift too slow to cross the threshold. `timeline` samples uniformly, right when pacing
+ * matters (sport, dance, animation). Either way the first and last frames are kept.
  */
 export type UnderstandSampling = 'auto' | 'changes' | 'timeline'
 
@@ -66,6 +65,8 @@ const DEFAULT_FRAMES = 4
 const MAX_FRAMES = 12
 export const DEFAULT_UNDERSTAND_FRAMES = DEFAULT_FRAMES
 export const MAX_UNDERSTAND_FRAMES = MAX_FRAMES
+
+
 
 /**
  * Frames when the caller names none: one per 15 seconds, never fewer than four nor more than the
@@ -271,6 +272,8 @@ interface CachedRecordingInput {
   audioDurationMs?: number
   /** Raw MP3 bytes, only when the route sends the soundtrack. */
   audio?: { format: 'mp3'; data: string }
+  /** Why fewer frames than the asked cadence were sampled, when that happened. */
+  samplingNote?: string
 }
 
 interface CachedImagesInput {
@@ -292,6 +295,7 @@ interface PreparedRecording {
   hasAudio: boolean
   audioDurationMs?: number
   audioBytes?: Uint8Array
+  samplingNote?: string
 }
 
 /** The masking/locality decisions shared by route selection and the cache key. */
@@ -368,6 +372,7 @@ function isCachedRecordingInput(value: unknown): value is CachedRecordingInput {
   if (typeof entry.framesDropped !== 'number' || !Array.isArray(entry.frames)) return false
   if (!entry.frames.every(isCachedFrame)) return false
   if (entry.audioDurationMs !== undefined && typeof entry.audioDurationMs !== 'number') return false
+  if (entry.samplingNote !== undefined && typeof entry.samplingNote !== 'string') return false
   if (entry.audio !== undefined) {
     if (!entry.audio || typeof entry.audio !== 'object') return false
     if (entry.audio.format !== 'mp3' || typeof entry.audio.data !== 'string') return false
@@ -433,7 +438,7 @@ function recordingCacheKey(
   const stamp = fileStamp(options.path)
   if (stamp === undefined) return undefined
   return cacheDigest([
-    'understand/recording/v1',
+    'understand/recording/v3',
     options.sessionId,
     options.path,
     stamp,
@@ -491,6 +496,7 @@ function cacheEntryForRecording(prepared: PreparedRecording): CachedRecordingInp
     ...(prepared.audioBytes
       ? { audio: { format: 'mp3' as const, data: Buffer.from(prepared.audioBytes).toString('base64') } }
       : {}),
+    ...(prepared.samplingNote ? { samplingNote: prepared.samplingNote } : {}),
   }
 }
 
@@ -507,6 +513,7 @@ function restorePreparedRecording(entry: CachedRecordingInput): PreparedRecordin
     hasAudio: entry.hasAudio,
     ...(entry.audioDurationMs !== undefined ? { audioDurationMs: entry.audioDurationMs } : {}),
     ...(entry.audio ? { audioBytes: Buffer.from(entry.audio.data, 'base64') } : {}),
+    ...(entry.samplingNote ? { samplingNote: entry.samplingNote } : {}),
   }
 }
 
@@ -1101,6 +1108,8 @@ async function prepareRecording(
 
   let frames: Frame[] = []
   let framesDropped = 0
+  let samplingNote: string | undefined
+
   /** An even spread over the whole span; at `fps` and capped at the frame ceiling when asked. */
   const sampleTimeline = () => {
     const fps = options.fps === undefined ? undefined : Math.min(10, Math.max(0.1, options.fps))
@@ -1117,10 +1126,8 @@ async function prepareRecording(
   }
   const loadFrames = async (): Promise<Frame[]> => {
     if (!frames.length && frameCount > 0) {
-      // The person chose the sampler: `timeline` is uniform, `changes` is movement only (no
-      // fallback — an explicit choice is never silently replaced). `auto` is uniform on a clip
-      // under a minute, where predictable coverage costs nothing, and movement above it, where
-      // a long recording has too many static stretches to spend a frame on.
+      // `timeline` is uniform, `changes` is movement-only frame selection (not cut detection).
+      // `auto` is uniform on a clip under a minute and movement-based above it.
       const shortClip = windowMs < 60_000
       const chosen = options.sampling ?? (shortClip ? 'timeline' : 'auto')
       let sampled
@@ -1142,7 +1149,9 @@ async function prepareRecording(
       }
 
       // The opening and closing shots are the ones most often asked about, and a stride rarely
-      // lands exactly on the end: take them first, then fill with what sampling found.
+      // lands exactly on the end: take them first, then fill with what sampling found. The ends
+      // are kept even when the sampler already used the whole ceiling — appending them and then
+      // slicing the tail off used to lose the closing frame.
       let raw = sampled.frames
       if (frameCount >= 2) {
         try {
@@ -1157,17 +1166,29 @@ async function prepareRecording(
             last: true,
           })
           const close = (a: number, b: number): boolean => Math.abs(a - b) < 500
-          const merged = [...ends.frames]
+          const next = [...ends.frames]
           for (const frame of raw) {
-            if (!merged.some((kept) => close(kept.offsetMs, frame.offsetMs))) merged.push(frame)
+            if (next.length >= frameCount) break
+            if (!next.some((kept) => close(kept.offsetMs, frame.offsetMs))) next.push(frame)
           }
-          merged.sort((a, b) => a.offsetMs - b.offsetMs)
-          raw = merged
+          next.sort((a, b) => a.offsetMs - b.offsetMs)
+          raw = next
         } catch {
           // The two ends are a nicety; a sampler that cannot reach them is not a failed answer.
         }
       }
       raw = raw.slice(0, frameCount)
+
+      if (options.fps !== undefined) {
+        const rate = Math.min(10, Math.max(0.1, options.fps))
+        const requested = Math.max(1, Math.ceil((windowMs / 1000) * rate))
+        if (requested > frameCount) {
+          samplingNote =
+            `requested ${rate}fps over ${durationText(windowMs)} is ${requested} frames, above this call's ` +
+            `ceiling of ${frameCount} (sampled ${raw.length}); narrow with from/to or raise frames for finer detail`
+        }
+      }
+
       const encoded = await Promise.all(
         raw.map(async (frame): Promise<Frame | null> => {
           const base64 = Buffer.from(frame.bytes).toString('base64')
@@ -1261,6 +1282,7 @@ async function prepareRecording(
         framesDropped,
         hasAudio: audio !== null,
         ...(audio ? { audioDurationMs: audio.durationMs } : {}),
+        ...(samplingNote ? { samplingNote } : {}),
       },
     }
   }
@@ -1278,6 +1300,7 @@ async function prepareRecording(
         framesDropped,
         hasAudio: audio !== null,
         ...(audio ? { audioDurationMs: audio.durationMs, audioBytes: audio.bytes } : {}),
+        ...(samplingNote ? { samplingNote } : {}),
       },
     }
   }
@@ -1329,6 +1352,7 @@ async function prepareRecording(
       framesDropped,
       hasAudio: audio !== null,
       ...(audio ? { audioDurationMs: audio.durationMs } : {}),
+      ...(samplingNote ? { samplingNote } : {}),
     },
   }
 }
@@ -1357,8 +1381,12 @@ async function answerPreparedRecording(
     const facts = [
       ...(prepared.hasAudio && sendsAudio() ? [`heard ${durationText(prepared.audioDurationMs ?? 0)}`] : []),
       ...(prepared.frames.length
-        ? [`looked at ${prepared.frames.length} frame${prepared.frames.length === 1 ? '' : 's'}`]
+        ? [
+            `looked at ${prepared.frames.length} frame${prepared.frames.length === 1 ? '' : 's'} ` +
+              `at ${prepared.frames.map((frame) => `${(frame.offsetMs / 1000).toFixed(1)}s`).join(', ')}`,
+          ]
         : []),
+      ...(prepared.samplingNote ? [prepared.samplingNote] : []),
       // A route that leaves a modality behind says so, so a partial answer is not taken for one
       // about the whole recording.
       ...(prepared.hasAudio && via === 'frames' ? ['sound not used'] : []),

@@ -6244,7 +6244,7 @@ export class SessionManager implements ISessionManager {
             // No browser instance: a recording is decoded by a hidden window, not
             // by the one the session is driving, so this works in a session that
             // has never opened a tab.
-            sampleVideo: async ({ path, out, mode, everyMs, maxFrames, changeThreshold, fromMs, toMs, first, last, maxEdge, probeOnly }) => {
+            sampleVideo: async ({ path, out, mode, everyMs, maxFrames, changeThreshold, fromMs, toMs, first, last, timesMs, maxEdge, probeOnly }) => {
               const extracted = await bpm.extractVideoFrames(path, {
                 mode: mode ?? 'timeline',
                 everyMs: Math.max(100, everyMs ?? 2_000),
@@ -6265,6 +6265,9 @@ export class SessionManager implements ISessionManager {
                 // instead of a scan", so a `false` carries no meaning and is left out.
                 ...(first ? { first: true } : {}),
                 ...(last ? { last: true } : {}),
+                ...(Array.isArray(timesMs) && timesMs.length
+                  ? { timesMs: timesMs.slice(0, 200).map((ms) => Math.max(0, Math.round(ms))) }
+                  : {}),
                 // The ceiling is the format's own (`scale_long`), and it only ever scales down.
                 // **`0` means "no scaling"** (see the command line's own default), so it is passed
                 // on as *absent* rather than clamped up to the smallest edge: `Math.max(16, 0)` is
@@ -6286,6 +6289,7 @@ export class SessionManager implements ISessionManager {
                     bytes: frame.bytes,
                     path: null,
                   })),
+                  ...(extracted.analysis ? { analysis: extracted.analysis } : {}),
                 }
               }
 
@@ -6301,7 +6305,7 @@ export class SessionManager implements ISessionManager {
                 frames.push({ offsetMs: frame.offsetMs, bytes: frame.bytes, path: framePath })
               }
 
-              return { durationMs: extracted.durationMs, viewport: extracted.viewport, truncated: extracted.truncated, frames }
+              return { durationMs: extracted.durationMs, viewport: extracted.viewport, truncated: extracted.truncated, frames, ...(extracted.analysis ? { analysis: extracted.analysis } : {}) }
             },
             // The sound of a recording, written where the caller asked. The decoder owns the
             // decode and the file; this only resolves the two paths the command gave it.

@@ -378,22 +378,29 @@ async function runVideo(argv: string[], probeOnly: boolean): Promise<number> {
   if (!input || input.startsWith('--')) return fail('invalid_argument', `${flag} needs a recording path.`)
   if (!existsSync(input)) return fail('missing_input', `No such file: ${input}`)
 
+  const requestedMode = flagValue(argv, '--mode')
+  const mode = requestedMode === 'changes' ? 'changes' : requestedMode === 'analyze' ? 'analyze' : 'timeline'
   const out = probeOnly ? undefined : flagValue(argv, '--out')
-  if (!probeOnly && !out) {
+  if (!probeOnly && mode !== 'analyze' && !out) {
     return fail('invalid_argument', '--video-frames needs --out <dir> — frames travel as files.')
   }
+  const times = flagValue(argv, '--times')
+    ?.split(',')
+    .map((part) => Number(part.trim()))
+    .filter((value) => Number.isFinite(value))
 
   const renderer = new ChromiumRenderer()
   try {
     const sampled = await renderer.sampleVideo({
       path: resolve(input),
-      mode: flagValue(argv, '--mode') === 'changes' ? 'changes' : 'timeline',
+      mode,
       everyMs: numberFlag(argv, '--every') ?? 1_000,
       maxFrames: numberFlag(argv, '--max') ?? 1_000,
       ...numberOption(argv, '--threshold', 'changeThreshold'),
       ...numberOption(argv, '--from', 'fromMs'),
       ...numberOption(argv, '--to', 'toMs'),
       ...numberOption(argv, '--max-edge', 'maxEdge'),
+      ...(times && times.length ? { timesMs: times } : {}),
       ...(argv.includes('--first') ? { first: true } : {}),
       ...(argv.includes('--last') ? { last: true } : {}),
       ...(probeOnly ? { probeOnly: true } : {}),
@@ -419,6 +426,7 @@ async function runVideo(argv: string[], probeOnly: boolean): Promise<number> {
         height: sampled.viewport?.height ?? null,
         truncated: sampled.truncated,
         frames,
+        ...(sampled.analysis ? { analysis: sampled.analysis } : {}),
       })}\n`,
     )
     return 0
@@ -695,9 +703,10 @@ const HELP = `craft-headless-export — print something, on a host with no edito
   --capture-url <file> --out <dir> [--width n] [--height n] [--scheme light|dark|system] [--json]
                                                                an html page as a PNG, scripting off
   --probe-video <file> [--json]                                a recording's length and picture size
-  --video-frames <file> --out <dir> [--mode timeline|changes] [--every ms] [--max n]
-                 [--threshold r] [--from ms] [--to ms] [--first] [--last] [--max-edge n]
-                                                               frames as numbered JPEGs
+  --video-frames <file> --out <dir> [--mode timeline|changes|analyze] [--every ms] [--max n]
+                 [--threshold r] [--from ms] [--to ms] [--times ms,ms] [--first] [--last]
+                 [--max-edge n]                                frames as numbered JPEGs;
+                                                               analyze needs no --out and prints measured events
   --audio-extract <file> --out <file.wav>                      a recording's sound, 16 kHz mono
   --timeline-export <job.json> --out <path>                       a cut, encoded to mp4 / webm / mp3
   --timeline-snapshot <job.json> --out <path>                     one moment of a cut, as a JPEG

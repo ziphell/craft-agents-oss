@@ -25,6 +25,7 @@ import {
 import { executeUnderstandTool } from '../understand-tool'
 import type { BrowserPaneFns } from '../browser-pane'
 import type { TraceDrillDownEvent } from '../trace-hook'
+import type { MotionAnalysis } from '../../recording/motion-analysis'
 import type { OmniModelRequest } from '../../media/workspace-model'
 
 const WORKSPACE = '/tmp/video-workspace'
@@ -47,6 +48,36 @@ function frames(count: number, withPaths = false) {
   }))
 }
 
+/** The measured events of the reported 30s clip: one transition cut, one fast doorway move. */
+function sampleAnalysis(): MotionAnalysis {
+  const cut = {
+    tMs: 5_100,
+    type: 'transition' as const,
+    score: 0.72,
+    confidence: 0.8,
+    subScores: { mad: 0.1, hist: 0.53, ssim: 0.4, aligned: 0.85 },
+    windowMs: [5_000, 5_500] as [number, number],
+    isCut: true,
+  }
+  const motion = {
+    tMs: 12_000,
+    type: 'fast_camera_move' as const,
+    score: 0.68,
+    confidence: 0.75,
+    subScores: { mad: 0.33, hist: 0.12, ssim: 0.62, aligned: 0.45 },
+    windowMs: [11_700, 12_300] as [number, number],
+    isCut: false,
+  }
+  return {
+    durationMs: 30_667,
+    sampleFps: 6,
+    samples: 184,
+    threshold: 0.35,
+    peaks: [cut, motion],
+    cuts: [cut],
+  }
+}
+
 async function run(command: string | string[], fns: BrowserPaneFns) {
   return executeRecordingToolCommand({
     command,
@@ -63,6 +94,7 @@ describe('recording_tool commands', () => {
     expect(help).toContain('recording_tool — read a recording on this machine')
     expect(help).toContain('probe <path>')
     expect(help).toContain('frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]')
+    expect(help).toContain('analyze <path> [--from <dur>] [--to <dur>] [--fps <n>] [--max-edge <n>] [--threshold <r>] [--max <n>]')
     expect(help).not.toContain('strip-audio')
     // Asking is another door now, and the decoder's help says so.
     expect(help).toContain('understand_tool')
@@ -352,6 +384,71 @@ describe('recording_tool commands', () => {
   it('names frames the way the files are named', () => {
     expect(frameFileName(1)).toBe('frame-0001.jpg')
     expect(frameFileName(12)).toBe('frame-0012.jpg')
+  })
+
+  it('analyze measures picture change locally and prints JSON', async () => {
+    const seen: Array<Record<string, unknown>> = []
+    const measured = sampleAnalysis()
+    const fns = stubFns(async (args) => {
+      seen.push(args)
+      return {
+        durationMs: 30_667,
+        viewport: { width: 768, height: 1344 },
+        truncated: false,
+        frames: [],
+        analysis: measured,
+      }
+    })
+
+    const result = await run(
+      'analyze demo.mp4 --from 4s --to 6.5s --fps 8 --max-edge 320 --threshold 0.5 --max 300',
+      fns,
+    )
+
+    expect(seen[0]).toMatchObject({
+      mode: 'analyze',
+      everyMs: 125,
+      fromMs: 4_000,
+      toMs: 6_500,
+      maxEdge: 320,
+      changeThreshold: 0.5,
+      maxFrames: 300,
+    })
+    const parsed = JSON.parse(result.output) as MotionAnalysis
+    expect(parsed.cuts).toHaveLength(1)
+    expect(parsed.cuts[0]!.type).toBe('transition')
+    expect(parsed.peaks.map((peak) => peak.type)).toEqual(['transition', 'fast_camera_move'])
+  })
+
+  it('analyze defaults to 5 fps (0.2s per sample), a 256px edge and the whole recording', async () => {
+    const seen: Array<Record<string, unknown>> = []
+    const fns = stubFns(async (args) => {
+      seen.push(args)
+      return { durationMs: 30_667, truncated: false, frames: [], analysis: sampleAnalysis() }
+    })
+
+    await run('analyze demo.mp4', fns)
+
+    expect(seen[0]).toMatchObject({ mode: 'analyze', everyMs: 200, maxEdge: 256, fromMs: 0 })
+    expect(seen[0]!.toMs).toBeUndefined()
+    expect(seen[0]!.maxFrames).toBe(600)
+  })
+
+  it('analyze accepts hour-long windows and fractional fps', async () => {
+    const seen: Array<Record<string, unknown>> = []
+    const fns = stubFns(async (args) => {
+      seen.push(args)
+      return { durationMs: 2 * 3_600_000, truncated: false, frames: [], analysis: sampleAnalysis() }
+    })
+
+    await run('analyze demo.mp4 --from 20m --to 1h --fps 0.5', fns)
+
+    expect(seen[0]).toMatchObject({
+      mode: 'analyze',
+      fromMs: 1_200_000,
+      toMs: 3_600_000,
+      everyMs: 2_000,
+    })
   })
 
   it('rejects retired audio/strip-audio verbs', async () => {
@@ -1239,10 +1336,10 @@ describe('understand_tool', () => {
       prompt: 'What was decided?',
       capabilities: CAPABILITIES,
       fns: {
-        sampleVideo: (async (args: { probeOnly?: boolean; maxFrames?: number }) =>
+        sampleVideo: (async (args: { probeOnly?: boolean; mode?: string; maxFrames?: number }) =>
           args.probeOnly
             ? { durationMs: 5 * 60_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
-            : (ceilings.push(args.maxFrames ?? 0),
+            : ((args.mode === 'analyze' ? undefined : ceilings.push(args.maxFrames ?? 0)),
               {
                 durationMs: 5 * 60_000,
                 viewport: { width: 1280, height: 720 },
@@ -1545,6 +1642,100 @@ describe('understand_tool', () => {
 
     expect(result.output).toContain('30 分钟音频上限')
     expect(result.output).toContain('阿里云百炼')
+  })
+
+  it('says when the asked fps exceeds the frame ceiling, and samples only the window', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const seen: OmniModelRequest[] = []
+    const result = await understandMedia({
+      path: '/tmp/window.mp4',
+      prompt: 'What happens between 4 and 6 seconds?',
+      mode: 'frames',
+      from: 4,
+      to: 6,
+      fps: 8,
+      frames: 6,
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: Record<string, unknown>) => {
+          calls.push(args)
+          if (args.probeOnly) {
+            return { durationMs: 30_667, viewport: { width: 768, height: 1344 }, truncated: false, frames: [] }
+          }
+          return {
+            durationMs: 30_667,
+            viewport: { width: 768, height: 1344 },
+            truncated: false,
+            frames: frames(3).map((frame) => ({ ...frame, offsetMs: args.fromMs ? frame.offsetMs + 4_000 : frame.offsetMs })),
+          }
+        }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
+        },
+      },
+      ask: async (request) => {
+        seen.push(request)
+        return { ok: true, text: 'A cut.', model: 'omni-1' }
+      },
+    })
+
+    expect(calls.find((call) => !call.probeOnly)).toMatchObject({ mode: 'timeline', fromMs: 4_000, toMs: 6_000, everyMs: 125 })
+    expect(seen[0]!.instruction).toContain('This question covers 4s–6s of it.')
+    expect(result.output).toContain('requested 8fps over 2s is 16 frames')
+    expect(result.output).toContain('ceiling of 6')
+  })
+
+  it('keeps the closing frame when the sampler already used the whole ceiling', async () => {
+    const seen: OmniModelRequest[] = []
+    await understandMedia({
+      path: '/tmp/four.mp4',
+      prompt: 'What happens?',
+      mode: 'frames',
+      frames: 4,
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: Record<string, unknown>) => {
+          if (args.probeOnly) {
+            return { durationMs: 4_000, viewport: { width: 100, height: 100 }, truncated: false, frames: [] }
+          }
+          if (args.mode === 'analyze') {
+            return { durationMs: 4_000, viewport: { width: 100, height: 100 }, truncated: false, frames: [] }
+          }
+          if (args.first === true) {
+            return {
+              durationMs: 4_000,
+              viewport: { width: 100, height: 100 },
+              truncated: false,
+              frames: [
+                { offsetMs: 0, bytes: new Uint8Array([1]), path: null },
+                { offsetMs: 4_000, bytes: new Uint8Array([2]), path: null },
+              ],
+            }
+          }
+          return {
+            durationMs: 4_000,
+            viewport: { width: 100, height: 100 },
+            truncated: false,
+            frames: [
+              { offsetMs: 0, bytes: new Uint8Array([1]), path: null },
+              { offsetMs: 1_000, bytes: new Uint8Array([3]), path: null },
+              { offsetMs: 2_000, bytes: new Uint8Array([4]), path: null },
+              { offsetMs: 3_000, bytes: new Uint8Array([5]), path: null },
+            ],
+          }
+        }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
+        },
+      },
+      ask: async (request) => {
+        seen.push(request)
+        return { ok: true, text: 'ok', model: 'omni-1' }
+      },
+    })
+
+    const offsets = seen[0]!.images!.map((image) => (typeof image === 'string' ? null : image.atMs))
+    expect(offsets).toEqual([0, 1_000, 2_000, 4_000])
   })
 })
 

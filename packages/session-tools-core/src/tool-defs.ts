@@ -315,7 +315,7 @@ export const UnderstandToolSchema = z.object({
   sampling: z.enum(['auto', 'changes', 'timeline']).optional()
     .describe(
       'How frames are picked. auto (default): uniform on clips under a minute, movement-based above it. ' +
-        'changes: movement only — screen recordings, slide changes, sparse events (may skip a slow drift). ' +
+        'changes: movement-only frame selection (not cut detection; may skip a slow drift). ' +
         'timeline: uniform — pacing matters (sport, dance, animation) or the scene changes too slowly. ' +
         'The opening and closing frames are always included.',
     ),
@@ -935,7 +935,9 @@ Only mp3 is produced. \`voices [--search <text>] [--language <code>] [--limit <n
 
 \`probe <path>\` — duration and picture size, header only (no frames).
 
-\`frames <path> [--out <dir>] [flags]\` — decode frames. Without \`--out\` they are the reply, as images; with it they are written as \`frame-0001.jpg\`, … and named in the reply. \`--every <dur>\` sets the spacing (default 1s), \`--changes\` keeps only frames that moved (with \`--threshold <0-1>\`), \`--from\` / \`--to\` bound the window (\`--to\` omitted means the end), \`--first\` / \`--last\` pick the two ends instead of a scan, \`--max <n>\` is the ceiling (default 1000; a longer recording is read more coarsely, not cut short), \`--max-edge <n>\` caps the longest edge (default: the recording's own size).
+\`frames <path> [--out <dir>] [flags]\` — decode frames. Without \`--out\` they are the reply, as images; with it they are written as \`frame-0001.jpg\`, … and named in the reply. \`--every <dur>\` sets the spacing (default 1s), \`--changes\` keeps only frames that moved (with \`--threshold <0-1>\`; frame selection, not cut detection), \`--from\` / \`--to\` bound the window (\`--to\` omitted means the end), \`--first\` / \`--last\` pick the two ends instead of a scan, \`--max <n>\` is the ceiling (default 1000; a longer recording is read more coarsely, not cut short), \`--max-edge <n>\` caps the longest edge (default: the recording's own size).
+
+\`analyze <path> [--from <dur>] [--to <dur>] [--fps <0.1-10>] [--max-edge <n>] [--threshold <r>] [--max <n>]\` — measure picture change locally and print JSON: cuts (\`hard_cut\` / \`transition\`) and other peaks (\`fast_camera_move\` / \`flash\`), with scores, confidence, sub-scores and time windows. No model.
 
 The decoder is Chromium's — no ffmpeg. mp4 (H.264), webm and most mov read; HEVC needs a hardware decoder, ProRes not at all.
 
@@ -957,9 +959,9 @@ Times: 2s, 500ms, 1m (bare number = seconds). Compress/crop/re-encode need the h
 
   understand_tool: `Ask a model about a recording or images — video, screen capture, audio, or up to 20 pictures. One call, one subject; for multi-image comparison or arbitrary multimodal subtasks use \`call_llm\`.
 
-\`path\` is the recording (relative paths count from the conversation folder), \`prompt\` the question. The call samples frames and compresses the soundtrack itself, picking a route for this conversation's model by default (frames when it can see, or speech recognition for words) or for the configured multimodal provider, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit for auto. \`sampling\`: auto (default), \`changes\` (movement only) or \`timeline\` (uniform, with \`fps\` 0.1–10). First and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 — or \`"off"\`; \`audio: false\` ignores sound. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
+\`path\` is the recording (relative paths count from the conversation folder), \`prompt\` the question. The call samples frames and compresses the soundtrack itself, picking a route for this conversation's model by default (frames when it can see, or speech recognition for words) or for the configured multimodal provider, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit for auto. \`sampling\`: auto (default), \`changes\` (movement-only frame selection) or \`timeline\` (uniform, with \`fps\` 0.1–10). First and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 — or \`"off"\`; \`audio: false\` ignores sound. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
 
-The answer is text, a short facts line and a thread handle; pass \`thread\` (no \`path\` or media options) for follow-ups or branching — a thread replays the thread up to the request limit. Decoding is Chromium's, so no ffmpeg. Full guide: \`~/.craft-agent/docs/understand-tool.md\`. Frames as files: \`recording_tool frames\`; words alone: \`video_tool extract-audio\` + \`asr_tool transcribe\`.`,
+The answer is text, a short facts line (including actual frame times) and a thread handle; pass \`thread\` (no \`path\` or media options) for follow-ups or branching — a thread replays the thread up to the request limit. Decoding is Chromium's, so no ffmpeg. Full guide: \`~/.craft-agent/docs/understand-tool.md\`. Frames as files: \`recording_tool frames\`; measured cuts/motion peaks: \`recording_tool analyze\`; words alone: \`video_tool extract-audio\` + \`asr_tool transcribe\`.`,
 
 
   html_tool: `Read and change an HTML file the way the editor sees it (one command per call).

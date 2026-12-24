@@ -9,6 +9,7 @@
 
 import type { BrowserTabSummary, PickedElement } from '../protocol/dto.ts';
 import type { DrawioPage } from '../drawio/types.ts';
+import type { MotionAnalysis } from '../recording/motion-analysis.ts';
 
 // ============================================================================
 // Browser Pane Function Interface
@@ -382,11 +383,11 @@ export interface BrowserPaneFns {
     path: string;
     /** Where to write the frames; omitted means "hand them back and write nothing". */
     out?: string;
-    /** `timeline` samples on an interval; `changes` keeps only what moved. */
-    mode?: 'timeline' | 'changes';
-    /** Sampling interval for `timeline`, ms. */
+    /** `timeline` samples on an interval; `changes` keeps only what moved; `analyze` measures change. */
+    mode?: 'timeline' | 'changes' | 'analyze';
+    /** Sampling interval for `timeline` / `analyze`, ms. */
     everyMs?: number;
-    /** Ceiling on frames. */
+    /** Ceiling on frames — or on analysed samples in `analyze` mode. */
     maxFrames?: number;
     /**
      * How much has to change for `changes` mode to keep a frame — `(0, 1]`, smaller keeps more.
@@ -413,6 +414,8 @@ export interface BrowserPaneFns {
      */
     first?: boolean;
     last?: boolean;
+    /** Exact moments to decode, ms — replaces the interval scan. */
+    timesMs?: number[];
     /** Longest edge of each frame, in pixels. Scales down only, aspect preserved. */
     maxEdge?: number;
     /**
@@ -428,6 +431,8 @@ export interface BrowserPaneFns {
     viewport?: { width: number; height: number } | null;
     truncated: boolean;
     frames: SampledVideoFrame[];
+    /** Classified picture-change events, present after a `mode: 'analyze'` read. */
+    analysis?: MotionAnalysis;
   }>;
   /**
    * A recording's sound, as a 16 kHz mono WAV at `out` — `video_tool extract-audio`.

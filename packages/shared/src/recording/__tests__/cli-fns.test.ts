@@ -30,6 +30,14 @@ if (argv.includes('--probe-video')) {
   process.exit(0)
 }
 
+if (argv.includes('--mode') && argv[argv.indexOf('--mode') + 1] === 'analyze') {
+  process.stdout.write(JSON.stringify({
+    command: 'video', status: 'ok', duration_ms: 4000, width: 640, height: 360, truncated: false, frames: [],
+    analysis: { durationMs: 4000, sampleFps: 6, samples: 24, threshold: 0.35, peaks: [], cuts: [] },
+  }) + '\\n')
+  process.exit(0)
+}
+
 const frames = [1, 2].map((index) => {
   const path = join(out, 'frame-000' + index + '.jpg')
   writeFileSync(path, Buffer.from([index, index, index]))
@@ -107,6 +115,19 @@ describe('the CLI decoder', () => {
     await expect(
       failing.sampleVideo({ path: recording, mode: 'timeline', everyMs: 1_000, maxFrames: 1 }),
     ).rejects.toThrow('this browser cannot decode the recording')
+  })
+
+  it('asks for an analysis without --out and returns the classified events', async () => {
+    const result = await fns().sampleVideo({
+      path: recording,
+      mode: 'analyze',
+      everyMs: 167,
+      maxFrames: 600,
+      maxEdge: 256,
+    })
+
+    expect(result.frames).toEqual([])
+    expect(result.analysis).toMatchObject({ durationMs: 4000, sampleFps: 6, cuts: [], peaks: [] })
   })
 
   it('refuses a recording that is not there, without starting a process', async () => {

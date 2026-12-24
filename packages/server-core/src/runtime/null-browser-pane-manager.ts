@@ -130,7 +130,7 @@ export class NullBrowserPaneManager implements IBrowserPaneManager {
   async clearInitScripts(_id: string, _keyPrefix: string): Promise<string[]> { return unavailable('clearInitScripts') }
   async extractVideoFrames(
     _filePath: string,
-    _options: { mode: 'timeline' | 'changes'; everyMs: number; maxFrames: number },
+    _options: { mode: 'timeline' | 'changes' | 'analyze'; everyMs: number; maxFrames: number },
   ): Promise<{
     durationMs: number
     viewport: { width: number; height: number } | null

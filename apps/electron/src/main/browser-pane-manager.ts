@@ -6490,7 +6490,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
   async extractVideoFrames(
     filePath: string,
     options: {
-      mode: 'timeline' | 'changes'
+      mode: 'timeline' | 'changes' | 'analyze'
       everyMs: number
       maxFrames: number
       changeThreshold?: number
@@ -6498,6 +6498,7 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       toMs?: number
       first?: boolean
       last?: boolean
+      timesMs?: number[]
       maxEdge?: number
       probeOnly?: boolean
     },
@@ -10082,7 +10083,19 @@ export class BrowserPaneManager implements IBrowserPaneManager {
       case 'extractVideoFrames': {
         const [filePath, options] = args as [
           string,
-          { mode: 'timeline' | 'changes'; everyMs: number; maxFrames: number },
+          {
+            mode: 'timeline' | 'changes' | 'analyze'
+            everyMs: number
+            maxFrames: number
+            changeThreshold?: number
+            fromMs?: number
+            toMs?: number
+            first?: boolean
+            last?: boolean
+            timesMs?: number[]
+            maxEdge?: number
+            probeOnly?: boolean
+          },
         ]
         return this.extractVideoFrames(filePath, options)
       }

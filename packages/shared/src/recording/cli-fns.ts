@@ -16,6 +16,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { BrowserPaneFns } from '../agent/browser-pane.ts'
+import type { MotionAnalysis } from './motion-analysis.ts'
 import { frameFileName } from './sampler-script.ts'
 
 /** The capabilities `recording_tool` needs — a host can answer them without owning a whole pane. */
@@ -39,6 +40,8 @@ interface RecordingEnvelope {
   height?: number
   truncated?: boolean
   frames?: Array<{ offset_ms: number; path: string }>
+  /** `--video-frames --mode analyze`: the measured events, already classified. */
+  analysis?: MotionAnalysis
   /** `--audio-extract`: where the WAV landed, and what is in it. */
   path?: string
   sample_rate?: number
@@ -60,6 +63,7 @@ export function createRecordingCliFns(options: RecordingCliFnsOptions): Recordin
       toMs,
       first,
       last,
+      timesMs,
       maxEdge,
       probeOnly,
     }) {
@@ -70,6 +74,27 @@ export function createRecordingCliFns(options: RecordingCliFnsOptions): Recordin
       // caller never sees the files.
       if (probeOnly) {
         const envelope = await run(options, ['--probe-video', path], timeoutMs)
+        return resultOf(envelope, null, false)
+      }
+
+      // An analysis returns numbers, not frames: no scratch directory, no files.
+      if (mode === 'analyze') {
+        const envelope = await run(
+          options,
+          [
+            '--video-frames',
+            path,
+            '--mode',
+            'analyze',
+            ...(everyMs !== undefined ? ['--every', String(Math.max(1, Math.round(everyMs)))] : []),
+            ...(maxFrames !== undefined ? ['--max', String(Math.max(1, Math.round(maxFrames)))] : []),
+            ...(changeThreshold !== undefined ? ['--threshold', String(changeThreshold)] : []),
+            ...(fromMs !== undefined ? ['--from', String(Math.max(0, Math.round(fromMs)))] : []),
+            ...(toMs !== undefined ? ['--to', String(Math.max(0, Math.round(toMs)))] : []),
+            ...(maxEdge !== undefined ? ['--max-edge', String(maxEdge)] : []),
+          ],
+          timeoutMs,
+        )
         return resultOf(envelope, null, false)
       }
 
@@ -92,6 +117,9 @@ export function createRecordingCliFns(options: RecordingCliFnsOptions): Recordin
             ...(toMs !== undefined ? ['--to', String(Math.max(0, Math.round(toMs)))] : []),
             ...(first ? ['--first'] : []),
             ...(last ? ['--last'] : []),
+            ...(Array.isArray(timesMs) && timesMs.length
+              ? ['--times', timesMs.map((ms) => Math.max(0, Math.round(ms))).join(',')]
+              : []),
             ...(maxEdge !== undefined ? ['--max-edge', String(maxEdge)] : []),
           ],
           timeoutMs,
@@ -150,6 +178,7 @@ async function resultOf(
         : null,
     truncated: envelope.truncated === true,
     frames,
+    ...(envelope.analysis ? { analysis: envelope.analysis } : {}),
   }
 }
 

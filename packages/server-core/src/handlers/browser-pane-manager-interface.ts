@@ -9,6 +9,7 @@
  */
 
 import type { BrowserInstanceInfo, BrowserTabSummary, PickedElement, TabBelongsTo } from '@craft-agent/shared/protocol'
+import type { MotionAnalysis } from '@craft-agent/shared/recording/motion-analysis'
 import type {
   BrowserFetchedResource,
   BrowserFinishedRecording,
@@ -207,8 +208,8 @@ export interface AccessibilitySnapshot {
 
 /** How a video is sampled. */
 export interface VideoFrameOptions {
-  /** `timeline` samples on an interval; `changes` keeps only what moved. */
-  mode: 'timeline' | 'changes'
+  /** `timeline` samples on an interval; `changes` keeps only what moved; `analyze` measures change. */
+  mode: 'timeline' | 'changes' | 'analyze'
   /** Sampling interval, ms. */
   everyMs: number
   /** Ceiling on frames — a long recording must not become a thousand pictures. */
@@ -227,6 +228,8 @@ export interface VideoFrameOptions {
   /** The first frame of the recording, and/or the last, **and nothing else**. Replaces the scan. */
   first?: boolean
   last?: boolean
+  /** Exact moments to decode, ms — replaces the interval scan. */
+  timesMs?: number[]
   /** Longest edge of the output, in pixels. Scales down only, aspect preserved. */
   maxEdge?: number
 }
@@ -244,6 +247,8 @@ export interface VideoFrameExtractionResult {
   /** True when the ceiling was reached: what came back is a sample of the recording. */
   truncated: boolean
   frames: ExtractedVideoFrame[]
+  /** Classified picture-change events, present after an `analyze` read. */
+  analysis?: MotionAnalysis
 }
 
 /** The sound taken out of a recording: a 16 kHz mono WAV at the path the caller chose. */

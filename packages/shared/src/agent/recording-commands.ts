@@ -15,6 +15,12 @@ import {
   numberOption,
 } from './command-cli.ts';
 import { frameFileName } from '../recording/sampler-script.ts'
+import {
+  analyzeMotion,
+  MOTION_ANALYSIS_DEFAULT_FPS,
+  MOTION_ANALYSIS_DEFAULT_MAX_EDGE,
+  MOTION_ANALYSIS_DEFAULT_MAX_SAMPLES,
+} from '../recording/motion-analysis.ts'
 import { resolveMediaPath } from './media-paths.ts'
 import { durationText } from './media-util.ts'
 import { understandCapabilities } from '../media/workspace-model.ts'
@@ -77,7 +83,7 @@ function thresholdOption(parts: string[]): number | undefined {
   if (!raw.startsWith('--') && Number.isFinite(value) && value > 0 && value <= 1) return value
 
   throw new Error(
-    '--threshold takes a number in (0, 1] — smaller keeps more frames. Example: --changes --threshold 0.05',
+    '--threshold takes a number in (0, 1] — smaller keeps more frames / reports more events. Example: --changes --threshold 0.05',
   )
 }
 
@@ -89,6 +95,29 @@ function thresholdOption(parts: string[]): number | undefined {
  */
 function optionalDurationOption(parts: string[], flag: string): number | undefined {
   return parts.includes(flag) ? durationOption(parts, flag, 0) : undefined
+}
+
+/**
+ * A window bound for `analyze`: recordings can be hours long, so the ten-minute ceiling
+ * `durationOption` applies to sampling intervals would truncate the window. Accepts `h` too.
+ */
+function analyzeWindowOption(parts: string[], flag: string): number | undefined {
+  const at = parts.indexOf(flag)
+  if (at === -1) return undefined
+  const raw = (parts[at + 1] ?? '').trim().toLowerCase()
+  const match = /^(\d+(?:\.\d+)?)(ms|s|m|h)?$/.exec(raw)
+  if (!match) throw new Error(`${flag} needs a duration like 500ms, 30s, 2m or 1h.`)
+  const value = Number(match[1])
+  const unit = match[2] ?? 's'
+  const ms =
+    unit === 'ms'
+      ? value
+      : unit === 's'
+        ? value * 1_000
+        : unit === 'm'
+          ? value * 60_000
+          : value * 3_600_000
+  return Math.max(0, Math.round(ms))
 }
 
 /** A flag's value, or undefined when the flag is absent or carries no value. */
@@ -109,6 +138,9 @@ export function getRecordingToolHelp(): string {
     '        header only, no frames',
     '  frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]',
     '        decode frames: the reply without --out, numbered JPEGs with it',
+    '  analyze <path> [--from <dur>] [--to <dur>] [--fps <n>] [--max-edge <n>] [--threshold <r>] [--max <n>]',
+    '        measure picture change locally and print JSON: cuts (hard_cut / transition) and other',
+    '        peaks (fast_camera_move / flash), with scores, confidence and time windows. No model.',
     '',
     'Extracting or removing sound belongs to video_tool (extract-audio / mute).',
     '',
@@ -130,9 +162,11 @@ export function getRecordingToolHelp(): string {
     'for that many frames is read **more coarsely over the whole of it**, never cut off partway, and',
     'the reply says how far apart the frames came out.',
     '  --every <dur>    how far apart the frames are (500ms, 2s, 1m). Omitted, one second',
-    '  --changes        keep only the frames that moved',
-    '  --threshold <r>  with --changes: how much has to change to keep a frame, a number in (0, 1].',
-    '                   Smaller keeps more. Omitted, the sampler\'s own default.',
+    '  --changes        keep only the frames that moved (frame selection — not cut detection; use',
+    '                   analyze for cuts)',
+    '  --threshold <r>  with --changes: how much has to change to keep a frame; with analyze: the',
+    '                   minimum event score to report. A number in (0, 1]. Smaller keeps/reports',
+    '                   more. Omitted, the sampler\'s own default.',
     '  --from <dur>     start looking here (12s, 1m30s). Omitted, from the beginning.',
     '  --to <dur>       stop looking here. Omitted, to the end.',
     '  --first          the recording\'s first frame — and with --last, just those two.',
@@ -144,10 +178,20 @@ export function getRecordingToolHelp(): string {
     '  --out <dir>      write the frames there as frame-0001.jpg, frame-0002.jpg, … and name the',
     '                   files in the reply. Omitted, nothing is written.',
     '',
+    'analyze reads the window (default: the whole recording; --from/--to accept hours as 1h) at 0.2s per',
+    'sample (5 fps),',
+    'measuring luma difference, HSV histogram distance, structural similarity and global-motion',
+    'alignment between each pair of samples. A single-frame jump with strong colour/structure change',
+    'is a hard_cut; a change spread over several frames is a transition; heavy motion whose colours',
+    'and structure continue (a whip pan, a move through a doorway) is a fast_camera_move — a motion',
+    'peak, not a cut. --fps (0.1–10) sets the analysis rate; the sample ceiling (--max, default 600)',
+    'widens the spacing over long windows and the JSON says so in note.',
+    '',
     'Examples:',
     '  probe demo.mp4',
     '  frames demo.mp4 --first --last --out research/demo',
     '  frames demo.mp4 --out research/demo --every 500ms',
+    '  analyze demo.mp4 --from 4s --to 6.5s --fps 8',
   ].join('\n')
 }
 
@@ -170,7 +214,7 @@ function unknownCommandText(cmd: string): string {
 }
 
 /** What this door answers. Anything else is refused with the sentence above, not thrown. */
-const RECORDING_VERBS = new Set(['probe', 'frames'])
+const RECORDING_VERBS = new Set(['probe', 'frames', 'analyze'])
 
 /**
  * Run one recording command.
@@ -367,6 +411,29 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     }
 
     return { output: lines.join('\n'), appendReleaseHint: false, images }
+  }
+
+  if (cmd === 'analyze') {
+    const path = parts[1]
+    if (!path || path.startsWith('--')) {
+      throw new Error('Which recording? "analyze <path>" — the video to measure picture change in.')
+    }
+
+    const toMs = analyzeWindowOption(parts, '--to')
+    const threshold = thresholdOption(parts)
+    const analysis = await analyzeMotion(fns, {
+      path: resolveInput(path),
+      fps: numberOption(parts, '--fps', MOTION_ANALYSIS_DEFAULT_FPS, 0.1, 10),
+      maxSamples: numberOption(parts, '--max', MOTION_ANALYSIS_DEFAULT_MAX_SAMPLES, 10, 1000),
+      maxEdge: numberOption(parts, '--max-edge', MOTION_ANALYSIS_DEFAULT_MAX_EDGE, 64, 1024),
+      ...(threshold !== undefined ? { threshold } : {}),
+      fromMs: analyzeWindowOption(parts, '--from') ?? 0,
+      ...(toMs !== undefined ? { toMs } : {}),
+    })
+    if (!analysis) {
+      throw new Error('This decoder did not return picture-change measurements.')
+    }
+    return { output: JSON.stringify(analysis, null, 2), appendReleaseHint: false }
   }
 
   return null

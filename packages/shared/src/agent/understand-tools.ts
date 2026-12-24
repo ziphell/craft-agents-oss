@@ -29,7 +29,7 @@ const UnderstandToolShape = {
   sampling: z.enum(['auto', 'changes', 'timeline']).optional()
     .describe(
       'How frames are picked. auto (default): uniform on clips under a minute, movement-based above it. ' +
-        'changes: movement only — screen recordings, slide changes, sparse events (may skip a slow drift). ' +
+        'changes: movement-only frame selection (not cut detection; may skip a slow drift). ' +
         'timeline: uniform — pacing matters (sport, dance, animation) or the scene changes too slowly. ' +
         'The opening and closing frames are always included.',
     ),
