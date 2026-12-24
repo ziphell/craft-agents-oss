@@ -1192,6 +1192,11 @@ export interface ElectronAPI {
    * reading anything.
    */
   checkFilePath(path: string): Promise<PathCheckResult>;
+  /**
+   * The origin a document's own folder is served at, for a preview's `<base>`. Null where this
+   * host cannot serve one (the file is on another machine, or there is no file behind the text).
+   */
+  getHtmlOrigin(path: string): Promise<string | null>;
   /** Read an image file as a size-bounded preview data URL for lightweight thumbnail rendering. */
   readFilePreviewDataUrl(path: string, maxSize?: number): Promise<string>;
   /** Write UTF-8 content to a file. Bounded by this workspace's own folders. */

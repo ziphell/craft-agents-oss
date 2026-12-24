@@ -13,6 +13,7 @@ import type { RpcServer } from '@craft-agent/server-core/transport'
 import type { NativeImage } from 'electron'
 import type { HandlerDeps } from './handler-deps'
 import { applyDefaultZoom } from '../zoom'
+import { registerHtmlOrigin } from '../html-origin'
 import { runEditCommand } from '../editable-frame'
 import {
   requestClientOpenExternal,
@@ -42,9 +43,11 @@ export const GUI_HANDLED_CHANNELS = [
   RPC_CHANNELS.shell.COPY_FILE,
   RPC_CHANNELS.shell.COPY_IMAGE,
   RPC_CHANNELS.shell.COPY_IMAGE_URL,
-  // Desktop-only: the system browser. It is a LOCAL_ONLY channel, so it is answered here by the GUI
-  // profile — the server that owns this machine's Electron — not by the core profile a hub runs.
+  // Desktop-only: the system browser and the origin a drawn preview resolves against. Both are
+  // LOCAL_ONLY channels, so they are answered here by the GUI profile — the server that owns
+  // this machine's Electron — not by the core profile a hub runs.
   RPC_CHANNELS.shell.OPEN_FILE_IN_SYSTEM_BROWSER,
+  RPC_CHANNELS.file.GET_HTML_ORIGIN,
   RPC_CHANNELS.update.CHECK,
   RPC_CHANNELS.update.GET_INFO,
   RPC_CHANNELS.update.INSTALL,
@@ -617,6 +620,26 @@ export function registerSystemGuiHandlers(server: RpcServer, deps: HandlerDeps):
   server.handle(RPC_CHANNELS.window.GET_MAXIMIZED_STATE, async (ctx) => {
     if (!windowManager) return false
     return windowManager.getWindowByWebContentsId(ctx.webContentsId!)?.isMaximized() ?? false
+  })
+
+  /**
+   * The origin a previewed document's folder is served at.
+   *
+   * A drawn preview has no address of its own, so its relative references resolve against the app
+   * instead of the file's folder. The renderer asks for this before building the frame and writes
+   * it as the document's `<base>`. The folder is the document's own, taken after the same path
+   * check every read uses; a refusal is `null` rather than an error, because a preview can always
+   * fall back to drawing without a base.
+   */
+  server.handle(RPC_CHANNELS.file.GET_HTML_ORIGIN, async (ctx, path: string) => {
+    try {
+      const workspaceId = ctx.workspaceId ?? windowManager?.getWorkspaceForWindow(ctx.webContentsId!)
+      const safePath = await validateFilePath(resolveWorkspacePath(path, workspaceId), getWorkspaceAllowedDirs(workspaceId, { sessionManager }))
+      return registerHtmlOrigin(dirname(safePath))
+    } catch (error) {
+      deps.platform.logger.debug('getHtmlOrigin skipped:', error instanceof Error ? error.message : String(error))
+      return null
+    }
   })
 
   /**

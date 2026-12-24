@@ -1,9 +1,10 @@
 /**
  * The two ways a previewed page can be shown, as the sandbox each one needs.
  *
- * **A page with an address** (`file://`, its own file) runs its own scripts and its relative
- * references resolve against its folder. **A page drawn from text** (`srcDoc`, the fallback for a
- * host that cannot hand a file an address) has none of that: no scripts, nothing to resolve.
+ * **A page with an address** (`craft-local://html-…` on the desktop, the hub's `/api/html/…` in a
+ * browser tab) runs its own scripts and its relative references resolve against its folder. **A
+ * page drawn from text** (`srcDoc`, the fallback for a host that cannot hand a file an address) has
+ * none of that: no scripts, nothing to resolve.
  *
  * The one thing a previewed page must never do is reach the app, and `allow-same-origin` is what
  * decides that. A frame with **both** it and `allow-scripts` can reach its parent and unset its own
@@ -33,10 +34,10 @@ export const DRAWN_PAGE_SANDBOX = 'allow-same-origin allow-top-navigation-by-use
 /**
  * Where a hub serves a previewed page's folder, on its own origin: `/api/html/<folder>/<relative>`.
  *
- * A desktop window loads the file directly; a browser tab has no file address, so the hub answers
- * the same question with a path prefix — the arrangement `/drawio/`, `/xmind/` and `/office/`
- * already use. Shared rather than written twice so the address a renderer builds and the route a
- * hub answers cannot drift.
+ * The desktop has an origin of its own for this (`craft-local://html-…`); a browser tab has none, so
+ * the hub answers the same question with a path prefix — the arrangement `/drawio/`, `/xmind/` and
+ * `/office/` already use. Shared rather than written twice so the address a renderer builds and the
+ * route a hub answers cannot drift.
  */
 export const HTML_PREVIEW_ROUTE_BASE = '/api/html'
 
@@ -78,24 +79,4 @@ export function encodePreviewFolder(folder: string): string {
   let binary = ''
   for (const byte of new TextEncoder().encode(folder)) binary += String.fromCharCode(byte)
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-}
-
-/**
- * A local file's `file://` address, for the default (narrower) preview origin.
- *
- * Built segment by segment rather than with `encodeURI`, so spaces, `#`, `?` and non-ASCII names
- * survive; a Windows drive keeps its colon (`file:///C:/…`) while POSIX paths become
- * `file:///Users/…`. Returns null for anything that is not an absolute local path.
- */
-export function htmlFileUrl(path: string): string | null {
-  if (/^file:\/\//i.test(path)) return path
-  const normalized = path.replace(/\\/g, '/')
-  if (/^[A-Za-z]:\//.test(normalized)) {
-    const [drive, ...rest] = normalized.split('/')
-    return `file:///${drive}/${rest.map(encodeURIComponent).join('/')}`
-  }
-  if (normalized.startsWith('/')) {
-    return `file://${normalized.split('/').map(encodeURIComponent).join('/')}`
-  }
-  return null
 }

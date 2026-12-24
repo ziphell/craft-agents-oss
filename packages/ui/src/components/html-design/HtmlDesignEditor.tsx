@@ -19,9 +19,9 @@
  * to the *source* — the frame's DOM already looks right, while the file is what has
  * to stay right, and only the changed span is written.
  *
- * **Two frames, one file.** Reading is the file itself at the address it loads from — `file://`
- * in a desktop window, the hub's origin in a browser tab (`onGetHtmlOrigin`) — so a relative
- * stylesheet, a module script and `fetch` behave as they do in a browser. Editing needs the probe,
+ * **Two frames, one file.** Reading is the file itself at the address its folder is served at —
+ * `craft-local://html-…` in a desktop window, the hub's origin in a browser tab (`onGetHtmlOrigin`)
+ * — so a relative stylesheet, a module script and `fetch` behave as they do in a browser. Editing needs the probe,
  * and a probe only exists inside a document this process builds — so the editor draws the file
  * from the text it already holds. The consequence is stated where it is felt: switching between
  * the two mounts the other frame, which is a reload of the page (its scroll is not carried across).
@@ -45,7 +45,7 @@ import {
 } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { digestOf } from '../../lib/digest'
-import { htmlFileUrl, previewFileNameOf } from '@craft-agent/shared/html-preview'
+import { previewFileNameOf } from '@craft-agent/shared/html-preview'
 import { usePlatform } from '../../context/PlatformContext'
 import { useFileWriter } from '../editors/useFileWriter'
 import { registerTextEditTarget, type TextEditResult } from '../editors/text-edits'
@@ -109,13 +109,6 @@ export interface HtmlDesignEditorProps {
    */
   mode?: 'inspect' | 'browse'
   /**
-   * Which address the reading face loads: the local `file://` URL on a desktop window, or the
-   * hub's served origin (`/api/html/…`) in a browser tab. The served origin is what makes
-   * root-absolute paths, module scripts and `fetch` behave like a site; the file origin is narrower
-   * and never grants same-origin reads of sibling files.
-   */
-  protocol?: 'file' | 'origin'
-  /**
    * The pixel offset the preview was scrolled to.
    *
    * The caller measures it on the frame it was drawing, because that frame is same-origin and this
@@ -132,7 +125,7 @@ export interface HtmlDesignEditorProps {
   onSaved?: (html: string) => void
 }
 
-export function HtmlDesignEditor({ src, mode = 'inspect', protocol = 'origin', initialScrollPx = 0, onSaved }: HtmlDesignEditorProps) {
+export function HtmlDesignEditor({ src, mode = 'inspect', initialScrollPx = 0, onSaved }: HtmlDesignEditorProps) {
   const { t } = useTranslation()
   const { onSendToChat, onGetHtmlOrigin } = usePlatform()
   /** The chain: the file, when it is written, and what a competing write means. */
@@ -178,18 +171,29 @@ export function HtmlDesignEditor({ src, mode = 'inspect', protocol = 'origin', i
    * Not every host answers (`baseHref === null`), and a frame has nothing to show before it does:
    * both fall back to the drawn document, which is what every reading face was.
    */
-  const originAddress = React.useMemo(() => {
+  const address = React.useMemo(() => {
     const name = previewFileNameOf(src)
     return baseHref && name ? `${baseHref}${encodeURIComponent(name)}` : null
   }, [baseHref, src])
 
-  const address = React.useMemo(() => {
-    if (protocol === 'file') {
-      const file = htmlFileUrl(src)
-      if (file) return file
+  /**
+   * Whether that address is an origin of its own, rather than the app's.
+   *
+   * It decides one thing: whether the reading frame may keep its origin. A previewed file that
+   * shares the app's origin (a hub serves `/api/html/…` on the app's own address) must stay opaque,
+   * because `allow-same-origin` there would hand it the app's storage, cookies and DOM. A
+   * `craft-local://` label is not the app's origin, so the frame may have its own — which is what
+   * lets the page use `history.pushState` for client-side routing, and its own storage, while still
+   * being unable to reach the app.
+   */
+  const ownOrigin = React.useMemo(() => {
+    if (!address) return false
+    try {
+      return new URL(address).origin !== window.location.origin
+    } catch {
+      return false
     }
-    return originAddress
-  }, [protocol, originAddress, src])
+  }, [address])
 
   const [selPath, setSelPath] = React.useState('')
   const [selTag, setSelTag] = React.useState('')
@@ -760,12 +764,17 @@ export function HtmlDesignEditor({ src, mode = 'inspect', protocol = 'origin', i
            the probe only exists inside the drawn document below.
 
            The frame shares no origin with the app (`file://` or the hub's own address stays
-           opaque), so `allow-same-origin` stays off — otherwise it would be this app. Top
+           opaque), so `allow-same-origin` stays off — otherwise it would be this app. A
+           `craft-local://` label is an origin of its own, so the frame may keep it. Top
            navigation, popups and downloads also stay off — a previewed page is read, and those
            three are how one leaves. */
         <iframe
           key={`served:${address}:${reloadToken}:${servedGeneration}`}
-          sandbox="allow-scripts allow-forms"
+          sandbox={
+            ownOrigin
+              ? 'allow-scripts allow-same-origin allow-forms'
+              : 'allow-scripts allow-forms'
+          }
           src={address}
           title={src}
           className="absolute inset-0 h-full w-full border-0"

@@ -132,7 +132,8 @@ import { writeWebPageShot } from './capture-web-page'
 import { writeMarkdownShot } from './markdown-poster'
 import { installPosterBridge } from './poster-bridge'
 import { registerTimelineOrigin } from './timeline-origin'
-import { htmlFileUrl } from '@craft-agent/shared/html-preview'
+import { registerHtmlOrigin } from './html-origin'
+import { previewFileNameOf, previewFolderOf } from '@craft-agent/shared/html-preview'
 import { createCreationThumbnailer } from './creation-thumbnailer'
 import { creationVersionDir } from './creation-versions'
 import { creationIndexDir } from './creation-index'
@@ -622,11 +623,14 @@ setXmindRender(async ({ bytes, sheet }) => {
 installPosterBridge()
 
 // A page, not a document: `html_tool shot` draws the file itself, with its scripts running, so what
-// the tool shows is what a person opening it sees. The address is the same `file://` URL the
-// desktop preview loads.
+// the tool shows is what a person opening it sees. The address is the one the preview reads
+// (`html-origin.ts`) rather than a `file:` one — same page, but a module script or a `fetch` is
+// served instead of refused, so the picture is the page and not its skeleton.
 setOfficeWebShot(async ({ path, width, height, outDir, scheme }) => {
-  const url = htmlFileUrl(path)
-  if (!url) return []
+  const folder = previewFolderOf(path)
+  const name = previewFileNameOf(path)
+  if (!folder || !name) return []
+  const url = `${registerHtmlOrigin(folder)}/${encodeURIComponent(name)}`
   return writeWebPageShot(url, outDir, { width, height }, 'page', scheme)
 })
 // A markdown file, drawn by the app's own renderer: the same window a poster uses, at the size
@@ -886,16 +890,19 @@ async function createInitialWindows(): Promise<void> {
       const target = connection ? remoteTarget(connection, workspaceId ?? '') : null
       mainLog.info(`Restoring window: workspaceId=${saved.workspaceId}, resolved=${workspaceId ?? 'none'}, remote=${target?.url ?? 'none'}, focused=${saved.focused ?? false}, url=${saved.url ?? 'none'}`)
       if (target) trustServerOrigin(target.url)
-      const win = windowManager.createWindow({
+      // Back where it was — as far as that place still exists. A saved rectangle from another
+      // display's DIP space is fitted to the screens here instead of restored as-is
+      // (`fittedBounds`), or the window comes back larger than the screen and half off it.
+      // The rectangle goes into the window at creation — a window created on the primary display
+      // and moved to another display afterwards is rescaled by the desktop on arrival, which
+      // drops the size (see `restoreBounds` in window-manager.ts).
+      windowManager.createWindow({
         workspaceId: workspaceId ?? '',
         ...(target ? { remote: target } : {}),
         focused: saved.focused,
         restoreUrl: saved.url,
+        restoreBounds: fittedBounds(saved.bounds),
       })
-      // Back where it was — as far as that place still exists. A saved rectangle from another
-      // display's DIP space is fitted to the screens here instead of restored as-is
-      // (`fittedBounds`), or the window comes back larger than the screen and half off it.
-      win.setBounds(fittedBounds(saved.bounds))
     }
     return
   }

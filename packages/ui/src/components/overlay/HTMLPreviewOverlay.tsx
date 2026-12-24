@@ -4,8 +4,8 @@
  * Uses PreviewOverlay as the base for consistent modal/fullscreen behavior.
  *
  * **A file is a page; a string is drawn.** When there is a file behind what is on screen, the
- * reading face is that file at its address (`HtmlDesignEditor` — `file://` in a desktop window,
- * the hub's `/api/html/…` in a browser tab): a real page, whose
+ * reading face is that file at its address (`HtmlDesignEditor` — `craft-local://html-…` in a
+ * desktop window, the hub's `/api/html/…` in a browser tab): a real page, whose
  * relative stylesheets, module scripts and `fetch` all mean what the file says, and which still
  * cannot reach the app. Only text with no file behind it (`html`), and a host that serves nothing,
  * fall back to a `srcDoc` frame — the document *drawn*, with no address of its own.
@@ -158,7 +158,7 @@ export function HTMLPreviewOverlay({
     },
     [controlledMode, onModeChange],
   )
-  const { onWriteFile, isDesktopApp } = usePlatform()
+  const { onWriteFile } = usePlatform()
 
   // Internal content cache (merges external + locally loaded)
   const [internalCache, setInternalCache] = React.useState<Record<string, string>>({})
@@ -325,7 +325,6 @@ export function HTMLPreviewOverlay({
             key={src}
             src={src}
             mode={editing ? 'inspect' : 'browse'}
-            protocol={isDesktopApp ? 'file' : 'origin'}
             onSaved={(next) => onSaved?.(src, next)}
           />
         ) : processedHtml ? (

@@ -23,12 +23,16 @@
  * Flash prevention: All cached items are rendered as hidden iframes (display:none/block).
  * Switching tabs toggles CSS visibility — no re-parse, no flash.
  *
- * Security: the page is loaded at its own address (`file://` on desktop, the hub's `/api/html/…`
- * in a browser tab) when the host has one, and runs with scripts in an opaque origin — no
- * `allow-same-origin`, so nothing it does can reach the app, its storage or its parent. That pair
- * is the one rule: a frame with *both* tokens would be no sandbox at all. A host that serves
+ * Security: the page is loaded at its own address (`craft-local://html-…` on desktop, the hub's
+ * `/api/html/…` in a browser tab) when the host has one, and runs with scripts in an opaque origin
+ * — no `allow-same-origin`, so nothing it does can reach the app, its storage or its parent. That
+ * pair is the one rule: a frame with *both* tokens would be no sandbox at all. A host that serves
  * nothing gets the page as text (`srcDoc`) with a `<base>` pointing at the folder, which is the
  * same document with nowhere of its own to resolve against.
+ *
+ * A block is mounted only while it is near the viewport (the same 400px margin the timeline card
+ * uses), and only the item on screen has a frame: a long conversation keeps a handful of live pages
+ * instead of one per block, and switching tabs mounts that tab's frame on demand.
  *
  * The block does not edit. Its pencil opens the overlay on the visual editor, the same
  * way the diagram block's does — and that editor's frame has a different sandbox on
@@ -48,7 +52,8 @@ import { describeFileContextMenu, type FileOpenHandler } from './link-target'
 import { HTMLPreviewOverlay } from '../overlay/HTMLPreviewOverlay'
 import { ItemNavigator } from '../overlay/ItemNavigator'
 import { usePlatform } from '../../context/PlatformContext'
-import { SERVED_PAGE_SANDBOX, htmlFileUrl, previewFileNameOf } from '@craft-agent/shared/html-preview'
+import { SERVED_PAGE_SANDBOX, previewFileNameOf } from '@craft-agent/shared/html-preview'
+import { useInView } from '../../hooks/useInView'
 import { useTranslation } from 'react-i18next'
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -120,7 +125,8 @@ export interface MarkdownHtmlBlockProps {
 
 export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtmlBlockProps) {
   const { t } = useTranslation()
-  const { onReadFile, onWriteFile, onOpenFileInBrowser, onGetHtmlOrigin, isDesktopApp } = usePlatform()
+  const { onReadFile, onWriteFile, onOpenFileInBrowser, onGetHtmlOrigin } = usePlatform()
+  const [viewportRef, inView] = useInView<HTMLDivElement>({ rootMargin: '400px 0px' })
 
   // Parse the JSON spec — supports single src or items array
   const spec = React.useMemo<HtmlPreviewSpec | null>(() => {
@@ -226,18 +232,11 @@ export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtml
    */
   const addressOf = React.useCallback(
     (path: string): string | null => {
-      const name = previewFileNameOf(path)
-      if (!name) return null
-      // Local desktop loads the file itself; a hub page has no local file to name, so it uses the
-      // folder's served address.
-      if (isDesktopApp) {
-        const file = htmlFileUrl(path)
-        if (file) return file
-      }
       const base = bases[path]
-      return base ? `${base}/${encodeURIComponent(name)}` : null
+      const name = previewFileNameOf(path)
+      return base && name ? `${base}/${encodeURIComponent(name)}` : null
     },
-    [bases, isDesktopApp],
+    [bases],
   )
 
   const hasCachedContent = Object.keys(contentCache).length > 0
@@ -267,6 +266,7 @@ export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtml
   return (
     <HtmlBlockErrorBoundary fallback={fallback}>
       <div
+        ref={viewportRef}
         className={cn('relative group rounded-[8px] overflow-hidden border bg-muted/10', className)}
         onContextMenu={(e) => {
           if (!onFileClick || !activeItem?.src) return
@@ -319,16 +319,16 @@ export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtml
           </div>
         </div>
 
-        {/* Content area: hidden iframes for cached items + loading/error for uncached active */}
-        <div className="relative max-h-[400px] overflow-hidden">
-          {/* Render all cached items as hidden iframes — prevents flash on tab switch */}
-          {items.map((item, i) => {
-            const address = addressOf(item.src)
-            const processed = processedCache[item.src]
+        {/* Content area: one frame for the item on screen, mounted only near the viewport. The
+            400px box is kept whether or not the frame is in, so scrolling does not jump. */}
+        <div className="relative h-[400px] overflow-hidden">
+          {inView && activeItem && (() => {
+            const address = addressOf(activeItem.src)
+            const processed = processedCache[activeItem.src]
             if (!address && !processed) return null
             return (
               <iframe
-                key={item.src}
+                key={activeItem.src}
                 /* An address when the host serves the folder: the page as itself, loaded by the
                    only thing that can name it. `srcDoc` is the fallback for a host that serves
                    nothing — the same document, with a `<base>` pointing at the folder if one exists. */
@@ -337,15 +337,11 @@ export function MarkdownHtmlBlock({ code, className, onFileClick }: MarkdownHtml
                    `allow-same-origin`, so the frame is an opaque origin. The full-screen reader
                    hands the same page to the editor instead; this card only ever reads it. */
                 sandbox={SERVED_PAGE_SANDBOX}
-                title={item.label || spec.title || t('preview.htmlPreview')}
-                className="w-full border-0 bg-white"
-                style={{
-                  height: '400px',
-                  display: i === activeIndex ? 'block' : 'none',
-                }}
+                title={activeItem.label || spec.title || t('preview.htmlPreview')}
+                className="h-full w-full border-0 bg-white"
               />
             )
-          })}
+          })()}
 
           {/* Loading state for uncached active item — the drawn frame needs its text; a served one
               does not, and says so by loading itself. */}

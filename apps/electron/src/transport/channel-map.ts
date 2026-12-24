@@ -127,6 +127,7 @@ export const CHANNEL_MAP = {
   readFilePreviewDataUrl: invoke(RPC_CHANNELS.file.READ_PREVIEW_DATA_URL),
   readFileBinary: invoke(RPC_CHANNELS.file.READ_BINARY),
   checkFilePath: invoke(RPC_CHANNELS.file.CHECK_PATH),
+  getHtmlOrigin: invoke(RPC_CHANNELS.file.GET_HTML_ORIGIN),
   writeFile: invoke(RPC_CHANNELS.file.WRITE),
   writeFileBinary: invoke(RPC_CHANNELS.file.WRITE_BINARY),
   deleteEdit: invoke(RPC_CHANNELS.file.DELETE_EDIT),

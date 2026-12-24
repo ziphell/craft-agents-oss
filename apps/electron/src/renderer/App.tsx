@@ -2936,9 +2936,10 @@ export default function App() {
       if (isWebUI && result.route) return `${window.location.origin}${result.route}`
       return result.url
     },
-    // The hub serves a previewed page's folder on its own origin (`/api/html/…`), which is the
-    // base a browser tab needs; a desktop window loads the file directly and has no origin to ask
-    // for.
+    // The origin a preview's folder is served at, for the document's `<base>` (relative references).
+    // The desktop's main process hands out a `craft-local://` label; a browser tab has no such
+    // scheme, so the hub serves the same folder on its own origin (`/api/html/…`) and that address
+    // is the base — the arrangement `/drawio` and `/office` already use here.
     isDesktopApp: !isWebUI && !isRemoteWindow,
     onGetHtmlOrigin: isWebUI
       ? async (path: string) => {
@@ -2946,7 +2947,7 @@ export default function App() {
           if (!folder) return null
           return `${window.location.origin}${HTML_PREVIEW_ROUTE_BASE}/${encodePreviewFolder(folder)}`
         }
-      : undefined,
+      : (path: string) => window.electronAPI.getHtmlOrigin(path),
     // Write file contents as UTF-8 string (a file the person is editing in place)
     onWriteFile: (path: string, content: string) => window.electronAPI.writeFile(path, content),
     // Write bytes (the office editors hand back a docx/xlsx/pptx, which is an archive, not text)

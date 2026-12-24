@@ -227,6 +227,11 @@ export const RPC_CHANNELS = {
     READ_BINARY: "file:readBinary",
     /** Whether a path is inside the read boundary, and which side of it it is on. */
     CHECK_PATH: "file:checkPath",
+    /**
+     * The origin that serves a document's own folder — what a drawn preview needs as its `<base>`
+     * so relative references resolve where the file lives. Null where the host cannot serve one.
+     */
+    GET_HTML_ORIGIN: "file:getHtmlOrigin",
     /** Bytes in, bytes out — the write side of READ_BINARY (documents are not UTF-8). */
     WRITE_BINARY: "file:writeBinary",
     WRITE: "file:write",

@@ -11,7 +11,7 @@
  * | docx / xlsx / pptx | page one as the document's **own editor** lays it out, photographed |
  * | pdf | its own page one, drawn by pdfium — no window at all |
  * | video | its first frame, decoded by Chromium just past zero (a black frame zero is common) |
- * | html | the page at its own `file://` address with its scripts run, photographed after they paint |
+ * | html | the page, **served from its own folder with its scripts run**, photographed after they paint |
  * | drawio | the bundled viewer draws it on the app's own origin, then the window is captured |
  * | xmind | the bundled mind-map editor renders it, then the canvas is captured |
  * | md | the source's own first lines, set as a page (see `creation-poster.ts`: a poster, not a |
@@ -46,7 +46,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, unlinkSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { htmlFileUrl } from '@craft-agent/shared/html-preview'
+import { previewFileNameOf, previewFolderOf } from '@craft-agent/shared/html-preview'
 import {
   DIAGRAM_CANVAS_HEIGHT,
   DIAGRAM_CANVAS_WIDTH,
@@ -65,6 +65,7 @@ import { captureSurface } from './capture-surface'
 import { captureWebPage } from './capture-web-page'
 import { captureMarkdownPoster } from './markdown-poster'
 import { captureOfficePage } from './office-page-capture'
+import { registerHtmlOrigin } from './html-origin'
 import { sampleFrames } from './recording-decoder'
 import { renderPagePng } from '@craft-agent/office-host'
 import { renderDrawio } from './drawio-render'
@@ -214,10 +215,15 @@ async function captureSource(input: CreationThumbInput): Promise<Buffer | null> 
     }
 
     case 'web-page': {
-      // The page itself at its file address — the same address the desktop preview loads.
-      const url = htmlFileUrl(input.path)
-      if (!url) return null
-      return captureDocument(url, undefined, true)
+      // The page on the origin its folder is served at — the same address the reading face loads,
+      // so the card is the page a person would see. `file:` resolved its stylesheets too, but it
+      // has no response headers: a module script or a `fetch` was refused there, and a page built
+      // by either photographed as a skeleton. The origin also has storage, which is what a page
+      // that saves anything needs (`html-origin.ts`).
+      const folder = previewFolderOf(input.path)
+      const name = previewFileNameOf(input.path)
+      if (!folder || !name) return null
+      return captureDocument(`${registerHtmlOrigin(folder)}/${encodeURIComponent(name)}`, undefined, true)
     }
 
     case 'markdown':

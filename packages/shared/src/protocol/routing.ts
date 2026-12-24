@@ -46,6 +46,9 @@ export const LOCAL_ONLY_CHANNELS = new Set<string>([
   // — even when the workspace itself lives on a remote server. Routing this REMOTE_ELIGIBLE
   // would send the local path to a remote filesystem that can't resolve it.
   RPC_CHANNELS.file.READ_USER_ATTACHMENT,
+  // file — the origin a previewed document's folder is served at on this machine's `craft-local`
+  // scheme; a hub serves its own folder route and answers this question itself.
+  RPC_CHANNELS.file.GET_HTML_ORIGIN,
   // dialog — native folder dialog
   RPC_CHANNELS.dialog.OPEN_FOLDER,
 

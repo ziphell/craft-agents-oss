@@ -1,6 +1,7 @@
 import { BrowserWindow, shell, nativeTheme, Menu, app, screen } from 'electron'
 import { windowLog } from './logger'
 import { forgetEditableFrame, rememberEditableFrame } from './editable-frame'
+import { resolveHtmlOriginPath } from './html-origin'
 import { join, resolve, sep } from 'path'
 import { existsSync } from 'fs'
 import { fileURLToPath } from 'url'
@@ -10,7 +11,7 @@ import { RPC_CHANNELS, type WindowCloseRequestSource, type RemoteWindowTarget } 
 import { routes } from '../shared/routes'
 import { getWindowsBackgroundMaterial } from './window-material'
 import { applyDefaultZoom } from './zoom'
-import type { SavedWindow } from './window-state'
+import type { SavedWindow, WindowBounds } from './window-state'
 
 // Vite dev server URL for hot reload
 const VITE_DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL
@@ -97,6 +98,16 @@ export interface CreateWindowOptions {
   initialDeepLink?: string
   /** Full URL to restore from saved state (preserves route/query params) */
   restoreUrl?: string
+  /**
+   * The rectangle a restored window opens at.
+   *
+   * Handed to the window at creation, not applied afterwards with `setBounds`: a window born on
+   * the primary display and then moved to a display with another scale factor is rescaled by the
+   * desktop on arrival (`WM_DPICHANGED`), and that rescale overwrites the size `setBounds` just
+   * gave it — the window remembered on the second display came back at the default size. Born at
+   * its own rectangle, it is on that display from the start and keeps the size it was given.
+   */
+  restoreBounds?: WindowBounds
   /**
    * Route to land on, written straight into the window's query (`?route=`) — the
    * renderer reconciles its first panel from it. No deep link is parsed, so this
@@ -378,13 +389,24 @@ export class WindowManager {
     const isWindows = process.platform === 'win32'
     const windowsBackgroundMaterial = getWindowsBackgroundMaterial()
 
+    const initialBounds = options.restoreBounds
+      ? {
+          x: options.restoreBounds.x,
+          y: options.restoreBounds.y,
+          width: options.restoreBounds.width,
+          height: options.restoreBounds.height,
+        }
+      : {
+          width: windowWidth,
+          height: windowHeight,
+          ...(shrunk && {
+            x: primaryArea.x + Math.round((primaryArea.width - windowWidth) / 2),
+            y: primaryArea.y + Math.round((primaryArea.height - windowHeight) / 2),
+          }),
+        }
+
     const window = new BrowserWindow({
-      width: windowWidth,
-      height: windowHeight,
-      ...(shrunk && {
-        x: primaryArea.x + Math.round((primaryArea.width - windowWidth) / 2),
-        y: primaryArea.y + Math.round((primaryArea.height - windowHeight) / 2),
-      }),
+      ...initialBounds,
       minWidth: MIN_WINDOW_WIDTH,
       minHeight: MIN_WINDOW_HEIGHT,
       show: false, // Don't show until ready-to-show event (faster perceived startup)
@@ -520,8 +542,8 @@ export class WindowManager {
        * link's actions and the picture's in one menu. The payload separates them: `filePath` is
        * the picture, `linkFilePath` / `linkURL` are the link it sits inside.
        */
-      const imagePath = image ? filePathFromUrl(image) : null
-      const linkPath = link ? filePathFromUrl(link) : null
+      const imagePath = image ? resolveHtmlOriginPath(image) ?? filePathFromUrl(image) : null
+      const linkPath = link ? resolveHtmlOriginPath(link) ?? filePathFromUrl(link) : null
       if (fromSubframe && (link || image)) {
         window.webContents.send('browser:context-menu', {
           x: params.x,
