@@ -5045,6 +5045,7 @@ const PREVIZ_SHOT_MANIFEST: MotionComponentManifest = {
   contentParams: [
     { key: 'scene', label: '场景 JSON（objects/lights/ground/background）', type: 'multiline', default: JSON.stringify(PREVIZ_DEFAULT_SCENE, null, 2) },
     { key: 'camera', label: '相机关键帧 JSON（t/pos/look/fov）', type: 'multiline', default: JSON.stringify(PREVIZ_DEFAULT_CAMERA, null, 2) },
+    { key: 'backdrop', label: '场景图背景（生图直出的宽幅图即可，可选）', type: 'asset', default: '' },
     { key: 'shot', label: '镜号 / 镜头名（HUD）', type: 'string', default: 'SHOT 01 · TRACKING' },
     { key: 'notes', label: '镜头说明（HUD）', type: 'string', default: '35mm · dolly in · previz' },
   ],
@@ -5052,6 +5053,9 @@ const PREVIZ_SHOT_MANIFEST: MotionComponentManifest = {
     { key: 'grid', label: '地面网格', type: 'boolean', default: true },
     { key: 'hud', label: '镜头 HUD', type: 'boolean', default: true },
     { key: 'transparent', label: '透明背景（叠加实拍/底图）', type: 'boolean', default: false },
+    { key: 'backdropMode', label: '场景图方式', type: 'enum', options: ['cylinder', 'screen'], default: 'cylinder' },
+    { key: 'backdropRotation', label: '场景图旋转（度）', type: 'number', min: -180, max: 180, step: 5, default: 0 },
+    { key: 'backdropDim', label: '场景图压暗', type: 'number', min: 0, max: 0.8, step: 0.05, default: 0.2 },
     { key: 'duration', label: '镜头时长（秒，HUD 进度）', type: 'number', min: 0.5, max: 120, step: 0.5, default: 4 },
   ],
 }
@@ -5201,6 +5205,12 @@ const PREVIZ_SHOT_CODE = `
       const cameraSpec = parseJSON(params.camera, []) || []
       this.sceneSpec = sceneSpec
       this.cameraSpec = cameraSpec
+      let backdropBitmap = null
+      if (params.backdrop && typeof host.loadImage === 'function') {
+        try { backdropBitmap = await host.loadImage(String(params.backdrop)) } catch (_) { backdropBitmap = null }
+      }
+      const hasBackdrop = !!backdropBitmap
+      this.backdropBitmap = backdropBitmap
       const transparent = params.transparent === true || String(sceneSpec.background ?? '').toLowerCase() === 'transparent'
       this.transparent = transparent
       const renderer = new T.WebGLRenderer({ canvas: host.canvas, alpha: true, antialias: true, preserveDrawingBuffer: true })
@@ -5220,7 +5230,8 @@ const PREVIZ_SHOT_CODE = `
       scene.add(camera)
       this.disposables = []
       const groundSpec = sceneSpec.ground || {}
-      if (!transparent) {
+      const seeThrough = transparent || hasBackdrop
+      if (!seeThrough) {
         const groundGeo = new T.PlaneGeometry(60, 60)
         const groundMat = new T.MeshStandardMaterial({ color: new T.Color(groundSpec.color || '#0f172a'), roughness: 0.9, metalness: 0.05 })
         const ground = new T.Mesh(groundGeo, groundMat)
@@ -5229,15 +5240,63 @@ const PREVIZ_SHOT_CODE = `
         this.disposables.push(groundGeo, groundMat)
       }
       if (params.grid !== false && groundSpec.grid !== false && T.GridHelper) {
-        const grid = new T.GridHelper(30, 30, new T.Color(transparent ? '#93c5fd' : '#475569'), new T.Color(transparent ? '#38bdf8' : '#1e293b'))
+        const grid = new T.GridHelper(30, 30, new T.Color(seeThrough ? '#93c5fd' : '#475569'), new T.Color(seeThrough ? '#38bdf8' : '#1e293b'))
         grid.position.y = 0.003
-        if (transparent && grid.material) {
+        if (seeThrough && grid.material) {
           grid.material.transparent = true
-          grid.material.opacity = 0.55
+          grid.material.opacity = 0.45
           grid.material.depthWrite = false
         }
         scene.add(grid)
         this.disposables.push(grid)
+      }
+      if (backdropBitmap) {
+        const backdropTex = new T.Texture(backdropBitmap)
+        backdropTex.needsUpdate = true
+        if ('SRGBColorSpace' in T) backdropTex.colorSpace = T.SRGBColorSpace
+        this.disposables.push(backdropTex)
+        const dim = Math.max(0, Math.min(0.8, Number(params.backdropDim ?? 0.2)))
+        const shade = 1 - dim
+        const mode = String(params.backdropMode ?? 'cylinder')
+        if (mode === 'screen') {
+          const cw = 1280
+          const ch = Math.max(2, Math.round(cw * host.height / Math.max(1, host.width)))
+          const cv = new OffscreenCanvas(cw, ch)
+          const cc = cv.getContext('2d')
+          if (cc) {
+            const fit = Math.max(cw / backdropBitmap.width, ch / backdropBitmap.height)
+            const dw = backdropBitmap.width * fit
+            const dh = backdropBitmap.height * fit
+            cc.drawImage(backdropBitmap, (cw - dw) / 2, (ch - dh) / 2, dw, dh)
+            const coverTex = new T.CanvasTexture(cv)
+            if ('SRGBColorSpace' in T) coverTex.colorSpace = T.SRGBColorSpace
+            this.disposables.push(coverTex)
+            const halfH = Math.tan(40 * Math.PI / 360)
+            const halfW = halfH * (host.width / Math.max(1, host.height))
+            const bgGeo = new T.PlaneGeometry(halfW * 2, halfH * 2)
+            const bgMat = new T.MeshBasicMaterial({ map: coverTex, color: new T.Color(shade, shade, shade), depthTest: false, depthWrite: false, toneMapped: false })
+            const bgMesh = new T.Mesh(bgGeo, bgMat)
+            bgMesh.position.set(0, 0, -1)
+            bgMesh.renderOrder = -1000
+            camera.add(bgMesh)
+            this.disposables.push(bgGeo, bgMat)
+          }
+        } else {
+          const aspect = backdropBitmap.width / Math.max(1, backdropBitmap.height)
+          const R = 11
+          const H = 16
+          const theta = Math.max(0.6, Math.min(3.4, (H * aspect) / R))
+          const geo = new T.CylinderGeometry(R, R, H, 64, 1, true, Math.PI - theta / 2, theta)
+          const mat = new T.MeshBasicMaterial({ map: backdropTex, color: new T.Color(shade, shade, shade), side: T.BackSide, toneMapped: false })
+          const mesh = new T.Mesh(geo, mat)
+          mesh.position.y = -1.5
+          const holder = new T.Group()
+          holder.rotation.y = (Number(params.backdropRotation ?? 0) || 0) * Math.PI / 180
+          holder.add(mesh)
+          scene.add(holder)
+          this.disposables.push(geo, mat)
+        }
+        this.hasBackdrop = true
       }
       const lights = Array.isArray(sceneSpec.lights) && sceneSpec.lights.length > 0 ? sceneSpec.lights : [{ color: '#ffffff', intensity: 2, at: [3, 5, 4] }]
       for (const lightSpec of lights) {
@@ -5414,6 +5473,8 @@ const PREVIZ_SHOT_CODE = `
       this.objects = []
       if (this.hudMesh && this.camera) this.camera.remove(this.hudMesh)
       this.hudMesh = null
+      if (this.backdropBitmap && typeof this.backdropBitmap.close === 'function') this.backdropBitmap.close()
+      this.backdropBitmap = null
       this.renderer?.dispose?.()
       this.renderer = null
     },
