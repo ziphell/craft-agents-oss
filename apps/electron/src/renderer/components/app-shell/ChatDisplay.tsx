@@ -139,6 +139,25 @@ function getTurnKey(turn: Turn): string {
 const FOLLOW_RESUME_THRESHOLD = 120
 
 /**
+ * Touch scrolling vs. tapping on the transcript.
+ *
+ * A touch that scrolls makes the browser suppress the click it would otherwise
+ * synthesize — but only for the gesture that did the scrolling. A touch that
+ * lands while inertial scrolling is still running (it stops the fling), or a
+ * finger that barely moved while another one scrolled, is still read as a tap,
+ * so the browser dispatches a click on whatever sits under that finger. Tool and
+ * thinking rows in the transcript are click targets for their whole width, so
+ * that stray click opens the details overlay the moment a scroll settles.
+ *
+ * These thresholds keep the guard to that: finger travel past the tap slop
+ * means a scroll, and a touch beginning within the momentum window means
+ * "stop scrolling", not "open this row".
+ */
+const TOUCH_TAP_SLOP_PX = 8
+const MOMENTUM_STOP_WINDOW_MS = 100
+const TOUCH_GESTURE_IDLE_MS = 400
+
+/**
  * Gap above a located turn. A turn can be taller than the viewport, so jumping
  * to it must show its opening line — centering would land in the middle of the
  * turn and push the first line off-screen. The gap also clears the top fade
@@ -644,6 +663,20 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // viewport too, but announce nothing, so they can never be mistaken for the
   // reader leaving the bottom.
   const lastUserScrollInputAtRef = React.useRef(0)
+  // Which input drove the latest user scroll. Inertial scrolling after a touch
+  // (finger already lifted) is the only kind a stopping tap should be told
+  // apart from; wheel/scrollbar motion never produces that stray click.
+  const lastUserScrollKindRef = React.useRef<'touch' | 'other'>('other')
+  const lastMomentumScrollAtRef = React.useRef(0)
+  // Touch pointers currently down on the scroll surface, so a scroll event can
+  // tell "finger is still scrolling" from "momentum is carrying it".
+  const activeTouchIdsRef = React.useRef<Set<number>>(new Set())
+  const touchStartPointsRef = React.useRef<Map<number, { x: number; y: number }>>(new Map())
+  // One touch gesture, as the browser will read it for a click: did it scroll,
+  // and did it begin by stopping momentum? Either makes its click a scroll
+  // artifact rather than a request for the thing under the finger.
+  const touchGestureRef = React.useRef<{ moved: boolean; momentumStop: boolean } | null>(null)
+  const touchGestureEndTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
   // Previous scrollTop, so the scroll handler can tell a downward scroll (reader
   // returning to the live end) from an upward one (reader reading history).
   const lastScrollTopRef = React.useRef(0)
@@ -652,6 +685,7 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // scroll they cause can never be attributed to a wheel/touch that just ended.
   const takeScrollControl = React.useCallback(() => {
     lastUserScrollInputAtRef.current = 0
+    lastMomentumScrollAtRef.current = 0
   }, [])
   // Same fact, as state, for the return-to-bottom button: the ref alone cannot
   // re-render anything when the reader scrolls away.
@@ -1478,6 +1512,11 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     const isUserScroll = now - lastUserScrollInputAtRef.current < 200
     if (isUserScroll) {
       lastUserScrollInputAtRef.current = now
+      // Scroll events keep arriving after the finger lifted: that is inertia,
+      // and a touch landing now stops it instead of picking what is under it.
+      if (lastUserScrollKindRef.current === 'touch' && activeTouchIdsRef.current.size === 0) {
+        lastMomentumScrollAtRef.current = now
+      }
       // Re-arming while scrolling down is forgiving (see FOLLOW_RESUME_THRESHOLD);
       // scrolling up always uses the strict threshold, so reading history
       // unlatches following immediately.
@@ -1521,6 +1560,10 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
   // Input events stamp "the reader is scrolling right now"; scroll events read
   // that stamp (see handleScroll). Programmatic scrolls stamp nothing, which is
   // the whole point: they can never be read as intent.
+  //
+  // Touch input also owns a small gesture state so the synthetic click a
+  // scroll-settling touch produces can be told apart from a real tap: see the
+  // thresholds above and `suppressScrollEndClick`.
   React.useEffect(() => {
     const viewport = scrollViewportRef.current
     if (!viewport) return
@@ -1528,27 +1571,141 @@ export const ChatDisplay = React.forwardRef<ChatDisplayHandle, ChatDisplayProps>
     // the listener sits on the whole scroll area. `scroll` does not bubble and
     // stays on the viewport itself.
     const surface = viewport.closest<HTMLElement>('[data-slot="scroll-area"]') ?? viewport
-    const markUserScroll = () => {
+
+    const markUserScroll = (kind: 'touch' | 'other') => {
+      lastUserScrollKindRef.current = kind
       lastUserScrollInputAtRef.current = Date.now()
     }
-    const markPointerDrag = (event: PointerEvent) => {
-      // Hover alone is not scrolling; only a held button is a drag.
-      if (event.buttons !== 0) markUserScroll()
+
+    const forgetTouchGesture = () => {
+      if (touchGestureEndTimerRef.current) {
+        clearTimeout(touchGestureEndTimerRef.current)
+        touchGestureEndTimerRef.current = null
+      }
+      touchGestureRef.current = null
     }
 
+    const scheduleForgetTouchGesture = () => {
+      if (touchGestureEndTimerRef.current) clearTimeout(touchGestureEndTimerRef.current)
+      touchGestureEndTimerRef.current = setTimeout(() => {
+        touchGestureEndTimerRef.current = null
+        touchGestureRef.current = null
+      }, TOUCH_GESTURE_IDLE_MS)
+    }
+
+    const onTouchStart = (event: TouchEvent) => {
+      markUserScroll('touch')
+      const now = Date.now()
+      if (activeTouchIdsRef.current.size === 0) {
+        if (touchGestureEndTimerRef.current) {
+          clearTimeout(touchGestureEndTimerRef.current)
+          touchGestureEndTimerRef.current = null
+        }
+        touchGestureRef.current = {
+          moved: false,
+          // No finger was down while the viewport kept scrolling: this touch is
+          // stopping momentum, not asking for the row underneath.
+          momentumStop: now - lastMomentumScrollAtRef.current < MOMENTUM_STOP_WINDOW_MS,
+        }
+      }
+      for (const touch of Array.from(event.changedTouches)) {
+        activeTouchIdsRef.current.add(touch.identifier)
+        touchStartPointsRef.current.set(touch.identifier, { x: touch.clientX, y: touch.clientY })
+      }
+    }
+
+    const onTouchMove = (event: TouchEvent) => {
+      markUserScroll('touch')
+      const gesture = touchGestureRef.current
+      if (!gesture || gesture.moved) return
+      for (const touch of Array.from(event.changedTouches)) {
+        const start = touchStartPointsRef.current.get(touch.identifier)
+        if (!start) continue
+        if (
+          Math.abs(touch.clientX - start.x) > TOUCH_TAP_SLOP_PX ||
+          Math.abs(touch.clientY - start.y) > TOUCH_TAP_SLOP_PX
+        ) {
+          gesture.moved = true
+          break
+        }
+      }
+    }
+
+    const onTouchEnd = (event: TouchEvent) => {
+      for (const touch of Array.from(event.changedTouches)) {
+        activeTouchIdsRef.current.delete(touch.identifier)
+        touchStartPointsRef.current.delete(touch.identifier)
+        // The browser took the gesture over (scroll, pinch, OS gesture): the
+        // click that may still trail it is not a tap on what is under it.
+        if (event.type === 'touchcancel' && touchGestureRef.current) {
+          touchGestureRef.current.moved = true
+        }
+      }
+      if (activeTouchIdsRef.current.size === 0 && touchGestureRef.current) {
+        scheduleForgetTouchGesture()
+      }
+    }
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse') {
+        // A mouse press means no touch click is on its way; drop any finished
+        // touch gesture so it cannot swallow this click.
+        forgetTouchGesture()
+        markUserScroll('other')
+        return
+      }
+      markUserScroll('touch')
+    }
+
+    const markPointerDrag = (event: PointerEvent) => {
+      // Hover alone is not scrolling; only a held button is a drag.
+      if (event.buttons !== 0) markUserScroll('other')
+    }
+
+    const onPointerCancel = (event: PointerEvent) => {
+      if (event.pointerType === 'mouse') return
+      if (touchGestureRef.current) touchGestureRef.current.moved = true
+    }
+
+    const suppressScrollEndClick = (event: MouseEvent) => {
+      // Keyboard activation (`detail === 0`) is never a touch click.
+      if (event.detail === 0) return
+      const pointerType = (event as PointerEvent).pointerType
+      if (pointerType && pointerType !== 'touch' && pointerType !== 'pen') return
+      const gesture = touchGestureRef.current
+      if (!gesture || (!gesture.moved && !gesture.momentumStop)) return
+      event.preventDefault()
+      event.stopPropagation()
+      forgetTouchGesture()
+    }
+
+    const onWheel = () => markUserScroll('other')
+
     viewport.addEventListener('scroll', handleScroll)
-    surface.addEventListener('wheel', markUserScroll, { passive: true })
-    surface.addEventListener('touchstart', markUserScroll, { passive: true })
-    surface.addEventListener('touchmove', markUserScroll, { passive: true })
-    surface.addEventListener('pointerdown', markUserScroll)
+    surface.addEventListener('wheel', onWheel, { passive: true })
+    surface.addEventListener('touchstart', onTouchStart, { passive: true })
+    surface.addEventListener('touchmove', onTouchMove, { passive: true })
+    surface.addEventListener('touchend', onTouchEnd, { passive: true })
+    surface.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    surface.addEventListener('pointerdown', onPointerDown)
     surface.addEventListener('pointermove', markPointerDrag, { passive: true })
+    surface.addEventListener('pointercancel', onPointerCancel)
+    surface.addEventListener('click', suppressScrollEndClick, true)
     return () => {
+      if (touchGestureEndTimerRef.current) {
+        clearTimeout(touchGestureEndTimerRef.current)
+        touchGestureEndTimerRef.current = null
+      }
       viewport.removeEventListener('scroll', handleScroll)
-      surface.removeEventListener('wheel', markUserScroll)
-      surface.removeEventListener('touchstart', markUserScroll)
-      surface.removeEventListener('touchmove', markUserScroll)
-      surface.removeEventListener('pointerdown', markUserScroll)
+      surface.removeEventListener('wheel', onWheel)
+      surface.removeEventListener('touchstart', onTouchStart)
+      surface.removeEventListener('touchmove', onTouchMove)
+      surface.removeEventListener('touchend', onTouchEnd)
+      surface.removeEventListener('touchcancel', onTouchEnd)
+      surface.removeEventListener('pointerdown', onPointerDown)
       surface.removeEventListener('pointermove', markPointerDrag)
+      surface.removeEventListener('pointercancel', onPointerCancel)
+      surface.removeEventListener('click', suppressScrollEndClick, true)
     }
   }, [handleScroll])
 
