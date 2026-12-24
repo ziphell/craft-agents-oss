@@ -28,6 +28,7 @@ import { DRAWIO_ROUTE_BASE, serveDrawioRoute } from './drawio'
 import { XMIND_ROUTE_BASE, serveXmindRoute } from './xmind'
 import { OFFICE_ROUTE_BASE, serveOfficeRoute } from './office'
 import { serveMediaRoute } from './media'
+import { parseByteRange } from './range'
 import { defaultPreviewRoot, serveHtmlRoute, HTML_ROUTE_BASE } from './html'
 import { mintTimelinePreviewToken, verifyTimelinePreviewToken } from './preview-token'
 import { encodePreviewFolder } from '@craft-agent/shared/html-preview'
@@ -569,7 +570,7 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
     // A file this hub produced for a caller that is not on this machine. The browser brings its
     // session cookie; a native client brings a hub credential as a bearer header. Either way the
     // bytes travel here, not over the RPC socket.
-    if (path.startsWith('/api/exports/') && req.method === 'GET') {
+    if (path.startsWith('/api/exports/') && (req.method === 'GET' || req.method === 'HEAD')) {
       const authorized = !!await validateSession(req.headers.get('cookie'), sessionKey)
         || !!await authorizeBearer?.(req.headers.get('authorization'))
       if (!authorized) return Response.json({ error: 'Unauthorized' }, { status: 401 })
@@ -577,13 +578,37 @@ export function createWebuiHandler(options: WebuiHandlerOptions): WebuiHandler {
       const file = findExport(decodeURIComponent(path.slice('/api/exports/'.length)))
       if (!file) return new Response('Not Found', { status: 404 })
 
+      const baseHeaders = {
+        'Content-Type': file.mime,
+        'Content-Disposition': contentDisposition(file.name),
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-store',
+      }
+      const range = parseByteRange(req.headers.get('range'), file.size)
+      if (range === 'unsatisfiable') {
+        return new Response(null, {
+          status: 416,
+          headers: { ...baseHeaders, 'Content-Range': `bytes */${file.size}` },
+        })
+      }
+      if (range) {
+        const length = range.end - range.start + 1
+        const headers = {
+          ...baseHeaders,
+          'Content-Length': String(length),
+          'Content-Range': `bytes ${range.start}-${range.end}/${file.size}`,
+        }
+        if (req.method === 'HEAD') return new Response(null, { status: 206, headers })
+        return new Response(
+          Readable.toWeb(createReadStream(file.path, { start: range.start, end: range.end })) as unknown as ReadableStream,
+          { status: 206, headers },
+        )
+      }
+      const headers = { ...baseHeaders, 'Content-Length': String(file.size) }
+      if (req.method === 'HEAD') return new Response(null, { status: 200, headers })
       return new Response(Readable.toWeb(createReadStream(file.path)) as unknown as ReadableStream, {
-        headers: {
-          'Content-Type': file.mime,
-          'Content-Length': String(file.size),
-          'Content-Disposition': contentDisposition(file.name),
-          'Cache-Control': 'no-store',
-        },
+        status: 200,
+        headers,
       })
     }
 

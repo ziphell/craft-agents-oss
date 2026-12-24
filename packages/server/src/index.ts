@@ -29,7 +29,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { existsSync, readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import { createExportDir, storeExport } from '@craft-agent/server-core/services/export-store'
+import { abandonExportDir, createExportDir, storeExport } from '@craft-agent/server-core/services/export-store'
 import { installRenderHostTimelineHosts } from '@craft-agent/server-core/timeline'
 import { version as packageVersion } from '../package.json'
 import { enableDebug } from '@craft-agent/shared/utils/debug'
@@ -254,24 +254,29 @@ const instance = await (async () => {
      */
     setOfficeDeliver(async (files) => {
       const dir = createExportDir()
-      const published: Array<{ id: string; name: string; size: number; mime: string }> = []
-      if (files.length === 1) {
-        const file = files[0]!
-        const path = join(dir, file.name)
-        await writeFile(path, file.bytes)
-        published.push(storeExport({ path, name: file.name, mime: file.mime }))
-      } else {
-        const { zipSync } = await import('fflate')
-        const archive = zipSync(
-          Object.fromEntries(files.map((file) => [file.name, file.bytes])),
-          { level: 6 },
-        )
-        const name = `${files[0]!.name.replace(/-[^-]*$/, '')}.zip`
-        const path = join(dir, name)
-        await writeFile(path, archive)
-        published.push(storeExport({ path, name, mime: 'application/zip' }))
+      try {
+        const published: Array<{ id: string; name: string; size: number; mime: string }> = []
+        if (files.length === 1) {
+          const file = files[0]!
+          const path = join(dir, file.name)
+          await writeFile(path, file.bytes)
+          published.push(storeExport({ path, name: file.name, mime: file.mime }))
+        } else {
+          const { zipSync } = await import('fflate')
+          const archive = zipSync(
+            Object.fromEntries(files.map((file) => [file.name, file.bytes])),
+            { level: 6 },
+          )
+          const name = `${files[0]!.name.replace(/-[^-]*$/, '')}.zip`
+          const path = join(dir, name)
+          await writeFile(path, archive)
+          published.push(storeExport({ path, name, mime: 'application/zip' }))
+        }
+        return { downloads: published }
+      } catch (error) {
+        abandonExportDir(dir)
+        throw error
       }
-      return { downloads: published }
     })
 
     // Before any host is asked for anything: which binary runs the bundled GenOffice CLI here.

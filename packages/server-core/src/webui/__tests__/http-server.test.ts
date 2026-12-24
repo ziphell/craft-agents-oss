@@ -221,6 +221,58 @@ describe('startWebuiHttpServer', () => {
     })).status).toBe(404)
   })
 
+  it('serves produced exports with Range resume, suffix ranges, HEAD and 416', async () => {
+    const { baseUrl } = await createServer()
+
+    const dir = mkdtempSync(join(tmpdir(), 'craft-export-range-test-'))
+    TEMP_DIRS.push(dir)
+    const file = join(dir, 'film.mp4')
+    writeFileSync(file, '0123456789')
+    const { id } = storeExport({ path: file, name: 'film.mp4', mime: 'video/mp4' })
+    const auth = { Authorization: `Bearer ${HUB_TOKEN}` }
+
+    const part = await fetch(`${baseUrl}/api/exports/${id}`, {
+      headers: { ...auth, Range: 'bytes=2-5' },
+    })
+    expect(part.status).toBe(206)
+    expect(part.headers.get('accept-ranges')).toBe('bytes')
+    expect(part.headers.get('content-range')).toBe('bytes 2-5/10')
+    expect(part.headers.get('content-type')).toBe('video/mp4')
+    expect(part.headers.get('content-disposition')).toContain('attachment')
+    expect(await part.text()).toBe('2345')
+
+    const suffix = await fetch(`${baseUrl}/api/exports/${id}`, {
+      headers: { ...auth, Range: 'bytes=-3' },
+    })
+    expect(suffix.status).toBe(206)
+    expect(suffix.headers.get('content-range')).toBe('bytes 7-9/10')
+    expect(await suffix.text()).toBe('789')
+
+    const head = await fetch(`${baseUrl}/api/exports/${id}`, { method: 'HEAD', headers: auth })
+    expect(head.status).toBe(200)
+    expect(head.headers.get('accept-ranges')).toBe('bytes')
+    expect(head.headers.get('content-length')).toBe('10')
+    expect(await head.text()).toBe('')
+
+    const headRange = await fetch(`${baseUrl}/api/exports/${id}`, {
+      method: 'HEAD',
+      headers: { ...auth, Range: 'bytes=2-5' },
+    })
+    expect(headRange.status).toBe(206)
+    expect(headRange.headers.get('content-length')).toBe('4')
+    expect(headRange.headers.get('content-range')).toBe('bytes 2-5/10')
+
+    const bad = await fetch(`${baseUrl}/api/exports/${id}`, {
+      headers: { ...auth, Range: 'bytes=99-' },
+    })
+    expect(bad.status).toBe(416)
+    expect(bad.headers.get('content-range')).toBe('bytes */10')
+
+    // Range never bypasses auth.
+    expect((await fetch(`${baseUrl}/api/exports/${id}`, { headers: { Range: 'bytes=0-1' } })).status).toBe(401)
+    expect((await fetch(`${baseUrl}/api/exports/${id}`, { method: 'HEAD' })).status).toBe(401)
+  })
+
   it('serves protocol routes without a page bundle', async () => {
     const { baseUrl } = await createServer({ withoutWebui: true })
 

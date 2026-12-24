@@ -94,11 +94,12 @@ export const timelineExportJobs: TimelineExportHost = {
       } finally {
         controllers.delete(job.id)
         job.completedAt = Date.now()
-        // A cancelled render leaves whatever the muxer had written; it is not a film, so remove it
-        // rather than leave a file that looks deliverable.
+        // The writer removes its `.part` file; clean up defensively too (never outPath itself —
+        // a failed/cancelled re-export must leave an existing film alone).
         if (job.status === 'cancelled') {
           try {
-            if (existsSync(job.outPath)) unlinkSync(job.outPath)
+            const part = `${job.outPath}.part`
+            if (existsSync(part)) unlinkSync(part)
           } catch {
             /* the file may be held by a dying encoder; the job already says cancelled */
           }
@@ -179,7 +180,8 @@ export const timelineExportJobs: TimelineExportHost = {
       job.completedAt = Date.now()
       if (cancelled) {
         try {
-          if (existsSync(job.outPath)) unlinkSync(job.outPath)
+          const part = `${job.outPath}.part`
+          if (existsSync(part)) unlinkSync(part)
         } catch {
           /* the encoder may still hold it; the job already says cancelled */
         }

@@ -8,7 +8,7 @@
  * downloadable copy, while a window writes to its own disk.
  */
 
-import { copyFile } from 'node:fs/promises'
+import { copyFile, link } from 'node:fs/promises'
 import { basename, extname, join } from 'node:path'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import {
@@ -19,7 +19,7 @@ import {
 import type { TimelineExportPlan } from '@craft-agent/shared/timeline/export-job'
 import { getWorkspaceAllowedDirs, validateFilePath } from '@craft-agent/server-core/handlers'
 import { pushTyped, type RpcServer } from '@craft-agent/server-core/transport'
-import { createExportDir, storeExport, type StoredExportHandle } from '../../services/export-store'
+import { abandonExportDir, createExportDir, storeExport, type StoredExportHandle } from '../../services/export-store'
 import type { HandlerDeps } from '../handler-deps'
 
 export const HANDLED_CHANNELS = [
@@ -168,13 +168,28 @@ export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): 
       if (request.download !== true) return { ok: true, path: outPath }
 
       const name = basename(outPath)
-      const scratch = join(createExportDir(), name)
-      await copyFile(outPath, scratch)
-      const download = storeExport({
-        path: scratch,
-        name,
-        mime: MIME[extname(name).toLowerCase()] ?? 'application/octet-stream',
-      })
+      const scratchDir = createExportDir()
+      const scratch = join(scratchDir, name)
+      let download: StoredExportHandle
+      try {
+        // Publishing for download does not need a second copy of the film when the scratch sits
+        // on the same volume: a hard link is instant and takes no extra disk; across volumes (or
+        // filesystems without links) stream a copy instead.
+        try {
+          await link(outPath, scratch)
+        } catch {
+          await copyFile(outPath, scratch)
+        }
+        download = storeExport({
+          path: scratch,
+          name,
+          mime: MIME[extname(name).toLowerCase()] ?? 'application/octet-stream',
+        })
+      } catch (error) {
+        // Never leave a half-copied scratch directory behind when publishing fails.
+        abandonExportDir(scratchDir)
+        throw error
+      }
       return { ok: true, path: outPath, download }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

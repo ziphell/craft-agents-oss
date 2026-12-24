@@ -39,7 +39,7 @@ export interface EditExportJob extends TimelineExportPlan {
   onProgress?: (ratio: number) => void
   /** The queue admitted this job and the hidden window is about to start. */
   onStart?: () => void
-  /** Aborting tears the hidden window down; the caller deletes the partial file. */
+  /** Aborting tears the hidden window down; the writer removes its `.part` file. */
   signal?: AbortSignal
 }
 
@@ -117,9 +117,10 @@ async function writeChunk(handle: FileHandle, bytes: Uint8Array, position: numbe
 /**
  * One cut into one file.
  *
- * The file is created before the encode starts, so a failed render leaves an obvious empty file
- * rather than nothing, and the directory is made on the way because `timelines/exports/` may be new.
- * Chunks are written at their offsets: a muxer seeks, it does not only append.
+ * The bytes go into `<outPath>.part` while the encode runs and are renamed onto `outPath` only
+ * after the muxer finished, so a failed/cancelled/crashed render never leaves a 0-byte or
+ * half-written film under the final name. Chunks are written at their offsets: a muxer seeks,
+ * it does not only append.
  */
 async function writeCutToFile(
   request: EditExportRequest,
@@ -128,9 +129,15 @@ async function writeCutToFile(
   signal?: AbortSignal,
   onStart?: () => void,
 ): Promise<{ ok: boolean; path?: string; cancelled?: boolean; message?: string }> {
-  const { open, mkdir } = await import('node:fs/promises')
+  const { open, mkdir, rename, rm } = await import('node:fs/promises')
+  if (signal?.aborted) return { ok: false, cancelled: true, message: 'cancelled' }
   await mkdir(dirname(outPath), { recursive: true })
-  const handle = await open(outPath, 'w')
+  // Write into a sibling `.part` file and rename it onto outPath only once the muxer is
+  // finished: a crashed, killed or cancelled encode then leaves at most an obviously
+  // incomplete `*.part` (never a 0-byte or half-written .mp4 that looks deliverable), and an
+  // existing film at outPath is left untouched when a re-export fails.
+  const partPath = `${outPath}.part`
+  const handle = await open(partPath, 'w')
   // Chunks arrive over IPC in order; each is written asynchronously in that same order, so a slow
   // disk never stalls the main process event loop (which would freeze every window).
   let writes: Promise<void> = Promise.resolve()
@@ -151,6 +158,7 @@ async function writeCutToFile(
       }
     })
   }
+  let committed = false
   try {
     const result = await exportCut({
       clips: request.clips,
@@ -176,11 +184,18 @@ async function writeCutToFile(
     // Read through a call: the assignment lives in the write callback, not this control flow.
     const failed = ((): Error | null => writeError)()
     if (failed) return { ok: false, message: failed.message }
-    return result.ok ? { ok: true, path: outPath } : result
+    if (!result.ok) return result
+    // The last write is on disk; publish the finished film in one atomic rename.
+    await rename(partPath, outPath)
+    committed = true
+    return { ok: true, path: outPath }
   } finally {
     await writes.catch(() => undefined)
     signal?.removeEventListener('abort', onAbort)
     await handle.close()
+    if (!committed) {
+      await rm(partPath, { force: true }).catch(() => undefined)
+    }
   }
 }
 

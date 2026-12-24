@@ -28,6 +28,7 @@ import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { normalize, sep } from 'node:path'
 import { Readable } from 'node:stream'
+import { parseByteRange } from './range'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { HTML_PREVIEW_ROUTE_BASE } from '@craft-agent/shared/html-preview'
 import { contentTypeFor, resolveServedPath } from '@craft-agent/shared/local-origin'
@@ -102,12 +103,18 @@ export async function serveHtmlRoute(
   if (!info.isFile()) return new Response('Not a file.', { status: 404 })
 
   const type = contentTypeFor(file)
-  const range = parseRange(request.headers.get('range'), info.size)
+  const range = parseByteRange(request.headers.get('range'), info.size)
   const baseHeaders = {
     'content-type': type,
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
     'accept-ranges': 'bytes',
+  }
+  if (range === 'unsatisfiable') {
+    return new Response(null, {
+      status: 416,
+      headers: { ...baseHeaders, 'content-range': `bytes */${info.size}` },
+    })
   }
   if (request.method === 'HEAD') {
     return new Response(null, {
@@ -136,15 +143,4 @@ export async function serveHtmlRoute(
     status: 200,
     headers: { ...baseHeaders, 'content-length': String(info.size) },
   })
-}
-
-/** `bytes=start-end` (either side may be open), clamped to the file; null when absent or invalid. */
-function parseRange(header: string | null, size: number): { start: number; end: number } | null {
-  if (!header) return null
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
-  if (!match) return null
-  const start = match[1] ? Number(match[1]) : 0
-  const end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) return null
-  return { start, end }
 }

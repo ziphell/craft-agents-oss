@@ -24,7 +24,7 @@
  * that can be kept.
  */
 
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { stopWorkbookHost } from '@craft-agent/office-host'
 import { frameFileName } from '@craft-agent/shared/recording/sampler-script'
@@ -508,8 +508,13 @@ async function runTimelineExport(argv: string[]): Promise<number> {
   }
 
   const target = resolve(out)
+  // Encode into a sibling `.part` file and rename it onto the target only when the muxer is
+  // done: a killed/crashed export leaves at most an obviously incomplete *.part (the hub also
+  // sweeps it), never a 0-byte or half-written film under the final name, and an existing film
+  // at the target is preserved when a re-export fails.
+  const part = `${target}.part`
   mkdirSync(dirname(target), { recursive: true })
-  const fd = openSync(target, 'w')
+  const fd = openSync(part, 'w')
   let closed = false
   const close = (): void => {
     if (closed) return
@@ -520,14 +525,17 @@ async function runTimelineExport(argv: string[]): Promise<number> {
       /* already closed by a signal handler */
     }
   }
-  // The hub cancels by killing this process; a partial file is not a film, so it goes with it.
+  const removePart = (): void => {
+    try {
+      unlinkSync(part)
+    } catch {
+      /* the write may not have created it, or it was already renamed */
+    }
+  }
+  // The hub cancels by killing this process; a partial file is not a film, so the part goes too.
   const onSignal = (): void => {
     close()
-    try {
-      unlinkSync(target)
-    } catch {
-      /* the write may not have created it */
-    }
+    removePart()
     process.exit(143)
   }
   process.once('SIGTERM', onSignal)
@@ -541,20 +549,21 @@ async function runTimelineExport(argv: string[]): Promise<number> {
     })
     if (result.cancelled) {
       close()
-      try { unlinkSync(target) } catch { /* nothing written */ }
+      removePart()
       return fail('cancelled', 'the export was cancelled')
     }
     if (result.message) {
       close()
-      try { unlinkSync(target) } catch { /* nothing written */ }
+      removePart()
       return fail('export_failed', result.message)
     }
     if (result.chunks === 0) {
       close()
-      try { unlinkSync(target) } catch { /* nothing written */ }
+      removePart()
       return fail('no_output', 'the encoder produced no output')
     }
     close()
+    renameSync(part, target)
     process.stdout.write(
       `${JSON.stringify({
         command: 'timeline-export',
@@ -567,7 +576,7 @@ async function runTimelineExport(argv: string[]): Promise<number> {
     return 0
   } catch (error) {
     close()
-    try { unlinkSync(target) } catch { /* nothing written */ }
+    removePart()
     const message = error instanceof Error ? error.message : String(error)
     return fail(error instanceof RenderError ? error.code.toLowerCase() : 'export_failed', message)
   } finally {

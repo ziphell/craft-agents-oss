@@ -15,6 +15,7 @@ import { extname, normalize, sep } from 'node:path'
 import { Readable } from 'node:stream'
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import { isAllowedTimelineMedia } from '@craft-agent/shared/timeline/media-allowlist'
+import { parseByteRange } from './range'
 
 export const MEDIA_ROUTE = '/api/media'
 
@@ -46,16 +47,6 @@ const isInsideRoot = (path: string): boolean => {
   return candidate === ROOT || candidate.startsWith(`${ROOT}${sep}`)
 }
 
-const parseRange = (header: string | null, size: number): { start: number; end: number } | null => {
-  if (!header) return null
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim())
-  if (!match) return null
-  const start = match[1] ? Number(match[1]) : 0
-  const end = match[2] ? Math.min(Number(match[2]), size - 1) : size - 1
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || start >= size) return null
-  return { start, end }
-}
-
 /** `null` when this request is not for media. */
 export async function serveMediaRoute(request: Request, path: string): Promise<Response | null> {
   if (path !== MEDIA_ROUTE) return null
@@ -76,7 +67,13 @@ export async function serveMediaRoute(request: Request, path: string): Promise<R
   }
 
   const type = MIME[extname(file).toLowerCase()] ?? 'application/octet-stream'
-  const range = parseRange(request.headers.get('range'), size)
+  const range = parseByteRange(request.headers.get('range'), size)
+  if (range === 'unsatisfiable') {
+    return new Response(null, {
+      status: 416,
+      headers: { 'content-range': `bytes */${size}`, 'accept-ranges': 'bytes', 'cache-control': 'no-store' },
+    })
+  }
 
   if (request.method === 'HEAD') {
     return new Response(null, {

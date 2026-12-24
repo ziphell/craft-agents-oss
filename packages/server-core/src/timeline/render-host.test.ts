@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { addOverlay, emptyDocument } from '@craft-agent/shared/timeline/document'
@@ -69,4 +69,69 @@ describe('render host timeline export', () => {
       rmSync(launcher, { force: true })
     }
   })
+})
+
+/** A launcher that behaves like the real CLI: writes `<out>.part`, then either fails or hangs. */
+const partLauncher = (mode: 'fail' | 'hang'): string => {
+  const scriptPath = join(tmpdir(), `craft-render-host-part-${mode}-${Date.now().toString(36)}.mjs`)
+  writeFileSync(
+    scriptPath,
+    [
+      "import { writeFileSync } from 'node:fs'",
+      'const argv = process.argv.slice(2)',
+      "const out = argv[argv.indexOf('--out') + 1]",
+      "writeFileSync(out + '.part', 'half written')",
+      mode === 'fail'
+        ? "process.stdout.write(JSON.stringify({ command: 'timeline-export', status: 'error', code: 'export_failed', message: 'encoder failed' }) + '\n')"
+        : 'setInterval(() => {}, 1000)',
+    ].join('\n'),
+    'utf8',
+  )
+  return scriptPath
+}
+
+describe('render host timeline export partial files', () => {
+  for (const mode of ['fail', 'hang'] as const) {
+    test(`${mode}: a failed or cancelled export leaves the existing film alone and sweeps the .part`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'craft-render-host-part-test-'))
+      const launcher = partLauncher(mode)
+      const restore = installRenderHostTimelineHosts({
+        command: process.execPath,
+        prefixArgs: [launcher],
+      })
+      try {
+        const host = timelineExportHost()
+        expect(host).not.toBeNull()
+        const outPath = join(dir, 'out.mp4')
+        writeFileSync(outPath, 'old film')
+        const partPath = `${outPath}.part`
+        const finished = new Promise<TimelineExportJob>((resolve) => {
+          const job = host!.start({
+            sessionId: 'session-part',
+            name: 'cut',
+            document: emptyDocument('cut'),
+            outPath,
+            container: 'mp4',
+            pathOf: (src) => src,
+            onFinished: resolve,
+          })
+          if (mode === 'hang') {
+            const timer = setInterval(() => {
+              if (!existsSync(partPath)) return
+              clearInterval(timer)
+              host!.cancel(job.id)
+            }, 10)
+          }
+        })
+        const job = await finished
+        expect(job.status).toBe(mode === 'hang' ? 'cancelled' : 'failed')
+        expect(readFileSync(outPath, 'utf8')).toBe('old film')
+        expect(existsSync(partPath)).toBe(false)
+      } finally {
+        restore()
+        rmSync(dir, { recursive: true, force: true })
+        rmSync(launcher, { force: true })
+      }
+    })
+  }
 })

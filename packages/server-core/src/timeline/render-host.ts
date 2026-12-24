@@ -99,8 +99,9 @@ export function installRenderHostTimelineHosts(options: RenderHostTimelineOption
 /**
  * Render one flattened cut. The caller owns the file and the progress display.
  *
- * `signal` kills the child and removes the partial file: a cancelled encode is not a film, and a
- * leftover `.mp4` that cannot play is worse than none.
+ * The child writes `<outPath>.part` and renames it only when the encode finishes. `signal` kills
+ * the child and this side removes the `.part` too (so a kill that skipped the child's cleanup
+ * leaves nothing behind); an existing film at `outPath` is never touched by a failed export.
  */
 async function renderTimelinePlan(
   launcher: TimelineLauncher,
@@ -151,12 +152,12 @@ async function renderTimelinePlan(
     )
 
     if (answer.cancelled) {
-      await removeQuietly(request.outPath)
+      await removeQuietly(`${request.outPath}.part`)
       return { ok: false, cancelled: true, message: 'cancelled' }
     }
     const last = lastEnvelope(answer.lines)
     if (last?.status !== 'ok') {
-      await removeQuietly(request.outPath)
+      await removeQuietly(`${request.outPath}.part`)
       return {
         ok: false,
         message: answer.timeout
@@ -225,10 +226,9 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
   }
 
   /**
-   * Close a row and remove a cancelled render's partial file.
-   *
-   * A cancelled encode is not a film: leaving the muxer's half-written `.mp4` behind would look
-   * deliverable. A failed one is left where it is — the message says why.
+   * Close a row and sweep a cancelled render's `.part` file (the writer only renames onto the
+   * final path when finished, so an existing film there is left alone). A failed export's
+   * `.part` is removed by the writer too; the message says why.
    */
   const finish = (
     job: TimelineExportJob,
@@ -241,7 +241,8 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
     job.completedAt = Date.now()
     if (outcome.cancelled) {
       try {
-        if (existsSync(job.outPath)) unlinkSync(job.outPath)
+        const part = `${job.outPath}.part`
+        if (existsSync(part)) unlinkSync(part)
       } catch {
         /* the encoder may still hold it; the job already says cancelled */
       }
