@@ -4819,8 +4819,11 @@ export function EditSurface({
 
   /** `runExport` is declared below, so the key handler reaches it through a ref. */
   const runExportRef = React.useRef<((audioOnly: boolean) => void) | null>(null)
+  /** The surface element exists only once the cut has loaded; keys attach after that. */
+  const docReady = doc !== null
 
   React.useEffect(() => {
+    if (!active || !docReady) return
     const onKey = (event: KeyboardEvent) => {
       // A cut stays mounted behind another tab (its undo history is worth more than a remount),
       // so a hidden surface must not answer for the window — not Space, not S, not Ctrl+Z.
@@ -5160,7 +5163,7 @@ export function EditSurface({
     if (!surface) return
     surface.addEventListener('keydown', onKey)
     return () => surface.removeEventListener('keydown', onKey)
-  }, [active, addTextOverlay, cancelActiveGesture, clearClipSelection, clipMenu, commit, copySelection, drag, fitTimeline, fps, markerMenu, overlayDrag, overlayMenu, overlayResize, pasteClipboard, pxPerSecond, redo, removeSelected, selectAllClips, selectClips, selected, selectedIds, selectedOverlays, shortcutsOpen, split, saveNow, t, trimToPlayhead, undo, zoomTo])
+  }, [active, docReady, addTextOverlay, cancelActiveGesture, clearClipSelection, clipMenu, commit, copySelection, drag, fitTimeline, fps, markerMenu, overlayDrag, overlayMenu, overlayResize, pasteClipboard, pxPerSecond, redo, removeSelected, selectAllClips, selectClips, selected, selectedIds, selectedOverlays, shortcutsOpen, split, saveNow, t, trimToPlayhead, undo, zoomTo])
 
   /**
    * The surface owns the keys, so it takes focus when this tab becomes active. Nothing is bound on
@@ -5169,7 +5172,6 @@ export function EditSurface({
    * focus waits for the first load — otherwise Space only starts working after a click gives the
    * surface focus.
    */
-  const docReady = doc !== null
   React.useEffect(() => {
     if (!active || !docReady) return
     const surface = surfaceRef.current
