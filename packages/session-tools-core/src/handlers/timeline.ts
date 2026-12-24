@@ -352,7 +352,7 @@ const HELP = [
   '  speed. To retake a track, `clear_subtitles` first so the old lines do not stack.',
   '  Captions live on caption tracks; titles/花字 live on text tracks; PiP on graphics tracks.',
   '  One track is one lane: items on the same track cannot overlap in time (a colliding write is',
-  '  refused; hand-edited overlaps are reported by `check` as `item-overlap`). Put simultaneous',
+  '  refused; hand-edited overlaps are reported by `check` as warning `item-overlap`). Put simultaneous',
   '  subtitles on separate caption tracks and give them different `box` positions.',
   '  `add_track { kind: "caption" }` adds a second language; `--track` / `trackId` scopes a',
   '  caption batch to one track, and each track exports its own SRT.',
@@ -546,7 +546,7 @@ const HELP_DETAIL = [
   'One lane holds one item at a time: `add_overlay`, `add_subtitles`, `update_overlay` and',
   '`move_overlay` refuse an item whose window overlaps another on the same',
   'track (use a second caption/text/graphics track for simultaneous content; `check` reports',
-  'hand-edited overlaps as `item-overlap`).',
+  'hand-edited overlaps as `item-overlap` warnings, since one lane has no defined paint order).',
   'A text overlay can arrive and leave — `animation: { preset, inDuration?, outDuration? }` with',
   'fade / slide-left / slide-right / slide-up / slide-down / scale / typewriter — and `state` prints',
   'the preset it carries. Preview and export evaluate the same formula.',
@@ -2159,7 +2159,7 @@ async function checkTimelineFile(file: string): Promise<TimelineCheckReport> {
       const previous = orderedItems[index - 1]!
       const current = orderedItems[index]!
       if (current.start < previous.start + previous.duration - eps) {
-        add({ severity: 'warning', code: 'item-overlap', path: `${trackWhere} (${previous.id} → ${current.id})`, message: `Item "${current.id}" starts at ${current.start}s, inside "${previous.id}" (ends at ${previous.start + previous.duration}s).`, hint: 'Move one to another track, or shift/trim them; items on one track cannot share the same moment.' })
+        add({ severity: 'warning', code: 'item-overlap', path: `${trackWhere} (${previous.id} → ${current.id})`, message: `Item "${current.id}" starts at ${current.start}s, inside "${previous.id}" (ends at ${previous.start + previous.duration}s).`, hint: 'Move one to another track (add_track), or shift/trim them; overlapping items on one track have no defined paint order.' })
       }
     }
 
