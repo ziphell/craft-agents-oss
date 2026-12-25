@@ -95,6 +95,69 @@ describe('drawComposition picture tracks', () => {
   })
 })
 
+describe('drawComposition motion buffering', () => {
+  test('writes a motion frame straight onto the target canvas when the back buffer is off', async () => {
+    const Original = (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas
+    let created = 0
+    class FakeOffscreenCanvas {
+      width: number
+      height: number
+      constructor(width: number, height: number) {
+        this.width = width
+        this.height = height
+        created += 1
+      }
+      getContext() {
+        return richContext({ fills: 0, blits: 0 })
+      }
+    }
+    ;(globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = FakeOffscreenCanvas
+    let released = 0
+    try {
+      const overlay = {
+        id: 'motion-1',
+        kind: 'motion' as const,
+        start: 0,
+        duration: 4,
+      } satisfies Partial<EditOverlay>
+      const compose = (bufferMotion?: boolean) =>
+        drawComposition({
+          ctx: richContext({ fills: 0, blits: 0 }),
+          canvas: { width: 160, height: 90 },
+          clips: [],
+          overlays: [overlay as EditOverlay],
+          time: 0.5,
+          pictureOf: () => null,
+          overlayPictureOf: () => null,
+          motionOf: () => ({
+            width: 160,
+            height: 90,
+            draw() {},
+            release: () => {
+              released += 1
+            },
+          }),
+          ...(bufferMotion === undefined ? {} : { bufferMotion }),
+        })
+
+      await compose(false)
+      expect(created).toBe(0)
+      expect(released).toBe(1)
+
+      await compose()
+      expect(created).toBe(1)
+      expect(released).toBe(2)
+    } finally {
+      if (Original === undefined) {
+        delete (globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas
+      } else {
+        ;(globalThis as { OffscreenCanvas?: unknown }).OffscreenCanvas = Original
+      }
+      clearCompositionCaches()
+    }
+  })
+})
+
 describe('drawComposition overlays', () => {
   test('paints a caption cue as text', async () => {
     const drew = await paint({

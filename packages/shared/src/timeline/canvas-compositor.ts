@@ -1493,6 +1493,13 @@ export interface CompositionFrame {
   /** Motion component frames; omitted means motion overlays render nothing. */
   motionOf?: MotionFrameSource
   /**
+   * Compose a frame carrying a motion overlay on the reusable back buffer and present it with one
+   * drawImage. On by default so a visible preview never shows the bare ground while a worker frame
+   * is in flight; an offscreen host that snapshots the canvas after every frame (export) turns it
+   * off so the frame lands on its own canvas directly.
+   */
+  bufferMotion?: boolean
+  /**
    * How to turn a project font id into a CSS family. Guarded callers pass the alias of the
    * FontFace they loaded (after checking coverage); omitted keeps the catalog family mapping.
    */
@@ -1517,6 +1524,7 @@ export async function drawComposition(frame: CompositionFrame): Promise<void> {
   // Such a frame is composed on the back buffer and reaches the canvas in one drawImage, so the
   // screen always shows either the previous complete frame or the new one, never the bare ground.
   const buffered =
+    frame.bufferMotion !== false &&
     !!motionOf &&
     typeof (ctx as { drawImage?: unknown }).drawImage === 'function' &&
     overlaysAt(overlays, time).some((overlay) => overlay.kind === 'motion')

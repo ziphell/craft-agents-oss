@@ -322,7 +322,10 @@ export async function renderExportJob(
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(2, Math.round(job.width))
   canvas.height = Math.max(2, Math.round(job.height))
-  const ctx = canvas.getContext('2d', { alpha: false })
+  // Rasterize on the CPU: an accelerated canvas hands WebCodecs a GPU snapshot whose raster work
+  // can still be in flight, which showed up as occasional corrupted macroblocks near the bottom
+  // of a frame. Software rasterization finishes every draw before `new VideoFrame(canvas)`.
+  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
   if (!ctx) throw new Error('this window has no 2d canvas')
   ctx.fillStyle = '#000'
   ctx.fillRect(0, 0, canvas.width, canvas.height)
@@ -986,6 +989,9 @@ export async function renderExportJob(
           clips: job.clips,
           overlays: job.overlays,
           time,
+          // Nothing watches this canvas: skip the preview's back buffer so every frame is drawn
+          // straight onto the canvas that is snapshotted for the encoder.
+          bufferMotion: false,
           pictureOf: (clip, local) =>
             clip.kind === 'image'
               ? imagePicture(clip.path)
