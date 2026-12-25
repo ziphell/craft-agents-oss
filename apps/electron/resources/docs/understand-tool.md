@@ -141,13 +141,18 @@ with `score >= 0.60` or `hist >= 0.30` must either be classified from its frames
 "needs verification" — the model may not answer "0 cuts" without addressing each strong window.
 When the measurement is unavailable it falls back silently to the selected sampling mode.
 
+When candidates exist, the answer is marked as preliminary: the body starts with
+`初步判断（未核验 / Preliminary, unverified）` and the structured block carries `preliminary: true`,
+`needsFollowUp: true`, `motionCandidates` and `followUps: [{from, to, fps, frames}]` — one window per
+candidate (peak ± 0.5s, 10 fps, 12 frames). A preliminary answer is not a final cut count; the
+candidate windows remain open until checked.
+
 The footer shows the strongest candidate windows (`local picture-change measurement at … fps:
-candidate windows (verify with frames) …`). When candidates exist, the result also carries a
-structured follow-up block with `motionCandidates`, `needsFollowUp: true` and
-`followUps: [{from, to, fps, frames}]` — one window per candidate (peak ± 0.5s, 10 fps, 12 frames).
-`recording_tool analyze` remains available when the agent itself wants the full JSON, which uses
-the same candidate vocabulary: `peaks`, `candidateCuts`, `cutCandidate`, `needsVerification`,
-`peakMs`, `windowMs`, `suggestedFollowUp` and a top-level `note` that candidates are not verdicts.
+candidate windows (verify with frames) …`). `recording_tool analyze` remains available when the
+agent itself wants the full JSON. Its first-class measured fields are `windowMs`, `peakMs`, `score`,
+`needsVerification` and `suggestedFollowUp`; the classification fields `heuristicType` and
+`hintOnly` (and the convenience list `hintCuts`) are **heuristic hints only and can be wrong** — not
+verdicts. A top-level `note` repeats that.
 
 ### Asking for a good answer
 
@@ -160,21 +165,24 @@ the same candidate vocabulary: `peaks`, `candidateCuts`, `cutCandidate`, `needsV
   pass, not a verdict. When you need higher confidence, inspecting candidates one by one is a
   useful pattern (an example, not a mandatory sequence).
 
-### Example: checking cut candidates in multiple rounds
+### Example: checking cut candidates in multiple rounds (and how the fields combine)
 
 1. `recording_tool analyze <file>` (default 5 fps; add `--from`/`--to`/`--fps` when needed) returns
-   **candidate windows**, not final cuts: `candidateCuts` are cut-like hints, and every event
-   carries `cutCandidate`, `needsVerification: true`, `peakMs` (strongest step) and
-   `suggestedFollowUp` (peak ± 0.5s at 10 fps, 12 frames).
-2. For a strong candidate (for example `score >= 0.5`), a closer look is `understand_tool` on that
-   window — e.g. `from = window start - 0.3s`, `to = window end + 0.3s`, `fps = 10`, `frames = 12`
-   — asking for a frame-by-frame description followed by a comparison such as: "H1: edit —
-   cut/dissolve/content replacement vs H2: same-space geometry continues (camera movement); give a
-   conclusion with evidence from each frame." For a wide window (> ~1.5s), smaller windows usually
-   read better.
-3. Afterwards you can answer with the evidence per window ("cuts at …; the remaining windows look
-   like camera movement"). A `candidateCuts` entry is still only a hint until the frames support
-   it.
+   **candidate windows**, not final cuts. Use the measured fields — `windowMs`, `peakMs`, `score`,
+   `needsVerification`, `suggestedFollowUp` — to decide what to inspect; treat `heuristicType`
+   (`hard_cut` / `transition` / `fast_camera_move` / `flash`) and `hintOnly: true` as hints that
+   can be wrong (a real transition can be labelled motion, and a fast move can be labelled
+   transition). `hintCuts` is just the cut-like subset of those hints.
+2. For a strong candidate (for example `score >= 0.5`, or a window you care about), a closer look
+   is `understand_tool` on that window — e.g. `from = window start - 0.3s`,
+   `to = window end + 0.3s`, `fps = 10`, `frames = 12` — asking for a frame-by-frame description
+   followed by a comparison such as: "H1: edit — cut/dissolve/content replacement vs H2: same-space
+   geometry continues (camera movement); give a conclusion with evidence from each frame." For a
+   wide window (> ~1.5s), smaller windows usually read better.
+3. While any candidate is unchecked, treat an `understand_tool` answer with `preliminary: true` /
+   `needsFollowUp: true` as a preliminary reading, not a final count. After checking the windows,
+   you can answer with the evidence per window ("cuts at …; the remaining windows look like camera
+   movement"). A `hintCuts` entry is still only a hint until the frames support it.
 
 How many pictures:
 

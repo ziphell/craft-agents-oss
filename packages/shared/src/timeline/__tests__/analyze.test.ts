@@ -49,10 +49,11 @@ describe('timeline motion analysis', () => {
     })
     expect(result.frames).toBe(21)
     expect(asked[0]).toBe(0)
-    expect(result.analysis.candidateCuts.length).toBeGreaterThanOrEqual(1)
-    expect(result.analysis.candidateCuts[0]!.type).toBe('hard_cut')
-    expect(result.analysis.candidateCuts[0]!.tMs).toBeGreaterThan(1700)
-    expect(result.analysis.candidateCuts[0]!.tMs).toBeLessThan(2300)
+    expect(result.analysis.hintCuts.length).toBeGreaterThanOrEqual(1)
+    expect(result.analysis.hintCuts[0]!.heuristicType).toBe('hard_cut')
+    expect(result.analysis.hintCuts[0]!.hintOnly).toBe(true)
+    expect(result.analysis.hintCuts[0]!.tMs).toBeGreaterThan(1700)
+    expect(result.analysis.hintCuts[0]!.tMs).toBeLessThan(2300)
   })
 
   test('a measurer with no frame pairs reports too short rather than inventing a cut', () => {

@@ -53,25 +53,25 @@ function sampleAnalysis(): MotionAnalysis {
   const cut = {
     tMs: 5_100,
     peakMs: 5_100,
-    type: 'transition' as const,
+    heuristicType: 'transition' as const,
+    hintOnly: true as const,
     score: 0.72,
     confidence: 0.8,
     subScores: { mad: 0.1, hist: 0.53, ssim: 0.4, aligned: 0.85 },
     windowMs: [5_000, 5_500] as [number, number],
-    cutCandidate: true,
-    needsVerification: true,
+    needsVerification: true as const,
     suggestedFollowUp: { fromMs: 4_600, toMs: 5_600, fps: 10, frames: 12 },
   }
   const motion = {
     tMs: 11_800,
     peakMs: 11_800,
-    type: 'fast_camera_move' as const,
+    heuristicType: 'fast_camera_move' as const,
+    hintOnly: true as const,
     score: 0.68,
     confidence: 0.75,
     subScores: { mad: 0.33, hist: 0.12, ssim: 0.62, aligned: 0.45 },
     windowMs: [11_700, 12_300] as [number, number],
-    cutCandidate: false,
-    needsVerification: true,
+    needsVerification: true as const,
     suggestedFollowUp: { fromMs: 11_300, toMs: 12_300, fps: 10, frames: 12 },
   }
   return {
@@ -81,7 +81,7 @@ function sampleAnalysis(): MotionAnalysis {
     threshold: 0.35,
     note: 'candidates are measured change windows, not final cut verdicts; verify each window with frames',
     peaks: [cut, motion],
-    candidateCuts: [cut],
+    hintCuts: [cut],
   }
 }
 
@@ -422,12 +422,12 @@ describe('recording_tool commands', () => {
       maxFrames: 300,
     })
     const parsed = JSON.parse(result.output) as MotionAnalysis
-    expect(parsed.candidateCuts).toHaveLength(1)
-    expect(parsed.candidateCuts[0]!.type).toBe('transition')
-    expect(parsed.candidateCuts[0]!.cutCandidate).toBe(true)
-    expect(parsed.candidateCuts[0]!.needsVerification).toBe(true)
+    expect(parsed.hintCuts).toHaveLength(1)
+    expect(parsed.hintCuts[0]!.heuristicType).toBe('transition')
+    expect(parsed.hintCuts[0]!.hintOnly).toBe(true)
+    expect(parsed.hintCuts[0]!.needsVerification).toBe(true)
     expect(parsed.note).toContain('not final cut verdicts')
-    expect(parsed.peaks.map((peak) => peak.type)).toEqual(['transition', 'fast_camera_move'])
+    expect(parsed.peaks.map((peak) => peak.heuristicType)).toEqual(['transition', 'fast_camera_move'])
   })
 
   it('analyze defaults to 5 fps (0.2s per sample), a 256px edge and the whole recording', async () => {
@@ -1944,9 +1944,11 @@ describe('understand_tool', () => {
     expect(result.output).toContain('local picture-change measurement')
     expect(result.output).toContain('candidate windows (verify with frames)')
     expect(result.output).toContain('motionCandidates')
+    expect(result.output).toContain('"preliminary":true')
     expect(result.output).toContain('"needsFollowUp":true')
     expect(result.output).toContain('"followUps"')
     expect(result.output).toContain('"from":4.6')
+    expect(result.output).toContain('初步判断（未核验')
   })
 })
 

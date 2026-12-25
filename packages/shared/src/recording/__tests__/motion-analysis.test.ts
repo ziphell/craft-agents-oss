@@ -85,10 +85,10 @@ describe('classifyMotion', () => {
     const analysis = classifyMotion(raw)
 
     expect(analysis.note).toContain('not final cut verdicts')
-    expect(analysis.candidateCuts).toHaveLength(1)
-    const cut = analysis.candidateCuts[0]!
-    expect(cut.type).toBe('transition')
-    expect(cut.cutCandidate).toBe(true)
+    expect(analysis.hintCuts).toHaveLength(1)
+    const cut = analysis.hintCuts[0]!
+    expect(cut.heuristicType).toBe('transition')
+    expect(cut.hintOnly).toBe(true)
     expect(cut.needsVerification).toBe(true)
     expect(cut.tMs).toBeGreaterThanOrEqual(4_900)
     expect(cut.tMs).toBeLessThanOrEqual(5_600)
@@ -103,18 +103,21 @@ describe('classifyMotion', () => {
     expect(cut.windowMs[1]).toBeGreaterThanOrEqual(5_200)
     expect(cut.windowMs[1]).toBeLessThanOrEqual(5_600)
 
-    const motion = analysis.peaks.filter((peak) => peak.type === 'fast_camera_move')
+    const motion = analysis.peaks.filter((peak) => peak.heuristicType === 'fast_camera_move')
     expect(motion).toHaveLength(1)
-    expect(motion[0]!.cutCandidate).toBe(false)
+    expect(motion[0]!.hintOnly).toBe(true)
+    expect(motion[0]!.heuristicType).not.toBe('hard_cut')
     expect(motion[0]!.needsVerification).toBe(true)
     expect(motion[0]!.tMs).toBeGreaterThanOrEqual(11_700)
     expect(motion[0]!.tMs).toBeLessThanOrEqual(12_300)
-    expect(analysis.candidateCuts.some((event) => Math.abs(event.tMs - motion[0]!.tMs) < 1_000)).toBe(false)
+    expect(analysis.hintCuts.some((event) => Math.abs(event.tMs - motion[0]!.tMs) < 1_000)).toBe(false)
     expect(analysis.peaks).toHaveLength(2)
 
     const block = summarizeMotionCandidatesForUnderstand(analysis)!
+    expect(block.preliminary).toBe(true)
     expect(block.needsFollowUp).toBe(true)
     expect(block.motionCandidates).toHaveLength(2)
+    expect(block.motionCandidates[0]!.hintOnly).toBe(true)
     expect(block.followUps).toHaveLength(2)
     expect(block.followUps[0]!.fps).toBe(10)
     expect(block.followUps[0]!.frames).toBe(12)
@@ -123,38 +126,40 @@ describe('classifyMotion', () => {
 
     const cutSeconds = `${(cut.tMs / 1000).toFixed(2)}s`
     const prompt = describeMotionForPrompt(analysis)
-    expect(prompt).toContain('transition, cut candidate')
-    expect(prompt).toContain('fast_camera_move, motion candidate')
-    expect(prompt).toContain(`Cut candidates to verify with frames: ${cutSeconds}`)
-    expect(summarizeMotionFacts(analysis)).toContain(`transition candidate at ${cutSeconds}`)
+    expect(prompt).toContain('transition, heuristic cut hint')
+    expect(prompt).toContain('fast_camera_move, heuristic motion/flash hint')
+    expect(prompt).toContain('hint only, not a verdict')
+    expect(prompt).toContain(`Cut-like hints to verify with frames: ${cutSeconds}`)
+    expect(summarizeMotionFacts(analysis)).toContain(`transition hint at ${cutSeconds}`)
     expect(summarizeMotionFacts(analysis)).toContain('verify with frames')
   })
 
-  it('calls an isolated strong frame jump a hard_cut candidate', () => {
+  it('calls an isolated strong frame jump a hard_cut hint', () => {
     const raw = series([{ fromMs: 7_000 - DT, toMs: 7_000, values: { mad: 0.22, hist: 0.45, ssim: 0.4, aligned: 0.9 } }])
     const analysis = classifyMotion(raw)
-    expect(analysis.candidateCuts).toHaveLength(1)
-    expect(analysis.candidateCuts[0]!.type).toBe('hard_cut')
-    expect(analysis.candidateCuts[0]!.windowMs[1] - analysis.candidateCuts[0]!.windowMs[0]).toBe(DT)
-    expect(analysis.candidateCuts[0]!.tMs).toBeGreaterThanOrEqual(6_500)
-    expect(analysis.candidateCuts[0]!.tMs).toBeLessThanOrEqual(7_100)
+    expect(analysis.hintCuts).toHaveLength(1)
+    expect(analysis.hintCuts[0]!.heuristicType).toBe('hard_cut')
+    expect(analysis.hintCuts[0]!.hintOnly).toBe(true)
+    expect(analysis.hintCuts[0]!.windowMs[1] - analysis.hintCuts[0]!.windowMs[0]).toBe(DT)
+    expect(analysis.hintCuts[0]!.tMs).toBeGreaterThanOrEqual(6_500)
+    expect(analysis.hintCuts[0]!.tMs).toBeLessThanOrEqual(7_100)
   })
 
-  it('does not call a brightness flash a cut candidate', () => {
+  it('does not call a brightness flash a cut hint', () => {
     const raw = series(
       [{ fromMs: 8_800, toMs: 9_300, values: { mad: 0.25, hist: 0.2, ssim: 0.5, aligned: 0.9 } }],
       { brightness: (tMs) => (tMs > 9_000 && tMs < 9_150 ? 0.95 : 0.4) },
     )
     const analysis = classifyMotion(raw)
-    expect(analysis.candidateCuts).toHaveLength(0)
+    expect(analysis.hintCuts).toHaveLength(0)
     expect(analysis.peaks).toHaveLength(1)
-    expect(analysis.peaks[0]!.type).toBe('flash')
+    expect(analysis.peaks[0]!.heuristicType).toBe('flash')
   })
 
   it('reports nothing on a still recording', () => {
     const analysis = classifyMotion(series())
     expect(analysis.peaks).toEqual([])
-    expect(analysis.candidateCuts).toEqual([])
+    expect(analysis.hintCuts).toEqual([])
     expect(describeMotionForPrompt(analysis)).toContain('No strong motion/change candidates detected.')
     expect(summarizeMotionFacts(analysis)).toContain('no strong change candidates')
     expect(summarizeMotionCandidatesForUnderstand(analysis)).toBeUndefined()
@@ -171,40 +176,40 @@ describe('classifyMotion', () => {
 
     const analysis = classifyMotion(raw)
 
-    expect(analysis.candidateCuts).toHaveLength(1)
-    const cut = analysis.candidateCuts[0]!
-    expect(cut.type).toBe('transition')
+    expect(analysis.hintCuts).toHaveLength(1)
+    const cut = analysis.hintCuts[0]!
+    expect(cut.heuristicType).toBe('transition')
     expect(cut.tMs).toBeGreaterThanOrEqual(4_900)
     expect(cut.tMs).toBeLessThanOrEqual(5_600)
     expect(cut.windowMs[1] - cut.windowMs[0]).toBeLessThanOrEqual(1_500)
-    const motion = analysis.peaks.filter((peak) => peak.type === 'fast_camera_move')
+    const motion = analysis.peaks.filter((peak) => peak.heuristicType === 'fast_camera_move')
     expect(motion).toHaveLength(1)
-    expect(motion[0]!.cutCandidate).toBe(false)
+    expect(motion[0]!.hintOnly).toBe(true)
     expect(motion[0]!.tMs).toBeGreaterThanOrEqual(11_700)
     expect(motion[0]!.tMs).toBeLessThanOrEqual(12_300)
   })
 
-  it('keeps the reported doorway move as fast_camera_move even with aligned above 0.55', () => {
+  it('keeps the reported doorway move as a motion hint even with aligned above 0.55', () => {
     // Real signature from the 11.7s doorway move: high hist, SSIM 0.249, aligned 0.612.
     const raw = series([
       { fromMs: 11_700, toMs: 12_367, values: { mad: 0.195, hist: 0.502, ssim: 0.249, aligned: 0.612 } },
     ])
     const analysis = classifyMotion(raw)
-    expect(analysis.candidateCuts).toHaveLength(0)
-    const motion = analysis.peaks.find((peak) => peak.type === 'fast_camera_move')
+    expect(analysis.hintCuts).toHaveLength(0)
+    const motion = analysis.peaks.find((peak) => peak.heuristicType === 'fast_camera_move')
     expect(motion).toBeDefined()
-    expect(motion!.cutCandidate).toBe(false)
+    expect(motion!.hintOnly).toBe(true)
   })
 
-  it('does not let a long slow drift accumulate into a transition candidate', () => {
+  it('does not let a long slow drift accumulate into a transition hint', () => {
     // 9 steps × hist 0.046 accumulates to ~0.41, which the old cumulative sum treated as a scene
-    // change. The mean/peak gate must leave it as motion, not a cut candidate.
+    // change. The mean/peak gate must leave it as motion, not a cut hint.
     const raw = series([
       { fromMs: 2_400, toMs: 3_900, values: { mad: 0.12, hist: 0.046, ssim: 0.4, aligned: 0.85 } },
     ])
     const analysis = classifyMotion(raw)
-    expect(analysis.candidateCuts).toHaveLength(0)
-    expect(analysis.peaks.some((peak) => peak.type === 'fast_camera_move')).toBe(true)
+    expect(analysis.hintCuts).toHaveLength(0)
+    expect(analysis.peaks.some((peak) => peak.heuristicType === 'fast_camera_move')).toBe(true)
   })
 })
 
@@ -216,8 +221,8 @@ describe('planFrameTimes', () => {
     expect(times).toHaveLength(4)
     expect(times[0]).toBe(0)
     expect(times[times.length - 1]).toBe(30_667)
-    const cutMs = analysis.candidateCuts[0]!.tMs
-    const motionMs = analysis.peaks.find((event) => !event.cutCandidate)!.tMs
+    const cutMs = analysis.hintCuts[0]!.tMs
+    const motionMs = analysis.peaks.find((event) => event.heuristicType === 'fast_camera_move')!.tMs
     expect(times.some((t) => Math.abs(t - cutMs) < 200)).toBe(true)
     expect(times.some((t) => Math.abs(t - motionMs) < 200)).toBe(true)
   })

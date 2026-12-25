@@ -119,8 +119,8 @@ export interface MotionSubScores {
 
 /** Top-level wording: every reported window is a measured candidate, never a final cut verdict. */
 export const MOTION_CANDIDATE_NOTE =
-  'candidates are measured change windows, not final cut verdicts; verify each window with frames ' +
-  '(e.g. understand_tool from/to at 8-10 fps) before concluding'
+  'candidates are measured change windows, not final cut verdicts; heuristicType/hintOnly are guesses only; ' +
+  'verify each window with frames (e.g. understand_tool from/to at 8-10 fps) before concluding'
 
 /** How a caller re-inspects one candidate window: peak ±0.5s at 10 fps, at most 12 frames. */
 export const MOTION_FOLLOWUP_HALF_MS = 500
@@ -143,23 +143,26 @@ function followUpFor(peakMs: number, durationMs: number): MotionFollowUp {
 
 /** One detected moment of picture change — a candidate window, not a verdict. */
 export interface MotionEvent {
-  /** Anchor used for ordering/planning — the strongest step's midpoint, ms. */
+  /** Anchor used for ordering/planning — the strongest step's midpoint, ms. First-class field. */
   tMs: number
-  /** Midpoint of the strongest step, ms — use this to locate the moment; `windowMs` is the check window. */
+  /** Midpoint of the strongest step, ms — locate the moment; `windowMs` is the check window. First-class field. */
   peakMs: number
-  type: MotionEventType
+  /** First-class measured strength, 0..1. */
   score: number
-  confidence: number
   /** Metrics of the strongest step in the event. */
   subScores: MotionSubScores
-  /** Start and end of the stretch the change spans, ms. */
+  /** Start and end of the stretch the change spans, ms. First-class field. */
   windowMs: [number, number]
-  /** Heuristic candidate hint (`hard_cut` / `transition`); false for motion or flash. Not a verdict. */
-  cutCandidate: boolean
-  /** Always true: check the frames around `windowMs` before calling this a cut. */
-  needsVerification: boolean
-  /** Ready-to-use window for a follow-up `understand_tool` call. */
+  /** Always true: check the frames around `windowMs` before calling this a cut. First-class field. */
+  needsVerification: true
+  /** Ready-to-use window for a follow-up `understand_tool` call. First-class field. */
   suggestedFollowUp: MotionFollowUp
+  /** Heuristic label only — a hint, not a verdict; heuristics can be wrong (e.g. fast motion vs cut). */
+  heuristicType: MotionEventType
+  /** Always true: `heuristicType` is a hint only, not a verdict. */
+  hintOnly: true
+  /** Heuristic confidence in `heuristicType` — not a cut probability. */
+  confidence: number
 }
 
 export interface MotionAnalysis {
@@ -171,8 +174,8 @@ export interface MotionAnalysis {
   note: string
   /** Every reported change candidate, in time order. */
   peaks: MotionEvent[]
-  /** Cut-like candidates (`hard_cut` / `transition` hints), in time order — still candidates. */
-  candidateCuts: MotionEvent[]
+  /** Cut-like heuristic hints (`heuristicType` hard_cut/transition), in time order — still hints. */
+  hintCuts: MotionEvent[]
   /** Why the measurement is coarser than asked / too short, when that happened. */
   samplingNote?: string
 }
@@ -184,9 +187,11 @@ export interface UnderstandMotionCandidate {
   windowMs: [number, number]
   score: number
   hist: number
-  cutCandidate: boolean
   needsVerification: true
   suggestedFollowUp: MotionFollowUp
+  /** Heuristic hint only — not a verdict. */
+  heuristicType: MotionEventType
+  hintOnly: true
 }
 
 export interface UnderstandMotionFollowUp {
@@ -197,6 +202,8 @@ export interface UnderstandMotionFollowUp {
 }
 
 export interface UnderstandMotionCandidates {
+  /** True when the answer is a preliminary reading that still needs window checks. */
+  preliminary: true
   needsFollowUp: true
   note: string
   motionCandidates: UnderstandMotionCandidate[]
@@ -225,9 +232,10 @@ export function summarizeMotionCandidatesForUnderstand(
     windowMs: event.windowMs,
     score: event.score,
     hist: event.subScores.hist,
-    cutCandidate: event.cutCandidate,
     needsVerification: true,
     suggestedFollowUp: event.suggestedFollowUp,
+    heuristicType: event.heuristicType,
+    hintOnly: true,
   }))
   const followUps: UnderstandMotionFollowUp[] = ordered.map((event) => ({
     from: Math.round(event.suggestedFollowUp.fromMs) / 1000,
@@ -236,12 +244,18 @@ export function summarizeMotionCandidatesForUnderstand(
     frames: event.suggestedFollowUp.frames,
   }))
   return {
+    preliminary: true,
     needsFollowUp: true,
     note: MOTION_CANDIDATE_NOTE,
     motionCandidates,
     followUps,
     ...(analysis.peaks.length > ordered.length ? { omittedCandidates: analysis.peaks.length - ordered.length } : {}),
   }
+}
+
+/** Heuristic cut-like hint (hard_cut / transition); never a verdict. */
+export function isCutHint(event: MotionEvent): boolean {
+  return event.heuristicType === 'hard_cut' || event.heuristicType === 'transition'
 }
 
 const clamp01 = (value: number): number => Math.max(0, Math.min(1, value))
@@ -431,21 +445,20 @@ function classifyRun(raw: RawMotionAnalysis, run: RunFacts): MotionEvent | null 
     ssim: round(run.peakStep.ssim, 3),
     aligned: round(run.peakStep.aligned, 3),
   }
-  const cutCandidate = type === 'hard_cut' || type === 'transition'
   // Both locating and ordering use the strongest step rather than the middle of a long run, so a
   // cut inside a 1s run is not reported at the run's midpoint. `windowMs` stays for verification.
   const peakMs = Math.round((run.peakStep.fromMs + run.peakStep.toMs) / 2)
   return {
     tMs: peakMs,
     peakMs,
-    type,
     score: round(run.peakScore, 3),
     confidence: confidenceOf(type, run, raw),
     subScores,
     windowMs: [run.startMs, run.endMs],
-    cutCandidate,
     needsVerification: true,
     suggestedFollowUp: followUpFor(peakMs, raw.durationMs),
+    heuristicType: type,
+    hintOnly: true,
   }
 }
 
@@ -563,7 +576,7 @@ export function classifyMotion(raw: RawMotionAnalysis): MotionAnalysis {
     threshold,
     note: MOTION_CANDIDATE_NOTE,
     peaks,
-    candidateCuts: peaks.filter((event) => event.cutCandidate),
+    hintCuts: peaks.filter((event) => isCutHint(event)),
     ...(samplingNote ? { samplingNote } : {}),
   }
 }
@@ -668,24 +681,26 @@ export function describeMotionForPrompt(analysis: MotionAnalysis): string {
     lines.push('- No strong motion/change candidates detected.')
   } else {
     for (const event of analysis.peaks.slice(0, 20)) {
-      const kind = event.cutCandidate ? `${event.type}, cut candidate` : `${event.type}, motion candidate`
+      const kind = isCutHint(event)
+        ? `${event.heuristicType}, heuristic cut hint`
+        : `${event.heuristicType}, heuristic motion/flash hint`
       const scores =
         `mad ${event.subScores.mad.toFixed(2)}, hist ${event.subScores.hist.toFixed(2)}, ` +
         `ssim ${event.subScores.ssim.toFixed(2)}, aligned ${event.subScores.aligned.toFixed(2)}`
       lines.push(
-        `- ${seconds(event.tMs)}: ${kind}, score ${event.score.toFixed(2)}, confidence ${event.confidence.toFixed(2)}, ` +
-          `window ${seconds(event.windowMs[0])}–${seconds(event.windowMs[1])}; ${scores}`,
+        `- ${seconds(event.tMs)}: ${kind} (hint only, not a verdict), score ${event.score.toFixed(2)}, ` +
+          `confidence ${event.confidence.toFixed(2)}, window ${seconds(event.windowMs[0])}–${seconds(event.windowMs[1])}; ${scores}`,
       )
     }
     if (analysis.peaks.length > 20) {
       lines.push(`- ${analysis.peaks.length - 20} weaker candidates omitted.`)
     }
   }
-  const candidateTimes = analysis.candidateCuts.length
-    ? analysis.candidateCuts.map((event) => seconds(event.tMs)).join(', ')
+  const candidateTimes = analysis.hintCuts.length
+    ? analysis.hintCuts.map((event) => seconds(event.tMs)).join(', ')
     : 'none'
   lines.push(
-    `Cut candidates to verify with frames: ${candidateTimes}. ${MOTION_CANDIDATE_NOTE}.`,
+    `Cut-like hints to verify with frames: ${candidateTimes}. ${MOTION_CANDIDATE_NOTE}.`,
   )
   if (analysis.samplingNote) lines.push(`Note: ${analysis.samplingNote}.`)
   return lines.join('\n')
@@ -695,12 +710,12 @@ export function describeMotionForPrompt(analysis: MotionAnalysis): string {
 export function summarizeMotionFacts(analysis: MotionAnalysis): string {
   const fps = round(analysis.sampleFps, 1)
   const parts: string[] = []
-  for (const cut of analysis.candidateCuts) {
-    parts.push(`${cut.type} candidate at ${seconds(cut.tMs)} (verify with frames)`)
+  for (const cut of analysis.hintCuts) {
+    parts.push(`${cut.heuristicType} hint at ${seconds(cut.tMs)} (verify with frames)`)
   }
-  const motion = analysis.peaks.filter((event) => !event.cutCandidate)
+  const motion = analysis.peaks.filter((event) => !isCutHint(event))
   for (const peak of motion.slice(0, 4)) {
-    parts.push(`${peak.type} candidate at ${seconds(peak.tMs)}`)
+    parts.push(`${peak.heuristicType} hint at ${seconds(peak.tMs)}`)
   }
   if (motion.length > 4) parts.push(`+${motion.length - 4} more motion candidates`)
   const detail = parts.length ? parts.join('; ') : 'no strong change candidates'
@@ -711,10 +726,9 @@ export function summarizeMotionFacts(analysis: MotionAnalysis): string {
  * Measurements for the understanding model — numbers only, never a cut verdict.
  *
  * The agent or model judges what the numbers mean; `aligned` in particular is what separates
- * coherent camera motion from content replacement. Candidate type/cutCandidate/confidence are left
- * out on purpose so a heuristic guess is not passed off as a measured fact, and a hard rule makes
- * the model answer every strong window (or list it as needing verification) instead of answering
- * "0 cuts" without checking them.
+ * coherent camera motion from content replacement. Heuristic labels are left out on purpose so a
+ * guess is not passed off as a measured fact, and a rule makes the model address every strong
+ * window (or mark it as needing verification) instead of answering "0 cuts" without checking them.
  */
 export function describeMotionMeasurementsForPrompt(analysis: MotionAnalysis): string {
   const fps = round(analysis.sampleFps, 1)
@@ -757,8 +771,9 @@ export function describeMotionMeasurementsForPrompt(analysis: MotionAnalysis): s
       'Verification rule: for every window listed above with score >= 0.60 or hist >= 0.30, you must either ' +
         'classify it from the frames around it (cut, transition, or camera movement) or list it under ' +
         '"needs verification"; never answer "no cuts" or give a final cut count without addressing each such ' +
-        'window individually. When you cannot settle one from these frames, say so and leave it for a ' +
-        'follow-up call on that window with from/to.',
+        'window individually. When any listed window remains unverified, begin your answer with ' +
+        '"初步判断（未核验 / Preliminary, unverified）" and present any cut count as preliminary, not final; ' +
+        'when you cannot settle one from these frames, say so and leave it for a follow-up call on that window with from/to.',
     )
   }
   if (analysis.samplingNote) lines.push(`Note: ${analysis.samplingNote}.`)

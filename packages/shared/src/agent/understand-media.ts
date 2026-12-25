@@ -1537,8 +1537,13 @@ async function answerPreparedRecording(
     const candidateBlock = prepared.motionFollowUp
       ? `\nCandidate verification (measured windows, not final verdicts): ${prepared.motionFollowUp}`
       : ''
+    const alreadyPreliminary = /^(初步判断|Preliminary\s*\(?unverified)/i.test(text.trimStart())
+    const body =
+      prepared.motionFollowUp && !alreadyPreliminary
+        ? `初步判断（未核验 / Preliminary, unverified）：\n\n${text}`
+        : text
     return {
-      output: `${text}\n\n— ${facts.join(', ')}.${candidateBlock}${threadId ? `\n${llmThreadFooter(threadId)}` : ''}`,
+      output: `${body}\n\n— ${facts.join(', ')}.${candidateBlock}${threadId ? `\n${llmThreadFooter(threadId)}` : ''}`,
       appendReleaseHint: false,
     }
   }

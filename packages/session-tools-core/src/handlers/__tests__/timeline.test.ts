@@ -1466,8 +1466,8 @@ describe('timeline_tool analyze', () => {
     expect(answer.name).toBe('预告')
     expect(answer.picture).toEqual({ width: 1920, height: 1080 })
     expect(answer.samples).toBe(21)
-    expect(answer.candidateCuts.length).toBeGreaterThanOrEqual(1)
-    expect(answer.candidateCuts[0]!.type).toBe('hard_cut')
+    expect(answer.hintCuts.length).toBeGreaterThanOrEqual(1)
+    expect(answer.hintCuts[0]!.heuristicType).toBe('hard_cut')
     expect(asked[0]).toBe(0)
   })
 
