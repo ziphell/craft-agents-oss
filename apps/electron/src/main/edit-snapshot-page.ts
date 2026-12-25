@@ -113,7 +113,7 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
     return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
 
-  const sinks = new Map<string, Promise<VideoSampleSink | null>>()
+  const sinks = new Map<string, Promise<{ sink: VideoSampleSink; duration: number | null } | null>>()
   const bitmaps = new Map<string, Promise<ImageBitmap | null>>()
   /** Sources the picture is missing, said once each — a black rectangle is not an answer. */
   const warnings: string[] = []
@@ -124,7 +124,7 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
   }
 
   /** One decoder per source file, opened only when a frame actually needs it. */
-  const sinkOf = (path: string): Promise<VideoSampleSink | null> => {
+  const sinkOf = (path: string): Promise<{ sink: VideoSampleSink; duration: number | null } | null> => {
     const known = sinks.get(path)
     if (known) return known
     const opening = (async () => {
@@ -134,7 +134,12 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
           source: new BlobSource(new Blob([await bytesOf(path)])),
         })
         const track = await input.getPrimaryVideoTrack()
-        return track ? new VideoSampleSink(track) : null
+        if (!track) return null
+        let duration: number | null = await track.getDurationFromMetadata().catch(() => null)
+        if (duration === null || !(duration > 0)) {
+          duration = await track.computeDuration().catch(() => null)
+        }
+        return { sink: new VideoSampleSink(track), duration: duration && duration > 0 ? duration : null }
       } catch (error) {
         note(path, error)
         return null
@@ -175,9 +180,16 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
           }
         : null
     }
-    const sink = await sinkOf(path)
+    const entry = await sinkOf(path)
     try {
-      const sample = sink ? await sink.getSample(sourceTime) : null
+      // MediaBunny's getSample returns null at the exact container duration (the
+      // frame ends a hair earlier); stay 1ms inside the track's end so a clip's
+      // last instant still paints its final frame instead of black.
+      const safeTime =
+        entry && entry.duration !== null
+          ? Math.max(0, Math.min(sourceTime, entry.duration - 0.001))
+          : Math.max(0, sourceTime)
+      const sample = entry ? await entry.sink.getSample(safeTime) : null
       if (!sample) return null
       return {
         width: sample.displayWidth,

@@ -32,10 +32,27 @@ describe('the sampler script', () => {
     expect(script).toContain('const budget = 160')
   })
 
-  it('counts the ceiling as reached only when there was range left over', () => {
+  it('uses the shared sample planner so a timeline reaches the tail and thins to the ceiling', () => {
     const script = buildSamplerScript('blob:x', options('timeline', 40))
 
-    expect(script).toContain('if (frames.length >= ceiling) { truncated = t + stride <= rangeEnd; break }')
+    expect(script).toContain('const planned = planMotionSampleTimes(rangeStart, rangeEnd, 1000, ceiling)')
+    expect(script).toContain('truncated = planned.widened')
+    expect(script).toContain('for (const at of planned.times)')
+  })
+
+  it('seeks 1ms inside the media end instead of 40ms early', () => {
+    const script = buildSamplerScript('blob:x', options('timeline', 12))
+
+    expect(script).toContain('(durationMs - 1) / 1000')
+    expect(script).not.toContain('(durationMs - 40) / 1000')
+  })
+
+  it('always considers the tail as a changes candidate when the stride stops short', () => {
+    const script = buildSamplerScript('blob:x', options('changes', 4))
+
+    expect(script).toContain('const candidates = []')
+    expect(script).toContain('candidates.push(rangeEnd)')
+    expect(script).toContain('for (const t of candidates)')
   })
 
   it('walks the whole span for --changes before thinning moved frames to the ceiling', () => {

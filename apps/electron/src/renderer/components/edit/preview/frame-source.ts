@@ -19,6 +19,12 @@ const SCRUB_DRIFT = 0.04
 /** During playback the element's own clock carries the motion; only a real drift is corrected. */
 const PLAY_DRIFT = 0.25
 
+/** Keep a source time inside the media: exact duration is past the last frame. */
+function clampSourceTime(video: HTMLVideoElement, wanted: number): number {
+  const max = Number.isFinite(video.duration) && video.duration > 0 ? Math.max(0, video.duration - 0.001) : wanted
+  return Math.min(Math.max(0, wanted), max)
+}
+
 export class FrameSourcePool {
   private readonly videos = new Map<string, HTMLVideoElement>()
   private readonly images = new Map<string, HTMLImageElement>()
@@ -75,7 +81,7 @@ export class FrameSourcePool {
     const speed = clipSpeed(clip)
     if (video.playbackRate !== speed) video.playbackRate = speed
 
-    const wanted = Math.max(0, clipSourceTime(clip, local))
+    const wanted = clampSourceTime(video, clipSourceTime(clip, local))
     if (this.playing) {
       if (Math.abs(video.currentTime - wanted) > PLAY_DRIFT) video.currentTime = wanted
       if (video.paused) void video.play().catch(() => undefined)
@@ -102,7 +108,7 @@ export class FrameSourcePool {
 
     const video = this.video(url)
     if (!video.videoWidth || !video.videoHeight) return null
-    const wanted = Math.max(0, (overlay.in ?? 0) + local)
+    const wanted = clampSourceTime(video, (overlay.in ?? 0) + local)
     if (this.playing) {
       if (Math.abs(video.currentTime - wanted) > PLAY_DRIFT) video.currentTime = wanted
       if (video.paused) void video.play().catch(() => undefined)

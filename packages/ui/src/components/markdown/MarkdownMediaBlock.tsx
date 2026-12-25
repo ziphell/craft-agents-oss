@@ -202,7 +202,7 @@ async function readFirstFrame(src: string, url: string): Promise<VideoFrame | nu
     video.crossOrigin = 'anonymous'
     video.muted = true
     video.playsInline = true
-    video.preload = 'metadata'
+    video.preload = 'auto'
     video.src = url
 
     const hasMetadata = await new Promise<boolean>((resolve) => {
@@ -220,16 +220,41 @@ async function readFirstFrame(src: string, url: string): Promise<VideoFrame | nu
     })
     if (!hasMetadata || !video.videoWidth || !video.videoHeight) return null
 
-    // A hair past zero: frame zero is black in a great many recordings.
-    const target = video.duration > 0.2 ? 0.1 : 0
+    // A hair past zero: frame zero is black in a great many recordings. Always
+    // seek (even on very short clips) and wait for a decoded frame so the cover
+    // never comes out blank/black because the element was only at metadata.
+    const duration = Number.isFinite(video.duration) ? Math.max(0, video.duration) : 0
+    const target = duration > 0.2 ? 0.1 : Math.min(0.001, duration / 2)
     if (target > 0) {
-      video.currentTime = target
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, 3000)
-        video.addEventListener('seeked', () => {
+        let done = false
+        const finish = (): void => {
+          if (done) return
+          done = true
           clearTimeout(timer)
+          video.removeEventListener('seeked', finish)
           resolve()
-        }, { once: true })
+        }
+        const timer = setTimeout(finish, 3000)
+        video.addEventListener('seeked', finish, { once: true })
+        try {
+          video.currentTime = target
+        } catch {
+          finish()
+        }
+      })
+    } else if (video.readyState < 2) {
+      await new Promise<void>((resolve) => {
+        let done = false
+        const finish = (): void => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          video.removeEventListener('loadeddata', finish)
+          resolve()
+        }
+        const timer = setTimeout(finish, 3000)
+        video.addEventListener('loadeddata', finish, { once: true })
       })
     }
     if (!video.videoWidth || !video.videoHeight) return null

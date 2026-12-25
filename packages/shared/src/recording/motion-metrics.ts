@@ -274,9 +274,24 @@ export function planMotionSampleTimes(
     }
   } else {
     for (let t = rangeStartMs; t <= rangeEndMs; t += stride) times.push(t)
-    if (times.length && rangeEndMs - times[times.length - 1]! > Math.max(20, stride * 0.5)) {
+    // Always append the tail when the grid leaves more than 1ms: the old
+    // half-stride threshold silently dropped the end of non-multiple ranges.
+    if (times.length && rangeEndMs - times[times.length - 1]! > 1) {
       times.push(rangeEndMs)
     }
   }
-  return { times, stride, widened: stride > step }
+  // A tail within one stride of the last grid sample can push the count one
+  // over the ceiling; thin evenly, keeping first and tail, so callers never
+  // get more samples than they asked for.
+  let widened = stride > step
+  if (times.length > ceiling) {
+    const thinned: number[] = []
+    for (let i = 0; i < ceiling; i += 1) {
+      const idx = ceiling === 1 ? 0 : Math.round((i * (times.length - 1)) / (ceiling - 1))
+      const at = times[idx]!
+      if (!thinned.includes(at)) thinned.push(at)
+    }
+    return { times: thinned, stride, widened: true }
+  }
+  return { times, stride, widened }
 }

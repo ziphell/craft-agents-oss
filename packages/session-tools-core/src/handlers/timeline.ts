@@ -3052,7 +3052,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     const times: number[] = []
     for (let t = from; t < to - 1e-6; t += step) times.push(Math.round(t * 1000) / 1000)
     const last = Math.max(from, to - 1e-3)
-    if (times.length === 0 || last - (times.at(-1) ?? 0) > 0.05) times.push(Math.round(last * 1000) / 1000)
+    if (times.length === 0 || last - (times.at(-1) ?? 0) > 1e-3) times.push(Math.round(last * 1000) / 1000)
     if (times.length > 24) {
       return fail(`--every ${step}s gives ${times.length} frames; use a larger --every (at most 24 frames).`)
     }

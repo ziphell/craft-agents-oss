@@ -269,7 +269,7 @@ export function buildSamplerScript(url: string, options: VideoSampleOptions): st
   const seek = (seconds) => new Promise((resolve) => {
     const done = () => { video.removeEventListener('seeked', done); resolve(true) }
     video.addEventListener('seeked', done)
-    video.currentTime = Math.min(seconds, Math.max(0, (durationMs - 40) / 1000))
+    video.currentTime = Math.min(seconds, Math.max(0, (durationMs - 1) / 1000))
     setTimeout(done, 3000)
   })
 
@@ -376,7 +376,12 @@ export function buildSamplerScript(url: string, options: VideoSampleOptions): st
     const stride = Math.max(${step}, Math.ceil(span / budget) || ${step})
     let baseline = null
     const changed = []
-    for (let t = rangeStart; t <= rangeEnd; t += stride) {
+    // The stride grid can stop short of rangeEnd (non-multiple spans); always
+    // consider the tail as a candidate too so movement at the end is not lost.
+    const candidates = []
+    for (let t = rangeStart; t <= rangeEnd; t += stride) candidates.push(t)
+    if (candidates.length === 0 || rangeEnd - candidates[candidates.length - 1] > 1) candidates.push(rangeEnd)
+    for (const t of candidates) {
       await seek(t / 1000)
       context.drawImage(video, 0, 0, canvasWidth, canvasHeight)
       const pixels = context.getImageData(0, 0, canvasWidth, canvasHeight).data
@@ -425,16 +430,11 @@ export function buildSamplerScript(url: string, options: VideoSampleOptions): st
   // Counted over the range being looked at, not over the whole recording — a three-second window
   // out of a long one is not a reason to sample it every step.
   const ceiling = ${ceilingFrames}
-  const budget = ${budget}
-  const span = Math.max(0, rangeEnd - rangeStart)
-  const stride = Math.max(${step}, Math.ceil(span / budget) || ${step})
-  for (let t = rangeStart; t <= rangeEnd; t += stride) {
-    await seek(t / 1000)
+  const planned = planMotionSampleTimes(rangeStart, rangeEnd, ${step}, ceiling)
+  truncated = planned.widened
+  for (const at of planned.times) {
+    await seek(at / 1000)
     context.drawImage(video, 0, 0, canvasWidth, canvasHeight)
-
-    // Reached only when there was still range left to look at: a timeline spreads its frames to fit
-    // the ceiling, so it arrives at the end of the range rather than at the ceiling.
-    if (frames.length >= ceiling) { truncated = t + stride <= rangeEnd; break }
     keep()
   }
 
