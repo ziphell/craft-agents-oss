@@ -175,6 +175,21 @@ describe('exportPlanOf', () => {
     expect(plan.fps).toBe(30)
   })
 
+  test('a loudness target travels on the plan and is clamped to a deliverable range', () => {
+    const one = doc([
+      {
+        id: 'video-1',
+        kind: 'video',
+        clips: [{ id: 'c1', src: 'assets/a.mp4', start: 0, in: 0, duration: 2 }],
+        items: [],
+      },
+    ])
+    expect(exportPlanOf(one, pathOf, { loudnessTarget: -14 }).loudnessTarget).toBe(-14)
+    expect(exportPlanOf(one, pathOf, { loudnessTarget: 20 }).loudnessTarget).toBe(-5)
+    expect(exportPlanOf(one, pathOf, { loudnessTarget: -120 }).loudnessTarget).toBe(-40)
+    expect(exportPlanOf(one, pathOf, {}).loudnessTarget).toBeUndefined()
+  })
+
   test('a muted track silences its clips; solo silences the others', () => {
     const plan = exportPlanOf(
       doc([

@@ -81,6 +81,9 @@ import {
   gateWindowCurve,
   normalizationGain,
 } from '../../../../../../packages/shared/src/timeline/audio-mastering'
+import { LoudnessMeter, LOUDNESS_TOLERANCE_LU } from '../../../../../../packages/shared/src/timeline/loudness'
+import { PEAK_LIMITER_CEILING_DB, PeakLimiter } from '../../../../../../packages/shared/src/timeline/peak-limiter'
+import type { ExportLoudness } from '../../../../../../packages/shared/src/timeline/export-host'
 import {
   ensureTimelineFonts,
   loadedFontFamilyCss,
@@ -179,6 +182,14 @@ export interface ExportJob {
   fontDirectory?: string
   /** Whole-cut sound fade from `settings.masterFade`. */
   masterFade?: { fadeIn: number; fadeOut: number }
+  /** Integrated loudness target in LUFS; when set the mix is gain-matched and peak-limited. */
+  loudnessTarget?: number
+}
+
+/** What a finished render reports back besides the bytes it streamed to the bridge. */
+export interface ExportReport {
+  /** Present when the job asked for a loudness target: what the rendered sound came out as. */
+  loudness?: ExportLoudness
 }
 
 /** Where source bytes come from and where the finished chunks go. */
@@ -315,7 +326,7 @@ export async function renderExportJob(
   job: ExportJob,
   bridge: ExportBridge,
   options: { signal?: AbortSignal; createMotionWorker?: MotionWorkerFactory } = {},
-): Promise<void> {
+): Promise<ExportReport> {
   const throwIfAborted = (): void => {
     if (options.signal?.aborted) throw exportAbortError()
   }
@@ -727,6 +738,152 @@ export async function renderExportJob(
       return offline.startRendering()
     }
 
+    /** One chunk's channels as writable views over its own samples. */
+    const channelsOf = (chunk: AudioBuffer): Float32Array[] =>
+      Array.from({ length: chunk.numberOfChannels }, (_, index) => chunk.getChannelData(index))
+    /** Largest stored sample across channels (linear amplitude). */
+    const channelPeakOf = (channels: readonly Float32Array[]): number => {
+      let peak = 0
+      for (const channel of channels) {
+        for (let index = 0; index < channel.length; index += 1) {
+          const magnitude = Math.abs(channel[index] ?? 0)
+          if (magnitude > peak) peak = magnitude
+        }
+      }
+      return peak
+    }
+    /** Amplitude as dBFS, rounded to two decimals; null for silence. */
+    const dbOf = (amplitude: number): number | null =>
+      amplitude > 0 ? Math.round(20 * Math.log10(amplitude) * 100) / 100 : null
+
+    /**
+     * Emit the mixed sound chunk by chunk, in order, reporting progress between two ratios and
+     * answering what the rendered sound came out as when a loudness target was asked for.
+     *
+     * Without a loudness target it is one pass: the mix exactly as it plays. With one it measures
+     * the mix's gated loudness first (streaming, so never one big buffer), then renders it again
+     * with the make-up gain that lands it on the target and a look-ahead peak limiter at -1 dBFS.
+     * A mix whose gained peaks stay under the ceiling cannot be touched by the limiter, so that
+     * take is exact and goes straight to the encoder. When the limiter does clamp peaks the result
+     * can land under the target: that take is measured first (without emitting) and the gain
+     * corrected — at most twice — before the final take is handed to the encoder and measured for
+     * the report. A silent mix has nothing to measure and goes out untouched.
+     */
+    const forEachSoundChunk = async (
+      emit: (chunk: AudioBuffer, start: number, length: number) => Promise<void> | void,
+      progressFrom: number,
+      progressTo: number,
+    ): Promise<ExportLoudness | undefined> => {
+      const ranges: Array<{ start: number; length: number }> = []
+      for (let start = 0; start < duration; start += audioChunkSeconds) {
+        ranges.push({ start, length: Math.min(audioChunkSeconds, duration - start) })
+      }
+      const report = (ratio: number) =>
+        bridge.progress(
+          progressFrom + (progressTo - progressFrom) * Math.max(0, Math.min(1, ratio)),
+        )
+      const target = job.loudnessTarget
+      if (target === undefined) {
+        for (const [index, range] of ranges.entries()) {
+          throwIfAborted()
+          await emit(await renderSoundChunk(range.start, range.length), range.start, range.length)
+          report((index + 1) / ranges.length)
+        }
+        return undefined
+      }
+      // Pass 1: the mix as it plays — its gated loudness and its peak.
+      const mixMeter = new LoudnessMeter(SAMPLE_RATE)
+      let mixPeak = 0
+      for (const [index, range] of ranges.entries()) {
+        throwIfAborted()
+        const channels = channelsOf(await renderSoundChunk(range.start, range.length))
+        mixMeter.add(channels)
+        const peak = channelPeakOf(channels)
+        if (peak > mixPeak) mixPeak = peak
+        report(((index + 1) / ranges.length) * 0.35)
+      }
+      const measured = ranges.length > 0 ? mixMeter.integratedLufs() : null
+      if (measured === null) {
+        // Silence (or no ranges): nothing to normalize, send the mix as it is.
+        for (const [index, range] of ranges.entries()) {
+          throwIfAborted()
+          await emit(await renderSoundChunk(range.start, range.length), range.start, range.length)
+          report((index + 1) / ranges.length)
+        }
+        return undefined
+      }
+      const ceiling = 10 ** (PEAK_LIMITER_CEILING_DB / 20)
+      let gain = 10 ** ((target - measured) / 20)
+
+      /** One complete take of the normalized mix: gain, limiter, and a measurement of what came out. */
+      const renderNormalised = async (
+        takeGain: number,
+        deliver: ((chunk: AudioBuffer, start: number, length: number) => Promise<void> | void) | null,
+        progressAt: (ratio: number) => void,
+      ): Promise<{ integratedLufs: number | null; samplePeakDbfs: number | null }> => {
+        const meter = new LoudnessMeter(SAMPLE_RATE)
+        const limiter = new PeakLimiter(SAMPLE_RATE)
+        let peak = 0
+        let done = 0
+        const applyGain = (chunk: AudioBuffer): void => {
+          if (takeGain === 1) return
+          for (const channel of channelsOf(chunk)) {
+            for (let index = 0; index < channel.length; index += 1) {
+              channel[index] = (channel[index] ?? 0) * takeGain
+            }
+          }
+        }
+        const finishChunk = async (
+          entry: { chunk: AudioBuffer; start: number; length: number },
+          lookAhead: readonly Float32Array[] | undefined,
+        ): Promise<void> => {
+          limiter.process(channelsOf(entry.chunk), lookAhead)
+          const channels = channelsOf(entry.chunk)
+          meter.add(channels)
+          const seen = channelPeakOf(channels)
+          if (seen > peak) peak = seen
+          if (deliver) await deliver(entry.chunk, entry.start, entry.length)
+          done += 1
+          progressAt(done / ranges.length)
+        }
+        // One chunk is held back so its tail can look into the next chunk's head; the gain curve
+        // is continuous across the seam, and the last chunk flushes with no look-ahead.
+        let pending: { chunk: AudioBuffer; start: number; length: number } | null = null
+        for (const range of ranges) {
+          throwIfAborted()
+          const chunk = await renderSoundChunk(range.start, range.length)
+          applyGain(chunk)
+          const previous = pending
+          pending = { chunk, start: range.start, length: range.length }
+          if (previous) await finishChunk(previous, channelsOf(chunk))
+        }
+        if (pending) await finishChunk(pending, undefined)
+        return { integratedLufs: meter.integratedLufs(), samplePeakDbfs: dbOf(peak) }
+      }
+
+      // The limiter only touches a take whose gained peaks poke past the ceiling; unclamped it is
+      // exact by construction, so it needs no trial. Clamped takes are measured, corrected and
+      // re-measured before anything is emitted to the encoder.
+      let progressCursor = 0.35
+      if (mixPeak * gain > ceiling) {
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const span = 0.05
+          const trial = await renderNormalised(gain, null, (ratio) =>
+            report(progressCursor + ratio * span),
+          )
+          progressCursor += span
+          if (trial.integratedLufs === null) break
+          const offBy = target - trial.integratedLufs
+          if (Math.abs(offBy) <= LOUDNESS_TOLERANCE_LU) break
+          gain *= 10 ** (offBy / 20)
+        }
+      }
+      const final = await renderNormalised(gain, emit, (ratio) =>
+        report(progressCursor + ratio * (1 - progressCursor)),
+      )
+      return { target, integratedLufs: final.integratedLufs, samplePeakDbfs: final.samplePeakDbfs }
+    }
+
     // ── MP3: a bare frame stream, so LAME writes the file directly ────────────────────────────
     // No muxer is involved: each encoded frame is appended at its own offset.
     if (job.container === 'mp3') {
@@ -740,18 +897,18 @@ export async function renderExportJob(
         bridge.sendChunk(copy, position)
         position += copy.length
       }
-      for (let start = 0; start < duration; start += audioChunkSeconds) {
-        throwIfAborted()
-        const length = Math.min(audioChunkSeconds, duration - start)
-        const chunk = await renderSoundChunk(start, length)
-        const left = chunk.getChannelData(0)
-        const right = chunk.numberOfChannels > 1 ? chunk.getChannelData(1) : left
-        write(encoder.encode([left, right]))
-        bridge.progress(((start + length) / duration) * 0.98)
-      }
+      const loudness = await forEachSoundChunk(
+        (chunk) => {
+          const left = chunk.getChannelData(0)
+          const right = chunk.numberOfChannels > 1 ? chunk.getChannelData(1) : left
+          write(encoder.encode([left, right]))
+        },
+        0,
+        0.98,
+      )
       write(encoder.finalize())
       bridge.progress(1)
-      return
+      return loudness ? { loudness } : {}
     }
 
     // ── Container, and what this machine can encode into it ──────────────────────────────────
@@ -858,20 +1015,18 @@ export async function renderExportJob(
     if (audioSource) output.addAudioTrack(audioSource)
     await output.start()
 
+    let loudness: ExportLoudness | undefined
     if (audioSource) {
       // Sound first, as OpenReel's backend does: the muxer sees the audio track complete before
       // the first picture frame.
-      for (let start = 0; start < duration; start += audioChunkSeconds) {
-        throwIfAborted()
-        const length = Math.min(audioChunkSeconds, duration - start)
-        const chunk = await renderSoundChunk(start, length)
-        await audioSource.add(chunk)
-        audioFrames += chunk.length
-        // With no picture to follow, the mix is the whole export.
-        bridge.progress(
-          audioOnly ? ((start + length) / duration) * 0.98 : 0.01 + ((start + length) / duration) * 0.04,
-        )
-      }
+      loudness = await forEachSoundChunk(
+        async (chunk) => {
+          await audioSource.add(chunk)
+          audioFrames += chunk.length
+        },
+        audioOnly ? 0 : 0.01,
+        audioOnly ? 0.98 : 0.05,
+      )
     }
 
     const frame = 1 / Math.max(1, job.fps)
@@ -1037,6 +1192,7 @@ export async function renderExportJob(
     }
 
     bridge.progress(1)
+    return loudness ? { loudness } : {}
   } finally {
     if (activeOutput && !outputFinalized) {
       await activeOutput.cancel().catch(() => undefined)

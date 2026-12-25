@@ -44,6 +44,21 @@ export interface TimelineExportInput {
   onProgress?: (ratio: number) => void
 }
 
+/**
+ * How loud the rendered sound came out, when the export was asked to hit a LUFS target.
+ *
+ * Measured on the final rendered mix (after the make-up gain and the peak limiter); the loudness
+ * analysis tool decodes the finished file and reports the same BS.1770 number for it.
+ */
+export interface ExportLoudness {
+  /** Requested integrated loudness in LUFS. */
+  target: number
+  /** The rendered mix's gated integrated loudness; null when it has no measurable block. */
+  integratedLufs: number | null
+  /** The rendered mix's largest stored sample, in dBFS; null when silent. */
+  samplePeakDbfs: number | null
+}
+
 export interface TimelineExportResult {
   ok: boolean
   /** Absolute path of the file, when `ok`. */
@@ -53,6 +68,8 @@ export interface TimelineExportResult {
   /** The caller asked to stop, so `ok` is false by intent rather than by fault. */
   cancelled?: boolean
   message?: string
+  /** Present when the render was given a loudness target. */
+  loudness?: ExportLoudness
 }
 
 export interface TimelineExportJob {
@@ -73,6 +90,8 @@ export interface TimelineExportJob {
   completedAt?: number
   /** Seconds of timeline rendered, once `completed`. */
   duration?: number
+  /** What the sound came out as, when the export was given a loudness target. */
+  loudness?: ExportLoudness
   /** Why it failed, once `failed`. */
   message?: string
 }
@@ -110,6 +129,7 @@ export interface TimelineExportPlanJobInput {
     duration?: number
     cancelled?: boolean
     message?: string
+    loudness?: ExportLoudness
   }): void
 }
 

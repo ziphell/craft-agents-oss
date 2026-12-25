@@ -123,6 +123,8 @@ export interface TimelineExportPlan {
   fontDirectory?: string
   /** Whole-cut sound fade from `settings.masterFade`. */
   masterFade?: { fadeIn: number; fadeOut: number }
+  /** Integrated loudness target in LUFS; when set the exported mix is normalised and peak-limited. */
+  loudnessTarget?: number
 }
 
 /**
@@ -202,5 +204,6 @@ export function exportPlanOf(
     ...(output.bitrate !== undefined ? { videoBitrate: output.bitrate } : {}),
     ...(output.quality ? { quality: output.quality } : {}),
     ...(doc.settings.masterFade ? { masterFade: doc.settings.masterFade } : {}),
+    ...(output.loudnessTarget !== undefined ? { loudnessTarget: output.loudnessTarget } : {}),
   }
 }

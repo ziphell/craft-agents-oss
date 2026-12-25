@@ -23,6 +23,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { getBundledAssetsDir } from '@craft-agent/shared/utils/paths'
+import type { LoudnessReport } from '@craft-agent/shared/timeline/loudness'
 import {
   describeDrawioPageProblem,
   findDrawioPage,
@@ -186,8 +187,17 @@ export interface TimelineExportPageJob {
   fontDirectory?: string
   /** Whole-cut sound fade from `settings.masterFade`. */
   masterFade?: { fadeIn: number; fadeOut: number }
+  /** Integrated loudness target in LUFS; when set the mix is normalised and peak-limited. */
+  loudnessTarget?: number
   container: 'mp4' | 'webm' | 'mp3'
   audioOnly?: boolean
+}
+
+/** What the page measured on the rendered sound when a loudness target was asked for. */
+export interface TimelineExportPageLoudness {
+  target: number
+  integratedLufs: number | null
+  samplePeakDbfs: number | null
 }
 
 export interface TimelineExportPageHooks {
@@ -195,6 +205,8 @@ export interface TimelineExportPageHooks {
   onChunk(data: Uint8Array, position: number): void
   /** The encoder's own 0..1. */
   onProgress?(ratio: number): void
+  /** What the sound came out as, when the job asked for a loudness target. */
+  onLoudness?(loudness: TimelineExportPageLoudness): void
   /** Cancelling closes the page, which stops the decoder and the encoder together. */
   signal?: AbortSignal
 }
@@ -223,6 +235,7 @@ export interface TimelineAudioPageAnswer {
   duration?: number
   bucketSeconds?: number
   rms?: number[]
+  loudness?: LoudnessReport
   message?: string
 }
 
@@ -425,9 +438,15 @@ export class ChromiumRenderer implements Renderer {
   async timelineExportPage(
     job: TimelineExportPageJob,
     hooks: TimelineExportPageHooks,
-  ): Promise<{ cancelled: boolean; message?: string; chunks: number }> {
+  ): Promise<{
+    cancelled: boolean
+    message?: string
+    chunks: number
+    loudness?: TimelineExportPageLoudness
+  }> {
     return this.#gate.run(async () => {
       let chunks = 0
+      let loudness: TimelineExportPageLoudness | undefined
       /** `undefined` until the page says it is done; `null` means done without a complaint. */
       let finishMessage: string | null | undefined
       let finish: () => void = () => undefined
@@ -478,6 +497,19 @@ export class ChromiumRenderer implements Renderer {
             hooks.onProgress?.(Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0)
             return null
           }
+          if (verb === 'loudness') {
+            const info = a as TimelineExportPageLoudness | undefined
+            if (info && typeof info === 'object') {
+              const parsed: TimelineExportPageLoudness = {
+                target: Number(info.target),
+                integratedLufs: info.integratedLufs === null ? null : Number(info.integratedLufs),
+                samplePeakDbfs: info.samplePeakDbfs === null ? null : Number(info.samplePeakDbfs),
+              }
+              loudness = parsed
+              hooks.onLoudness?.(parsed)
+            }
+            return null
+          }
           if (verb === 'finish') {
             settle(a === null || a === undefined ? null : String(a))
             return null
@@ -520,7 +552,7 @@ export class ChromiumRenderer implements Renderer {
         }
         if (cancelled || hooks.signal?.aborted) return { cancelled: true, chunks }
         if (finishMessage) return { cancelled: false, message: finishMessage, chunks }
-        return { cancelled: false, chunks }
+        return { cancelled: false, chunks, ...(loudness ? { loudness } : {}) }
       } finally {
         hooks.signal?.removeEventListener('abort', onAbort)
         await opened.dispose()
@@ -1127,6 +1159,7 @@ export class ChromiumRenderer implements Renderer {
           readFileRange: (path, start, end) => call('read-range', path, start, end),
           sendChunk: (data, position) => { void call('sendChunk', data, position) },
           progress: (ratio) => { void call('progress', ratio) },
+          loudness: (info) => { void call('loudness', info) },
           finish: (message) => { Promise.all(pending).then(() => window.${TIMELINE_PAGE_BRIDGE}('finish', message)) },
         }
       })()

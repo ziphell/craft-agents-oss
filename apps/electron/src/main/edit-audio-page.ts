@@ -5,9 +5,15 @@
  * preload (a `file://` page cannot fetch its neighbours), decode with the platform's own
  * `decodeAudioData`, and answer an RMS envelope at a fixed bucket size.
  *
- * Only levels come back — not beats. `beats.ts` in shared code decides where the beats are, so a
- * desktop read and any future host produce the same grid from the same numbers.
+ * Only levels and loudness come back — not beats. `beats.ts` in shared code decides where the beats
+ * are, and `loudness.ts` measures LUFS / true peak from the samples this page already holds, so a
+ * desktop read and any future host produce the same numbers.
  */
+
+import {
+  measureLoudness,
+  type LoudnessReport,
+} from '../../../../packages/shared/src/timeline/loudness'
 
 interface AudioJob {
   /** Absolute path — a project-relative path cannot be read from here. */
@@ -22,6 +28,8 @@ interface AudioAnswer {
   bucketSeconds?: number
   /** RMS amplitude per bucket, 0..1. */
   rms?: number[]
+  /** BS.1770 loudness of the same decode (LUFS, true peak, range). */
+  loudness?: LoudnessReport
   message?: string
 }
 
@@ -41,6 +49,15 @@ const bridge = () => (window as unknown as { editExport: Bridge }).editExport
 const TARGET_BUCKET_SECONDS = 0.01
 /** About five minutes at 10 ms; past this the envelope coarsens rather than growing forever. */
 const MAX_BUCKETS = 30_000
+
+/** The decoded buffer's first two channels — left and right, the pair loudness is measured on. */
+function decodedChannels(audio: AudioBuffer): Float32Array[] {
+  const channels: Float32Array[] = []
+  for (let index = 0; index < Math.min(2, audio.numberOfChannels); index += 1) {
+    channels.push(audio.getChannelData(index))
+  }
+  return channels
+}
 
 window.__audioLevels = async (job: AudioJob): Promise<AudioAnswer> => {
   try {
@@ -82,6 +99,7 @@ window.__audioLevels = async (job: AudioJob): Promise<AudioAnswer> => {
       duration: audio.duration,
       bucketSeconds,
       rms,
+      loudness: measureLoudness(decodedChannels(audio), audio.sampleRate),
     }
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error)

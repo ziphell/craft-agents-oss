@@ -922,7 +922,7 @@ Voice/captions: \`tts_tool synthesize\` → \`add_clip\`; \`asr_tool transcribe\
 
 A clip is { id, src, start, in, duration }: src is absolute (relative = timeline bundle), start is its timeline position, in/duration the source window (omit duration to probe it). Tracks: video/audio/caption/text/graphics; last three hold items (cues, titles/花字, PiP/motion); later tracks paint above. Motion overlays: add_overlay { overlay: { kind: "motion", componentId: "builtin/<id>", params } } — componentId (not component); overlay duration = timeline length, params.duration = entrance rhythm (see component list).
 
-Beat-synced cuts: \`beats --src <path> --clip <id> --json\` gives BPM and beat/downbeat times; \`auto_edit\` fills from them.
+Beat-synced cuts: \`beats --src <path> --clip <id> --json\` (BPM, beats, downbeats; \`auto_edit\` fills from them); \`loudness --src <path>\` (LUFS, dBTP).
 
 Read: state prints settings, duration, every clip/item id. apply writes against the read revision; a stale one is refused. One call = 1–50 ops, all or nothing.
 
@@ -956,6 +956,8 @@ Single clip ≤ 6 min; prompt ≤ 10000 chars; mp3 or wav. \`help\` prints flags
 \`analyze <path> [--from <dur>] [--to <dur>] [--fps <0.1-10>] [--max-edge <n>] [--threshold <r>] [--max <n>]\` — measure picture change locally at 2 fps (one sample every 0.5s) by default (\`--max\` sample ceiling default 600, range 10–1000) and print JSON candidate windows. First-class fields: \`windowMs\`, \`peakMs\`, \`score\`, \`needsVerification\`, \`suggestedFollowUp\`. Heuristic labels \`heuristicType\` / \`hintOnly\` (and \`hintCuts\`) are hints only, not verdicts — e.g. inspect a window again with \`understand_tool\` (\`from\`/\`to\`, \`fps\` 8–10) when you need to confirm it. The window includes both endpoints: 0–4s at 2 fps gives 9 samples. The JSON also carries data timelines (numbers, no rendered image): \`colorTimeline\` (mean frame r/g/b/brightness), \`changeTimeline\` (strongest change per bucket) and \`audioEnergyTimeline\` (rms envelope, best-effort; empty when silent/unreadable). No model.
 
 The decoder is Chromium's — no ffmpeg. mp4 (H.264), webm and most mov read; HEVC needs a hardware decoder, ProRes not at all.
+
+\`loudness <path> [--from <dur>] [--to <dur>]\` — JSON measurement: \`integratedLufs\`, \`truePeakDbtp\` (BS.1770), \`samplePeakDbfs\`, \`maxMomentaryLufs\`, \`maxShortTermLufs\`, \`loudnessRangeLu\` (null = silence).
 
 For a one-call answer about frames or stills you hold, use \`understand_tool\` (one subject) or compose \`frames\` + \`call_llm\` (multi-image reasoning). Speech-to-text is \`asr_tool transcribe\`.`,
 

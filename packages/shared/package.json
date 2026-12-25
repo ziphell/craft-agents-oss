@@ -143,6 +143,10 @@
       "types": "./src/timeline/audio-mastering.ts",
       "import": "./src/timeline/audio-mastering.ts"
     },
+    "./timeline/loudness": {
+      "types": "./src/timeline/loudness.ts",
+      "import": "./src/timeline/loudness.ts"
+    },
     "./timeline/canvas-compositor": {
       "types": "./src/timeline/canvas-compositor.ts",
       "import": "./src/timeline/canvas-compositor.ts"

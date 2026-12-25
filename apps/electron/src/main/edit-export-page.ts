@@ -18,10 +18,13 @@ import {
   type ExportBridge,
   type ExportJob,
 } from '../renderer/components/edit/export-core'
+import type { ExportLoudness } from '@craft-agent/shared/timeline/export-host'
 
 interface Bridge extends ExportBridge {
   finish: (message: string | null) => void
   job: () => Promise<ExportJob>
+  /** Optional: what the sound came out as, when the job asked for a loudness target. */
+  loudness?: (loudness: ExportLoudness) => void
 }
 
 declare global {
@@ -38,7 +41,8 @@ window.__render = async () => {
   try {
     const job = await current.job()
     if (!job) throw new Error('the export job did not reach the renderer')
-    await renderExportJob(job, current)
+    const report = await renderExportJob(job, current)
+    if (report.loudness) current.loudness?.(report.loudness)
     current.finish(null)
   } catch (error) {
     // The host awaits this promise, so rejecting is what makes a failure a failure even when the

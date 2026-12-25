@@ -2288,6 +2288,96 @@ describe('timeline_tool beats — the pulse of a source', () => {
   })
 })
 
+describe('timeline_tool loudness — how loud a source is', () => {
+  afterEach(() => setTimelineAudio(null))
+
+  const report = {
+    duration: 12.5,
+    sampleRate: 48000,
+    channels: 2,
+    integratedLufs: -14.2,
+    maxMomentaryLufs: -12.1,
+    maxShortTermLufs: -13.4,
+    loudnessRangeLu: 4.6,
+    truePeakDbtp: -1.1,
+    samplePeakDbfs: -1.3,
+  }
+
+  test('answers the BS.1770 numbers, as text or --json', async () => {
+    setTimelineAudio(async () => ({
+      ok: true,
+      levels: { duration: 12.5, bucketSeconds: 0.01, rms: new Float32Array(8), loudness: report },
+    }))
+
+    const plain = textOf(await handleTimelineTool(ctx(project), { command: 'loudness --src assets/music.mp3' }))
+    expect(plain).toContain('integrated -14.2 LUFS')
+    expect(plain).toContain('true peak -1.1 dBTP')
+    expect(plain).toContain('loudness range 4.6 LU')
+
+    const json = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: 'loudness --src assets/music.mp3 --json' })),
+    )
+    expect(json.source).toEndWith('music.mp3')
+    expect(json.integratedLufs).toBe(-14.2)
+    expect(json.truePeakDbtp).toBe(-1.1)
+    expect(json.loudnessRangeLu).toBe(4.6)
+  })
+
+  test('--target compares the measurement with a delivery target', async () => {
+    setTimelineAudio(async () => ({
+      ok: true,
+      levels: { duration: 12.5, bucketSeconds: 0.01, rms: new Float32Array(8), loudness: report },
+    }))
+
+    const onTarget = textOf(
+      await handleTimelineTool(ctx(project), { command: 'loudness --src assets/music.mp3 --target -14' }),
+    )
+    expect(onTarget).toContain('Loudness target -14 LUFS — on target')
+
+    const off = textOf(
+      await handleTimelineTool(ctx(project), { command: 'loudness --src assets/music.mp3 --target -16' }),
+    )
+    expect(off).toContain('off by +1.8 LU')
+
+    const json = JSON.parse(
+      textOf(
+        await handleTimelineTool(ctx(project), {
+          command: 'loudness --src assets/music.mp3 --target -16 --json',
+        }),
+      ),
+    )
+    expect(json.target).toBe(-16)
+    expect(json.deviationLu).toBe(1.8)
+    expect(json.withinTolerance).toBe(false)
+
+    const bad = await handleTimelineTool(ctx(project), {
+      command: 'loudness --src assets/music.mp3 --target 3',
+    })
+    expect(bad.isError).toBe(true)
+    expect(textOf(bad)).toContain('--target')
+  })
+
+  test('names a decoder that reports no loudness instead of inventing numbers', async () => {
+    setTimelineAudio(async () => ({
+      ok: true,
+      levels: { duration: 3, bucketSeconds: 0.01, rms: new Float32Array(8) },
+    }))
+    const refused = await handleTimelineTool(ctx(project), { command: 'loudness --src assets/music.mp3' })
+    expect(refused.isError).toBe(true)
+    expect(textOf(refused)).toContain('响度')
+  })
+
+  test('needs --src and refuses a still picture', async () => {
+    const missing = await handleTimelineTool(ctx(project), { command: 'loudness' })
+    expect(missing.isError).toBe(true)
+    expect(textOf(missing)).toContain('--src')
+
+    const still = await handleTimelineTool(ctx(project), { command: 'loudness --src assets/cover.png' })
+    expect(still.isError).toBe(true)
+    expect(textOf(still)).toContain('no sound to measure')
+  })
+})
+
 describe('timeline_tool auto_edit — 卡点 arrangement in one op', () => {
   test('fills a video track from a beat grid, taking the sources in turn', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name 预告' })

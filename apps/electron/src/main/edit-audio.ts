@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { TimelineAudioReader, TimelineAudioResult } from '@craft-agent/shared/timeline/audio'
+import type { LoudnessReport } from '@craft-agent/shared/timeline/loudness'
 
 /** Long enough for a ten-minute track to decode, short enough that a hang is not forever. */
 const AUDIO_TIMEOUT_MS = 30_000
@@ -23,6 +24,7 @@ interface AudioAnswer {
   duration?: number
   bucketSeconds?: number
   rms?: number[]
+  loudness?: LoudnessReport
   message?: string
 }
 
@@ -86,6 +88,7 @@ export const readTimelineAudio: TimelineAudioReader = async (path, options): Pro
         duration: answer.duration,
         bucketSeconds: answer.bucketSeconds,
         rms: Float32Array.from(answer.rms),
+        ...(answer.loudness ? { loudness: answer.loudness } : {}),
       },
     }
   } catch (error) {

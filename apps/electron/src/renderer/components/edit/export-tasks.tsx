@@ -13,7 +13,7 @@
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { CheckCircle2, ListTodo, Loader2, X, XCircle } from 'lucide-react'
-import type { TimelineExportJob, TimelineExportStatus } from '@craft-agent/shared/timeline/export-host'
+import type { ExportLoudness, TimelineExportJob, TimelineExportStatus } from '@craft-agent/shared/timeline/export-host'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 export interface ExportTask {
@@ -31,6 +31,8 @@ export interface ExportTask {
   startedAt: number
   completedAt?: number
   duration?: number
+  /** Present when the export was given a loudness target: what the sound came out as. */
+  loudness?: ExportLoudness
 }
 
 export interface ExportTaskInput {
@@ -57,6 +59,7 @@ export interface ExportTaskResult {
   ok: boolean
   cancelled?: boolean
   message?: string
+  loudness?: ExportLoudness
 }
 
 export interface UseExportTasksResult {
@@ -99,6 +102,7 @@ function mergeJobs(
       startedAt: job.startedAt,
       ...(job.completedAt !== undefined ? { completedAt: job.completedAt } : {}),
       ...(job.duration !== undefined ? { duration: job.duration } : {}),
+      ...(job.loudness ? { loudness: job.loudness } : {}),
     })
   }
   // Rows that came from the host and are no longer there were pruned or dismissed; local-only
@@ -186,7 +190,14 @@ export function useExportTasks(): UseExportTasksResult {
       previous.map((task) => {
         if (task.key !== key) return task
         if (result.ok) {
-          return { ...task, status: 'completed', progress: 1, message: undefined, completedAt: Date.now() }
+          return {
+            ...task,
+            status: 'completed',
+            progress: 1,
+            message: undefined,
+            completedAt: Date.now(),
+            ...(result.loudness ? { loudness: result.loudness } : {}),
+          }
         }
         if (result.cancelled) {
           return { ...task, status: 'cancelled', message: undefined, completedAt: Date.now() }
@@ -334,6 +345,17 @@ function TaskRow({ task, onCancel }: { task: ExportTask; onCancel: (task: Export
             </span>
           </div>
           <div className="mt-0.5 text-[11px] text-muted-foreground">{statusText}</div>
+          {task.loudness ? (
+            <div className="mt-0.5 text-[11px] text-muted-foreground">
+              {t('edit.exportTaskLoudness', {
+                target: task.loudness.target,
+                actual:
+                  task.loudness.integratedLufs === null
+                    ? '—'
+                    : task.loudness.integratedLufs.toFixed(1),
+              })}
+            </div>
+          ) : null}
           {active ? (
             <div className="mt-1 h-1 w-full overflow-hidden rounded bg-foreground/10">
               <div

@@ -11,6 +11,8 @@
  * (`beats.ts`), identical on every host.
  */
 
+import type { LoudnessReport } from './loudness.ts'
+
 export interface TimelineAudioLevels {
   /** Seconds of decoded sound. */
   duration: number
@@ -18,6 +20,11 @@ export interface TimelineAudioLevels {
   bucketSeconds: number
   /** RMS amplitude per bucket, 0..1. Onset detection reads this, not the peaks. */
   rms: Float32Array
+  /**
+   * BS.1770 loudness measured on the same decode, when the host's decoder reports one. The bucket
+   * envelope cannot answer this — K-weighting and true peak read samples, not bucket RMS.
+   */
+  loudness?: LoudnessReport
 }
 
 export type TimelineAudioResult =

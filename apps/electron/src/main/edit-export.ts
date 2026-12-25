@@ -25,7 +25,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import type { TimelineExportInput, TimelineExportResult } from '@craft-agent/shared/timeline/export-host'
+import type { ExportLoudness, TimelineExportInput, TimelineExportResult } from '@craft-agent/shared/timeline/export-host'
 import { exportPlanOf, type TimelineExportPlan } from '@craft-agent/shared/timeline/export-job'
 
 export interface EditExportJob extends TimelineExportPlan {
@@ -47,6 +47,7 @@ const CHUNK_CHANNEL = 'edit-export:chunk'
 const PROGRESS_CHANNEL = 'edit-export:progress'
 const DONE_CHANNEL = 'edit-export:done'
 const JOB_CHANNEL = 'edit-export:job'
+const LOUDNESS_CHANNEL = 'edit-export:loudness'
 
 /**
  * One export at a time.
@@ -60,9 +61,15 @@ export function exportCut(job: EditExportJob): Promise<{
   ok: boolean
   cancelled?: boolean
   message?: string
+  loudness?: ExportLoudness
 }> {
   let started = false
-  const startWhenQueued = () => {
+  const startWhenQueued = (): Promise<{
+    ok: boolean
+    cancelled?: boolean
+    message?: string
+    loudness?: ExportLoudness
+  }> => {
     // Cancelled while waiting for its turn: skip the render so the queue moves on at once.
     if (job.signal?.aborted) return Promise.resolve({ ok: false, cancelled: true, message: 'cancelled' })
     started = true
@@ -77,7 +84,7 @@ export function exportCut(job: EditExportJob): Promise<{
   if (!signal) return task
   return new Promise((resolve, reject) => {
     let done = false
-    const finish = (value: { ok: boolean; cancelled?: boolean; message?: string }) => {
+    const finish = (value: { ok: boolean; cancelled?: boolean; message?: string; loudness?: ExportLoudness }) => {
       if (done) return
       done = true
       signal.removeEventListener('abort', onAbort)
@@ -128,7 +135,7 @@ async function writeCutToFile(
   onProgress?: (ratio: number) => void,
   signal?: AbortSignal,
   onStart?: () => void,
-): Promise<{ ok: boolean; path?: string; cancelled?: boolean; message?: string }> {
+): Promise<{ ok: boolean; path?: string; cancelled?: boolean; message?: string; loudness?: ExportLoudness }> {
   const { open, mkdir, rename, rm } = await import('node:fs/promises')
   if (signal?.aborted) return { ok: false, cancelled: true, message: 'cancelled' }
   await mkdir(dirname(outPath), { recursive: true })
@@ -170,6 +177,7 @@ async function writeCutToFile(
       ...(request.duration !== undefined ? { duration: request.duration } : {}),
       ...(request.videoBitrate !== undefined ? { videoBitrate: request.videoBitrate } : {}),
       ...(request.quality !== undefined ? { quality: request.quality } : {}),
+      ...(request.loudnessTarget !== undefined ? { loudnessTarget: request.loudnessTarget } : {}),
       ...(request.motionComponents ? { motionComponents: request.motionComponents } : {}),
       container: request.container,
       audioOnly: request.audioOnly === true,
@@ -188,7 +196,11 @@ async function writeCutToFile(
     // The last write is on disk; publish the finished film in one atomic rename.
     await rename(partPath, outPath)
     committed = true
-    return { ok: true, path: outPath }
+    return {
+      ok: true,
+      path: outPath,
+      ...(result.loudness ? { loudness: result.loudness } : {}),
+    }
   } finally {
     await writes.catch(() => undefined)
     signal?.removeEventListener('abort', onAbort)
@@ -230,7 +242,12 @@ export async function exportCutToFile(input: TimelineExportInput): Promise<Timel
       plan.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0),
       plan.overlays.reduce((end, overlay) => Math.max(end, overlay.start + overlay.duration), 0),
     )
-  return { ok: true, path: input.outPath, duration }
+  return {
+    ok: true,
+    path: input.outPath,
+    duration,
+    ...(result.loudness ? { loudness: result.loudness } : {}),
+  }
 }
 
 /**
@@ -243,7 +260,7 @@ export async function exportPlanToFile(
   plan: TimelineExportPlan,
   request: { outPath: string; container: 'mp4' | 'webm' | 'mp3'; audioOnly?: boolean },
   options: { onProgress?: (ratio: number) => void; onStart?: () => void; signal?: AbortSignal } = {},
-): Promise<{ ok: boolean; path?: string; cancelled?: boolean; message?: string }> {
+): Promise<{ ok: boolean; path?: string; cancelled?: boolean; message?: string; loudness?: ExportLoudness }> {
   return writeCutToFile(
     {
       ...plan,
@@ -261,6 +278,7 @@ async function run(job: EditExportJob): Promise<{
   ok: boolean
   cancelled?: boolean
   message?: string
+  loudness?: ExportLoudness
 }> {
   if (!job.clips.length && !job.overlays.length) return { ok: false, message: 'this cut has no clips' }
   const pageScript = join(__dirname, 'edit-export-page.js')
@@ -350,6 +368,18 @@ async function run(job: EditExportJob): Promise<{
     failure = message ?? null
     resolveDone()
   }
+  /** What the page measured on the rendered sound, when the job asked for a loudness target. */
+  let loudness: ExportLoudness | undefined
+  const onLoudness = (event: Electron.IpcMainEvent, info?: ExportLoudness) => {
+    if (event.sender !== window.webContents) return
+    touch()
+    if (!info || typeof info !== 'object') return
+    loudness = {
+      target: Number(info.target),
+      integratedLufs: info.integratedLufs === null ? null : Number(info.integratedLufs),
+      samplePeakDbfs: info.samplePeakDbfs === null ? null : Number(info.samplePeakDbfs),
+    }
+  }
 
   let jobPayload: unknown = null
   const onJob = (event: Electron.IpcMainInvokeEvent) => {
@@ -360,6 +390,7 @@ async function run(job: EditExportJob): Promise<{
   ipcMain.on(CHUNK_CHANNEL, onChunk)
   ipcMain.on(PROGRESS_CHANNEL, onProgress)
   ipcMain.on(DONE_CHANNEL, onDone)
+  ipcMain.on(LOUDNESS_CHANNEL, onLoudness)
   ipcMain.handle(JOB_CHANNEL, onJob)
 
   try {
@@ -402,6 +433,7 @@ async function run(job: EditExportJob): Promise<{
       ...(job.duration !== undefined ? { duration: job.duration } : {}),
       videoBitrate: job.videoBitrate,
       quality: job.quality,
+      ...(job.loudnessTarget !== undefined ? { loudnessTarget: job.loudnessTarget } : {}),
       container: job.container,
       audioOnly: job.audioOnly === true,
       overlays: job.overlays,
@@ -420,7 +452,7 @@ async function run(job: EditExportJob): Promise<{
     if (writeFailure) return { ok: false, message: writeFailure }
     if (failure) return { ok: false, message: failure }
     if (chunks === 0) return { ok: false, message: 'the encoder produced no output' }
-    return { ok: true }
+    return { ok: true, ...(loudness ? { loudness } : {}) }
   } catch (error) {
     // A destroyed window rejects the pending `executeJavaScript`; that is the cancel, not a fault.
     if (stalled) return { ok: false, message: stalled }
@@ -432,6 +464,7 @@ async function run(job: EditExportJob): Promise<{
     ipcMain.removeListener(CHUNK_CHANNEL, onChunk)
     ipcMain.removeListener(PROGRESS_CHANNEL, onProgress)
     ipcMain.removeListener(DONE_CHANNEL, onDone)
+    ipcMain.removeListener(LOUDNESS_CHANNEL, onLoudness)
     ipcMain.removeHandler(JOB_CHANNEL)
     rmSync(dir, { recursive: true, force: true })
     if (!window.isDestroyed()) window.destroy()

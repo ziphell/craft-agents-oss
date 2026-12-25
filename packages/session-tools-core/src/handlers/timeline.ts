@@ -232,6 +232,7 @@ import {
 } from '@craft-agent/shared/timeline/export-presets'
 import { timelineProbe } from '@craft-agent/shared/timeline/probe'
 import { timelineAudio } from '@craft-agent/shared/timeline/audio'
+import { judgeLoudnessTarget, LOUDNESS_TOLERANCE_LU } from '@craft-agent/shared/timeline/loudness'
 import {
   DEFAULT_DUCKING,
   DUCKING_PRESETS,
@@ -306,6 +307,11 @@ const HELP = [
   '  beats --src <path> [--clip <id>] [--json]',
   '                                        tempo, beat grid and downbeats; --clip maps them',
   '                                        onto the timeline (speed included)',
+  '  loudness --src <path> [--target <LUFS>] [--json]',
+  '                                        measured loudness of a source: integrated LUFS, true peak dBTP,',
+  '                                        max short-term LUFS and loudness range (ITU-R BS.1770-4 / EBU R128);',
+  '                                        --target compares the measurement with a delivery target and',
+  '                                        reports the deviation and whether it is within ±0.5 LU',
   '  snapshot [--at <s>] [--clip <id> --edge first|last] [--out <path>]',
   '                                        one frame as JPEG, drawn by the export compositor',
   '',
@@ -319,10 +325,13 @@ const HELP = [
   'Output',
   '  export [--out <path>] [--container mp4|webm|mp3] [--audio-only] [--from <s> --to <s>]',
   '         [--preset <id[,id]>] [--width W --height H --fps N] [--bitrate <kbps>]',
-  '         [--quality low|medium|high|very-high]',
+  '         [--quality low|medium|high|very-high] [--loudness <LUFS>]',
   '                                        start a render (returns at once); a range exports',
   '                                        only that slice and starts the file at 0; several',
   '                                        presets render several files (竖屏 + 方形…)',
+  '                                        --loudness brings the exported sound to a target',
+  '                                        (e.g. -14 short video, -16 podcast, -23 broadcast)',
+  '                                        and peak-limits it at -1 dBFS; omitted = as mixed',
   '  export --status [<id>] / export --cancel <id>',
   '  bake [--out <path>] [--name <timeline>] [--from <s> --to <s>]',
   '                                        render the cut once and write it as one clip in a new',
@@ -478,7 +487,7 @@ const HELP_DETAIL = [
   '                                        preview and the export use',
   '  export [--timeline <id|path>] [--out <path>] [--container mp4|webm|mp3] [--audio-only]',
   '         [--preset <id[,id]>] [--width W --height H --fps N] [--bitrate <kbps>]',
-  '         [--quality low|medium|high|very-high]',
+  '         [--quality low|medium|high|very-high] [--loudness <LUFS>]',
   '                                        render the whole timeline in the background (this returns',
   '                                        at once; nothing waits for the encode); a comma list',
   '                                        of presets renders one file per delivery spec',
@@ -929,6 +938,7 @@ const VERBS = new Set([
   'templates',
   'probe',
   'beats',
+  'loudness',
   'snapshot',
   'analyze',
   'export',
@@ -1068,7 +1078,13 @@ function describeExport(job: TimelineExportJob): string {
     return `${job.id}: cancelled — no file was kept (the timeline itself is untouched)`
   }
   const timeline = job.duration ? `, ${job.duration.toFixed(1)}s of timeline` : ''
-  return `${job.id}: completed in ${elapsed.toFixed(1)}s → ${job.outPath} (${what}${timeline})`
+  const loud =
+    job.loudness !== undefined
+      ? `, loudness target ${job.loudness.target} LUFS → actual ${
+          job.loudness.integratedLufs === null ? '—' : `${job.loudness.integratedLufs.toFixed(1)} LUFS`
+        }`
+      : ''
+  return `${job.id}: completed in ${elapsed.toFixed(1)}s → ${job.outPath} (${what}${timeline}${loud})`
 }
 
 
@@ -2844,6 +2860,82 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     )
   }
 
+  // How loud a source is, the way broadcast delivery measures it: BS.1770 programme loudness and
+  // true peak. The host decodes and measures (samples, not buckets); this door only reports.
+  if (verb === 'loudness') {
+    const src = (flags.get('src') ?? '').trim()
+    if (!src) return fail('loudness needs --src <path> (absolute, or relative to the conversation’s own folder, e.g. assets/music.mp3).')
+    const targetRaw = (flags.get('target') ?? '').trim()
+    let target: number | undefined
+    if (targetRaw !== '') {
+      const value = Number(targetRaw)
+      if (!Number.isFinite(value) || value < -40 || value > -5) {
+        return fail('--target is an integrated loudness target in LUFS, between -40 and -5 (e.g. -14).')
+      }
+      target = value
+    }
+    const resolvedSource = resolveFilePath(src, roots)
+    if (!resolvedSource.ok) return fail(resolvedSource.error)
+    if (STILL.test(resolvedSource.path)) {
+      return fail(`${resolvedSource.path} is a still image — it has no sound to measure.`)
+    }
+    const reader = timelineAudio()
+    if (!reader) {
+      return fail('这个宿主没有音频解码器：响度测量要由桌面端窗口完成，这里只有文件。')
+    }
+    const decoded = await reader(resolvedSource.path)
+    if (!decoded.ok) return fail(decoded.message)
+    const report = decoded.levels.loudness
+    if (!report) {
+      return fail('这个宿主的解码器只给出了电平包络，没有响度测量 — 请更新桌面端或服务端。')
+    }
+    const verdict = target !== undefined ? judgeLoudnessTarget(target, report.integratedLufs) : undefined
+    if (flags.has('json')) {
+      return text(
+        JSON.stringify(
+          {
+            source: resolvedSource.path,
+            ...report,
+            ...(verdict
+              ? {
+                  target: verdict.target,
+                  deviationLu: verdict.deviationLu,
+                  withinTolerance: verdict.withinTolerance,
+                }
+              : {}),
+          },
+          null,
+          2,
+        ),
+      )
+    }
+    const lu = (value: number | null): string => (value === null ? '—' : `${value.toFixed(1)} LUFS`)
+    const verdictLine = verdict
+      ? `Loudness target ${verdict.target} LUFS — ${
+          verdict.deviationLu === null || verdict.measured === null
+            ? 'nothing measurable to compare'
+            : verdict.withinTolerance
+              ? `on target (${verdict.measured.toFixed(1)} LUFS, within ±${LOUDNESS_TOLERANCE_LU} LU)`
+              : `off by ${verdict.deviationLu > 0 ? '+' : ''}${verdict.deviationLu.toFixed(1)} LU (${verdict.measured.toFixed(1)} LUFS)`
+        }`
+      : ''
+    if (report.integratedLufs === null) {
+      return text(
+        `${resolvedSource.path} — ${report.duration.toFixed(2)}s · no measurable loudness ` +
+          '(silence, or shorter than one 400 ms block).' +
+          (verdictLine ? `\n${verdictLine}` : ''),
+      )
+    }
+    return text(
+      `${resolvedSource.path} — ${report.duration.toFixed(2)}s · integrated ${lu(report.integratedLufs)} · ` +
+        `true peak ${report.truePeakDbtp === null ? '—' : `${report.truePeakDbtp.toFixed(1)} dBTP`} · ` +
+        `sample peak ${report.samplePeakDbfs === null ? '—' : `${report.samplePeakDbfs.toFixed(1)} dBFS`}\n` +
+        `max momentary ${lu(report.maxMomentaryLufs)} · max short-term ${lu(report.maxShortTermLufs)} · ` +
+        `loudness range ${report.loudnessRangeLu === null ? '—' : `${report.loudnessRangeLu.toFixed(1)} LU`}` +
+        (verdictLine ? `\n${verdictLine}` : ''),
+    )
+  }
+
   // `export --status` answers about jobs, not about one cut: a render may have been started before
   // the folder changed, and asking "is it done?" must not require naming the timeline again.
   if (verb === 'export' && flags.has('status')) {
@@ -3525,12 +3617,20 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     ) {
       return fail('--quality must be low, medium, high or very-high.')
     }
+    const loudnessFlag = numeric('loudness')
+    if (
+      Number.isNaN(loudnessFlag) ||
+      (loudnessFlag !== undefined && (loudnessFlag < -40 || loudnessFlag > -5))
+    ) {
+      return fail('--loudness is an integrated loudness target in LUFS, between -40 and -5 (e.g. -14).')
+    }
     const overrides: ExportSettings = {
       ...(widthFlag !== undefined ? { width: widthFlag } : {}),
       ...(heightFlag !== undefined ? { height: heightFlag } : {}),
       ...(fpsFlag !== undefined ? { fps: fpsFlag } : {}),
       ...(bitrateFlag !== undefined ? { bitrate: Math.round(bitrateFlag * 1000) } : {}),
       ...(qualityFlag ? { quality: qualityFlag as ExportQuality } : {}),
+      ...(loudnessFlag !== undefined ? { loudnessTarget: loudnessFlag } : {}),
     }
 
     let namedPath: string | null = null
@@ -3572,6 +3672,19 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
               ? [
                   `[clip-export-completed] The timeline you exported ("${finished.name}") has finished rendering.`,
                   `File: ${finished.outPath} (${finished.duration?.toFixed(1) ?? '?'}s of timeline, ${finished.container}).`,
+                  ...(finished.loudness
+                    ? [
+                        `Sound: loudness target ${finished.loudness.target} LUFS, actual ${
+                          finished.loudness.integratedLufs === null
+                            ? '—'
+                            : `${finished.loudness.integratedLufs.toFixed(1)} LUFS`
+                        }${
+                          finished.loudness.samplePeakDbfs === null
+                            ? ''
+                            : `, peak ${finished.loudness.samplePeakDbfs.toFixed(1)} dBFS`
+                        }.`,
+                      ]
+                    : []),
                   'Tell the user the film is ready and where it is. Do not call export again.',
                 ].join('\n')
               : finished.status === 'cancelled'
@@ -3589,12 +3702,14 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     const describe = (entry: (typeof started)[number]): string => {
       const output = resolveExportSettings(exportDoc, entry.settings)
       const what = audioOnly
-        ? `sound only, ${container === 'mp3' ? 'mp3' : 'm4a'}`
+        ? `sound only, ${container === 'mp3' ? 'mp3' : 'm4a'}${
+            output.loudnessTarget !== undefined ? `, ${output.loudnessTarget} LUFS` : ''
+          }`
         : `${output.width}×${output.height} @ ${output.fps}fps, ${container}${
             entry.settings.bitrate !== undefined
               ? `, ${Math.round(entry.settings.bitrate / 1000)} kbps`
               : ''
-          }`
+          }${output.loudnessTarget !== undefined ? `, ${output.loudnessTarget} LUFS` : ''}`
       return `${entry.id} → ${entry.outPath} (${what}${span})`
     }
 

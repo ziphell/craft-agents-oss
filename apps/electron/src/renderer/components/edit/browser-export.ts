@@ -24,6 +24,7 @@ import {
   type ExportBridge,
   type ExportJob,
 } from './export-core'
+import type { ExportLoudness } from '@craft-agent/shared/timeline/export-host'
 import { MotionSandbox } from './motion-sandbox'
 import {
   EXPORT_MIME,
@@ -41,6 +42,8 @@ export interface BrowserExportResult {
   cancelled?: boolean
   message?: string
   fileName?: string
+  /** Present when the job asked for a loudness target: what the sound came out as. */
+  loudness?: ExportLoudness
 }
 
 const toError = (error: unknown): Error => (error instanceof Error ? error : new Error(String(error)))
@@ -162,25 +165,26 @@ export async function renderBrowserExport(
   // opaque-origin sandbox the editor preview uses — never this page's session-bearing origin.
   const motionSandbox: { current: MotionSandbox | null } = { current: null }
   try {
-    await renderExportJob(job, bridge, {
+    const report = await renderExportJob(job, bridge, {
       signal,
       createMotionWorker: (script) => {
         if (!motionSandbox.current) motionSandbox.current = new MotionSandbox()
         return motionSandbox.current.createWorker(script)
       },
     })
+    const loudness = report.loudness ? { loudness: report.loudness } : {}
     await writes
     if (writeError) throw writeError
     if (writable) {
       const stream = writable
       writable = null
       await stream.close()
-      return { ok: true, fileName: target.fileName }
+      return { ok: true, fileName: target.fileName, ...loudness }
     }
     const bytes = assembleChunks(pieces)
     pieces.length = 0
     downloadBlob(new Blob([bytes], { type: EXPORT_MIME[target.container] }), target.fileName)
-    return { ok: true, fileName: target.fileName }
+    return { ok: true, fileName: target.fileName, ...loudness }
   } catch (error) {
     if (writable) {
       const stream = writable

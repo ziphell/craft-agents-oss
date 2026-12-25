@@ -17,9 +17,11 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { renderClipsOf, renderItemsOf } from '@craft-agent/shared/timeline/render-clips'
 import { setTimelineAudio, type TimelineAudioReader, type TimelineAudioResult } from '@craft-agent/shared/timeline/audio'
+import type { LoudnessReport } from '@craft-agent/shared/timeline/loudness'
 import {
   setTimelineExportHost,
   type ExportContainer,
+  type ExportLoudness,
   type TimelineExportHost,
   type TimelineExportJob,
   type TimelineExportJobInput,
@@ -69,6 +71,8 @@ export interface TimelinePlanResult {
   duration?: number
   cancelled?: boolean
   message?: string
+  /** Present when the render was given a loudness target. */
+  loudness?: ExportLoudness
 }
 
 /** Long enough for a feature film, short enough that a hung browser does not hold a job forever. */
@@ -131,6 +135,9 @@ async function renderTimelinePlan(
           ? { videoBitrate: request.plan.videoBitrate }
           : {}),
         ...(request.plan.quality !== undefined ? { quality: request.plan.quality } : {}),
+        ...(request.plan.loudnessTarget !== undefined
+          ? { loudnessTarget: request.plan.loudnessTarget }
+          : {}),
         ...(request.plan.motionComponents ? { motionComponents: request.plan.motionComponents } : {}),
         ...(request.plan.fontDirectory ? { fontDirectory: request.plan.fontDirectory } : {}),
         container: request.container,
@@ -174,6 +181,9 @@ async function renderTimelinePlan(
       ok: true,
       path: request.outPath,
       duration: Number(last.duration) || planDuration(request.plan),
+      ...(last.loudness && typeof last.loudness === 'object'
+        ? { loudness: last.loudness as ExportLoudness }
+        : {}),
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -263,10 +273,11 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
    */
   const finish = (
     job: TimelineExportJob,
-    outcome: { ok: boolean; cancelled: boolean; end?: number; message?: string },
+    outcome: { ok: boolean; cancelled: boolean; end?: number; message?: string; loudness?: ExportLoudness },
   ): void => {
     job.status = outcome.cancelled ? 'cancelled' : outcome.ok ? 'completed' : 'failed'
     if (outcome.ok) job.duration = outcome.end
+    if (outcome.ok && outcome.loudness) job.loudness = outcome.loudness
     else if (!outcome.cancelled && outcome.message) job.message = outcome.message
     controllers.delete(job.id)
     job.completedAt = Date.now()
@@ -292,7 +303,7 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
     controller: AbortController,
     plan: TimelineExportPlan,
     notify?: (ratio: number) => void,
-  ): Promise<{ ok: boolean; cancelled: boolean; end?: number; message?: string }> => {
+  ): Promise<{ ok: boolean; cancelled: boolean; end?: number; message?: string; loudness?: ExportLoudness }> => {
     const result = await renderTimelinePlan(
       launcher,
       {
@@ -312,7 +323,13 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
       timeoutMs,
     )
     const cancelled = result.cancelled === true || controller.signal.aborted
-    return { ok: result.ok && !cancelled, cancelled, end: result.duration, message: result.message }
+    return {
+      ok: result.ok && !cancelled,
+      cancelled,
+      end: result.duration,
+      message: result.message,
+      ...(result.ok && result.loudness ? { loudness: result.loudness } : {}),
+    }
   }
 
   return {
@@ -371,6 +388,7 @@ function createExportHost(launcher: TimelineLauncher, timeoutMs: number): Timeli
             ...(job.duration !== undefined ? { duration: job.duration } : {}),
             ...(outcome.cancelled ? { cancelled: true } : {}),
             ...(job.message ? { message: job.message } : {}),
+            ...(job.loudness ? { loudness: job.loudness } : {}),
           })
         } catch {
           /* the tab may be gone; the file is not */
@@ -425,6 +443,9 @@ function createAudioReader(launcher: TimelineLauncher): TimelineAudioReader {
         duration: Number(parsed.duration) || 0,
         bucketSeconds: Number(parsed.bucket_seconds) || 0.01,
         rms: Float32Array.from(parsed.rms as number[]),
+        ...(parsed.loudness && typeof parsed.loudness === 'object'
+          ? { loudness: parsed.loudness as LoudnessReport }
+          : {}),
       },
     }
   }

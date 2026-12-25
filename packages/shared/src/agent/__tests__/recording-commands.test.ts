@@ -105,6 +105,7 @@ describe('recording_tool commands', () => {
     expect(help).toContain('probe <path>')
     expect(help).toContain('frames <path> [--out <dir>] [--every <dur>] [--changes] [--threshold <r>] [--from <dur>] [--to <dur>] [--first] [--last] [--max-edge <n>] [--max <n>]')
     expect(help).toContain('analyze <path> [--from <dur>] [--to <dur>] [--fps <n>] [--max-edge <n>] [--threshold <r>] [--max <n>]')
+    expect(help).toContain('loudness <path> [--from <dur>] [--to <dur>]')
     expect(help).not.toContain('strip-audio')
     // Asking is another door now, and the decoder's help says so.
     expect(help).toContain('understand_tool')
@@ -483,6 +484,47 @@ describe('recording_tool commands', () => {
       toMs: 3_600_000,
       everyMs: 2_000,
     })
+  })
+
+  it('loudness measures the sound: LUFS, true peak, peaks and range as JSON', async () => {
+    const fns = stubFns(
+      async () => ({ durationMs: 0, truncated: false, frames: [] }),
+      async ({ out }) => {
+        writeTinyWav(out, 2)
+        return { path: out, durationMs: 2_000, sampleRate: 16_000, byteLength: 64_044 }
+      },
+    )
+    const result = await run('loudness demo.mp4', fns)
+    const parsed = JSON.parse(result.output) as Record<string, unknown>
+    expect(String(parsed.source)).toEndWith('demo.mp4')
+    expect(parsed.duration as number).toBeCloseTo(2, 1)
+    expect(parsed.sampleRate).toBe(16_000)
+    expect(parsed.channels).toBe(1)
+    // 440 Hz at ±3000/32768 (-20.8 dBFS peak) in one channel: audible, below 0 LUFS, no clipping.
+    expect(parsed.integratedLufs as number).toBeGreaterThan(-28)
+    expect(parsed.integratedLufs as number).toBeLessThan(-18)
+    expect(parsed.truePeakDbtp as number).toBeLessThanOrEqual(0)
+    expect(parsed.truePeakDbtp as number).toBeCloseTo(-20.8, 0)
+  })
+
+  it('loudness measures only the --from/--to window asked for', async () => {
+    const fns = stubFns(
+      async () => ({ durationMs: 0, truncated: false, frames: [] }),
+      async ({ out }) => {
+        writeTinyWav(out, 4)
+        return { path: out, durationMs: 4_000, sampleRate: 16_000, byteLength: 128_044 }
+      },
+    )
+    const parsed = JSON.parse((await run('loudness demo.mp4 --from 1s --to 1.5s', fns)).output) as {
+      duration: number
+    }
+    expect(parsed.duration).toBeCloseTo(0.5, 2)
+  })
+
+  it('loudness needs a path and says so when the sound cannot be decoded', async () => {
+    const fns = stubFns(async () => ({ durationMs: 0, truncated: false, frames: [] }))
+    await expect(run('loudness', fns)).rejects.toThrow('loudness <path>')
+    await expect(run('loudness silent.mp4', fns)).rejects.toThrow('no audio decoder')
   })
 
   it('rejects retired audio/strip-audio verbs', async () => {

@@ -25,7 +25,8 @@ import {
   MOTION_ANALYSIS_DEFAULT_MAX_SAMPLES,
   type MotionAudioPoint,
 } from '../recording/motion-analysis.ts'
-import { readWavPcm, sliceWavPcm } from '../media/mp3.ts'
+import { readWavPcm, sliceWavPcm, type WavPcm } from '../media/mp3.ts'
+import { measureLoudness } from '../timeline/loudness.ts'
 import { resolveMediaPath } from './media-paths.ts'
 import { durationText } from './media-util.ts'
 import { understandCapabilities } from '../media/workspace-model.ts'
@@ -106,9 +107,34 @@ function optionalDurationOption(parts: string[], flag: string): number | undefin
 const AUDIO_TIMELINE_MAX_POINTS = 120
 
 /**
+ * The PCM of one window of a recording's soundtrack, cut from the WAV the Chromium audio extractor
+ * writes (`understand_tool` uses the same extractor; no external tool is involved).
+ */
+async function decodedWindowPcm(
+  fns: Pick<BrowserCommandContextFns, 'extractAudio'>,
+  path: string,
+  fromMs: number,
+  toMs?: number,
+): Promise<WavPcm> {
+  const out = join(tmpdir(), `craft-audio-${process.pid}-${Date.now()}.wav`)
+  try {
+    await fns.extractAudio({ path, out })
+    const pcm = readWavPcm(readFileSync(out))
+    // A window is cut from the samples rather than with a decoder flag: the extractor always writes
+    // the whole soundtrack, and slicing it here costs nothing.
+    return fromMs > 0 || toMs !== undefined ? sliceWavPcm(pcm, fromMs, toMs) : pcm
+  } finally {
+    try {
+      unlinkSync(out)
+    } catch {
+      // A missing temp file is normal when the extractor failed before writing.
+    }
+  }
+}
+
+/**
  * Audio RMS envelope over `[fromMs, toMs]`, best-effort: an unreadable or silent file simply
- * leaves the array empty. Decoding is the same Chromium audio extractor `understand_tool` uses;
- * no external tool is involved.
+ * leaves the array empty.
  */
 async function audioEnergyTimeline(
   fns: Pick<BrowserCommandContextFns, 'extractAudio'>,
@@ -116,10 +142,8 @@ async function audioEnergyTimeline(
   fromMs: number,
   toMs: number,
 ): Promise<MotionAudioPoint[]> {
-  const out = join(tmpdir(), `craft-analyze-${process.pid}-${Date.now()}.wav`)
   try {
-    await fns.extractAudio({ path, out })
-    const pcm = sliceWavPcm(readWavPcm(readFileSync(out)), fromMs, toMs)
+    const pcm = await decodedWindowPcm(fns, path, fromMs, toMs)
     const channels = pcm.channels
     const frames = channels[0]?.length ?? 0
     if (!channels.length || frames <= 0 || pcm.sampleRate <= 0) return []
@@ -147,12 +171,6 @@ async function audioEnergyTimeline(
     return points
   } catch {
     return []
-  } finally {
-    try {
-      unlinkSync(out)
-    } catch {
-      // A missing temp file is normal when the extractor failed before writing.
-    }
   }
 }
 
@@ -206,6 +224,11 @@ export function getRecordingToolHelp(): string {
     '        timelines (numbers, no rendered barcode image): colorTimeline [{tMs,r,g,b,brightness}] and',
     '        changeTimeline [{tMs,score,mad,hist,ssim,aligned}] (≤60 buckets each), plus audioEnergyTimeline',
     '        [{tMs,rms}] (≤120 points, best-effort — [] when there is no sound or it cannot be decoded).',
+    '  loudness <path> [--from <dur>] [--to <dur>]',
+    '        measure the sound itself (ITU-R BS.1770-4 / EBU R128) and print JSON: integratedLufs (gated',
+    '        programme loudness), truePeakDbtp (4× oversampled inter-sample peak), samplePeakDbfs,',
+    '        maxMomentaryLufs (400 ms), maxShortTermLufs (3 s), loudnessRangeLu (EBU Tech 3342). null',
+    '        fields mean silence. a relative path counts from the conversation’s own folder.',
     '',
     'Extracting or removing sound belongs to video_tool (extract-audio / mute).',
     '',
@@ -260,6 +283,8 @@ export function getRecordingToolHelp(): string {
     '  frames demo.mp4 --first --last --out research/demo',
     '  frames demo.mp4 --out research/demo --every 500ms',
     '  analyze demo.mp4 --from 4s --to 6.5s --fps 8',
+    '  loudness interview.wav',
+    '  loudness demo.mp4 --from 10s --to 40s',
   ].join('\n')
 }
 
@@ -282,7 +307,7 @@ function unknownCommandText(cmd: string): string {
 }
 
 /** What this door answers. Anything else is refused with the sentence above, not thrown. */
-const RECORDING_VERBS = new Set(['probe', 'frames', 'analyze'])
+const RECORDING_VERBS = new Set(['probe', 'frames', 'analyze', 'loudness'])
 
 /**
  * Run one recording command.
@@ -510,6 +535,25 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
       toMs ?? analysis.durationMs,
     )
     return { output: JSON.stringify(analysis, null, 2), appendReleaseHint: false }
+  }
+
+  if (cmd === 'loudness') {
+    const path = parts[1]
+    if (!path || path.startsWith('--')) {
+      throw new Error('Which recording? "loudness <path>" — the file whose sound to measure.')
+    }
+    const resolved = resolveInput(path)
+    const toMs = analyzeWindowOption(parts, '--to')
+    const fromMs = analyzeWindowOption(parts, '--from') ?? 0
+    const pcm = await decodedWindowPcm(fns, resolved, fromMs, toMs)
+    if (!pcm.channels.length || (pcm.channels[0]?.length ?? 0) === 0) {
+      throw new Error(`${path} has no sound to measure.`)
+    }
+    const report = measureLoudness(pcm.channels, pcm.sampleRate)
+    return {
+      output: JSON.stringify({ source: resolved, ...report }, null, 2),
+      appendReleaseHint: false,
+    }
   }
 
   return null

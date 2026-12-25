@@ -28,7 +28,21 @@ export interface ExportSettings {
   bitrate?: number
   /** Named quality tier, used when no explicit bitrate is given. */
   quality?: ExportQuality
+  /**
+   * Integrated loudness target in LUFS for the rendered sound. Present: the mix is measured as a
+   * whole, brought to this loudness and peak-limited; omitted: mixed as it plays.
+   */
+  loudnessTarget?: number
 }
+
+/** The delivery loudness targets the panel offers, in LUFS — short video, podcast, broadcast. */
+export const EXPORT_LOUDNESS_TARGETS = [
+  { id: 'short', target: -14 },
+  { id: 'podcast', target: -16 },
+  { id: 'broadcast', target: -23 },
+] as const
+
+export type ExportLoudnessId = (typeof EXPORT_LOUDNESS_TARGETS)[number]['id']
 
 export interface ExportPreset {
   id: string
@@ -89,6 +103,7 @@ export interface ResolvedExportSettings {
   fps: number
   bitrate?: number
   quality?: ExportQuality
+  loudnessTarget?: number
 }
 
 /** A GPU encoder's practical ceiling; above this the page would fail to configure. */
@@ -96,6 +111,9 @@ const MAX_EDGE = 7680
 const MIN_EDGE = 2
 const MIN_BITRATE = 100_000
 const MAX_BITRATE = 100_000_000
+/** Loudness targets outside this span are typos, not deliveries. */
+const MIN_LOUDNESS = -40
+const MAX_LOUDNESS = -5
 
 /** Even pixels only: encoders reject odd dimensions, and a half-pixel is never wanted. */
 function clampEdge(value: number | undefined, fallback: number): number {
@@ -127,11 +145,16 @@ export function resolveExportSettings(
     settings?.bitrate !== undefined && Number.isFinite(settings.bitrate)
       ? Math.min(MAX_BITRATE, Math.max(MIN_BITRATE, Math.round(settings.bitrate)))
       : undefined
+  const loudnessTarget =
+    settings?.loudnessTarget !== undefined && Number.isFinite(settings.loudnessTarget)
+      ? Math.min(MAX_LOUDNESS, Math.max(MIN_LOUDNESS, Math.round(settings.loudnessTarget * 10) / 10))
+      : undefined
   return {
     width,
     height,
     fps,
     ...(bitrate !== undefined ? { bitrate } : {}),
     ...(settings?.quality ? { quality: settings.quality } : {}),
+    ...(loudnessTarget !== undefined ? { loudnessTarget } : {}),
   }
 }

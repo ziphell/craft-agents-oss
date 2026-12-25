@@ -579,6 +579,7 @@ async function runTimelineExport(argv: string[]): Promise<number> {
         output_path: target,
         duration: durationOfPlan(job),
         chunks: result.chunks,
+        ...(result.loudness ? { loudness: result.loudness } : {}),
       })}\n`,
     )
     return 0
@@ -666,6 +667,7 @@ async function runTimelineAudio(argv: string[]): Promise<number> {
         duration: answer.duration,
         bucket_seconds: answer.bucketSeconds,
         rms: answer.rms,
+        ...(answer.loudness ? { loudness: answer.loudness } : {}),
       })}\n`,
     )
     return 0

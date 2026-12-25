@@ -231,7 +231,11 @@ import { toJianyingDraft } from '@craft-agent/shared/timeline/jianying'
 import { toJianyingOtio } from '@craft-agent/shared/timeline/jianying-otio'
 import { exportPlanOf } from '@craft-agent/shared/timeline/export-job'
 import { renderItemsOf } from '@craft-agent/shared/timeline/render-clips'
-import { EXPORT_PRESETS, findExportPreset } from '@craft-agent/shared/timeline/export-presets'
+import {
+  EXPORT_LOUDNESS_TARGETS,
+  EXPORT_PRESETS,
+  findExportPreset,
+} from '@craft-agent/shared/timeline/export-presets'
 import { readTimelineFileText, timelineBundleDir, writeTimelineFileText } from './timeline-file'
 import { nearestSnap, snapGroupMove } from './snap'
 import {
@@ -2044,6 +2048,25 @@ export function EditSurface({
   const [shortcutsOpen, setShortcutsOpen] = React.useState(false)
   /** Export tasks of this workspace: live rows from the host, plus the one just clicked. */
   const exportTasks = useExportTasks()
+  /** Export loudness target in LUFS; empty renders the mix as it plays. Kept across sessions. */
+  const [exportLoudness, setExportLoudness] = React.useState<number | undefined>(() => {
+    try {
+      const raw = window.localStorage.getItem('nle.exportLoudness')
+      const value = raw ? Number(raw) : NaN
+      return Number.isFinite(value) && value < 0 ? value : undefined
+    } catch {
+      return undefined
+    }
+  })
+  const chooseExportLoudness = (target: number | undefined) => {
+    setExportLoudness(target)
+    try {
+      if (target === undefined) window.localStorage.removeItem('nle.exportLoudness')
+      else window.localStorage.setItem('nle.exportLoudness', String(target))
+    } catch {
+      /* storage unavailable: the choice still holds for this panel */
+    }
+  }
   const { begin: beginExportTask, settle: settleExportTask, beginLocal: beginLocalExportTask } = exportTasks
   /** The cut's own name, drafted locally so typing is one undo step. */
   const [nameDraft, setNameDraft] = React.useState('')
@@ -5277,6 +5300,7 @@ export function EditSurface({
         duration?: number
         videoBitrate?: number
         quality?: 'low' | 'medium' | 'high' | 'very-high'
+        loudnessTarget?: number
         outPath: string
         container?: 'mp4' | 'webm' | 'mp3'
         audioOnly?: boolean
@@ -5310,7 +5334,10 @@ export function EditSurface({
         const plan = exportPlanOf(
           exported,
           (src) => absolute(workspaceRoot, src),
-          preset?.settings,
+          {
+            ...(preset?.settings ?? {}),
+            ...(exportLoudness !== undefined ? { loudnessTarget: exportLoudness } : {}),
+          },
         )
         const suffix = presetIds.length > 1 ? `-${presetId}` : ''
         const name = presetIds.length > 1 ? `${doc.name} · ${preset?.label ?? presetId}` : doc.name
@@ -5348,7 +5375,7 @@ export function EditSurface({
       toast.error(error instanceof Error ? error.message : String(error))
     }
     },
-    [timelinesRoot, workspaceRoot, t, inPoint, outPoint, beginExportTask, settleExportTask, motionOf, fontBlockOf],
+    [timelinesRoot, workspaceRoot, t, inPoint, outPoint, exportLoudness, beginExportTask, settleExportTask, motionOf, fontBlockOf],
   )
 
   /**
@@ -5380,7 +5407,10 @@ export function EditSurface({
     const plan = exportPlanOf(
       exported,
       (src) => absolute(workspaceRoot, src),
-      findExportPreset('project')?.settings,
+      {
+        ...(findExportPreset('project')?.settings ?? {}),
+        ...(exportLoudness !== undefined ? { loudnessTarget: exportLoudness } : {}),
+      },
     )
     // WebCodecs needs a secure context; a cut with sound also needs the audio decoders/encoders,
     // or the mix would silently come out silent.
@@ -5458,7 +5488,7 @@ export function EditSurface({
       task.finish({ ok: false, message })
       toast.error(message)
     }
-  }, [workspaceRoot, timelinesRoot, t, inPoint, outPoint, motionOf, beginLocalExportTask, fontBlockOf])
+  }, [workspaceRoot, timelinesRoot, t, inPoint, outPoint, exportLoudness, motionOf, beginLocalExportTask, fontBlockOf])
 
   // The key handler is declared above this callback, so it reaches the exporter through a ref.
   runExportRef.current = runExport
@@ -6933,6 +6963,28 @@ export function EditSurface({
                 <DropdownMenuItem onSelect={() => void runExport(true, 'mp3')}>
                   {t('edit.exportMp3')}
                 </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger
+                disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
+              >
+                {t('edit.exportLoudness')}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-56">
+                <DropdownMenuItem onSelect={() => chooseExportLoudness(undefined)}>
+                  {t('edit.exportLoudnessOff')}
+                  {exportLoudness === undefined ? <DropdownMenuShortcut>✓</DropdownMenuShortcut> : null}
+                </DropdownMenuItem>
+                {EXPORT_LOUDNESS_TARGETS.map((entry) => (
+                  <DropdownMenuItem
+                    key={entry.id}
+                    onSelect={() => chooseExportLoudness(entry.target)}
+                  >
+                    {t(`edit.exportLoudness.${entry.id}`)}
+                    {exportLoudness === entry.target ? <DropdownMenuShortcut>✓</DropdownMenuShortcut> : null}
+                  </DropdownMenuItem>
+                ))}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
             <DropdownMenuSeparator />

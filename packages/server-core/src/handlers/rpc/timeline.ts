@@ -128,6 +128,9 @@ export function registerTimelineHandlers(server: RpcServer, deps: HandlerDeps): 
           : {}),
         ...(request.videoBitrate !== undefined ? { videoBitrate: request.videoBitrate } : {}),
         ...(request.quality !== undefined ? { quality: request.quality } : {}),
+        ...(typeof request.loudnessTarget === 'number' && Number.isFinite(request.loudnessTarget)
+          ? { loudnessTarget: request.loudnessTarget }
+          : {}),
         ...(request.motionComponents ? { motionComponents: request.motionComponents } : {}),
         ...(typeof request.fontDirectory === 'string' && request.fontDirectory
           ? { fontDirectory: request.fontDirectory }

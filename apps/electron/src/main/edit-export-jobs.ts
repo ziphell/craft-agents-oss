@@ -14,6 +14,7 @@
 import { existsSync, unlinkSync } from 'node:fs'
 import { basename } from 'node:path'
 import type {
+  ExportLoudness,
   TimelineExportHost,
   TimelineExportJob,
   TimelineExportJobInput,
@@ -125,6 +126,7 @@ export const timelineExportJobs: TimelineExportHost = {
         const cancelled = result.cancelled === true || controller.signal.aborted
         job.status = cancelled ? 'cancelled' : result.ok ? 'completed' : 'failed'
         if (result.ok) job.duration = result.duration
+        if (result.ok && result.loudness) job.loudness = result.loudness
         else if (!cancelled) job.message = result.message
       } catch (error) {
         job.status = controller.signal.aborted ? 'cancelled' : 'failed'
@@ -189,6 +191,7 @@ export const timelineExportJobs: TimelineExportHost = {
       let message: string | undefined
       let ok = false
       let cancelled = false
+      let loudness: ExportLoudness | undefined
       try {
         const result = await exportPlanToFile(
           input.plan,
@@ -212,13 +215,15 @@ export const timelineExportJobs: TimelineExportHost = {
         )
         cancelled = result.cancelled === true || controller.signal.aborted
         ok = result.ok && !cancelled
-        if (!ok && !cancelled) message = result.message
+        if (ok) loudness = result.loudness
+        else if (!cancelled) message = result.message
       } catch (error) {
         cancelled = controller.signal.aborted
         if (!cancelled) message = error instanceof Error ? error.message : String(error)
       }
       job.status = cancelled ? 'cancelled' : ok ? 'completed' : 'failed'
       if (ok) job.duration = durationOfPlan(input.plan)
+      if (ok && loudness) job.loudness = loudness
       else if (message) job.message = message
       controllers.delete(job.id)
       job.completedAt = Date.now()
@@ -238,6 +243,7 @@ export const timelineExportJobs: TimelineExportHost = {
           ...(job.duration !== undefined ? { duration: job.duration } : {}),
           ...(cancelled ? { cancelled: true } : {}),
           ...(message ? { message } : {}),
+          ...(job.loudness ? { loudness: job.loudness } : {}),
         })
       } catch {
         /* the tab may be gone; the file is not */

@@ -16,6 +16,10 @@ contextBridge.exposeInMainWorld('editExport', {
   finish: (message: string | null): void => {
     ipcRenderer.send('edit-export:done', message)
   },
+  /** What the sound came out as, when the job asked for a loudness target. */
+  loudness: (loudness: unknown): void => {
+    ipcRenderer.send('edit-export:loudness', loudness)
+  },
   /** The job, structured-cloned instead of being embedded in a script string. */
   job: (): Promise<unknown> => ipcRenderer.invoke('edit-export:job'),
   /** Read a source file as bytes. A `file://` page cannot fetch its own neighbours. */
