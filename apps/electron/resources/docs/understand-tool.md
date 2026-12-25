@@ -49,6 +49,15 @@ connected one by default, or the provider configured in 多模态理解), and on
 back. If that provider accepts audio it also hears what recognition cannot describe. The door is
 always available; the setting only changes which model answers.
 
+## Timelines
+
+A timeline project is a subject too: pass the folder holding `index.tlml.html`, or that file
+itself. There is no need to export the cut first. Frames are drawn by the same compositor
+`timeline_tool snapshot` uses and measured with the same picture-change analysis as a recording;
+sound comes from an audio-only render of the timeline, which recognition and omni models read like
+any other soundtrack. Everything else — `mode`, `sampling`, `fps`, `from`/`to`, `frames`, `audio`,
+threads and masking — behaves as it does for a recording file.
+
 ## Still images
 
 One still picture (png, jpeg, webp, gif, avif) — or an array of up to 20 — goes to the model as

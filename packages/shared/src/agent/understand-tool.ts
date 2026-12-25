@@ -9,6 +9,7 @@
 
 import type { BrowserCommandResult } from './command-cli.ts'
 import { resolveRecordingPath, type RecordingPathContext } from './recording-commands.ts'
+import { createTimelineInputAdapter, timelineInputPathOf } from './timeline-input.ts'
 import type { BrowserPaneFns } from './browser-pane.ts'
 import type { TraceDrillDownEvent, TraceEgressEvent } from './trace-hook.ts'
 import {
@@ -267,6 +268,31 @@ export async function executeUnderstandTool(options: UnderstandRunOptions): Prom
       appendReleaseHint: true,
     }
   }
+  // A timeline project is a subject too: frames come from its renderer, sound from an audio-only
+  // render — no need to export the cut to a video file first.
+  let subjectPath = paths[0]!
+  let fns = options.fns
+  let prepareTranscriptAudio: UnderstandMediaOptions['prepareTranscriptAudio']
+  if (paths.length === 1) {
+    const timelineSource = timelineInputPathOf(paths[0]!, options)
+    if (timelineSource) {
+      try {
+        const adapter = createTimelineInputAdapter(timelineSource, {
+          context: options,
+          baseFns: options.fns,
+          ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+        })
+        subjectPath = adapter.sourcePath
+        fns = adapter.fns
+        prepareTranscriptAudio = adapter.prepareTranscriptAudio
+      } catch (error) {
+        return {
+          output: `Error: Could not read timeline ${paths[0]}: ${error instanceof Error ? error.message : String(error)}`,
+          appendReleaseHint: true,
+        }
+      }
+    }
+  }
   const queryFn = options.getQueryFn?.()
   const imageModel = options.getImageModel?.()
   const capabilities =
@@ -280,7 +306,7 @@ export async function executeUnderstandTool(options: UnderstandRunOptions): Prom
     options.ask ??
     (connected ? connectedAsk(queryFn, imageModel, options.traceParentId) : undefined)
   const media = {
-    path: paths[0]!,
+    path: subjectPath,
     prompt,
     capabilities,
     // The connected model does not necessarily label a picture with its moment; the prose does.
@@ -306,7 +332,8 @@ export async function executeUnderstandTool(options: UnderstandRunOptions): Prom
     ...(options.sessionWorkingDirectory
       ? { sessionWorkingDirectory: options.sessionWorkingDirectory }
       : {}),
-    fns: options.fns,
+    fns,
+    ...(prepareTranscriptAudio ? { prepareTranscriptAudio } : {}),
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.transcribe ? { transcribe: options.transcribe } : {}),
   }

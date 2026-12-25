@@ -209,6 +209,19 @@ import {
   subtitleOverlaysOf,
 } from '@craft-agent/shared/timeline/subtitles'
 import { timelineSnapshot } from '@craft-agent/shared/timeline/snapshot'
+import { analyzeTimelineMotion } from '@craft-agent/shared/timeline/analyze'
+import {
+  readBundleMotionComponents as readMotionComponents,
+  readBundleMotionSources as readMotionSources,
+  readTimelineBundleDoc as readBundleDoc,
+  bundleSourceTitle as sourceTitleOf,
+} from '@craft-agent/shared/timeline/bundle'
+import {
+  MOTION_ANALYSIS_DEFAULT_FPS,
+  MOTION_ANALYSIS_DEFAULT_MAX_EDGE,
+  MOTION_ANALYSIS_DEFAULT_MAX_SAMPLES,
+  MOTION_ANALYSIS_DEFAULT_THRESHOLD,
+} from '@craft-agent/shared/recording/motion-analysis'
 import { timelineExportHost, type ExportContainer, type TimelineExportJob } from '@craft-agent/shared/timeline/export-host'
 import {
   EXPORT_PRESETS,
@@ -286,6 +299,8 @@ const HELP = [
   '  poster [--at <s>] [--out <path>]      one cover frame (alias of snapshot; at defaults to 0s)',
   '  storyboard [--every <s>] [--from <s> --to <s>] [--out <path>] [--json]',
   '                                        a contact sheet (HTML + frames) to see the whole timeline',
+  '  analyze [--file <path>] [--from <s> --to <s>] [--fps <n>] [--max <n>] [--max-edge <n>] [--threshold <r>]',
+  '                                        measure cuts, transitions and motion peaks on the rendered cut (JSON)',
   '  state [--file <path>] [--json]        settings, duration, tracks, clips; --json is exact',
   '  probe --src <path>                    duration, size, frame rate, frame count, sound',
   '  beats --src <path> [--clip <id>] [--json]',
@@ -449,6 +464,10 @@ const HELP_DETAIL = [
   '                                        a cover frame (same renderer as snapshot; at defaults to 0)',
   '  storyboard [--file <path>] [--every <seconds>] [--out <path>] [--json]',
   '                                        draw frames every N seconds and write one HTML contact sheet',
+  '  analyze [--file <path>] [--from <seconds> --to <seconds>] [--fps <0.1-10>]',
+  '          [--max <samples>] [--max-edge <px>] [--threshold <0.01-1>]',
+  '                                        measure cuts, transitions and motion peaks from rendered frames —',
+  '                                        same JSON shape as `recording_tool analyze`, no export needed',
   '  create [--name <name>] [--file <dir>] [--width W --height H --fps N]',
   '                                        a new timeline at <workspace>/timelines/<slug>/index.tlml.html',
   '  state [--file <path>] [--json]        the timeline: settings, duration, tracks and clips',
@@ -907,6 +926,7 @@ const VERBS = new Set([
   'probe',
   'beats',
   'snapshot',
+  'analyze',
   'export',
   'bake',
   'subtitles',
@@ -1113,131 +1133,6 @@ function hubHttpBase(): string | null {
 }
 
 /**
- * Motion components in one bundle: `templates/<id>/component.json` (+ `component.js`).
- *
- * Issues are returned separately so `check` can report every bad manifest before compiling, while
- * readers can still compile with the valid subset (an unknown component then fails clearly).
- */
-function readMotionComponents(bundleDir: string): {
-  components: Record<string, MotionComponentManifest>
-  issues: TimelineCheckIssue[]
-} {
-  const dir = join(bundleDir, 'templates')
-  // Built-ins are always available (`builtin/<id>`); project components live in templates/.
-  const components: Record<string, MotionComponentManifest> = builtinMotionManifests()
-  const issues: TimelineCheckIssue[] = []
-  if (!existsSync(dir)) return { components, issues }
-  let entries: Array<{ name: string; directory: boolean }> = []
-  try {
-    entries = readdirSync(dir, { withFileTypes: true }).map((entry) => ({
-      name: String(entry.name),
-      directory: entry.isDirectory(),
-    }))
-  } catch (error) {
-    issues.push({
-      severity: 'error',
-      code: 'motion-templates-unreadable',
-      path: 'templates',
-      message: `Could not read templates/: ${(error as Error).message}`,
-    })
-    return { components, issues }
-  }
-  for (const entry of entries) {
-    if (!entry.directory) continue
-    const id = entry.name
-    const manifestPath = join(dir, id, 'component.json')
-    const entryPath = join(dir, id, 'component.js')
-    if (!existsSync(manifestPath)) {
-      issues.push({
-        severity: 'error',
-        code: 'motion-manifest-missing',
-        path: `templates/${id}/component.json`,
-        message: `Motion component "${id}" has no component.json.`,
-        hint: 'Add component.json with a contentParams array; see docs/design/timeline-animation-templates-plan.md.',
-      })
-      continue
-    }
-    if (!existsSync(entryPath)) {
-      issues.push({
-        severity: 'error',
-        code: 'motion-entry-missing',
-        path: `templates/${id}/component.js`,
-        message: `Motion component "${id}" has no component.js.`,
-        hint: 'Add the classic script that calls CraftMotion.define({ mount, renderFrame, dispose }).',
-      })
-    }
-    try {
-      const parsed = parseMotionComponentManifest(JSON.parse(readFileSync(manifestPath, 'utf8')))
-      for (const issue of parsed.issues) {
-        issues.push({
-          severity: 'error',
-          code: issue.code,
-          path: issue.path ? `templates/${id}/component.json#${issue.path}` : `templates/${id}/component.json`,
-          message: issue.message,
-          ...(issue.hint ? { hint: issue.hint } : {}),
-        })
-      }
-      if (parsed.manifest) components[id] = parsed.manifest
-    } catch (error) {
-      issues.push({
-        severity: 'error',
-        code: 'motion-manifest-invalid-json',
-        path: `templates/${id}/component.json`,
-        message: `component.json is not valid JSON: ${(error as Error).message}`,
-      })
-    }
-  }
-  return { components, issues }
-}
-
-/** Valid manifests plus their `component.js` text, ready for snapshot/export hosts. */
-function readMotionSources(bundleDir: string): Record<string, MotionComponentSource> {
-  const sources: Record<string, MotionComponentSource> = {}
-  const { components } = readMotionComponents(bundleDir)
-  const sep = bundleDir.includes('\\') ? '\\' : '/'
-  const root = bundleDir.replace(/[\\/]+$/, '')
-  let threeCode: string | undefined
-  try {
-    const threePath = [root, 'timeline-three.js'].join(sep)
-    if (existsSync(threePath)) threeCode = readFileSync(threePath, 'utf8')
-    if (!threeCode) {
-      const shared = sharedTimelineRuntimePath('timeline-three.js')
-      if (shared) threeCode = readFileSync(shared, 'utf8')
-    }
-  } catch {
-    threeCode = undefined
-  }
-  for (const [id, manifest] of Object.entries(components)) {
-    const builtin = builtinMotionSource(id)
-    if (builtin) {
-      // Built-ins have no component folder of their own: their asset params name files in the
-      // timeline bundle (`assets/photo.jpg`), so the base is the bundle root.
-      sources[id] = {
-        ...builtin,
-        assetBase: `craft-local://media/?path=${encodeURIComponent(`${root}${sep}`)}`,
-        ...(manifest.three === true && threeCode ? { threeCode } : {}),
-      }
-      continue
-    }
-    try {
-      const code = readFileSync(
-        [root, 'templates', ...id.split('/'), 'component.js'].join(sep),
-        'utf8',
-      )
-      sources[id] = {
-        manifest,
-        code,
-        assetBase: `craft-local://media/?path=${encodeURIComponent(`${[root, 'templates', ...id.split('/')].join(sep)}${sep}`)}`,
-        ...(manifest.three === true && threeCode ? { threeCode } : {}),
-      }
-    } catch {
-      /* missing entry: check reports it; the frame simply omits the component */
-    }
-  }
-  return sources
-}
-
-/**
  * Resolve a component-relative asset value against the component folder.
  *
  * External URLs and absolute paths are left alone (they are not files this check owns); a `..`
@@ -1291,37 +1186,6 @@ const MOTION_CODE_CHECKS: Array<{ pattern: RegExp; code: string; message: string
     hint: 'Draw text with `host.fontFamily` (loaded from component.json fontFamily / timelines/fonts/<id>.ttf); system fonts are not allowed.',
   },
 ]
-
-/** The timeline's name as printed in the source's `<title>` (falls back when absent). */
-function sourceTitleOf(html: string): string | null {
-  const match = /<title>([\s\S]*?)<\/title>/i.exec(html)
-  const text = match?.[1]?.trim()
-  if (!text) return null
-  return text
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, '&')
-}
-
-function readBundleDoc(path: string): EditDocument {
-  const dir = dirname(path)
-  const html = readFileSync(path, 'utf8')
-  const compiled = compileTimelineSource(html, {
-    name: sourceTitleOf(html) ?? basename(dir),
-    resolveSrc: (src) => (isAbsolute(src) ? src : resolve(dir, src)),
-    motionComponents: readMotionComponents(dir).components,
-  })
-  if (!compiled.ok || !compiled.doc) {
-    const first = compiled.issues.find((issue) => issue.severity === 'error') ?? compiled.issues[0]
-    throw new Error(
-      `source error${first ? ` [${first.code}]${first.line ? ` line ${first.line}` : ''}: ${first.message}` : ''}`,
-    )
-  }
-  // The revision lives in the source (`<timeline revision>`), the one file both the panel and the tool write.
-  return compiled.doc
-}
 
 /** Turn absolute sources under the bundle folder back into relative paths for the printed source. */
 function relativeSourceForPrint(doc: EditDocument, dir: string): EditDocument {
@@ -3220,6 +3084,85 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     const warningText = warnings.length ? `\nWarnings:\n${warnings.map((warning) => `  ${warning}`).join('\n')}` : ''
     return text(
       `Storyboard — ${frames.length} frame(s) every ${step}s of ${total.toFixed(2)}s → ${htmlPath}\nFrames: ${outDir}${warningText}`,
+    )
+  }
+
+  // Measure picture change on the cut itself: frames come from the same renderer snapshot uses,
+  // measured with the same code `recording_tool analyze` runs on a file — no export, no video file.
+  if (verb === 'analyze') {
+    const render = timelineSnapshot()
+    if (!render) {
+      return fail('这个宿主没有画面渲染器：分析要由桌面端窗口或渲染宿主来画，这里只有文件。')
+    }
+    if (clipsOf(doc).length === 0 && itemsOf(doc).length === 0) {
+      return fail('This timeline is empty — add a clip before analyzing it.')
+    }
+    const total = durationOf(doc)
+    const from = flags.has('from') ? Number(flags.get('from')) : 0
+    const to = flags.has('to') ? Math.min(total, Number(flags.get('to'))) : total
+    if (!Number.isFinite(from) || !Number.isFinite(to) || from < 0 || to <= from) {
+      return fail('analyze needs 0 <= --from < --to (seconds) within the timeline.')
+    }
+    const fpsFlag = flags.get('fps')
+    const fps = fpsFlag === undefined ? MOTION_ANALYSIS_DEFAULT_FPS : Number(fpsFlag)
+    if (!Number.isFinite(fps) || fps < 0.1 || fps > 10) {
+      return fail('--fps must be between 0.1 and 10.')
+    }
+    const maxFlag = flags.get('max')
+    const maxSamples = maxFlag === undefined ? MOTION_ANALYSIS_DEFAULT_MAX_SAMPLES : Number(maxFlag)
+    if (!Number.isFinite(maxSamples) || maxSamples < 10 || maxSamples > 1000) {
+      return fail('--max must be between 10 and 1000 samples.')
+    }
+    const edgeFlag = flags.get('max-edge')
+    const maxEdge = edgeFlag === undefined ? MOTION_ANALYSIS_DEFAULT_MAX_EDGE : Number(edgeFlag)
+    if (!Number.isFinite(maxEdge) || maxEdge < 64 || maxEdge > 1024) {
+      return fail('--max-edge must be between 64 and 1024 pixels.')
+    }
+    const thresholdFlag = flags.get('threshold')
+    const threshold = thresholdFlag === undefined ? undefined : Number(thresholdFlag)
+    if (threshold !== undefined && (!Number.isFinite(threshold) || threshold < 0.01 || threshold > 1)) {
+      return fail('--threshold must be between 0.01 and 1.')
+    }
+    let result
+    try {
+      result = await analyzeTimelineMotion({
+        render,
+        document: doc,
+        fromMs: from * 1000,
+        toMs: to * 1000,
+        fps,
+        maxSamples,
+        maxEdge,
+        ...(threshold !== undefined ? { threshold } : {}),
+        motionComponents: readMotionSources(dirname(path)),
+        fontDirectory: join(cutsDir, 'fonts'),
+        pathOf: (src) => {
+          const resolved = resolveFilePath(src, roots)
+          return resolved.ok ? resolved.path : sourcePath(src, roots.sessionDir)
+        },
+      })
+    } catch (error) {
+      return fail(`Could not analyze ${path}: ${(error as Error).message}`)
+    }
+    if (result.frames === 0) {
+      return fail(
+        `No frames could be drawn to analyze.${result.warnings.length ? `\n${result.warnings.join('\n')}` : ''}`,
+      )
+    }
+    return text(
+      JSON.stringify(
+        {
+          ok: true,
+          name: doc.name,
+          source: path,
+          picture: { width: doc.settings.width, height: doc.settings.height },
+          frameRate: doc.settings.frameRate,
+          ...result.analysis,
+          ...(result.warnings.length ? { warnings: result.warnings } : {}),
+        },
+        null,
+        2,
+      ),
     )
   }
 

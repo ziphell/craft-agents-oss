@@ -906,7 +906,7 @@ the end is reported to you later; with it, the answer already lists the files.`,
 
   timeline_tool: `Workspace timelines — documents the person and you both edit, stored at <workspace>/timelines/<slug>/index.tlml.html. All conversations share them.
 
-Commands: list · check · vocabulary · fonts [--json] · templates [--json] · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] · storyboard · poster · preview · export [--preset <id[,id]>] [--status] · bake · subtitles [--track <id>] [--out <path>] · fcpxml [--out <path>] · apply --ops <json|@file>.
+Commands: list · check · vocabulary · fonts [--json] · templates [--json] · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] · storyboard · analyze · poster · preview · export [--preset <id[,id]>] [--status] · bake · subtitles [--track <id>] [--out <path>] · fcpxml [--out <path>] · apply --ops <json|@file>.
 
 Voice/captions: \`tts_tool synthesize\` → \`add_clip\`; \`asr_tool transcribe\` → \`add_subtitles\` (\`sourceClipId\` maps through a clip).
 
@@ -914,9 +914,9 @@ A clip is { id, src, start, in, duration }: src is absolute (relative = timeline
 
 Beat-synced cuts: \`beats --src <path> --clip <id> --json\` gives BPM and beat/downbeat times; \`auto_edit\` fills from them.
 
-Read first: state prints settings, duration, every clip/item id. apply writes against the read revision; a stale one is refused. One call = 1–50 ops, all or nothing; a panel takes one revision as one undo step.
+Read: state prints settings, duration, every clip/item id. apply writes against the read revision; a stale one is refused. One call = 1–50 ops, all or nothing; a panel takes one revision as one undo step.
 
-\`timeline_tool help\` is compact reference; \`timeline_tool help all\` lists every op.`,
+\`help\` is the compact reference; \`help all\` lists every op.`,
   asr_tool: `Read an audio or video file into words. One command per call. This returns reusable text (or SRT/JSON); to ask a question or follow up about a recording, use \`understand_tool\`.
 
 \`transcribe <audio> [--out <path>] [--format text|srt|json] [--language <code>] [--speakers on|off]\` — the words. Without \`--out\` the reply is text by default, or SRT/JSON when \`--format\` asks for it; \`--out\` writes them, and the name decides (.txt, .md, .srt, .json) unless \`--format\` overrides. \`--language\` takes \`auto\` or a code: the local model knows zh/en/ja/ko/yue; Qwen cloud has its own codes (full list in Settings); MiniMax cloud also knows th/vi/id/ms/fil/fr/de/es/it/pt/pl/ru/uk/ar/tr.
@@ -959,7 +959,7 @@ Times: 2s, 500ms, 1m (bare number = seconds). Compress/crop/re-encode need the h
 
   understand_tool: `Ask a model about a recording or images — video, screen capture, audio, or up to 20 pictures. One call, one subject; for multi-image comparison or arbitrary multimodal subtasks use \`call_llm\`.
 
-\`path\` is the recording (relative paths count from the conversation folder), \`prompt\` the question. The call samples frames and compresses the soundtrack itself, picking a route for this conversation's model by default (frames when it can see, or speech recognition for words) or for the configured multimodal provider, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit for auto. \`sampling\`: auto (default), \`changes\` (movement-only frame selection) or \`timeline\` (uniform, with \`fps\` 0.1–10). First and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 — or \`"off"\`; \`audio: false\` ignores sound. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
+\`path\` is the recording (relative paths count from the conversation folder), or a timeline project (\`index.tlml.html\` or its folder), rendered on the fly without exporting; \`prompt\` the question. The call samples frames and compresses the soundtrack itself, picking a route for this conversation's model by default (frames when it can see, or speech recognition for words) or for the configured multimodal provider, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit for auto. \`sampling\`: auto (default), \`changes\` (movement-only frame selection) or \`timeline\` (uniform, with \`fps\` 0.1–10). First and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 — or \`"off"\`; \`audio: false\` ignores sound. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
 
 The answer is text, a short facts line (including actual frame times) and a thread handle; pass \`thread\` (no \`path\` or media options) for follow-ups or branching — a thread replays the thread up to the request limit. Decoding is Chromium's, so no ffmpeg. Full guide: \`~/.craft-agent/docs/understand-tool.md\`. Frames as files: \`recording_tool frames\`; measured cuts/motion peaks: \`recording_tool analyze\`; words alone: \`video_tool extract-audio\` + \`asr_tool transcribe\`.`,
 

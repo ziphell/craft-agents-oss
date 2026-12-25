@@ -123,6 +123,14 @@
       "types": "./src/timeline/beats.ts",
       "import": "./src/timeline/beats.ts"
     },
+    "./timeline/analyze": {
+      "types": "./src/timeline/analyze.ts",
+      "import": "./src/timeline/analyze.ts"
+    },
+    "./timeline/bundle": {
+      "types": "./src/timeline/bundle.ts",
+      "import": "./src/timeline/bundle.ts"
+    },
     "./timeline/arrange": {
       "types": "./src/timeline/arrange.ts",
       "import": "./src/timeline/arrange.ts"

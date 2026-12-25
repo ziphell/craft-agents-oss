@@ -218,6 +218,14 @@ export interface UnderstandMediaOptions {
    */
   modelCallTraced?: boolean
   transcribe?: (path: string) => Promise<string>
+  /**
+   * Sound for recognition when the subject is not a media file (a timeline): returns a WAV (or any
+   * file recognition reads) plus the cleanup that removes it once the transcript settles.
+   */
+  prepareTranscriptAudio?: () => Promise<{
+    path: string
+    cleanup?: () => Promise<void> | void
+  }>
   /** Injected by a test: the recogniser identity the transcript cache keys on. */
   asrModelKey?: () => string
   /** Report the model (or cloud ASR) hand-off at the moment it happens. */
@@ -794,31 +802,42 @@ async function transcribeWithSettings(
     }
   }
   let text: string
-  if (options.transcribe) {
-    text = await options.transcribe(input)
-  } else {
-    // The local engine runs from the conversation's own folder; the recording path is already
-    // absolute by the time this asks.
-    const roots = resolveContentFolders({
-      sessionId: options.sessionId,
-      workspaceRootPath: options.workspaceRootPath,
-      projectId: options.projectId,
-      workingDirectory: options.sessionWorkingDirectory,
-      hostFolder: options.sessionWorkingDirectory ?? options.workspaceRootPath,
-    })
-    const outcome = await transcribeRecording({
-      path: input,
-      ...(options.masking ? { maskingEnabled: true } : {}),
-      ...(options.masking && options.audioFiltering === false ? { audioFiltering: false } : {}),
-      ...(options.onEgress ? { onEgress: options.onEgress } : {}),
-      ...(options.onDrillDown ? { onDrillDown: options.onDrillDown } : {}),
-      ...(options.traceParentId ? { traceParentId: options.traceParentId } : {}),
-      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-      ...(roots.ok ? { cwd: roots.roots.sessionDir } : {}),
-      toolName: 'understand_tool',
-    })
-    if (!outcome.ok) throw new Error(outcome.message)
-    text = outcome.result.text
+  let recognitionInput = input
+  let cleanupPrepared: (() => Promise<void> | void) | undefined
+  if (!options.transcribe && input === options.path && options.prepareTranscriptAudio) {
+    const prepared = await options.prepareTranscriptAudio()
+    recognitionInput = prepared.path
+    cleanupPrepared = prepared.cleanup
+  }
+  try {
+    if (options.transcribe) {
+      text = await options.transcribe(recognitionInput)
+    } else {
+      // The local engine runs from the conversation's own folder; the recording path is already
+      // absolute by the time this asks.
+      const roots = resolveContentFolders({
+        sessionId: options.sessionId,
+        workspaceRootPath: options.workspaceRootPath,
+        projectId: options.projectId,
+        workingDirectory: options.sessionWorkingDirectory,
+        hostFolder: options.sessionWorkingDirectory ?? options.workspaceRootPath,
+      })
+      const outcome = await transcribeRecording({
+        path: recognitionInput,
+        ...(options.masking ? { maskingEnabled: true } : {}),
+        ...(options.masking && options.audioFiltering === false ? { audioFiltering: false } : {}),
+        ...(options.onEgress ? { onEgress: options.onEgress } : {}),
+        ...(options.onDrillDown ? { onDrillDown: options.onDrillDown } : {}),
+        ...(options.traceParentId ? { traceParentId: options.traceParentId } : {}),
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        ...(roots.ok ? { cwd: roots.roots.sessionDir } : {}),
+        toolName: 'understand_tool',
+      })
+      if (!outcome.ok) throw new Error(outcome.message)
+      text = outcome.result.text
+    }
+  } finally {
+    await cleanupPrepared?.()
   }
   if (key) {
     TRANSCRIPT_CACHE.set(key, text)

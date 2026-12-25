@@ -1409,6 +1409,71 @@ describe('timeline_tool snapshot', () => {
   })
 })
 
+describe('timeline_tool analyze', () => {
+  afterEach(() => setTimelineSnapshot(null))
+
+  const cut = async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
+    })
+  }
+
+  test('refuses in words on a host with no renderer', async () => {
+    await cut()
+    const result = await handleTimelineTool(ctx(project), { command: 'analyze' })
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toContain('渲染器')
+  })
+
+  test('measures a cut from rendered frames and answers the same analysis JSON shape', async () => {
+    await cut()
+    const sharp = (await import('sharp')).default
+    const solid = {
+      red: await sharp({ create: { width: 64, height: 64, channels: 4, background: { r: 230, g: 20, b: 20, alpha: 1 } } })
+        .jpeg({ quality: 95 })
+        .toBuffer(),
+      blue: await sharp({ create: { width: 64, height: 64, channels: 4, background: { r: 20, g: 40, b: 230, alpha: 1 } } })
+        .jpeg({ quality: 95 })
+        .toBuffer(),
+    }
+    const asked: number[] = []
+    setTimelineSnapshot(async (input) => {
+      asked.push(input.at)
+      writeFileSync(input.outPath, input.at < 2 ? solid.red : solid.blue)
+      return { ok: true, path: input.outPath, width: 64, height: 64 }
+    })
+    const result = await handleTimelineTool(ctx(project), { command: ['analyze', '--fps', '5'] })
+    expect(result.isError).toBeFalsy()
+    const answer = JSON.parse(textOf(result)) as {
+      ok: boolean
+      name: string
+      picture: { width: number; height: number }
+      samples: number
+      cuts: Array<{ type: string; tMs: number }>
+      peaks: unknown[]
+    }
+    expect(answer.ok).toBe(true)
+    expect(answer.name).toBe('预告')
+    expect(answer.picture).toEqual({ width: 1920, height: 1080 })
+    expect(answer.samples).toBe(21)
+    expect(answer.cuts.length).toBeGreaterThanOrEqual(1)
+    expect(answer.cuts[0]!.type).toBe('hard_cut')
+    expect(asked[0]).toBe(0)
+  })
+
+  test('validates the window and ranges', async () => {
+    await cut()
+    setTimelineSnapshot(async (input) => ({ ok: true, path: input.outPath, width: 64, height: 64 }))
+    const badWindow = await handleTimelineTool(ctx(project), { command: 'analyze --from 3 --to 1' })
+    expect(badWindow.isError).toBe(true)
+    expect(textOf(badWindow)).toContain('--from < --to')
+    const badFps = await handleTimelineTool(ctx(project), { command: 'analyze --fps 50' })
+    expect(badFps.isError).toBe(true)
+    expect(textOf(badFps)).toContain('--fps')
+  })
+})
+
 describe('timeline_tool export', () => {
   afterEach(() => setTimelineExportHost(null))
 
