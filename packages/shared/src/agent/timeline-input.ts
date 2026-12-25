@@ -14,6 +14,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type { BrowserPaneFns } from './browser-pane.ts'
 import { resolveContentFolders, resolveFilePath } from './content-paths.ts'
 import { resolveRecordingPath, type RecordingPathContext } from './recording-commands.ts'
+import { getWorkspaceTimelinesPath } from '../workspaces/storage.ts'
 import {
   canonicalTimelineSourcePath,
   isTimelineBundleSourcePath,
@@ -36,18 +37,38 @@ function isDirectory(path: string): boolean {
   }
 }
 
-/**
- * The timeline source a raw path names, or null when it is an ordinary file.
- *
- * A directory holding `index.tlml.html` or the source file itself is a timeline; anything else is
- * left to the recording decoder, which owns media files.
- */
-export function timelineInputPathOf(raw: string, context: RecordingPathContext): string | null {
-  const resolved = resolveRecordingPath(raw, context)
-  if (!existsSync(resolved)) return null
-  const source = canonicalTimelineSourcePath(resolved)
+function timelineSourceAt(path: string): string | null {
+  if (!existsSync(path)) return null
+  const source = canonicalTimelineSourcePath(path)
   if (!isTimelineBundleSourcePath(source)) return null
   return existsSync(source) && !isDirectory(source) ? source : null
+}
+
+/**
+ * The timeline source a raw reference names, or null when it is an ordinary file.
+ *
+ * A directory holding `index.tlml.html` or the source file itself is a timeline; a bare timeline id
+ * (the folder name `timeline_tool list` prints) resolves under the workspace's `timelines/`, and a
+ * workspace-relative path like `timelines/demo` works too. Anything else is left to the recording
+ * decoder, which owns media files.
+ */
+export function timelineInputPathOf(raw: string, context: RecordingPathContext): string | null {
+  const value = raw.trim()
+  if (!value) return null
+  const resolved = resolveRecordingPath(value, context)
+  const direct = timelineSourceAt(resolved)
+  if (direct) return direct
+  const workspaceRoot = context.workspaceRootPath ? resolve(context.workspaceRootPath) : null
+  if (!workspaceRoot) return null
+  if (!/[\\/]/.test(value)) {
+    const byId = timelineSourceAt(join(getWorkspaceTimelinesPath(workspaceRoot), value))
+    if (byId) return byId
+  }
+  if (!isAbsolute(value)) {
+    const fromWorkspace = timelineSourceAt(resolve(workspaceRoot, value))
+    if (fromWorkspace) return fromWorkspace
+  }
+  return null
 }
 
 /** Whether the document can make any sound — the same test the browser player makes. */

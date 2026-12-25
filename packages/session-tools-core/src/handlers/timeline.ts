@@ -288,20 +288,20 @@ const HELP = [
   '',
   'Read',
   '  list                                  timelines here (name, revision, duration)',
-  '  check [--file <path>] [--json] [--render]  validate a timeline; --render draws samples twice and checks determinism',
-  '  component list [--file <path>] [--json]',
-  '                                        motion components: built-in schemas always, plus a bundle’s templates/ when --file is given',
+  '  check [--timeline <id|path>] [--json] [--render]  validate a timeline; --render draws samples twice and checks determinism',
+  '  component list [--timeline <id|path>] [--json]',
+  '                                        motion components: built-in schemas always, plus a bundle’s templates/ when --timeline is given',
   '  vocabulary [--json]                   the names and command catalog this format uses',
   '  fonts [--json]                        commercial-safe font catalog with installed status on this host',
   '  templates [--category <c>] [--json]   text/caption looks with category, usage hint and required fonts',
-  '  preview [--file <bundle|source>] [--json]',
+  '  preview [--timeline <id|bundle|source>] [--json]',
   '                                        make a timeline playable in a browser (timeline-runtime.js + path)',
   '  poster [--at <s>] [--out <path>]      one cover frame (alias of snapshot; at defaults to 0s)',
   '  storyboard [--every <s>] [--from <s> --to <s>] [--out <path>] [--json]',
   '                                        a contact sheet (HTML + frames) to see the whole timeline',
-  '  analyze [--file <path>] [--from <s> --to <s>] [--fps <n>] [--max <n>] [--max-edge <n>] [--threshold <r>]',
+  '  analyze [--timeline <id|path>] [--from <s> --to <s>] [--fps <n>] [--max <n>] [--max-edge <n>] [--threshold <r>]',
   '                                        measure cuts, transitions and motion peaks on the rendered cut (JSON)',
-  '  state [--file <path>] [--json]        settings, duration, tracks, clips; --json is exact',
+  '  state [--timeline <id|path>] [--json]        settings, duration, tracks, clips; --json is exact',
   '  probe --src <path>                    duration, size, frame rate, frame count, sound',
   '  beats --src <path> [--clip <id>] [--json]',
   '                                        tempo, beat grid and downbeats; --clip maps them',
@@ -310,7 +310,7 @@ const HELP = [
   '                                        one frame as JPEG, drawn by the export compositor',
   '',
   'Write',
-  '  create [--name <name>] [--file <dir>] [--width W --height H --fps N]',
+  '  create [--name <name>] [--width W --height H --fps N]',
   '                                        a new timeline at <workspace>/timelines/<slug>/index.tlml.html',
   '  apply --ops <json|@file> [--expected-revision N] [--label "…"] [--dry-run] [--json]',
   '                                        1–50 ops, applied whole or not at all; answers a diff of the',
@@ -352,7 +352,7 @@ const HELP = [
   '  bar-chart 1.6s, product-stand 1s, vlog-stamp 0.8s; `component list` prints every default and range).',
   '  Built-in asset params resolve against the timeline bundle (e.g. "assets/photo.jpg") or accept',
   '  data: URIs; project component assets resolve inside their own templates/<id>/ folder.',
-  '  `component list` shows every built-in component without needing a timeline (add --file for a',
+  '  `component list` shows every built-in component without needing a timeline (add --timeline for a',
   '  bundle’s own templates/); `check` validates params, assets and deterministic APIs;',
   '  `check --render` double-renders samples across the timeline and each motion act; `storyboard --every` renders dense frames.',
   '  Guide: docs/design/motion-components-guide.md; sample bundle: examples/motion/blue-butterfly-ad.',
@@ -437,7 +437,7 @@ const HELP = [
   '',
   'Notes',
   '  Timelines live at the workspace level (`timelines/`), so every conversation can create and read them.',
-  '  With more than one timeline in the conversation, name the one you mean with `--file`.',
+  '  With more than one timeline in the conversation, name the one you mean with `--timeline`.',
   '  `add_clip` may omit duration — the host probes the file and the window runs from `in` to',
   '  the end. A batch is one edit: an open panel takes the new revision as one undo step.',
   '  apply replies with the diff it wrote; a batch that changes nothing bumps no revision.',
@@ -449,34 +449,34 @@ const HELP_DETAIL = [
   "timeline_tool — this conversation's timelines, as files the person and the agent both edit.",
   '',
   "  list                                  the conversation's timelines (name, revision, duration)",
-  '  check [--file <path>] [--json] [--render]  validate a timeline and list every problem with a hint; --render checks determinism',
-  '  component list [--file <path>] [--json]',
-  '                                        motion components: built-in schemas always, plus a bundle’s templates/ when --file is given',
+  '  check [--timeline <id|path>] [--json] [--render]  validate a timeline and list every problem with a hint; --render checks determinism',
+  '  component list [--timeline <id|path>] [--json]',
+  '                                        motion components: built-in schemas always, plus a bundle’s templates/ when --timeline is given',
   '  vocabulary [--json]                   the names this format uses, plus commandCatalog: every',
   '                                        apply op with field types, enums, defaults, ranges, examples',
   '  fonts [--json]                        commercial-safe font catalog; installed says whether this host has it',
   '  templates [--category subtitle|title|label|promo|utility] [--json]',
   '                                        text/caption looks with label, tags, when-to-use, sample, box and',
   '                                        required fonts; categories are hints, not restrictions',
-  '  preview [--file <dir|index.tlml.html>] [--json]',
+  '  preview [--timeline <id|dir|index.tlml.html>] [--json]',
   '                                        validate the source, place timeline-runtime.js beside it and answer the path',
-  '  poster [--file <path>] [--at <seconds>] [--out <path>]',
+  '  poster [--timeline <id|path>] [--at <seconds>] [--out <path>]',
   '                                        a cover frame (same renderer as snapshot; at defaults to 0)',
-  '  storyboard [--file <path>] [--every <seconds>] [--out <path>] [--json]',
+  '  storyboard [--timeline <id|path>] [--every <seconds>] [--out <path>] [--json]',
   '                                        draw frames every N seconds and write one HTML contact sheet',
-  '  analyze [--file <path>] [--from <seconds> --to <seconds>] [--fps <0.1-10>]',
+  '  analyze [--timeline <id|path>] [--from <seconds> --to <seconds>] [--fps <0.1-10>]',
   '          [--max <samples>] [--max-edge <px>] [--threshold <0.01-1>]',
   '                                        measure cuts, transitions and motion peaks from rendered frames —',
   '                                        same JSON shape as `recording_tool analyze`, no export needed',
-  '  create [--name <name>] [--file <dir>] [--width W --height H --fps N]',
+  '  create [--name <name>] [--width W --height H --fps N]',
   '                                        a new timeline at <workspace>/timelines/<slug>/index.tlml.html',
-  '  state [--file <path>] [--json]        the timeline: settings, duration, tracks and clips',
+  '  state [--timeline <id|path>] [--json]        the timeline: settings, duration, tracks and clips',
   '  probe --src <path>                    a source’s duration, size, frame rate and frame count',
-  '  snapshot [--file <path>] [--at <seconds>] [--clip <id> [--edge first|last]]',
+  '  snapshot [--timeline <id|path>] [--at <seconds>] [--clip <id> [--edge first|last]]',
   '           [--out <path>] [--max-edge <px>]',
   '                                        one frame as a JPEG, drawn by the same compositor the',
   '                                        preview and the export use',
-  '  export [--file <path>] [--out <path>] [--container mp4|webm|mp3] [--audio-only]',
+  '  export [--timeline <id|path>] [--out <path>] [--container mp4|webm|mp3] [--audio-only]',
   '         [--preset <id[,id]>] [--width W --height H --fps N] [--bitrate <kbps>]',
   '         [--quality low|medium|high|very-high]',
   '                                        render the whole timeline in the background (this returns',
@@ -485,21 +485,22 @@ const HELP_DETAIL = [
   '  export --status [<id>]                how a render is doing; no id lists this conversation’s',
   '                                        exports',
   '  export --cancel <id>                  stop a render; the partial file is removed',
-  '  subtitles [--file <path>] [--track <id>] [--out <path>]',
+  '  subtitles [--timeline <id|path>] [--track <id>] [--out <path>]',
   '                                        the timeline’s subtitles as SRT from every caption track,',
   '                                        or from the one --track names (stdout, or --out)',
-  '  fcpxml [--file <path>] [--out <path>]',
+  '  fcpxml [--timeline <id|path>] [--out <path>]',
   '                                        the timeline as FCPXML for FCP / Resolve / Premiere',
-  '  jianying [--file <path>] [--flavor jianying|capcut] [--name <draft>] [--json]',
+  '  jianying [--timeline <id|path>] [--flavor jianying|capcut] [--name <draft>] [--json]',
   '                                        install a 剪映 / CapCut draft beside the app’s own drafts',
-  '  jianying-otio [--file <path>] [--out <path>] [--name <name>] [--json]',
+  '  jianying-otio [--timeline <id|path>] [--out <path>] [--name <name>] [--json]',
   '                                        an OTIOZ package for 剪映专业版 12.0+ (首页 → 导入外部剪映草稿)',
-  '  apply [--file <path>] --ops <json|@file> [--expected-revision N] [--label "…"] [--dry-run] [--json]',
+  '  apply [--timeline <id|path>] --ops <json|@file> [--expected-revision N] [--label "…"] [--dry-run] [--json]',
   '                                        one batch, applied whole or not at all; the reply carries a unified',
   '                                        diff of index.tlml.html (revision attribute ignored); --dry-run',
   '                                        answers the same diff without writing; --json returns it structured',
   '',
   'A timeline lives at <workspace>/timelines/<slug>/: index.tlml.html is the source both the editor and you edit.',
+  '`list` prints each timeline’s id (its folder name); pass it with `--timeline <id>` instead of a path.',
   'Timelines belong to the workspace, not a project; every conversation in it shares them.',
   'A clip is { id, src, start, in, duration } — src is stored as an absolute path (a relative',
   '`assets/a.mp4` is resolved against the timeline bundle, or the conversation’s own folder when',
@@ -530,6 +531,9 @@ const HELP_DETAIL = [
   'codec and whether it has sound. The reply also shows how a source frame converts to seconds,',
   'which is what to use for `in` (a timeline’s timeline is snapped to its own frame rate; the source',
   'window is not). `add_clip` uses the same probe silently when a batch leaves out `duration`.',
+  '',
+  '`analyze` measures picture change on the rendered cut — cuts, transitions and motion peaks, same JSON shape as',
+  '`recording_tool analyze` — without exporting it. `understand_tool` also takes a timeline id (`path: "<id>"`) for a model review.',
   '',
   '`export` renders the whole timeline — picture, sound and overlays — to `timelines/exports/` (or `--out`).',
   'It answers as soon as the encode starts: ask `export --status <id>` for the result, and the',
@@ -1077,6 +1081,30 @@ const canonicalTimelineTarget = (path: string): string => {
     /* not a directory — leave the path as given */
   }
   return path
+}
+
+/** Which timeline a command names: `--timeline <id|path>`; `--file` stays as a legacy alias. */
+const timelineArgFlag = (flags: Map<string, string>): string | undefined =>
+  flags.get('timeline') ?? flags.get('file')
+
+/**
+ * Resolve a timeline named with `--timeline`: a timeline id (the folder name `list` prints), a
+ * directory holding `index.tlml.html`, or a path (absolute, session-relative, workspace-relative).
+ */
+function resolveTimelineArg(raw: string, roots: ContentFolders, cutsDir: string): ResolvedFilePath {
+  const value = raw.trim()
+  if (!value) return { ok: false, error: 'A timeline id or path is needed.' }
+  if (!/[\\/]/.test(value)) {
+    const byId = join(cutsDir, value, SOURCE_FILENAME)
+    if (existsSync(byId)) return { ok: true, path: byId }
+  }
+  const resolved = resolveFilePath(raw, roots)
+  if (resolved.ok && existsSync(resolved.path)) return resolved
+  if (!isAbsolute(value) && roots.workspaceRoot) {
+    const fromWorkspace = resolveFilePath(resolve(roots.workspaceRoot, value), roots)
+    if (fromWorkspace.ok && existsSync(fromWorkspace.path)) return fromWorkspace
+  }
+  return resolved
 }
 
 const slugify = (value: string): string =>
@@ -1637,7 +1665,7 @@ function formatTimelineVocabulary(v: ReturnType<typeof timelineVocabulary>): str
     `text animations: ${v.textAnimations.join(', ')}`,
     `text templates: ${v.textTemplates.join(', ')}`,
     `built-in motion components (${v.builtinMotion.length}): ${v.builtinMotion.join(', ')}`,
-    '  (`component list` gives every component’s params; pass --file <timeline> to add its templates/)',
+    '  (`component list` gives every component’s params; pass --timeline <id> to add its templates/)',
     `effect presets: ${v.effectPresets.join(', ')}`,
     `ducking presets: ${v.duckingPresets.map((item) => item.id).join(', ')}`,
     `export presets: ${v.exportPresets.map((item) => item.id).join(', ')}`,
@@ -2542,16 +2570,16 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   const cuts = cutsOf(workspaceRoot)
 
   // Motion components are listed without a timeline: the built-ins belong to the format, not to a
-  // bundle. Passing --file adds that bundle's own templates/ on top.
+  // bundle. Passing --timeline adds that bundle's own templates/ on top.
   if (verb === 'component') {
     const sub = (tokens[1] ?? 'list').toLowerCase()
     if (sub !== 'list') {
-      return fail(`Unknown component command "${sub}". Try \`component list [--file <path>] [--json]\`.`)
+      return fail(`Unknown component command "${sub}". Try \`component list [--timeline <id|path>] [--json]\`.`)
     }
-    const named = flags.get('file')
+    const named = timelineArgFlag(flags)
     let bundle: string | null = null
     if (named) {
-      const resolved = resolveFilePath(named, roots)
+      const resolved = resolveTimelineArg(named, roots, cutsDir)
       if (!resolved.ok) return fail(resolved.error)
       const target = canonicalTimelineTarget(resolved.path)
       if (!isBundleSourcePath(target)) {
@@ -2586,7 +2614,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       lines.push(
         bundle
           ? `No project motion components in ${bundle}. Built-in components can be used directly;`
-          : 'Built-in motion components (pass --file <timeline> to include that bundle’s templates/).',
+          : 'Built-in motion components (pass --timeline <id> to include that bundle’s templates/).',
         'Add project ones at templates/<id>/ with component.json (contentParams required) + component.js.',
         '',
       )
@@ -2625,20 +2653,12 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
 
   if (verb === 'create') {
     const requested = (flags.get('name') ?? '').trim()
-    const namedFile = flags.get('file')
-    const fallbackName = `时间线 ${cuts.length + 1}`
-    let dir: string
-    if (namedFile) {
-      const resolved = resolveFilePath(namedFile, roots)
-      if (!resolved.ok) return fail(resolved.error)
-      if (!isInside(cutsDir, resolved.path)) {
-        return fail(`时间线要放在工作区的 timelines 文件夹里：${resolved.path} 不在 ${cutsDir} 内。`)
-      }
-      dir = isBundleSourcePath(resolved.path) ? dirname(resolved.path) : resolved.path
-    } else {
-      const requestedName = requested || fallbackName
-      dir = join(cutsDir, slugify(requestedName) || safeName(requestedName))
+    if (flags.has('path') || flags.has('file')) {
+      return fail('create puts a new timeline in timelines/<slug>; pass --name <name> instead of a folder.')
     }
+    const fallbackName = `时间线 ${cuts.length + 1}`
+    const requestedName = requested || fallbackName
+    const dir = join(cutsDir, slugify(requestedName) || safeName(requestedName))
     if (existsSync(dir)) {
       return fail(`${dir} already exists. Open it with state, or pick another name.`)
     }
@@ -2670,7 +2690,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     return text(
       `Created timeline ${dir} — ${settings.width}×${settings.height} @ ${settings.frameRate}fps, revision 0.\n` +
         `Source: ${sourcePath} (open it in a browser to play; timeline-runtime.js sits beside it).\n` +
-        `Edit it with apply --file ${sourcePath} --ops '…' or Write/Edit the source; list shows it as ${slug}.`,
+        `Edit it with apply --timeline ${slug} --ops '…' or Write/Edit the source; list shows it as ${slug}.`,
     )
   }
 
@@ -2768,11 +2788,11 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     const clipId = (flags.get('clip') ?? '').trim()
     let clipName = ''
     if (clipId) {
-      const wanted = flags.get('file') ?? (cuts.length === 1 ? cuts[0]! : null)
+      const wanted = timelineArgFlag(flags) ?? (cuts.length === 1 ? cuts[0]! : null)
       if (!wanted) {
-        return fail('beats --clip needs a timeline: this conversation has more than one, so name one with --file.')
+        return fail('beats --clip needs a timeline: this conversation has more than one, so name one with --timeline.')
       }
-      const resolvedCut = resolveFilePath(wanted, roots)
+      const resolvedCut = resolveTimelineArg(wanted, roots, cutsDir)
       if (!resolvedCut.ok) return fail(resolvedCut.error)
       let clipDoc: EditDocument
       try {
@@ -2872,9 +2892,9 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
   // Validate one timeline: structured, teachable issues instead of a thrown exception.
   if (verb === 'check') {
     let checkPath: string | null = null
-    const namedCheck = flags.get('file')
+    const namedCheck = timelineArgFlag(flags)
     if (namedCheck) {
-      const resolved = resolveFilePath(namedCheck, roots)
+      const resolved = resolveTimelineArg(namedCheck, roots, cutsDir)
       if (!resolved.ok) return fail(resolved.error)
       checkPath = canonicalTimelineTarget(resolved.path)
     } else if (cuts.length === 1) {
@@ -2883,8 +2903,8 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       return fail('This workspace has no timelines yet. Create one with `create --name 预告`.')
     } else {
       return fail(
-        `This workspace has ${cuts.length} timelines — name one with --file:\n${cuts
-          .map((cut) => `  ${cut}`)
+        `This workspace has ${cuts.length} timelines — name one with --timeline <id>:\n${cuts
+          .map((cut) => `  ${cutNameOf(cut)}`)
           .join('\n')}`,
       )
     }
@@ -2902,16 +2922,16 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     if (!runtimeSource) {
       return fail('The timeline runtime bundle is missing from this build.')
     }
-    const named = flags.get('file')
+    const named = timelineArgFlag(flags)
     let target: string
     if (named) {
-      const resolved = resolveFilePath(named, roots)
+      const resolved = resolveTimelineArg(named, roots, cutsDir)
       if (!resolved.ok) return fail(resolved.error)
       target = canonicalTimelineTarget(resolved.path)
     } else {
       if (cuts.length === 0) return fail('This workspace has no timelines yet. Create one with `create --name 预告`.')
       if (cuts.length > 1) {
-        return fail(`This workspace has ${cuts.length} timelines — name one with --file:\n${cuts.map((candidate) => `  ${candidate}`).join('\n')}`)
+        return fail(`This workspace has ${cuts.length} timelines — name one with --timeline <id>:\n${cuts.map((candidate) => `  ${cutNameOf(candidate)}`).join('\n')}`)
       }
       target = cuts[0]!
     }
@@ -2970,11 +2990,11 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     )
   }
 
-  // Which cut: `--file` (an absolute path or one relative to the session folder), or the only one there is.
+  // Which cut: `--timeline` (id, or an absolute/session-relative path), or the only one there is.
   let path: string | null = null
-  const named = flags.get('file')
+  const named = timelineArgFlag(flags)
   if (named) {
-    const resolved = resolveFilePath(named, roots)
+    const resolved = resolveTimelineArg(named, roots, cutsDir)
     if (!resolved.ok) return fail(resolved.error)
     path = canonicalTimelineTarget(resolved.path)
   } else if (cuts.length === 1) {
@@ -2983,8 +3003,8 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     return fail('This workspace has no timelines yet. Create one with `create --name 预告`.')
   } else {
     return fail(
-      `This workspace has ${cuts.length} timelines — name one with --file:\n${cuts
-        .map((cut) => `  ${cut}`)
+      `This workspace has ${cuts.length} timelines — name one with --timeline <id>:\n${cuts
+        .map((cut) => `  ${cutNameOf(cut)}`)
         .join('\n')}`,
     )
   }

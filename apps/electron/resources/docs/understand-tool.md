@@ -51,8 +51,9 @@ always available; the setting only changes which model answers.
 
 ## Timelines
 
-A timeline project is a subject too: pass the folder holding `index.tlml.html`, or that file
-itself. There is no need to export the cut first. Frames are drawn by the same compositor
+A timeline project is a subject too: pass its id from `timeline_tool list` (its folder name under
+the workspace's `timelines/`), the folder holding `index.tlml.html`, or that file itself. There is
+no need to know the folder path or export the cut first. Frames are drawn by the same compositor
 `timeline_tool snapshot` uses and measured with the same picture-change analysis as a recording;
 sound comes from an audio-only render of the timeline, which recognition and omni models read like
 any other soundtrack. Everything else — `mode`, `sampling`, `fps`, `from`/`to`, `frames`, `audio`,

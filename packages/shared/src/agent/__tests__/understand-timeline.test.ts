@@ -2,7 +2,7 @@
  * `understand_tool` on a timeline project: frames come from the timeline renderer, not an export.
  */
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { loadSharp } from '../../masking/sharp-runtime.ts'
@@ -71,6 +71,35 @@ describe('understand_tool on a timeline', () => {
       expect(seen[0]!.images?.length ?? 0).toBeGreaterThan(1)
     } finally {
       rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('resolves a timeline id from the workspace timelines folder', async () => {
+    const workspace = mkdtempSync(join(tmpdir(), 'understand-timeline-ws-'))
+    try {
+      const cutDir = join(workspace, 'timelines', '预告')
+      mkdirSync(cutDir, { recursive: true })
+      writeFileSync(join(cutDir, 'index.tlml.html'), SOURCE, 'utf8')
+      setTimelineSnapshot(async (input) => {
+        const sharp = await loadSharp()
+        const img = await sharp({ create: { width: 64, height: 36, channels: 4, background: { r: 30, g: 120, b: 60, alpha: 1 } } })
+          .jpeg({ quality: 95 })
+          .toBuffer()
+        writeFileSync(input.outPath, img)
+        return { ok: true, path: input.outPath, width: 64, height: 36 }
+      })
+      const result = await executeUnderstandTool({
+        path: '预告',
+        workspaceRootPath: workspace,
+        prompt: 'What colour is it?',
+        audio: false,
+        capabilities: CAPABILITIES,
+        fns: stubFns,
+        ask: async () => ({ ok: true, text: 'Green.', model: 'omni-1', threadId: 'media-id00' }),
+      })
+      expect(result.output).toContain('Green.')
+    } finally {
+      rmSync(workspace, { recursive: true, force: true })
     }
   })
 

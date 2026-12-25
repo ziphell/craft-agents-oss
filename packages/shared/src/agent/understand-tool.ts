@@ -274,7 +274,7 @@ export async function executeUnderstandTool(options: UnderstandRunOptions): Prom
   let fns = options.fns
   let prepareTranscriptAudio: UnderstandMediaOptions['prepareTranscriptAudio']
   if (paths.length === 1) {
-    const timelineSource = timelineInputPathOf(paths[0]!, options)
+    const timelineSource = timelineInputPathOf(rawPaths[0]!, options)
     if (timelineSource) {
       try {
         const adapter = createTimelineInputAdapter(timelineSource, {
@@ -287,7 +287,7 @@ export async function executeUnderstandTool(options: UnderstandRunOptions): Prom
         prepareTranscriptAudio = adapter.prepareTranscriptAudio
       } catch (error) {
         return {
-          output: `Error: Could not read timeline ${paths[0]}: ${error instanceof Error ? error.message : String(error)}`,
+          output: `Error: Could not read timeline ${timelineSource}: ${error instanceof Error ? error.message : String(error)}`,
           appendReleaseHint: true,
         }
       }

@@ -116,16 +116,25 @@ describe('timeline_tool create', () => {
     ])
   })
 
-  test('takes an explicit folder and size, for a vertical cut', async () => {
+  test('--name chooses the folder, and a vertical size can be set in the same call', async () => {
     const result = await handleTimelineTool(ctx(project), {
-      command: `create --file ${join(timelinesOf(), '竖屏')} --width 1080 --height 1920 --name 竖屏`,
+      command: 'create --name 竖屏 --width 1080 --height 1920',
     })
     expect(result.isError).toBeFalsy()
     expect(existsSync(join(timelinesOf(), '竖屏', 'index.tlml.html'))).toBe(true)
 
-    const doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: `state --file ${join(timelinesOf(), '竖屏')} --json` })))
+    const doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --timeline 竖屏 --json' })))
     expect(doc.name).toBe('竖屏')
     expect(doc.settings).toEqual({ width: 1080, height: 1920, frameRate: 30 })
+  })
+
+  test('refuses a folder flag: the folder comes from --name', async () => {
+    const result = await handleTimelineTool(ctx(project), {
+      command: `create --name 文件夹 --path ${join(timelinesOf(), '文件夹')}`,
+    })
+    expect(result.isError).toBe(true)
+    expect(textOf(result)).toContain('--name')
+    expect(existsSync(join(timelinesOf(), '文件夹'))).toBe(false)
   })
 
   test('refuses to overwrite a cut that is already there', async () => {
@@ -1471,6 +1480,21 @@ describe('timeline_tool analyze', () => {
     const badFps = await handleTimelineTool(ctx(project), { command: 'analyze --fps 50' })
     expect(badFps.isError).toBe(true)
     expect(textOf(badFps)).toContain('--fps')
+  })
+
+  test('names a timeline by its id as well as by path', async () => {
+    await cut()
+    const state = await handleTimelineTool(ctx(project), { command: 'state --timeline 预告 --json' })
+    expect(state.isError).toBeFalsy()
+    expect(JSON.parse(textOf(state)).name).toBe('预告')
+    // `--file` still resolves an existing timeline for older calls.
+    const legacy = await handleTimelineTool(ctx(project), { command: 'state --file 预告 --json' })
+    expect(legacy.isError).toBeFalsy()
+    setTimelineSnapshot(async (input) => ({ ok: true, path: input.outPath, width: 64, height: 64 }))
+    const analyzed = await handleTimelineTool(ctx(project), { command: 'analyze --timeline 预告 --fps 1' })
+    // The mock frame has no JPEG bytes, so decoding refuses — but the id resolved and frames were drawn.
+    expect(textOf(analyzed)).not.toContain('No timeline at')
+    expect(textOf(analyzed)).not.toContain('is not a timeline source')
   })
 })
 
@@ -4024,7 +4048,7 @@ describe('timeline bundles (timelines/<slug>/index.tlml.html)', () => {
     expect(source).toContain('for="2s"')
   })
 
-  test('check validates a bundle source and can be previewed without --file', async () => {
+  test('check validates a bundle source and can be previewed by path', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name demo --bundle' })
     const checked = textOf(await handleTimelineTool(ctx(project), { command: `check --file ${join(timelinesOf(), 'demo')}` }))
     expect(checked).toContain('OK')

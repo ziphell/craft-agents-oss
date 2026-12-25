@@ -34,7 +34,7 @@ timelines/<slug>/
 | `builtin/title-rise` | Canvas2D | `headline` / `subline` / `accent`（内部 `rise`） | 标题上浮入场，4s |
 | `builtin/glass-card-three` | Three.js | `title` / `accent`（内部 `spin`） | 透明 3D 玻璃卡片 + 标题纹理，5s |
 
-- `timeline_tool "component list --file timelines/<slug>"` 会列出内置组件与项目组件的 schema（内置标记 `· builtin`）。
+- `timeline_tool "component list --timeline <slug>"` 会列出内置组件与项目组件的 schema（内置标记 `· builtin`）。
 - 源码在 [builtin-motion.ts](../../packages/shared/src/timeline/builtin-motion.ts)，对应可直接复制到 `templates/` 的文件版见
   [examples/motion/title-rise](../../examples/motion/title-rise) 与 [examples/motion/glass-card-three](../../examples/motion/glass-card-three)。
 - 内置 Three 组件仍按需加载 `timeline-three.js`（`preview` 会放进 bundle；导出宿主会从共享 runtime 回退读取）。
@@ -161,25 +161,25 @@ window.CraftMotion.define({
 
 ```bash
 # 静态校验：manifest、参数、素材、确定性 API 提示
-timeline_tool "check --file timelines/<slug>"
+timeline_tool "check --timeline <slug>"
 
 # 结构校验 + 双渲染哈希 + 组件失败诊断（需要桌面端/渲染宿主）
-timeline_tool "check --file timelines/<slug> --render"
+timeline_tool "check --timeline <slug> --render"
 
 # 看组件清单与参数 schema（含内置组件）
-timeline_tool "component list --file timelines/<slug>"
+timeline_tool "component list --timeline <slug>"
 
 # 关键帧静帧（直接看图）
-timeline_tool "snapshot --file timelines/<slug> --at 4.6 --out still.jpg"
+timeline_tool "snapshot --timeline <slug> --at 4.6 --out still.jpg"
 
 # 高密度联系表：检查运动过程/转场
-timeline_tool "storyboard --file timelines/<slug> --every 0.25 --from 2 --to 6 --out board"
+timeline_tool "storyboard --timeline <slug> --every 0.25 --from 2 --to 6 --out board"
 
 # 浏览器可播放预览（顺带把 timeline-runtime.js / timeline-three.js 放进 bundle）
-timeline_tool "preview --file timelines/<slug>"
+timeline_tool "preview --timeline <slug>"
 
 # 1080p30 H.264 MP4
-timeline_tool "export --file timelines/<slug> --preset landscape --container mp4"
+timeline_tool "export --timeline <slug> --preset landscape --container mp4"
 ```
 
 `timeline_tool` 在桌面应用/渲染宿主中运行才有渲染与导出能力；没有宿主的纯文件环境只做静态检查。

@@ -307,7 +307,7 @@ export const VideoToolSchema = z.object({
 });
 
 export const UnderstandToolSchema = z.object({
-  path: z.union([z.string(), z.array(z.string()).max(20)]).optional().describe('What to read: one recording or image, or up to 20 images. Relative paths count from the conversation folder; a recording or audio file is one per call. Omit on a follow-up that names a thread.'),
+  path: z.union([z.string(), z.array(z.string()).max(20)]).optional().describe('What to read: one recording, a timeline (folder with index.tlml.html, that file, or a timeline_tool list id), one image, or up to 20 images. Relative paths count from the conversation folder; a recording, audio file or timeline is one per call. Omit on a follow-up that names a thread.'),
   prompt: z.string().describe('The question to answer about the recording.'),
   thread: z.string().optional().describe('Handle of an earlier answer (the "— thread …" footer) to ask a follow-up about the same recording or images from that turn onward. Pass it when the new question needs the earlier context — the prior answer, or the media already read in that thread; pass an earlier handle to branch from that answer, leaving other branches unchanged. A thread replays the whole earlier conversation and can hit the request-size limit, so omit `thread` when the question needs none of it (repeat path instead). Omit path and the media options on a follow-up.'),
   mode: z.enum(['auto', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
@@ -334,7 +334,7 @@ export const TimelineToolSchema = z.object({
   command: z.union([
     z.string(),
     z.array(z.string()),
-  ]).describe('Timeline command as a string (e.g., "apply --ops @ops.json") or array. One command per call.'),
+  ]).describe('Timeline command as a string (e.g., "apply --timeline 预告 --ops @ops.json" or "analyze --timeline 预告") or array. One command per call. With several timelines, --timeline takes an id from `list` or a path.'),
 });
 
 export const HtmlToolSchema = z.object({
@@ -904,17 +904,19 @@ no tree, and for showing a person.
 rotation closes the file and starts the next one. Without \`--wait\` it answers at the start and
 the end is reported to you later; with it, the answer already lists the files.`,
 
-  timeline_tool: `Workspace timelines — documents the person and you both edit, stored at <workspace>/timelines/<slug>/index.tlml.html. All conversations share them.
+  timeline_tool: `Workspace timelines — files the person and you share, at <workspace>/timelines/<slug>/index.tlml.html.
 
 Commands: list · check · vocabulary · fonts [--json] · templates [--json] · create · state [--json] · probe --src <path> · snapshot [--at <s>] [--out <path>] · storyboard · analyze · poster · preview · export [--preset <id[,id]>] [--status] · bake · subtitles [--track <id>] [--out <path>] · fcpxml [--out <path>] · apply --ops <json|@file>.
 
+\`list\` prints ids (folder names); \`--timeline <id>\` picks one, a path also works.
+
 Voice/captions: \`tts_tool synthesize\` → \`add_clip\`; \`asr_tool transcribe\` → \`add_subtitles\` (\`sourceClipId\` maps through a clip).
 
-A clip is { id, src, start, in, duration }: src is absolute (relative = timeline bundle), start is its timeline position, in/duration the source window; omit duration and the host reads it. Tracks: video/audio/caption/text/graphics; last three hold items (cues, titles/花字, PiP/motion); later tracks paint above. Motion overlays: add_overlay { overlay: { kind: "motion", componentId: "builtin/<id>", params } } — componentId (not component); overlay duration = timeline length, params.duration = entrance rhythm (see component list).
+A clip is { id, src, start, in, duration }: src is absolute (relative = timeline bundle), start is its timeline position, in/duration the source window (omit duration to probe it). Tracks: video/audio/caption/text/graphics; last three hold items (cues, titles/花字, PiP/motion); later tracks paint above. Motion overlays: add_overlay { overlay: { kind: "motion", componentId: "builtin/<id>", params } } — componentId (not component); overlay duration = timeline length, params.duration = entrance rhythm (see component list).
 
 Beat-synced cuts: \`beats --src <path> --clip <id> --json\` gives BPM and beat/downbeat times; \`auto_edit\` fills from them.
 
-Read: state prints settings, duration, every clip/item id. apply writes against the read revision; a stale one is refused. One call = 1–50 ops, all or nothing; a panel takes one revision as one undo step.
+Read: state prints settings, duration, every clip/item id. apply writes against the read revision; a stale one is refused. One call = 1–50 ops, all or nothing.
 
 \`help\` is the compact reference; \`help all\` lists every op.`,
   asr_tool: `Read an audio or video file into words. One command per call. This returns reusable text (or SRT/JSON); to ask a question or follow up about a recording, use \`understand_tool\`.
@@ -959,7 +961,7 @@ Times: 2s, 500ms, 1m (bare number = seconds). Compress/crop/re-encode need the h
 
   understand_tool: `Ask a model about a recording or images — video, screen capture, audio, or up to 20 pictures. One call, one subject; for multi-image comparison or arbitrary multimodal subtasks use \`call_llm\`.
 
-\`path\` is the recording (relative paths count from the conversation folder), or a timeline project (\`index.tlml.html\` or its folder), rendered on the fly without exporting; \`prompt\` the question. The call samples frames and compresses the soundtrack itself, picking a route for this conversation's model by default (frames when it can see, or speech recognition for words) or for the configured multimodal provider, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit for auto. \`sampling\`: auto (default), \`changes\` (movement-only frame selection) or \`timeline\` (uniform, with \`fps\` 0.1–10). First and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 — or \`"off"\`; \`audio: false\` ignores sound. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
+\`path\` is the recording (relative paths count from the conversation folder), or a timeline (\`index.tlml.html\`, its folder, or a \`timeline_tool list\` id), rendered on the fly without exporting; \`prompt\` the question. The call samples frames and compresses the soundtrack itself, picking a route for this conversation's model by default (frames when it can see, or speech recognition for words) or for the configured multimodal provider, which may hear sound. \`mode\` names \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit for auto. \`sampling\`: auto (default), \`changes\` (movement-only frame selection) or \`timeline\` (uniform, with \`fps\` 0.1–10). First and last frames are always kept. \`frames\` caps pictures — default 4, growing to 12 — or \`"off"\`; \`audio: false\` ignores sound. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
 
 The answer is text, a short facts line (including actual frame times) and a thread handle; pass \`thread\` (no \`path\` or media options) for follow-ups or branching — a thread replays the thread up to the request limit. Decoding is Chromium's, so no ffmpeg. Full guide: \`~/.craft-agent/docs/understand-tool.md\`. Frames as files: \`recording_tool frames\`; measured cuts/motion peaks: \`recording_tool analyze\`; words alone: \`video_tool extract-audio\` + \`asr_tool transcribe\`.`,
 
