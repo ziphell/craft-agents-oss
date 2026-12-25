@@ -9358,15 +9358,15 @@ export function EditSurface({
         className={`relative flex shrink-0 flex-col overflow-hidden ${compact ? 'min-h-[160px]' : 'min-h-[188px]'}`}
         style={{ height: compact ? '38%' : '42%' }}
       >
-        <div ref={timelineScrollRef} className="flex min-h-0 flex-1 overflow-auto">
+        <div ref={timelineScrollRef} className="flex min-h-0 flex-1 items-start overflow-auto">
           {/* Track headers: the rows below line up one-for-one with these. Sticky so scrolling the
               timeline right keeps the labels visible instead of sliding them off the surface. */}
           <div
-            className={`sticky left-0 z-30 shrink-0 border-r border-border/60 bg-background ${
+            className={`sticky left-0 z-30 min-h-full shrink-0 border-r border-border/60 bg-background ${
               compact ? 'w-[96px]' : 'w-[104px]'
             }`}
           >
-            <div className="h-6 border-b border-border/60" />
+            <div className="sticky top-0 z-40 h-6 border-b border-border/60 bg-background" />
             {/* The overlay tracks: what is painted above the picture. Later tracks paint above
                 earlier ones, so the stack is drawn top-most first. */}
             {[...overlayTracks].reverse().map((track) => {
@@ -9656,14 +9656,15 @@ export function EditSurface({
           </div>
 
           <div
-            className={`relative min-w-0 flex-1 pl-1.5 ${scrubbing ? 'cursor-grabbing' : ''}`}
+            className={`relative min-h-full min-w-0 flex-1 pl-1.5 ${scrubbing ? 'cursor-grabbing' : ''}`}
             style={{ minWidth: Math.max(total * pxPerSecond, 320) }}
             onPointerDown={beginMarquee}
           >
-            {/* Ruler: a label every five seconds, a tick every second. */}
+            {/* Ruler: a label every five seconds, a tick every second. It stays pinned to the top
+                while the tracks scroll vertically, so times stay readable on a tall stack. */}
             <div
               ref={rulerRef}
-              className="relative h-6 cursor-grab border-b border-border/60 text-[11px] tabular-nums text-muted-foreground/70 active:cursor-grabbing"
+              className="sticky top-0 z-10 h-6 cursor-grab border-b border-border/60 bg-background text-[11px] tabular-nums text-muted-foreground/70 active:cursor-grabbing"
               onPointerDown={(event) => beginScrub(event, 'absolute')}
             >
               {/* In/out range: the part `runExport` renders when it is set. */}
