@@ -45,7 +45,7 @@ export interface UnderstandRunOptions extends RecordingPathContext {
   thread?: string
   /** The question. */
   prompt: string
-  /** `undefined` means four frames when there is a picture; explicit values go up to 24; `'off'` ignores the picture. */
+  /** `undefined` means six frames growing with length (up to 24) when there is a picture; explicit values go up to 24; `'off'` ignores the picture. */
   frames?: number | 'off'
   /** `false` ignores the soundtrack. */
   audio?: boolean

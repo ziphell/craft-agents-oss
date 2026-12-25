@@ -238,16 +238,26 @@ export interface UnderstandMotionCandidates {
   omittedCandidates?: number
 }
 
+/** A window strong enough to require frame verification: high overall score or a large colour shift. */
+export const STRONG_SCORE_THRESHOLD = 0.6
+export const STRONG_HIST_THRESHOLD = 0.3
+
+export function isStrongWindow(event: MotionEvent): boolean {
+  return event.score >= STRONG_SCORE_THRESHOLD || event.subScores.hist >= STRONG_HIST_THRESHOLD
+}
+
 /**
- * The structured follow-up block `understand_tool` hands back: candidate windows plus one
- * `from/to/fps` call each so the agent can verify every strong window in a second round.
+ * The structured follow-up block `understand_tool` hands back: strong candidate windows plus one
+ * `from/to/fps` call each so the agent can verify every strong window in a second round. Weak
+ * windows stay in `analyze`'s `peaks` but neither trigger a preliminary answer nor a follow-up.
  */
 export function summarizeMotionCandidatesForUnderstand(
   analysis: MotionAnalysis,
   maxCandidates = 12,
 ): UnderstandMotionCandidates | undefined {
-  if (!analysis.peaks.length) return undefined
-  const ordered = analysis.peaks
+  const strongPeaks = analysis.peaks.filter(isStrongWindow)
+  if (!strongPeaks.length) return undefined
+  const ordered = strongPeaks
     .map((event, index) => ({ event, index }))
     .sort((a, b) => b.event.score - a.event.score || a.event.tMs - b.event.tMs || a.index - b.index)
     .slice(0, Math.max(1, maxCandidates))
@@ -276,7 +286,7 @@ export function summarizeMotionCandidatesForUnderstand(
     note: MOTION_CANDIDATE_NOTE,
     motionCandidates,
     followUps,
-    ...(analysis.peaks.length > ordered.length ? { omittedCandidates: analysis.peaks.length - ordered.length } : {}),
+    ...(strongPeaks.length > ordered.length ? { omittedCandidates: strongPeaks.length - ordered.length } : {}),
   }
 }
 
@@ -863,14 +873,14 @@ export function describeMotionMeasurementsForPrompt(analysis: MotionAnalysis): s
       'numbers with the frames: one sharp replacement step suggests a cut, several blended steps a transition, ' +
       'and frames that still show the same scene under a pan/zoom camera movement.',
   )
-  if (analysis.peaks.length) {
+  if (analysis.peaks.some(isStrongWindow)) {
     lines.push(
-      'Verification rule: for every window listed above with score >= 0.60 or hist >= 0.30, you must either ' +
-        'classify it from the frames around it (cut, transition, or camera movement) or list it under ' +
-        '"needs verification"; never answer "no cuts" or give a final cut count without addressing each such ' +
-        'window individually. When any listed window remains unverified, begin your answer with ' +
-        '"初步判断（未核验 / Preliminary, unverified）" and present any cut count as preliminary, not final; ' +
-        'when you cannot settle one from these frames, say so and leave it for a follow-up call on that window with from/to.',
+      `Verification rule: a strong window has score >= ${STRONG_SCORE_THRESHOLD.toFixed(2)} or hist >= ${STRONG_HIST_THRESHOLD.toFixed(2)}. ` +
+        'For every strong window listed above, either classify it from the frames around it (cut, transition, or camera movement) ' +
+        'or list it under "needs verification"; never answer "no cuts" or give a final cut count without addressing each strong ' +
+        'window individually. Whenever any strong window is listed, begin your answer with "Preliminary, unverified:" and present ' +
+        'any cut count as preliminary, not final; when these frames cannot settle a window, say so and defer it to a follow-up ' +
+        'call on that window with from/to.',
     )
   }
   if (analysis.samplingNote) lines.push(`Note: ${analysis.samplingNote}.`)

@@ -41,7 +41,7 @@ const UnderstandToolShape = {
   to: z.number().min(0).optional()
     .describe('End of the inspection window, in seconds (decimals OK). Omit for the end. The closing moment is included — an inspection window is [from, to], not a half-open export range.'),
   frames: z.union([z.number().int().min(0).max(24), z.literal('off')]).optional()
-    .describe('Frame ceiling: default 4, growing to 12 with length for an overview; explicit up to 24 for dense action or cuts; "off" ignores the picture. More frames cost more tokens.'),
+    .describe('Frame ceiling: default grows with length (one per 3s, 6–24 frames); explicit 6–24 for dense action or cuts; "off" ignores the picture. More frames cost more tokens.'),
   audio: z.boolean().optional().describe('false ignores the soundtrack.'),
 };
 

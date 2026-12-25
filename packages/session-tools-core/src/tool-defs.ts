@@ -327,7 +327,7 @@ export const UnderstandToolSchema = z.object({
   to: z.number().min(0).optional()
     .describe('End of the inspection window, in seconds (decimals OK). Omit for the end. The closing moment is included — an inspection window is [from, to], not a half-open export range.'),
   frames: z.union([z.number().int().min(0).max(24), z.literal('off')]).optional()
-    .describe('Frame ceiling: default 4, growing to 12 with length for an overview; explicit up to 24 for dense action or cuts; "off" ignores the picture. More frames cost more tokens.'),
+    .describe('Frame ceiling: default grows with length (one per 3s, 6–24 frames); explicit 6–24 for dense action or cuts; "off" ignores the picture. More frames cost more tokens.'),
   audio: z.boolean().optional().describe('false ignores the soundtrack.'),
 });
 
@@ -962,9 +962,9 @@ Times: 2s, 500ms, 1m (bare number = seconds). Compress/crop/re-encode need the h
 
   understand_tool: `Ask a model about a recording or images — video, screen capture, audio, or up to 20 pictures. One call, one subject; for multi-image comparison or arbitrary multimodal subtasks use \`call_llm\`.
 
-\`path\` is the recording (relative paths count from the conversation folder), or a timeline (\`index.tlml.html\`, its folder, or a \`timeline_tool list\` id), rendered on the fly; \`prompt\` the question. It samples frames and compresses sound itself, choosing a route for this conversation's model (frames when it can see, speech recognition for words) or the configured multimodal provider, which may hear sound. \`mode\`: \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit for auto. Frames go on locally measured change windows plus even/\`fps\` filling; \`fps\` 0.1–10 sets density. When candidates exist, output is preliminary (\`preliminary: true\`, starts with 初步判断（未核验）) with \`motionCandidates\` and ms-based \`followUps\` (params \`from\`/\`to\` are seconds). \`frames\` caps pictures — default 4 growing to 12, explicit up to 24 — or \`"off"\`; \`audio: false\` ignores sound. First and last frames are kept. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
+\`path\` is the recording (relative paths count from the conversation folder), or a timeline (\`index.tlml.html\`, its folder, or a \`timeline_tool list\` id), rendered on the fly; \`prompt\` the question. It samples frames and compresses sound, choosing a route for this conversation's model (frames when it can see, speech recognition for words) or the configured multimodal provider (which may hear sound). \`mode\`: \`frames-audio\`, \`audio\`, \`frames\`, \`transcript\`, \`transcript-frames\`, or omit for auto. Frames land on measured change windows plus even/\`fps\` filling; \`fps\` 0.1–10 sets density. Strong candidates (score ≥ 0.60 or hist ≥ 0.30) make output preliminary (\`preliminary: true\`; starts with "Preliminary, unverified:") with \`motionCandidates\` and ms \`followUps\` (params are seconds). \`frames\` caps pictures — default grows with length (one per 3s, 6–24 frames) — or \`"off"\`; \`audio: false\` ignores sound. First and last frames are kept. Unsuitable routes are refused. Up to 2 hours; \`from\`/\`to\` (seconds) ask about one window.
 
-The answer is text, a facts line (frame times, measurements) and a thread handle; pass \`thread\` (no \`path\`/media options) for follow-ups or branching. Decoding is Chromium's, so no ffmpeg. Full guide: \`~/.craft-agent/docs/understand-tool.md\`. Frames as files: \`recording_tool frames\`; candidate windows: \`recording_tool analyze\`; words alone: \`video_tool extract-audio\` + \`asr_tool transcribe\`.`,
+The answer is text, a facts line and a thread handle; pass \`thread\` (no \`path\`/media options) for follow-ups or branching. Decoding is Chromium's, so no ffmpeg. Full guide: \`~/.craft-agent/docs/understand-tool.md\`. Frames as files: \`recording_tool frames\`; candidate windows: \`recording_tool analyze\`; words alone: \`video_tool extract-audio\` + \`asr_tool transcribe\`.`,
 
 
   html_tool: `Read and change an HTML file the way the editor sees it (one command per call).

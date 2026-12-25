@@ -13,6 +13,7 @@ import {
   classifyMotion,
   describeMotionForPrompt,
   describeMotionMeasurementsForPrompt,
+  isStrongWindow,
   planFrameTimes,
   summarizeMotionCandidatesForUnderstand,
   summarizeMotionFacts,
@@ -67,7 +68,7 @@ function series(
   }
 }
 
-const TRANSITION = { mad: 0.1, hist: 0.22, ssim: 0.65, aligned: 0.85 }
+const TRANSITION = { mad: 0.12, hist: 0.32, ssim: 0.5, aligned: 0.85 }
 const FAST_MOVE = { mad: 0.26, hist: 0.08, ssim: 0.62, aligned: 0.45 }
 
 function clipAnalysis(): RawMotionAnalysis {
@@ -248,10 +249,24 @@ describe('planFrameTimes', () => {
     expect(text).toContain('aligned 0.85')
     expect(text).toContain('not a cut probability')
     expect(text).toContain('Verification rule')
+    expect(text).toContain('Preliminary, unverified:')
     expect(text).toContain('needs verification')
+    expect(text).not.toMatch(/[\u4e00-\u9fff]/)
     expect(text).not.toContain('transition, a cut')
     expect(text).not.toContain('fast_camera_move')
     expect(summarizeMotionMeasurements(analysis)).toContain('candidate windows (verify with frames)')
+  })
+
+  it('only strong windows trigger candidates, follow-ups and the preliminary rule', () => {
+    // Isolated modest change: above the reporting floor, below both strong thresholds
+    // (score < 0.60 and hist < 0.30).
+    const weak = classifyMotion(
+      series([{ fromMs: 7_000 - DT, toMs: 7_000, values: { mad: 0.14, hist: 0.2, ssim: 0.6, aligned: 0.9 } }]),
+    )
+    expect(weak.peaks.length).toBeGreaterThan(0)
+    for (const peak of weak.peaks) expect(isStrongWindow(peak)).toBe(false)
+    expect(summarizeMotionCandidatesForUnderstand(weak)).toBeUndefined()
+    expect(describeMotionMeasurementsForPrompt(weak)).not.toContain('Verification rule')
   })
 
   it('fills uniformly and keeps the ends when nothing moved', () => {

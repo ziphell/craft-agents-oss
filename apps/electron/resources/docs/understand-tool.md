@@ -15,7 +15,7 @@ Every answer ends with its own thread handle:
 ```
 The answer.
 
-— looked at 4 frames at 0.0s, 5.0s, 5.6s, 30.6s, via frames, model qwen-omni.
+— looked at 6 frames at 0.0s, 1.0s, 5.0s, 5.6s, 15.3s, 30.6s, via frames, model qwen-omni.
 — thread media-3f2a
 ```
 
@@ -125,11 +125,16 @@ this value; it decides how the rest is filled and how to sample when nothing str
 `fps` (0.1–10) sets both the frame density — one frame every `1/fps` seconds — and the local
 measurement's sampling rate. When `frames` is not named, the default ceiling grows enough to fit the
 requested rate, up to 24, so a 2s window at 4fps gives a frame every 0.25s rather than the default
-four frames. It is a density request, not a promise — an explicit `frames` ceiling still applies,
+six frames. It is a density request, not a promise — an explicit `frames` ceiling still applies,
 and the footer reports the actual frame times. When the requested rate would exceed the ceiling the
-footer says so (for example "requested 2fps over 30s is 60 frames, above this call's ceiling of 12"),
+footer says so (for example "requested 2fps over 30s is 60 frames, above this call's ceiling of 24"),
 so narrow with `from`/`to` or raise `frames` (up to 24). The first and last frames of the recording
 are always kept.
+
+A frame that decoded to the exact same picture as the previous one — sampling denser than the
+source's frame rate, e.g. 24 frames inside a 1s window of a 15fps recording — is **collapsed**
+instead of sent twice. The window's first and last frames are still kept, and the facts line
+reports how many were folded (`N duplicate frames collapsed …`) so fewer frames are never silent.
 
 Before sampling, `understand_tool` runs its own local picture-change measurement (the recording-layer
 measurement used by `recording_tool analyze`, without calling that tool). It places frames on the
@@ -141,10 +146,12 @@ with `score >= 0.60` or `hist >= 0.30` must either be classified from its frames
 "needs verification" — the model may not answer "0 cuts" without addressing each strong window.
 When the measurement is unavailable it falls back silently to the selected sampling mode.
 
-When candidates exist, the answer is marked as preliminary: the body starts with
-`初步判断（未核验 / Preliminary, unverified）` and the structured block carries `preliminary: true`,
-`needsFollowUp: true`, `motionCandidates` and `followUps: [{fromMs, toMs, fps, frames}]` — one window
-per candidate (peak ± 0.5s, 10 fps, 12 frames). `followUps` uses the **same shape and milliseconds**
+When strong candidates exist (`score >= 0.60` or `hist >= 0.30`), the answer is marked as
+preliminary: the body starts with `Preliminary, unverified:` and the structured block carries
+`preliminary: true`, `needsFollowUp: true`, `motionCandidates` and `followUps: [{fromMs, toMs, fps,
+frames}]` — one window per strong candidate (peak ± 0.5s, 10 fps, 12 frames). Weaker change windows
+stay in `analyze`'s `peaks` but do not trigger a preliminary answer or `followUps`. `followUps` uses
+the **same shape and milliseconds**
 as `suggestedFollowUp`; `understand_tool` itself takes seconds, so pass `from = fromMs / 1000` and
 `to = toMs / 1000` (e.g. `fromMs 4600, toMs 5600` → `from 4.6, to 5.6`). A preliminary answer is not
 a final cut count; the candidate windows remain open until checked.
@@ -196,12 +203,12 @@ can be spotted from a jump in `changeTimeline`/`audioEnergyTimeline`.
 
 How many pictures:
 
-- `frames` is the ceiling. Left alone it grows with length: one frame per 15 seconds, never fewer
-  than 4 nor more than 12 — the cheap overview. An explicit `frames` may go up to 24 for dense
-  action, many cuts, or a fast-cut edit; `"off"` means no picture at all.
+- `frames` is the ceiling. Left alone it grows with length: one frame per 3 seconds, never fewer
+  than 6 nor more than 24 — the same hard ceiling as an explicit request. An explicit `frames` may
+  go up to 24 for dense action, many cuts, or a fast-cut edit; `"off"` means no picture at all.
 - Fewer frames answer "what is this about" cheaply. More frames answer "what happened, in what
   order" — that is where a thin answer comes from.
-- A very long recording with `frames: 4` sees almost nothing. Raise it (up to 24), narrow with
+- A very long recording with `frames: 6` sees almost nothing. Raise it (up to 24), narrow with
   `from`/`to`, or split the question into windows — a narrowed window at the same ceiling buys much
   more detail per frame than inflating the whole clip.
 - The opening and closing frames are always kept, and frames on measured change windows are chosen

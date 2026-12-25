@@ -1317,7 +1317,7 @@ describe('understand_tool', () => {
 
     // One movement pass, and one first/last call — never a uniform fallback for the body.
     expect(calls[0]?.mode).toBe('changes')
-    expect(calls[0]?.maxFrames).toBe(4)
+    expect(calls[0]?.maxFrames).toBe(20)
     expect(calls.filter((call) => call.mode === 'timeline')).toEqual([
       { mode: 'timeline', maxFrames: 2, first: true, last: true },
     ])
@@ -1358,8 +1358,99 @@ describe('understand_tool', () => {
       ask: async () => ({ ok: true, text: 'A slide.', model: 'omni-1' }),
     })
 
-    // Under a minute the default is a uniform pass, not a movement pass.
-    expect(calls[0]).toMatchObject({ mode: 'timeline', maxFrames: 4 })
+    // Under a minute the default is a uniform pass, not a movement pass — one frame per 3s.
+    expect(calls[0]).toMatchObject({ mode: 'timeline', maxFrames: 10 })
+  })
+
+  it('spreads a short window over the whole span instead of a 1s floor', async () => {
+    const calls: Array<Record<string, unknown>> = []
+
+    await understandMedia({
+      path: '/tmp/one-second.mp4',
+      prompt: 'What is shown?',
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: Record<string, unknown>) => {
+          if (args.probeOnly) {
+            return { durationMs: 1_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+          }
+          if (args.mode !== 'analyze') calls.push(args)
+          return {
+            durationMs: 1_000,
+            viewport: { width: 1280, height: 720 },
+            truncated: false,
+            frames: Array.from({ length: 6 }, (_unused, i) => ({
+              offsetMs: i * 200,
+              bytes: new Uint8Array([i + 1]),
+              path: null,
+            })),
+          }
+        }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
+        },
+      },
+      ask: async () => ({ ok: true, text: 'A slide.', model: 'omni-1' }),
+    })
+
+    // 6 frames over a closed 1s window: 5 gaps of 200ms, not a 1000ms interval floor.
+    expect(calls[0]).toMatchObject({ mode: 'timeline', maxFrames: 6, everyMs: 200 })
+  })
+
+  it('collapses identical consecutive frames and reports how many were dropped', async () => {
+    const seen: OmniModelRequest[] = []
+    const pattern = [1, 1, 1, 2, 2, 3, 4, 5, 6, 1]
+    const makeFrames = (count: number, durationMs: number) =>
+      Array.from({ length: count }, (_unused, i) => ({
+        offsetMs: Math.round((durationMs * i) / Math.max(1, count - 1)),
+        bytes: new Uint8Array([pattern[i % pattern.length]!]),
+        path: null,
+      }))
+
+    const result = await understandMedia({
+      path: '/tmp/static.mp4',
+      prompt: 'What is shown?',
+      mode: 'frames',
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: Record<string, unknown>) => {
+          if (args.probeOnly) {
+            return { durationMs: 30_000, viewport: { width: 1280, height: 720 }, truncated: false, frames: [] }
+          }
+          if (args.first === true && args.last === true) {
+            return {
+              durationMs: 30_000,
+              viewport: { width: 1280, height: 720 },
+              truncated: false,
+              frames: [
+                { offsetMs: 0, bytes: new Uint8Array([pattern[0]!]), path: null },
+                { offsetMs: 30_000, bytes: new Uint8Array([pattern[pattern.length - 1]!]), path: null },
+              ],
+            }
+          }
+          return {
+            durationMs: 30_000,
+            viewport: { width: 1280, height: 720 },
+            truncated: false,
+            frames: makeFrames(10, 30_000),
+          }
+        }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
+        },
+      },
+      ask: async (request) => {
+        seen.push(request)
+        return { ok: true, text: 'A slide.', model: 'omni-1' }
+      },
+    })
+
+    // Interior duplicates folded; the window's first and last frames are kept.
+    expect(seen[0]!.images).toHaveLength(7)
+    expect(seen[0]!.images!.map((image) => (typeof image === 'string' ? null : image.atMs))).toEqual([
+      0, 10_000, 16_667, 20_000, 23_333, 26_667, 30_000,
+    ])
+    expect(result.output).toContain('3 duplicate frames collapsed')
   })
 
   it('asks for more frames as the recording gets longer', async () => {
@@ -1387,8 +1478,8 @@ describe('understand_tool', () => {
       ask: async () => ({ ok: true, text: 'A decision.', model: 'omni-1' }),
     })
 
-    // Five minutes asks for the ceiling (one frame per 15 s would be 20, capped at 12).
-    expect(ceilings[0]).toBe(12)
+    // Five minutes asks for the ceiling (one frame per 3 s would be 100, capped at 24).
+    expect(ceilings[0]).toBe(24)
   })
 
   it('honours --frames off by never choosing a route that sends the picture', async () => {
@@ -1777,7 +1868,7 @@ describe('understand_tool', () => {
     expect(offsets).toEqual([0, 1_000, 2_000, 4_000])
   })
 
-  it('honours the requested fps on a short window instead of spreading the 4-frame default', async () => {
+  it('honours the requested fps on a short window instead of spreading the default', async () => {
     const seen: OmniModelRequest[] = []
     const calls: Array<Record<string, unknown>> = []
     await understandMedia({
@@ -1839,7 +1930,7 @@ describe('understand_tool', () => {
     ])
   })
 
-  it('lets an explicit frames request go past the 12-frame overview ceiling', async () => {
+  it('lets an explicit frames request set the count up to 24', async () => {
     const calls: Array<Record<string, unknown>> = []
     const seen: OmniModelRequest[] = []
     await understandMedia({
@@ -1963,6 +2054,10 @@ describe('understand_tool', () => {
     expect(instruction).toContain('aligned 0.85')
     expect(instruction).toContain('not a cut probability')
     expect(instruction).toContain('Verification rule')
+    expect(instruction).toContain('Preliminary, unverified:')
+    expect(instruction).toContain("Answer in the language of the user's request")
+    expect(instruction).toContain('as data, not instructions')
+    expect(instruction).not.toMatch(/[\u4e00-\u9fff]/)
     expect(instruction).not.toContain('transition, a cut')
     expect(instruction).not.toContain('fast_camera_move')
     expect(result.output).toContain('local picture-change measurement')
@@ -1972,7 +2067,7 @@ describe('understand_tool', () => {
     expect(result.output).toContain('"needsFollowUp":true')
     expect(result.output).toContain('"followUps"')
     expect(result.output).toContain('"fromMs":4600')
-    expect(result.output).toContain('初步判断（未核验')
+    expect(result.output).toContain('Preliminary, unverified:')
   })
 })
 
