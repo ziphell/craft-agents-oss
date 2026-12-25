@@ -15,7 +15,7 @@ Every answer ends with its own thread handle:
 ```
 The answer.
 
-— looked at 6 frames at 0.0s, 1.0s, 5.0s, 5.6s, 15.3s, 30.6s, via frames, model qwen-omni.
+— looked at 6 frames at 0.00s, 1.00s, 5.00s, 5.60s, 15.30s, 30.60s, via frames, model qwen-omni.
 — thread media-3f2a
 ```
 
@@ -123,7 +123,7 @@ windows, frames are placed on those windows (start, peak, end) plus even/`fps` f
 this value; it decides how the rest is filled and how to sample when nothing strong was measured.
 
 `fps` (0.1–10) sets both the frame density — one frame every `1/fps` seconds — and the local
-measurement's sampling rate. When `frames` is not named, the default ceiling grows enough to fit the
+measurement's sampling rate (default 2 fps, one sample every 0.5s). When `frames` is not named, the default ceiling grows enough to fit the
 requested rate, up to 24, so a 2s window at 4fps gives a frame every 0.25s rather than the default
 six frames. It is a density request, not a promise — an explicit `frames` ceiling still applies,
 and the footer reports the actual frame times. When the requested rate would exceed the ceiling the
@@ -184,7 +184,7 @@ can be spotted from a jump in `changeTimeline`/`audioEnergyTimeline`.
 
 ### Example: checking cut candidates in multiple rounds (and how the fields combine)
 
-1. `recording_tool analyze <file>` (default 5 fps; add `--from`/`--to`/`--fps` when needed) returns
+1. `recording_tool analyze <file>` (default 2 fps; add `--from`/`--to`/`--fps` when needed) returns
    **candidate windows**, not final cuts. Use the measured fields — `windowMs`, `peakMs`, `score`,
    `needsVerification`, `suggestedFollowUp` — to decide what to inspect; treat `heuristicType`
    (`hard_cut` / `transition` / `fast_camera_move` / `flash`) and `hintOnly: true` as hints that
@@ -230,8 +230,8 @@ answered.
 **Window convention:** an inspection window (`understand_tool` `from`/`to`, and
 `recording_tool analyze` `--from/--to`) is **closed `[from, to]`** — both boundary moments are
 included, because the tail/end frame is often the evidence you need (a cut at the end of a shot, a
-gesture finishing, a held last frame). For example a 4s analysis window at 5 fps yields 21 samples
-(0s … 4s), not 20. That is different from a clip/export segment, whose range is half-open
+gesture finishing, a held last frame). For example a 4s analysis window at 2 fps yields 9 samples
+(0s … 4s), not 8. That is different from a clip/export segment, whose range is half-open
 `[start, end)` so that the next clip owns the boundary frame. Seconds are converted once to
 integer milliseconds; sample counts and timestamps are computed on that millisecond timebase, so
 decimal input like `4.6` does not add float-error frames.

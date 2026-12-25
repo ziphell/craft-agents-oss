@@ -35,13 +35,13 @@ const UnderstandToolShape = {
         'plus even or fps filling. First and last frames are always included.',
     ),
   fps: z.number().min(0.1).max(10).optional()
-    .describe('Frame density 0.1–10: one frame every 1/fps seconds, also the local change measurement rate. Without `frames`, the ceiling grows to fit (up to 24). Best with sampling=timeline.'),
+    .describe('Frame density 0.1–10: one frame every 1/fps seconds, also the local change measurement rate (default 2 = one sample every 0.5s). Without `frames`, the ceiling grows to fit (up to 24). Best with sampling=timeline.'),
   from: z.number().min(0).optional()
     .describe('Start of the inspection window, in seconds (decimals OK). Narrowing to a stretch is the cheapest way to get a detailed look; frame times stay on the recording clock. Both boundary moments are included (closed window), unlike a clip range.'),
   to: z.number().min(0).optional()
     .describe('End of the inspection window, in seconds (decimals OK). Omit for the end. The closing moment is included — an inspection window is [from, to], not a half-open export range.'),
   frames: z.union([z.number().int().min(0).max(24), z.literal('off')]).optional()
-    .describe('Frame ceiling: default grows with length (one per 3s, 6–24 frames); explicit 6–24 for dense action or cuts; "off" ignores the picture. More frames cost more tokens.'),
+    .describe('Frame ceiling: default grows with length (one per 3s, 6–24 frames); explicit 1–24 for dense action or cuts; "off" ignores the picture. More frames cost more tokens.'),
   audio: z.boolean().optional().describe('false ignores the soundtrack.'),
 };
 

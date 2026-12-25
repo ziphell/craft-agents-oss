@@ -5,8 +5,8 @@
  * `{ input, maskedInput, result, modelResult }` for a tool execution. Rendered as a tree, two
  * things become readable that raw text hides:
  *
- * - an image block becomes the picture itself — the base64 is the payload, not the content a
- *   person reads, and a wall of characters tells nobody whether the screenshot was right;
+ * - an image/audio/video block becomes the media itself — the base64 is the payload, not the
+ *   content a person reads, and a wall of characters tells nobody whether the frame or sound was right;
  * - a file path becomes a link into the app's own preview, so "the tool read this file" ends in
  *   the file rather than in a copy-paste.
  *
@@ -19,7 +19,7 @@ import { FileText } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 /** Above this a body is shown raw: parsing megabytes to build nodes is worse than reading it. */
-const MAX_PARSE_CHARS = 8_000_000
+const MAX_PARSE_CHARS = 32_000_000
 /** A nested string that happens to be JSON (Claude encodes its payload as a string). */
 const MAX_NESTED_JSON_CHARS = 2_000_000
 /** Beyond this a text leaf skips link/highlight scanning; the bytes still render. */
@@ -27,7 +27,7 @@ const MAX_SCANNED_TEXT_CHARS = 400_000
 const MAX_DEPTH = 10
 
 const EMBEDDED_PATH = /(?:[A-Za-z]:[\\/]|~[\\/]|\/)[^\s"'`<>|]+?\.[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?/g
-const DATA_URI_IMAGE = /data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g
+const DATA_URI_MEDIA = /data:(?:image|audio|video)\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g
 const URL = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi
 
 export interface TraceEntryViewProps {
@@ -69,12 +69,32 @@ export function TraceEntryView({ value, query, onOpenFile, baseDir }: TraceEntry
   )
 }
 
-// ── Images ────────────────────────────────────────────────────────────────────
+// ── Media ─────────────────────────────────────────────────────────────────────
 
-interface ImageInfo {
+type MediaKind = 'image' | 'audio' | 'video'
+
+interface MediaInfo {
+  kind: MediaKind
   src: string
   mime: string
   bytes: number
+}
+
+const AUDIO_FORMAT_MIME: Record<string, string> = {
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  ogg: 'audio/ogg',
+  flac: 'audio/flac',
+  webm: 'audio/webm',
+}
+
+function mediaKindOf(mime: string): MediaKind | undefined {
+  if (mime.startsWith('image/')) return 'image'
+  if (mime.startsWith('audio/')) return 'audio'
+  if (mime.startsWith('video/')) return 'video'
+  return undefined
 }
 
 function base64Bytes(data: string): number {
@@ -89,17 +109,41 @@ function formatBytes(bytes: number): string {
   return `${bytes} B`
 }
 
-/** Both shapes a picture takes in a trace: Claude's `source` block and pi's flat block. */
-function imageInfo(value: unknown): ImageInfo | undefined {
+/**
+ * The shapes media takes in a trace: data URLs, Claude's `source` block, pi's flat block, and
+ * OpenAI's `input_audio` (bare base64 paired with its format).
+ */
+function mediaInfo(value: unknown): MediaInfo | undefined {
   if (typeof value === 'string') {
-    if (!value.startsWith('data:image/')) return undefined
+    if (!value.startsWith('data:')) return undefined
     const mime = /^data:([^;]+)/.exec(value)?.[1]
     if (!mime) return undefined
-    return { src: value, mime, bytes: base64Bytes(value) }
+    const kind = mediaKindOf(mime)
+    if (!kind) return undefined
+    return { kind, src: value, mime, bytes: base64Bytes(value) }
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const block = value as Record<string, unknown>
-  if (block.type !== 'image') return undefined
+  if (block.type === 'input_audio') {
+    const input =
+      block.input_audio && typeof block.input_audio === 'object' && !Array.isArray(block.input_audio)
+        ? (block.input_audio as Record<string, unknown>)
+        : undefined
+    const raw = typeof input?.data === 'string' ? input.data : undefined
+    if (!raw) return undefined
+    if (raw.startsWith('data:')) {
+      const mime = /^data:([^;]+)/.exec(raw)?.[1]
+      const kind = mime ? mediaKindOf(mime) : undefined
+      if (!mime || !kind) return undefined
+      return { kind, src: raw, mime, bytes: base64Bytes(raw) }
+    }
+    const format = typeof input?.format === 'string' ? input.format.toLowerCase() : ''
+    const mime = AUDIO_FORMAT_MIME[format]
+    if (!mime) return undefined
+    return { kind: 'audio', src: `data:${mime};base64,${raw}`, mime, bytes: base64Bytes(raw) }
+  }
+  const type = block.type
+  if (type !== 'image' && type !== 'audio' && type !== 'video') return undefined
   const source =
     block.source && typeof block.source === 'object' && !Array.isArray(block.source)
       ? (block.source as Record<string, unknown>)
@@ -120,13 +164,14 @@ function imageInfo(value: unknown): ImageInfo | undefined {
     (/^data:([^;]+)/.exec(data)?.[1])
   if (!mime) return undefined
   return {
+    kind: mediaKindOf(mime) ?? (type as MediaKind),
     src: data.startsWith('data:') ? data : `data:${mime};base64,${data}`,
     mime,
     bytes: base64Bytes(data),
   }
 }
 
-function ImageThumb({ info }: { info: ImageInfo }) {
+function ImageThumb({ info }: { info: MediaInfo }) {
   const [open, setOpen] = React.useState(false)
   return (
     <span className="my-1 inline-block max-w-full align-top">
@@ -157,6 +202,26 @@ function ImageThumb({ info }: { info: ImageInfo }) {
           <img src={info.src} alt={info.mime} className="max-h-full max-w-full rounded object-contain" />
         </span>
       )}
+    </span>
+  )
+}
+
+function MediaThumb({ info }: { info: MediaInfo }) {
+  if (info.kind === 'image') return <ImageThumb info={info} />
+  const caption = `${info.mime} · ${formatBytes(info.bytes)}`
+  return (
+    <span className="my-1 inline-block max-w-full align-top">
+      {info.kind === 'audio' ? (
+        <audio controls preload="metadata" src={info.src} className="block max-w-full" />
+      ) : (
+        <video
+          controls
+          preload="metadata"
+          src={info.src}
+          className="block max-h-72 max-w-full rounded border border-border/60 bg-muted/30"
+        />
+      )}
+      <span className="mt-0.5 block text-[11px] text-muted-foreground">{caption}</span>
     </span>
   )
 }
@@ -262,18 +327,18 @@ function renderText(text: string, ctx: RenderContext): React.ReactNode {
   }
 
   const pieces: React.ReactNode[] = []
-  const imageRe = new RegExp(DATA_URI_IMAGE.source, 'g')
+  const mediaRe = new RegExp(DATA_URI_MEDIA.source, 'g')
   let cursor = 0
-  let imageMatch: RegExpExecArray | null
+  let mediaMatch: RegExpExecArray | null
   let key = 0
-  while ((imageMatch = imageRe.exec(text)) !== null) {
-    if (imageMatch.index > cursor) {
-      pieces.push(...renderPlainSegment(text.slice(cursor, imageMatch.index), ctx, `s${key++}`))
+  while ((mediaMatch = mediaRe.exec(text)) !== null) {
+    if (mediaMatch.index > cursor) {
+      pieces.push(...renderPlainSegment(text.slice(cursor, mediaMatch.index), ctx, `s${key++}`))
     }
-    const info = imageInfo(imageMatch[0])
-    if (info) pieces.push(<ImageThumb key={`i${key++}`} info={info} />)
-    else pieces.push(imageMatch[0])
-    cursor = imageMatch.index + imageMatch[0].length
+    const info = mediaInfo(mediaMatch[0])
+    if (info) pieces.push(<MediaThumb key={`m${key++}`} info={info} />)
+    else pieces.push(mediaMatch[0])
+    cursor = mediaMatch.index + mediaMatch[0].length
   }
   if (cursor < text.length) {
     pieces.push(...renderPlainSegment(text.slice(cursor), ctx, `s${key++}`))
@@ -322,8 +387,8 @@ function TraceNode({ value, depth, ctx }: { value: unknown; depth: number; ctx: 
   if (value === undefined) return <span className="text-muted-foreground">undefined</span>
 
   if (typeof value === 'string' || (typeof value === 'object' && !Array.isArray(value))) {
-    const image = imageInfo(value)
-    if (image) return <ImageThumb info={image} />
+    const media = mediaInfo(value)
+    if (media) return <MediaThumb info={media} />
   }
 
   if (typeof value === 'string') return <StringNode value={value} depth={depth} ctx={ctx} />

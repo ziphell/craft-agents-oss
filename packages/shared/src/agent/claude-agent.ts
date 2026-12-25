@@ -3927,7 +3927,7 @@ This is a branched conversation. All prior messages in this conversation are par
       ...(parent ? { parentRequestId: parent } : {}),
       ...(toolUseId ? { parentToolUseId: toolUseId } : {}),
       ...spanIdentity(event),
-      messages: [{ role: 'user', content: event.prompt }],
+      messages: [{ role: 'user', content: event.content ?? event.prompt }],
     });
     await traceReply(options, {
       requestId,

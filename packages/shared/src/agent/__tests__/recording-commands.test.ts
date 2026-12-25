@@ -438,7 +438,7 @@ describe('recording_tool commands', () => {
     expect(parsed.audioEnergyTimeline).toEqual([])
   })
 
-  it('analyze defaults to 5 fps (0.2s per sample), a 256px edge and the whole recording', async () => {
+  it('analyze defaults to 2 fps (0.5s per sample), a 256px edge and the whole recording', async () => {
     const seen: Array<Record<string, unknown>> = []
     const fns = stubFns(async (args) => {
       seen.push(args)
@@ -447,7 +447,7 @@ describe('recording_tool commands', () => {
 
     await run('analyze demo.mp4', fns)
 
-    expect(seen[0]).toMatchObject({ mode: 'analyze', everyMs: 200, maxEdge: 256, fromMs: 0 })
+    expect(seen[0]).toMatchObject({ mode: 'analyze', everyMs: 500, maxEdge: 256, fromMs: 0 })
     expect(seen[0]!.toMs).toBeUndefined()
     expect(seen[0]!.maxFrames).toBe(600)
   })
@@ -535,6 +535,7 @@ describe('understand_tool', () => {
     const dir = mkdtempSync(join(tmpdir(), 'craft-understand-'))
     try {
       const seen: OmniModelRequest[] = []
+      const drillDowns: TraceDrillDownEvent[] = []
 
       const result = await understandMedia({
         path: '/tmp/demo.mp4',
@@ -557,12 +558,21 @@ describe('understand_tool', () => {
           seen.push(request)
           return { ok: true, text: 'A cat crosses the room.', model: 'qwen-omni' }
         },
+        onDrillDown: (event) => drillDowns.push(event),
       })
 
       expect(seen).toHaveLength(1)
       expect(seen[0]!.audio?.format).toBe('mp3')
       expect(seen[0]!.audio!.data.length).toBeGreaterThan(1_000)
       expect(seen[0]!.images).toHaveLength(2)
+      // The trace carries the media that was sent: images and the soundtrack.
+      const content = drillDowns[0]!.content ?? []
+      expect(content.filter((block) => block.type === 'image')).toHaveLength(2)
+      const audioBlock = content.find((block) => block.type === 'audio') as
+        | { source?: { media_type?: string; data?: string } }
+        | undefined
+      expect(audioBlock?.source?.media_type).toBe('audio/mpeg')
+      expect((audioBlock?.source?.data ?? '').length).toBeGreaterThan(1_000)
       // Each frame carries its moment to the wire; the prose no longer lists them.
       expect(seen[0]!.images![0]).toMatchObject({ atMs: 0 })
       expect(seen[0]!.images![1]).toMatchObject({ atMs: 2_000 })
@@ -950,10 +960,10 @@ describe('understand_tool', () => {
         expect(call.toMs).toBe(45_000)
       }
       expect(samplers.filter((call) => !call.probeOnly).length).toBeGreaterThanOrEqual(2)
-      expect(seen[0]!.instruction).toContain('This question covers 30s–45s of it.')
+      expect(seen[0]!.instruction).toContain('This question covers 30.00s–45.00s of it.')
       expect(seen[0]!.instruction).toContain("Frame times are on the recording's clock")
       // The attached audio file starts at 0, so its place on the recording's clock is stated.
-      expect(seen[0]!.instruction).toContain('in the recording it begins at 30s')
+      expect(seen[0]!.instruction).toContain('in the recording it begins at 30.00s')
       // The attached soundtrack is the 15-second window, not the whole recording.
       expect(result.output).toContain('heard 15s')
     } finally {
@@ -997,7 +1007,7 @@ describe('understand_tool', () => {
 
     expect(heardBytes).toBe(44 + 10 * 16_000 * 2)
     // The words are labelled as belonging to the window, not the whole recording.
-    expect(askedInstruction).toContain('Transcript for 50s–1m only')
+    expect(askedInstruction).toContain('Transcript for 50.00s–60.00s only')
     expect(result.output).toContain('via transcript')
   })
 
@@ -1128,6 +1138,11 @@ describe('understand_tool', () => {
       expect(drillDowns[0]!.parentRequestId).toBe('q_understand')
       expect(drillDowns[0]!.model).toBe('omni-1')
       expect(drillDowns[0]!.prompt).toContain('What happens here?')
+      // The trace body carries the images actually sent, each after its moment label.
+      const content = drillDowns[0]!.content ?? []
+      expect(content.some((block) => block.type === 'image' && (block.source as { data?: string })?.data === 'AQ==')).toBe(true)
+      expect(content.some((block) => block.type === 'text' && block.text === '0.00 second')).toBe(true)
+      expect(content[content.length - 1]).toEqual({ type: 'text', text: 'What happens here?' })
       expect(drillDowns[0]!.responseText).toBe('A cat.')
       expect(drillDowns[0]!.ms).toBeGreaterThanOrEqual(0)
     } finally {
@@ -1810,7 +1825,7 @@ describe('understand_tool', () => {
       toMs: 6_000,
       everyMs: 125,
     })
-    expect(seen[0]!.instruction).toContain('This question covers 4s–6s of it.')
+    expect(seen[0]!.instruction).toContain('This question covers 4.00s–6.00s of it.')
     expect(result.output).toContain('requested 8fps over 2s is 16 frames')
     expect(result.output).toContain('ceiling of 6')
   })

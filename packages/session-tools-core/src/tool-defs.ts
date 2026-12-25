@@ -321,13 +321,13 @@ export const UnderstandToolSchema = z.object({
         'plus even or fps filling. First and last frames are always included.',
     ),
   fps: z.number().min(0.1).max(10).optional()
-    .describe('Frame density 0.1–10: one frame every 1/fps seconds, also the local change measurement rate. Without `frames`, the ceiling grows to fit (up to 24). Best with sampling=timeline.'),
+    .describe('Frame density 0.1–10: one frame every 1/fps seconds, also the local change measurement rate (default 2 = one sample every 0.5s). Without `frames`, the ceiling grows to fit (up to 24). Best with sampling=timeline.'),
   from: z.number().min(0).optional()
     .describe('Start of the inspection window, in seconds (decimals OK). Narrowing to a stretch is the cheapest way to get a detailed look; frame times stay on the recording clock. Both boundary moments are included (closed window), unlike a clip range.'),
   to: z.number().min(0).optional()
     .describe('End of the inspection window, in seconds (decimals OK). Omit for the end. The closing moment is included — an inspection window is [from, to], not a half-open export range.'),
   frames: z.union([z.number().int().min(0).max(24), z.literal('off')]).optional()
-    .describe('Frame ceiling: default grows with length (one per 3s, 6–24 frames); explicit 6–24 for dense action or cuts; "off" ignores the picture. More frames cost more tokens.'),
+    .describe('Frame ceiling: default grows with length (one per 3s, 6–24 frames); explicit 1–24 for dense action or cuts; "off" ignores the picture. More frames cost more tokens.'),
   audio: z.boolean().optional().describe('false ignores the soundtrack.'),
 });
 
@@ -940,7 +940,7 @@ Only mp3 is produced. \`voices [--search <text>] [--language <code>] [--limit <n
 
 \`frames <path> [--out <dir>] [flags]\` — decode frames. Without \`--out\` they are the reply, as images; with it they are written as \`frame-0001.jpg\`, … and named in the reply. \`--every <dur>\` sets the spacing (default 1s), \`--changes\` keeps only frames that moved (with \`--threshold <0-1>\`; frame selection, not cut detection), \`--from\` / \`--to\` bound the window (\`--to\` omitted means the end), \`--first\` / \`--last\` pick the two ends instead of a scan, \`--max <n>\` is the ceiling (default 1000; a longer recording is read more coarsely, not cut short), \`--max-edge <n>\` caps the longest edge (default: the recording's own size).
 
-\`analyze <path> [--from <dur>] [--to <dur>] [--fps <0.1-10>] [--max-edge <n>] [--threshold <r>] [--max <n>]\` — measure picture change locally at 5 fps by default and print JSON candidate windows. First-class fields: \`windowMs\`, \`peakMs\`, \`score\`, \`needsVerification\`, \`suggestedFollowUp\`. Heuristic labels \`heuristicType\` / \`hintOnly\` (and \`hintCuts\`) are hints only, not verdicts — e.g. inspect a window again with \`understand_tool\` (\`from\`/\`to\`, \`fps\` 8–10) when you need to confirm it. The window includes both endpoints: 0–4s at 5 fps gives 21 samples. The JSON also carries data timelines (numbers, no rendered image): \`colorTimeline\` (mean frame r/g/b/brightness), \`changeTimeline\` (strongest change per bucket) and \`audioEnergyTimeline\` (rms envelope, best-effort; empty when silent/unreadable). No model.
+\`analyze <path> [--from <dur>] [--to <dur>] [--fps <0.1-10>] [--max-edge <n>] [--threshold <r>] [--max <n>]\` — measure picture change locally at 2 fps (one sample every 0.5s) by default (\`--max\` sample ceiling default 600, range 10–1000) and print JSON candidate windows. First-class fields: \`windowMs\`, \`peakMs\`, \`score\`, \`needsVerification\`, \`suggestedFollowUp\`. Heuristic labels \`heuristicType\` / \`hintOnly\` (and \`hintCuts\`) are hints only, not verdicts — e.g. inspect a window again with \`understand_tool\` (\`from\`/\`to\`, \`fps\` 8–10) when you need to confirm it. The window includes both endpoints: 0–4s at 2 fps gives 9 samples. The JSON also carries data timelines (numbers, no rendered image): \`colorTimeline\` (mean frame r/g/b/brightness), \`changeTimeline\` (strongest change per bucket) and \`audioEnergyTimeline\` (rms envelope, best-effort; empty when silent/unreadable). No model.
 
 The decoder is Chromium's — no ffmpeg. mp4 (H.264), webm and most mov read; HEVC needs a hardware decoder, ProRes not at all.
 

@@ -19,7 +19,7 @@
  * - `flash` — brightness spikes and returns to the same picture: not a cut.
  */
 
-export const MOTION_ANALYSIS_DEFAULT_FPS = 5
+export const MOTION_ANALYSIS_DEFAULT_FPS = 2
 export const MOTION_ANALYSIS_DEFAULT_MAX_EDGE = 256
 export const MOTION_ANALYSIS_DEFAULT_MAX_SAMPLES = 600
 export const MOTION_ANALYSIS_DEFAULT_THRESHOLD = 0.3

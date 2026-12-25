@@ -510,7 +510,7 @@ function storedPartsFor(request: OmniModelRequest): OmniStoredPart[] {
     // The moment goes immediately before its picture, the way the providers' own video examples
     // are written — a local pair reads more reliably than a timeline list far above the images.
     if (typeof image !== 'string' && image.atMs !== undefined) {
-      parts.push({ kind: 'text', text: `${(image.atMs / 1000).toFixed(1)} second` })
+      parts.push({ kind: 'text', text: `${(image.atMs / 1000).toFixed(2)} second` })
     }
     const url = typeof image === 'string' ? image : image.url
     const dataUrl = /^data:([^;]+);base64,([\s\S]*)$/.exec(url)

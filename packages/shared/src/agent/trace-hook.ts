@@ -28,7 +28,7 @@ import {
   type TraceSpanIdentity,
 } from './trace-store.ts';
 import { traceModelInput } from './model-input-trace.ts';
-import type { ModelInput, ModelInputMessage } from './model-input-trace.ts';
+import type { ModelContentBlock, ModelInput, ModelInputMessage } from './model-input-trace.ts';
 
 export type TraceBackend = 'claude' | 'pi';
 
@@ -303,6 +303,8 @@ export interface TraceDrillDownEvent extends TraceSpanIdentity {
   origin: TraceOrigin;
   model?: string;
   prompt: string;
+  /** Content blocks actually handed to the model (text + images) when the call carried media. */
+  content?: ModelContentBlock[];
   responseText?: string;
   error?: string;
   ms?: number;

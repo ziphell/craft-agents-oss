@@ -44,8 +44,10 @@ import {
   understandLocality,
   type OmniAudioBudget,
   type OmniModelAnswer,
+  type OmniModelRequest,
   type UnderstandCapabilities,
 } from '../media/workspace-model.ts'
+import type { ModelContentBlock } from './model-input-trace.ts'
 
 export type UnderstandMode =
   | 'auto'
@@ -69,6 +71,53 @@ export interface UnderstandFacts {
   hasPicture: boolean
   hasAudio: boolean
   durationMs: number
+}
+
+const TRACE_AUDIO_MIME: Record<NonNullable<OmniModelRequest['audio']>['format'], string> = {
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+}
+
+/** The media request as trace content: instruction, labelled images, audio, question — in send order. */
+function traceContentFor(request: {
+  instruction: string
+  question?: string
+  images?: OmniModelRequest['images']
+  audio?: OmniModelRequest['audio']
+}): ModelContentBlock[] | undefined {
+  const images = request.images ?? []
+  if (!images.length && !request.audio) return undefined
+  const blocks: ModelContentBlock[] = []
+  if (request.instruction.trim()) blocks.push({ type: 'text', text: request.instruction })
+  for (const image of images) {
+    if (typeof image !== 'string' && image.atMs !== undefined) {
+      blocks.push({ type: 'text', text: `${(image.atMs / 1000).toFixed(2)} second` })
+    }
+    const url = typeof image === 'string' ? image : image.url
+    const match = /^data:([^;]+);base64,(.*)$/s.exec(url)
+    if (match) {
+      blocks.push({
+        type: 'image',
+        source: { type: 'base64', media_type: match[1] ?? 'image/jpeg', data: match[2] ?? '' },
+      })
+    } else if (url) {
+      blocks.push({ type: 'image', source: { type: 'url', url } })
+    }
+  }
+  if (request.audio) {
+    blocks.push({
+      type: 'audio',
+      source: {
+        type: 'base64',
+        media_type: TRACE_AUDIO_MIME[request.audio.format] ?? 'audio/mpeg',
+        data: Buffer.from(request.audio.data).toString('base64'),
+      },
+    })
+  }
+  if (request.question?.trim()) blocks.push({ type: 'text', text: request.question })
+  return blocks
 }
 
 const DEFAULT_FRAMES = 6
@@ -609,10 +658,15 @@ export const MAX_UNDERSTAND_IMAGES = 20
 
 function durationText(ms: number): string {
   const seconds = ms / 1000
-  if (seconds < 60) return `${Number(seconds.toFixed(1))}s`
+  if (seconds < 60) return `${Number(seconds.toFixed(2))}s`
   const minutes = Math.floor(seconds / 60)
-  const rest = Number((seconds - minutes * 60).toFixed(1))
+  const rest = Number((seconds - minutes * 60).toFixed(2))
   return rest === 0 ? `${minutes}m` : `${minutes}m ${rest}s`
+}
+
+/** A moment on the recording clock: seconds with two decimals (10ms resolution). */
+function timestampText(ms: number): string {
+  return `${(ms / 1000).toFixed(2)}s`
 }
 
 function megabytes(bytes: number): string {
@@ -1016,10 +1070,12 @@ export async function understandImages(
   }
   // The connected backend files its own model call under this span; the omni wire does not.
   if (options.modelCallTraced !== false) {
+    const content = traceContentFor(request)
     options.onDrillDown?.({
       origin: 'ask_model',
       ...(answer.model ? { model: answer.model } : {}),
       prompt: [instruction, options.prompt].join('\n\n'),
+      ...(content ? { content } : {}),
       ...(options.traceParentId ? { parentRequestId: options.traceParentId } : {}),
       ...(answer.ok
         ? answer.text !== undefined
@@ -1404,7 +1460,7 @@ async function prepareRecording(
       `The recording is ${durationText(probe.durationMs)} long.`,
       ...(windowed
         ? [
-            `This question covers ${durationText(fromMs)}–${durationText(toMs)} of it.`,
+            `This question covers ${timestampText(fromMs)}–${timestampText(toMs)} of it.`,
             'The window includes both endpoints.',
           ]
         : []),
@@ -1420,7 +1476,7 @@ async function prepareRecording(
       ...(opts.timeline !== false && frames.length
         ? [
             'Frames, attached in this order (one image per frame): ' +
-              frames.map((frame, index) => `#${index + 1} = ${(frame.offsetMs / 1000).toFixed(1)}s`).join(', ') +
+              frames.map((frame, index) => `#${index + 1} = ${timestampText(frame.offsetMs)}`).join(', ') +
               '.',
           ]
         : []),
@@ -1430,7 +1486,7 @@ async function prepareRecording(
       ...(sendsAudio()
         ? [
             windowed
-              ? `The attached soundtrack is only that window: in the recording it begins at ${durationText(fromMs)}.`
+              ? `The attached soundtrack is only that window: in the recording it begins at ${timestampText(fromMs)}.`
               : 'Its whole soundtrack is attached as one audio file.',
           ]
         : []),
@@ -1530,7 +1586,7 @@ async function prepareRecording(
         // The omni wire labels each moment beside its picture; the prose carries them otherwise.
         ...(frames.length && options.labelsInWire !== false ? { timeline: false } : {}),
         extra: windowed
-          ? `Transcript for ${durationText(fromMs)}–${durationText(toMs)} only:\n${transcript}`
+          ? `Transcript for ${timestampText(fromMs)}–${timestampText(toMs)} only:\n${transcript}`
           : `Transcript:\n${transcript}`,
       }),
       hasPicture,
@@ -1572,7 +1628,7 @@ async function answerPreparedRecording(
       ...(prepared.frames.length
         ? [
             `looked at ${prepared.frames.length} frame${prepared.frames.length === 1 ? '' : 's'} ` +
-              `at ${prepared.frames.map((frame) => `${(frame.offsetMs / 1000).toFixed(1)}s`).join(', ')}`,
+              `at ${prepared.frames.map((frame) => timestampText(frame.offsetMs)).join(', ')}`,
           ]
         : []),
       ...(prepared.samplingNote ? [prepared.samplingNote] : []),
@@ -1629,12 +1685,13 @@ async function answerPreparedRecording(
    * without this it would be the one outbound request of the turn with no span under it.
    */
   const askTraced = async <T extends { ok: boolean; text?: string; model?: string; message?: string }>(
-    request: { instruction: string; question?: string },
+    request: { instruction: string; question?: string; images?: OmniModelRequest['images']; audio?: OmniModelRequest['audio'] },
     call: () => Promise<T>,
   ): Promise<T> => {
     const tracePrompt = [request.instruction, request.question]
       .filter((part): part is string => Boolean(part))
       .join('\n\n')
+    const content = traceContentFor(request)
     const startedAt = Date.now()
     try {
       const answer = await call()
@@ -1642,6 +1699,7 @@ async function answerPreparedRecording(
         origin: 'ask_model',
         ...(answer.model ? { model: answer.model } : {}),
         prompt: tracePrompt,
+        ...(content ? { content } : {}),
         ...(options.traceParentId ? { parentRequestId: options.traceParentId } : {}),
         ...(answer.ok
           ? answer.text !== undefined
@@ -1655,6 +1713,7 @@ async function answerPreparedRecording(
       options.onDrillDown?.({
         origin: 'ask_model',
         prompt: tracePrompt,
+        ...(content ? { content } : {}),
         ...(options.traceParentId ? { parentRequestId: options.traceParentId } : {}),
         error: error instanceof Error ? error.message : String(error),
         ms: Date.now() - startedAt,

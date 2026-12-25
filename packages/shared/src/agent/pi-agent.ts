@@ -1973,7 +1973,7 @@ export class PiAgent extends BaseAgent {
       ...(parent ? { parentRequestId: parent } : {}),
       ...(event.parentToolUseId ? { parentToolUseId: event.parentToolUseId } : {}),
       ...spanIdentity(event),
-      messages: [{ role: 'user', content: event.prompt }],
+      messages: [{ role: 'user', content: event.content ?? event.prompt }],
     });
     await traceReply(options, {
       requestId,
