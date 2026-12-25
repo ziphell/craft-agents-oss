@@ -16,21 +16,26 @@
  * workspaces root, so this helper only has to say which door to knock on.
  */
 
-const isDesktop = typeof window !== 'undefined' && window.location.protocol === 'file:'
-
-/** Which window is asking, for the remote proxy. Absent in the web UI and on older clients. */
-function windowQuery(): string {
-  if (typeof window === 'undefined') return ''
+/**
+ * The desktop window's id, or `null` in a Web UI tab.
+ *
+ * Electron's preload reports the window's real id; the Web UI's API adapter answers `-1`. That is
+ * the window's identity rather than how its page was loaded, so a packaged build and the dev
+ * server take the same door, and the Web UI keeps its own.
+ */
+function desktopWindowId(): number | null {
+  if (typeof window === 'undefined') return null
   try {
     const api = (window as unknown as { electronAPI?: { getWebContentsId?: () => number } }).electronAPI
     const id = api?.getWebContentsId?.()
-    return typeof id === 'number' && id > 0 ? `&window=${id}` : ''
+    return typeof id === 'number' && id > 0 ? id : null
   } catch {
-    return ''
+    return null
   }
 }
 
 export function mediaUrl(path: string): string {
-  const query = `path=${encodeURIComponent(path)}${windowQuery()}`
-  return isDesktop ? `craft-local://media/?${query}` : `/api/media?${query}`
+  const windowId = desktopWindowId()
+  const query = `path=${encodeURIComponent(path)}${windowId !== null ? `&window=${windowId}` : ''}`
+  return windowId !== null ? `craft-local://media/?${query}` : `/api/media?${query}`
 }
