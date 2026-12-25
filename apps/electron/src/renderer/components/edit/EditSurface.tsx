@@ -9664,7 +9664,7 @@ export function EditSurface({
                 while the tracks scroll vertically, so times stay readable on a tall stack. */}
             <div
               ref={rulerRef}
-              className="sticky top-0 z-10 h-6 cursor-grab border-b border-border/60 bg-background text-[11px] tabular-nums text-muted-foreground/70 active:cursor-grabbing"
+              className="sticky top-0 z-10 h-6 cursor-crosshair border-b border-border/60 bg-background text-[11px] tabular-nums text-muted-foreground/70 active:cursor-crosshair"
               onPointerDown={(event) => beginScrub(event, 'absolute')}
             >
               {/* In/out range: the part `runExport` renders when it is set. */}

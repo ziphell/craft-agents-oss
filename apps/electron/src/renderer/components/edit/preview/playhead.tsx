@@ -93,7 +93,7 @@ export function PlayheadMarker({
       {/* The whole line is the grab surface, not just the 10px head: pressing it anywhere
           starts a scrub, so moving the playhead never needs a second press. */}
       <div
-        className="pointer-events-auto absolute bottom-0 left-0 top-0 w-2 -translate-x-1/2 cursor-grab active:cursor-grabbing"
+        className="pointer-events-auto absolute bottom-0 left-0 top-0 w-2 -translate-x-1/2 cursor-ew-resize active:cursor-ew-resize"
         onPointerDown={onPointerDown}
       />
       <div className="pointer-events-none absolute bottom-0 left-0 top-2.5 w-[2px] -translate-x-1/2 bg-foreground" />
@@ -106,7 +106,7 @@ export function PlayheadMarker({
         aria-valuemax={Math.round(total * 100) / 100}
         aria-valuenow={Math.round(time * 100) / 100}
         tabIndex={0}
-        className="pointer-events-auto sticky top-0 h-3.5 w-2.5 -translate-x-1/2 cursor-grab rounded-b-sm rounded-t-[2px] bg-foreground ring-1 ring-background/60 hover:brightness-110 active:cursor-grabbing"
+        className="pointer-events-auto sticky top-0 h-3.5 w-2.5 -translate-x-1/2 cursor-ew-resize rounded-b-sm rounded-t-[2px] bg-foreground ring-1 ring-background/60 hover:brightness-110 active:cursor-ew-resize"
         onPointerDown={onPointerDown}
       />
     </div>
