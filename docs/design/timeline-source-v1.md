@@ -84,8 +84,9 @@ attributes.
 | `<automation>` (in `<clip>`) | no attributes; holds `<gain>` elements |
 | `<gain>` | `at` (required; clip-local), `value` (required; 0–1) |
 | `<ducking>` (in `<clip>`) | `source-track` (required), `threshold` (dBFS), `reduction`, `attack`, `release`, `hold-time` |
-| `<effect>` (in `<clip>`) | `preset` (`none\|cinema\|warm\|cool\|vivid\|mono\|fade`), `brightness`, `contrast`, `saturation` (0–2), `hue` (-180–180), `blur` (0–20); holds `<region>` elements |
+| `<effect>` (in `<clip>`) | `preset` (`none\|cinema\|warm\|cool\|vivid\|mono\|fade`), `brightness`, `contrast`, `saturation` (0–2), `hue` (-180–180), `blur` (0–20); holds `<region>` and `<key>` elements |
 | `<region>` | `x`, `y`, `w`, `h` (composition fractions), `mode` (`blur\|mosaic`), `strength` (1–60) |
+| `<key>` (in `<effect>`) | `color` (required; screen colour, `#rrggbb` or `#rgb`), `similarity` (0–1, chroma distance cut), `softness` (0–1, edge width), `spill` (0–1, screen tint pulled out of kept pixels) — chroma key: the screen colour becomes transparent so lower tracks show through |
 | `<audio-effect>` (in `<clip>`) | `highpass`, `lowpass`, `bass`, `mid`, `treble`, `compress`, `threshold`, `ratio`, `attack`, `release`, `normalize`, `denoise` |
 | `<cue>` (caption track) | overlay attributes; text content is the caption |
 | `<title>` (text track) | overlay attributes; text content is the title |

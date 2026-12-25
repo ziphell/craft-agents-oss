@@ -1,13 +1,16 @@
 /**
  * Colour grading for a clip — the 滤镜 tab.
  *
- * The shape is deliberately the intersection of what CSS and Canvas can both do: brightness,
+ * The grade is deliberately the intersection of what CSS and Canvas can both do: brightness,
  * contrast, saturation, hue rotation and blur, which become one `filter` string. Both the preview
  * and the exporter set it on `ctx.filter`, so a graded frame looks the same in both — no second
- * colour pipeline, no per-renderer constants.
+ * colour pipeline, no per-renderer constants. The clip's chroma key lives on the same grade (it is
+ * the same tab's look) and is cut by `keying.ts` on the clip's own layer.
  *
  * Pure functions only: the document, the panel and the export page import this module.
  */
+
+import { normalizeChromaKey, type ChromaKey } from './keying.ts'
 
 export type EffectPreset = 'none' | 'cinema' | 'warm' | 'cool' | 'vivid' | 'mono' | 'fade'
 
@@ -44,6 +47,8 @@ export interface ClipEffect {
   preset?: EffectPreset
   /** Local blurs and mosaics over this clip, applied after the grade. */
   regions?: BlurRegion[]
+  /** Chroma key — the screen colour cut out of the picture before it is composited. */
+  key?: ChromaKey
 }
 
 /** Every value, filled in — what the renderers actually apply. */
@@ -173,6 +178,9 @@ export function normalizeEffect(raw: unknown): ClipEffect | undefined {
     }
     if (regions.length > 0) effect.regions = regions
   }
+
+  const key = normalizeChromaKey(value.key)
+  if (key) effect.key = key
 
   return Object.keys(effect).length > 0 ? effect : undefined
 }

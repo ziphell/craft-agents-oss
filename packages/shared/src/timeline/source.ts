@@ -21,7 +21,7 @@
  *         <keyframe at easing? x? y? scale? rotate? border-radius? opacity? flip-x?/>
  *         <automation><gain at value/></automation>
  *         <ducking source-track threshold reduction attack release hold-time/>
- *         <effect preset? brightness? contrast? saturation? hue? blur?><region x y w h mode strength/></effect>
+ *         <effect preset? brightness? contrast? saturation? hue? blur?><region x y w h mode strength/><key color similarity? softness? spill?/></effect>
  *         <audio-effect highpass? lowpass? bass? mid? treble? compress? threshold? ratio? attack? release? normalize? denoise?/>
  *       </clip>
  *       <cue id? at for ...overlay attrs>text</cue>       (caption tracks)
@@ -95,6 +95,7 @@ import {
   type TextPreset,
 } from './overlay.ts'
 import { EFFECT_PRESETS, type BlurRegion, type BlurRegionMode, type ClipEffect, type EffectPreset } from './effects.ts'
+import { CHROMA_KEY_DEFAULTS, normalizeHexColor, type ChromaKey } from './keying.ts'
 import { BLEND_MODES, isBlendMode, type BlendMode } from './blend.ts'
 import { isRestrictedFontFamily, projectFontError, projectFontIdOf } from './fonts.ts'
 import type { AudioEffect } from './audio-effects.ts'
@@ -268,9 +269,15 @@ export interface SourceRegion {
   line: number
 }
 
+export interface SourceKey {
+  attrs: Record<string, string>
+  line: number
+}
+
 export interface SourceEffect {
   attrs: Record<string, string>
   regions: SourceRegion[]
+  key?: SourceKey
   line: number
 }
 
@@ -433,6 +440,7 @@ const GAIN_ATTRS = new Set(['at', 'value'])
 const DUCKING_ATTRS = new Set(['source-track', 'threshold', 'reduction', 'attack', 'release', 'hold-time'])
 const EFFECT_ATTRS = new Set(['preset', 'brightness', 'contrast', 'saturation', 'hue', 'blur'])
 const REGION_ATTRS = new Set(['x', 'y', 'w', 'h', 'mode', 'strength'])
+const KEY_ATTRS = new Set(['color', 'similarity', 'softness', 'spill'])
 const AUDIO_EFFECT_ATTRS = new Set([
   'highpass',
   'lowpass',
@@ -607,7 +615,7 @@ export function parseTimelineSource(html: string): SourceParseResult {
         continue
       }
       if (
-        name === 'media' || name === 'shape' || name === 'keyframe' || name === 'region' || name === 'gain' ||
+        name === 'media' || name === 'shape' || name === 'keyframe' || name === 'region' || name === 'key' || name === 'gain' ||
         name === 'point' || name === 'mask-keyframe' || name === 'ducking' || name === 'audio-effect' || name === 'marker' ||
         name === 'take' || name === 'clip-marker' || name === 'generation'
       ) {
@@ -1023,6 +1031,22 @@ export function parseTimelineSource(html: string): SourceParseResult {
       }
       checkAttrs('region', tag.attrs, REGION_ATTRS, tag.line, issues)
       inEffect.regions.push({ attrs: tag.attrs, line: tag.line })
+      continue
+    }
+
+    if (name === 'key') {
+      if (!clip || !inEffect) {
+        issues.push({
+          severity: 'error',
+          code: 'key-outside-effect',
+          line: tag.line,
+          message: '<key> belongs inside <effect>…</effect>.',
+          example: '<effect><key color="#00ff00" similarity="0.25" softness="0.1" spill="0.5"/></effect>',
+        })
+        continue
+      }
+      checkAttrs('key', tag.attrs, KEY_ATTRS, tag.line, issues)
+      inEffect.key = { attrs: tag.attrs, line: tag.line }
       continue
     }
 
@@ -2203,6 +2227,38 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
             }
             if (regions.length > 0) grade.regions = regions
           }
+          if (node.effect.key) {
+            const ka = node.effect.key.attrs
+            const kline = node.effect.key.line
+            const kbefore = totalErrors
+            const color = ka.color === undefined ? null : normalizeHexColor(ka.color)
+            if (ka.color === undefined) {
+              add({
+                severity: 'error', code: 'key-color-required', line: kline,
+                message: '<key> needs color="…" (the screen colour).',
+                example: 'color="#00ff00"',
+              })
+            } else if (!color) {
+              add({
+                severity: 'error', code: 'bad-key-color', line: kline,
+                message: `key color "${ka.color}" is not a colour.`,
+                hint: 'Use #rrggbb or #rgb.',
+                example: 'color="#00ff00"',
+              })
+            }
+            const kSimilarity = numAttr(ka, 'similarity', kline, 0, 1)
+            const kSoftness = numAttr(ka, 'softness', kline, 0, 1)
+            const kSpill = numAttr(ka, 'spill', kline, 0, 1)
+            if (totalErrors === kbefore && color) {
+              const key: ChromaKey = {
+                color,
+                similarity: kSimilarity ?? CHROMA_KEY_DEFAULTS.similarity,
+                softness: kSoftness ?? CHROMA_KEY_DEFAULTS.softness,
+                spill: kSpill ?? CHROMA_KEY_DEFAULTS.spill,
+              }
+              grade.key = key
+            }
+          }
           if (Object.keys(grade).length > 0) effect = grade
         }
 
@@ -2774,11 +2830,16 @@ function printClip(clip: EditDocument['tracks'][number]['clips'][number], indent
     pushE('saturation', e.saturation !== undefined ? formatNumber(e.saturation) : undefined)
     pushE('hue', e.hue !== undefined ? formatNumber(e.hue) : undefined)
     pushE('blur', e.blur !== undefined ? formatNumber(e.blur) : undefined)
-    if (e.regions && e.regions.length > 0) {
+    if ((e.regions && e.regions.length > 0) || e.key) {
       childLines.push(`${indent}  <effect${ea.length > 0 ? ` ${ea.join(' ')}` : ''}>`)
-      for (const r of e.regions) {
+      for (const r of e.regions ?? []) {
         childLines.push(
           `${indent}    <region x="${formatNumber(r.x)}" y="${formatNumber(r.y)}" w="${formatNumber(r.w)}" h="${formatNumber(r.h)}" mode="${r.mode}" strength="${formatNumber(r.strength)}"/>`,
+        )
+      }
+      if (e.key) {
+        childLines.push(
+          `${indent}    <key color="${escapeAttr(e.key.color)}" similarity="${formatNumber(e.key.similarity)}" softness="${formatNumber(e.key.softness)}" spill="${formatNumber(e.key.spill)}"/>`,
         )
       }
       childLines.push(`${indent}  </effect>`)

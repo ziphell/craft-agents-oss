@@ -34,6 +34,7 @@ import {
   type TextStyle,
 } from './overlay.ts'
 import { effectFilter, resolveEffect, type BlurRegion, type ClipEffect } from './effects.ts'
+import { applyChromaKey } from './keying.ts'
 import { blendModeOperation } from './blend.ts'
 import type { RenderClip } from './render-clips.ts'
 
@@ -1592,17 +1593,19 @@ async function paintComposition(
     const masks = (clip.masks ?? []).map((mask) => maskAt(mask, local))
     const masksKeyframed = (clip.masks ?? []).some((mask) => (mask.keyframes?.length ?? 0) > 0)
     const regions = clip.effect?.regions ?? []
-    if (masks.length === 0 && regions.length === 0) {
+    const key = clip.effect?.key
+    if (masks.length === 0 && regions.length === 0 && !key) {
       paint(ctx)
     } else {
-      // Masking and regional blur both need the clip as its own layer: the picture is drawn
-      // whole, edited in place, and only then does the layer reach the frame.
+      // Masking, keying and regional blur all need the clip as its own layer: the picture is
+      // drawn whole, edited in place, and only then does the layer reach the frame.
       const scratch = scratchFor(canvas.width, canvas.height)
       if (!scratch) {
         paint(ctx)
       } else {
         scratch.layerCtx.clearRect(0, 0, canvas.width, canvas.height)
         paint(scratch.layerCtx)
+        if (key) applyChromaKey(scratch.layerCtx, key, canvas.width, canvas.height)
         applyRegions(scratch.layerCtx, regions, canvas.width, canvas.height)
         if (
           masks.length === 0 ||
