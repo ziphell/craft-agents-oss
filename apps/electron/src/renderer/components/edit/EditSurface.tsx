@@ -10037,9 +10037,6 @@ export function EditSurface({
                     </div>
                   )
                 })}
-                {track.clips.length === 0 ? (
-                  <div className="grid h-full place-items-center text-[12px] text-muted-foreground">{t('edit.empty')}</div>
-                ) : null}
               </div>
               )
             })}

@@ -87,7 +87,7 @@ export function PlayheadMarker({
   const time = React.useSyncExternalStore(playhead.subscribe, playhead.get)
   return (
     <div
-      className="group pointer-events-none absolute bottom-0 left-0 top-0 z-20 will-change-transform"
+      className="group pointer-events-none absolute bottom-0 left-0 top-0 z-20 w-0 will-change-transform"
       style={{ transform: `translate3d(calc(0.375rem + ${time * pxPerSecond}px), 0, 0)` }}
     >
       {/* The whole line is the grab surface, not just the 10px head: pressing it anywhere
@@ -96,7 +96,9 @@ export function PlayheadMarker({
         className="pointer-events-auto absolute bottom-0 left-0 top-0 w-2 -translate-x-1/2 cursor-grab active:cursor-grabbing"
         onPointerDown={onPointerDown}
       />
-      <div className="pointer-events-none absolute bottom-0 top-2.5 w-[2px] -translate-x-1/2 bg-foreground" />
+      <div className="pointer-events-none absolute bottom-0 left-0 top-2.5 w-[2px] -translate-x-1/2 bg-foreground" />
+      {/* The head is in flow and sticky so it stays on the ruler row while the tracks scroll
+          vertically; the line above still spans the whole stack. */}
       <div
         role="slider"
         aria-label={label}
@@ -104,7 +106,7 @@ export function PlayheadMarker({
         aria-valuemax={Math.round(total * 100) / 100}
         aria-valuenow={Math.round(time * 100) / 100}
         tabIndex={0}
-        className="pointer-events-auto absolute left-0 top-0 h-3.5 w-2.5 -translate-x-1/2 cursor-grab rounded-b-sm rounded-t-[2px] bg-foreground ring-1 ring-background/60 hover:brightness-110 active:cursor-grabbing"
+        className="pointer-events-auto sticky top-0 h-3.5 w-2.5 -translate-x-1/2 cursor-grab rounded-b-sm rounded-t-[2px] bg-foreground ring-1 ring-background/60 hover:brightness-110 active:cursor-grabbing"
         onPointerDown={onPointerDown}
       />
     </div>
