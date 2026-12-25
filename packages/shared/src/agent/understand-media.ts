@@ -71,16 +71,19 @@ export interface UnderstandFacts {
 }
 
 const DEFAULT_FRAMES = 4
+/** Overview ceiling when the caller names neither frames nor fps. */
 const MAX_FRAMES = 12
+/** Ceiling for an explicit frames request or an fps-derived count: dense enough for fast cuts. */
+const MAX_FRAMES_EXPLICIT = 24
 export const DEFAULT_UNDERSTAND_FRAMES = DEFAULT_FRAMES
-export const MAX_UNDERSTAND_FRAMES = MAX_FRAMES
-
+export const MAX_UNDERSTAND_FRAMES = MAX_FRAMES_EXPLICIT
 
 
 /**
  * Frames when the caller names none: one per 15 seconds, never fewer than four nor more than the
- * ceiling. A four-frame answer about a 20-minute meeting sees almost nothing, so the default grows
- * with the recording instead of staying fixed.
+ * overview ceiling. A four-frame answer about a 20-minute meeting sees almost nothing, so the
+ * default grows with the recording instead of staying fixed. An explicit `frames` or `fps` may go
+ * up to MAX_FRAMES_EXPLICIT.
  */
 function defaultFramesFor(durationMs: number): number {
   return Math.min(MAX_FRAMES, Math.max(DEFAULT_FRAMES, Math.ceil(durationMs / 1000 / 15)))
@@ -181,13 +184,13 @@ export function chooseUnderstandStrategy(
 export interface UnderstandMediaOptions {
   path: string
   prompt: string
-  /** `undefined` means four frames, growing to twelve with length, when there is a picture. */
+  /** `undefined` means four frames, growing to twelve with length, when there is a picture; explicit sends may go up to 24. */
   frames?: number
   /** `auto` by default; an explicit route is refused when its requirements are unmet. */
   mode?: UnderstandMode
-  /** How frames are picked. `auto` (the default) samples movement, falling back to an even spread. */
+  /** Fallback frame selection when no strong change window is measured. */
   sampling?: UnderstandSampling
-  /** With `timeline`: one frame every 1/fps seconds. Capped by `frames`. */
+  /** Frame density: one frame every 1/fps seconds (also the local change measurement rate). */
   fps?: number
   /** Start of the window to ask about, in seconds. Omitted means from the beginning. */
   from?: number
@@ -463,7 +466,7 @@ function recordingCacheKey(
   const stamp = fileStamp(options.path)
   if (stamp === undefined) return undefined
   return cacheDigest([
-    'understand/recording/v4',
+    'understand/recording/v5',
     options.sessionId,
     options.path,
     stamp,
@@ -1047,14 +1050,15 @@ async function prepareRecording(
   const explicitFps =
     options.fps === undefined ? undefined : Math.min(10, Math.max(0.1, options.fps))
   // Asking for `fps` over a short window should actually give that density — not the 4-frame
-  // default spread out coarser. Still capped at MAX_FRAMES, which the note below reports.
+  // default spread out coarser. Explicit requests may go above the 12-frame overview ceiling, up
+  // to MAX_FRAMES_EXPLICIT; the note below reports when even that cannot fit.
   const framesAtFps =
     explicitFps === undefined
       ? 0
-      : Math.min(MAX_FRAMES, Math.max(1, Math.floor((windowMs / 1000) * explicitFps) + 1))
+      : Math.min(MAX_FRAMES_EXPLICIT, Math.max(1, Math.floor((windowMs / 1000) * explicitFps) + 1))
   const frameCount = hasPicture
     ? Math.min(
-        MAX_FRAMES,
+        MAX_FRAMES_EXPLICIT,
         Math.max(0, options.frames ?? Math.max(defaultFramesFor(windowMs), framesAtFps)),
       )
     : 0
@@ -1294,7 +1298,8 @@ async function prepareRecording(
         if (requested > frameCount) {
           samplingNote =
             `requested ${rate}fps over ${durationText(windowMs)} is ${requested} frames, above this call's ` +
-            `ceiling of ${frameCount} (sampled ${raw.length}); narrow with from/to or raise frames for finer detail`
+            `ceiling of ${frameCount} (sampled ${raw.length}); narrow with from/to or raise frames ` +
+            `(up to ${MAX_FRAMES_EXPLICIT}) for finer detail`
         }
       }
 

@@ -22,25 +22,26 @@ import type { LlmQueryFn } from './llm-tool.ts';
  */
 const UnderstandToolShape = {
   path: z.union([z.string(), z.array(z.string()).max(20)]).optional().describe('What to read: one recording, a timeline (folder with index.tlml.html, that file, or a timeline_tool list id), one image, or up to 20 images. Relative paths count from the conversation folder; a recording, audio file or timeline is one per call. Omit on a follow-up that names a thread.'),
-  prompt: z.string().describe('The question to answer about the recording.'),
+  prompt: z.string().describe('The question to answer. Name the moment or detail you care about; to ask about one stretch, pass from/to instead of describing it in prose.'),
   thread: z.string().min(1).optional().describe('Handle of an earlier answer (the "— thread …" footer) to ask a follow-up about the same recording or images from that turn onward. Pass it when the new question needs the earlier context — the prior answer, or the media already read in that thread; pass an earlier handle to branch from that answer, leaving other branches unchanged. A thread replays the whole earlier conversation and can hit the request-size limit, so omit `thread` when the question needs none of it (repeat path instead). Omit path and the media options on a follow-up.'),
   mode: z.enum(['auto', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
     .describe('Name the route; omit for auto — the highest-fidelity route the settings allow.'),
   sampling: z.enum(['auto', 'changes', 'timeline']).optional()
     .describe(
-      'How frames are picked. auto (default): uniform on clips under a minute, movement-based above it. ' +
-        'changes: movement-only frame selection (not cut detection; may skip a slow drift). ' +
-        'timeline: uniform — pacing matters (sport, dance, animation) or the scene changes too slowly. ' +
-        'The opening and closing frames are always included.',
+      'Fallback frame selection when the local change measurement finds no strong window. ' +
+        'auto (default): uniform under a minute, movement-based above; ' +
+        'changes: movement-only (not cut detection; may skip a slow drift); ' +
+        'timeline: uniform. When change windows are measured, frames are placed there (start/peak/end) ' +
+        'plus even or fps filling. First and last frames are always included.',
     ),
   fps: z.number().min(0.1).max(10).optional()
-    .describe('With sampling=timeline: one frame every 1/fps seconds. Capped by `frames`.'),
+    .describe('Frame density 0.1–10: one frame every 1/fps seconds, also the local change measurement rate. Without `frames`, the ceiling grows to fit (up to 24). Best with sampling=timeline.'),
   from: z.number().min(0).optional()
-    .describe('Start of the window to ask about, in seconds from the start. Omit for the beginning.'),
+    .describe('Start of the window to ask about, in seconds from the start. Narrowing to a stretch is the cheapest way to get a detailed look; frame times stay on the recording clock.'),
   to: z.number().min(0).optional()
     .describe('End of the window, in seconds. Omit for the end.'),
-  frames: z.union([z.number().int().min(0).max(12), z.literal('off')]).optional()
-    .describe('How many frames to read: default 4, growing to 12 as the recording gets longer (max 12); "off" ignores the picture.'),
+  frames: z.union([z.number().int().min(0).max(24), z.literal('off')]).optional()
+    .describe('Frame ceiling: default 4, growing to 12 with length for an overview; explicit up to 24 for dense action or cuts; "off" ignores the picture. More frames cost more tokens.'),
   audio: z.boolean().optional().describe('false ignores the soundtrack.'),
 };
 

@@ -117,32 +117,53 @@ them again. Only the text is kept — masking still runs on every question.
   moment) or when the scene changes too slowly for `changes`. Static scenes produce near-duplicate
   frames, so it spends the ceiling on repetition.
 
-`fps` (0.1–10) sets the uniform rate: one frame every `1/fps` seconds. When `frames` is not named,
-the default ceiling grows enough to fit the requested rate (still capped at 12), so a 2s window at
-4fps gives a frame every 0.25s rather than the default four frames. It is a density request, not a
-promise — an explicit `frames` ceiling still applies, and the footer reports the actual frame
-times. When the requested rate would
-exceed the ceiling the footer says so (for example "requested 2fps over 30s is 60 frames, above this
-call's ceiling of 12"), so narrow with `from`/`to` or raise `frames`. The first and last frames of
-the recording are always kept.
+`sampling` is the **fallback**: when the local picture-change measurement below finds strong change
+windows, frames are placed on those windows (start, peak, end) plus even/`fps` filling regardless of
+this value; it decides how the rest is filled and how to sample when nothing strong was measured.
+
+`fps` (0.1–10) sets both the frame density — one frame every `1/fps` seconds — and the local
+measurement's sampling rate. When `frames` is not named, the default ceiling grows enough to fit the
+requested rate, up to 24, so a 2s window at 4fps gives a frame every 0.25s rather than the default
+four frames. It is a density request, not a promise — an explicit `frames` ceiling still applies,
+and the footer reports the actual frame times. When the requested rate would exceed the ceiling the
+footer says so (for example "requested 2fps over 30s is 60 frames, above this call's ceiling of 12"),
+so narrow with `from`/`to` or raise `frames` (up to 24). The first and last frames of the recording
+are always kept.
 
 Before sampling, `understand_tool` runs its own local picture-change measurement (the recording-layer
-measurement used by `recording_tool analyze`, without calling that tool). It places extra frames on
-the strongest change windows (peak and window edges) and fills the rest uniformly, then passes the
-numbers — `mad`, `hist`, `ssim`, `aligned`, `score` — to the model in the media context. The
-measurement values are context, not code-decided cut verdicts; the model decides what they mean
-together with the frames. When the measurement is unavailable it falls back silently to the selected
-sampling mode. The footer shows the strongest measured windows (`local picture-change measurement at
-… fps: strongest windows …`). `recording_tool analyze` remains available when the agent itself wants
-the classified JSON events.
+measurement used by `recording_tool analyze`, without calling that tool). It places frames on the
+strongest change windows (peak and window edges) and fills the rest evenly or at `fps`, then passes
+the numbers — `mad`, `hist`, `ssim`, `aligned`, `score` — to the model in the media context as
+evidence, not as cut verdicts: the model reads the frames near each window and decides whether it
+is a cut, a transition, or camera movement. When the measurement is unavailable it falls back
+silently to the selected sampling mode. The footer shows the strongest measured windows (`local
+picture-change measurement at … fps: strongest windows …`). `recording_tool analyze` remains
+available when the agent itself wants the classified JSON events.
+
+### Asking for a good answer
+
+- Start with the defaults for "what is this about". Then narrow: pass `from`/`to` for a specific
+  stretch and ask about that stretch, rather than one broad question over a long recording.
+- Dense action, many cuts or fast pacing: raise `frames` (12–24) or split the clip into windows.
+- Pacing-sensitive footage (sport, dance, animation): `sampling: "timeline"` and/or `fps` gives a
+  predictable grid instead of relying on movement.
+- "Did a cut happen, and when": `understand_tool` already hands the model the measured change
+  numbers and frames around them; if you want the numbers yourself first, call
+  `recording_tool analyze` (default 5 fps, `--from`/`--to`/`--fps` supported) and weigh them with
+  the frames.
 
 How many pictures:
 
-- `frames` is the ceiling (default grows with length: one frame per 15 seconds, never fewer than 4
-  nor more than 12). `"off"` means no picture at all.
+- `frames` is the ceiling. Left alone it grows with length: one frame per 15 seconds, never fewer
+  than 4 nor more than 12 — the cheap overview. An explicit `frames` may go up to 24 for dense
+  action, many cuts, or a fast-cut edit; `"off"` means no picture at all.
 - Fewer frames answer "what is this about" cheaply. More frames answer "what happened, in what
   order" — that is where a thin answer comes from.
-- A very long recording with `frames: 4` sees almost nothing. Raise it, or ask a narrower question.
+- A very long recording with `frames: 4` sees almost nothing. Raise it (up to 24), narrow with
+  `from`/`to`, or split the question into windows — a narrowed window at the same ceiling buys much
+  more detail per frame than inflating the whole clip.
+- The opening and closing frames are always kept, and frames on measured change windows are chosen
+  before the even fill.
 
 ## A window in time
 
@@ -158,10 +179,11 @@ are the window's own ends. An empty window is refused rather than answered.
 
 ## What it costs
 
-Frames are the cost driver: twelve full-resolution pictures are several times the tokens of four.
-The soundtrack is compressed automatically, at the highest bitrate that fits the provider's budget,
-so long recordings cost less audio quality rather than a refusal. If an answer about a long
-recording feels shallow, prefer more frames or a time-bounded question over a bigger `prompt`.
+Frames are the cost driver: twelve full-resolution pictures are several times the tokens of four,
+and the explicit ceiling of 24 costs accordingly. The soundtrack is compressed automatically, at
+the highest bitrate that fits the provider's budget, so long recordings cost less audio quality
+rather than a refusal. If an answer about a long recording feels shallow, prefer a time-bounded
+question (`from`/`to`) first, then more frames (up to 24), over a bigger `prompt`.
 
 ## When another door is the right one
 

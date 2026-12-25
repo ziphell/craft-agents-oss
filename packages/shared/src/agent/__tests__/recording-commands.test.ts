@@ -1805,6 +1805,63 @@ describe('understand_tool', () => {
     ])
   })
 
+  it('lets an explicit frames request go past the 12-frame overview ceiling', async () => {
+    const calls: Array<Record<string, unknown>> = []
+    const seen: OmniModelRequest[] = []
+    await understandMedia({
+      path: '/tmp/dense.mp4',
+      prompt: 'List every shot change.',
+      mode: 'frames',
+      frames: 18,
+      capabilities: CAPABILITIES,
+      fns: {
+        sampleVideo: (async (args: Record<string, unknown>) => {
+          calls.push(args)
+          if (args.probeOnly) {
+            return { durationMs: 30_000, viewport: { width: 768, height: 1344 }, truncated: false, frames: [] }
+          }
+          if (args.mode === 'analyze') {
+            return { durationMs: 30_000, viewport: { width: 768, height: 1344 }, truncated: false, frames: [] }
+          }
+          if (args.first === true && args.last === true) {
+            return {
+              durationMs: 30_000,
+              viewport: { width: 768, height: 1344 },
+              truncated: false,
+              frames: [
+                { offsetMs: 0, bytes: new Uint8Array([1]), path: null },
+                { offsetMs: 30_000, bytes: new Uint8Array([2]), path: null },
+              ],
+            }
+          }
+          const max = Number(args.maxFrames ?? 18)
+          return {
+            durationMs: 30_000,
+            viewport: { width: 768, height: 1344 },
+            truncated: false,
+            frames: Array.from({ length: max }, (_unused, i) => ({
+              offsetMs: i * 1_600,
+              bytes: new Uint8Array([i + 3]),
+              path: null,
+            })),
+          }
+        }) as BrowserPaneFns['sampleVideo'],
+        extractAudio: async () => {
+          throw new Error('no soundtrack')
+        },
+      },
+      ask: async (request) => {
+        seen.push(request)
+        return { ok: true, text: 'ok', model: 'omni-1' }
+      },
+    })
+
+    expect(calls.find((call) => call.mode === 'timeline' && !call.probeOnly && !call.first)).toMatchObject({
+      maxFrames: 18,
+    })
+    expect(seen[0]!.images).toHaveLength(18)
+  })
+
   it('measures picture change locally, puts frames on the change windows, and passes numbers (not cut labels)', async () => {
     const seen: OmniModelRequest[] = []
     const calls: Array<Record<string, unknown>> = []

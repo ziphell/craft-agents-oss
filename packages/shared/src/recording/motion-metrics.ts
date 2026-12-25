@@ -162,26 +162,39 @@ export function motionSsim(a: Float32Array, b: Float32Array, gw: number, gh: num
  * single shift that maps one frame onto the other, so its value stays close to 1.
  */
 export function motionAligned(a: Float32Array, b: Float32Array, gw: number, gh: number): number {
-  const clamp01 = (v: number) => (v < 0 ? 0 : v > 1 ? 1 : v)
-  const normalize = (g: Float32Array) => {
-    let mean = 0
-    for (let i = 0; i < g.length; i += 1) mean += g[i]!
-    mean /= Math.max(1, g.length)
-    let variance = 0
-    for (let i = 0; i < g.length; i += 1) {
-      const d = g[i]! - mean
-      variance += d * d
-    }
-    const sd = Math.sqrt(variance / Math.max(1, g.length)) || 1
-    const out = new Float32Array(g.length)
-    for (let i = 0; i < g.length; i += 1) out[i] = (g[i]! - mean) / sd
-    return out
+  // No nested function expressions here: this function is serialised into the decoding page via
+  // toString(), and a bundler that injects its own naming helper inside a function would leave the
+  // page script calling an undefined module-scope symbol.
+  const count = a.length
+  let meanA = 0
+  let meanB = 0
+  for (let i = 0; i < count; i += 1) {
+    meanA += a[i]!
+    meanB += b[i]!
   }
-  const na = normalize(a)
-  const nb = normalize(b)
+  meanA /= Math.max(1, count)
+  meanB /= Math.max(1, count)
+  let varianceA = 0
+  let varianceB = 0
+  for (let i = 0; i < count; i += 1) {
+    const da = a[i]! - meanA
+    const db = b[i]! - meanB
+    varianceA += da * da
+    varianceB += db * db
+  }
+  const sdA = Math.sqrt(varianceA / Math.max(1, count)) || 1
+  const sdB = Math.sqrt(varianceB / Math.max(1, count)) || 1
+  const na = new Float32Array(count)
+  const nb = new Float32Array(count)
   let rawSum = 0
-  for (let i = 0; i < na.length; i += 1) rawSum += Math.abs(na[i]! - nb[i]!)
-  const rawMad = rawSum / Math.max(1, na.length)
+  for (let i = 0; i < count; i += 1) {
+    const va = (a[i]! - meanA) / sdA
+    const vb = (b[i]! - meanB) / sdB
+    na[i] = va
+    nb[i] = vb
+    rawSum += Math.abs(va - vb)
+  }
+  const rawMad = rawSum / Math.max(1, count)
   if (rawMad < 0.02) return 1
   const cx = (gw - 1) / 2
   const cy = (gh - 1) / 2
@@ -211,9 +224,13 @@ export function motionAligned(a: Float32Array, b: Float32Array, gw: number, gh: 
         }
       }
     }
-    if (best <= rawMad * 0.25) return clamp01(best / rawMad)
+    if (best <= rawMad * 0.25) {
+      const ratio = best / rawMad
+      return ratio < 0 ? 0 : ratio > 1 ? 1 : ratio
+    }
   }
-  return clamp01(best / rawMad)
+  const ratio = best / rawMad
+  return ratio < 0 ? 0 : ratio > 1 ? 1 : ratio
 }
 
 export interface MotionSamplePlan {

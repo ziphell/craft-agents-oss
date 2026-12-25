@@ -598,12 +598,20 @@ export function summarizeMotionFacts(analysis: MotionAnalysis): string {
 export function describeMotionMeasurementsForPrompt(analysis: MotionAnalysis): string {
   const fps = round(analysis.sampleFps, 1)
   const lines = [
-    `Local picture-change measurements (sampled at ${fps} fps; values only, not a model judgement or a cut label):`,
+    `Local picture-change measurements (sampled at ${fps} fps; values only, not a model judgement or a cut label). ` +
+      'Timestamps are on the recording clock. Frames were placed around these windows (start, peak, end) ' +
+      'plus even or fps filling, so read the frames near a window before judging it.',
   ]
   if (!analysis.peaks.length) {
     lines.push('- No strong change window detected.')
   } else {
-    for (const event of analysis.peaks.slice(0, 6)) {
+    const strongest = analysis.peaks
+      .map((event, index) => ({ event, index }))
+      .sort((a, b) => b.event.score - a.event.score || a.event.tMs - b.event.tMs || a.index - b.index)
+      .slice(0, 6)
+      .sort((a, b) => a.event.tMs - b.event.tMs || a.index - b.index)
+      .map((item) => item.event)
+    for (const event of strongest) {
       const s = event.subScores
       lines.push(
         `- window ${seconds(event.windowMs[0])}–${seconds(event.windowMs[1])} (peak ${seconds(event.tMs)}): ` +
@@ -611,16 +619,17 @@ export function describeMotionMeasurementsForPrompt(analysis: MotionAnalysis): s
           `ssim ${s.ssim.toFixed(2)}, aligned ${s.aligned.toFixed(2)}`,
       )
     }
-    if (analysis.peaks.length > 6) {
-      lines.push(`- ${analysis.peaks.length - 6} weaker change windows omitted.`)
+    if (analysis.peaks.length > strongest.length) {
+      lines.push(`- ${analysis.peaks.length - strongest.length} weaker change windows omitted.`)
     }
   }
   lines.push(
-    'Metric guide: mad = luma change (higher = more pixels changed); hist = colour-distribution shift; ' +
-      'ssim = structural similarity (lower = more structural change); aligned = residual after the best ' +
-      'global pan/zoom alignment divided by the raw difference (low = coherent camera motion, high = ' +
-      'content mismatch). score combines mad/hist/ssim and is not a cut probability. Use these values ' +
-      'together with the frames to decide whether each window is a cut/transition or fast camera movement.',
+    'Metric guide: mad = mean luma difference (higher = more pixels changed); hist = colour-distribution shift; ' +
+      'ssim = structural similarity (lower = more structure changed); aligned = residual after the best global ' +
+      'pan/zoom alignment divided by the raw difference (low while structure stays = coherent camera motion; ' +
+      'near 1 = content mismatch). score combines mad/hist/ssim and is not a cut probability. Combine these ' +
+      'numbers with the frames: one sharp replacement step suggests a cut, several blended steps a transition, ' +
+      'and frames that still show the same scene under a pan/zoom camera movement.',
   )
   if (analysis.note) lines.push(`Note: ${analysis.note}.`)
   return lines.join('\n')
@@ -630,9 +639,11 @@ export function describeMotionMeasurementsForPrompt(analysis: MotionAnalysis): s
 export function summarizeMotionMeasurements(analysis: MotionAnalysis): string {
   const fps = round(analysis.sampleFps, 1)
   const strongest = analysis.peaks
-    .slice()
-    .sort((a, b) => b.score - a.score || a.tMs - b.tMs)
+    .map((event, index) => ({ event, index }))
+    .sort((a, b) => b.event.score - a.event.score || a.event.tMs - b.event.tMs || a.index - b.index)
     .slice(0, 3)
+    .sort((a, b) => a.event.tMs - b.event.tMs || a.index - b.index)
+    .map((item) => item.event)
   if (!strongest.length) {
     return `local picture-change measurement at ${fps} fps: no strong change window`
   }

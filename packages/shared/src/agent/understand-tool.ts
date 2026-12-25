@@ -45,15 +45,15 @@ export interface UnderstandRunOptions extends RecordingPathContext {
   thread?: string
   /** The question. */
   prompt: string
-  /** `undefined` means four frames when there is a picture; `'off'` ignores the picture. */
+  /** `undefined` means four frames when there is a picture; explicit values go up to 24; `'off'` ignores the picture. */
   frames?: number | 'off'
   /** `false` ignores the soundtrack. */
   audio?: boolean
   /** `auto` by default; an explicit route is refused when its requirements are unmet. */
   mode?: UnderstandMode
-  /** How frames are picked; `auto` samples movement, falling back to an even spread. */
+  /** Fallback frame selection when no strong change window is measured. */
   sampling?: UnderstandSampling
-  /** With `timeline`: one frame every 1/fps seconds. Capped by `frames`. */
+  /** Frame density: one frame every 1/fps seconds (also the local change measurement rate). */
   fps?: number
   /** Start of the window to ask about, in seconds. Omitted means from the beginning. */
   from?: number
