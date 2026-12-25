@@ -331,7 +331,9 @@ export async function renderExportJob(
 
   // The document's own length when the plan carried it: a hidden overlay's tail still occupies
   // the timeline, so the film keeps the duration the player shows (trailing black/silence).
-  const duration = Math.max(
+  // Use the same millisecond timebase as the timeline: a sliced range such as 5.6 - 4.6 must not
+  // carry binary float error into the frame count (that would add a trailing frame).
+  const rawDuration = Math.max(
     job.duration ?? 0,
     job.clips.reduce((end, clip) => Math.max(end, clip.start + clip.duration), 0),
     job.overlays.reduce((end, overlay) => Math.max(end, overlay.start + overlay.duration), 0),
@@ -340,6 +342,8 @@ export async function renderExportJob(
       0,
     ),
   )
+  const durationMs = Math.round(rawDuration * 1000)
+  const duration = durationMs / 1000
   if (duration <= 0) throw new Error('this cut has no duration')
   // Text is drawn only after every project font is loaded and proven to cover its glyphs; a
   // missing font or glyph fails the export instead of falling back to a system font.
@@ -824,7 +828,11 @@ export async function renderExportJob(
 
     // ── Picture: one frame per output moment ──────────────────────────────────────────────────
     // An audio-only job renders no frames at all; the loop below is simply empty.
-    const frames = audioOnly ? 0 : Math.max(1, Math.ceil(duration * job.fps))
+    // Range/output duration is half-open [0, duration): an exact frame boundary covers `n` frames,
+    // never `n + 1`; the epsilon is in frame units and only absorbs float error.
+    const frames = audioOnly
+      ? 0
+      : Math.max(1, Math.ceil((durationMs * job.fps) / 1000 - 1e-6))
 
     // ── Output: sound is submitted before the first frame, as OpenReel does ───────────────────
     const writable = new WritableStream<{ type: 'write'; data: Uint8Array; position: number }>({

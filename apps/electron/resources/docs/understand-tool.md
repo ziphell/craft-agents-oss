@@ -143,9 +143,11 @@ When the measurement is unavailable it falls back silently to the selected sampl
 
 When candidates exist, the answer is marked as preliminary: the body starts with
 `初步判断（未核验 / Preliminary, unverified）` and the structured block carries `preliminary: true`,
-`needsFollowUp: true`, `motionCandidates` and `followUps: [{from, to, fps, frames}]` — one window per
-candidate (peak ± 0.5s, 10 fps, 12 frames). A preliminary answer is not a final cut count; the
-candidate windows remain open until checked.
+`needsFollowUp: true`, `motionCandidates` and `followUps: [{fromMs, toMs, fps, frames}]` — one window
+per candidate (peak ± 0.5s, 10 fps, 12 frames). `followUps` uses the **same shape and milliseconds**
+as `suggestedFollowUp`; `understand_tool` itself takes seconds, so pass `from = fromMs / 1000` and
+`to = toMs / 1000` (e.g. `fromMs 4600, toMs 5600` → `from 4.6, to 5.6`). A preliminary answer is not
+a final cut count; the candidate windows remain open until checked.
 
 The footer shows the strongest candidate windows (`local picture-change measurement at … fps:
 candidate windows (verify with frames) …`). `recording_tool analyze` remains available when the
@@ -174,11 +176,11 @@ verdicts. A top-level `note` repeats that.
    can be wrong (a real transition can be labelled motion, and a fast move can be labelled
    transition). `hintCuts` is just the cut-like subset of those hints.
 2. For a strong candidate (for example `score >= 0.5`, or a window you care about), a closer look
-   is `understand_tool` on that window — e.g. `from = window start - 0.3s`,
-   `to = window end + 0.3s`, `fps = 10`, `frames = 12` — asking for a frame-by-frame description
-   followed by a comparison such as: "H1: edit — cut/dissolve/content replacement vs H2: same-space
-   geometry continues (camera movement); give a conclusion with evidence from each frame." For a
-   wide window (> ~1.5s), smaller windows usually read better.
+   is `understand_tool` on that window — e.g. take `suggestedFollowUp`/`followUps` (milliseconds),
+   pass `from = fromMs / 1000`, `to = toMs / 1000`, `fps = 10`, `frames = 12`, and ask for a
+   frame-by-frame description followed by a comparison such as: "H1: edit — cut/dissolve/content
+   replacement vs H2: same-space geometry continues (camera movement); give a conclusion with
+   evidence from each frame." For a wide window (> ~1.5s), smaller windows usually read better.
 3. While any candidate is unchecked, treat an `understand_tool` answer with `preliminary: true` /
    `needsFollowUp: true` as a preliminary reading, not a final count. After checking the windows,
    you can answer with the evidence per window ("cuts at …; the remaining windows look like camera
@@ -199,15 +201,25 @@ How many pictures:
 
 ## A window in time
 
-`from` and `to` (seconds from the start) ask about one stretch instead of the whole recording: a
-three-minute segment of a two-hour meeting, a pass at 12:30, the last minute of a demo. Either end
-may be omitted. The cut happens locally — frames are sampled only inside the window, the soundtrack
-is sliced from the extracted PCM, and speech recognition gets the window as its own file — so the
-provider sees exactly that stretch, and its length is what the provider's audio ceiling is checked
-against. Everything keeps the recording's clock: frame times are absolute, and the attached
-soundtrack — though the file itself starts at 0 — is described to the model as beginning at `from`,
-so "at 2:14" means the same thing inside the call as in the question. The opening and closing frames
-are the window's own ends. An empty window is refused rather than answered.
+`from` and `to` (seconds from the start, decimals accepted) ask about one stretch instead of the
+whole recording: a three-minute segment of a two-hour meeting, a pass at 12:30, the last minute of
+a demo. Either end may be omitted. The cut happens locally — frames are sampled only inside the
+window, the soundtrack is sliced from the extracted PCM, and speech recognition gets the window as
+its own file — so the provider sees exactly that stretch, and its length is what the provider's
+audio ceiling is checked against. Everything keeps the recording's clock: frame times are absolute,
+and the attached soundtrack — though the file itself starts at 0 — is described to the model as
+beginning at `from`, so "at 2:14" means the same thing inside the call as in the question. The
+opening and closing frames are the window's own ends. An empty window is refused rather than
+answered.
+
+**Window convention:** an inspection window (`understand_tool` `from`/`to`, and
+`recording_tool analyze` `--from/--to`) is **closed `[from, to]`** — both boundary moments are
+included, because the tail/end frame is often the evidence you need (a cut at the end of a shot, a
+gesture finishing, a held last frame). For example a 4s analysis window at 5 fps yields 21 samples
+(0s … 4s), not 20. That is different from a clip/export segment, whose range is half-open
+`[start, end)` so that the next clip owns the boundary frame. Seconds are converted once to
+integer milliseconds; sample counts and timestamps are computed on that millisecond timebase, so
+decimal input like `4.6` does not add float-error frames.
 
 ## What it costs
 

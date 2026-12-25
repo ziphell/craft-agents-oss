@@ -3148,8 +3148,8 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       result = await analyzeTimelineMotion({
         render,
         document: doc,
-        fromMs: from * 1000,
-        toMs: to * 1000,
+        fromMs: Math.round(from * 1000),
+        toMs: Math.round(to * 1000),
         fps,
         maxSamples,
         maxEdge,

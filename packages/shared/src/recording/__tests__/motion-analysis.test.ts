@@ -121,8 +121,8 @@ describe('classifyMotion', () => {
     expect(block.followUps).toHaveLength(2)
     expect(block.followUps[0]!.fps).toBe(10)
     expect(block.followUps[0]!.frames).toBe(12)
-    expect(block.followUps[0]!.from).toBeLessThanOrEqual(cut.peakMs / 1000)
-    expect(block.followUps[0]!.to).toBeGreaterThanOrEqual(cut.peakMs / 1000)
+    expect(block.followUps[0]!.fromMs).toBeLessThanOrEqual(cut.peakMs)
+    expect(block.followUps[0]!.toMs).toBeGreaterThanOrEqual(cut.peakMs)
 
     const cutSeconds = `${(cut.tMs / 1000).toFixed(2)}s`
     const prompt = describeMotionForPrompt(analysis)

@@ -194,20 +194,14 @@ export interface UnderstandMotionCandidate {
   hintOnly: true
 }
 
-export interface UnderstandMotionFollowUp {
-  from: number
-  to: number
-  fps: number
-  frames: number
-}
-
 export interface UnderstandMotionCandidates {
   /** True when the answer is a preliminary reading that still needs window checks. */
   preliminary: true
   needsFollowUp: true
   note: string
   motionCandidates: UnderstandMotionCandidate[]
-  followUps: UnderstandMotionFollowUp[]
+  /** Same shape/units as `suggestedFollowUp` (milliseconds); divide by 1000 for understand from/to seconds. */
+  followUps: MotionFollowUp[]
   omittedCandidates?: number
 }
 
@@ -237,9 +231,9 @@ export function summarizeMotionCandidatesForUnderstand(
     heuristicType: event.heuristicType,
     hintOnly: true,
   }))
-  const followUps: UnderstandMotionFollowUp[] = ordered.map((event) => ({
-    from: Math.round(event.suggestedFollowUp.fromMs) / 1000,
-    to: Math.round(event.suggestedFollowUp.toMs) / 1000,
+  const followUps: MotionFollowUp[] = ordered.map((event) => ({
+    fromMs: Math.round(event.suggestedFollowUp.fromMs),
+    toMs: Math.round(event.suggestedFollowUp.toMs),
     fps: event.suggestedFollowUp.fps,
     frames: event.suggestedFollowUp.frames,
   }))

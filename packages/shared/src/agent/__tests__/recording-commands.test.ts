@@ -1947,7 +1947,7 @@ describe('understand_tool', () => {
     expect(result.output).toContain('"preliminary":true')
     expect(result.output).toContain('"needsFollowUp":true')
     expect(result.output).toContain('"followUps"')
-    expect(result.output).toContain('"from":4.6')
+    expect(result.output).toContain('"fromMs":4600')
     expect(result.output).toContain('初步判断（未核验')
   })
 })
