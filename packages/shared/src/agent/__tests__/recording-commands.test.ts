@@ -82,6 +82,9 @@ function sampleAnalysis(): MotionAnalysis {
     note: 'candidates are measured change windows, not final cut verdicts; verify each window with frames',
     peaks: [cut, motion],
     hintCuts: [cut],
+    colorTimeline: [{ tMs: 5_100, r: 120, g: 100, b: 90, brightness: 0.42 }],
+    changeTimeline: [{ tMs: 5_100, score: 0.72, mad: 0.1, hist: 0.53, ssim: 0.4, aligned: 0.85 }],
+    audioEnergyTimeline: [],
   }
 }
 
@@ -428,6 +431,11 @@ describe('recording_tool commands', () => {
     expect(parsed.hintCuts[0]!.needsVerification).toBe(true)
     expect(parsed.note).toContain('not final cut verdicts')
     expect(parsed.peaks.map((peak) => peak.heuristicType)).toEqual(['transition', 'fast_camera_move'])
+    expect(parsed.colorTimeline).toHaveLength(1)
+    expect(parsed.colorTimeline[0]).toMatchObject({ tMs: 5_100, r: 120, g: 100, b: 90 })
+    expect(parsed.changeTimeline).toHaveLength(1)
+    expect(parsed.changeTimeline[0]).toMatchObject({ tMs: 5_100, score: 0.72 })
+    expect(parsed.audioEnergyTimeline).toEqual([])
   })
 
   it('analyze defaults to 5 fps (0.2s per sample), a 256px edge and the whole recording', async () => {
@@ -442,6 +450,22 @@ describe('recording_tool commands', () => {
     expect(seen[0]).toMatchObject({ mode: 'analyze', everyMs: 200, maxEdge: 256, fromMs: 0 })
     expect(seen[0]!.toMs).toBeUndefined()
     expect(seen[0]!.maxFrames).toBe(600)
+  })
+
+  it('analyze includes colour/change timelines and a best-effort audio energy envelope', async () => {
+    const fns = stubFns(
+      async () => ({ durationMs: 2_000, truncated: false, frames: [], analysis: sampleAnalysis() }),
+      async ({ out }) => {
+        writeTinyWav(out, 2)
+        return { path: out, durationMs: 2_000, sampleRate: 16_000, byteLength: 64_044 }
+      },
+    )
+    const result = await run('analyze demo.mp4', fns)
+    const parsed = JSON.parse(result.output) as MotionAnalysis
+    expect(parsed.colorTimeline.length).toBeGreaterThan(0)
+    expect(parsed.changeTimeline.length).toBeGreaterThan(0)
+    expect(parsed.audioEnergyTimeline.length).toBeGreaterThan(0)
+    expect(parsed.audioEnergyTimeline.every((point) => point.rms > 0 && point.rms <= 1)).toBe(true)
   })
 
   it('analyze accepts hour-long windows and fractional fps', async () => {

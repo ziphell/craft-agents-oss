@@ -25,6 +25,8 @@ export interface MotionFeatures {
   gray: Uint8Array
   /** Mean luma, 0..1. */
   brightness: number
+  /** Mean RGB of the frame, 0..255 — compact colour signal for the timeline. */
+  rgb: [number, number, number]
   /** 128-bin HSV histogram, normalised. */
   hist: Float64Array
   /** Luma averaged into the `gw × gh` grid. */
@@ -42,12 +44,24 @@ export function motionFeatures(
   const total = width * height
   const gray = new Uint8Array(total)
   let brightSum = 0
+  let redSum = 0
+  let greenSum = 0
+  let blueSum = 0
   for (let i = 0, p = 0; i < total; i += 1, p += 4) {
-    const g = (pixels[p]! * 77 + pixels[p + 1]! * 150 + pixels[p + 2]! * 29) >> 8
+    const rp = pixels[p]!
+    const gp = pixels[p + 1]!
+    const bp = pixels[p + 2]!
+    const g = (rp * 77 + gp * 150 + bp * 29) >> 8
     gray[i] = g
     brightSum += g
+    redSum += rp
+    greenSum += gp
+    blueSum += bp
   }
   const brightness = total ? brightSum / (255 * total) : 0
+  const rgb: [number, number, number] = total
+    ? [Math.round(redSum / total), Math.round(greenSum / total), Math.round(blueSum / total)]
+    : [0, 0, 0]
 
   const hist = new Float64Array(128)
   let counted = 0
@@ -90,7 +104,7 @@ export function motionFeatures(
     }
   }
   for (let i = 0; i < luma.length; i += 1) if (counts[i]! > 0) luma[i]! /= counts[i]!
-  return { gray, brightness, hist, luma }
+  return { gray, brightness, rgb, hist, luma }
 }
 
 /** Mean absolute luma difference, 0..1. */

@@ -5,6 +5,9 @@
  * Changing a file (trim / split / compress / crop / mute / extract-audio) belongs to `video_tool`.
  */
 
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readFileSync, unlinkSync } from 'node:fs'
 import {
   type BrowserCommandImage,
   type BrowserCommandResult,
@@ -20,7 +23,9 @@ import {
   MOTION_ANALYSIS_DEFAULT_FPS,
   MOTION_ANALYSIS_DEFAULT_MAX_EDGE,
   MOTION_ANALYSIS_DEFAULT_MAX_SAMPLES,
+  type MotionAudioPoint,
 } from '../recording/motion-analysis.ts'
+import { readWavPcm, sliceWavPcm } from '../media/mp3.ts'
 import { resolveMediaPath } from './media-paths.ts'
 import { durationText } from './media-util.ts'
 import { understandCapabilities } from '../media/workspace-model.ts'
@@ -97,6 +102,62 @@ function optionalDurationOption(parts: string[], flag: string): number | undefin
   return parts.includes(flag) ? durationOption(parts, flag, 0) : undefined
 }
 
+/** At most this many RMS points on the audio energy timeline (≈0.25s buckets for a 30s clip). */
+const AUDIO_TIMELINE_MAX_POINTS = 120
+
+/**
+ * Audio RMS envelope over `[fromMs, toMs]`, best-effort: an unreadable or silent file simply
+ * leaves the array empty. Decoding is the same Chromium audio extractor `understand_tool` uses;
+ * no external tool is involved.
+ */
+async function audioEnergyTimeline(
+  fns: Pick<BrowserCommandContextFns, 'extractAudio'>,
+  path: string,
+  fromMs: number,
+  toMs: number,
+): Promise<MotionAudioPoint[]> {
+  const out = join(tmpdir(), `craft-analyze-${process.pid}-${Date.now()}.wav`)
+  try {
+    await fns.extractAudio({ path, out })
+    const pcm = sliceWavPcm(readWavPcm(readFileSync(out)), fromMs, toMs)
+    const channels = pcm.channels
+    const frames = channels[0]?.length ?? 0
+    if (!channels.length || frames <= 0 || pcm.sampleRate <= 0) return []
+    const durationMs = (frames / pcm.sampleRate) * 1000
+    const bucketMs = Math.max(100, Math.ceil(durationMs / AUDIO_TIMELINE_MAX_POINTS))
+    const step = Math.max(1, Math.round((pcm.sampleRate * bucketMs) / 1000))
+    const points: MotionAudioPoint[] = []
+    for (let start = 0; start < frames && points.length < AUDIO_TIMELINE_MAX_POINTS; start += step) {
+      const end = Math.min(frames, start + step)
+      let sum = 0
+      let count = 0
+      for (const data of channels) {
+        for (let i = start; i < end; i += 1) {
+          const value = data[i]!
+          sum += value * value
+          count += 1
+        }
+      }
+      const rms = count ? Math.sqrt(sum / count) : 0
+      points.push({
+        tMs: Math.round(fromMs + (start / pcm.sampleRate) * 1000),
+        rms: Math.round(Math.min(1, rms) * 10000) / 10000,
+      })
+    }
+    return points
+  } catch {
+    return []
+  } finally {
+    try {
+      unlinkSync(out)
+    } catch {
+      // A missing temp file is normal when the extractor failed before writing.
+    }
+  }
+}
+
+type BrowserCommandContextFns = ToolCommandContext['fns']
+
 /**
  * A window bound for `analyze`: recordings can be hours long, so the ten-minute ceiling
  * `durationOption` applies to sampling intervals would truncate the window. Accepts `h` too.
@@ -141,7 +202,10 @@ export function getRecordingToolHelp(): string {
     '  analyze <path> [--from <dur>] [--to <dur>] [--fps <n>] [--max-edge <n>] [--threshold <r>] [--max <n>]',
     '        measure picture change locally and print JSON candidate windows. First-class fields: windowMs,',
     '        peakMs, score, needsVerification, suggestedFollowUp; heuristicType/hintOnly (and hintCuts) are',
-    '        hints only, not verdicts — inspect frames to judge a window. No model.',
+    '        hints only, not verdicts — inspect frames to judge a window. No model. The JSON also carries data',
+    '        timelines (numbers, no rendered barcode image): colorTimeline [{tMs,r,g,b,brightness}] and',
+    '        changeTimeline [{tMs,score,mad,hist,ssim,aligned}] (≤60 buckets each), plus audioEnergyTimeline',
+    '        [{tMs,rms}] (≤120 points, best-effort — [] when there is no sound or it cannot be decoded).',
     '',
     'Extracting or removing sound belongs to video_tool (extract-audio / mute).',
     '',
@@ -424,6 +488,7 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
     }
 
     const toMs = analyzeWindowOption(parts, '--to')
+    const fromMs = analyzeWindowOption(parts, '--from') ?? 0
     const threshold = thresholdOption(parts)
     const analysis = await analyzeMotion(fns, {
       path: resolveInput(path),
@@ -431,12 +496,19 @@ export async function runRecordingCommand(ctx: ToolCommandContext): Promise<Brow
       maxSamples: numberOption(parts, '--max', MOTION_ANALYSIS_DEFAULT_MAX_SAMPLES, 10, 1000),
       maxEdge: numberOption(parts, '--max-edge', MOTION_ANALYSIS_DEFAULT_MAX_EDGE, 64, 1024),
       ...(threshold !== undefined ? { threshold } : {}),
-      fromMs: analyzeWindowOption(parts, '--from') ?? 0,
+      fromMs,
       ...(toMs !== undefined ? { toMs } : {}),
     })
     if (!analysis) {
       throw new Error('This decoder did not return picture-change measurements.')
     }
+    // Audio is best-effort and never fails the analysis: no soundtrack → empty timeline.
+    analysis.audioEnergyTimeline = await audioEnergyTimeline(
+      fns,
+      resolveInput(path),
+      fromMs,
+      toMs ?? analysis.durationMs,
+    )
     return { output: JSON.stringify(analysis, null, 2), appendReleaseHint: false }
   }
 

@@ -325,7 +325,7 @@ export function buildSamplerScript(url: string, options: VideoSampleOptions): st
       const pixels = context.getImageData(0, 0, canvasWidth, canvasHeight).data
       const feature = motionFeatures(pixels, canvasWidth, canvasHeight, gw, gh)
       const tMs = Math.round(video.currentTime * 1000)
-      samples.push({ tMs, brightness: round4(feature.brightness) })
+      samples.push({ tMs, brightness: round4(feature.brightness), rgb: feature.rgb })
       if (prev) {
         steps.push({
           fromMs: prevMs,

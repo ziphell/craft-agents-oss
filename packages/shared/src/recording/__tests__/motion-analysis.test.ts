@@ -112,6 +112,11 @@ describe('classifyMotion', () => {
     expect(motion[0]!.tMs).toBeLessThanOrEqual(12_300)
     expect(analysis.hintCuts.some((event) => Math.abs(event.tMs - motion[0]!.tMs) < 1_000)).toBe(false)
     expect(analysis.peaks).toHaveLength(2)
+    expect(analysis.colorTimeline.length).toBeGreaterThan(0)
+    expect(analysis.colorTimeline.length).toBeLessThanOrEqual(60)
+    expect(analysis.changeTimeline.length).toBeGreaterThan(0)
+    expect(analysis.changeTimeline.length).toBeLessThanOrEqual(60)
+    expect(analysis.audioEnergyTimeline).toEqual([])
 
     const block = summarizeMotionCandidatesForUnderstand(analysis)!
     expect(block.preliminary).toBe(true)

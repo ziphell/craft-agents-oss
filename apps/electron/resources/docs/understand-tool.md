@@ -156,6 +156,14 @@ agent itself wants the full JSON. Its first-class measured fields are `windowMs`
 `hintOnly` (and the convenience list `hintCuts`) are **heuristic hints only and can be wrong** — not
 verdicts. A top-level `note` repeats that.
 
+The analyze JSON also carries three compact **data timelines** (numbers for a model to read — no
+rendered barcode image, no ffmpeg): `colorTimeline` (`{tMs, r, g, b, brightness}`, mean frame
+colour/rgb 0–255 in ≤60 buckets), `changeTimeline` (`{tMs, score, mad, hist, ssim, aligned}`, the
+strongest change step per bucket in ≤60 buckets) and `audioEnergyTimeline` (`{tMs, rms}`, RMS 0..1
+in ≤120 points, best-effort — `[]` on a silent or undecodable track). They show colour shifts,
+quiet stretches and energy spikes alongside the candidate windows, e.g. a flash or an explosion
+can be spotted from a jump in `changeTimeline`/`audioEnergyTimeline`.
+
 ### Asking for a good answer
 
 - Start with the defaults for "what is this about". Then narrow: pass `from`/`to` for a specific

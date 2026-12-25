@@ -106,7 +106,7 @@ export function createTimelineMotionMeasurer(
       }
       const feature = motionFeatures(pixels, width, height, gw, gh)
       const at = Math.round(tMs)
-      samples.push({ tMs: at, brightness: round4(feature.brightness) })
+      samples.push({ tMs: at, brightness: round4(feature.brightness), rgb: feature.rgb })
       if (prev) {
         steps.push({
           fromMs: prevMs,

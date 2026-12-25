@@ -79,6 +79,33 @@ export interface MotionSample {
   tMs: number
   /** Mean luma, 0..1 — what tells a flash from a change of scene. */
   brightness: number
+  /** Mean RGB (0..255) when the decoder reports colour. */
+  rgb?: [number, number, number]
+}
+
+/** Coarse colour signal over time (barcode data, not a picture). */
+export interface MotionColorPoint {
+  tMs: number
+  r: number
+  g: number
+  b: number
+  brightness: number
+}
+
+/** Coarse picture-change curve over time. */
+export interface MotionChangePoint {
+  tMs: number
+  score: number
+  mad: number
+  hist: number
+  ssim: number
+  aligned: number
+}
+
+/** Audio RMS envelope aligned to the recording clock; empty when there is no soundtrack. */
+export interface MotionAudioPoint {
+  tMs: number
+  rms: number
 }
 
 /** How much the picture changed between two consecutive samples. */
@@ -176,6 +203,12 @@ export interface MotionAnalysis {
   peaks: MotionEvent[]
   /** Cut-like heuristic hints (`heuristicType` hard_cut/transition), in time order — still hints. */
   hintCuts: MotionEvent[]
+  /** Coarse colour signal over time (at most 60 buckets) — the data behind a colour barcode. */
+  colorTimeline: MotionColorPoint[]
+  /** Coarse picture-change curve over time (at most 60 buckets, strongest step per bucket). */
+  changeTimeline: MotionChangePoint[]
+  /** Audio RMS envelope aligned to the recording clock; empty when unavailable/no audio. */
+  audioEnergyTimeline: MotionAudioPoint[]
   /** Why the measurement is coarser than asked / too short, when that happened. */
   samplingNote?: string
 }
@@ -456,6 +489,73 @@ function classifyRun(raw: RawMotionAnalysis, run: RunFacts): MotionEvent | null 
   }
 }
 
+const TIMELINE_MAX_POINTS = 60
+
+function buildColorTimeline(samples: MotionSample[]): MotionColorPoint[] {
+  if (!samples.length) return []
+  const buckets = Math.min(TIMELINE_MAX_POINTS, samples.length)
+  const points: MotionColorPoint[] = []
+  for (let bucket = 0; bucket < buckets; bucket += 1) {
+    const from = Math.floor((bucket * samples.length) / buckets)
+    const to = Math.max(from + 1, Math.floor(((bucket + 1) * samples.length) / buckets))
+    let tSum = 0
+    let rSum = 0
+    let gSum = 0
+    let bSum = 0
+    let brightnessSum = 0
+    let count = 0
+    for (let i = from; i < to && i < samples.length; i += 1) {
+      const sample = samples[i]!
+      const gray = Math.round(sample.brightness * 255)
+      const rgb = sample.rgb ?? [gray, gray, gray]
+      tSum += sample.tMs
+      rSum += rgb[0]
+      gSum += rgb[1]
+      bSum += rgb[2]
+      brightnessSum += sample.brightness
+      count += 1
+    }
+    if (!count) continue
+    points.push({
+      tMs: Math.round(tSum / count),
+      r: Math.round(rSum / count),
+      g: Math.round(gSum / count),
+      b: Math.round(bSum / count),
+      brightness: round(brightnessSum / count, 3),
+    })
+  }
+  return points
+}
+
+function buildChangeTimeline(steps: MotionStep[]): MotionChangePoint[] {
+  if (!steps.length) return []
+  const scores = steps.map(stepScore)
+  const buckets = Math.min(TIMELINE_MAX_POINTS, steps.length)
+  const points: MotionChangePoint[] = []
+  for (let bucket = 0; bucket < buckets; bucket += 1) {
+    const from = Math.floor((bucket * steps.length) / buckets)
+    const to = Math.max(from + 1, Math.floor(((bucket + 1) * steps.length) / buckets))
+    let best = from
+    let bestScore = scores[from]!
+    for (let i = from + 1; i < to && i < steps.length; i += 1) {
+      if (scores[i]! > bestScore) {
+        best = i
+        bestScore = scores[i]!
+      }
+    }
+    const step = steps[best]!
+    points.push({
+      tMs: Math.round((step.fromMs + step.toMs) / 2),
+      score: round(bestScore, 3),
+      mad: round(step.mad, 3),
+      hist: round(step.hist, 3),
+      ssim: round(step.ssim, 3),
+      aligned: round(step.aligned, 3),
+    })
+  }
+  return points
+}
+
 /**
  * Turn per-pair measurements into classified events.
  *
@@ -571,6 +671,9 @@ export function classifyMotion(raw: RawMotionAnalysis): MotionAnalysis {
     note: MOTION_CANDIDATE_NOTE,
     peaks,
     hintCuts: peaks.filter((event) => isCutHint(event)),
+    colorTimeline: buildColorTimeline(raw.samples),
+    changeTimeline: buildChangeTimeline(steps),
+    audioEnergyTimeline: [],
     ...(samplingNote ? { samplingNote } : {}),
   }
 }
