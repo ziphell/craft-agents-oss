@@ -118,8 +118,10 @@ describe('the sampler script', () => {
     })
 
     expect(sampled.frames).toEqual([])
-    expect(sampled.analysis?.cuts).toHaveLength(1)
-    expect(sampled.analysis?.cuts[0]!.type).toBe('hard_cut')
+    expect(sampled.analysis?.candidateCuts).toHaveLength(1)
+    expect(sampled.analysis?.candidateCuts[0]!.type).toBe('hard_cut')
+    expect(sampled.analysis?.candidateCuts[0]!.cutCandidate).toBe(true)
+    expect(sampled.analysis?.peaks[0]!.needsVerification).toBe(true)
     expect(sampled.analysis?.peaks[0]!.type).toBe('hard_cut')
   })
 })

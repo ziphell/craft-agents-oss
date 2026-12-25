@@ -3,17 +3,19 @@
  *
  * A model looking at a handful of frames guesses where a cut is from what the pictures show; on
  * fast camera moves and designed transitions that guess flips between calls. These numbers are
- * computed from every sampled frame, never asked of a model, so a cut is a measurement rather than
- * an opinion. Only the comparison is here: the page decodes frames and reports per-pair metrics
- * (`RawMotionAnalysis`), this module turns them into classified events.
+ * computed from every sampled frame, never asked of a model, so change windows are measured rather
+ * than guessed. The output is explicitly **candidate windows** — every event carries
+ * `needsVerification` and a `suggestedFollowUp`; only checking the frames on a window makes it a
+ * final cut verdict. Only the comparison is here: the page decodes frames and reports per-pair
+ * metrics (`RawMotionAnalysis`), this module turns them into candidate events.
  *
- * Four kinds of change are told apart by what they do to the picture:
+ * Four kinds of change are told apart as hints by what they do to the picture:
  *
  * - `hard_cut` — one frame-to-frame jump, with strong colour/structure change and quiet neighbours.
  * - `transition` — a change spread over several frames (a dissolve, wipe, match-move): moderate
  *   steps, large cumulative colour drift.
  * - `fast_camera_move` — a lot of pixel motion with the scene's colours and structure continuing
- *   (a whip pan, a dolly through a door): a motion peak, not a cut.
+ *   (a whip pan, a dolly through a door): a motion candidate, not a cut.
  * - `flash` — brightness spikes and returns to the same picture: not a cut.
  */
 
@@ -115,10 +117,36 @@ export interface MotionSubScores {
   aligned: number
 }
 
-/** One detected moment of picture change. */
+/** Top-level wording: every reported window is a measured candidate, never a final cut verdict. */
+export const MOTION_CANDIDATE_NOTE =
+  'candidates are measured change windows, not final cut verdicts; verify each window with frames ' +
+  '(e.g. understand_tool from/to at 8-10 fps) before concluding'
+
+/** How a caller re-inspects one candidate window: peak ±0.5s at 10 fps, at most 12 frames. */
+export const MOTION_FOLLOWUP_HALF_MS = 500
+export const MOTION_FOLLOWUP_FPS = 10
+export const MOTION_FOLLOWUP_FRAMES = 12
+
+export interface MotionFollowUp {
+  fromMs: number
+  toMs: number
+  fps: number
+  frames: number
+}
+
+function followUpFor(peakMs: number, durationMs: number): MotionFollowUp {
+  const end = Math.max(0, durationMs)
+  const fromMs = Math.max(0, Math.min(end, Math.round(peakMs - MOTION_FOLLOWUP_HALF_MS)))
+  const toMs = Math.max(fromMs, Math.min(end, Math.round(peakMs + MOTION_FOLLOWUP_HALF_MS)))
+  return { fromMs, toMs, fps: MOTION_FOLLOWUP_FPS, frames: MOTION_FOLLOWUP_FRAMES }
+}
+
+/** One detected moment of picture change — a candidate window, not a verdict. */
 export interface MotionEvent {
-  /** Where the change is centred, ms on the recording's clock. */
+  /** Anchor used for ordering/planning — the strongest step's midpoint, ms. */
   tMs: number
+  /** Midpoint of the strongest step, ms — use this to locate the moment; `windowMs` is the check window. */
+  peakMs: number
   type: MotionEventType
   score: number
   confidence: number
@@ -126,8 +154,12 @@ export interface MotionEvent {
   subScores: MotionSubScores
   /** Start and end of the stretch the change spans, ms. */
   windowMs: [number, number]
-  /** True for `hard_cut` / `transition` — an actual cut; false for motion or flash. */
-  isCut: boolean
+  /** Heuristic candidate hint (`hard_cut` / `transition`); false for motion or flash. Not a verdict. */
+  cutCandidate: boolean
+  /** Always true: check the frames around `windowMs` before calling this a cut. */
+  needsVerification: boolean
+  /** Ready-to-use window for a follow-up `understand_tool` call. */
+  suggestedFollowUp: MotionFollowUp
 }
 
 export interface MotionAnalysis {
@@ -135,11 +167,81 @@ export interface MotionAnalysis {
   sampleFps: number
   samples: number
   threshold: number
-  /** Every reported change, in time order — cuts, fast camera moves and flashes. */
+  /** Always present: candidates are measured change windows, not final cut verdicts. */
+  note: string
+  /** Every reported change candidate, in time order. */
   peaks: MotionEvent[]
-  /** Only the real cuts (`hard_cut` / `transition`), in time order. */
-  cuts: MotionEvent[]
-  note?: string
+  /** Cut-like candidates (`hard_cut` / `transition` hints), in time order — still candidates. */
+  candidateCuts: MotionEvent[]
+  /** Why the measurement is coarser than asked / too short, when that happened. */
+  samplingNote?: string
+}
+
+/** Compact candidate fields returned by `understand_tool` alongside its answer. */
+export interface UnderstandMotionCandidate {
+  tMs: number
+  peakMs: number
+  windowMs: [number, number]
+  score: number
+  hist: number
+  cutCandidate: boolean
+  needsVerification: true
+  suggestedFollowUp: MotionFollowUp
+}
+
+export interface UnderstandMotionFollowUp {
+  from: number
+  to: number
+  fps: number
+  frames: number
+}
+
+export interface UnderstandMotionCandidates {
+  needsFollowUp: true
+  note: string
+  motionCandidates: UnderstandMotionCandidate[]
+  followUps: UnderstandMotionFollowUp[]
+  omittedCandidates?: number
+}
+
+/**
+ * The structured follow-up block `understand_tool` hands back: candidate windows plus one
+ * `from/to/fps` call each so the agent can verify every strong window in a second round.
+ */
+export function summarizeMotionCandidatesForUnderstand(
+  analysis: MotionAnalysis,
+  maxCandidates = 12,
+): UnderstandMotionCandidates | undefined {
+  if (!analysis.peaks.length) return undefined
+  const ordered = analysis.peaks
+    .map((event, index) => ({ event, index }))
+    .sort((a, b) => b.event.score - a.event.score || a.event.tMs - b.event.tMs || a.index - b.index)
+    .slice(0, Math.max(1, maxCandidates))
+    .sort((a, b) => a.event.tMs - b.event.tMs || a.index - b.index)
+    .map((item) => item.event)
+  const motionCandidates: UnderstandMotionCandidate[] = ordered.map((event) => ({
+    tMs: event.tMs,
+    peakMs: event.peakMs,
+    windowMs: event.windowMs,
+    score: event.score,
+    hist: event.subScores.hist,
+    cutCandidate: event.cutCandidate,
+    needsVerification: true,
+    suggestedFollowUp: event.suggestedFollowUp,
+  }))
+  const followUps: UnderstandMotionFollowUp[] = ordered.map((event) => ({
+    from: Math.round(event.suggestedFollowUp.fromMs) / 1000,
+    to: Math.round(event.suggestedFollowUp.toMs) / 1000,
+    fps: event.suggestedFollowUp.fps,
+    frames: event.suggestedFollowUp.frames,
+  }))
+  return {
+    needsFollowUp: true,
+    note: MOTION_CANDIDATE_NOTE,
+    motionCandidates,
+    followUps,
+    ...(analysis.peaks.length > ordered.length ? { omittedCandidates: analysis.peaks.length - ordered.length } : {}),
+  }
 }
 
 const clamp01 = (value: number): number => Math.max(0, Math.min(1, value))
@@ -250,6 +352,17 @@ function looksLikeMotion(run: RunFacts): boolean {
   if (run.peakMad < 0.06) return false
   const alignedLow = run.meanAligned <= 0.55 && run.minAligned <= 0.45
   if (alignedLow && run.minSsim >= 0.15) return true
+  // Multi-step fast motion: a doorway/dolly move can push `aligned` a little above 0.55 when
+  // lighting changes, yet the geometry still roughly aligns and several steps share the change
+  // (no single dominant replacement step). This is a camera move, not a crossfade.
+  if (
+    run.steps.length >= 3 &&
+    run.meanAligned <= 0.75 &&
+    run.minSsim >= 0.12 &&
+    run.maxStepShare < 0.6
+  ) {
+    return true
+  }
   if (run.peakMad < 0.11) return false
   const colorsSteady = run.meanHist <= 0.22
   const structureKept = run.minSsim >= 0.45 || (run.meanAligned <= 0.6 && run.minSsim >= 0.25)
@@ -293,9 +406,12 @@ function classifyRun(raw: RawMotionAnalysis, run: RunFacts): MotionEvent | null 
   } else if (looksLikeMotion(run)) {
     type = 'fast_camera_move'
   } else {
+    // A long slow drift accumulates histogram distance across many small steps; a cumulative sum
+    // turned 8 steps × 0.046 into a false scene change. Use the per-step peak or mean instead, and
+    // only count a gradual mean when the run is spread across steps rather than dominated by one.
     const sceneChange =
       run.peakHist >= 0.22 ||
-      run.sumHist >= 0.34 ||
+      (run.meanHist >= 0.12 && run.steps.length >= 2 && run.maxStepShare < 0.65) ||
       (run.peakMad >= 0.13 && run.minSsim <= 0.55)
     const shortEnough = run.durationMs <= Math.max(400, dt * 2.5)
     const isolated = run.steps.length === 1 || (shortEnough && run.maxStepShare >= 0.65)
@@ -315,20 +431,21 @@ function classifyRun(raw: RawMotionAnalysis, run: RunFacts): MotionEvent | null 
     ssim: round(run.peakStep.ssim, 3),
     aligned: round(run.peakStep.aligned, 3),
   }
-  const isCut = type === 'hard_cut' || type === 'transition'
-  // A cut or flash is located on its step; a transition/motion peak on the middle of its run.
-  const tMs =
-    type === 'transition' || type === 'fast_camera_move'
-      ? Math.round((run.startMs + run.endMs) / 2)
-      : Math.round((run.peakStep.fromMs + run.peakStep.toMs) / 2)
+  const cutCandidate = type === 'hard_cut' || type === 'transition'
+  // Both locating and ordering use the strongest step rather than the middle of a long run, so a
+  // cut inside a 1s run is not reported at the run's midpoint. `windowMs` stays for verification.
+  const peakMs = Math.round((run.peakStep.fromMs + run.peakStep.toMs) / 2)
   return {
-    tMs,
+    tMs: peakMs,
+    peakMs,
     type,
     score: round(run.peakScore, 3),
     confidence: confidenceOf(type, run, raw),
     subScores,
     windowMs: [run.startMs, run.endMs],
-    isCut,
+    cutCandidate,
+    needsVerification: true,
+    suggestedFollowUp: followUpFor(peakMs, raw.durationMs),
   }
 }
 
@@ -430,13 +547,13 @@ export function classifyMotion(raw: RawMotionAnalysis): MotionAnalysis {
   }
   peaks.sort((a, b) => a.tMs - b.tMs)
 
-  let note: string | undefined
+  let samplingNote: string | undefined
   if (raw.truncated) {
-    note =
+    samplingNote =
       `sampled at ${round(raw.sampleFps, 1)} fps instead of the requested ${round(raw.requestedFps, 1)} fps ` +
       'because the sample ceiling was reached'
   } else if (!steps.length) {
-    note = 'too short to compare frames'
+    samplingNote = 'too short to compare frames'
   }
 
   return {
@@ -444,9 +561,10 @@ export function classifyMotion(raw: RawMotionAnalysis): MotionAnalysis {
     sampleFps: raw.sampleFps,
     samples: raw.samples.length,
     threshold,
+    note: MOTION_CANDIDATE_NOTE,
     peaks,
-    cuts: peaks.filter((event) => event.isCut),
-    ...(note ? { note } : {}),
+    candidateCuts: peaks.filter((event) => event.cutCandidate),
+    ...(samplingNote ? { samplingNote } : {}),
   }
 }
 
@@ -543,12 +661,14 @@ const seconds = (ms: number): string => `${(ms / 1000).toFixed(2)}s`
 /** The measured facts handed to the model, in front of the question. */
 export function describeMotionForPrompt(analysis: MotionAnalysis): string {
   const fps = round(analysis.sampleFps, 1)
-  const lines = [`Picture-change measurements (local analysis at ${fps} fps, no model involved):`]
+  const lines = [
+    `Picture-change candidates (local analysis at ${fps} fps, no model involved — candidates, not final verdicts):`,
+  ]
   if (!analysis.peaks.length) {
-    lines.push('- No cuts or strong motion peaks detected.')
+    lines.push('- No strong motion/change candidates detected.')
   } else {
     for (const event of analysis.peaks.slice(0, 20)) {
-      const kind = event.isCut ? `${event.type}, a cut` : `${event.type}, not a cut`
+      const kind = event.cutCandidate ? `${event.type}, cut candidate` : `${event.type}, motion candidate`
       const scores =
         `mad ${event.subScores.mad.toFixed(2)}, hist ${event.subScores.hist.toFixed(2)}, ` +
         `ssim ${event.subScores.ssim.toFixed(2)}, aligned ${event.subScores.aligned.toFixed(2)}`
@@ -558,17 +678,16 @@ export function describeMotionForPrompt(analysis: MotionAnalysis): string {
       )
     }
     if (analysis.peaks.length > 20) {
-      lines.push(`- ${analysis.peaks.length - 20} weaker peaks omitted.`)
+      lines.push(`- ${analysis.peaks.length - 20} weaker candidates omitted.`)
     }
   }
-  const cutTimes = analysis.cuts.length
-    ? analysis.cuts.map((event) => seconds(event.tMs)).join(', ')
+  const candidateTimes = analysis.candidateCuts.length
+    ? analysis.candidateCuts.map((event) => seconds(event.tMs)).join(', ')
     : 'none'
   lines.push(
-    `Measured cuts: ${cutTimes}. Use these measurements as facts for whether and when a cut happens — ` +
-      'a fast camera move is not a cut, and a moment not listed as a cut is not one.',
+    `Cut candidates to verify with frames: ${candidateTimes}. ${MOTION_CANDIDATE_NOTE}.`,
   )
-  if (analysis.note) lines.push(`Note: ${analysis.note}.`)
+  if (analysis.samplingNote) lines.push(`Note: ${analysis.samplingNote}.`)
   return lines.join('\n')
 }
 
@@ -576,24 +695,26 @@ export function describeMotionForPrompt(analysis: MotionAnalysis): string {
 export function summarizeMotionFacts(analysis: MotionAnalysis): string {
   const fps = round(analysis.sampleFps, 1)
   const parts: string[] = []
-  for (const cut of analysis.cuts) {
-    parts.push(`${cut.type} cut at ${seconds(cut.tMs)}`)
+  for (const cut of analysis.candidateCuts) {
+    parts.push(`${cut.type} candidate at ${seconds(cut.tMs)} (verify with frames)`)
   }
-  const motion = analysis.peaks.filter((event) => !event.isCut)
+  const motion = analysis.peaks.filter((event) => !event.cutCandidate)
   for (const peak of motion.slice(0, 4)) {
-    parts.push(`${peak.type} at ${seconds(peak.tMs)} (not a cut)`)
+    parts.push(`${peak.type} candidate at ${seconds(peak.tMs)}`)
   }
-  if (motion.length > 4) parts.push(`+${motion.length - 4} more motion peaks`)
-  const detail = parts.length ? parts.join('; ') : 'no cuts or strong motion peaks'
-  return `picture change measured locally at ${fps} fps: ${detail}${analysis.note ? `; ${analysis.note}` : ''}`
+  if (motion.length > 4) parts.push(`+${motion.length - 4} more motion candidates`)
+  const detail = parts.length ? parts.join('; ') : 'no strong change candidates'
+  return `picture change measured locally at ${fps} fps: ${detail}${analysis.samplingNote ? `; ${analysis.samplingNote}` : ''}`
 }
 
 /**
  * Measurements for the understanding model — numbers only, never a cut verdict.
  *
  * The agent or model judges what the numbers mean; `aligned` in particular is what separates
- * coherent camera motion from content replacement. Candidate type/isCut/confidence are left out
- * on purpose so a heuristic guess is not passed off as a measured fact.
+ * coherent camera motion from content replacement. Candidate type/cutCandidate/confidence are left
+ * out on purpose so a heuristic guess is not passed off as a measured fact, and a hard rule makes
+ * the model answer every strong window (or list it as needing verification) instead of answering
+ * "0 cuts" without checking them.
  */
 export function describeMotionMeasurementsForPrompt(analysis: MotionAnalysis): string {
   const fps = round(analysis.sampleFps, 1)
@@ -608,13 +729,13 @@ export function describeMotionMeasurementsForPrompt(analysis: MotionAnalysis): s
     const strongest = analysis.peaks
       .map((event, index) => ({ event, index }))
       .sort((a, b) => b.event.score - a.event.score || a.event.tMs - b.event.tMs || a.index - b.index)
-      .slice(0, 6)
+      .slice(0, 8)
       .sort((a, b) => a.event.tMs - b.event.tMs || a.index - b.index)
       .map((item) => item.event)
     for (const event of strongest) {
       const s = event.subScores
       lines.push(
-        `- window ${seconds(event.windowMs[0])}–${seconds(event.windowMs[1])} (peak ${seconds(event.tMs)}): ` +
+        `- window ${seconds(event.windowMs[0])}–${seconds(event.windowMs[1])} (peak ${seconds(event.peakMs)}): ` +
           `score ${event.score.toFixed(2)}, mad ${s.mad.toFixed(2)}, hist ${s.hist.toFixed(2)}, ` +
           `ssim ${s.ssim.toFixed(2)}, aligned ${s.aligned.toFixed(2)}`,
       )
@@ -631,7 +752,16 @@ export function describeMotionMeasurementsForPrompt(analysis: MotionAnalysis): s
       'numbers with the frames: one sharp replacement step suggests a cut, several blended steps a transition, ' +
       'and frames that still show the same scene under a pan/zoom camera movement.',
   )
-  if (analysis.note) lines.push(`Note: ${analysis.note}.`)
+  if (analysis.peaks.length) {
+    lines.push(
+      'Verification rule: for every window listed above with score >= 0.60 or hist >= 0.30, you must either ' +
+        'classify it from the frames around it (cut, transition, or camera movement) or list it under ' +
+        '"needs verification"; never answer "no cuts" or give a final cut count without addressing each such ' +
+        'window individually. When you cannot settle one from these frames, say so and leave it for a ' +
+        'follow-up call on that window with from/to.',
+    )
+  }
+  if (analysis.samplingNote) lines.push(`Note: ${analysis.samplingNote}.`)
   return lines.join('\n')
 }
 
@@ -650,5 +780,8 @@ export function summarizeMotionMeasurements(analysis: MotionAnalysis): string {
   const windows = strongest
     .map((event) => `${seconds(event.windowMs[0])}–${seconds(event.windowMs[1])} (score ${event.score.toFixed(2)})`)
     .join(', ')
-  return `local picture-change measurement at ${fps} fps: strongest windows ${windows}${analysis.note ? `; ${analysis.note}` : ''}`
+  return (
+    `local picture-change measurement at ${fps} fps: candidate windows (verify with frames) ${windows}` +
+    `${analysis.samplingNote ? `; ${analysis.samplingNote}` : ''}`
+  )
 }

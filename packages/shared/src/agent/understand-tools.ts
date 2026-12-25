@@ -22,7 +22,7 @@ import type { LlmQueryFn } from './llm-tool.ts';
  */
 const UnderstandToolShape = {
   path: z.union([z.string(), z.array(z.string()).max(20)]).optional().describe('What to read: one recording, a timeline (folder with index.tlml.html, that file, or a timeline_tool list id), one image, or up to 20 images. Relative paths count from the conversation folder; a recording, audio file or timeline is one per call. Omit on a follow-up that names a thread.'),
-  prompt: z.string().describe('The question to answer. Name the moment or detail you care about; to ask about one stretch, pass from/to instead of describing it in prose.'),
+  prompt: z.string().describe('The question to answer. Name the moment or detail you care about; to ask about one stretch, pass from/to instead of describing it in prose (e.g. a narrow window around a candidate from recording_tool analyze, with fps 8–10, for a closer look).'),
   thread: z.string().min(1).optional().describe('Handle of an earlier answer (the "— thread …" footer) to ask a follow-up about the same recording or images from that turn onward. Pass it when the new question needs the earlier context — the prior answer, or the media already read in that thread; pass an earlier handle to branch from that answer, leaving other branches unchanged. A thread replays the whole earlier conversation and can hit the request-size limit, so omit `thread` when the question needs none of it (repeat path instead). Omit path and the media options on a follow-up.'),
   mode: z.enum(['auto', 'frames-audio', 'audio', 'frames', 'transcript', 'transcript-frames']).optional()
     .describe('Name the route; omit for auto — the highest-fidelity route the settings allow.'),

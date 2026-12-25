@@ -112,7 +112,8 @@ them again. Only the text is kept — masking still runs on every question.
   falls back to an even spread so a still clip is not answered from one frame.
 - `changes` — movement only. Right for screen recordings, slide changes, dashboards and sparse
   events. It is **frame selection, not cut detection** — a drift slower than the threshold is
-  skipped, so it is wrong for "did anything move slowly over these ten minutes".
+  skipped, so it is wrong for "did anything move slowly over these ten minutes". For candidate
+  windows, see `recording_tool analyze`.
 - `timeline` — uniform. Right when pacing matters (sport, dance, animation, a gesture at a known
   moment) or when the scene changes too slowly for `changes`. Static scenes produce near-duplicate
   frames, so it spends the ceiling on repetition.
@@ -132,13 +133,21 @@ are always kept.
 
 Before sampling, `understand_tool` runs its own local picture-change measurement (the recording-layer
 measurement used by `recording_tool analyze`, without calling that tool). It places frames on the
-strongest change windows (peak and window edges) and fills the rest evenly or at `fps`, then passes
-the numbers — `mad`, `hist`, `ssim`, `aligned`, `score` — to the model in the media context as
-evidence, not as cut verdicts: the model reads the frames near each window and decides whether it
-is a cut, a transition, or camera movement. When the measurement is unavailable it falls back
-silently to the selected sampling mode. The footer shows the strongest measured windows (`local
-picture-change measurement at … fps: strongest windows …`). `recording_tool analyze` remains
-available when the agent itself wants the classified JSON events.
+strongest candidate change windows (peak and window edges) and fills the rest evenly or at `fps`,
+then passes the numbers — `mad`, `hist`, `ssim`, `aligned`, `score` — to the model in the media
+context as evidence, not as cut verdicts: the model reads the frames near each window and decides
+whether it is a cut, a transition, or camera movement. The context adds a hard rule: every window
+with `score >= 0.60` or `hist >= 0.30` must either be classified from its frames or listed under
+"needs verification" — the model may not answer "0 cuts" without addressing each strong window.
+When the measurement is unavailable it falls back silently to the selected sampling mode.
+
+The footer shows the strongest candidate windows (`local picture-change measurement at … fps:
+candidate windows (verify with frames) …`). When candidates exist, the result also carries a
+structured follow-up block with `motionCandidates`, `needsFollowUp: true` and
+`followUps: [{from, to, fps, frames}]` — one window per candidate (peak ± 0.5s, 10 fps, 12 frames).
+`recording_tool analyze` remains available when the agent itself wants the full JSON, which uses
+the same candidate vocabulary: `peaks`, `candidateCuts`, `cutCandidate`, `needsVerification`,
+`peakMs`, `windowMs`, `suggestedFollowUp` and a top-level `note` that candidates are not verdicts.
 
 ### Asking for a good answer
 
@@ -147,10 +156,25 @@ available when the agent itself wants the classified JSON events.
 - Dense action, many cuts or fast pacing: raise `frames` (12–24) or split the clip into windows.
 - Pacing-sensitive footage (sport, dance, animation): `sampling: "timeline"` and/or `fps` gives a
   predictable grid instead of relying on movement.
-- "Did a cut happen, and when": `understand_tool` already hands the model the measured change
-  numbers and frames around them; if you want the numbers yourself first, call
-  `recording_tool analyze` (default 5 fps, `--from`/`--to`/`--fps` supported) and weigh them with
-  the frames.
+- "Did a cut happen, and when": a single `analyze` or `understand_tool` call is a coarse first
+  pass, not a verdict. When you need higher confidence, inspecting candidates one by one is a
+  useful pattern (an example, not a mandatory sequence).
+
+### Example: checking cut candidates in multiple rounds
+
+1. `recording_tool analyze <file>` (default 5 fps; add `--from`/`--to`/`--fps` when needed) returns
+   **candidate windows**, not final cuts: `candidateCuts` are cut-like hints, and every event
+   carries `cutCandidate`, `needsVerification: true`, `peakMs` (strongest step) and
+   `suggestedFollowUp` (peak ± 0.5s at 10 fps, 12 frames).
+2. For a strong candidate (for example `score >= 0.5`), a closer look is `understand_tool` on that
+   window — e.g. `from = window start - 0.3s`, `to = window end + 0.3s`, `fps = 10`, `frames = 12`
+   — asking for a frame-by-frame description followed by a comparison such as: "H1: edit —
+   cut/dissolve/content replacement vs H2: same-space geometry continues (camera movement); give a
+   conclusion with evidence from each frame." For a wide window (> ~1.5s), smaller windows usually
+   read better.
+3. Afterwards you can answer with the evidence per window ("cuts at …; the remaining windows look
+   like camera movement"). A `candidateCuts` entry is still only a hint until the frames support
+   it.
 
 How many pictures:
 

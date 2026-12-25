@@ -14,6 +14,7 @@ import {
   describeMotionForPrompt,
   describeMotionMeasurementsForPrompt,
   planFrameTimes,
+  summarizeMotionCandidatesForUnderstand,
   summarizeMotionFacts,
   summarizeMotionMeasurements,
   type MotionStep,
@@ -77,17 +78,26 @@ function clipAnalysis(): RawMotionAnalysis {
 }
 
 describe('classifyMotion', () => {
-  it('reports the 5s transition as a cut and the doorway move as a motion peak, not a cut', () => {
+  it('reports the 5s transition as a cut candidate and the doorway move as a motion candidate', () => {
     const raw = clipAnalysis()
     expect(raw.steps.length).toBeGreaterThan(100)
 
     const analysis = classifyMotion(raw)
 
-    expect(analysis.cuts).toHaveLength(1)
-    const cut = analysis.cuts[0]!
+    expect(analysis.note).toContain('not final cut verdicts')
+    expect(analysis.candidateCuts).toHaveLength(1)
+    const cut = analysis.candidateCuts[0]!
     expect(cut.type).toBe('transition')
+    expect(cut.cutCandidate).toBe(true)
+    expect(cut.needsVerification).toBe(true)
     expect(cut.tMs).toBeGreaterThanOrEqual(4_900)
     expect(cut.tMs).toBeLessThanOrEqual(5_600)
+    expect(cut.peakMs).toBeGreaterThanOrEqual(cut.windowMs[0])
+    expect(cut.peakMs).toBeLessThanOrEqual(cut.windowMs[1])
+    expect(cut.suggestedFollowUp.fps).toBe(10)
+    expect(cut.suggestedFollowUp.frames).toBe(12)
+    expect(cut.suggestedFollowUp.fromMs).toBeLessThanOrEqual(cut.peakMs)
+    expect(cut.suggestedFollowUp.toMs).toBeGreaterThanOrEqual(cut.peakMs)
     expect(cut.windowMs[0]).toBeGreaterThanOrEqual(4_800)
     expect(cut.windowMs[0]).toBeLessThanOrEqual(5_100)
     expect(cut.windowMs[1]).toBeGreaterThanOrEqual(5_200)
@@ -95,38 +105,48 @@ describe('classifyMotion', () => {
 
     const motion = analysis.peaks.filter((peak) => peak.type === 'fast_camera_move')
     expect(motion).toHaveLength(1)
-    expect(motion[0]!.isCut).toBe(false)
+    expect(motion[0]!.cutCandidate).toBe(false)
+    expect(motion[0]!.needsVerification).toBe(true)
     expect(motion[0]!.tMs).toBeGreaterThanOrEqual(11_700)
     expect(motion[0]!.tMs).toBeLessThanOrEqual(12_300)
-    expect(analysis.cuts.some((event) => Math.abs(event.tMs - motion[0]!.tMs) < 1_000)).toBe(false)
+    expect(analysis.candidateCuts.some((event) => Math.abs(event.tMs - motion[0]!.tMs) < 1_000)).toBe(false)
     expect(analysis.peaks).toHaveLength(2)
+
+    const block = summarizeMotionCandidatesForUnderstand(analysis)!
+    expect(block.needsFollowUp).toBe(true)
+    expect(block.motionCandidates).toHaveLength(2)
+    expect(block.followUps).toHaveLength(2)
+    expect(block.followUps[0]!.fps).toBe(10)
+    expect(block.followUps[0]!.frames).toBe(12)
+    expect(block.followUps[0]!.from).toBeLessThanOrEqual(cut.peakMs / 1000)
+    expect(block.followUps[0]!.to).toBeGreaterThanOrEqual(cut.peakMs / 1000)
 
     const cutSeconds = `${(cut.tMs / 1000).toFixed(2)}s`
     const prompt = describeMotionForPrompt(analysis)
-    expect(prompt).toContain('transition, a cut')
-    expect(prompt).toContain('fast_camera_move, not a cut')
-    expect(prompt).toContain(`Measured cuts: ${cutSeconds}`)
-    expect(summarizeMotionFacts(analysis)).toContain(`transition cut at ${cutSeconds}`)
-    expect(summarizeMotionFacts(analysis)).toContain('not a cut')
+    expect(prompt).toContain('transition, cut candidate')
+    expect(prompt).toContain('fast_camera_move, motion candidate')
+    expect(prompt).toContain(`Cut candidates to verify with frames: ${cutSeconds}`)
+    expect(summarizeMotionFacts(analysis)).toContain(`transition candidate at ${cutSeconds}`)
+    expect(summarizeMotionFacts(analysis)).toContain('verify with frames')
   })
 
-  it('calls an isolated strong frame jump a hard_cut', () => {
+  it('calls an isolated strong frame jump a hard_cut candidate', () => {
     const raw = series([{ fromMs: 7_000 - DT, toMs: 7_000, values: { mad: 0.22, hist: 0.45, ssim: 0.4, aligned: 0.9 } }])
     const analysis = classifyMotion(raw)
-    expect(analysis.cuts).toHaveLength(1)
-    expect(analysis.cuts[0]!.type).toBe('hard_cut')
-    expect(analysis.cuts[0]!.windowMs[1] - analysis.cuts[0]!.windowMs[0]).toBe(DT)
-    expect(analysis.cuts[0]!.tMs).toBeGreaterThanOrEqual(6_500)
-    expect(analysis.cuts[0]!.tMs).toBeLessThanOrEqual(7_100)
+    expect(analysis.candidateCuts).toHaveLength(1)
+    expect(analysis.candidateCuts[0]!.type).toBe('hard_cut')
+    expect(analysis.candidateCuts[0]!.windowMs[1] - analysis.candidateCuts[0]!.windowMs[0]).toBe(DT)
+    expect(analysis.candidateCuts[0]!.tMs).toBeGreaterThanOrEqual(6_500)
+    expect(analysis.candidateCuts[0]!.tMs).toBeLessThanOrEqual(7_100)
   })
 
-  it('does not call a brightness flash a cut', () => {
+  it('does not call a brightness flash a cut candidate', () => {
     const raw = series(
       [{ fromMs: 8_800, toMs: 9_300, values: { mad: 0.25, hist: 0.2, ssim: 0.5, aligned: 0.9 } }],
       { brightness: (tMs) => (tMs > 9_000 && tMs < 9_150 ? 0.95 : 0.4) },
     )
     const analysis = classifyMotion(raw)
-    expect(analysis.cuts).toHaveLength(0)
+    expect(analysis.candidateCuts).toHaveLength(0)
     expect(analysis.peaks).toHaveLength(1)
     expect(analysis.peaks[0]!.type).toBe('flash')
   })
@@ -134,9 +154,10 @@ describe('classifyMotion', () => {
   it('reports nothing on a still recording', () => {
     const analysis = classifyMotion(series())
     expect(analysis.peaks).toEqual([])
-    expect(analysis.cuts).toEqual([])
-    expect(describeMotionForPrompt(analysis)).toContain('No cuts or strong motion peaks detected.')
-    expect(summarizeMotionFacts(analysis)).toContain('no cuts or strong motion peaks')
+    expect(analysis.candidateCuts).toEqual([])
+    expect(describeMotionForPrompt(analysis)).toContain('No strong motion/change candidates detected.')
+    expect(summarizeMotionFacts(analysis)).toContain('no strong change candidates')
+    expect(summarizeMotionCandidatesForUnderstand(analysis)).toBeUndefined()
   })
 
   it('does not let seconds of continuous camera motion turn into one giant transition', () => {
@@ -150,17 +171,40 @@ describe('classifyMotion', () => {
 
     const analysis = classifyMotion(raw)
 
-    expect(analysis.cuts).toHaveLength(1)
-    const cut = analysis.cuts[0]!
+    expect(analysis.candidateCuts).toHaveLength(1)
+    const cut = analysis.candidateCuts[0]!
     expect(cut.type).toBe('transition')
     expect(cut.tMs).toBeGreaterThanOrEqual(4_900)
     expect(cut.tMs).toBeLessThanOrEqual(5_600)
     expect(cut.windowMs[1] - cut.windowMs[0]).toBeLessThanOrEqual(1_500)
     const motion = analysis.peaks.filter((peak) => peak.type === 'fast_camera_move')
     expect(motion).toHaveLength(1)
-    expect(motion[0]!.isCut).toBe(false)
+    expect(motion[0]!.cutCandidate).toBe(false)
     expect(motion[0]!.tMs).toBeGreaterThanOrEqual(11_700)
     expect(motion[0]!.tMs).toBeLessThanOrEqual(12_300)
+  })
+
+  it('keeps the reported doorway move as fast_camera_move even with aligned above 0.55', () => {
+    // Real signature from the 11.7s doorway move: high hist, SSIM 0.249, aligned 0.612.
+    const raw = series([
+      { fromMs: 11_700, toMs: 12_367, values: { mad: 0.195, hist: 0.502, ssim: 0.249, aligned: 0.612 } },
+    ])
+    const analysis = classifyMotion(raw)
+    expect(analysis.candidateCuts).toHaveLength(0)
+    const motion = analysis.peaks.find((peak) => peak.type === 'fast_camera_move')
+    expect(motion).toBeDefined()
+    expect(motion!.cutCandidate).toBe(false)
+  })
+
+  it('does not let a long slow drift accumulate into a transition candidate', () => {
+    // 9 steps × hist 0.046 accumulates to ~0.41, which the old cumulative sum treated as a scene
+    // change. The mean/peak gate must leave it as motion, not a cut candidate.
+    const raw = series([
+      { fromMs: 2_400, toMs: 3_900, values: { mad: 0.12, hist: 0.046, ssim: 0.4, aligned: 0.85 } },
+    ])
+    const analysis = classifyMotion(raw)
+    expect(analysis.candidateCuts).toHaveLength(0)
+    expect(analysis.peaks.some((peak) => peak.type === 'fast_camera_move')).toBe(true)
   })
 })
 
@@ -172,8 +216,8 @@ describe('planFrameTimes', () => {
     expect(times).toHaveLength(4)
     expect(times[0]).toBe(0)
     expect(times[times.length - 1]).toBe(30_667)
-    const cutMs = analysis.cuts[0]!.tMs
-    const motionMs = analysis.peaks.find((event) => !event.isCut)!.tMs
+    const cutMs = analysis.candidateCuts[0]!.tMs
+    const motionMs = analysis.peaks.find((event) => !event.cutCandidate)!.tMs
     expect(times.some((t) => Math.abs(t - cutMs) < 200)).toBe(true)
     expect(times.some((t) => Math.abs(t - motionMs) < 200)).toBe(true)
   })
@@ -188,14 +232,16 @@ describe('planFrameTimes', () => {
     }
   })
 
-  it('describes measurements as numbers without claiming a cut verdict', () => {
+  it('describes measurements as numbers without claiming a cut verdict, with a per-window rule', () => {
     const text = describeMotionMeasurementsForPrompt(analysis)
     expect(text).toContain('window ')
     expect(text).toContain('aligned 0.85')
     expect(text).toContain('not a cut probability')
+    expect(text).toContain('Verification rule')
+    expect(text).toContain('needs verification')
     expect(text).not.toContain('transition, a cut')
     expect(text).not.toContain('fast_camera_move')
-    expect(summarizeMotionMeasurements(analysis)).toContain('strongest windows')
+    expect(summarizeMotionMeasurements(analysis)).toContain('candidate windows (verify with frames)')
   })
 
   it('fills uniformly and keeps the ends when nothing moved', () => {

@@ -30,6 +30,7 @@ import {
   analyzeMotion,
   describeMotionMeasurementsForPrompt,
   planFrameTimes,
+  summarizeMotionCandidatesForUnderstand,
   summarizeMotionMeasurements,
   type MotionAnalysis,
 } from '../recording/motion-analysis.ts'
@@ -298,6 +299,8 @@ interface CachedRecordingInput {
   motionContext?: string
   /** One-line version of the measurements for the tool's footer. */
   motionFact?: string
+  /** Structured motionCandidates / needsFollowUp / followUps block for the tool's footer. */
+  motionFollowUp?: string
 }
 
 interface CachedImagesInput {
@@ -322,6 +325,7 @@ interface PreparedRecording {
   samplingNote?: string
   motionContext?: string
   motionFact?: string
+  motionFollowUp?: string
 }
 
 /** The masking/locality decisions shared by route selection and the cache key. */
@@ -401,6 +405,7 @@ function isCachedRecordingInput(value: unknown): value is CachedRecordingInput {
   if (entry.samplingNote !== undefined && typeof entry.samplingNote !== 'string') return false
   if (entry.motionContext !== undefined && typeof entry.motionContext !== 'string') return false
   if (entry.motionFact !== undefined && typeof entry.motionFact !== 'string') return false
+  if (entry.motionFollowUp !== undefined && typeof entry.motionFollowUp !== 'string') return false
   if (entry.audio !== undefined) {
     if (!entry.audio || typeof entry.audio !== 'object') return false
     if (entry.audio.format !== 'mp3' || typeof entry.audio.data !== 'string') return false
@@ -466,7 +471,7 @@ function recordingCacheKey(
   const stamp = fileStamp(options.path)
   if (stamp === undefined) return undefined
   return cacheDigest([
-    'understand/recording/v5',
+    'understand/recording/v6',
     options.sessionId,
     options.path,
     stamp,
@@ -527,6 +532,7 @@ function cacheEntryForRecording(prepared: PreparedRecording): CachedRecordingInp
     ...(prepared.samplingNote ? { samplingNote: prepared.samplingNote } : {}),
     ...(prepared.motionContext ? { motionContext: prepared.motionContext } : {}),
     ...(prepared.motionFact ? { motionFact: prepared.motionFact } : {}),
+    ...(prepared.motionFollowUp ? { motionFollowUp: prepared.motionFollowUp } : {}),
   }
 }
 
@@ -546,6 +552,7 @@ function restorePreparedRecording(entry: CachedRecordingInput): PreparedRecordin
     ...(entry.samplingNote ? { samplingNote: entry.samplingNote } : {}),
     ...(entry.motionContext ? { motionContext: entry.motionContext } : {}),
     ...(entry.motionFact ? { motionFact: entry.motionFact } : {}),
+    ...(entry.motionFollowUp ? { motionFollowUp: entry.motionFollowUp } : {}),
   }
 }
 
@@ -1166,6 +1173,7 @@ async function prepareRecording(
   let samplingNote: string | undefined
   let motionContext: string | undefined
   let motionFact: string | undefined
+  let motionFollowUp: string | undefined
   const routeSendsFrames =
     strategy === 'frames' || strategy === 'frames-audio' || strategy === 'transcript-frames'
 
@@ -1202,6 +1210,8 @@ async function prepareRecording(
           if (motion && motion.peaks.length) {
             motionContext = describeMotionMeasurementsForPrompt(motion)
             motionFact = summarizeMotionMeasurements(motion)
+            const candidates = summarizeMotionCandidatesForUnderstand(motion)
+            if (candidates) motionFollowUp = JSON.stringify(candidates)
           }
         } catch {
           // A measurement failure must not stop the answer: plain sampling still works.
@@ -1400,6 +1410,7 @@ async function prepareRecording(
         ...(samplingNote ? { samplingNote } : {}),
         ...(motionContext ? { motionContext } : {}),
         ...(motionFact ? { motionFact } : {}),
+        ...(motionFollowUp ? { motionFollowUp } : {}),
       },
     }
   }
@@ -1420,6 +1431,7 @@ async function prepareRecording(
         ...(samplingNote ? { samplingNote } : {}),
         ...(motionContext ? { motionContext } : {}),
         ...(motionFact ? { motionFact } : {}),
+        ...(motionFollowUp ? { motionFollowUp } : {}),
       },
     }
   }
@@ -1474,6 +1486,7 @@ async function prepareRecording(
       ...(samplingNote ? { samplingNote } : {}),
       ...(motionContext ? { motionContext } : {}),
       ...(motionFact ? { motionFact } : {}),
+      ...(motionFollowUp ? { motionFollowUp } : {}),
     },
   }
 }
@@ -1521,8 +1534,11 @@ async function answerPreparedRecording(
       `via ${via}`,
       ...(model ? [`model ${model}`] : []),
     ]
+    const candidateBlock = prepared.motionFollowUp
+      ? `\nCandidate verification (measured windows, not final verdicts): ${prepared.motionFollowUp}`
+      : ''
     return {
-      output: `${text}\n\n— ${facts.join(', ')}.${threadId ? `\n${llmThreadFooter(threadId)}` : ''}`,
+      output: `${text}\n\n— ${facts.join(', ')}.${candidateBlock}${threadId ? `\n${llmThreadFooter(threadId)}` : ''}`,
       appendReleaseHint: false,
     }
   }

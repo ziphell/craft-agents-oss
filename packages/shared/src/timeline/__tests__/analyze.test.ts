@@ -49,10 +49,10 @@ describe('timeline motion analysis', () => {
     })
     expect(result.frames).toBe(21)
     expect(asked[0]).toBe(0)
-    expect(result.analysis.cuts.length).toBeGreaterThanOrEqual(1)
-    expect(result.analysis.cuts[0]!.type).toBe('hard_cut')
-    expect(result.analysis.cuts[0]!.tMs).toBeGreaterThan(1700)
-    expect(result.analysis.cuts[0]!.tMs).toBeLessThan(2300)
+    expect(result.analysis.candidateCuts.length).toBeGreaterThanOrEqual(1)
+    expect(result.analysis.candidateCuts[0]!.type).toBe('hard_cut')
+    expect(result.analysis.candidateCuts[0]!.tMs).toBeGreaterThan(1700)
+    expect(result.analysis.candidateCuts[0]!.tMs).toBeLessThan(2300)
   })
 
   test('a measurer with no frame pairs reports too short rather than inventing a cut', () => {
@@ -64,6 +64,6 @@ describe('timeline motion analysis', () => {
     measurer.addFrame(0, new Uint8Array(64 * 64 * 4), 64, 64)
     const analysis = measurer.result()
     expect(analysis.peaks).toEqual([])
-    expect(analysis.note).toContain('too short')
+    expect(analysis.samplingNote).toContain('too short')
   })
 })

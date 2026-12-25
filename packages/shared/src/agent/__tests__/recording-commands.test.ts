@@ -52,29 +52,36 @@ function frames(count: number, withPaths = false) {
 function sampleAnalysis(): MotionAnalysis {
   const cut = {
     tMs: 5_100,
+    peakMs: 5_100,
     type: 'transition' as const,
     score: 0.72,
     confidence: 0.8,
     subScores: { mad: 0.1, hist: 0.53, ssim: 0.4, aligned: 0.85 },
     windowMs: [5_000, 5_500] as [number, number],
-    isCut: true,
+    cutCandidate: true,
+    needsVerification: true,
+    suggestedFollowUp: { fromMs: 4_600, toMs: 5_600, fps: 10, frames: 12 },
   }
   const motion = {
-    tMs: 12_000,
+    tMs: 11_800,
+    peakMs: 11_800,
     type: 'fast_camera_move' as const,
     score: 0.68,
     confidence: 0.75,
     subScores: { mad: 0.33, hist: 0.12, ssim: 0.62, aligned: 0.45 },
     windowMs: [11_700, 12_300] as [number, number],
-    isCut: false,
+    cutCandidate: false,
+    needsVerification: true,
+    suggestedFollowUp: { fromMs: 11_300, toMs: 12_300, fps: 10, frames: 12 },
   }
   return {
     durationMs: 30_667,
     sampleFps: 6,
     samples: 184,
     threshold: 0.35,
+    note: 'candidates are measured change windows, not final cut verdicts; verify each window with frames',
     peaks: [cut, motion],
-    cuts: [cut],
+    candidateCuts: [cut],
   }
 }
 
@@ -415,8 +422,11 @@ describe('recording_tool commands', () => {
       maxFrames: 300,
     })
     const parsed = JSON.parse(result.output) as MotionAnalysis
-    expect(parsed.cuts).toHaveLength(1)
-    expect(parsed.cuts[0]!.type).toBe('transition')
+    expect(parsed.candidateCuts).toHaveLength(1)
+    expect(parsed.candidateCuts[0]!.type).toBe('transition')
+    expect(parsed.candidateCuts[0]!.cutCandidate).toBe(true)
+    expect(parsed.candidateCuts[0]!.needsVerification).toBe(true)
+    expect(parsed.note).toContain('not final cut verdicts')
     expect(parsed.peaks.map((peak) => peak.type)).toEqual(['transition', 'fast_camera_move'])
   })
 
@@ -1928,10 +1938,15 @@ describe('understand_tool', () => {
     expect(instruction).toContain('window 5.00s–5.50s')
     expect(instruction).toContain('aligned 0.85')
     expect(instruction).toContain('not a cut probability')
+    expect(instruction).toContain('Verification rule')
     expect(instruction).not.toContain('transition, a cut')
     expect(instruction).not.toContain('fast_camera_move')
     expect(result.output).toContain('local picture-change measurement')
-    expect(result.output).toContain('strongest windows')
+    expect(result.output).toContain('candidate windows (verify with frames)')
+    expect(result.output).toContain('motionCandidates')
+    expect(result.output).toContain('"needsFollowUp":true')
+    expect(result.output).toContain('"followUps"')
+    expect(result.output).toContain('"from":4.6')
   })
 })
 
