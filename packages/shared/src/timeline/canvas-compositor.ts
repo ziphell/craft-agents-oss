@@ -33,8 +33,9 @@ import {
   type TextGradient,
   type TextStyle,
 } from './overlay.ts'
-import { effectFilter, resolveEffect, type BlurRegion, type ClipEffect } from './effects.ts'
+import { effectFilter, resolveEffect, type BlurRegion } from './effects.ts'
 import { applyChromaKey } from './keying.ts'
+import { applyOutline } from './outline.ts'
 import { blendModeOperation } from './blend.ts'
 import type { RenderClip } from './render-clips.ts'
 
@@ -1342,7 +1343,9 @@ function scratchFor(width: number, height: number): MaskScratch | null {
   const layer = layerCanvas(width, height)
   const mask = layerCanvas(width, height)
   if (!layer || !mask) return null
-  const layerCtx = layer.getContext('2d') as CanvasRenderingContext2D | null
+  // The layer is the canvas pixel work reads back (chroma key): ask for a CPU-backed context up
+  // front, so Chromium does not migrate it after the first getImageData (and warn doing so).
+  const layerCtx = layer.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D | null
   const maskCtx = mask.getContext('2d') as CanvasRenderingContext2D | null
   if (!layerCtx || !maskCtx) return null
   maskScratch = { width, height, layer, layerCtx, mask, maskCtx }
@@ -1510,6 +1513,12 @@ export interface CompositionFrame {
    * (for example after a project font file is replaced). Omitted means the alias is enough.
    */
   fontVersion?: string | number
+  /**
+   * Ground colour behind the tracks. Omitted or `black` paints the opaque black frame the player
+   * shows; `transparent` clears to alpha 0 instead, for transparent PNG/GIF output (the canvas
+   * must be created with alpha: true).
+   */
+  background?: 'black' | 'transparent'
 }
 
 /**
@@ -1563,8 +1572,12 @@ async function paintComposition(
   ctx.save()
   ctx.globalAlpha = 1
   ctx.filter = 'none'
-  ctx.fillStyle = '#000'
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  if (frame.background === 'transparent') {
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+  } else {
+    ctx.fillStyle = '#000'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+  }
   ctx.restore()
 
   const pictures = pictureTracksOf(clips)
@@ -1594,11 +1607,12 @@ async function paintComposition(
     const masksKeyframed = (clip.masks ?? []).some((mask) => (mask.keyframes?.length ?? 0) > 0)
     const regions = clip.effect?.regions ?? []
     const key = clip.effect?.key
-    if (masks.length === 0 && regions.length === 0 && !key) {
+    const outline = clip.effect?.outline
+    if (masks.length === 0 && regions.length === 0 && !key && !outline) {
       paint(ctx)
     } else {
-      // Masking, keying and regional blur all need the clip as its own layer: the picture is
-      // drawn whole, edited in place, and only then does the layer reach the frame.
+      // Masking, keying, outlining and regional blur all need the clip as its own layer: the
+      // picture is drawn whole, edited in place, and only then does the layer reach the frame.
       const scratch = scratchFor(canvas.width, canvas.height)
       if (!scratch) {
         paint(ctx)
@@ -1606,6 +1620,7 @@ async function paintComposition(
         scratch.layerCtx.clearRect(0, 0, canvas.width, canvas.height)
         paint(scratch.layerCtx)
         if (key) applyChromaKey(scratch.layerCtx, key, canvas.width, canvas.height)
+        if (outline) applyOutline(scratch.layerCtx, outline, canvas.width, canvas.height)
         applyRegions(scratch.layerCtx, regions, canvas.width, canvas.height)
         if (
           masks.length === 0 ||

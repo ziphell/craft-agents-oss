@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  applyChromaKey,
   CHROMA_KEY_DEFAULTS,
   chromaKeyPixels,
   normalizeChromaKey,
@@ -33,6 +34,28 @@ describe('chroma key pixels', () => {
     expect(shadowed[3]).toBe(0)
   })
 
+  test('cuts the screen colour at any brightness, including deep shadows of the screen', () => {
+    // Same chromaticity as #00c040, multiplied down by exposure (a shadow falling on the screen).
+    for (const rgb of [
+      [0, 109, 36],
+      [0, 60, 20],
+      [0, 26, 8],
+    ] as const) {
+      const data = pixel(rgb[0], rgb[1], rgb[2])
+      chromaKeyPixels(data, resolveChromaKey({ color: '#00c040', similarity: 0.25, softness: 0.1, spill: 0.5 })!)
+      expect([data[0], data[1], data[2], data[3]]).toEqual([0, 0, 0, 0])
+    }
+
+    // Dark neutrals and dark subject colours are not screen shadows and stay.
+    const darkNeutral = pixel(10, 10, 10)
+    chromaKeyPixels(darkNeutral, resolveChromaKey({ color: '#00c040', similarity: 0.25, softness: 0.1, spill: 0.5 })!)
+    expect(darkNeutral[3]).toBe(255)
+
+    const darkOutline = pixel(74, 42, 24)
+    chromaKeyPixels(darkOutline, resolveChromaKey({ color: '#00c040', similarity: 0.25, softness: 0.1, spill: 0.5 })!)
+    expect([darkOutline[0], darkOutline[1], darkOutline[2], darkOutline[3]]).toEqual([74, 42, 24, 255])
+  })
+
   test('keeps subject colours far from the screen colour untouched', () => {
     const data = pixel(180, 120, 90)
     const resolved = resolveChromaKey({ color: '#00ff00', similarity: 0.25, softness: 0.1, spill: 0 })!
@@ -42,36 +65,103 @@ describe('chroma key pixels', () => {
 
   test('fades alpha across the soft band', () => {
     // Pixel #646484 sits at chroma distance ~0.127 from cb/cr origin; key that origin.
+    const origin = { keyR: 0, keyG: 0, keyB: 0, keyCb: 0, keyCr: 0, keyLen: 1, spill: 0 }
     const data = pixel(100, 100, 132)
-    const resolved = { keyCb: 0, keyCr: 0, similarity: 0.0625, outer: 0.1875, spill: 0 }
-    chromaKeyPixels(data, resolved)
+    chromaKeyPixels(data, { ...origin, similarity: 0.0625, outer: 0.1875 })
     expect(data[3]).toBeGreaterThan(120)
     expect(data[3]).toBeLessThan(145)
 
     const outside = pixel(100, 100, 132)
-    chromaKeyPixels(outside, { keyCb: 0, keyCr: 0, similarity: 0.0625, outer: 0.09, spill: 0 })
+    chromaKeyPixels(outside, { ...origin, similarity: 0.0625, outer: 0.09 })
     expect(outside[3]).toBe(255)
   })
 
   test('multiplies the source alpha rather than replacing it', () => {
     const data = pixel(100, 100, 132, 128)
-    chromaKeyPixels(data, { keyCb: 0, keyCr: 0, similarity: 0.0625, outer: 0.1875, spill: 0 })
+    chromaKeyPixels(data, {
+      keyR: 0,
+      keyG: 0,
+      keyB: 0,
+      keyCb: 0,
+      keyCr: 0,
+      keyLen: 1,
+      similarity: 0.0625,
+      outer: 0.1875,
+      spill: 0,
+    })
     expect(data[3]).toBeLessThan(75)
     expect(data[3]).toBeGreaterThan(55)
   })
 
-  test('spill suppression pulls the screen tint out of kept pixels near the edge', () => {
-    const greenish = pixel(100, 200, 100)
+  test('writes cut pixels as transparent black, so nothing bleeds green when rescaled', () => {
+    const data = pixel(0, 192, 64)
+    chromaKeyPixels(data, resolveChromaKey({ color: '#00c040', similarity: 0.25, softness: 0.1, spill: 0.5 })!)
+    expect([data[0], data[1], data[2], data[3]]).toEqual([0, 0, 0, 0])
+  })
+
+  test('unmixes an edge pixel that is half subject, half screen colour', () => {
+    // 50/50 blend of dark brown outline #4a2a18 and the #00c040 screen: (37, 117, 44).
+    const data = pixel(37, 117, 44)
+    chromaKeyPixels(data, resolveChromaKey({ color: '#00c040', similarity: 0.25, softness: 0.1, spill: 0.5 })!)
+    const greenTint = data[1]! - (data[0]! + data[2]!) / 2
+    // Partial alpha (part screen), and the green cast is gone from the recovered colour.
+    expect(data[3]).toBeGreaterThan(20)
+    expect(data[3]).toBeLessThan(235)
+    expect(greenTint).toBeLessThan(18)
+
+    // With the same geometry but no contamination the pixel stays opaque and untouched.
+    const clean = pixel(74, 42, 24)
+    chromaKeyPixels(clean, resolveChromaKey({ color: '#00c040', similarity: 0.25, softness: 0.1, spill: 0.5 })!)
+    expect([clean[0], clean[1], clean[2], clean[3]]).toEqual([74, 42, 24, 255])
+  })
+
+  test('directional despill removes screen-hue chroma but leaves other hues alone', () => {
     const tint = (d: Uint8ClampedArray) => d[1]! - (d[0]! + d[2]!) / 2
-    const before = tint(greenish)
-    const off = pixel(100, 200, 100)
-    chromaKeyPixels(off, resolveChromaKey({ color: '#00ff00', similarity: 0.25, softness: 0.1, spill: 0 })!)
-    chromaKeyPixels(greenish, resolveChromaKey({ color: '#00ff00', similarity: 0.25, softness: 0.1, spill: 1 })!)
-    expect(off[3]).toBe(255)
-    expect(greenish[3]).toBe(255)
-    expect(tint(greenish)).toBeLessThan(before)
-    // Brightness is kept: spill scales chroma towards luma, not the channels themselves.
-    expect(Math.abs(greenish[1]! - off[1]!)).toBeLessThan(20)
+    // Orange subject colour: not on the screen hue, must come through untouched even at spill 1.
+    const orange = pixel(255, 178, 77)
+    chromaKeyPixels(orange, resolveChromaKey({ color: '#00c040', similarity: 0.25, softness: 0.1, spill: 1 })!)
+    expect([orange[0], orange[1], orange[2], orange[3]]).toEqual([255, 178, 77, 255])
+
+    // A green-tinted highlight (more saturated than the screen, so it is not opened as edge mix):
+    // kept opaque, and the spill strength pulls its screen-hue chroma out.
+    const sample = (spill: number) => {
+      const d = pixel(0, 255, 0)
+      chromaKeyPixels(d, resolveChromaKey({ color: '#00c040', similarity: 0.25, softness: 0.1, spill })!)
+      return { alpha: d[3]!, tint: tint(d) }
+    }
+    const off = sample(0)
+    const half = sample(0.5)
+    const full = sample(1)
+    expect(off.alpha).toBe(255)
+    expect(half.alpha).toBe(255)
+    expect(half.tint).toBeLessThan(off.tint)
+    expect(full.tint).toBeLessThan(half.tint)
+    expect(full.tint).toBeLessThan(50)
+  })
+})
+
+describe('applyChromaKey on a canvas context', () => {
+  test('reads the layer, keys it and writes it back', () => {
+    const buffer = new Uint8ClampedArray([0, 255, 0, 255, 208, 32, 32, 255])
+    let written: Uint8ClampedArray | null = null
+    const ctx = {
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        data: buffer,
+        width: w,
+        height: h,
+      }),
+      putImageData: (image: { data: Uint8ClampedArray }) => {
+        written = image.data
+      },
+    } as unknown as CanvasRenderingContext2D
+    applyChromaKey(ctx, CHROMA_KEY_DEFAULTS, 2, 1)
+    expect(written).not.toBeNull()
+    expect(buffer[3]).toBe(0)
+    expect(buffer[7]).toBe(255)
+  })
+
+  test('leaves a context without pixel access alone', () => {
+    expect(() => applyChromaKey({}, CHROMA_KEY_DEFAULTS, 2, 1)).not.toThrow()
   })
 })
 

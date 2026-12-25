@@ -74,6 +74,8 @@ import {
   type MotionWorkerFactory,
 } from '../../../../../../packages/shared/src/timeline/motion-host'
 import type { ClipEffect } from '../../../../../../packages/shared/src/timeline/effects'
+import { encodeGif, type GifFrame } from '../../../../../../packages/shared/src/timeline/gif'
+import { encodeAnimatedWebp, type WebpFrame } from '../../../../../../packages/shared/src/timeline/webp'
 import type { AudioEffect } from '../../../../../../packages/shared/src/timeline/audio-effects'
 import { createAudioEffectChain } from '../../../../../../packages/shared/src/timeline/audio-effects-web'
 import {
@@ -166,16 +168,25 @@ export interface ExportJob {
   /** Named quality tier when no explicit bitrate was asked for. */
   quality?: 'low' | 'medium' | 'high' | 'very-high'
   /**
-   * `mp4` (H.264 + AAC), `webm` (VP9 + Opus), or `mp3` (sound only, LAME through WASM — a bare
-   * frame stream, so nothing is muxed). The caller names the file, so it picks this.
+   * `mp4` (H.264 + AAC), `webm` (VP9 + Opus), `mp3` (sound only, LAME through WASM — a bare
+   * frame stream, so nothing is muxed), `gif` (a transparent animated sticker, 1-bit alpha,
+   * encoded in memory from the same frames) or `webp` (the same sticker with 8-bit alpha, each
+   * frame encoded by the canvas and wrapped in a WebP animation container). The caller names the
+   * file, so it picks this.
    */
-  container: 'mp4' | 'webm' | 'mp3'
+  container: 'mp4' | 'webm' | 'mp3' | 'gif' | 'webp'
   /**
    * Mix the sound and write no picture — the same timeline, as an audio file (`.m4a` in an MP4
    * container). The picture loop is skipped entirely, so the export costs only the audio render.
    * `mp3` implies this: an MP3 cannot carry a picture.
    */
   audioOnly?: boolean
+  /**
+   * Keep the alpha channel: the ground is cleared instead of painted black and WebM's VP9/VP8
+   * alpha side data is written, so the file can be reused as a transparent overlay layer (keyed
+   * people over virtual scenes). Only WebM carries alpha; other containers reject it.
+   */
+  transparent?: boolean
   /** Motion component sources referenced by `overlays`. */
   motionComponents?: Record<string, MotionComponentSource>
   /** Absolute directory holding the project's font files (`<id>.ttf` / `<id>.otf`). */
@@ -298,6 +309,15 @@ function undecodable(path: string, error: unknown): Error {
   )
 }
 
+/** Byte-for-byte equality of two RGBA frames (used to collapse held GIF frames). */
+function sameFrame(left: Uint8ClampedArray, right: Uint8ClampedArray): boolean {
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
 /** The gain at a clip-relative moment: linear fade in, linear fade out, whichever is lower. */
 function fadeGainAt(
   volume: number,
@@ -330,16 +350,24 @@ export async function renderExportJob(
   const throwIfAborted = (): void => {
     if (options.signal?.aborted) throw exportAbortError()
   }
+  const transparent = job.transparent === true
+  if (transparent && job.container !== 'webm') {
+    throw new Error('a transparent export needs the WebM container (VP9/VP8 alpha); MP4 has no alpha channel')
+  }
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(2, Math.round(job.width))
   canvas.height = Math.max(2, Math.round(job.height))
   // Rasterize on the CPU: an accelerated canvas hands WebCodecs a GPU snapshot whose raster work
   // can still be in flight, which showed up as occasional corrupted macroblocks near the bottom
   // of a frame. Software rasterization finishes every draw before `new VideoFrame(canvas)`.
-  const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true })
+  const ctx = canvas.getContext('2d', { alpha: transparent, willReadFrequently: true })
   if (!ctx) throw new Error('this window has no 2d canvas')
-  ctx.fillStyle = '#000'
-  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  if (transparent) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+  } else {
+    ctx.fillStyle = '#000'
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+  }
   /** Sound only: the picture loop is empty, so no frame is ever drawn or encoded. */
   const audioOnly = job.audioOnly === true || job.container === 'mp3'
 
@@ -911,124 +939,7 @@ export async function renderExportJob(
       return loudness ? { loudness } : {}
     }
 
-    // ── Container, and what this machine can encode into it ──────────────────────────────────
-    // A holder rather than a plain `let`: the callback runs inside the muxer, and TypeScript's
-    // control-flow narrowing would otherwise think this stays null after `finalize()`.
-    const movie: { current: { bytes: Uint8Array; position: number } | null } = { current: null }
-    const format =
-      job.container === 'webm'
-        ? new WebMOutputFormat()
-        : new Mp4OutputFormat({
-            fastStart: false,
-            onMoov: (bytes, position) => {
-              movie.current = { bytes, position }
-            },
-          })
-
-    // Preference order first, then anything else the format can mux — this is the same “probe,
-    // never assume” rule OpenReel uses, so a machine without H.264 still exports.
-    const videoPreference = job.container === 'webm' ? ['vp9', 'vp8', 'av1'] : ['avc', 'hevc', 'av1', 'vp9']
-    const supportedVideo = format.getSupportedVideoCodecs()
-    const videoCandidates = [
-      ...(videoPreference.filter((codec) => supportedVideo.includes(codec as VideoCodec)) as VideoCodec[]),
-      ...supportedVideo.filter((codec) => !videoPreference.includes(codec)),
-    ]
-    // An explicit bitrate is a promise about the file; a tier is a promise about the look.
-    // `preferBitrate` keeps a named tier predictable instead of silently switching to a quantizer.
-    const videoQuality =
-      job.videoBitrate !== undefined
-        ? new Quality({ bitrate: job.videoBitrate })
-        : job.quality
-          ? new Quality({ quality: job.quality, preferBitrate: true })
-          : QUALITY_HIGH
-    // An audio-only job never asks the machine for a picture codec.
-    let videoCodec: VideoCodec | null = null
-    if (!audioOnly) {
-      videoCodec = await getFirstEncodableVideoCodec(videoCandidates, {
-        width: canvas.width,
-        height: canvas.height,
-        frameRate: job.fps,
-        quality: videoQuality,
-      })
-      if (!videoCodec) {
-        throw new Error(
-          `This machine cannot encode ${job.container.toUpperCase()} at ${canvas.width}×${canvas.height}. Try WebM.`,
-        )
-      }
-    }
-
-    let audioCodec: AudioCodec | null = null
-    if (hasAudibleSound) {
-      const audioPreference = job.container === 'webm' ? ['opus', 'vorbis', 'aac', 'mp3'] : ['aac', 'mp3', 'opus', 'vorbis']
-      const supportedAudio = format.getSupportedAudioCodecs() as AudioCodec[]
-      const audioCandidates = [
-        ...(audioPreference.filter((codec) => supportedAudio.includes(codec as AudioCodec)) as AudioCodec[]),
-        ...supportedAudio.filter((codec) => !audioPreference.includes(codec)),
-      ]
-      audioCodec = await getFirstEncodableAudioCodec(audioCandidates, {
-        numberOfChannels: CHANNELS,
-        sampleRate: SAMPLE_RATE,
-        quality: QUALITY_HIGH,
-      })
-      if (!audioCodec) {
-        throw new Error(`This machine cannot encode audio for ${job.container.toUpperCase()}.`)
-      }
-    }
-
-    // AAC priming is a property of this machine's encoder. A probe that cannot verify itself
-    // only costs the correction, not the export.
-    let audioPriming: number | null = null
-    if (audioCodec === 'aac' && job.container !== 'webm') {
-      try {
-        audioPriming = await measureAacPriming({ sampleRate: SAMPLE_RATE, channels: CHANNELS })
-      } catch (error) {
-        console.warn('[edit-export] audio priming could not be measured:', error)
-      }
-    }
-
-    // ── Picture: one frame per output moment ──────────────────────────────────────────────────
-    // An audio-only job renders no frames at all; the loop below is simply empty.
-    // Range/output duration is half-open [0, duration): an exact frame boundary covers `n` frames,
-    // never `n + 1`; the epsilon is in frame units and only absorbs float error.
-    const frames = audioOnly
-      ? 0
-      : Math.max(1, Math.ceil((durationMs * job.fps) / 1000 - 1e-6))
-
-    // ── Output: sound is submitted before the first frame, as OpenReel does ───────────────────
-    const writable = new WritableStream<{ type: 'write'; data: Uint8Array; position: number }>({
-      write(chunk) {
-        bridge.sendChunk(chunk.data, chunk.position)
-      },
-    })
-    const output = new Output({
-      format,
-      target: new StreamTarget(writable, { chunked: true }),
-    })
-    activeOutput = output
-    const videoSource = videoCodec
-      ? new CanvasSource(canvas, { codec: videoCodec, quality: videoQuality })
-      : null
-    const audioSource = audioCodec
-      ? new AudioBufferSource({ codec: audioCodec, quality: QUALITY_HIGH })
-      : null
-    if (videoSource) output.addVideoTrack(videoSource, { frameRate: job.fps })
-    if (audioSource) output.addAudioTrack(audioSource)
-    await output.start()
-
-    let loudness: ExportLoudness | undefined
-    if (audioSource) {
-      // Sound first, as OpenReel's backend does: the muxer sees the audio track complete before
-      // the first picture frame.
-      loudness = await forEachSoundChunk(
-        async (chunk) => {
-          await audioSource.add(chunk)
-          audioFrames += chunk.length
-        },
-        audioOnly ? 0 : 0.01,
-        audioOnly ? 0.98 : 0.05,
-      )
-    }
-
+    // ── Frame sources: shared by the video loop and the GIF writer ───────────────────────────
     const frame = 1 / Math.max(1, job.fps)
     const sinks = new Map<string, Promise<VideoSampleSink | null>>()
     const bitmaps = new Map<string, Promise<ImageBitmap | null>>()
@@ -1133,6 +1044,280 @@ export async function renderExportJob(
         }
       : undefined
 
+    // ── GIF: transparent animated sticker, encoded from RGBA frames in memory ────────────────
+    if (job.container === 'gif') {
+      const gifCanvas = document.createElement('canvas')
+      gifCanvas.width = canvas.width
+      gifCanvas.height = canvas.height
+      // Alpha stays on: the ground is cleared, not painted, and the GIF writer reads the alpha.
+      const gifCtx = gifCanvas.getContext('2d', { alpha: true, willReadFrequently: true })
+      if (!gifCtx) throw new Error('this window has no 2d canvas')
+      const gifFrames: GifFrame[] = []
+      const gifFrameCount = Math.max(1, Math.ceil((durationMs * job.fps) / 1000 - 1e-6))
+      try {
+        for (let index = 0; index < gifFrameCount; index += 1) {
+          throwIfAborted()
+          const time = index / job.fps
+          await drawComposition({
+            ctx: gifCtx,
+            canvas: gifCanvas,
+            clips: job.clips,
+            overlays: job.overlays,
+            time,
+            bufferMotion: false,
+            background: 'transparent',
+            pictureOf: (clip, local) =>
+              clip.kind === 'image'
+                ? imagePicture(clip.path)
+                : videoPicture(clip, clip.path, clipSourceTime(clip, local)),
+            overlayPictureOf: (overlay, local) => {
+              if (!overlay.src) return null
+              const sourceTime = (overlay.in ?? 0) + local
+              return STILL.test(overlay.src)
+                ? imagePicture(overlay.src)
+                : videoPicture(overlay, overlay.src, sourceTime)
+            },
+            ...(motionOf ? { motionOf } : {}),
+            fontFamilyOf: loadedFontFamilyCss,
+          })
+          const image = gifCtx.getImageData(0, 0, gifCanvas.width, gifCanvas.height)
+          const data = new Uint8ClampedArray(image.data)
+          const previous = gifFrames[gifFrames.length - 1]
+          // Identical consecutive frames collapse into one longer delay, so a held still stays
+          // one frame instead of fifteen copies of itself.
+          if (previous && sameFrame(previous.data, data)) previous.delayMs += frame * 1000
+          else gifFrames.push({ data, delayMs: frame * 1000 })
+          bridge.progress(0.02 + ((index + 1) / gifFrameCount) * 0.93)
+        }
+      } finally {
+        motionHostRef.current?.dispose()
+        await Promise.allSettled([...openReaders].map((reader) => reader.dispose()))
+        const loadedBitmaps = await Promise.allSettled([...bitmaps.values()])
+        for (const loaded of loadedBitmaps) {
+          if (loaded.status === 'fulfilled') loaded.value?.close()
+        }
+      }
+      bridge.progress(0.95)
+      const encoded = encodeGif(gifCanvas.width, gifCanvas.height, gifFrames, { loop: 0 })
+      bridge.sendChunk(encoded, 0)
+      bridge.progress(1)
+      return {}
+    }
+
+    // ── WebP: the same transparent sticker with eight bits of alpha ──────────────────────────
+    if (job.container === 'webp') {
+      const webpCanvas = document.createElement('canvas')
+      webpCanvas.width = canvas.width
+      webpCanvas.height = canvas.height
+      const webpCtx = webpCanvas.getContext('2d', { alpha: true, willReadFrequently: true })
+      if (!webpCtx) throw new Error('this window has no 2d canvas')
+      // The canvas's native WebP encoder gives VP8+ALPH per frame; the shared assembler wraps
+      // those bitstreams in the animation container. Quality follows the export tier.
+      const webpQuality =
+        job.quality === 'low'
+          ? 0.6
+          : job.quality === 'medium'
+            ? 0.75
+            : job.quality === 'very-high'
+              ? 0.95
+              : 0.86
+      const encodeStill = (): Promise<Uint8Array> =>
+        new Promise((resolve, reject) => {
+          webpCanvas.toBlob(
+            (blob) => {
+              if (!blob) {
+                reject(new Error('this window cannot encode WebP'))
+                return
+              }
+              blob.arrayBuffer().then((buffer) => resolve(new Uint8Array(buffer)), reject)
+            },
+            'image/webp',
+            webpQuality,
+          )
+        })
+      const webpFrames: Array<WebpFrame & { pixels: Uint8ClampedArray }> = []
+      const webpFrameCount = Math.max(1, Math.ceil((durationMs * job.fps) / 1000 - 1e-6))
+      try {
+        for (let index = 0; index < webpFrameCount; index += 1) {
+          throwIfAborted()
+          const time = index / job.fps
+          await drawComposition({
+            ctx: webpCtx,
+            canvas: webpCanvas,
+            clips: job.clips,
+            overlays: job.overlays,
+            time,
+            bufferMotion: false,
+            background: 'transparent',
+            pictureOf: (clip, local) =>
+              clip.kind === 'image'
+                ? imagePicture(clip.path)
+                : videoPicture(clip, clip.path, clipSourceTime(clip, local)),
+            overlayPictureOf: (overlay, local) => {
+              if (!overlay.src) return null
+              const sourceTime = (overlay.in ?? 0) + local
+              return STILL.test(overlay.src)
+                ? imagePicture(overlay.src)
+                : videoPicture(overlay, overlay.src, sourceTime)
+            },
+            ...(motionOf ? { motionOf } : {}),
+            fontFamilyOf: loadedFontFamilyCss,
+          })
+          const image = webpCtx.getImageData(0, 0, webpCanvas.width, webpCanvas.height)
+          const data = new Uint8ClampedArray(image.data)
+          const previous = webpFrames[webpFrames.length - 1]
+          if (previous && sameFrame(previous.pixels, data)) {
+            previous.delayMs += frame * 1000
+          } else {
+            const still = await encodeStill()
+            webpFrames.push({ data: still, delayMs: frame * 1000, pixels: data })
+          }
+          bridge.progress(0.02 + ((index + 1) / webpFrameCount) * 0.93)
+        }
+      } finally {
+        motionHostRef.current?.dispose()
+        await Promise.allSettled([...openReaders].map((reader) => reader.dispose()))
+        const loadedBitmaps = await Promise.allSettled([...bitmaps.values()])
+        for (const loaded of loadedBitmaps) {
+          if (loaded.status === 'fulfilled') loaded.value?.close()
+        }
+      }
+      bridge.progress(0.95)
+      const encoded = encodeAnimatedWebp(
+        webpCanvas.width,
+        webpCanvas.height,
+        webpFrames.map(({ data, delayMs }) => ({ data, delayMs })),
+        { loop: 0, alpha: true },
+      )
+      bridge.sendChunk(encoded, 0)
+      bridge.progress(1)
+      return {}
+    }
+
+    // ── Container, and what this machine can encode into it ──────────────────────────────────
+    // A holder rather than a plain `let`: the callback runs inside the muxer, and TypeScript's
+    // control-flow narrowing would otherwise think this stays null after `finalize()`.
+    const movie: { current: { bytes: Uint8Array; position: number } | null } = { current: null }
+    const format =
+      job.container === 'webm'
+        ? new WebMOutputFormat()
+        : new Mp4OutputFormat({
+            fastStart: false,
+            onMoov: (bytes, position) => {
+              movie.current = { bytes, position }
+            },
+          })
+
+    // Preference order first, then anything else the format can mux — this is the same “probe,
+    // never assume” rule OpenReel uses, so a machine without H.264 still exports. A transparent
+    // WebM only offers VP9/VP8: the alpha side data is defined for those codecs.
+    const videoPreference =
+      job.container !== 'webm' ? ['avc', 'hevc', 'av1', 'vp9'] : transparent ? ['vp9', 'vp8'] : ['vp9', 'vp8', 'av1']
+    const supportedVideo = format.getSupportedVideoCodecs()
+    const videoCandidates = [
+      ...(videoPreference.filter((codec) => supportedVideo.includes(codec as VideoCodec)) as VideoCodec[]),
+      ...(transparent ? [] : supportedVideo.filter((codec) => !videoPreference.includes(codec))),
+    ]
+    // An explicit bitrate is a promise about the file; a tier is a promise about the look.
+    // `preferBitrate` keeps a named tier predictable instead of silently switching to a quantizer.
+    const videoQuality =
+      job.videoBitrate !== undefined
+        ? new Quality({ bitrate: job.videoBitrate })
+        : job.quality
+          ? new Quality({ quality: job.quality, preferBitrate: true })
+          : QUALITY_HIGH
+    // An audio-only job never asks the machine for a picture codec.
+    let videoCodec: VideoCodec | null = null
+    if (!audioOnly) {
+      videoCodec = await getFirstEncodableVideoCodec(videoCandidates, {
+        width: canvas.width,
+        height: canvas.height,
+        frameRate: job.fps,
+        quality: videoQuality,
+      })
+      if (!videoCodec) {
+        throw new Error(
+          `This machine cannot encode ${job.container.toUpperCase()} at ${canvas.width}×${canvas.height}. Try WebM.`,
+        )
+      }
+    }
+
+    let audioCodec: AudioCodec | null = null
+    if (hasAudibleSound) {
+      const audioPreference = job.container === 'webm' ? ['opus', 'vorbis', 'aac', 'mp3'] : ['aac', 'mp3', 'opus', 'vorbis']
+      const supportedAudio = format.getSupportedAudioCodecs() as AudioCodec[]
+      const audioCandidates = [
+        ...(audioPreference.filter((codec) => supportedAudio.includes(codec as AudioCodec)) as AudioCodec[]),
+        ...supportedAudio.filter((codec) => !audioPreference.includes(codec)),
+      ]
+      audioCodec = await getFirstEncodableAudioCodec(audioCandidates, {
+        numberOfChannels: CHANNELS,
+        sampleRate: SAMPLE_RATE,
+        quality: QUALITY_HIGH,
+      })
+      if (!audioCodec) {
+        throw new Error(`This machine cannot encode audio for ${job.container.toUpperCase()}.`)
+      }
+    }
+
+    // AAC priming is a property of this machine's encoder. A probe that cannot verify itself
+    // only costs the correction, not the export.
+    let audioPriming: number | null = null
+    if (audioCodec === 'aac' && job.container !== 'webm') {
+      try {
+        audioPriming = await measureAacPriming({ sampleRate: SAMPLE_RATE, channels: CHANNELS })
+      } catch (error) {
+        console.warn('[edit-export] audio priming could not be measured:', error)
+      }
+    }
+
+    // ── Picture: one frame per output moment ──────────────────────────────────────────────────
+    // An audio-only job renders no frames at all; the loop below is simply empty.
+    // Range/output duration is half-open [0, duration): an exact frame boundary covers `n` frames,
+    // never `n + 1`; the epsilon is in frame units and only absorbs float error.
+    const frames = audioOnly
+      ? 0
+      : Math.max(1, Math.ceil((durationMs * job.fps) / 1000 - 1e-6))
+
+    // ── Output: sound is submitted before the first frame, as OpenReel does ───────────────────
+    const writable = new WritableStream<{ type: 'write'; data: Uint8Array; position: number }>({
+      write(chunk) {
+        bridge.sendChunk(chunk.data, chunk.position)
+      },
+    })
+    const output = new Output({
+      format,
+      target: new StreamTarget(writable, { chunked: true }),
+    })
+    activeOutput = output
+    const videoSource = videoCodec
+      ? new CanvasSource(canvas, {
+          codec: videoCodec,
+          quality: videoQuality,
+          ...(transparent ? { alpha: 'keep' as const } : {}),
+        })
+      : null
+    const audioSource = audioCodec
+      ? new AudioBufferSource({ codec: audioCodec, quality: QUALITY_HIGH })
+      : null
+    if (videoSource) output.addVideoTrack(videoSource, { frameRate: job.fps })
+    if (audioSource) output.addAudioTrack(audioSource)
+    await output.start()
+
+    let loudness: ExportLoudness | undefined
+    if (audioSource) {
+      // Sound first, as OpenReel's backend does: the muxer sees the audio track complete before
+      // the first picture frame.
+      loudness = await forEachSoundChunk(
+        async (chunk) => {
+          await audioSource.add(chunk)
+          audioFrames += chunk.length
+        },
+        audioOnly ? 0 : 0.01,
+        audioOnly ? 0.98 : 0.05,
+      )
+    }
+
     try {
       for (let index = 0; index < frames; index += 1) {
         throwIfAborted()
@@ -1147,6 +1332,7 @@ export async function renderExportJob(
           // Nothing watches this canvas: skip the preview's back buffer so every frame is drawn
           // straight onto the canvas that is snapshotted for the encoder.
           bufferMotion: false,
+          ...(transparent ? { background: 'transparent' as const } : {}),
           pictureOf: (clip, local) =>
             clip.kind === 'image'
               ? imagePicture(clip.path)

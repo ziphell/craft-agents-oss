@@ -22,6 +22,13 @@ export interface TimelineSnapshotInput {
   outPath: string
   /** Cap the longest edge, so a 4K frame does not ride into the conversation at full size. */
   maxEdge?: number
+  /** Clear the ground to alpha 0 and keep alpha in the output image (PNG/WebP). */
+  transparent?: boolean
+  /**
+   * Output encoding: `jpeg` (default, smallest), `png` (lossless alpha) or `webp` (small alpha).
+   * Omitted follows `transparent`: PNG when transparent, JPEG otherwise.
+   */
+  format?: 'jpeg' | 'png' | 'webp'
   /** A project-relative source, resolved to the file on disk by the caller that knows the roots. */
   pathOf: (src: string) => string
   /** Motion component sources referenced by the document; read from the bundle's `templates/`. */

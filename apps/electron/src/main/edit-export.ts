@@ -29,10 +29,12 @@ import type { ExportLoudness, TimelineExportInput, TimelineExportResult } from '
 import { exportPlanOf, type TimelineExportPlan } from '@craft-agent/shared/timeline/export-job'
 
 export interface EditExportJob extends TimelineExportPlan {
-  /** The file's shape: MP4/WebM with picture, or a bare MP3 stream with sound only. */
-  container: 'mp4' | 'webm' | 'mp3'
+  /** The file's shape: MP4/WebM with picture, a bare MP3 stream, or a transparent GIF/WebP sticker. */
+  container: 'mp4' | 'webm' | 'mp3' | 'gif' | 'webp'
   /** Write the mixed sound only — no picture track, no frames (`.m4a` / `.mp3` / `.webm` audio). */
   audioOnly?: boolean
+  /** Keep the alpha channel as WebM VP9/VP8 alpha side data (overlay material). WebM only. */
+  transparent?: boolean
   /** Called for every written chunk, with its offset in the output file. */
   onChunk: (bytes: Uint8Array, position: number) => void
   /** 0..1, from the page's own progress. */
@@ -107,8 +109,9 @@ export function exportCut(job: EditExportJob): Promise<{
 
 /** Everything a job needs but the two doors (bytes and progress) — the same shape either way. */
 interface EditExportRequest extends TimelineExportPlan {
-  container: 'mp4' | 'webm' | 'mp3'
+  container: 'mp4' | 'webm' | 'mp3' | 'gif' | 'webp'
   audioOnly?: boolean
+  transparent?: boolean
 }
 
 /** Write a whole chunk at an absolute offset, looping over short writes. */
@@ -181,6 +184,7 @@ async function writeCutToFile(
       ...(request.motionComponents ? { motionComponents: request.motionComponents } : {}),
       container: request.container,
       audioOnly: request.audioOnly === true,
+      ...(request.transparent ? { transparent: true } : {}),
       ...(request.fontDirectory ? { fontDirectory: request.fontDirectory } : {}),
       onChunk: queueWrite,
       ...(onProgress ? { onProgress } : {}),
@@ -228,7 +232,12 @@ export async function exportCutToFile(input: TimelineExportInput): Promise<Timel
   }
 
   const result = await writeCutToFile(
-    { ...plan, container: input.container, ...(input.audioOnly ? { audioOnly: true } : {}) },
+    {
+      ...plan,
+      container: input.container,
+      ...(input.audioOnly ? { audioOnly: true } : {}),
+      ...(input.transparent ? { transparent: true } : {}),
+    },
     input.outPath,
     input.onProgress,
     input.signal,
@@ -258,7 +267,12 @@ export async function exportCutToFile(input: TimelineExportInput): Promise<Timel
  */
 export async function exportPlanToFile(
   plan: TimelineExportPlan,
-  request: { outPath: string; container: 'mp4' | 'webm' | 'mp3'; audioOnly?: boolean },
+  request: {
+    outPath: string
+    container: 'mp4' | 'webm' | 'mp3' | 'gif' | 'webp'
+    audioOnly?: boolean
+    transparent?: boolean
+  },
   options: { onProgress?: (ratio: number) => void; onStart?: () => void; signal?: AbortSignal } = {},
 ): Promise<{ ok: boolean; path?: string; cancelled?: boolean; message?: string; loudness?: ExportLoudness }> {
   return writeCutToFile(
@@ -266,6 +280,7 @@ export async function exportPlanToFile(
       ...plan,
       container: request.container,
       ...(request.audioOnly ? { audioOnly: true } : {}),
+      ...(request.transparent ? { transparent: true } : {}),
     },
     request.outPath,
     options.onProgress,
@@ -281,6 +296,12 @@ async function run(job: EditExportJob): Promise<{
   loudness?: ExportLoudness
 }> {
   if (!job.clips.length && !job.overlays.length) return { ok: false, message: 'this cut has no clips' }
+  if (job.transparent && job.container !== 'webm') {
+    return {
+      ok: false,
+      message: 'a transparent export needs the WebM container (VP9/VP8 alpha); MP4 has no alpha channel',
+    }
+  }
   const pageScript = join(__dirname, 'edit-export-page.js')
   if (!existsSync(pageScript)) return { ok: false, message: 'the export page is missing from this build' }
   // Cancelled while it was still queued behind another render: no window is worth opening.
@@ -436,6 +457,7 @@ async function run(job: EditExportJob): Promise<{
       ...(job.loudnessTarget !== undefined ? { loudnessTarget: job.loudnessTarget } : {}),
       container: job.container,
       audioOnly: job.audioOnly === true,
+      ...(job.transparent ? { transparent: true } : {}),
       overlays: job.overlays,
       ...(job.audioOverlays ? { audioOverlays: job.audioOverlays } : {}),
       ...(job.motionComponents ? { motionComponents: job.motionComponents } : {}),

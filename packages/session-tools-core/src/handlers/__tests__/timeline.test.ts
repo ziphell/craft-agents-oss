@@ -1358,6 +1358,63 @@ describe('timeline_tool snapshot', () => {
     expect(textOf(result)).toContain('960×540')
   })
 
+  test('--transparent asks for a transparent PNG and names the default file .png', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 贴纸' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
+    })
+    const asked: { transparent?: boolean; outPath?: string } = {}
+    setTimelineSnapshot(async (input) => {
+      asked.transparent = input.transparent
+      asked.outPath = input.outPath
+      return { ok: true, path: input.outPath, width: 960, height: 540 }
+    })
+    const result = await handleTimelineTool(ctx(project), { command: 'snapshot --at 1 --transparent' })
+    expect(result.isError).toBeFalsy()
+    expect(asked.transparent).toBe(true)
+    expect(asked.outPath).toBe(join(timelinesOf(), 'frames', '贴纸-1.000.png'))
+    expect(textOf(result)).toContain('transparent PNG')
+
+    const wrongName = await handleTimelineTool(ctx(project), {
+      command: 'snapshot --at 1 --transparent --out frames/a.jpg',
+    })
+    expect(wrongName.isError).toBe(true)
+    expect(textOf(wrongName)).toContain('PNG')
+  })
+
+  test('--format webp writes a transparent WebP and --transparent rejects jpeg', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 贴纸' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
+    })
+    const asked: { transparent?: boolean; format?: string; outPath?: string } = {}
+    setTimelineSnapshot(async (input) => {
+      asked.transparent = input.transparent
+      asked.format = input.format
+      asked.outPath = input.outPath
+      return { ok: true, path: input.outPath, width: 960, height: 540 }
+    })
+    const result = await handleTimelineTool(ctx(project), {
+      command: 'snapshot --at 1 --transparent --format webp',
+    })
+    expect(result.isError).toBeFalsy()
+    expect(asked.transparent).toBe(true)
+    expect(asked.format).toBe('webp')
+    expect(asked.outPath).toBe(join(timelinesOf(), 'frames', '贴纸-1.000.webp'))
+    expect(textOf(result)).toContain('transparent WebP')
+
+    const conflict = await handleTimelineTool(ctx(project), {
+      command: 'snapshot --at 1 --transparent --format jpeg',
+    })
+    expect(conflict.isError).toBe(true)
+    expect(textOf(conflict)).toContain('--format png or webp')
+
+    const badFormat = await handleTimelineTool(ctx(project), {
+      command: 'snapshot --at 1 --format bmp',
+    })
+    expect(badFormat.isError).toBe(true)
+  })
+
   test('refuses a moment past the end instead of drawing a black frame', async () => {
     await handleTimelineTool(ctx(project), { command: 'create --name 预告' })
     await handleTimelineTool(ctx(project), {
@@ -1554,6 +1611,84 @@ describe('timeline_tool export', () => {
     expect(asked.outPath?.startsWith(join(timelinesOf(), 'exports'))).toBe(true)
     expect(asked.outPath?.endsWith('.mp4')).toBe(true)
     expect(asked.src?.endsWith('a.mp4')).toBe(true)
+  })
+
+  test('--container gif renders a transparent sticker with the sticker preset', async () => {
+    await cut()
+    const asked: Array<{
+      container?: string
+      outPath?: string
+      options?: unknown
+      audioOnly?: boolean
+      transparent?: boolean
+    }> = []
+    setTimelineExportHost({
+      start: (input) => {
+        asked.push({
+          container: input.container,
+          outPath: input.outPath,
+          options: input.options,
+          audioOnly: input.audioOnly,
+          transparent: input.transparent,
+        })
+        return job({ outPath: input.outPath, container: input.container, name: input.name })
+      },
+      status: () => null,
+      list: () => [],
+      cancel: () => false,
+    })
+    const result = await handleTimelineTool(ctx(project), {
+      command: 'export --container gif --preset sticker',
+    })
+    expect(result.isError).toBeFalsy()
+    expect(asked[0]?.container).toBe('gif')
+    expect(asked[0]?.outPath?.endsWith('.gif')).toBe(true)
+    expect(asked[0]?.options).toMatchObject({ width: 512, height: 512, fps: 15 })
+    expect(textOf(result)).toContain('gif')
+
+    // Naming the file `.gif` picks the container without a flag.
+    await handleTimelineTool(ctx(project), { command: 'export --out exports/x.gif' })
+    expect(asked[1]?.container).toBe('gif')
+
+    const conflict = await handleTimelineTool(ctx(project), {
+      command: 'export --container gif --audio-only',
+    })
+    expect(conflict.isError).toBe(true)
+
+    // WebP is the same sticker with 8-bit alpha; `.webp` picks it without a flag.
+    const webp = await handleTimelineTool(ctx(project), {
+      command: 'export --container webp --preset sticker-small',
+    })
+    expect(webp.isError).toBeFalsy()
+    expect(asked[2]?.container).toBe('webp')
+    expect(asked[2]?.outPath?.endsWith('.webp')).toBe(true)
+    expect(asked[2]?.options).toMatchObject({ width: 240, height: 240, fps: 12 })
+    expect(textOf(webp)).toContain('webp')
+
+    await handleTimelineTool(ctx(project), { command: 'export --out exports/x.webp' })
+    expect(asked[3]?.container).toBe('webp')
+
+    // `--transparent` keeps the alpha channel for WebM overlays; MP4 refuses it.
+    const alpha = await handleTimelineTool(ctx(project), {
+      command: 'export --container webm --transparent --out exports/cut.webm',
+    })
+    expect(alpha.isError).toBeFalsy()
+    expect(asked[4]?.container).toBe('webm')
+    expect(asked[4]?.transparent).toBe(true)
+    expect(textOf(alpha)).toContain('(transparent)')
+
+    const opaqueWebm = await handleTimelineTool(ctx(project), {
+      command: 'export --container webm --out exports/opaque.webm',
+    })
+    expect(opaqueWebm.isError).toBeFalsy()
+    expect(asked[5]?.container).toBe('webm')
+    expect(asked[5]?.transparent).toBeUndefined()
+
+    const mp4 = await handleTimelineTool(ctx(project), {
+      command: 'export --container mp4 --transparent',
+    })
+    expect(mp4.isError).toBe(true)
+    expect(textOf(mp4)).toContain('MP4 has no alpha channel')
   })
 
   test('a preset sets the delivery spec; explicit numbers win over it', async () => {
@@ -2820,6 +2955,181 @@ describe('timeline_tool mirror, regional blur and audio mastering', () => {
     })
     doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
     expect(doc.tracks[0].clips[0].audioEffect).toBeUndefined()
+  })
+})
+
+describe('timeline_tool chroma key', () => {
+  test('set_effect sets, updates and clears a key next to the grade, and state/vocabulary show it', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 绿幕' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
+    })
+    let doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    const clipId = doc.tracks[0].clips[0].id
+
+    const added = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        `[{"op":"set_effect","id":"${clipId}","brightness":1.1,"key":{"color":"#00C040","similarity":0.3}}]`,
+      ],
+    })
+    expect(added.isError).toBeFalsy()
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(doc.tracks[0].clips[0].effect.key).toEqual({
+      color: '#00c040',
+      similarity: 0.3,
+      softness: 0.1,
+      spill: 0.5,
+    })
+    expect(textOf(await handleTimelineTool(ctx(project), { command: 'state' }))).toContain('+key')
+
+    // A grade edit keeps the key; a key edit keeps the grade.
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_effect","id":"${clipId}","contrast":1.2}]`],
+    })
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(doc.tracks[0].clips[0].effect.key.color).toBe('#00c040')
+    expect(doc.tracks[0].clips[0].effect.contrast).toBeCloseTo(1.2)
+
+    // Updating only the softness keeps the colour and the other values.
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_effect","id":"${clipId}","key":{"softness":0.2}}]`],
+    })
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(doc.tracks[0].clips[0].effect.key).toEqual({
+      color: '#00c040',
+      similarity: 0.3,
+      softness: 0.2,
+      spill: 0.5,
+    })
+
+    // clearKey drops only the key.
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_effect","id":"${clipId}","clearKey":true}]`],
+    })
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(doc.tracks[0].clips[0].effect.key).toBeUndefined()
+    expect(doc.tracks[0].clips[0].effect.contrast).toBeCloseTo(1.2)
+
+    const vocabulary = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: 'vocabulary --json' })),
+    )
+    expect(vocabulary.chromaKey.defaults.color).toBe('#00ff00')
+    expect(textOf(await handleTimelineTool(ctx(project), { command: 'vocabulary' }))).toContain(
+      'chroma key',
+    )
+  })
+
+  test('a key without a usable colour or with out-of-range numbers is refused', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 绿幕' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
+    })
+    const doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    const clipId = doc.tracks[0].clips[0].id
+
+    const noColor = await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_effect","id":"${clipId}","key":{"similarity":0.3}}]`],
+    })
+    expect(noColor.isError).toBe(true)
+    expect(textOf(noColor)).toContain('set_effect.key.color')
+
+    const badColor = await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_effect","id":"${clipId}","key":{"color":"green"}}]`],
+    })
+    expect(badColor.isError).toBe(true)
+
+    const outOfRange = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        `[{"op":"set_effect","id":"${clipId}","key":{"color":"#00ff00","similarity":2}}]`,
+      ],
+    })
+    expect(outOfRange.isError).toBe(true)
+    expect(textOf(outOfRange)).toContain('0..1')
+  })
+})
+
+describe('timeline_tool sticker outline', () => {
+  test('set_effect sets, updates and clears an outline next to the key, and state/vocabulary show it', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 表情包' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
+    })
+    let doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    const clipId = doc.tracks[0].clips[0].id
+
+    const added = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        `[{"op":"set_effect","id":"${clipId}","key":{"color":"#00ff00"},"outline":{"width":10}}]`,
+      ],
+    })
+    expect(added.isError).toBeFalsy()
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(doc.tracks[0].clips[0].effect.outline).toEqual({ color: '#ffffff', width: 10 })
+    expect(doc.tracks[0].clips[0].effect.key.color).toBe('#00ff00')
+    expect(textOf(await handleTimelineTool(ctx(project), { command: 'state' }))).toContain('+outline')
+
+    // Updating only the colour keeps the width and the key; a key edit keeps the outline.
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_effect","id":"${clipId}","outline":{"color":"#000"}}]`],
+    })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_effect","id":"${clipId}","key":{"softness":0.2}}]`],
+    })
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(doc.tracks[0].clips[0].effect.outline).toEqual({ color: '#000000', width: 10 })
+    expect(doc.tracks[0].clips[0].effect.key.softness).toBe(0.2)
+
+    // clearOutline drops only the outline.
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_effect","id":"${clipId}","clearOutline":true}]`],
+    })
+    doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    expect(doc.tracks[0].clips[0].effect.outline).toBeUndefined()
+    expect(doc.tracks[0].clips[0].effect.key.color).toBe('#00ff00')
+
+    const vocabulary = JSON.parse(
+      textOf(await handleTimelineTool(ctx(project), { command: 'vocabulary --json' })),
+    )
+    expect(vocabulary.outline.defaults).toEqual({ color: '#ffffff', width: 8 })
+    expect(textOf(await handleTimelineTool(ctx(project), { command: 'vocabulary' }))).toContain(
+      'outline:',
+    )
+  })
+
+  test('an outline with a bad colour or out-of-range width is refused', async () => {
+    await handleTimelineTool(ctx(project), { command: 'create --name 表情包' })
+    await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', '[{"op":"add_clip","src":"assets/a.mp4","duration":4}]'],
+    })
+    const doc = JSON.parse(textOf(await handleTimelineTool(ctx(project), { command: 'state --json' })))
+    const clipId = doc.tracks[0].clips[0].id
+
+    const badColor = await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_effect","id":"${clipId}","outline":{"color":"white"}}]`],
+    })
+    expect(badColor.isError).toBe(true)
+    expect(textOf(badColor)).toContain('set_effect.outline.color')
+
+    const wide = await handleTimelineTool(ctx(project), {
+      command: ['apply', '--ops', `[{"op":"set_effect","id":"${clipId}","outline":{"width":500}}]`],
+    })
+    expect(wide.isError).toBe(true)
+    expect(textOf(wide)).toContain('0..200')
+
+    const both = await handleTimelineTool(ctx(project), {
+      command: [
+        'apply',
+        '--ops',
+        `[{"op":"set_effect","id":"${clipId}","outline":{"width":4},"clearOutline":true}]`,
+      ],
+    })
+    expect(both.isError).toBe(true)
   })
 })
 

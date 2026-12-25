@@ -251,8 +251,9 @@ const api = buildClientApi(client, CHANNEL_MAP, (ch) => client.isChannelAvailabl
   quality?: 'low' | 'medium' | 'high' | 'very-high'
   loudnessTarget?: number
   outPath: string
-  container?: 'mp4' | 'webm' | 'mp3'
+  container?: 'mp4' | 'webm' | 'mp3' | 'gif' | 'webp'
   audioOnly?: boolean
+  transparent?: boolean
 }): Promise<{ ok: boolean; path?: string; message?: string }> =>
   // `download: false` — a desktop window writes to its own disk; there is no tab to hand bytes to.
   client.invoke(RPC_CHANNELS.timeline.EXPORT, { ...request, download: false }) as Promise<{

@@ -42,12 +42,16 @@ export const EXPORT_MIME: Record<ExportContainer, string> = {
   mp4: 'video/mp4',
   webm: 'video/webm',
   mp3: 'audio/mpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
 }
 
 const EXPORT_EXTENSION: Record<ExportContainer, string> = {
   mp4: '.mp4',
   webm: '.webm',
   mp3: '.mp3',
+  gif: '.gif',
+  webp: '.webp',
 }
 
 /**

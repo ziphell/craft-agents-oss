@@ -90,6 +90,18 @@ export const EXPORT_PRESETS: readonly ExportPreset[] = [
     hint: '横屏投放，30fps，6 Mbps',
     settings: { width: 1920, height: 1080, fps: 30, bitrate: 6_000_000 },
   },
+  {
+    id: 'sticker',
+    label: '表情包 512×512',
+    hint: '透明底动图，聊天表情常用尺寸，15fps',
+    settings: { width: 512, height: 512, fps: 15, quality: 'medium' },
+  },
+  {
+    id: 'sticker-small',
+    label: '表情包 240×240',
+    hint: '小尺寸轻量动图，12fps，体积更小',
+    settings: { width: 240, height: 240, fps: 12, quality: 'low' },
+  },
 ]
 
 export function findExportPreset(id: string): ExportPreset | undefined {

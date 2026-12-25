@@ -43,6 +43,10 @@ export interface SnapshotJob {
   at: number
   /** Cap the longest edge of the answer, so a 4K frame is not handed over at full size. */
   maxEdge?: number
+  /** Clear the ground to alpha 0 and keep alpha in the output image. */
+  transparent?: boolean
+  /** Output encoding: jpeg (default), png or webp. Omitted follows `transparent`. */
+  format?: 'jpeg' | 'png' | 'webp'
   /** Motion component sources referenced by `overlays`. */
   motionComponents?: Record<string, MotionComponentSource>
   /** Absolute directory holding the project's font files (`<id>.ttf` / `<id>.otf`). */
@@ -99,10 +103,15 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
-  const ctx = canvas.getContext('2d', { alpha: false })
+  const transparent = job.transparent === true
+  const ctx = canvas.getContext('2d', { alpha: transparent })
   if (!ctx) return { ok: false, message: 'this window has no 2d canvas' }
-  ctx.fillStyle = '#000'
-  ctx.fillRect(0, 0, width, height)
+  if (transparent) {
+    ctx.clearRect(0, 0, width, height)
+  } else {
+    ctx.fillStyle = '#000'
+    ctx.fillRect(0, 0, width, height)
+  }
 
   try {
     await ensureTimelineFonts(job.overlays, {
@@ -257,6 +266,7 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
             )
           : null,
       ...(motionOf ? { motionOf } : {}),
+      ...(transparent ? { background: 'transparent' as const } : {}),
       fontFamilyOf: loadedFontFamilyCss,
     })
   } catch (error) {
@@ -274,15 +284,21 @@ window.__snapshot = async (job: SnapshotJob): Promise<SnapshotAnswer> => {
     const scaled = document.createElement('canvas')
     scaled.width = Math.max(2, Math.round(width * scale))
     scaled.height = Math.max(2, Math.round(height * scale))
-    const scaledCtx = scaled.getContext('2d', { alpha: false })
+    const scaledCtx = scaled.getContext('2d', { alpha: transparent })
     if (!scaledCtx) return { ok: false, message: 'this window has no 2d canvas' }
     scaledCtx.drawImage(canvas, 0, 0, scaled.width, scaled.height)
     out = scaled
   }
 
+  const format = job.format ?? (transparent ? 'png' : 'jpeg')
   return {
     ok: true,
-    dataUrl: out.toDataURL('image/jpeg', 0.9),
+    dataUrl:
+      format === 'webp'
+        ? out.toDataURL('image/webp', 0.92)
+        : format === 'png'
+          ? out.toDataURL('image/png')
+          : out.toDataURL('image/jpeg', 0.9),
     width: out.width,
     height: out.height,
     ...(warnings.length ? { warnings } : {}),

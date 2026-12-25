@@ -149,6 +149,16 @@ import {
   type EffectPreset,
 } from '@craft-agent/shared/timeline/effects'
 import {
+  CHROMA_KEY_DEFAULTS,
+  normalizeHexColor,
+  type ChromaKey,
+} from '@craft-agent/shared/timeline/keying'
+import {
+  OUTLINE_DEFAULTS,
+  OUTLINE_MAX_WIDTH,
+  type ClipOutline,
+} from '@craft-agent/shared/timeline/outline'
+import {
   applyClipAnimation,
   CLIP_ANIMATION_PRESETS,
   isClipAnimationPreset,
@@ -312,8 +322,10 @@ const HELP = [
   '                                        max short-term LUFS and loudness range (ITU-R BS.1770-4 / EBU R128);',
   '                                        --target compares the measurement with a delivery target and',
   '                                        reports the deviation and whether it is within ±0.5 LU',
-  '  snapshot [--at <s>] [--clip <id> --edge first|last] [--out <path>]',
-  '                                        one frame as JPEG, drawn by the export compositor',
+  '  snapshot [--at <s>] [--clip <id> --edge first|last] [--out <path>] [--transparent]',
+  '           [--format jpeg|png|webp]',
+  '                                        one frame as JPEG, or transparent PNG/WebP with',
+  '                                        --transparent; drawn by the export compositor',
   '',
   'Write',
   '  create [--name <name>] [--width W --height H --fps N]',
@@ -323,7 +335,7 @@ const HELP = [
   '                                        source (--dry-run shows it and writes nothing)',
   '',
   'Output',
-  '  export [--out <path>] [--container mp4|webm|mp3] [--audio-only] [--from <s> --to <s>]',
+  '  export [--out <path>] [--container mp4|webm|mp3|gif|webp] [--transparent] [--audio-only] [--from <s> --to <s>]',
   '         [--preset <id[,id]>] [--width W --height H --fps N] [--bitrate <kbps>]',
   '         [--quality low|medium|high|very-high] [--loudness <LUFS>]',
   '                                        start a render (returns at once); a range exports',
@@ -332,6 +344,11 @@ const HELP = [
   '                                        --loudness brings the exported sound to a target',
   '                                        (e.g. -14 short video, -16 podcast, -23 broadcast)',
   '                                        and peak-limits it at -1 dBFS; omitted = as mixed',
+  '                                        --container gif|webp writes a transparent animated',
+  '                                        sticker (表情包); --container webp keeps 8-bit alpha',
+  '                                        and is much smaller; sticker preset = 512×512 @ 15fps',
+  '                                        --container webm --transparent keeps the alpha',
+  '                                        channel (VP9/VP8 alpha) for keyed video overlays',
   '  export --status [<id>] / export --cancel <id>',
   '  bake [--out <path>] [--name <timeline>] [--from <s> --to <s>]',
   '                                        render the cut once and write it as one clip in a new',
@@ -439,9 +456,18 @@ const HELP = [
   '  clip-local, so the animation travels with the clip. A tracked face is this with two or three',
   '  boxes; `[]` removes the animation and keeps the static mask.',
   '',
-  'Regional blur',
+  'Regional blur, chroma key and sticker outline',
   '  `set_effect` also takes `regions`: [{ x, y, w, h, mode: blur|mosaic, strength }] in frame',
   '  fractions, to hide a watermark or logo. `clearRegions: true` drops them and keeps the grade.',
+  '  And `key`: { color, similarity?, softness?, spill? } — a chroma key that cuts the screen colour',
+  '  (a green screen, or a generated subject on pure #00ff00) to transparent so lower tracks show',
+  '  through. `clearKey: true` drops it; fields left out keep the clip’s current key.',
+  '  And `outline`: { color?, width? } — a stroke around the visible silhouette, drawn behind the',
+  '  picture (default #ffffff, 8px); `clearOutline: true` drops it. A keyed subject plus a white',
+  '  outline is the classic 表情包 sticker: export with `--container gif` (1-bit alpha, widest',
+  '  support) or `--container webp` (8-bit alpha, smaller) for an animated sticker, or',
+  '  `snapshot --transparent` for a transparent still. For a keyed video overlay (人物/虚拟场景),',
+  '  use `export --container webm --transparent` — WebM VP9/VP8 alpha, sound included.',
   '  `set_transform { flipX: true }` mirrors a clip horizontally.',
   '',
   'Notes',
@@ -482,10 +508,11 @@ const HELP_DETAIL = [
   '  state [--timeline <id|path>] [--json]        the timeline: settings, duration, tracks and clips',
   '  probe --src <path>                    a source’s duration, size, frame rate and frame count',
   '  snapshot [--timeline <id|path>] [--at <seconds>] [--clip <id> [--edge first|last]]',
-  '           [--out <path>] [--max-edge <px>]',
-  '                                        one frame as a JPEG, drawn by the same compositor the',
+  '           [--out <path>] [--max-edge <px>] [--transparent] [--format jpeg|png|webp]',
+  '                                        one frame as a JPEG (or transparent PNG/WebP with',
+  '                                        --transparent), drawn by the same compositor the',
   '                                        preview and the export use',
-  '  export [--timeline <id|path>] [--out <path>] [--container mp4|webm|mp3] [--audio-only]',
+  '  export [--timeline <id|path>] [--out <path>] [--container mp4|webm|mp3|gif|webp] [--transparent] [--audio-only]',
   '         [--preset <id[,id]>] [--width W --height H --fps N] [--bitrate <kbps>]',
   '         [--quality low|medium|high|very-high] [--loudness <LUFS>]',
   '                                        render the whole timeline in the background (this returns',
@@ -532,6 +559,11 @@ const HELP_DETAIL = [
   '`snapshot` is how you see your own work: it draws the frame at `--at` seconds with the same',
   'compositor the panel and the export use, writes it as a JPEG (default `timelines/frames/`) and',
   'answers the path — read that file to look at it. It reflects what is on disk, so write, then look.',
+  'With `--transparent` the background is cleared to alpha 0 and the frame is written as a PNG that',
+  'keeps partial transparency (a keyed + outlined clip becomes a sticker cut-out).',
+  '`--format jpeg|png|webp` picks the encoding: png (lossless alpha) and webp (small, alpha) both',
+  'keep partial transparency; `--transparent --format webp` is the compact cut-out, and omitting',
+  '`--format` follows `--transparent` (PNG) or writes JPEG.',
   '`--clip <id> --edge first|last` looks at that clip’s boundary frame directly (the last is sampled',
   'just inside its end) and the reply names the source second that was drawn. The picture is the',
   'composite at that moment, so an upper track or overlay is part of what you see.',
@@ -551,6 +583,16 @@ const HELP_DETAIL = [
   '`--audio-only` writes `.m4a` from an MP4. With `--from` / `--to` it exports only that slice:',
   'clips crossing the head move their source window, overlays are clipped, markers are dropped,',
   'and the file starts at 0 — a range is a slice of the timeline, not a second timeline.',
+  '`--container gif` writes an animated GIF with a transparent background (same duration and fps,',
+  'one shared 255-colour palette, 1-bit alpha) — the format chat apps show as 表情包; `--preset',
+  'sticker` picks 512×512 @ 15fps. GIF has only 1-bit transparency, so soft/moving edges look',
+  'crisper than the preview; `--container webp` writes the same animation as WebP with eight bits',
+  'of alpha (smooth outlines, much smaller; Telegram/Discord/Slack friendly). For a still, use',
+  '`snapshot --transparent` (PNG) or `snapshot --transparent --format webp`.',
+  '`--container webm --transparent` writes a transparent VP9/VP8 alpha video (WebM alpha side',
+  'data) with the sound kept — keyed footage/characters become an overlay layer for virtual',
+  'scenes and compositing, and can be placed back on an upper track. MP4 has no alpha channel',
+  'and refuses the flag; players that ignore WebM alpha show a black background.',
   '',
   'Markers are named points on the timeline and do not render: `add_marker` ({ time, name? }),',
   '`rename_marker` ({ markerId, name }) and `remove_marker` ({ markerId }), with the ids listed by',
@@ -765,8 +807,22 @@ const HELP_DETAIL = [
   '`set_effect` carries regional blur too: `regions: [{ x, y, w, h, mode: "blur"|"mosaic", strength }]`',
   'in composition fractions — a watermark, a logo, a face. The region is sampled from the clip after',
   'its grade and before its mask; `strength` is the blur radius or the mosaic cell size in pixels.',
-  '`clearRegions: true` removes them and leaves the grade alone. `set_transform` takes',
+  '`clearRegions: true` removes them and leaves the grade alone.',
+  '',
+  '`set_effect` also takes a chroma key: `key: { color, similarity?, softness?, spill? }` cuts the',
+  'screen colour to transparent so the tracks below show through. `color` is the screen colour',
+  '(hex, e.g. "#00c040"); `similarity` (0..1, default 0.25) is how close in chroma counts as screen;',
+  '`softness` (0..1, default 0.1) is the edge fade; `spill` (0..1, default 0.5) pulls the screen tint',
+  'out of the kept pixels. Fields left out keep what the clip already has (or the defaults). For',
+  'generated material, prompt for a pure solid #00ff00 background with no gradient or cast shadow.',
+  '`clearKey: true` removes the key and leaves the rest of the look alone. `set_transform` takes',
   '`flipX: true` to mirror the picture horizontally (a keyframed flip switches halfway through).',
+  '',
+  '`set_effect` also takes an outline: `outline: { color?, width? }` draws a stroke behind the',
+  'clip’s visible silhouette — `width` in composition pixels (0..200, default 8), `color` a hex',
+  'value (default "#ffffff"). After a key, it wraps the remaining subject, which is what makes a',
+  'chat sticker read on any background. Fields left out keep the clip’s current outline;',
+  '`clearOutline: true` removes it without touching the grade, key or regions.',
   '',
   'Operations (a batch of 1–50):',
   '  { "op": "add_track",   "kind": "video" | "audio" | "caption" | "text" | "graphics", "index"?: 1, "language"?: "zh-CN", "style"?: { "fontSize": 46 } }',
@@ -848,6 +904,12 @@ const HELP_DETAIL = [
   '  { "op": "set_effect",  "id": "clip-1", "preset": "cinema", "brightness": 1.05 }',
   '  { "op": "set_effect",  "id": "clip-1", "regions": [{ "x": 0.68, "y": 0.04, "w": 0.28, "h": 0.1, "mode": "blur", "strength": 18 }] }',
   '  { "op": "set_effect",  "id": "clip-1", "clearRegions": true }',
+  '  { "op": "set_effect",  "id": "clip-1", "key": { "color": "#00c040", "similarity": 0.25, "softness": 0.1, "spill": 0.5 } }',
+  '  { "op": "set_effect",  "id": "clip-1", "key": { "color": "#00c040", "softness": 0.15 } }',
+  '  { "op": "set_effect",  "id": "clip-1", "clearKey": true }',
+  '  { "op": "set_effect",  "id": "clip-1", "outline": { "color": "#ffffff", "width": 8 } }',
+  '  { "op": "set_effect",  "id": "clip-1", "outline": { "width": 12 } }',
+  '  { "op": "set_effect",  "id": "clip-1", "clearOutline": true }',
   '  { "op": "set_transform", "id": "clip-1", "flipX": true }',
   '  { "op": "set_speed",   "id": "clip-1", "speed": 2 }',
   '  { "op": "set_effect",  "id": "clip-1", "clear": true }',
@@ -1441,7 +1503,7 @@ function summarize(path: string, doc: EditDocument): string {
       const crop = clip.crop ? ' · crop' : ''
       const freeze = clip.freeze ? ' · freeze' : ''
       const grade = clip.effect
-        ? ` · effect${clip.effect.regions?.length ? ` +${clip.effect.regions.length} region(s)` : ''}`
+        ? ` · effect${clip.effect.regions?.length ? ` +${clip.effect.regions.length} region(s)` : ''}${clip.effect.key ? ' +key' : ''}${clip.effect.outline ? ' +outline' : ''}`
         : ''
       const tone = clip.audioEffect
         ? ` · tone${clip.audioEffect.normalize ? ' +norm' : ''}${clip.audioEffect.denoise ? ' +denoise' : ''}`
@@ -1654,6 +1716,8 @@ function timelineVocabulary() {
     textTemplateCategories: [...TEXT_TEMPLATE_CATEGORIES],
     builtinMotion: [...BUILTIN_MOTION_IDS],
     effectPresets: Object.keys(EFFECT_PRESETS),
+    chromaKey: { defaults: { ...CHROMA_KEY_DEFAULTS } },
+    outline: { defaults: { ...OUTLINE_DEFAULTS }, maxWidth: OUTLINE_MAX_WIDTH },
     duckingPresets: Object.entries(DUCKING_PRESETS).map(([id, value]) => ({ id, label: value.label })),
     exportPresets: EXPORT_PRESETS.map((preset) => ({ id: preset.id, label: preset.label, hint: preset.hint })),
     ops: [...TIMELINE_OPS],
@@ -1683,6 +1747,8 @@ function formatTimelineVocabulary(v: ReturnType<typeof timelineVocabulary>): str
     `built-in motion components (${v.builtinMotion.length}): ${v.builtinMotion.join(', ')}`,
     '  (`component list` gives every component’s params; pass --timeline <id> to add its templates/)',
     `effect presets: ${v.effectPresets.join(', ')}`,
+    `chroma key: color (hex) + similarity ${v.chromaKey.defaults.similarity}, softness ${v.chromaKey.defaults.softness}, spill ${v.chromaKey.defaults.spill} (0..1; defaults shown)`,
+    `outline: color (hex) + width 0..${v.outline.maxWidth} composition px (defaults ${v.outline.defaults.color} ${v.outline.defaults.width}px)`,
     `ducking presets: ${v.duckingPresets.map((item) => item.id).join(', ')}`,
     `export presets: ${v.exportPresets.map((item) => item.id).join(', ')}`,
     `commands: ${v.commands.join(', ')}`,
@@ -3322,21 +3388,41 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       return fail('--max-edge must be a positive number of pixels.')
     }
 
+    const transparent = flags.has('transparent')
+    const formatFlag = (flags.get('format') ?? '').trim().toLowerCase()
+    let snapshotFormat: 'jpeg' | 'png' | 'webp'
+    if (formatFlag) {
+      if (formatFlag === 'jpg' || formatFlag === 'jpeg') snapshotFormat = 'jpeg'
+      else if (formatFlag === 'png') snapshotFormat = 'png'
+      else if (formatFlag === 'webp') snapshotFormat = 'webp'
+      else return fail('--format must be jpeg, png or webp.')
+    } else {
+      snapshotFormat = transparent ? 'png' : 'jpeg'
+    }
+    if (transparent && snapshotFormat === 'jpeg') {
+      return fail('--transparent keeps alpha — use --format png or webp, not jpeg.')
+    }
     const namedOut = (flags.get('out') ?? '').trim()
     let outPath: string
     if (namedOut) {
       const resolved = resolveFilePath(namedOut, roots)
       if (!resolved.ok) return fail(resolved.error)
       outPath = resolved.path
+      if (snapshotFormat !== 'jpeg' && /\.jpe?g$/i.test(outPath)) {
+        return fail(
+          `--format ${snapshotFormat} writes ${snapshotFormat === 'png' ? 'a PNG' : 'a WebP'} — name the file .${snapshotFormat} or omit --out.`,
+        )
+      }
     } else {
+      const extension = snapshotFormat === 'jpeg' ? 'jpg' : snapshotFormat
       outPath = join(
         cutsDir,
         'frames',
         target
-          ? `${safeName(doc.name)}-${target.id}-${edge}.jpg`
+          ? `${safeName(doc.name)}-${target.id}-${edge}.${extension}`
           : verb === 'poster'
-            ? `${safeName(doc.name)}-poster-${at.toFixed(3)}.jpg`
-            : `${safeName(doc.name)}-${at.toFixed(3)}.jpg`,
+            ? `${safeName(doc.name)}-poster-${at.toFixed(3)}.${extension}`
+            : `${safeName(doc.name)}-${at.toFixed(3)}.${extension}`,
       )
     }
 
@@ -3345,6 +3431,8 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       at,
       outPath,
       ...(maxEdge === undefined ? {} : { maxEdge }),
+      ...(transparent ? { transparent: true } : {}),
+      format: snapshotFormat,
       motionComponents: readMotionSources(dirname(path)),
       fontDirectory: join(cutsDir, 'fonts'),
       // A source is stored as an absolute path; a relative one in a hand-written or older cut
@@ -3363,8 +3451,11 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     const origin = target
       ? ` (${target.id} ${edge} frame, source ${clipSourceTime(target, Math.max(0, at - target.start)).toFixed(3)}s)`
       : ''
+    const formatLabel = snapshotFormat === 'webp' ? 'WebP' : snapshotFormat.toUpperCase()
+    const kind =
+      snapshotFormat === 'jpeg' ? '' : `, ${transparent ? 'transparent ' : ''}${formatLabel}`
     return text(
-      `Frame at ${at.toFixed(3)}s${origin} → ${result.path} (${result.width}×${result.height}). Read the file to look at it.${gaps}`,
+      `Frame at ${at.toFixed(3)}s${origin} → ${result.path} (${result.width}×${result.height}${kind}). Read the file to look at it.${gaps}`,
     )
   }
 
@@ -3536,17 +3627,42 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
     const containerFlag = (flags.get('container') ?? '').trim().toLowerCase()
     let container: ExportContainer
     if (containerFlag) {
-      if (containerFlag !== 'mp4' && containerFlag !== 'webm' && containerFlag !== 'mp3') {
-        return fail('--container must be mp4, webm or mp3.')
+      if (
+        containerFlag !== 'mp4' &&
+        containerFlag !== 'webm' &&
+        containerFlag !== 'mp3' &&
+        containerFlag !== 'gif' &&
+        containerFlag !== 'webp'
+      ) {
+        return fail('--container must be mp4, webm, mp3, gif or webp.')
       }
       container = containerFlag
     } else {
       // The name decides when no container is stated, so `--out draft.webm` needs no second flag.
-      container = namedExtension === '.webm' ? 'webm' : namedExtension === '.mp3' ? 'mp3' : 'mp4'
+      container =
+        namedExtension === '.webm'
+          ? 'webm'
+          : namedExtension === '.mp3'
+            ? 'mp3'
+            : namedExtension === '.gif'
+              ? 'gif'
+              : namedExtension === '.webp'
+                ? 'webp'
+                : 'mp4'
     }
     // MP3 carries no picture, so it implies the sound-only render; so does naming the file `.m4a`.
     const audioOnly =
       flags.has('audio-only') || namedExtension === '.m4a' || container === 'mp3'
+    if ((container === 'gif' || container === 'webp') && audioOnly) {
+      return fail(`--container ${container} renders a picture; drop --audio-only.`)
+    }
+    const transparent = flags.has('transparent')
+    if (transparent && (container === 'mp4' || container === 'mp3')) {
+      return fail(
+        '--transparent keeps alpha — export with --container webm (VP9/VP8 alpha); MP4 has no alpha channel.',
+      )
+    }
+    const transparentWebm = transparent && container === 'webm'
     // A sound-only render is MP4's `.m4a` unless MP3 was asked for. A WebM container has no such
     // name, and writing one into a `.m4a` would be a file whose name lies about its bytes.
     if (audioOnly && container === 'webm') container = 'mp4'
@@ -3656,6 +3772,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
         outPath,
         container,
         ...(audioOnly ? { audioOnly: true } : {}),
+        ...(transparentWebm ? { transparent: true } : {}),
         options: settings,
         motionComponents: readMotionSources(dirname(path)),
         fontDirectory: join(cutsDir, 'fonts'),
@@ -3705,7 +3822,7 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
         ? `sound only, ${container === 'mp3' ? 'mp3' : 'm4a'}${
             output.loudnessTarget !== undefined ? `, ${output.loudnessTarget} LUFS` : ''
           }`
-        : `${output.width}×${output.height} @ ${output.fps}fps, ${container}${
+        : `${output.width}×${output.height} @ ${output.fps}fps, ${container}${container === 'gif' || container === 'webp' || transparentWebm ? ' (transparent)' : ''}${
             entry.settings.bitrate !== undefined
               ? `, ${Math.round(entry.settings.bitrate / 1000)} kbps`
               : ''
@@ -5410,16 +5527,27 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
             typeof op.preset === 'string' && op.preset !== 'none'
               ? (op.preset as EffectPreset)
               : undefined
-          // Only what the caller names is stored; a preset alone stays a preset, so its numbers
-          // keep resolving fresh and the panel's sliders still show them.
-          const effect: ClipEffect = {}
+          const cleared = op.clear === true || op.preset === 'none'
+          if (op.key !== undefined && op.clearKey === true) {
+            throw new Error('set_effect takes either key or clearKey, not both')
+          }
+          if (op.outline !== undefined && op.clearOutline === true) {
+            throw new Error('set_effect takes either outline or clearOutline, not both')
+          }
+          const namesGrade = ['brightness', 'contrast', 'saturation', 'hue', 'blur'].some(
+            (key) => op[key] !== undefined,
+          )
+          // A partial edit — regions or the key, or dropping either — keeps the rest of the look;
+          // naming a preset or a grade number replaces the look, as before. Only what the caller
+          // names is stored, so a preset alone stays a preset and its numbers keep resolving fresh.
+          const keepsLook = !cleared && !namesGrade && !named && op.preset === undefined
+          const effect: ClipEffect = keepsLook ? { ...(clip.effect ?? {}) } : {}
           for (const key of ['brightness', 'contrast', 'saturation', 'hue', 'blur'] as const) {
             if (op[key] === undefined) continue
             const value = Number(op[key])
             if (!Number.isFinite(value)) throw new Error(`set_effect.${key} must be a number`)
             effect[key] = value
           }
-          const cleared = op.clear === true || op.preset === 'none'
 
           // Local blur/mosaic rectangles travel with the grade. Naming none keeps the ones the
           // clip already has; `regions` replaces the list, `clearRegions` drops it.
@@ -5442,36 +5570,84 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
               return [{ x, y, w, h, mode, strength }]
             })
             if (regions.length > 0) effect.regions = regions
+            else delete effect.regions
           } else if (op.clearRegions !== true && !cleared && clip.effect?.regions?.length) {
             effect.regions = clip.effect.regions
           }
           if (op.clearRegions === true) delete effect.regions
 
-          // Removing only the regions is its own edit: keep the grade the clip already has.
-          const namesGrade = ['brightness', 'contrast', 'saturation', 'hue', 'blur'].some(
-            (key) => op[key] !== undefined,
-          )
-          if (
-            op.clearRegions === true &&
-            !cleared &&
-            !namesGrade &&
-            op.preset === undefined &&
-            op.regions === undefined
-          ) {
-            const base: ClipEffect = { ...(clip.effect ?? {}) }
-            delete base.regions
-            next = setClipEffect(next, id, Object.keys(base).length > 0 ? base : null)
-            break
+          // Chroma key travels with the look too: `key` sets or updates it (fields left out keep
+          // what the clip has), `clearKey` drops it without touching the rest.
+          if (op.key !== undefined) {
+            if (!op.key || typeof op.key !== 'object' || Array.isArray(op.key)) {
+              throw new Error('set_effect.key must be an object { color, similarity?, softness?, spill? }')
+            }
+            const raw = op.key as Record<string, unknown>
+            const existing = clip.effect?.key
+            const color = raw.color === undefined ? existing?.color : normalizeHexColor(raw.color)
+            if (!color) {
+              throw new Error('set_effect.key.color must be a hex colour like "#00ff00"')
+            }
+            const keyValue = (name: 'similarity' | 'softness' | 'spill'): number => {
+              if (raw[name] === undefined) return existing?.[name] ?? CHROMA_KEY_DEFAULTS[name]
+              const value = Number(raw[name])
+              if (!Number.isFinite(value) || value < 0 || value > 1) {
+                throw new Error(`set_effect.key.${name} must be 0..1`)
+              }
+              return value
+            }
+            const key: ChromaKey = {
+              color,
+              similarity: keyValue('similarity'),
+              softness: keyValue('softness'),
+              spill: keyValue('spill'),
+            }
+            effect.key = key
+          } else if (op.clearKey !== true && !cleared && clip.effect?.key) {
+            effect.key = clip.effect.key
           }
+          if (op.clearKey === true) delete effect.key
+
+          // Sticker outline travels with the look too: `outline` sets or updates it (fields left
+          // out keep the clip's own), `clearOutline` drops it and leaves everything else alone.
+          if (op.outline !== undefined) {
+            if (!op.outline || typeof op.outline !== 'object' || Array.isArray(op.outline)) {
+              throw new Error('set_effect.outline must be an object { color?, width? }')
+            }
+            const raw = op.outline as Record<string, unknown>
+            const existing = clip.effect?.outline
+            let color = existing?.color ?? OUTLINE_DEFAULTS.color
+            if (raw.color !== undefined) {
+              const normalized = normalizeHexColor(raw.color)
+              if (!normalized) {
+                throw new Error('set_effect.outline.color must be a hex colour like "#ffffff"')
+              }
+              color = normalized
+            }
+            let width = existing?.width ?? OUTLINE_DEFAULTS.width
+            if (raw.width !== undefined) {
+              const value = Number(raw.width)
+              if (!Number.isFinite(value) || value < 0 || value > OUTLINE_MAX_WIDTH) {
+                throw new Error(`set_effect.outline.width must be 0..${OUTLINE_MAX_WIDTH} (composition px)`)
+              }
+              width = value
+            }
+            const outline: ClipOutline = { color, width }
+            if (outline.width > 0) effect.outline = outline
+            else delete effect.outline
+          } else if (op.clearOutline !== true && !cleared && clip.effect?.outline) {
+            effect.outline = clip.effect.outline
+          }
+          if (op.clearOutline === true) delete effect.outline
 
           if (named) effect.preset = named
           // Leaving the preset out means "keep the look's name"; `preset: "none"` drops it.
-          else if (!cleared && op.preset === undefined && clip.effect?.preset) {
+          else if (!cleared && op.preset === undefined && clip.effect?.preset && effect.preset === undefined) {
             effect.preset = clip.effect.preset
           }
           if (!cleared && Object.keys(effect).length === 0) {
             throw new Error(
-              'set_effect needs a preset, a value (brightness/contrast/saturation/hue/blur), regions or clear',
+              'set_effect needs a preset, a value (brightness/contrast/saturation/hue/blur), regions, key, outline or clear',
             )
           }
           next = setClipEffect(next, id, Object.keys(effect).length > 0 ? effect : null)

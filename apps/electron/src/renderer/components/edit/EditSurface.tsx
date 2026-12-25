@@ -276,6 +276,15 @@ import {
   type ResolvedEffect,
 } from '@craft-agent/shared/timeline/effects'
 import {
+  CHROMA_KEY_DEFAULTS,
+  type ChromaKey,
+} from '@craft-agent/shared/timeline/keying'
+import {
+  OUTLINE_DEFAULTS,
+  OUTLINE_MAX_WIDTH,
+  type ClipOutline,
+} from '@craft-agent/shared/timeline/outline'
+import {
   DUCKING_PRESETS,
   duckingEnvelope,
   type DuckingPreset,
@@ -297,6 +306,18 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 type SaveState = 'idle' | 'loading' | 'saving' | 'saved' | 'error' | 'conflict'
 type LeftTab = 'media' | 'text' | 'graphics'
 type InspectorTab = 'adjust' | 'effects' | 'transitions'
+
+/** The two screens an editor reaches for first; any other colour comes from the picker or the preview. */
+const CHROMA_KEY_COLORS: ReadonlyArray<{ color: string; labelKey: string }> = [
+  { color: '#00ff00', labelKey: 'edit.chromaKeyGreen' },
+  { color: '#0000ff', labelKey: 'edit.chromaKeyBlue' },
+]
+
+/** The two stroke colours stickers almost always use; any other comes from the colour picker. */
+const OUTLINE_COLORS: ReadonlyArray<{ color: string; labelKey: string }> = [
+  { color: '#ffffff', labelKey: 'edit.outlineWhite' },
+  { color: '#000000', labelKey: 'edit.outlineBlack' },
+]
 
 const nameOf = (path: string) => (path.split(/[\\/]/).pop() ?? path)
 const cutNameOf = (path: string) => {
@@ -2008,6 +2029,8 @@ export function EditSurface({
   /** Export range: in/out points in timeline seconds; null means unbounded on that side. */
   const [inPoint, setInPoint] = React.useState<number | null>(null)
   const [outPoint, setOutPoint] = React.useState<number | null>(null)
+  /** True while the chroma-key eyedropper waits for a click on the preview picture. */
+  const [keyPicking, setKeyPicking] = React.useState(false)
   const [save, setSave] = React.useState<SaveState>('loading')
   /** Non-null when the source on disk does not compile; the editor stays closed rather than blank. */
   const [sourceError, setSourceError] = React.useState<string | null>(null)
@@ -5247,8 +5270,9 @@ export function EditSurface({
   const runExport = React.useCallback(
     async (
       audioOnly: boolean,
-      container: 'mp4' | 'webm' | 'mp3' = 'mp4',
+      container: 'mp4' | 'webm' | 'mp3' | 'gif' | 'webp' = 'mp4',
       presetIds: string[] = ['project'],
+      transparent = false,
     ) => {
     const doc = docRef.current
     if (!doc || (clipsOf(doc).length === 0 && itemsOf(doc).length === 0)) return
@@ -5309,8 +5333,9 @@ export function EditSurface({
         quality?: 'low' | 'medium' | 'high' | 'very-high'
         loudnessTarget?: number
         outPath: string
-        container?: 'mp4' | 'webm' | 'mp3'
+        container?: 'mp4' | 'webm' | 'mp3' | 'gif' | 'webp'
         audioOnly?: boolean
+        transparent?: boolean
         name?: string
         motionComponents?: Record<string, unknown>
         fontDirectory?: string
@@ -5365,6 +5390,7 @@ export function EditSurface({
             outPath,
             container,
             audioOnly,
+            ...(transparent ? { transparent: true } : {}),
             name,
           })
           .then((result) => {
@@ -6297,18 +6323,27 @@ export function EditSurface({
   // ── Colour grading (the "effects" tab) ──────────────────────────────────────────────────────
   const effectValues = resolveEffect(audioClip?.effect)
   const effectRegions = audioClip?.effect?.regions ?? []
+  const chromaKey = audioClip?.effect?.key ?? null
+  const outline = audioClip?.effect?.outline ?? null
 
-  /** A preset replaces the grade; "orignal" clears it. Regional blur is a separate edit and stays. */
+  /** A preset replaces the grade; "orignal" clears it. Regional blur, keying and outline stay. */
   const applyEffectPreset = (preset: EffectPreset) => {
     const currentDoc = docRef.current
     if (!currentDoc || !audioClip) return
     const regions = audioClip.effect?.regions
+    const key = audioClip.effect?.key
+    const outline = audioClip.effect?.outline
+    const kept: ClipEffect = {
+      ...(regions?.length ? { regions } : {}),
+      ...(key ? { key } : {}),
+      ...(outline ? { outline } : {}),
+    }
     const next: ClipEffect | null =
       preset === 'none'
-        ? regions?.length
-          ? { regions }
+        ? Object.keys(kept).length > 0
+          ? kept
           : null
-        : { preset, ...(regions?.length ? { regions } : {}) }
+        : { preset, ...kept }
     commit(setClipEffect(currentDoc, audioClip.id, next))
   }
 
@@ -6323,8 +6358,99 @@ export function EditSurface({
         [key]: value,
         ...(audioClip.effect?.preset ? { preset: audioClip.effect.preset } : {}),
         ...(effectRegions.length ? { regions: effectRegions } : {}),
+        ...(chromaKey ? { key: chromaKey } : {}),
+        ...(outline ? { outline } : {}),
       }),
     )
+  }
+
+  /** Turn the key on with the shared defaults; the grade and regions stay as they are. */
+  const enableChromaKey = () => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    commit(
+      setClipEffect(currentDoc, audioClip.id, {
+        ...(audioClip.effect ?? {}),
+        key: { ...CHROMA_KEY_DEFAULTS },
+      }),
+    )
+  }
+
+  /** Sliders and the colour picker publish live and commit once the gesture ends, like grading. */
+  const updateChromaKey = (patch: Partial<ChromaKey>) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    if (!gestureStart.current) gestureStart.current = currentDoc
+    const effect: ClipEffect = { ...(audioClip.effect ?? {}) }
+    effect.key = { ...CHROMA_KEY_DEFAULTS, ...(chromaKey ?? {}), ...patch }
+    setDoc(setClipEffect(currentDoc, audioClip.id, effect))
+  }
+
+  const commitChromaKey = () => {
+    const currentDoc = docRef.current
+    if (currentDoc) commit(currentDoc)
+  }
+
+  /** Picking a colour (preset, picker or eyedropper) is one edit: write it without waiting for a render. */
+  const setChromaKeyColor = (color: string) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    const effect: ClipEffect = { ...(audioClip.effect ?? {}) }
+    effect.key = { ...CHROMA_KEY_DEFAULTS, ...(chromaKey ?? {}), color }
+    commit(setClipEffect(currentDoc, audioClip.id, effect))
+  }
+
+  const clearChromaKey = () => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    const effect: ClipEffect = { ...(audioClip.effect ?? {}) }
+    delete effect.key
+    commit(setClipEffect(currentDoc, audioClip.id, Object.keys(effect).length > 0 ? effect : null))
+    setKeyPicking(false)
+  }
+
+  /** Turn the outline on with the shared defaults (white, 8px); the rest of the look stays. */
+  const enableOutline = () => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    commit(
+      setClipEffect(currentDoc, audioClip.id, {
+        ...(audioClip.effect ?? {}),
+        outline: { ...OUTLINE_DEFAULTS },
+      }),
+    )
+  }
+
+  /** Width slider publishes live and commits once the gesture ends, like grading. */
+  const updateOutline = (patch: Partial<ClipOutline>) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    if (!gestureStart.current) gestureStart.current = currentDoc
+    const effect: ClipEffect = { ...(audioClip.effect ?? {}) }
+    effect.outline = { ...OUTLINE_DEFAULTS, ...(outline ?? {}), ...patch }
+    setDoc(setClipEffect(currentDoc, audioClip.id, effect))
+  }
+
+  const commitOutline = () => {
+    const currentDoc = docRef.current
+    if (currentDoc) commit(currentDoc)
+  }
+
+  /** Picking a stroke colour is one edit: write it without waiting for a render. */
+  const setOutlineColor = (color: string) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    const effect: ClipEffect = { ...(audioClip.effect ?? {}) }
+    effect.outline = { ...OUTLINE_DEFAULTS, ...(outline ?? {}), color }
+    commit(setClipEffect(currentDoc, audioClip.id, effect))
+  }
+
+  const clearOutline = () => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    const effect: ClipEffect = { ...(audioClip.effect ?? {}) }
+    delete effect.outline
+    commit(setClipEffect(currentDoc, audioClip.id, Object.keys(effect).length > 0 ? effect : null))
   }
 
   /** Replace the region list; the grade is left as it is. */
@@ -6932,6 +7058,14 @@ export function EditSurface({
               {t('edit.exportVideo')}
               <DropdownMenuShortcut>MP4</DropdownMenuShortcut>
             </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
+              title={t('edit.exportTransparentWebmHint')}
+              onSelect={() => void runExport(false, 'webm', ['project'], true)}
+            >
+              {t('edit.exportTransparentWebm')}
+              <DropdownMenuShortcut>WebM</DropdownMenuShortcut>
+            </DropdownMenuItem>
             {isWebUI ? (
               <DropdownMenuItem
                 disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
@@ -6948,7 +7082,7 @@ export function EditSurface({
                 {t('edit.exportPreset')}
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent className="w-56">
-                {EXPORT_PRESETS.map((preset) => (
+                {EXPORT_PRESETS.filter((preset) => !preset.id.startsWith('sticker')).map((preset) => (
                   <DropdownMenuItem
                     key={preset.id}
                     title={preset.hint}
@@ -6964,6 +7098,42 @@ export function EditSurface({
                 <DropdownMenuItem onSelect={() => void runExport(false, 'mp4', ['vertical', 'square'])}>
                   {t('edit.exportMulti')}
                 </DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger
+                disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
+              >
+                {t('edit.exportGif')}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-56">
+                {EXPORT_PRESETS.filter((preset) => preset.id.startsWith('sticker')).map((preset) => (
+                  <DropdownMenuItem
+                    key={preset.id}
+                    title={preset.hint}
+                    onSelect={() => void runExport(false, 'gif', [preset.id])}
+                  >
+                    {preset.label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger
+                disabled={clipsOf(doc).length === 0 && itemsOf(doc).length === 0}
+              >
+                {t('edit.exportWebp')}
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent className="w-56">
+                {EXPORT_PRESETS.filter((preset) => preset.id.startsWith('sticker')).map((preset) => (
+                  <DropdownMenuItem
+                    key={preset.id}
+                    title={preset.hint}
+                    onSelect={() => void runExport(false, 'webp', [preset.id])}
+                  >
+                    {preset.label}
+                  </DropdownMenuItem>
+                ))}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
             <DropdownMenuSub>
@@ -7913,6 +8083,11 @@ export function EditSurface({
                   })
                 }}
                 onOverlayContextMenu={(overlay, event) => openOverlayMenu(event, overlay)}
+                pickingColor={keyPicking}
+                onPickColor={(hex) => {
+                  setChromaKeyColor(hex)
+                  setKeyPicking(false)
+                }}
                 onOverlayBox={(id, box) => {
                   const base = docRef.current
                   if (!base || overlayLocked(base, id)) return
@@ -9175,6 +9350,181 @@ export function EditSurface({
                     />
                   </div>
                 ))}
+
+                {/* Chroma key: cut the screen colour to transparent so lower tracks show through. */}
+                <div className="h-px bg-border/60" />
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">{t('edit.chromaKey')}</span>
+                  {chromaKey ? (
+                    <button
+                      type="button"
+                      onClick={clearChromaKey}
+                      className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                    >
+                      {t('edit.chromaKeyClear')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={enableChromaKey}
+                      className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                    >
+                      {t('edit.chromaKeyEnable')}
+                    </button>
+                  )}
+                </div>
+                {chromaKey ? (
+                  <>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {CHROMA_KEY_COLORS.map((option) => {
+                        const active = chromaKey.color === option.color
+                        return (
+                          <button
+                            key={option.color}
+                            type="button"
+                            onClick={() => setChromaKeyColor(option.color)}
+                            className={`flex h-7 items-center gap-1.5 rounded-md border px-2 ${
+                              active
+                                ? 'border-foreground/60 bg-foreground/[0.08]'
+                                : 'border-border/60 hover:bg-foreground/[0.05]'
+                            }`}
+                          >
+                            <span
+                              aria-hidden
+                              className="inline-block h-3 w-3 rounded-sm ring-1 ring-white/20"
+                              style={{ background: option.color }}
+                            />
+                            {t(option.labelKey)}
+                          </button>
+                        )
+                      })}
+                      <input
+                        type="color"
+                        aria-label={t('edit.color')}
+                        value={chromaKey.color}
+                        onChange={(event) => updateChromaKey({ color: event.target.value })}
+                        onBlur={commitChromaKey}
+                        className="h-7 w-8 cursor-pointer rounded border border-border/60 bg-transparent p-0.5"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setKeyPicking((previous) => !previous)}
+                        className={`h-7 rounded-md border px-2 ${
+                          keyPicking
+                            ? 'border-foreground/60 bg-foreground/[0.08]'
+                            : 'border-border/60 hover:bg-foreground/[0.05]'
+                        }`}
+                      >
+                        {keyPicking ? t('edit.chromaKeyPickCancel') : t('edit.chromaKeyPick')}
+                      </button>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {chromaKey.color}
+                      </span>
+                    </div>
+                    <ClipSlider
+                      label={t('edit.chromaSimilarity')}
+                      value={chromaKey.similarity}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      display={`${Math.round(chromaKey.similarity * 100)}%`}
+                      onChange={(value) => updateChromaKey({ similarity: value })}
+                      onCommit={commitClipVisual}
+                    />
+                    <ClipSlider
+                      label={t('edit.chromaSoftness')}
+                      value={chromaKey.softness}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      display={`${Math.round(chromaKey.softness * 100)}%`}
+                      onChange={(value) => updateChromaKey({ softness: value })}
+                      onCommit={commitClipVisual}
+                    />
+                    <ClipSlider
+                      label={t('edit.chromaSpill')}
+                      value={chromaKey.spill}
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      display={`${Math.round(chromaKey.spill * 100)}%`}
+                      onChange={(value) => updateChromaKey({ spill: value })}
+                      onCommit={commitClipVisual}
+                    />
+                  </>
+                ) : null}
+
+                {/* Sticker outline: a stroke behind the visible silhouette (after the key cut). */}
+                <div className="h-px bg-border/60" />
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">{t('edit.outline')}</span>
+                  {outline ? (
+                    <button
+                      type="button"
+                      onClick={clearOutline}
+                      className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                    >
+                      {t('edit.outlineClear')}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={enableOutline}
+                      className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05]"
+                    >
+                      {t('edit.outlineEnable')}
+                    </button>
+                  )}
+                </div>
+                {outline ? (
+                  <>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {OUTLINE_COLORS.map((option) => {
+                        const active = outline.color === option.color
+                        return (
+                          <button
+                            key={option.color}
+                            type="button"
+                            onClick={() => setOutlineColor(option.color)}
+                            className={`flex h-7 items-center gap-1.5 rounded-md border px-2 ${
+                              active
+                                ? 'border-foreground/60 bg-foreground/[0.08]'
+                                : 'border-border/60 hover:bg-foreground/[0.05]'
+                            }`}
+                          >
+                            <span
+                              aria-hidden
+                              className="inline-block h-3 w-3 rounded-sm ring-1 ring-white/20"
+                              style={{ background: option.color }}
+                            />
+                            {t(option.labelKey)}
+                          </button>
+                        )
+                      })}
+                      <input
+                        type="color"
+                        aria-label={t('edit.color')}
+                        value={outline.color}
+                        onChange={(event) => updateOutline({ color: event.target.value })}
+                        onBlur={commitOutline}
+                        className="h-7 w-8 cursor-pointer rounded border border-border/60 bg-transparent p-0.5"
+                      />
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {outline.color}
+                      </span>
+                    </div>
+                    <ClipSlider
+                      label={t('edit.outlineWidth')}
+                      value={outline.width}
+                      min={1}
+                      max={OUTLINE_MAX_WIDTH}
+                      step={1}
+                      display={`${Math.round(outline.width)}px`}
+                      onChange={(value) => updateOutline({ width: value })}
+                      onCommit={commitClipVisual}
+                    />
+                  </>
+                ) : null}
 
                 {/* The same tab carries the clip's own sound: presets, a low cut / high cut, three
                     bands and a compressor. Preview and export build the same WebAudio chain. */}

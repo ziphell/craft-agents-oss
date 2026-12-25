@@ -71,6 +71,8 @@ export async function snapshotCut(input: TimelineSnapshotInput): Promise<Timelin
       height: doc.settings.height,
       at: Math.max(0, input.at),
       ...(input.maxEdge ? { maxEdge: input.maxEdge } : {}),
+      ...(input.transparent ? { transparent: true } : {}),
+      ...(input.format ? { format: input.format } : {}),
       ...(input.motionComponents ? { motionComponents: input.motionComponents } : {}),
       ...(input.fontDirectory ? { fontDirectory: input.fontDirectory } : {}),
     }

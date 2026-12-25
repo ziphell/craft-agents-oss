@@ -89,6 +89,7 @@ export const timelineExportJobs: TimelineExportHost = {
       outPath: input.outPath,
       container: input.container,
       audioOnly: input.audioOnly === true,
+      ...(input.transparent ? { transparent: true } : {}),
       status: 'queued',
       startedAt: now,
     }
@@ -107,6 +108,7 @@ export const timelineExportJobs: TimelineExportHost = {
           outPath: input.outPath,
           container: input.container,
           ...(input.audioOnly ? { audioOnly: true } : {}),
+          ...(input.transparent ? { transparent: true } : {}),
           ...(input.options ? { options: input.options } : {}),
           pathOf: input.pathOf,
           ...(input.motionComponents ? { motionComponents: input.motionComponents } : {}),
@@ -178,6 +180,7 @@ export const timelineExportJobs: TimelineExportHost = {
       outPath: input.outPath,
       container: input.container,
       audioOnly: input.audioOnly === true,
+      ...(input.transparent ? { transparent: true } : {}),
       status: 'queued',
       startedAt: now,
     }
@@ -199,6 +202,7 @@ export const timelineExportJobs: TimelineExportHost = {
             outPath: input.outPath,
             container: input.container,
             ...(input.audioOnly ? { audioOnly: true } : {}),
+            ...(input.transparent ? { transparent: true } : {}),
           },
           {
             signal: controller.signal,

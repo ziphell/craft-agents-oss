@@ -11,6 +11,7 @@
  */
 
 import { normalizeChromaKey, type ChromaKey } from './keying.ts'
+import { normalizeOutline, type ClipOutline } from './outline.ts'
 
 export type EffectPreset = 'none' | 'cinema' | 'warm' | 'cool' | 'vivid' | 'mono' | 'fade'
 
@@ -49,6 +50,8 @@ export interface ClipEffect {
   regions?: BlurRegion[]
   /** Chroma key — the screen colour cut out of the picture before it is composited. */
   key?: ChromaKey
+  /** Stroke drawn around the visible silhouette, behind the picture. */
+  outline?: ClipOutline
 }
 
 /** Every value, filled in — what the renderers actually apply. */
@@ -181,6 +184,9 @@ export function normalizeEffect(raw: unknown): ClipEffect | undefined {
 
   const key = normalizeChromaKey(value.key)
   if (key) effect.key = key
+
+  const outline = normalizeOutline(value.outline)
+  if (outline) effect.outline = outline
 
   return Object.keys(effect).length > 0 ? effect : undefined
 }

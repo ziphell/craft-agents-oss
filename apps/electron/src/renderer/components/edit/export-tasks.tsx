@@ -23,7 +23,7 @@ export interface ExportTask {
   local?: boolean
   name: string
   outPath: string
-  container: 'mp4' | 'webm' | 'mp3'
+  container: 'mp4' | 'webm' | 'mp3' | 'gif' | 'webp'
   audioOnly: boolean
   status: TimelineExportStatus
   progress?: number

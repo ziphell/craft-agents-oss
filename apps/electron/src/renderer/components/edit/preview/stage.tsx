@@ -72,6 +72,9 @@ export interface PreviewStageProps {
   onEditOverlayText?: (id: string) => void
   /** Right-click on a layer opens its context menu. */
   onOverlayContextMenu?: (overlay: EditOverlay, event: React.MouseEvent<HTMLCanvasElement>) => void
+  /** Eyedropper: a click on the picture reports the colour under it instead of touching layers. */
+  pickingColor?: boolean
+  onPickColor?: (hex: string) => void
 }
 
 /** How close (in display pixels) a pointer must be to an edge to grab it. */
@@ -128,6 +131,8 @@ export function PreviewStage({
   onToggleOverlay,
   onEditOverlayText,
   onOverlayContextMenu,
+  pickingColor,
+  onPickColor,
 }: PreviewStageProps) {
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null)
   const hostRef = React.useRef<HTMLDivElement | null>(null)
@@ -387,6 +392,20 @@ export function PreviewStage({
     if (event.button !== 0) return
     const { rect, x, y } = pointOf(event)
     if (!rect.width || !rect.height) return
+    // Eyedropper: sample what is painted under the pointer, without selecting or dragging a layer.
+    if (pickingColor && onPickColor) {
+      event.preventDefault()
+      const canvas = event.currentTarget
+      const ctx = canvas.getContext('2d')
+      const px = Math.min(canvas.width - 1, Math.max(0, Math.floor(x * canvas.width)))
+      const py = Math.min(canvas.height - 1, Math.max(0, Math.floor(y * canvas.height)))
+      const data = ctx?.getImageData(px, py, 1, 1).data
+      if (data) {
+        const hex = `#${[data[0], data[1], data[2]].map((c) => (c ?? 0).toString(16).padStart(2, '0')).join('')}`
+        onPickColor(hex)
+      }
+      return
+    }
     const overlayUnder = overlayAt(x, y)
     // Cmd/Ctrl-click toggles a layer in the selection, the same chord the timeline lanes use.
     if ((event.metaKey || event.ctrlKey) && onToggleOverlay && overlayUnder) {
@@ -549,7 +568,10 @@ export function PreviewStage({
         onPointerCancel={pointerUp}
         onDoubleClick={handleDoubleClick}
         onContextMenu={handleContextMenu}
-        style={{ cursor, aspectRatio: `${doc.settings.width} / ${doc.settings.height}` }}
+        style={{
+          cursor: pickingColor ? 'crosshair' : cursor,
+          aspectRatio: `${doc.settings.width} / ${doc.settings.height}`,
+        }}
         className="block max-h-full max-w-full rounded-[2px] bg-black ring-1 ring-white/15"
       />
       {/* Off-screen frame sources. One element per file; nothing here is visible. */}

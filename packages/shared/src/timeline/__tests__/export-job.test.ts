@@ -280,4 +280,33 @@ describe('exportPlanOf', () => {
     ])
     expect(plan.duration).toBe(7)
   })
+
+  test('a chroma key travels on the export clip', () => {
+    const plan = exportPlanOf(
+      doc([
+        {
+          id: 'video-1',
+          kind: 'video',
+          clips: [
+            {
+              id: 'c1',
+              src: 'assets/screen.mp4',
+              start: 0,
+              in: 0,
+              duration: 2,
+              effect: { key: { color: '#00c040', similarity: 0.3, softness: 0.1, spill: 0.5 } },
+            },
+          ],
+          items: [],
+        },
+      ]),
+      pathOf,
+    )
+    expect(plan.clips[0]?.effect?.key).toEqual({
+      color: '#00c040',
+      similarity: 0.3,
+      softness: 0.1,
+      spill: 0.5,
+    })
+  })
 })

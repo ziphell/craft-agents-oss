@@ -672,7 +672,7 @@ export const TIMELINE_COMMAND_CATALOG: readonly TimelineCommandSpec[] = [
   cmd(
     'set_effect',
     'picture',
-    'Set a grade, effect preset or regional blur.',
+    'Set a grade, effect preset, regional blur, chroma key or sticker outline.',
     {
       id: id(),
       preset: str('effect preset id'),
@@ -683,6 +683,10 @@ export const TIMELINE_COMMAND_CATALOG: readonly TimelineCommandSpec[] = [
       blur: num('pixels', { min: 0 }),
       regions: arr('regional blurs [{x, y, w, h, mode, strength}]'),
       clearRegions: bool('drop regional blurs and keep the grade'),
+      key: obj('chroma key { color, similarity?, softness?, spill? } — cuts the screen colour to transparent'),
+      clearKey: bool('drop the chroma key and keep the rest of the look'),
+      outline: obj('sticker outline { color?, width? } — draws a stroke around the visible silhouette'),
+      clearOutline: bool('drop the outline and keep the rest of the look'),
       clear: bool('drop the whole grade'),
     },
     { op: 'set_effect', id: 'clip-1', preset: 'cinema', brightness: 1.05 },

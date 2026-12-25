@@ -84,9 +84,10 @@ attributes.
 | `<automation>` (in `<clip>`) | no attributes; holds `<gain>` elements |
 | `<gain>` | `at` (required; clip-local), `value` (required; 0–1) |
 | `<ducking>` (in `<clip>`) | `source-track` (required), `threshold` (dBFS), `reduction`, `attack`, `release`, `hold-time` |
-| `<effect>` (in `<clip>`) | `preset` (`none\|cinema\|warm\|cool\|vivid\|mono\|fade`), `brightness`, `contrast`, `saturation` (0–2), `hue` (-180–180), `blur` (0–20); holds `<region>` and `<key>` elements |
+| `<effect>` (in `<clip>`) | `preset` (`none\|cinema\|warm\|cool\|vivid\|mono\|fade`), `brightness`, `contrast`, `saturation` (0–2), `hue` (-180–180), `blur` (0–20); holds `<region>`, `<key>` and `<outline>` elements |
 | `<region>` | `x`, `y`, `w`, `h` (composition fractions), `mode` (`blur\|mosaic`), `strength` (1–60) |
 | `<key>` (in `<effect>`) | `color` (required; screen colour, `#rrggbb` or `#rgb`), `similarity` (0–1, chroma distance cut), `softness` (0–1, edge width), `spill` (0–1, screen tint pulled out of kept pixels) — chroma key: the screen colour becomes transparent so lower tracks show through |
+| `<outline>` (in `<effect>`) | `color` (`#rrggbb` or `#rgb`, default `#ffffff`), `width` (composition pixels, 0–200, default 8) — a stroke behind the clip's visible silhouette (after the key cut), for stickers/表情包 |
 | `<audio-effect>` (in `<clip>`) | `highpass`, `lowpass`, `bass`, `mid`, `treble`, `compress`, `threshold`, `ratio`, `attack`, `release`, `normalize`, `denoise` |
 | `<cue>` (caption track) | overlay attributes; text content is the caption |
 | `<title>` (text track) | overlay attributes; text content is the title |
@@ -205,12 +206,12 @@ preview · export · bake · subtitles · voice · fcpxml · jianying · apply �
 - `fcpxml` / `jianying` — NLE exports, each appending a **fidelity report**
   (`native / approximable / opaque`, plus the clips a bake would flatten)
 - `bake` — render the cut once and wrap the file as one clip in a new timeline, for NLEs that
-  cannot replay craft's keyframes, grades or masks
+  cannot replay craft's keyframes, grades, chroma keys or masks
 
 ## Fidelity contract
 
 - **native**: track/clip timing (`start`, `in`, `duration`), sources, track names
 - **approximable**: transforms/opacity, transitions, crops, audio levels/fades/automation,
   track flags, markers, clip markers (OTIO `Marker.2`) — metadata only (no standard field)
-- **opaque**: keyframes, effects/grades, masks, caption/text/media overlays — a plain NLE needs
-  these baked into media
+- **opaque**: keyframes, effects/grades (regional blur, chroma keys and outlines included), masks,
+  caption/text/media overlays — a plain NLE needs these baked into media

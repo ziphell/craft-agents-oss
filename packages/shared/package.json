@@ -203,6 +203,22 @@
       "types": "./src/timeline/jianying-otio-zip.ts",
       "import": "./src/timeline/jianying-otio-zip.ts"
     },
+    "./timeline/keying": {
+      "types": "./src/timeline/keying.ts",
+      "import": "./src/timeline/keying.ts"
+    },
+    "./timeline/outline": {
+      "types": "./src/timeline/outline.ts",
+      "import": "./src/timeline/outline.ts"
+    },
+    "./timeline/gif": {
+      "types": "./src/timeline/gif.ts",
+      "import": "./src/timeline/gif.ts"
+    },
+    "./timeline/webp": {
+      "types": "./src/timeline/webp.ts",
+      "import": "./src/timeline/webp.ts"
+    },
     "./timeline/media-allowlist": {
       "types": "./src/timeline/media-allowlist.ts",
       "import": "./src/timeline/media-allowlist.ts"

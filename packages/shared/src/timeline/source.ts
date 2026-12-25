@@ -21,7 +21,7 @@
  *         <keyframe at easing? x? y? scale? rotate? border-radius? opacity? flip-x?/>
  *         <automation><gain at value/></automation>
  *         <ducking source-track threshold reduction attack release hold-time/>
- *         <effect preset? brightness? contrast? saturation? hue? blur?><region x y w h mode strength/><key color similarity? softness? spill?/></effect>
+ *         <effect preset? brightness? contrast? saturation? hue? blur?><region x y w h mode strength/><key color similarity? softness? spill?/><outline color? width?/></effect>
  *         <audio-effect highpass? lowpass? bass? mid? treble? compress? threshold? ratio? attack? release? normalize? denoise?/>
  *       </clip>
  *       <cue id? at for ...overlay attrs>text</cue>       (caption tracks)
@@ -96,6 +96,7 @@ import {
 } from './overlay.ts'
 import { EFFECT_PRESETS, type BlurRegion, type BlurRegionMode, type ClipEffect, type EffectPreset } from './effects.ts'
 import { CHROMA_KEY_DEFAULTS, normalizeHexColor, type ChromaKey } from './keying.ts'
+import { OUTLINE_DEFAULTS, OUTLINE_MAX_WIDTH, type ClipOutline } from './outline.ts'
 import { BLEND_MODES, isBlendMode, type BlendMode } from './blend.ts'
 import { isRestrictedFontFamily, projectFontError, projectFontIdOf } from './fonts.ts'
 import type { AudioEffect } from './audio-effects.ts'
@@ -274,10 +275,16 @@ export interface SourceKey {
   line: number
 }
 
+export interface SourceOutline {
+  attrs: Record<string, string>
+  line: number
+}
+
 export interface SourceEffect {
   attrs: Record<string, string>
   regions: SourceRegion[]
   key?: SourceKey
+  outline?: SourceOutline
   line: number
 }
 
@@ -441,6 +448,7 @@ const DUCKING_ATTRS = new Set(['source-track', 'threshold', 'reduction', 'attack
 const EFFECT_ATTRS = new Set(['preset', 'brightness', 'contrast', 'saturation', 'hue', 'blur'])
 const REGION_ATTRS = new Set(['x', 'y', 'w', 'h', 'mode', 'strength'])
 const KEY_ATTRS = new Set(['color', 'similarity', 'softness', 'spill'])
+const OUTLINE_ATTRS = new Set(['color', 'width'])
 const AUDIO_EFFECT_ATTRS = new Set([
   'highpass',
   'lowpass',
@@ -615,7 +623,8 @@ export function parseTimelineSource(html: string): SourceParseResult {
         continue
       }
       if (
-        name === 'media' || name === 'shape' || name === 'keyframe' || name === 'region' || name === 'key' || name === 'gain' ||
+        name === 'media' || name === 'shape' || name === 'keyframe' || name === 'region' || name === 'key' ||
+        name === 'outline' || name === 'gain' ||
         name === 'point' || name === 'mask-keyframe' || name === 'ducking' || name === 'audio-effect' || name === 'marker' ||
         name === 'take' || name === 'clip-marker' || name === 'generation'
       ) {
@@ -1047,6 +1056,22 @@ export function parseTimelineSource(html: string): SourceParseResult {
       }
       checkAttrs('key', tag.attrs, KEY_ATTRS, tag.line, issues)
       inEffect.key = { attrs: tag.attrs, line: tag.line }
+      continue
+    }
+
+    if (name === 'outline') {
+      if (!clip || !inEffect) {
+        issues.push({
+          severity: 'error',
+          code: 'outline-outside-effect',
+          line: tag.line,
+          message: '<outline> belongs inside <effect>…</effect>.',
+          example: '<effect><outline color="#ffffff" width="8"/></effect>',
+        })
+        continue
+      }
+      checkAttrs('outline', tag.attrs, OUTLINE_ATTRS, tag.line, issues)
+      inEffect.outline = { attrs: tag.attrs, line: tag.line }
       continue
     }
 
@@ -2259,6 +2284,28 @@ export function compileTimelineSource(sourceHtml: string, options: CompileOption
               grade.key = key
             }
           }
+          if (node.effect.outline) {
+            const oa = node.effect.outline.attrs
+            const oline = node.effect.outline.line
+            const obefore = totalErrors
+            const color = oa.color === undefined ? OUTLINE_DEFAULTS.color : normalizeHexColor(oa.color)
+            if (!color) {
+              add({
+                severity: 'error', code: 'bad-outline-color', line: oline,
+                message: `outline color "${oa.color}" is not a colour.`,
+                hint: 'Use #rrggbb or #rgb.',
+                example: 'color="#ffffff"',
+              })
+            }
+            const width = numAttr(oa, 'width', oline, 0, OUTLINE_MAX_WIDTH)
+            if (totalErrors === obefore && color) {
+              const outline: ClipOutline = {
+                color,
+                width: width ?? OUTLINE_DEFAULTS.width,
+              }
+              if (outline.width > 0) grade.outline = outline
+            }
+          }
           if (Object.keys(grade).length > 0) effect = grade
         }
 
@@ -2830,7 +2877,7 @@ function printClip(clip: EditDocument['tracks'][number]['clips'][number], indent
     pushE('saturation', e.saturation !== undefined ? formatNumber(e.saturation) : undefined)
     pushE('hue', e.hue !== undefined ? formatNumber(e.hue) : undefined)
     pushE('blur', e.blur !== undefined ? formatNumber(e.blur) : undefined)
-    if ((e.regions && e.regions.length > 0) || e.key) {
+    if ((e.regions && e.regions.length > 0) || e.key || e.outline) {
       childLines.push(`${indent}  <effect${ea.length > 0 ? ` ${ea.join(' ')}` : ''}>`)
       for (const r of e.regions ?? []) {
         childLines.push(
@@ -2840,6 +2887,11 @@ function printClip(clip: EditDocument['tracks'][number]['clips'][number], indent
       if (e.key) {
         childLines.push(
           `${indent}    <key color="${escapeAttr(e.key.color)}" similarity="${formatNumber(e.key.similarity)}" softness="${formatNumber(e.key.softness)}" spill="${formatNumber(e.key.spill)}"/>`,
+        )
+      }
+      if (e.outline) {
+        childLines.push(
+          `${indent}    <outline color="${escapeAttr(e.outline.color)}" width="${formatNumber(e.outline.width)}"/>`,
         )
       }
       childLines.push(`${indent}  </effect>`)

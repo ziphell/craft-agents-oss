@@ -16,7 +16,7 @@ import type { TimelineExportPlan } from './export-job.ts'
 import type { MotionComponentSource } from './motion-component.ts'
 import type { ExportSettings } from './export-presets.ts'
 
-export type ExportContainer = 'mp4' | 'webm' | 'mp3'
+export type ExportContainer = 'mp4' | 'webm' | 'mp3' | 'gif' | 'webp'
 
 export type TimelineExportStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 
@@ -28,6 +28,8 @@ export interface TimelineExportInput {
   container: ExportContainer
   /** Mix the sound and write no picture (`.m4a` in an MP4 container). */
   audioOnly?: boolean
+  /** Keep the alpha channel as WebM VP9/VP8 alpha side data (overlay material). WebM only. */
+  transparent?: boolean
   /** A project-relative source, resolved to the file on disk by the caller that knows the roots. */
   pathOf: (src: string) => string
   /** Delivery spec (size / frame rate / bitrate / quality). Omitted means the composition's own. */
@@ -83,6 +85,8 @@ export interface TimelineExportJob {
   outPath: string
   container: ExportContainer
   audioOnly: boolean
+  /** The encode keeps the alpha channel (WebM overlay export). */
+  transparent?: boolean
   status: TimelineExportStatus
   startedAt: number
   /** 0..1 while running — the encoder's own number, not an estimate. */
@@ -115,6 +119,8 @@ export interface TimelineExportPlanJobInput {
   outPath: string
   container: ExportContainer
   audioOnly?: boolean
+  /** Keep the alpha channel (WebM only). */
+  transparent?: boolean
   /** The conversation that asked, when there is one; a browser tab has none. */
   sessionId?: string
   /** The workspace this panel export belongs to, so its task list is scoped to one workspace. */
