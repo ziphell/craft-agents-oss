@@ -52,6 +52,17 @@ export const RPC_CHANNELS = {
   },
 
   /**
+   * Audio generation settings — Doubao Seed-Audio 1.5 on 火山方舟, used by `audio_tool`.
+   * Its own file (`audio.json`) and Ark API key, separate from speech synthesis's `tts.json`.
+   */
+  audio: {
+    /** The settings, where they are read from, and what cannot be read. */
+    CONFIG: "audio:config",
+    /** Write the settings back, and the Ark key when one was typed. */
+    CONFIG_SAVE: "audio:config:save",
+  },
+
+  /**
    * Reading and changing a picture on this machine.
    *
    * Pixel arithmetic (crop, rotate, flip, resize) runs in the renderer, which already decodes every

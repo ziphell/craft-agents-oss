@@ -130,6 +130,9 @@ describe('extractArtifacts', () => {
     ).toEqual([{ raw: 'assets/voice.mp3', role: 'created', explicit: true, tool: 'tts_tool' }])
     expect(extractArtifacts('tts_tool', { command: 'voices --search warm' })).toEqual([])
     expect(
+      extractArtifacts('audio_tool', { command: ['generate', '--prompt', 'hi', '--out', 'assets/clip.mp3'] }),
+    ).toEqual([{ raw: 'assets/clip.mp3', role: 'created', explicit: true, tool: 'audio_tool' }])
+    expect(
       extractArtifacts('asr_tool', { command: ['transcribe', 'words.wav', '--out', 'words.srt'] }),
     ).toEqual([{ raw: 'words.srt', role: 'created', explicit: true, tool: 'asr_tool' }])
 
@@ -138,9 +141,8 @@ describe('extractArtifacts', () => {
       { raw: 'cut.mp4', role: 'created', explicit: true, tool: 'video_tool' },
     ])
     expect(extractArtifacts('video_tool', { command: 'help' })).toEqual([])
-    // The retired media_tool and audio_tool are no longer part of the surface.
+    // The retired media_tool is no longer part of the surface.
     expect(extractArtifacts('media_tool', { command: ['generate', '--out', 'assets/a.png'] })).toEqual([])
-    expect(extractArtifacts('audio_tool', { command: ['generate', '--out', 'assets/a.mp3'] })).toEqual([])
   })
 
   it('says nothing about a tool it does not know', () => {

@@ -298,6 +298,7 @@ const OFFICE_DOC_TOOLS = new Set(['docx_tool', 'xlsx_tool', 'pptx_tool', 'pdf_to
 const MEDIA_OUT_VERBS: Record<string, Set<string>> = {
   video_tool: new Set(['trim', 'split', 'compress', 'crop', 'mute', 'extract-audio']),
   tts_tool: new Set(['synthesize']),
+  audio_tool: new Set(['generate']),
   asr_tool: new Set(['transcribe']),
 }
 

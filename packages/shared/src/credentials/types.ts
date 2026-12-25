@@ -46,7 +46,9 @@ export type CredentialType =
   // Omni (audio/video understanding) provider API key, keyed by provider id via `name`
   | 'omni_api_key'
   // Speech synthesis provider API key, keyed by provider id via `name`
-  | 'tts_api_key';
+  | 'tts_api_key'
+  // Audio generation (火山方舟 Seed-Audio) API key, keyed by provider id via `name`
+  | 'audio_api_key';
 
 /** Valid credential types for validation */
 const VALID_CREDENTIAL_TYPES: readonly CredentialType[] = [
@@ -68,6 +70,7 @@ const VALID_CREDENTIAL_TYPES: readonly CredentialType[] = [
   'asr_api_key',
   'omni_api_key',
   'tts_api_key',
+  'audio_api_key',
 ] as const;
 
 /** Check if a string is a valid CredentialType */
@@ -193,6 +196,11 @@ function isOmniCredential(type: CredentialType): boolean {
   return type === 'omni_api_key';
 }
 
+/** Check if type is an audio generation provider credential (provider id via `name`) */
+function isAudioCredential(type: CredentialType): boolean {
+  return type === 'audio_api_key';
+}
+
 /** LLM connection credential types */
 const LLM_CREDENTIAL_TYPES = [
   'llm_api_key',
@@ -277,6 +285,13 @@ export function credentialIdToAccount(id: CredentialId): string {
   // Omni provider format:
   // omni_api_key::{provider}
   if (isOmniCredential(id.type) && id.name) {
+    parts.push(id.name);
+    return parts.join(CREDENTIAL_DELIMITER);
+  }
+
+  // Audio generation provider format:
+  // audio_api_key::{provider}
+  if (isAudioCredential(id.type) && id.name) {
     parts.push(id.name);
     return parts.join(CREDENTIAL_DELIMITER);
   }
@@ -376,6 +391,12 @@ export function accountToCredentialId(account: string): CredentialId | null {
   // Omni provider format:
   // omni_api_key::{provider}
   if (isOmniCredential(type) && parts.length === 2 && parts[1] && parts[1] !== 'global') {
+    return { type, name: parts[1] };
+  }
+
+  // Audio generation provider format:
+  // audio_api_key::{provider}
+  if (isAudioCredential(type) && parts.length === 2 && parts[1] && parts[1] !== 'global') {
     return { type, name: parts[1] };
   }
 

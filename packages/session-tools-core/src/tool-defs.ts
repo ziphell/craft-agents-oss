@@ -292,6 +292,13 @@ export const TtsToolSchema = z.object({
   ]).describe('Speech synthesis command as a string (e.g., "synthesize --text \\"你好\\" --out assets/voice.mp3") or array. One command per call — batches are not supported here.'),
 });
 
+export const AudioToolSchema = z.object({
+  command: z.union([
+    z.string(),
+    z.array(z.string()),
+  ]).describe('Audio generation command as a string (e.g., "generate --prompt \\"旁白说道：你好。\\" --out assets/clip.mp3") or array. One command per call — batches are not supported here.'),
+});
+
 export const RecordingToolSchema = z.object({
   command: z.union([
     z.string(),
@@ -934,6 +941,12 @@ wav and mp3 are read everywhere; other containers only where this machine's side
 
 Only mp3 is produced. \`voices [--search <text>] [--language <code>] [--limit <n>]\` lists a page of the voices (30 by default); \`help\` prints every flag. The person's saved voice and speed are the defaults. When session masking is on, the script is masked before it leaves.`,
 
+  audio_tool: `Generate one audio clip with Doubao Seed-Audio 1.5 on Volcano Engine Ark — speech, multi-speaker dialogue, music, sound effects and ambience written together as a prompt. One command per call. Offered only after audio generation is configured in Settings.
+
+\`generate --prompt-file <path> | --prompt "…" [--out <path>] [--format mp3|wav] [--ref-audio <file>]... [--ref-image <file>] [--speed 0.5-2] [--loudness 0.5-2] [--pitch -12..12] [--srt [<path>]] [--json]\` — writes one audio file (default under this conversation's assets/) and answers its path, length and format. The prompt writes every spoken line, the speaker, mood and any music/sound effects — the model never invents dialogue.
+
+Single clip ≤ 6 min; prompt ≤ 10000 chars; mp3 or wav. \`help\` prints flags; \`help prompt\` writes the prompt rules. Guide: \`~/.craft-agent/docs/audio-tool.md\`.`,
+
   recording_tool: `Read a recording — what it is and the frames inside it. One command per call. To ask a model one question about it, use \`understand_tool\`. To change the file (trim / compress / crop / mute / extract audio), use \`video_tool\`.
 
 \`probe <path>\` — duration and picture size, header only (no frames).
@@ -1381,6 +1394,9 @@ export const SESSION_TOOL_DEFS: SessionToolDef[] = [
   // Speech synthesis (backend — text into an mp3, through the workspace's configured provider).
   // Only offered once `tts.json` exists, so the default workspace carries no TTS tool at all.
   { name: 'tts_tool', description: TOOL_DESCRIPTIONS.tts_tool, inputSchema: TtsToolSchema, executionMode: 'backend', safeMode: 'allow', egress: 'web', handler: null },
+  // Audio generation (backend — Seed-Audio 1.5 on 火山方舟; prompt in, one audio clip out).
+  // Offered only once `audio.json` exists, like speech synthesis.
+  { name: 'audio_tool', description: TOOL_DESCRIPTIONS.audio_tool, inputSchema: AudioToolSchema, executionMode: 'backend', safeMode: 'allow', egress: 'web', handler: null },
   // Video tool (backend — local decoding: probe / frames / audio; needs the app's Chromium)
   { name: 'recording_tool', description: TOOL_DESCRIPTIONS.recording_tool, inputSchema: RecordingToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },
   { name: 'video_tool', description: TOOL_DESCRIPTIONS.video_tool, inputSchema: VideoToolSchema, executionMode: 'backend', safeMode: 'allow', handler: null },

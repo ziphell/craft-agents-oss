@@ -14,6 +14,7 @@ import { routes } from '@/lib/navigate'
 import type { DetailsPageMeta } from '@/lib/navigation-registry'
 import { AsrSection } from '@/components/settings/AsrSection'
 import { TtsSection } from '@/components/settings/TtsSection'
+import { AudioSection } from '@/components/settings/AudioSection'
 
 export const meta: DetailsPageMeta = {
   navigator: 'settings',
@@ -35,6 +36,7 @@ export default function SpeechSettingsPage() {
             <div className="space-y-8">
               <AsrSection />
               <TtsSection />
+              <AudioSection />
             </div>
           </div>
         </ScrollArea>
