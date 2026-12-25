@@ -156,8 +156,8 @@ const MIN_DECODED_SIZE = 128;
 /** MIME types that are inherently binary (skip looksLikeBinary verification on decoded bytes) */
 const BINARY_MIME_PREFIXES = ['image/', 'audio/', 'video/', 'application/pdf', 'application/zip', 'application/gzip', 'application/octet-stream'];
 
-/** Data URL regex: data:<mime>;base64,<payload> */
-const DATA_URL_RE = /^data:([^;,]+);base64,(.+)$/s;
+/** Data URL regex: data:<mime>;base64,<payload> — MIME may be empty (`data:;base64,...`) */
+const DATA_URL_RE = /^data:([^;,]*);base64,(.+)$/s;
 
 /**
  * Result of extracting base64-encoded binary from a string.
@@ -197,7 +197,7 @@ export function extractBase64Binary(text: string): Base64ExtractionResult | null
   // --- Path A: Data URL ---
   const dataUrlMatch = trimmed.match(DATA_URL_RE);
   if (dataUrlMatch) {
-    const mime = dataUrlMatch[1]!;
+    const mime = dataUrlMatch[1]?.trim() || null;
     const payload = dataUrlMatch[2]!;
     if (payload.length < MIN_BASE64_LENGTH) return null;
 
@@ -205,8 +205,10 @@ export function extractBase64Binary(text: string): Base64ExtractionResult | null
       const decoded = Buffer.from(payload, 'base64');
       if (decoded.length < MIN_DECODED_SIZE) return null;
 
-      // For known binary MIME types, trust the MIME — skip looksLikeBinary check
-      if (!isBinaryMime(mime) && !looksLikeBinary(decoded)) return null;
+      // For known binary MIME types, trust the MIME — skip looksLikeBinary check.
+      // An empty MIME (audio is commonly emitted as `data:;base64,...`) falls back
+      // to content sniffing: binary check + magic bytes for the extension.
+      if ((!mime || !isBinaryMime(mime)) && !looksLikeBinary(decoded)) return null;
 
       const ext = getMimeExtension(mime, decoded) || '.bin';
       return { buffer: decoded, mimeType: mime, ext, source: 'data-url' };

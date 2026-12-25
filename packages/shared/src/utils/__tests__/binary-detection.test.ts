@@ -49,6 +49,16 @@ const LARGE_PDF_BINARY = (() => {
 })();
 const LARGE_PDF_BASE64 = LARGE_PDF_BINARY.toString('base64');
 
+// Minimal WAV-like binary (RIFF header + zero-filled PCM payload, >= 128 decoded bytes)
+const LARGE_WAV_BINARY = (() => {
+  const buf = Buffer.alloc(300);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(292, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  return buf;
+})();
+
 // Plain text encoded as base64 (should NOT be detected as binary)
 const TEXT_AS_BASE64 = Buffer.from(
   'Hello, this is a plain text message that is not binary at all. '.repeat(10)
@@ -171,6 +181,22 @@ describe('extractBase64Binary (data URL)', () => {
     const dataUrl = `data:image/png;base64,${SHORT_BASE64}`;
     const result = extractBase64Binary(dataUrl);
     expect(result).toBeNull();
+  });
+
+  test('extracts audio from headerless data:;base64 URL via magic bytes', () => {
+    const dataUrl = `data:;base64,${LARGE_WAV_BINARY.toString('base64')}`;
+    const result = extractBase64Binary(dataUrl);
+    expect(result).not.toBeNull();
+    expect(result!.source).toBe('data-url');
+    expect(result!.mimeType).toBeNull();
+    expect(result!.ext).toBe('.wav');
+  });
+
+  test('detects raw headerless audio base64 by magic bytes', () => {
+    const result = extractBase64Binary(LARGE_WAV_BINARY.toString('base64'));
+    expect(result).not.toBeNull();
+    expect(result!.source).toBe('raw-base64');
+    expect(result!.ext).toBe('.wav');
   });
 });
 
