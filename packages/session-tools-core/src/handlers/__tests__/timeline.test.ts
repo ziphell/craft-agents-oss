@@ -1413,6 +1413,27 @@ describe('timeline_tool snapshot', () => {
       command: 'snapshot --at 1 --format bmp',
     })
     expect(badFormat.isError).toBe(true)
+
+    // The output extension picks the encoding when --format is not stated, and conflicts refuse.
+    const pngName = await handleTimelineTool(ctx(project), {
+      command: 'snapshot --at 1 --out frames/still.png',
+    })
+    expect(pngName.isError).toBeFalsy()
+    expect(asked.format).toBe('png')
+    expect(asked.transparent).toBeUndefined()
+
+    const webpName = await handleTimelineTool(ctx(project), {
+      command: 'snapshot --at 1 --transparent --out frames/still.webp',
+    })
+    expect(webpName.isError).toBeFalsy()
+    expect(asked.format).toBe('webp')
+    expect(asked.transparent).toBe(true)
+
+    const mismatch = await handleTimelineTool(ctx(project), {
+      command: 'snapshot --at 1 --format webp --out frames/still.png',
+    })
+    expect(mismatch.isError).toBe(true)
+    expect(textOf(mismatch)).toContain('WebP')
   })
 
   test('refuses a moment past the end instead of drawing a black frame', async () => {
@@ -1689,6 +1710,12 @@ describe('timeline_tool export', () => {
     })
     expect(mp4.isError).toBe(true)
     expect(textOf(mp4)).toContain('MP4 has no alpha channel')
+
+    const gifAlpha = await handleTimelineTool(ctx(project), {
+      command: 'export --container gif --transparent',
+    })
+    expect(gifAlpha.isError).toBe(true)
+    expect(textOf(gifAlpha)).toContain('already transparent')
   })
 
   test('a preset sets the delivery spec; explicit numbers win over it', async () => {

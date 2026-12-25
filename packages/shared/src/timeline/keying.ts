@@ -131,8 +131,18 @@ export function resolveChromaKey(key?: ChromaKey): ResolvedChromaKey | null {
  * is still mixed with the screen, so its alpha is lowered by that fraction and its colour is
  * unmixed from the screen colour; `spill` then pulls the remaining screen-hue chroma out of the
  * recovered foreground. Cut pixels are written as (0, 0, 0, 0).
+ *
+ * When `width` and `height` describe the buffer, the pass finds the box of non-transparent pixels
+ * first and only touches that box — a scaled sticker or picture-in-picture clip in a 1080p frame
+ * costs its own area, not the whole canvas. The scan is one byte per pixel and transparent pixels
+ * are skipped by the key anyway, so the shortcut is exact.
  */
-export function chromaKeyPixels(data: Uint8ClampedArray, resolved: ResolvedChromaKey): void {
+export function chromaKeyPixels(
+  data: Uint8ClampedArray,
+  resolved: ResolvedChromaKey,
+  width?: number,
+  height?: number,
+): void {
   const { keyR, keyG, keyB, keyCb, keyCr, keyLen, similarity, outer, spill } = resolved
   const band = outer - similarity
   const reach = outer + SPILL_REACH
@@ -148,98 +158,149 @@ export function chromaKeyPixels(data: Uint8ClampedArray, resolved: ResolvedChrom
   const kg = keySum > 0 ? keyG / keySum : 0
   const kb = keySum > 0 ? keyB / keySum : 0
 
-  for (let i = 0; i < data.length; i += 4) {
-    const alphaIn = data[i + 3]!
-    if (alphaIn === 0) continue
-    const r = data[i]!
-    const g = data[i + 1]!
-    const b = data[i + 2]!
+  const grid =
+    width !== undefined &&
+    height !== undefined &&
+    width > 0 &&
+    height > 0 &&
+    width * height * 4 === data.length
+  const cols = grid ? width! : data.length / 4
+  const rows = grid ? height! : 1
+  // Distances are compared in squared 0..255 chroma units; sqrt runs only near the edge.
+  const simSq = (similarity * 128) ** 2
+  const outerSq = (outer * 128) ** 2
+  const reachSq = (reach * 128) ** 2
+  const maxMagnitudeSq = (keyLen * 1.15) ** 2
 
-    // 0) Shadowed screen: same colour ratios as the key, any brightness → cut.
-    if (shadowTolSq > 0) {
-      const sum = r + g + b
-      if (sum > 0) {
-        const dr = r / sum - kr
-        const dg = g / sum - kg
-        const db = b / sum - kb
-        if (dr * dr + dg * dg + db * db <= shadowTolSq) {
-          data[i] = 0
-          data[i + 1] = 0
-          data[i + 2] = 0
-          data[i + 3] = 0
-          continue
+  let x0 = 0
+  let y0 = 0
+  let x1 = cols - 1
+  let y1 = rows - 1
+  if (grid) {
+    let minX = cols
+    let minY = rows
+    let maxX = -1
+    let maxY = -1
+    for (let y = 0; y < rows; y += 1) {
+      const row = y * cols
+      for (let x = 0; x < cols; x += 1) {
+        if (data[(row + x) * 4 + 3] === 0) continue
+        if (x < minX) minX = x
+        if (x > maxX) maxX = x
+        if (y < minY) minY = y
+        if (y > maxY) maxY = y
+      }
+    }
+    if (maxX < 0) return
+    x0 = minX
+    y0 = minY
+    x1 = maxX
+    y1 = maxY
+  }
+
+  for (let y = y0; y <= y1; y += 1) {
+    const rowStart = (y * cols + x0) * 4
+    const rowEnd = (y * cols + x1) * 4 + 3
+    for (let i = rowStart; i <= rowEnd; i += 4) {
+      const alphaIn = data[i + 3]!
+      if (alphaIn === 0) continue
+      const r = data[i]!
+      const g = data[i + 1]!
+      const b = data[i + 2]!
+
+      // 0) Screen colour itself: the chroma distance alone cuts it, skipping the colour-ratio
+      // divisions below (the common case across most of a green screen).
+      const cb = (-43 * r - 85 * g + 128 * b + 128) >> 8
+      const cr = (128 * r - 107 * g - 21 * b + 128) >> 8
+      const dcb = cb - keyCb
+      const dcr = cr - keyCr
+      const d2 = dcb * dcb + dcr * dcr
+      if (d2 <= simSq) {
+        data[i] = 0
+        data[i + 1] = 0
+        data[i + 2] = 0
+        data[i + 3] = 0
+        continue
+      }
+
+      // 1) Shadowed screen: same colour ratios as the key, any brightness → cut.
+      if (shadowTolSq > 0) {
+        const sum = r + g + b
+        if (sum > 0) {
+          const dr = r / sum - kr
+          const dg = g / sum - kg
+          const db = b / sum - kb
+          if (dr * dr + dg * dg + db * db <= shadowTolSq) {
+            data[i] = 0
+            data[i + 1] = 0
+            data[i + 2] = 0
+            data[i + 3] = 0
+            continue
+          }
         }
       }
-    }
 
-    // 1) Cut decision from chroma distance.
-    const cb = (-43 * r - 85 * g + 128 * b + 128) >> 8
-    const cr = (128 * r - 107 * g - 21 * b + 128) >> 8
-    const dcb = cb - keyCb
-    const dcr = cr - keyCr
-    const distance = Math.sqrt(dcb * dcb + dcr * dcr) / 128
+      // 2) Soft band alpha from the chroma distance.
+      let alpha: number
+      if (d2 >= outerSq) alpha = 1
+      else alpha = (Math.sqrt(d2) / 128 - similarity) / band
 
-    let alpha: number
-    if (distance <= similarity) alpha = 0
-    else if (distance >= outer) alpha = 1
-    else alpha = (distance - similarity) / band
-
-    // 2) Screen-hue contamination: a pixel mixed with the screen keeps part of the key's chroma
-    // direction. Near the cut, and no more saturated than the screen itself, that fraction is its
-    // screen share, so open the alpha up.
-    const proj = cb * ux + cr * uy
-    const near = distance <= reach
-    if (alpha > 0 && near && proj > 0) {
-      const magnitude = Math.sqrt(cb * cb + cr * cr)
-      if (magnitude <= keyLen * 1.15) {
-        const ratio = Math.min(1, proj / keyLen)
-        const edge = 1 - ratio
-        if (edge < alpha) alpha = edge
+      // 3) Screen-hue contamination: a pixel mixed with the screen keeps part of the key's chroma
+      // direction. Near the cut, and no more saturated than the screen itself, that fraction is
+      // its screen share, so open the alpha up.
+      const proj = cb * ux + cr * uy
+      const near = d2 <= reachSq
+      if (alpha > 0 && near && proj > 0) {
+        if (cb * cb + cr * cr <= maxMagnitudeSq) {
+          const ratio = Math.min(1, proj / keyLen)
+          const edge = 1 - ratio
+          if (edge < alpha) alpha = edge
+        }
       }
-    }
 
-    if (alpha <= 0.02) {
-      data[i] = 0
-      data[i + 1] = 0
-      data[i + 2] = 0
-      data[i + 3] = 0
-      continue
-    }
-
-    // 3) Colour decontamination: C = αF + (1-α)B → F = (C - (1-α)B) / α.
-    let rr = r
-    let gg = g
-    let bb = b
-    if (alpha < 0.999) {
-      const inv = 1 - alpha
-      rr = clamp255((r - inv * keyR) / alpha)
-      gg = clamp255((g - inv * keyG) / alpha)
-      bb = clamp255((b - inv * keyB) / alpha)
-    }
-
-    // 4) Directional despill on the recovered foreground: remove the chroma pointing along the
-    // screen hue; other hues (orange, red, yellow) have a negative projection and are untouched.
-    if (spill > 0 && (alpha < 0.999 || (near && proj > 0))) {
-      const luma = 0.299 * rr + 0.587 * gg + 0.114 * bb
-      const fcb = (bb - luma) * 0.564
-      const fcr = (rr - luma) * 0.713
-      const fp = fcb * ux + fcr * uy
-      if (fp > 0) {
-        const mag = Math.sqrt(fcb * fcb + fcr * fcr)
-        const align = mag > 0 ? fp / mag : 0
-        const remove = fp * spill * align
-        const ncb = fcb - ux * remove
-        const ncr = fcr - uy * remove
-        rr = clamp255(luma + 1.402 * ncr)
-        gg = clamp255(luma - 0.344136 * ncb - 0.714136 * ncr)
-        bb = clamp255(luma + 1.772 * ncb)
+      if (alpha <= 0.02) {
+        data[i] = 0
+        data[i + 1] = 0
+        data[i + 2] = 0
+        data[i + 3] = 0
+        continue
       }
-    }
 
-    data[i] = rr
-    data[i + 1] = gg
-    data[i + 2] = bb
-    data[i + 3] = alpha * alphaIn
+      // 4) Colour decontamination: C = αF + (1-α)B → F = (C - (1-α)B) / α.
+      let rr = r
+      let gg = g
+      let bb = b
+      if (alpha < 0.999) {
+        const inv = 1 - alpha
+        rr = clamp255((r - inv * keyR) / alpha)
+        gg = clamp255((g - inv * keyG) / alpha)
+        bb = clamp255((b - inv * keyB) / alpha)
+      }
+
+      // 5) Directional despill on the recovered foreground: remove the chroma pointing along the
+      // screen hue; other hues (orange, red, yellow) have a negative projection and are untouched.
+      if (spill > 0 && (alpha < 0.999 || (near && proj > 0))) {
+        const luma = 0.299 * rr + 0.587 * gg + 0.114 * bb
+        const fcb = (bb - luma) * 0.564
+        const fcr = (rr - luma) * 0.713
+        const fp = fcb * ux + fcr * uy
+        if (fp > 0) {
+          const mag = Math.sqrt(fcb * fcb + fcr * fcr)
+          const align = mag > 0 ? fp / mag : 0
+          const remove = fp * spill * align
+          const ncb = fcb - ux * remove
+          const ncr = fcr - uy * remove
+          rr = clamp255(luma + 1.402 * ncr)
+          gg = clamp255(luma - 0.344136 * ncb - 0.714136 * ncr)
+          bb = clamp255(luma + 1.772 * ncb)
+        }
+      }
+
+      data[i] = rr
+      data[i + 1] = gg
+      data[i + 2] = bb
+      data[i + 3] = alpha * alphaIn
+    }
   }
 }
 
@@ -263,6 +324,6 @@ export function applyChromaKey(
   if (!resolved) return
   if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return
   const image = ctx.getImageData(0, 0, width, height)
-  chromaKeyPixels(image.data, resolved)
+  chromaKeyPixels(image.data, resolved, width, height)
   ctx.putImageData(image, 0, 0)
 }

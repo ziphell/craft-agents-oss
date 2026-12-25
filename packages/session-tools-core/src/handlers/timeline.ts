@@ -3390,29 +3390,45 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
 
     const transparent = flags.has('transparent')
     const formatFlag = (flags.get('format') ?? '').trim().toLowerCase()
+    const namedOut = (flags.get('out') ?? '').trim()
+    const namedExtension = namedOut ? extname(namedOut).toLowerCase() : ''
+    const extensionFormat =
+      namedExtension === '.png'
+        ? ('png' as const)
+        : namedExtension === '.webp'
+          ? ('webp' as const)
+          : namedExtension === '.jpg' || namedExtension === '.jpeg'
+            ? ('jpeg' as const)
+            : null
     let snapshotFormat: 'jpeg' | 'png' | 'webp'
     if (formatFlag) {
       if (formatFlag === 'jpg' || formatFlag === 'jpeg') snapshotFormat = 'jpeg'
       else if (formatFlag === 'png') snapshotFormat = 'png'
       else if (formatFlag === 'webp') snapshotFormat = 'webp'
       else return fail('--format must be jpeg, png or webp.')
+    } else if (extensionFormat) {
+      // The output name picks the encoding when --format is not stated.
+      snapshotFormat = extensionFormat
     } else {
       snapshotFormat = transparent ? 'png' : 'jpeg'
     }
     if (transparent && snapshotFormat === 'jpeg') {
-      return fail('--transparent keeps alpha — use --format png or webp, not jpeg.')
+      return fail(
+        '--transparent keeps alpha — write a PNG or WebP (name the file .png/.webp, or pass --format png or webp), not JPEG.',
+      )
     }
-    const namedOut = (flags.get('out') ?? '').trim()
+    if (formatFlag && extensionFormat && snapshotFormat !== extensionFormat) {
+      const label = snapshotFormat === 'png' ? 'PNG' : snapshotFormat === 'webp' ? 'WebP' : 'JPEG'
+      const expected = snapshotFormat === 'jpeg' ? '.jpg' : `.${snapshotFormat}`
+      return fail(
+        `--format ${snapshotFormat} writes a ${label} — name the file ${expected} or omit --out.`,
+      )
+    }
     let outPath: string
     if (namedOut) {
       const resolved = resolveFilePath(namedOut, roots)
       if (!resolved.ok) return fail(resolved.error)
       outPath = resolved.path
-      if (snapshotFormat !== 'jpeg' && /\.jpe?g$/i.test(outPath)) {
-        return fail(
-          `--format ${snapshotFormat} writes ${snapshotFormat === 'png' ? 'a PNG' : 'a WebP'} — name the file .${snapshotFormat} or omit --out.`,
-        )
-      }
     } else {
       const extension = snapshotFormat === 'jpeg' ? 'jpg' : snapshotFormat
       outPath = join(
@@ -3657,6 +3673,11 @@ export async function handleTimelineTool(ctx: SessionToolContext, args: Timeline
       return fail(`--container ${container} renders a picture; drop --audio-only.`)
     }
     const transparent = flags.has('transparent')
+    if (transparent && (container === 'gif' || container === 'webp')) {
+      return fail(
+        `--container ${container} is already transparent — drop --transparent (it is for WebM alpha video).`,
+      )
+    }
     if (transparent && (container === 'mp4' || container === 'mp3')) {
       return fail(
         '--transparent keeps alpha — export with --container webm (VP9/VP8 alpha); MP4 has no alpha channel.',

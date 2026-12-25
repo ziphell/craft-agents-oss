@@ -158,6 +158,34 @@
 - craft 侧导出/快照页面由 vivat 同源 Chromium 验证（同一 bundle，仅素材根标记不同）；Electron 面板点击流转（描边滑杆、导出表情包子菜单）仍为静态/类型检查覆盖；Electron 主进程导出链路复用同一份页面与 MediaBunny 路径，编码能力已由 Electron 探针覆盖。
 - 表情包 demo 已用产品模块重建（`demo/sticker-key-outline/`：`source-green.png`、`source-green-anim.png`、`sticker.png` 512×512 透明 PNG、`sticker.gif` 256×256 20 帧@20fps 108KB 循环透明 GIF、`animation-frames.png` 8 帧联系表、`preview.png`）：同一条 `chromaKeyPixels → outlinePixels → encodeGif` 管线（临时脚本，仅帧绘制用 SVG+sharp），白描边在透明底上干净贴边。
 
+## 审查修复（2026-12-25，第一轮）
+
+按「抠像链路总体审查」的第一轮清单修复（Craft 与 vivat 同步）：
+
+1. **混合模式（blend）修复**：`paintComposition` 的 layer 分支原先在透明 scratch 上通过 `drawPicture` 应用 `blendMode`（对空底等价 source-over，混合丢失），再以 `source-over` 合成回帧。现在进层绘制强制 `source-over`（`drawPicture(..., blend=false)`），合成 layer 时使用 `blendModeOperation(clip.blendMode)`；`render-golden` 摘要随之更新（`161c543a…`）。`keying-compositor.test.ts` 增加 `key + blendMode: multiply` 用例（红主体乘黑底应变黑）。
+2. **快照格式与扩展名一致性**：`snapshot` 在未显式给 `--format` 时按 `--out` 扩展名推断（`.png`→PNG、`.webp`→WebP、`.jpg/.jpeg`→JPEG）；显式 `--format` 与已知图片扩展名冲突直接报错（`--transparent --out a.jpg`、`--format webp --out a.png` 等）；`--transparent` 仍要求 PNG/WebP。Craft handler 与 vivat CLI 同步，测试补推断/冲突用例。
+3. **抠像 + 描边合并读写**：合成器 layer 分支改用 `applyLayerLooks`，一次 `getImageData` 内依次执行 `chromaKeyPixels → outlinePixels` 再一次 `putImageData`，常见「key + 描边」每帧少一次全画布回读+写回。
+4. **抠像像素遍历优化**：`chromaKeyPixels(data, resolved, width?, height?)` 新增可选尺寸：先扫 alpha 求非透明包围盒只处理盒内（对清空后的小区域与旧实现基本持平；全屏素材无额外损失），并把纯屏幕像素的平方色度距离提前裁切（跳过阴影 RGB 比例除法与 `sqrt`），`sqrt` 只在软边/边缘污染判断时计算；`magnitude` 限制改为平方比较。手测（Bun，1080×1920）：全屏纯绿 15.9ms → 12.1ms（含约 2.8ms 包围盒扫描）；1080p 中 512×512 贴纸区域旧 ~3.4–10ms / 新 ~4.3–7.3ms（含扫描，净基本持平；主要收益来自第 3 项合并回读）。`applyChromaKey` 传入 `width/height`。
+5. **GIF/WebP 内存上限**：`export-core.ts` 新增 `assertAnimatedBudget`（≤600 帧且帧数×像素 ≤4000 万，约 160MB RGBA），超限给出明确提示并建议缩短范围或导出 WebM/MP4；WebP 去重只保留上一帧 RGBA（`webpLastPixels`），不再把每帧 `pixels` 留在帧数组里。
+6. 重新同步：vivat `web/src/nle/timeline/{keying.ts,canvas-compositor.ts}`，重建 Craft `timeline-runtime.js` 与 `edit-{export,snapshot,audio}-page.js` 并同步到 vivat `internal/timeline/pages/`（保留 `/bundle/` 标记）；vivat WebUI dist 重建为 `index-CQXSiQ3y.js`；`UPSTREAM.md` 无需新增文件。
+7. 本轮验证：Craft `bun test packages/shared/src/timeline` 366 通过（含新 blend/合并 pass 用例与更新后的 golden digest）、session timeline 167 通过、electron typecheck 通过；vivat `go test ./internal/cli ./internal/timeline`（相关用例）通过、`go build ./...` 通过、`web npm run build` 通过。
+
+## 审查修复（第二轮：按标准 NLE 语义）
+
+按标准 NLE 的处理顺序修正调色/模糊与抠像的耦合，并收紧语义：
+
+1. **顺序改为 `paint(原色) → key → grade → outline → regions → masks`**（仅当 clip 同时有 key 与调色时启用后置调色；无 key 仍走原来的绘制期 filter 快路径）：
+   - 抠像先看源素材颜色（色度切线、边缘解混、despill 的键色假设不再被调色偏移）；
+   - 调色/模糊作用在抠像后的图层上，blur 不再把绿幕色提前糊进主体边缘；
+   - 描边在调色之后，白边保持自身颜色（不被 brightness/saturation 染色），并贴合调色后的轮廓；
+   - 实现：`drawPicture(..., grade=false)` 跳过绘制期 filter，先 key，再用 scratch 的 mask 画布做一层带 filter 的 copy（`applyLayerGrade`），再 outline；无 key 的 outline/grade 组合仍只做一次像素回读。
+   - 真机验证（vivat Chromium，128×128：`brightness=0.75 saturation=1.15 blur=1.5` + key + 白描边 4px，透明 PNG 快照）：四角 alpha=0；主体中心 `(194,169,136)`（原 `(255,240,209)` × 0.75 且提饱和）；白色描边仍为 255 左右（334 个纯白像素）；604 个模糊半透明边缘里仅 1 个绿色偏置 >30（无绿边光晕）。
+2. **`--transparent` 语义收紧**：仅 WebM 接受该开关；`--container gif|webp --transparent` 直接报错（它们本身透明，提示去掉开关）；MP4/MP3 仍报无 alpha 通道。Craft handler / export-core、vivat CLI（`timeline export`、`project export`）、MCP（`vivat_timeline`、`vivat_project`）、Go `export.go` 同步。
+3. **layer 降级不再静默**：宿主无法分配 scratch 画布（或 mask 失败退回）时 `console.warn` 一次，说明像素效果被跳过；正常浏览器宿主不会触发。
+4. 描边宽度保持"合成像素"语义（不随 clip transform 缩放），与文档一致，作为表情包边框的既定设计保留（标准 NLE 的 layer-space 描边也可行，如需随缩放再单独改）。
+5. 重新同步：vivat `web/src/nle/timeline/canvas-compositor.ts`、重建 Craft runtime 与 export/snapshot/audio 页面并同步 vivat pages（保留 `/bundle/` 标记）；WebUI dist 重建为 `index-oBYjwBS0.js`。
+6. 本轮验证：Craft `shared/src/timeline` 366 通过、session timeline 167 通过、electron typecheck 通过；vivat `go test ./internal/{timeline,cli,mcp}` 相关用例通过、`go build ./...` 通过、`web npm run build` 通过。
+
 ## 仍未做（待拍板 / 后续）
 
 1. **真实素材画质验收**：用 AI 生成的绿幕素材与真实绿幕素材（头发、半透明、阴影、受光不均、肤色反光）定质量门槛并调参；当前无边缘收缩、无方向性 despill、无去噪。

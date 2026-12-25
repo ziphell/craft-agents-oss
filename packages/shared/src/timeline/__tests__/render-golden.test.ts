@@ -9,7 +9,7 @@ import type { Picture } from '../canvas-compositor.ts'
 import type { EditOverlay } from '../overlay.ts'
 
 /** The stored digest is the golden master: any change to what a frame paints changes this hash. */
-const GOLDEN_DIGEST = '3bd72454d3c2bd53092647b0b0f6a98808c55b51d0bb0545e1aa6ff9e1d73928'
+const GOLDEN_DIGEST = '161c543a6a184502b5b36607048ce8d8676111a4524750ab5dff3fa57467e6a1'
 const GOLDEN_AUDIO_SAMPLES = [0, 0.25, 0.6, 1.2, 2, 3.8, 4.1, 5.5]
 
 const FRAME_TIMES = [0.1, 0.6, 1.2, 2.3, 2.7, 4.2]

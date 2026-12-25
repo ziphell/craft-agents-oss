@@ -309,13 +309,29 @@ function undecodable(path: string, error: unknown): Error {
   )
 }
 
-/** Byte-for-byte equality of two RGBA frames (used to collapse held GIF frames). */
+/** Byte-for-byte equality of two RGBA frames (used to collapse held GIF/WebP frames). */
 function sameFrame(left: Uint8ClampedArray, right: Uint8ClampedArray): boolean {
   if (left.length !== right.length) return false
   for (let i = 0; i < left.length; i += 1) {
     if (left[i] !== right[i]) return false
   }
   return true
+}
+
+/**
+ * Ceiling for an in-memory animated image: GIF and WebP collect every frame before encoding, so a
+ * long or high-resolution cut would otherwise hold gigabytes of RGBA. 40M pixels is ~160 MB of
+ * raw frames; longer cuts belong in a video container.
+ */
+const MAX_ANIMATED_FRAMES = 600
+const MAX_ANIMATED_PIXELS = 40_000_000
+
+function assertAnimatedBudget(kind: string, frameCount: number, width: number, height: number): void {
+  if (frameCount > MAX_ANIMATED_FRAMES || frameCount * width * height > MAX_ANIMATED_PIXELS) {
+    throw new Error(
+      `this cut is too long for an animated ${kind} (${frameCount} frames at ${width}×${height}); shorten the range or export WebM/MP4`,
+    )
+  }
 }
 
 /** The gain at a clip-relative moment: linear fade in, linear fade out, whichever is lower. */
@@ -352,7 +368,11 @@ export async function renderExportJob(
   }
   const transparent = job.transparent === true
   if (transparent && job.container !== 'webm') {
-    throw new Error('a transparent export needs the WebM container (VP9/VP8 alpha); MP4 has no alpha channel')
+    throw new Error(
+      job.container === 'gif' || job.container === 'webp'
+        ? `${job.container} export is already transparent; drop the transparent flag`
+        : 'a transparent export needs the WebM container (VP9/VP8 alpha); MP4 has no alpha channel',
+    )
   }
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(2, Math.round(job.width))
@@ -1054,6 +1074,7 @@ export async function renderExportJob(
       if (!gifCtx) throw new Error('this window has no 2d canvas')
       const gifFrames: GifFrame[] = []
       const gifFrameCount = Math.max(1, Math.ceil((durationMs * job.fps) / 1000 - 1e-6))
+      assertAnimatedBudget('GIF', gifFrameCount, gifCanvas.width, gifCanvas.height)
       try {
         for (let index = 0; index < gifFrameCount; index += 1) {
           throwIfAborted()
@@ -1135,8 +1156,11 @@ export async function renderExportJob(
             webpQuality,
           )
         })
-      const webpFrames: Array<WebpFrame & { pixels: Uint8ClampedArray }> = []
+      const webpFrames: WebpFrame[] = []
       const webpFrameCount = Math.max(1, Math.ceil((durationMs * job.fps) / 1000 - 1e-6))
+      assertAnimatedBudget('WebP', webpFrameCount, webpCanvas.width, webpCanvas.height)
+      /** Previous frame's RGBA only, for collapsing identical frames without retaining every frame. */
+      let webpLastPixels: Uint8ClampedArray | null = null
       try {
         for (let index = 0; index < webpFrameCount; index += 1) {
           throwIfAborted()
@@ -1165,12 +1189,13 @@ export async function renderExportJob(
           })
           const image = webpCtx.getImageData(0, 0, webpCanvas.width, webpCanvas.height)
           const data = new Uint8ClampedArray(image.data)
-          const previous = webpFrames[webpFrames.length - 1]
-          if (previous && sameFrame(previous.pixels, data)) {
-            previous.delayMs += frame * 1000
+          if (webpLastPixels && sameFrame(webpLastPixels, data)) {
+            const last = webpFrames[webpFrames.length - 1]!
+            last.delayMs += frame * 1000
           } else {
             const still = await encodeStill()
-            webpFrames.push({ data: still, delayMs: frame * 1000, pixels: data })
+            webpFrames.push({ data: still, delayMs: frame * 1000 })
+            webpLastPixels = data
           }
           bridge.progress(0.02 + ((index + 1) / webpFrameCount) * 0.93)
         }
@@ -1183,12 +1208,10 @@ export async function renderExportJob(
         }
       }
       bridge.progress(0.95)
-      const encoded = encodeAnimatedWebp(
-        webpCanvas.width,
-        webpCanvas.height,
-        webpFrames.map(({ data, delayMs }) => ({ data, delayMs })),
-        { loop: 0, alpha: true },
-      )
+      const encoded = encodeAnimatedWebp(webpCanvas.width, webpCanvas.height, webpFrames, {
+        loop: 0,
+        alpha: true,
+      })
       bridge.sendChunk(encoded, 0)
       bridge.progress(1)
       return {}

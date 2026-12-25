@@ -34,8 +34,8 @@ import {
   type TextStyle,
 } from './overlay.ts'
 import { effectFilter, resolveEffect, type BlurRegion } from './effects.ts'
-import { applyChromaKey } from './keying.ts'
-import { applyOutline } from './outline.ts'
+import { chromaKeyPixels, resolveChromaKey, type ChromaKey, type PixelContext } from './keying.ts'
+import { outlinePixels, resolveOutline, type ClipOutline } from './outline.ts'
 import { blendModeOperation } from './blend.ts'
 import type { RenderClip } from './render-clips.ts'
 
@@ -81,6 +81,8 @@ export function drawPicture(
   naturalHeight: number,
   draw: (x: number, y: number, width: number, height: number) => void,
   alphaScale = 1,
+  blend = true,
+  grade = true,
 ): void {
   const transform = clip.transform
   const x = transform?.x ?? 0
@@ -91,9 +93,12 @@ export function drawPicture(
 
   ctx.save()
   ctx.globalAlpha = Math.min(1, Math.max(0, clip.opacity ?? 1)) * Math.min(1, Math.max(0, alphaScale))
-  ctx.globalCompositeOperation = blendModeOperation(clip.blendMode)
+  // A clip painted into its own transparent layer must blend at the composite step, not against
+  // emptiness — blending into a blank layer is indistinguishable from source-over.
+  ctx.globalCompositeOperation = blend ? blendModeOperation(clip.blendMode) : 'source-over'
   // Canvas accepts the same filter functions CSS does, so a graded frame matches the preview.
-  const filter = effectFilter(resolveEffect(clip.effect))
+  // A keyed clip paints raw and grades its keyed layer afterwards, so the key sees source colours.
+  const filter = grade ? effectFilter(resolveEffect(clip.effect)) : 'none'
   if (filter !== 'none') ctx.filter = filter
   ctx.translate(canvas.width / 2 + x * canvas.width, canvas.height / 2 + y * canvas.height)
   ctx.rotate((rotation * Math.PI) / 180)
@@ -1430,6 +1435,70 @@ function applyMasks(
 }
 
 /**
+ * Run the clip's pixel looks — chroma key then outline — over one painted layer with a single
+ * read-back/write-back. Calling them separately doubled the full-frame ImageData round trip,
+ * and a keyed clip that also carries the sticker outline is the common case. When a grade sits
+ * between them (key first, then grade, then outline) the caller invokes this twice, once per look.
+ */
+function applyLayerLooks(
+  layerCtx: CanvasRenderingContext2D,
+  key: ChromaKey | undefined,
+  outline: ClipOutline | undefined,
+  width: number,
+  height: number,
+): void {
+  if (!key && !outline) return
+  const resolvedKey = key ? resolveChromaKey(key) : null
+  const resolvedOutline = outline ? resolveOutline(outline) : null
+  if (!resolvedKey && !resolvedOutline) return
+  const ctx = layerCtx as unknown as PixelContext
+  if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return
+  const image = ctx.getImageData(0, 0, width, height)
+  if (resolvedKey) chromaKeyPixels(image.data, resolvedKey, width, height)
+  if (resolvedOutline) outlinePixels(image.data, width, height, resolvedOutline)
+  ctx.putImageData(image, 0, 0)
+}
+
+/**
+ * Apply the clip's grade to the layer after the key has cut the screen out. Standard NLE order
+ * is key on source colours, then grade/blur the keyed result: grading or blurring before the key
+ * shifts the chroma cut and smears the screen colour into the silhouette. The scratch mask canvas
+ * is free here (regions and masks run later) and serves as the filtered copy.
+ */
+function applyLayerGrade(
+  scratch: MaskScratch,
+  filter: string,
+  width: number,
+  height: number,
+): void {
+  if (filter === 'none') return
+  const { layerCtx, mask, maskCtx } = scratch
+  maskCtx.save()
+  maskCtx.globalAlpha = 1
+  maskCtx.globalCompositeOperation = 'source-over'
+  maskCtx.clearRect(0, 0, width, height)
+  maskCtx.filter = filter
+  maskCtx.drawImage(layerCtx.canvas as CanvasImageSource, 0, 0)
+  maskCtx.restore()
+  layerCtx.save()
+  layerCtx.globalAlpha = 1
+  layerCtx.globalCompositeOperation = 'source-over'
+  layerCtx.filter = 'none'
+  layerCtx.clearRect(0, 0, width, height)
+  layerCtx.drawImage(mask as CanvasImageSource, 0, 0)
+  layerCtx.restore()
+}
+
+let warnedLayerFallback = false
+
+/** Say once when a host cannot allocate a layer canvas, instead of dropping looks silently. */
+function noteLayerFallback(): void {
+  if (warnedLayerFallback) return
+  warnedLayerFallback = true
+  console.warn('[timeline] pixel looks skipped: this host has no scratch canvas for clip layers')
+}
+
+/**
  * Blur or pixelate rectangles of the painted clip. The region is sampled from the layer itself,
  * so it covers whatever the clip drew there — a watermark, a logo, a face — after the grade and
  * before any mask.
@@ -1590,7 +1659,7 @@ async function paintComposition(
     // the same interpolated transform for the same moment.
     const visual = clipVisualAt(clip, local)
     const styled: RenderClip = { ...clip, transform: visual.transform, opacity: visual.opacity }
-    const paint = (target: CanvasRenderingContext2D): void =>
+    const paint = (target: CanvasRenderingContext2D, blend = true, grade = true): void =>
       drawPicture(
         target,
         canvas,
@@ -1599,6 +1668,8 @@ async function paintComposition(
         picture.height,
         (x, y, width, height) => picture.draw(target, x, y, width, height),
         alphaScale,
+        blend,
+        grade,
       )
 
     // A keyframed mask is resolved at the same clip-local moment as placement, so a moving box
@@ -1615,12 +1686,22 @@ async function paintComposition(
       // picture is drawn whole, edited in place, and only then does the layer reach the frame.
       const scratch = scratchFor(canvas.width, canvas.height)
       if (!scratch) {
+        noteLayerFallback()
         paint(ctx)
       } else {
+        // Key on source colours first; when the clip is graded, the grade runs on the keyed layer
+        // (and before the stroke, so the stroke keeps its own colour and wraps the keyed result).
+        const filter = effectFilter(resolveEffect(clip.effect))
+        const gradeAfterKey = !!key && filter !== 'none'
         scratch.layerCtx.clearRect(0, 0, canvas.width, canvas.height)
-        paint(scratch.layerCtx)
-        if (key) applyChromaKey(scratch.layerCtx, key, canvas.width, canvas.height)
-        if (outline) applyOutline(scratch.layerCtx, outline, canvas.width, canvas.height)
+        paint(scratch.layerCtx, false, !gradeAfterKey)
+        if (gradeAfterKey) {
+          applyLayerLooks(scratch.layerCtx, key, undefined, canvas.width, canvas.height)
+          applyLayerGrade(scratch, filter, canvas.width, canvas.height)
+          applyLayerLooks(scratch.layerCtx, undefined, outline, canvas.width, canvas.height)
+        } else {
+          applyLayerLooks(scratch.layerCtx, key, outline, canvas.width, canvas.height)
+        }
         applyRegions(scratch.layerCtx, regions, canvas.width, canvas.height)
         if (
           masks.length === 0 ||
@@ -1629,10 +1710,13 @@ async function paintComposition(
           ctx.save()
           ctx.globalAlpha = 1
           ctx.filter = 'none'
-          ctx.globalCompositeOperation = 'source-over'
+          // The layer blends with the frame here: painting the blend into a blank layer would
+          // have applied it against transparency (i.e. treated it as source-over).
+          ctx.globalCompositeOperation = blendModeOperation(clip.blendMode)
           ctx.drawImage(scratch.layer, 0, 0)
           ctx.restore()
         } else {
+          noteLayerFallback()
           paint(ctx)
         }
       }

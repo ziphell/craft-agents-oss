@@ -40,9 +40,17 @@ function createSoftwareCanvas(width: number, height: number) {
       data.fill(0, i, i + 4)
       return
     }
-    data[i] = (r * srcA + data[i]! * dstA * (1 - srcA)) / outA
-    data[i + 1] = (g * srcA + data[i + 1]! * dstA * (1 - srcA)) / outA
-    data[i + 2] = (b * srcA + data[i + 2]! * dstA * (1 - srcA)) / outA
+    let sr = r
+    let sg = g
+    let sb = b
+    if (state.composite === 'multiply') {
+      sr = r * (data[i]! / 255)
+      sg = g * (data[i + 1]! / 255)
+      sb = b * (data[i + 2]! / 255)
+    }
+    data[i] = (sr * srcA + data[i]! * dstA * (1 - srcA)) / outA
+    data[i + 1] = (sg * srcA + data[i + 1]! * dstA * (1 - srcA)) / outA
+    data[i + 2] = (sb * srcA + data[i + 2]! * dstA * (1 - srcA)) / outA
     data[i + 3] = outA * 255
   }
   const ctx = {
@@ -161,7 +169,7 @@ const screenPicture: Picture = {
 const pixelAt = (data: Uint8ClampedArray, x: number, y: number) =>
   Array.from(data.slice((y * 4 + x) * 4, (y * 4 + x) * 4 + 4))
 
-const clipWithKey = (key: RenderClip['effect']): RenderClip => ({
+const clipWithKey = (key: RenderClip['effect'], extra: Partial<RenderClip> = {}): RenderClip => ({
   path: 'assets/screen.png',
   in: 0,
   duration: 2,
@@ -169,6 +177,7 @@ const clipWithKey = (key: RenderClip['effect']): RenderClip => ({
   kind: 'image',
   track: 0,
   ...(key ? { effect: key } : {}),
+  ...extra,
 })
 
 async function render(
@@ -233,6 +242,19 @@ describe('drawComposition chroma key', () => {
     expect(pixelAt(frame, 0, 0)).toEqual([0, 255, 0, 255])
     expect(pixelAt(frame, 3, 0)).toEqual([208, 32, 32, 255])
   })
+
+  test('a clip that needs a layer still blends with the frame (multiply over black → black)', async () => {
+    // The layer path paints into a transparent scratch canvas. If the blend mode were applied
+    // there it would be lost, and the red subject would stay red over the black ground.
+    const frame = await render([
+      clipWithKey(
+        { key: { color: '#00ff00', similarity: 0.25, softness: 0.1, spill: 0.5 } },
+        { blendMode: 'multiply' },
+      ),
+    ])
+    expect(pixelAt(frame, 0, 0)).toEqual([0, 0, 0, 255])
+    expect(pixelAt(frame, 3, 0)).toEqual([0, 0, 0, 255])
+  })
 })
 
 describe('drawComposition transparent ground and outline', () => {
@@ -255,5 +277,23 @@ describe('drawComposition transparent ground and outline', () => {
     expect(pixelAt(frame, 3, 0)).toEqual([255, 255, 255, 128])
     // The subject itself is untouched and opaque.
     expect(pixelAt(frame, 1, 0)).toEqual([208, 32, 32, 255])
+  })
+
+  test('key and outline run in one layer pass with the same result', async () => {
+    // Inner green screen is cut, the red subject survives and gets a stroke around its silhouette.
+    const keyed = await render(
+      [
+        clipWithKey({
+          key: { color: '#00ff00', similarity: 0.25, softness: 0.1, spill: 0.5 },
+          outline: { color: '#ffffff', width: 1 },
+        }),
+      ],
+      { background: 'transparent' },
+    )
+    expect(pixelAt(keyed, 0, 0)).toEqual([0, 0, 0, 0])
+    // One pixel from the subject with width 1: half-alpha outer edge of the stroke.
+    expect(pixelAt(keyed, 1, 0)).toEqual([255, 255, 255, 128])
+    expect(pixelAt(keyed, 2, 0)).toEqual([208, 32, 32, 255])
+    expect(pixelAt(keyed, 3, 0)).toEqual([208, 32, 32, 255])
   })
 })
