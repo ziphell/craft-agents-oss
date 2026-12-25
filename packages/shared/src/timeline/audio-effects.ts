@@ -116,6 +116,46 @@ export function isNeutralAudioEffect(effect: ResolvedAudioEffect): boolean {
   )
 }
 
+/**
+ * One-tap tone presets — the common starting points a person picks before fine-tuning.
+ *
+ * Each one is a whole `AudioEffect`: applying it replaces the clip's tone, and the panel shows the
+ * preset only while every resolved field still matches, so a manual tweak reads as custom.
+ */
+export const AUDIO_EFFECT_PRESETS = {
+  voice: { highpass: 80, bass: -2, mid: 2, treble: 2, compress: true, normalize: true },
+  music: { bass: 2, treble: 1, normalize: true },
+  sfx: { highpass: 60, treble: 2, normalize: true },
+} as const satisfies Record<string, AudioEffect>
+
+export type AudioEffectPreset = keyof typeof AUDIO_EFFECT_PRESETS
+
+export const AUDIO_EFFECT_PRESET_IDS = Object.keys(AUDIO_EFFECT_PRESETS) as AudioEffectPreset[]
+
+const RESOLVED_KEYS = [
+  'highpass',
+  'lowpass',
+  'bass',
+  'mid',
+  'treble',
+  'compress',
+  'threshold',
+  'ratio',
+  'attack',
+  'release',
+  'normalize',
+  'denoise',
+] as const satisfies readonly (keyof ResolvedAudioEffect)[]
+
+/** Which preset the resolved tone is exactly, or null for a custom (or untouched) sound. */
+export function audioEffectPresetOf(effect: ResolvedAudioEffect): AudioEffectPreset | null {
+  for (const id of AUDIO_EFFECT_PRESET_IDS) {
+    const preset = resolveAudioEffect(AUDIO_EFFECT_PRESETS[id])
+    if (RESOLVED_KEYS.every((key) => preset[key] === effect[key])) return id
+  }
+  return null
+}
+
 /** A hand-written tone becomes a usable one; values at neutral are dropped. */
 export function normalizeAudioEffect(raw: unknown): AudioEffect | undefined {
   if (!raw || typeof raw !== 'object') return undefined

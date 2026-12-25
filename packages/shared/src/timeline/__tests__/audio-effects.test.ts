@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import {
+  AUDIO_EFFECT_PRESETS,
+  AUDIO_EFFECT_PRESET_IDS,
+  audioEffectPresetOf,
   isNeutralAudioEffect,
   normalizeAudioEffect,
   resolveAudioEffect,
@@ -80,5 +83,16 @@ describe('audio tone — EQ and a compressor', () => {
       ratio: 6,
     })
     expect(normalizeAudioEffect(null)).toBeUndefined()
+  })
+
+  test('presets round-trip through normalisation and read as custom once tweaked', () => {
+    expect(audioEffectPresetOf(resolveAudioEffect())).toBeNull()
+    for (const id of AUDIO_EFFECT_PRESET_IDS) {
+      const preset = AUDIO_EFFECT_PRESETS[id]
+      expect(audioEffectPresetOf(resolveAudioEffect(preset))).toBe(id)
+      expect(resolveAudioEffect(normalizeAudioEffect(preset))).toEqual(resolveAudioEffect(preset))
+    }
+    const tweaked = { ...AUDIO_EFFECT_PRESETS.voice, treble: 6 }
+    expect(audioEffectPresetOf(resolveAudioEffect(tweaked))).toBeNull()
   })
 })

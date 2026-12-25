@@ -258,7 +258,14 @@ import {
   PlayheadTimecode,
   timecode,
 } from './preview/playhead'
-import { resolveAudioEffect, type AudioEffect } from '@craft-agent/shared/timeline/audio-effects'
+import {
+  AUDIO_EFFECT_PRESETS,
+  AUDIO_EFFECT_PRESET_IDS,
+  audioEffectPresetOf,
+  resolveAudioEffect,
+  type AudioEffect,
+  type AudioEffectPreset,
+} from '@craft-agent/shared/timeline/audio-effects'
 import { ExportTasksButton, useExportTasks } from './export-tasks'
 import {
   EFFECT_PRESETS,
@@ -6355,6 +6362,15 @@ export function EditSurface({
 
   // ── Tone of the clip's own sound (the lower half of the same tab) ────────────────────────────
   const audioEffectValues = resolveAudioEffect(audioClip?.audioEffect)
+  const audioPreset = audioEffectPresetOf(audioEffectValues)
+
+  /** A preset replaces the clip's tone whole; `null` clears it back to untouched. */
+  const applyAudioPreset = (preset: AudioEffectPreset | null) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || !audioClip) return
+    const cleared = setClipAudioEffect(currentDoc, audioClip.id, null)
+    commit(preset ? setClipAudioEffect(cleared, audioClip.id, AUDIO_EFFECT_PRESETS[preset]) : cleared)
+  }
 
   /** Sliders publish live and commit once on release, like grading. */
   const updateAudioEffect = (change: Partial<AudioEffect>) => {
@@ -9160,20 +9176,35 @@ export function EditSurface({
                   </div>
                 ))}
 
-                {/* The same tab carries the clip's own sound: a low-cut, three bands, and a
-                    compressor. Preview and export build the same WebAudio chain. */}
+                {/* The same tab carries the clip's own sound: presets, a low cut / high cut, three
+                    bands and a compressor. Preview and export build the same WebAudio chain. */}
                 <div className="h-px bg-border/60" />
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">{t('edit.audioTone')}</span>
-                  <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={audioEffectValues.compress}
-                      onChange={() => commitAudioEffect({ compress: !audioEffectValues.compress })}
-                      className="h-3 w-3 accent-foreground"
-                    />
-                    {t('edit.compress')}
-                  </label>
+                  <button
+                    type="button"
+                    disabled={!audioClip.audioEffect}
+                    onClick={() => applyAudioPreset(null)}
+                    className="h-6 rounded border border-border/60 px-2 text-[11px] hover:bg-foreground/[0.05] disabled:opacity-40"
+                  >
+                    {t('edit.audioToneReset')}
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {AUDIO_EFFECT_PRESET_IDS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => applyAudioPreset(preset)}
+                      className={`h-7 rounded-md border px-2 text-[11px] ${
+                        audioPreset === preset
+                          ? 'border-foreground/60 bg-foreground/[0.08]'
+                          : 'border-border/60 hover:bg-foreground/[0.05]'
+                      }`}
+                    >
+                      {t(`edit.audioPreset.${preset}`)}
+                    </button>
+                  ))}
                 </div>
                 <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
                   <label className="flex items-center gap-1.5">
@@ -9211,6 +9242,22 @@ export function EditSurface({
                   />
                   <span className="text-[11px] text-muted-foreground">Hz · 0 = {t('edit.off')}</span>
                 </div>
+                <div className="flex items-center gap-2 text-[12px]">
+                  <span className="w-16 shrink-0 text-muted-foreground">{t('edit.lowpass')}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={20000}
+                    step={100}
+                    defaultValue={audioEffectValues.lowpass}
+                    key={`lowpass-${audioClip.id}-${audioEffectValues.lowpass}`}
+                    onBlur={(event) =>
+                      commitAudioEffect({ lowpass: Math.min(20000, Math.max(0, Number(event.target.value) || 0)) })
+                    }
+                    className={`${inputClass} w-16`}
+                  />
+                  <span className="text-[11px] text-muted-foreground">Hz · 0 = {t('edit.off')}</span>
+                </div>
                 {(
                   [
                     ['bass', 'edit.bass'],
@@ -9230,6 +9277,59 @@ export function EditSurface({
                     onCommit={commitClipVisual}
                   />
                 ))}
+                <div className="flex items-center justify-between">
+                  <span className="text-muted-foreground">{t('edit.compress')}</span>
+                  <input
+                    type="checkbox"
+                    checked={audioEffectValues.compress}
+                    onChange={() => commitAudioEffect({ compress: !audioEffectValues.compress })}
+                    className="h-3 w-3 accent-foreground"
+                  />
+                </div>
+                {audioEffectValues.compress ? (
+                  <>
+                    <ClipSlider
+                      label={t('edit.compressThreshold')}
+                      value={audioEffectValues.threshold}
+                      min={-60}
+                      max={0}
+                      step={1}
+                      display={`${Math.round(audioEffectValues.threshold)} dB`}
+                      onChange={(value) => updateAudioEffect({ threshold: value })}
+                      onCommit={commitClipVisual}
+                    />
+                    <ClipSlider
+                      label={t('edit.compressRatio')}
+                      value={audioEffectValues.ratio}
+                      min={1}
+                      max={20}
+                      step={0.5}
+                      display={`${audioEffectValues.ratio.toFixed(1)}:1`}
+                      onChange={(value) => updateAudioEffect({ ratio: value })}
+                      onCommit={commitClipVisual}
+                    />
+                    <ClipSlider
+                      label={t('edit.compressAttack')}
+                      value={audioEffectValues.attack}
+                      min={0}
+                      max={1}
+                      step={0.001}
+                      display={`${Math.round(audioEffectValues.attack * 1000)} ms`}
+                      onChange={(value) => updateAudioEffect({ attack: value })}
+                      onCommit={commitClipVisual}
+                    />
+                    <ClipSlider
+                      label={t('edit.compressRelease')}
+                      value={audioEffectValues.release}
+                      min={0}
+                      max={2}
+                      step={0.01}
+                      display={`${Math.round(audioEffectValues.release * 1000)} ms`}
+                      onChange={(value) => updateAudioEffect({ release: value })}
+                      onCommit={commitClipVisual}
+                    />
+                  </>
+                ) : null}
               </div>
             ) : (
               <div className="flex flex-1 items-center justify-center px-4 text-center text-[12px] leading-relaxed text-muted-foreground">
