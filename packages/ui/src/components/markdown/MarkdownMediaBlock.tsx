@@ -188,13 +188,30 @@ function frameDataUrl(video: HTMLVideoElement): string | null {
   }
 }
 
+/** Resolve when `video` fires `event`, or after `ms` — whichever comes first. */
+function waitForVideoEvent(video: HTMLVideoElement, event: 'loadeddata' | 'seeked', ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let done = false
+    const finish = (): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      video.removeEventListener(event, finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, ms)
+    video.addEventListener(event, finish, { once: true })
+  })
+}
+
 /**
  * Draw one frame of `url` into a canvas, then let the element go.
  *
- * The element asks for the bytes with CORS (`media-host` answers `access-control-allow-origin: *`),
- * which is what keeps the canvas readable — without it, drawing a served frame taints it and no
- * data URL can be taken. A file whose codec will not decode, or a remote host that refuses CORS,
- * simply has no cover; the caller falls back to the icon.
+ * The cover is the clip's own first frame. The element asks for the bytes with CORS (`media-host`
+ * answers `access-control-allow-origin: *`), which is what keeps the canvas readable — without it,
+ * drawing a served frame taints it and no data URL can be taken. A file whose codec will not
+ * decode, or a remote host that refuses CORS, simply has no cover; the caller falls back to the
+ * icon.
  */
 async function readFirstFrame(src: string, url: string): Promise<VideoFrame | null> {
   const video = document.createElement('video')
@@ -220,46 +237,26 @@ async function readFirstFrame(src: string, url: string): Promise<VideoFrame | nu
     })
     if (!hasMetadata || !video.videoWidth || !video.videoHeight) return null
 
-    // A hair past zero: frame zero is black in a great many recordings. Always
-    // seek (even on very short clips) and wait for a decoded frame so the cover
-    // never comes out blank/black because the element was only at metadata.
-    const duration = Number.isFinite(video.duration) ? Math.max(0, video.duration) : 0
-    const target = duration > 0.2 ? 0.1 : Math.min(0.001, duration / 2)
-    if (target > 0) {
-      await new Promise<void>((resolve) => {
-        let done = false
-        const finish = (): void => {
-          if (done) return
-          done = true
-          clearTimeout(timer)
-          video.removeEventListener('seeked', finish)
-          resolve()
-        }
-        const timer = setTimeout(finish, 3000)
-        video.addEventListener('seeked', finish, { once: true })
-        try {
-          video.currentTime = target
-        } catch {
-          finish()
-        }
-      })
-    } else if (video.readyState < 2) {
-      await new Promise<void>((resolve) => {
-        let done = false
-        const finish = (): void => {
-          if (done) return
-          done = true
-          clearTimeout(timer)
-          video.removeEventListener('loadeddata', finish)
-          resolve()
-        }
-        const timer = setTimeout(finish, 3000)
-        video.addEventListener('loadeddata', finish, { once: true })
-      })
-    }
+    // The first frame: a browser only paints a frame it has decoded, so wait for `loadeddata`
+    // instead of reading the element while it is still at metadata.
+    if (video.readyState < 2) await waitForVideoEvent(video, 'loadeddata', 3000)
     if (!video.videoWidth || !video.videoHeight) return null
 
-    const frame = frameDataUrl(video)
+    let frame = frameDataUrl(video)
+    if (!frame) {
+      // No frame at zero (some files only decode once asked): nudge a millisecond past zero and
+      // take the frame that seek yields.
+      const duration = Number.isFinite(video.duration) ? Math.max(0, video.duration) : 0
+      const nudge = duration > 0 ? Math.min(0.001, duration / 2) : 0.001
+      try {
+        video.currentTime = nudge
+      } catch {
+        /* not seekable — nothing left to try */
+      }
+      await waitForVideoEvent(video, 'seeked', 3000)
+      if (!video.videoWidth || !video.videoHeight) return null
+      frame = frameDataUrl(video)
+    }
     return frame ? rememberPoster(src, { frame, width: video.videoWidth, height: video.videoHeight }) : null
   } catch {
     return null

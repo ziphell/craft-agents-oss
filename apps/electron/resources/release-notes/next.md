@@ -279,6 +279,8 @@ This file accumulates release notes for the next unreleased version. PRs that ad
 
 - **PATH and proxy changes reach running conversations** — a conversation no longer keeps the environment it started with forever. The app now keeps one environment snapshot (the system PATH refreshed in the background — Windows registry, macOS/Linux login shell — plus the current proxy settings) and rebuilds idle agent subprocesses at the next turn when it changes, so software installed into a new PATH directory and proxy switches apply without restarting the app (system proxy changes follow on the next turn after a poll). MCP stdio servers and automation scripts now receive the app's proxy variables too, and an in-flight reply is never interrupted mid-turn; a new turn sees the new environment.
 
+- **A video card's cover is the clip's first frame again** — the cover used to seek 0.1s into every clip longer than 0.2s ("frame zero is black in many recordings"), so a video that opens on a title or a fade showed a different frame than its own first. The cover now waits for the browser to decode frame zero and reads that; only when no frame at zero can be read does it nudge a millisecond past zero (the same fallback the player uses), never 0.1s.
+
 ## Breaking Changes
 
 - **APIMart and 优云智算 are no longer offered as channel presets** — the two relay templates were removed from the generation-channel list. A channel created from one of them keeps its saved name, base URL and key, but its paths, body shape and auth came from the preset; recreate it as a custom channel (or delete it) before generating again.
