@@ -3123,7 +3123,7 @@ describe('timeline_tool sticker outline', () => {
     const vocabulary = JSON.parse(
       textOf(await handleTimelineTool(ctx(project), { command: 'vocabulary --json' })),
     )
-    expect(vocabulary.outline.defaults).toEqual({ color: '#ffffff', width: 8 })
+    expect(vocabulary.outline.defaults).toEqual({ color: '#ffffff', width: 4 })
     expect(textOf(await handleTimelineTool(ctx(project), { command: 'vocabulary' }))).toContain(
       'outline:',
     )

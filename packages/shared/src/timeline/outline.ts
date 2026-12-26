@@ -23,7 +23,7 @@ export interface ClipOutline {
 
 export const OUTLINE_DEFAULTS = {
   color: '#ffffff',
-  width: 8,
+  width: 4,
 } as const
 
 /** Upper bound for the stroke thickness, in composition pixels. */

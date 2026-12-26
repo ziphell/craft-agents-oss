@@ -100,7 +100,7 @@
 
 ### 描边 `<outline>`（clip 的 look 之一，与 key/regions 同级）
 
-- TLML：`<effect>` 内新增 `<outline color="#ffffff" width="8"/>`（`color` 可选，`#rrggbb`/`#rgb`，默认 `#ffffff`；`width` 为合成像素 0–200，默认 8，0 等同于不描边）。校验：`outline-outside-effect`、`bad-outline-color`、width 由 `numAttr` 报 `out-of-range`；只有 `<outline>` 也构成 effect。
+- TLML：`<effect>` 内新增 `<outline color="#ffffff" width="4"/>`（`color` 可选，`#rrggbb`/`#rgb`，默认 `#ffffff`；`width` 为合成像素 0–200，默认 4，0 等同于不描边）。校验：`outline-outside-effect`、`bad-outline-color`、width 由 `numAttr` 报 `out-of-range`；只有 `<outline>` 也构成 effect。
 - 算法（`packages/shared/src/timeline/outline.ts`）：对 clip 图层 alpha 掩膜（alpha≥0.5 为主体）做精确欧氏距离变换（Felzenszwalb 1D 下包络逐行+逐列，仅处理主体包围盒外扩 `ceil(width)+1` 的区域），描边 alpha = `clamp(width + 0.5 - dist, 0, 1)`；原图按直通 alpha 叠在描边之上（柔边保留自身颜色），完全不透明的内部像素不变。合成顺序：`paint → key → outline → regions → masks`，即先抠掉绿幕，再沿剩余主体描边。
 - 工具：`set_effect` 支持 `outline: { color?, width? }` 与 `clearOutline: true`，与调色/key/regions 互相保留（缺省字段沿用既有 outline）；`commands.ts`、`vocabulary`（`outline.defaults`/`maxWidth`）、`state`（`+outline`）、help/示例同步；报错：`set_effect.outline` 非对象、`outline.color` 非法、`outline.width` 越界、`outline`/`clearOutline` 同给。
 - 面板（NLE「效果」tab）：描边区（开启/关闭、白边/黑边/取色器、粗细滑杆 1–200px，实时预览），调色 preset/滑杆、抠像、区域模糊编辑均保留 outline。

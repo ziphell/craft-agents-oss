@@ -169,7 +169,7 @@ describe('the source speaks <outline> inside <effect>', () => {
     expect(printTimelineSource(again.doc!)).toBe(printed)
   })
 
-  test('an outline alone still makes an effect and defaults to white 8px', () => {
+  test('an outline alone still makes an effect and defaults to white 4px', () => {
     const source = `<timeline width="640" height="360" fps="30">
       <track kind="video">
         <clip id="c1" src="assets/a.png" at="0s" for="2s">
