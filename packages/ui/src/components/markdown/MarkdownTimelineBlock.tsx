@@ -14,10 +14,11 @@
  * title or the item's label / the bundle's folder name. Leaving the viewport unmounts the frame,
  * so a long transcript keeps only what is on screen alive.
  *
- * The header's edit button opens the cut in the timeline editor (`TimelinePreviewOverlay`): the
- * link interceptor already routes `index.tlml.html` to the editable surface, so the block only has
- * to ask for it through the same `onFileClick` a file link uses. The button is always visible —
- * a touch screen has no hover to reveal it.
+ * The header's edit button opens the cut in the timeline editor (`TimelinePreviewOverlay`), and its
+ * maximize button opens the same overlay on the playable page: the link interceptor already routes
+ * `index.tlml.html` to the overlay, so the block only has to ask for it through the same
+ * `onFileClick` a file link uses. Both buttons are always visible — a touch screen has no hover to
+ * reveal them.
  *
  * The runtime page runs in an opaque-origin frame (`allow-scripts` only): a timeline bundle is a
  * workspace document that executes its own HTML and `templates/<id>/component.js`, so it is
@@ -27,7 +28,7 @@
 
 import * as React from 'react'
 import { useTranslation } from 'react-i18next'
-import { Clapperboard, Pencil } from 'lucide-react'
+import { Clapperboard, Maximize2, Pencil } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { CodeBlock } from './CodeBlock'
 import { describeFileContextMenu, describeFileLinkClick, resolveMarkdownLinkTarget, type FileOpenHandler } from './link-target'
@@ -73,6 +74,14 @@ function nameFromPath(path: string): string {
 
 /** The tallest the card's picture may grow — the same ceiling the media block uses. */
 const FRAME_MAX_HEIGHT = 420
+
+/** Header corner buttons: the same soft chip the other preview blocks carry. */
+const HEADER_BUTTON_CLASS = cn(
+  'p-1 rounded-[6px] transition-colors select-none',
+  'bg-background shadow-minimal',
+  'text-muted-foreground/60 hover:text-foreground',
+  'focus:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+)
 
 // ── Main component ───────────────────────────────────────────────────────────
 
@@ -156,6 +165,12 @@ export function MarkdownTimelineBlock({ code, className, onFileClick }: Markdown
     onFileClick(activeSrc, { ...describeFileLinkClick(event), edit: true })
   }
 
+  const viewFullscreen = (event: React.MouseEvent) => {
+    if (!onFileClick) return
+    // No `edit`: the overlay opens on its playable page, the same page the card shows.
+    onFileClick(activeSrc, describeFileLinkClick(event))
+  }
+
   return (
     <TimelineBlockErrorBoundary fallback={fallback}>
       <div
@@ -176,20 +191,26 @@ export function MarkdownTimelineBlock({ code, className, onFileClick }: Markdown
           <div className="flex items-center gap-1">
             <ItemNavigator items={items} activeIndex={safeIndex} onSelect={setActiveIndex} />
             {onFileClick && (
-              <button
-                type="button"
-                onClick={open}
-                title={t('preview.timelineOpenHint')}
-                aria-label={t('preview.timelineOpenHint')}
-                className={cn(
-                  'p-1 rounded-[6px] transition-colors select-none',
-                  'bg-background shadow-minimal',
-                  'text-muted-foreground/60 hover:text-foreground',
-                  'focus:outline-none focus-visible:ring-1 focus-visible:ring-ring'
-                )}
-              >
-                <Pencil className="w-3.5 h-3.5" />
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={open}
+                  title={t('preview.timelineOpenHint')}
+                  aria-label={t('preview.timelineOpenHint')}
+                  className={HEADER_BUTTON_CLASS}
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={viewFullscreen}
+                  title={t('common.viewFullscreen')}
+                  aria-label={t('common.viewFullscreen')}
+                  className={HEADER_BUTTON_CLASS}
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
+              </>
             )}
           </div>
         </div>
